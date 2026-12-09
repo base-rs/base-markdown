@@ -7,4 +7,3 @@ publish = false
 [dependencies]
 bake = ">=0.20"
 base-project = ">=0.1.8"
-
