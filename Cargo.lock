@@ -189,7 +189,6 @@ name = "base-markdown-project"
 version = "0.0.0"
 dependencies = [
  "bake",
- "bake-cargo",
  "base-project",
 ]
 
