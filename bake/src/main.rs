@@ -1,10 +1,8 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use bake::{Registry, Result};
-
-fn main() -> Result<()> {
-    Registry::discover()?.run()
+fn main() -> std::process::ExitCode {
+    bake::main()
 }
 
 #[path = "bake_generated_tasks/mod.rs"]
