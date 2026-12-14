@@ -7,6 +7,7 @@ use crate::stream::{Event, EventKind, Tag, TagKind, Target, Text};
 use crate::util::attention::{pairs, Run};
 use crate::util::char::classify_opt;
 use crate::util::character_reference::{scan as scan_character_reference, Reference};
+use crate::util::html_text::Unclosed;
 use crate::util::normalize_identifier::{
     normalize_identifier_into, normalize_reference_identifier_into,
 };
@@ -456,6 +457,7 @@ impl InlineParser {
         };
         let mut fragments = fragments.peekable();
         let mut saw_email = false;
+        let mut unclosed = Unclosed::default();
         while let Some(range) = fragments.next() {
             let mut autolink_trail = autolink::Trail::default();
             let mut indexed_ticks = false;
@@ -492,7 +494,8 @@ impl InlineParser {
                         self.append(start, at, Kind::Text);
                     }
                     b'<' => {
-                        let Some((end, kind)) = angle(bytes, at, range.end, options) else {
+                        let Some((end, kind)) = angle(bytes, at, range.end, options, &mut unclosed)
+                        else {
                             if fragments.peek().is_some() {
                                 return false;
                             }
@@ -1353,17 +1356,15 @@ fn angle(
     start: usize,
     limit: usize,
     options: &crate::ParseOptions,
+    unclosed: &mut Unclosed,
 ) -> Option<(usize, Kind)> {
     if let Some((length, email)) =
         crate::util::autolink::recognize(bytes[start + 1..limit].iter().copied())
     {
         return Some((start + 1 + length, Kind::AngleLink(email)));
     }
-    let length = crate::util::html_text::HtmlText::scan(
-        &bytes[start + 1..limit],
-        options.html_tag_namespaces,
-    )?;
-    Some((start + 1 + length, Kind::Html))
+    let end = unclosed.scan(bytes, start, limit, options.html_tag_namespaces)?;
+    Some((end, Kind::Html))
 }
 
 /// Whether a paragraph whose inline fragments are `fragments`, and whose first byte is `[`,
