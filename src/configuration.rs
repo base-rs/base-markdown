@@ -167,12 +167,13 @@ pub struct Constructs {
     /// );
     /// ```
     pub inline_code_info: bool,
-    /// HTML blocks that continue across blank lines.
+    /// HTML blocks that continue across blank lines before more HTML.
     ///
     /// `CommonMark` ends an HTML block that starts with a block-level tag, such
     /// as `<div>`, `<table>` or `<details>` (its kind 6), or with any other
-    /// complete tag alone on its line (kind 7), at the first blank line. HTML
-    /// with blank lines between its elements, as agents and formatters often
+    /// complete tag alone on its line (kind 7), at the first blank line, and a
+    /// line indented four columns or more after it is indented code. HTML with
+    /// blank lines between nested elements, as agents and formatters often
     /// write it, then falls apart: in
     ///
     /// ```html
@@ -185,26 +186,32 @@ pub struct Constructs {
     /// </div>
     /// ```
     ///
-    /// the blank line ends the HTML block, so `    <p>b</p>` is indented code,
-    /// and a `<table>` with a blank line between its cells breaks the same
-    /// way. With this extension both are one HTML block.
+    /// `    <p>b</p>` is indented code, and a `<table>` with a blank line
+    /// between its cells breaks the same way.
     ///
-    /// The rule: a block of kind 6 or 7 continues over a run of blank lines
-    /// in its containers when the next line that is not blank continues every
-    /// container and is indented by at least one column, and by at least the
-    /// least positive indentation of the block's lines before it that are not
-    /// blank, counting a tab to the next multiple of four columns and measuring
-    /// from where the containers end. The blank lines are then part of the
-    /// block. Otherwise the block ends there, and keeps its final line ending
-    /// and the blank lines after it, which the HTML renders as they are; at
-    /// the end of the document it keeps its final line ending too. Blocks of
-    /// kinds 1–5, such as `<pre>`, `<script>` and comments, already continue
-    /// to their end condition, and are unchanged.
+    /// The rule: a block of kind 6 or 7 continues over blank lines when the
+    /// next line that is not blank continues every container and, after all
+    /// the spaces and tabs at its start, including what is left of a tab that
+    /// a container took part of, starts an HTML block of kind 6 or 7, or of
+    /// kinds 1–5 when that indentation spans four columns or more. The blank
+    /// lines are then part of the block. Otherwise the block ends at the blank
+    /// line, exactly as in `CommonMark`. A line that starts a block of kinds
+    /// 1–5, such as `<pre>`, `<script>` or a comment, with less indentation
+    /// starts its own block, as in `CommonMark`, which ends at its own end
+    /// condition rather than at a blank line in it. Blocks of kinds 1–5 are
+    /// otherwise unchanged.
     ///
-    /// Markdown after a blank line that starts at the margin is still
-    /// Markdown, so GitHub's pattern of Markdown inside `<details>` reads as
-    /// it does without this extension, though the HTML keeps the blank line
-    /// after the block:
+    /// So the only change from `CommonMark` is that HTML indented four columns
+    /// or more after a blank line in an HTML block stays HTML, rather than
+    /// becoming indented code. A line of kind 6 or 7 indented less, which
+    /// `CommonMark` reads as an HTML block of its own, joins the block before
+    /// it, so the HTML differs from `CommonMark`'s only by the blank line
+    /// between them. Text after a blank line is Markdown, as in
+    /// `CommonMark`, however far it is indented: text, not tags, indented four
+    /// columns or more is still indented code. GitHub's pattern of Markdown
+    /// inside `<details>` reads as it does in `CommonMark`, and a blank line
+    /// kept inside a block, like one inside fenced code, does not make a list
+    /// loose.
     ///
     /// ```
     /// use base_markdown::{to_html_with_options, CompileOptions, Options};
@@ -223,15 +230,11 @@ pub struct Constructs {
     ///     "<div class=\"card\">\n  <div class=\"body\">\n    <p>a</p>\n<pre><code>&lt;p&gt;b&lt;/p&gt;\n</code></pre>\n  </div>\n</div>"
     /// );
     ///
+    /// // Markdown after a blank line is Markdown, as in `CommonMark`:
     /// let details = "<details>\n<summary>More</summary>\n\n**bold**\n\n</details>";
-    /// assert_eq!(
-    ///     to_html_with_options(details, &options),
-    ///     "<details>\n<summary>More</summary>\n\n<p><strong>bold</strong></p>\n</details>"
-    /// );
-    /// assert_eq!(
-    ///     to_html_with_options(details, &commonmark),
-    ///     "<details>\n<summary>More</summary>\n<p><strong>bold</strong></p>\n</details>"
-    /// );
+    /// let expected = "<details>\n<summary>More</summary>\n<p><strong>bold</strong></p>\n</details>";
+    /// assert_eq!(to_html_with_options(details, &options), expected);
+    /// assert_eq!(to_html_with_options(details, &commonmark), expected);
     /// ```
     ///
     /// [`Constructs::default`] enables it, and [`Constructs::gfm`] and
@@ -297,7 +300,7 @@ impl Default for Constructs {
     /// `CommonMark` with the extensions most documents expect: tables, task
     /// list items, footnotes, strikethrough with two tildes, literal
     /// autolinks, frontmatter, inline code languages, and HTML blocks that
-    /// continue across blank lines with namespaced tag names.
+    /// continue across blank lines before more HTML, with namespaced tag names.
     ///
     /// [`Options`] lists what each preset enables.
     fn default() -> Self {
@@ -1009,7 +1012,7 @@ impl Default for ParseOptions {
     /// `CommonMark` with the extensions most documents expect: tables, task
     /// list items, footnotes, strikethrough with two tildes, literal
     /// autolinks, frontmatter, inline code languages, and HTML blocks that
-    /// continue across blank lines with namespaced tag names. Single-tilde
+    /// continue across blank lines before more HTML, with namespaced tag names. Single-tilde
     /// strikethrough is off.
     ///
     /// [`Options`] lists what each preset enables.
@@ -1074,9 +1077,10 @@ impl ParseOptions {
 ///   autolinks, with frontmatter, inline code languages and robust raw
 ///   HTML. Single-tilde strikethrough is off, so prose such as `~5 min`
 ///   stays text, and ``rust:`main()` `` is code in Rust, where GitHub and
-///   `CommonMark` read `rust:` as text. An indented HTML block continues
-///   across blank lines, where GitHub and `CommonMark` end it, and
-///   `<svg:circle/>` is a tag, where they read it as text.
+///   `CommonMark` read `rust:` as text. An HTML block continues across a
+///   blank line before more HTML, so indented HTML after it stays HTML where
+///   GitHub and `CommonMark` read indented code, and `<svg:circle/>` is a
+///   tag, where they read it as text.
 /// * [`Options::gfm`] is GitHub-flavored Markdown, which differs from GitHub
 ///   in the ways it lists.
 /// * [`Options::commonmark`] is strict `CommonMark`, which differs from the

@@ -212,7 +212,7 @@ fn tagfilter_matches_namespaced_names_by_their_local_name() {
     };
     assert_eq!(
         to_html_with_options("<h:script>\n\na <h:Style>b</h:Style>", &options),
-        "&lt;h:script>\n\n<p>a &lt;h:Style>b&lt;/h:Style></p>"
+        "&lt;h:script>\n<p>a &lt;h:Style>b&lt;/h:Style></p>"
     );
     assert_eq!(
         to_html_with_options("<svg:circle/> <svg:scripts/>", &options),

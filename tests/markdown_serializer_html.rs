@@ -345,8 +345,8 @@ fn html_blocks_continue_no_block_before_them() {
             "<ol start=\"10\">\n<li>\n\t<div>\n</li>\n</ol>\n",
         );
     }
-    // An HTML block that keeps its blank lines takes a line indented at all after them, so the
-    // block quote or list after it has no spaces before its `>` or marker.
+    // Under `html_block_blank_lines`, an HTML block before a blank line and a block quote or
+    // list ends there, as in `CommonMark`.
     let blank_lines = ParseOptions {
         constructs: base_markdown::Constructs {
             html_block_blank_lines: true,
@@ -356,15 +356,15 @@ fn html_blocks_continue_no_block_before_them() {
     for (source, html) in [
         (
             "  > <div>\n  >\n  > > \t<p>\n",
-            "<blockquote>\n<div>\n\n<blockquote>\n\t<p>\n</blockquote>\n</blockquote>",
+            "<blockquote>\n<div>\n<blockquote>\n\t<p>\n</blockquote>\n</blockquote>\n",
         ),
         (
             "-  <div>\n\n   -\n     \t<p>\n",
-            "<ul>\n<li>\n<div>\n\n<ul>\n<li>\n\t<p>\n</li>\n</ul>\n</li>\n</ul>",
+            "<ul>\n<li>\n<div>\n<ul>\n<li>\n\t<p>\n</li>\n</ul>\n</li>\n</ul>\n",
         ),
         (
             "- <div>\n    x\n\n   - a\n",
-            "<ul>\n<li>\n<div>\n  x\n\n<ul>\n<li>a</li>\n</ul>\n</li>\n</ul>\n",
+            "<ul>\n<li>\n<div>\n  x\n<ul>\n<li>a</li>\n</ul>\n</li>\n</ul>\n",
         ),
     ] {
         assert_round_trips(source, &blank_lines, &MarkdownOptions::default(), html);
@@ -615,10 +615,9 @@ fn html_blocks_after_nested_containers_find_a_spelling() {
 }
 
 #[test]
-fn a_loose_list_whose_blank_line_a_kept_html_block_holds_is_unwritable() {
-    // Detaching the item whose blank line made the list loose leaves only the blank line the HTML
-    // block keeps as its content, which does not make a list loose, so no spelling reads back
-    // loose and the write fails instead of writing a tight list.
+fn a_loose_list_after_detaching_an_item_is_written_loose() {
+    // Detaching the item whose blank line made the list loose leaves the blank line before the
+    // last item, as an HTML block of kind 6 or 7 ends before a blank line that no HTML follows.
     let options = parse_options(true, false);
     let mut document = Document::parse("1. <div>\n   y\n\n2. x\n\n3. q\n", &options).unwrap();
     let list = document.children(document.root()).next().unwrap();
@@ -628,9 +627,11 @@ fn a_loose_list_whose_blank_line_a_kept_html_block_holds_is_unwritable() {
         base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Item { .. })
     ));
     document.detach(third).unwrap();
+    document.normalize();
+    assert_eq!(to_markdown(&document).unwrap(), "1. <div>\n   y\n\n2. x\n");
     assert!(matches!(
         round_trip(document, &MarkdownOptions::default(), false),
-        Outcome::Unwritable(_)
+        Outcome::Pass
     ));
 }
 
@@ -702,10 +703,10 @@ fn an_html_block_whose_last_line_is_blank_keeps_it_in_an_item() {
 }
 
 #[test]
-fn a_kept_blank_line_before_a_block_in_an_item_shows_the_list_loose() {
+fn a_blank_line_after_an_html_block_in_an_item_shows_the_list_loose() {
     use base_markdown::IndentOptions::{Mixed, One, Tab};
-    // Under `html_block_blank_lines`, an HTML block keeps the blank line after it, which shows
-    // the list loose where a block follows in the same item, so the list is writable (R2).
+    // Under `html_block_blank_lines`, an HTML block ends before a blank line that no HTML follows,
+    // which shows the list loose where a block follows in the same item (R2).
     let kept = parse_options(true, false);
     let footnotes = |options: &ParseOptions| ParseOptions {
         constructs: base_markdown::Constructs {
@@ -791,29 +792,35 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
     );
 }
 
-/// Under `html_block_blank_lines`, as by default, an HTML block of kind 6 or 7 at the end of an
-/// item that another follows keeps its final line ending, and takes the blank line that would
-/// otherwise be written between the items. A loose list shows that it is loose by a blank line
-/// between the blocks of that item, or of the item after it, written spread.
+/// A loose list shows that it is loose by a blank line between two of its items, which an HTML
+/// block of kinds 1–5 that no line closes at the end of an item takes, or between two blocks of
+/// an item. Where no join would show it, the first item of two blocks or more is written spread,
+/// and only then.
 #[test]
-fn loose_lists_around_html_blocks_that_keep_their_line_ending() {
+fn loose_lists_show_that_they_are_loose() {
     for (source, written) in [
-        // The list is loose as the quote ends in a line of `>` before another block.
+        // Loose as the quote ends in a line of `>` before another block.
         (
             "1. >     a\n   >\n   <div>\n2.",
-            "1. > ```\n   > a\n   > ```\n\n   <div>\n2.\n",
+            "1. > ```\n   > a\n   > ```\n   <div>\n\n2.\n",
         ),
         (
-            "1. >\t >\n\t>\n\t<div\n1.",
-            "1. > ```\n   > >\n   > ```\n\n    <div\n2.\n",
+            "1. <pre>\n2. >     a\n   >\n   b",
+            "1. <pre>\n2. > ```\n   > a\n   > ```\n\n   b\n",
         ),
         (
-            "1. <v>\n2. >     a\n   >\n   b",
-            "1. <v>\n2. > ```\n   > a\n   > ```\n\n   b\n",
+            "- <pre>\n- <!--\n- >     c\n  >\n  d",
+            "- <pre>\n- <!--\n- > ```\n  > c\n  > ```\n\n  d\n",
         ),
+        // The join after the second item shows it, so no item is written spread.
         (
-            "-\t<E>\n- >\t\tx\n\t>\n  a",
-            "- <E>\n- > ```\n  > x\n  > ```\n\n  a\n",
+            "- <pre>\n- >     a\n  >\n  b\n- <!--\n- >     c\n  >\n  d",
+            "- <pre>\n- > ```\n  > a\n  > ```\n  b\n\n- <!--\n- > ```\n  > c\n  > ```\n  d\n",
+        ),
+        // A join between items shows it, so no item is written spread.
+        (
+            "1. > a\n   <!--x\n2. b\n\n3. c",
+            "1. > a\n   <!--x\n2. b\n\n3. c\n",
         ),
     ] {
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
@@ -824,32 +831,52 @@ fn loose_lists_around_html_blocks_that_keep_their_line_ending() {
             &ParseOptions::default(),
             &MarkdownOptions::default(),
         );
+        assert_writes(source, &ParseOptions::gfm(), &MarkdownOptions::default());
     }
 }
 
-/// A removed copy leaves no separator after an HTML block of kind 6 or 7 that keeps its blank
-/// lines, as the parser puts none there, so the HTML stays the same.
+/// Under `html_block_blank_lines`, a copy between two HTML blocks of kind 6 or 7 stays, as without
+/// it the first would continue over the blank line to the second, and it renders nothing.
 #[test]
-fn removed_copies_leave_no_separator_after_html_blocks_that_keep_blank_lines() {
-    let source = "[a]: /u\n<div>\n\n[a]: /u\n\n<div>";
-    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-    let mut before = String::new();
-    document
-        .render_html(&CompileOptions::default(), &mut before)
-        .unwrap();
+fn copies_between_html_blocks_stay() {
+    for source in [
+        "[a]: /u\n<div>\n\n[a]: /u\n\n<div>",
+        "[a]: /u\n<div>\n\n[a]: /u\n[a]: /u\n\n<p>",
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let mut before = String::new();
+        document
+            .render_html(&CompileOptions::default(), &mut before)
+            .unwrap();
+        document.normalize();
+        let mut after = String::new();
+        document
+            .render_html(&CompileOptions::default(), &mut after)
+            .unwrap();
+        assert_eq!(after, before);
+        assert!(to_markdown(&document)
+            .unwrap()
+            .starts_with("[a]: /u\n\n<div>\n\n[a]: /u\n\n"));
+        assert_writes(
+            source,
+            &ParseOptions::default(),
+            &MarkdownOptions::default(),
+        );
+    }
+    // Before a block that is not HTML, the copy goes.
+    let mut document =
+        Document::parse("[a]: /u\n<div>\n\n[a]: /u\n\nx", &ParseOptions::default()).unwrap();
     document.normalize();
-    let mut after = String::new();
-    document
-        .render_html(&CompileOptions::default(), &mut after)
-        .unwrap();
-    assert_eq!(after, before);
+    assert_eq!(to_markdown(&document).unwrap(), "[a]: /u\n\n<div>\n\nx\n");
+    // Without the option, the copy goes.
+    let mut document = Document::parse(
+        "[a]: /u\n<div>\n\n[a]: /u\n\n<div>",
+        &parse_options(false, true),
+    )
+    .unwrap();
+    document.normalize();
     assert_eq!(
         to_markdown(&document).unwrap(),
         "[a]: /u\n\n<div>\n\n<div>\n"
-    );
-    assert_writes(
-        source,
-        &ParseOptions::default(),
-        &MarkdownOptions::default(),
     );
 }

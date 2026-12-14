@@ -62,7 +62,7 @@ git worktree add /tmp/fuzz-main origin/main
 FUZZ_INPUTS=1000000 FUZZ_OUTPUT=/tmp/fuzz/branch cargo test --release --test roundtrip_fuzz round_trip_fuzz -- --nocapture
 
 export LC_ALL=C # The lists are sorted bytewise.
-for corpus in realistic soup edge strike language frontmatter tree-asterisk tree-underscore; do
+for corpus in realistic soup edge strike language frontmatter html html-blocks blocky tree-asterisk tree-underscore; do
 	echo "$corpus: $(comm -13 /tmp/fuzz/main/$corpus.txt /tmp/fuzz/branch/$corpus.txt | wc -l) new, $(comm -23 /tmp/fuzz/main/$corpus.txt /tmp/fuzz/branch/$corpus.txt | wc -l) fixed"
 done
 comm -13 /tmp/fuzz/main/edge.txt /tmp/fuzz/branch/edge.txt | head
