@@ -288,11 +288,37 @@ fn html_block_shapes_record_the_columns_their_first_line_starts_at() {
         let shape = HtmlBlockShape::of(value, &options).unwrap();
         assert_eq!(shape.residues, residues, "{:?}", value);
         assert_eq!(
-            (0..8).filter(|&column| shape.fits(column)).count(),
+            (0..8).filter(|&column| shape.fits(column, 0)).count(),
             2 * residues.count_ones() as usize,
             "{:?}",
             value
         );
     }
     assert!(HtmlBlockShape::of("  text", &options).is_none());
+}
+
+#[test]
+fn html_block_shapes_record_the_columns_their_other_lines_start_at() {
+    use crate::block_parser::HtmlBlockShape;
+    let options = ParseOptions::default();
+    // A line after blank lines that starts a block of kinds 1–5 continues one of kind 6 or 7
+    // only where it is indented four columns or more, which a tab reaches at some columns only.
+    for (value, rest_residues) in [
+        ("<div>\n\n<p>", 0b1111),
+        ("<div>\n  <!-- c -->", 0b1111),
+        ("<div>\n\n    <!-- c -->", 0b1111),
+        ("<div>\n\n\t<!-- c -->", 0b0001),
+        ("<div>\n\n  \t<!-- c -->", 0b1101),
+        ("<div>\n\n \t<!-- c -->\n\n\t<?x?>", 0b0001),
+        ("<div>\n\n \t<!-- c -->\n\n  \t<?x?>", 0b1001),
+    ] {
+        let shape = HtmlBlockShape::of(value, &options).unwrap();
+        assert_eq!(shape.rest_residues, rest_residues, "{:?}", value);
+        assert_eq!(
+            (0..8).filter(|&column| shape.fits(0, column)).count(),
+            2 * rest_residues.count_ones() as usize,
+            "{:?}",
+            value
+        );
+    }
 }

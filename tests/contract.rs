@@ -627,6 +627,12 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
         "<div>\n    a\n\n      <b>",
         "<div>\n\n<p>",
         "<div>\n\n\n\t<p>\n\n    <!-- c -->",
+        // A block of kinds 1–5 that continues one of kind 6 or 7 runs to its end condition, over
+        // blank lines, or, where no line closes it, to the end of its container, and blank lines
+        // it takes may end the block; a tab reaches four columns at some content columns only.
+        "<div>\n\n    <!-- a\n\n    b -->\n  b -->\n\n<p>",
+        "<div>\n\n    <pre>\n\n",
+        "<div>\n\n  \t<!-- c -->",
         "<div>",
         "<div>\na",
         "   <div>",
@@ -675,6 +681,8 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
         "<div>\n\n<p>\n\n",
         "<div>\n\n<!-- c -->",
         "<div>\n\n   <pre>",
+        "<div>\n\n    <!-- a -->\n\n",
+        "<div>\n\n    <!-- a -->\n\nb",
         "<div>\r\na",
         "<div>\ra",
         "<div>\0",
@@ -2752,37 +2760,29 @@ fn assert_tight_item_settles(context: &'static str, blocks: &[&str], options: &M
     }
 }
 
-/// Whether `parent` holds two HTML blocks of kind 6 or 7 in a row, not counting separators, which
-/// the parser never reads apart under `html_block_blank_lines`, as the first continues over the
-/// blank line to the second, so they have no spelling (3.3). An edit, such as removing the
-/// comment `tight_item` puts between them, gives them.
+/// Whether `parent` holds two HTML blocks in a row, not counting separators, that the parser
+/// never reads apart under the document's options: the first continues over the blank line to
+/// the second, as under `html_block_blank_lines` one of kind 6 or 7 does before another, so they
+/// have no spelling (3.3). An edit, such as removing the comment `tight_item` puts between them,
+/// gives them. The parser decides, reading the two with a blank line between them.
 fn adjacent_html_blocks(document: &Document<&str>, parent: NodeId) -> bool {
-    // A block of kinds 1–5 starts with `<!`, `<?` or one of four tag names.
-    let blank_terminated = |value: &str| {
-        let html = value.trim_start_matches([' ', '\t']).to_ascii_lowercase();
-        !(html.starts_with("<!")
-            || html.starts_with("<?")
-            || ["<pre", "<script", "<style", "<textarea"]
-                .iter()
-                .any(|tag| {
-                    html.starts_with(tag)
-                        && matches!(
-                            html.as_bytes().get(tag.len()),
-                            None | Some(b' ' | b'\t' | b'\n' | b'>')
-                        )
-                }))
-    };
-    let html: Vec<bool> = blocks_of(document, parent)
+    let html: Vec<Option<&str>> = blocks_of(document, parent)
         .into_iter()
         .map(|id| match &document.node(id).unwrap().kind {
             EventKind::Html { value, block: true } => {
-                blank_terminated(value.resolve(document.source()).unwrap())
+                Some(value.resolve(document.source()).unwrap())
             }
-            _ => false,
+            _ => None,
         })
         .collect();
-    document.parse_options().constructs.html_block_blank_lines
-        && html.windows(2).any(|pair| pair[0] && pair[1])
+    html.windows(2).any(|pair| match pair {
+        [Some(first), Some(second)] => {
+            let source = format!("{}\n\n{}", first, second);
+            let read = Document::parse(source.as_str(), document.parse_options()).unwrap();
+            blocks_of(&read, read.root()).len() == 1
+        }
+        _ => false,
+    })
 }
 
 /// One block of each kind that can be in an item, with variants where what follows or precedes it matters: paragraphs that could be read as a title, headings ATX and setext, code fenced and indented, HTML blocks of each of the seven kinds, definitions with and without a title, a table, footnote definitions, and block quotes and lists ending in a paragraph or in something else. An HTML block of kinds 1–5 that its last line does not close, which takes every line after it, is not here.

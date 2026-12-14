@@ -456,18 +456,19 @@ impl<'a> State<'a> {
             self.write_node(document, child, &Info::new("\n", "\n"))?;
             self.joined_definition = None;
             if let Some(&next) = children.peek() {
-                // An HTML block of kinds 1–5 that its last line does not close takes the blocks
-                // after it, which `Document::normalize` closes for that (#191). Under
-                // `html_block_blank_lines`, one of kind 6 or 7 continues over the blank line
-                // before an HTML block of kind 6 or 7, which the parser so never gives after it
-                // in its container: a block of kinds 1–5 written there, with less than four
-                // columns of indentation, starts its own (`continues_html`).
+                // An HTML block of kinds 1–5 that its last line does not close, or of kind 6 or 7
+                // ending in one that continues it, takes the blocks after it, which
+                // `Document::normalize` closes for that (#191). Under `html_block_blank_lines`,
+                // one of kind 6 or 7 continues over the blank line before an HTML block of kind 6
+                // or 7, which the parser so never gives after it in its container: a block of
+                // kinds 1–5 written there, with less than four columns of indentation, as its
+                // columns allow it, starts its own (`continues_html`).
                 if let Some(shape) = self.shape(document, child) {
                     if shape.unclosed
                         || self.continues_over_blank_lines(shape)
                             && self
                                 .shape(document, next)
-                                .is_some_and(|next| next.blank_terminated)
+                                .is_some_and(|next| next.starts_blank_terminated())
                     {
                         self.no_spelling_of(child);
                     }
@@ -3046,6 +3047,8 @@ pub(super) struct HtmlFit<'a> {
     value: &'a [u8],
     /// The indentation from which the block before it would continue over its first line.
     below: Option<usize>,
+    /// The content column of its other lines.
+    rest: usize,
 }
 
 impl HtmlFit<'_> {
@@ -3054,8 +3057,9 @@ impl HtmlFit<'_> {
         indentation_width(self.value, column)
     }
 
+    /// Whether it fits with its first line at content column `column`.
     pub(super) fn fits(self, column: usize) -> bool {
-        self.shape.fits(column)
+        self.shape.fits(column, self.rest)
             && self
                 .below
                 .is_none_or(|below| self.indentation(column) < below)
@@ -3254,6 +3258,7 @@ impl State<'_> {
             shape,
             value: value.as_bytes(),
             below: position.prev,
+            rest: position.rest,
         })
     }
 
@@ -3328,7 +3333,7 @@ impl State<'_> {
     /// `Constructs::html_block_blank_lines`, continues over blank lines to a line that starts HTML
     /// (`block_parser::continues_html`).
     pub(super) fn continues_over_blank_lines(&self, shape: HtmlBlockShape) -> bool {
-        shape.blank_terminated && self.parse.constructs.html_block_blank_lines
+        shape.blank_terminated() && self.parse.constructs.html_block_blank_lines
     }
 
     fn takes_blank_line<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {
@@ -3403,7 +3408,7 @@ fn code_starts_html<S: AsRef<str>>(
         .is_some_and(|line| {
             crate::block_parser::continues_html(
                 line.as_bytes(),
-                4,
+                true,
                 options.constructs.html_tag_namespaces,
             )
         })

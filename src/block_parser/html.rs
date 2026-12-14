@@ -4,7 +4,7 @@
 //! Allocation-free recognition of HTML blocks with explicit closing conditions.
 use crate::util::constant::{HTML_BLOCK_NAMES, HTML_RAW_NAMES};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Html {
     Raw,
     Comment,

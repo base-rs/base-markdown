@@ -888,3 +888,47 @@ fn html_block_before_an_html_block() {
         }
     }
 }
+
+/// Under `html_block_blank_lines`, a block of kinds 1–5 that continues an HTML block of kind 6
+/// or 7, which an edit leaves unclosed before a block in its container, is closed as one of its
+/// own is (#191), after which the block of kind 6 or 7 ends at the blank line before that block.
+#[test]
+fn continued_html_left_unclosed_is_closed() {
+    for (value, after, written) in [
+        (
+            "<div>\n\n    <!--\n    a",
+            EventKind::Rule,
+            "<div>\n\n    <!--\n    a\n-->\n\n***\n",
+        ),
+        (
+            "<div>\n\n    <pre>\n\n",
+            EventKind::Html {
+                value: Text::Literal("<p>"),
+                block: true,
+            },
+            "",
+        ),
+        (
+            "<div>\n\n    <PRE x>\n\n",
+            EventKind::Rule,
+            "<div>\n\n    <PRE x>\n\n</PRE>\n\n***\n",
+        ),
+    ] {
+        let mut document =
+            Document::parse(String::from(value), &options(&["html_block_blank_lines"])).unwrap();
+        let root = document.root();
+        document.append_child(root, after).unwrap();
+        assert!(!document.is_normalized());
+        document.normalize();
+        if written.is_empty() {
+            // Closed, the block of kind 6 or 7 would continue over the blank line to the next.
+            assert!(unwritable(&document));
+            continue;
+        }
+        assert_eq!(to_markdown(&document).unwrap(), written);
+        assert!(matches!(
+            round_trip(document, &MarkdownOptions::default(), false),
+            Outcome::Pass
+        ));
+    }
+}

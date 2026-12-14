@@ -880,3 +880,132 @@ fn copies_between_html_blocks_stay() {
         "[a]: /u\n\n<div>\n\n<div>\n"
     );
 }
+
+/// Under `html_block_blank_lines`, as by default, a line after blank lines in an HTML block of
+/// kind 6 or 7 that starts one of kinds 1–5 continues it where it is indented four columns or
+/// more, with tabs to their true columns from where its containers end, as indented code is, and
+/// otherwise starts its own block, as in `CommonMark`; one of kind 6 or 7 always continues it.
+/// Every container, indentation and kind reads so, and round trips under every item
+/// indentation, as it is and with a copy of a definition between the blocks, which normalizing
+/// removes.
+#[test]
+fn html_after_blank_lines_in_every_container_and_indentation() {
+    use base_markdown::stream::EventKind;
+    use base_markdown::IndentOptions::{Mixed, One, Tab};
+    // Each container's first line, and its content column.
+    let containers = [
+        ("", 0),
+        ("- ", 2),
+        ("-  ", 3),
+        ("1. ", 3),
+        ("10. ", 4),
+        ("> ", 2),
+        (">\t", 2),
+        ("- > ", 4),
+        ("> - ", 4),
+    ];
+    let indents = [
+        "", " ", "  ", "   ", "    ", "\t", " \t", "  \t", "   \t", "\t ",
+    ];
+    // Blocks of kinds 1–5, then of kinds 6 and 7.
+    let seconds = [
+        "<!-- c -->",
+        "<pre>\nx\n\ny\n</pre>",
+        "<?x?>",
+        "<!X>",
+        "<![CDATA[x]]>",
+        "<script>",
+        "<p>",
+        "<x-y/>",
+    ];
+    let commonmark = {
+        let mut options = ParseOptions::default();
+        options.constructs.html_block_blank_lines = false;
+        options
+    };
+    let html_blocks = |document: &Document<&str>| {
+        document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Html { block: true, .. }
+                )
+            })
+            .count()
+    };
+    let render = |source: &str, options: &ParseOptions| {
+        let document = Document::parse(source, options).unwrap();
+        let mut html = String::new();
+        document
+            .render_html(&CompileOptions::default(), &mut html)
+            .unwrap();
+        html
+    };
+    for (container, column) in containers {
+        let next: String = container
+            .chars()
+            .map(|character| if character == '>' { '>' } else { ' ' })
+            .collect();
+        let blank = next.trim_end();
+        for indent in indents {
+            let width = indent.chars().fold(0, |width, character| match character {
+                '\t' => width + 4 - (column + width) % 4,
+                _ => width + 1,
+            });
+            for (kind, second) in seconds.iter().enumerate() {
+                let lines: Vec<String> = second
+                    .split('\n')
+                    .enumerate()
+                    .map(|(index, line)| match index {
+                        0 => format!("{}{}{}", next, indent, line),
+                        _ if line.is_empty() => blank.to_owned(),
+                        _ => format!("{}{}", next, line),
+                    })
+                    .collect();
+                let second = lines.join("\n");
+                let continues = kind >= 6 || width >= 4;
+                let source = format!("{}<div>\n{}\n{}\n", container, blank, second);
+                let copied = format!(
+                    "[a]: /x\n\n{}<div>\n{}\n{}[a]: /u\n{}\n{}\n",
+                    container, blank, next, blank, second
+                );
+                let document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+                assert_eq!(
+                    html_blocks(&document),
+                    if continues { 1 } else { 2 },
+                    "{:?}",
+                    source
+                );
+                if !continues {
+                    assert_eq!(
+                        render(&source, &ParseOptions::default()),
+                        render(&source, &commonmark),
+                        "{:?}",
+                        source
+                    );
+                }
+                for source in [&source, &copied] {
+                    for list_item_indent in [One, Tab, Mixed] {
+                        let options = MarkdownOptions {
+                            list_item_indent,
+                            ..MarkdownOptions::default()
+                        };
+                        let document =
+                            Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+                        match round_trip(document, &options, false) {
+                            Outcome::Pass => {}
+                            Outcome::Fail(failure) => panic!(
+                                "{} {:?}: {:?}\n{}\n{}",
+                                failure.kind, source, failure.output, failure.before, failure.after
+                            ),
+                            Outcome::Rejected | Outcome::Unwritable(_) => {
+                                panic!("unwritable {:?}", source)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

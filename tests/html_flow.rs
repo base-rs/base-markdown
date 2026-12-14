@@ -1614,3 +1614,180 @@ fn html_blocks_continue_across_blank_lines_only_before_html() {
         );
     }
 }
+
+/// Under `html_block_blank_lines`, as by default, a comment, `<pre>`, `<script>` or other block
+/// of kinds 1–5 that continues an HTML block of kind 6 or 7 after a blank line runs to its own
+/// end condition, over blank lines in it, as in `CommonMark`, and the block of kind 6 or 7 goes
+/// on after it; one that no line closes runs to the end of its container.
+#[test]
+fn continued_html_of_kinds_1_to_5_runs_to_its_end() {
+    let options = Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            ..CompileOptions::default()
+        },
+        ..Options::default()
+    };
+    for (source, expected) in [
+        (
+            "<div>\n\n    <!--\n    a\n\n    b\n    -->\n\nTail paragraph.",
+            "<div>\n\n    <!--\n    a\n\n    b\n    -->\n<p>Tail paragraph.</p>",
+        ),
+        (
+            "<div>\n\n    <script>\n    let a = 1;\n\n    let b = 2;\n    </script>\n</div>",
+            "<div>\n\n    <script>\n    let a = 1;\n\n    let b = 2;\n    </script>\n</div>",
+        ),
+        (
+            "<details>\n\n    <pre>\n    one\n\n    two\n    </pre>\n</details>",
+            "<details>\n\n    <pre>\n    one\n\n    two\n    </pre>\n</details>",
+        ),
+        (
+            "<div>\n\n    <style>\n\n    </style>\n\ntext",
+            "<div>\n\n    <style>\n\n    </style>\n<p>text</p>",
+        ),
+        (
+            "<div>\n\n    <textarea>\n\n    </textarea>\n\ntext",
+            "<div>\n\n    <textarea>\n\n    </textarea>\n<p>text</p>",
+        ),
+        (
+            "<div>\n\n    <?php\n\n    ?>\n\ntext",
+            "<div>\n\n    <?php\n\n    ?>\n<p>text</p>",
+        ),
+        (
+            "<div>\n\n    <!DOCTYPE\n\n    html>\n\ntext",
+            "<div>\n\n    <!DOCTYPE\n\n    html>\n<p>text</p>",
+        ),
+        (
+            "<div>\n\n    <![CDATA[\n\n    ]]>\n\ntext",
+            "<div>\n\n    <![CDATA[\n\n    ]]>\n<p>text</p>",
+        ),
+        // After its end condition, the block of kind 6 or 7 takes the lines up to a blank line,
+        // and continues over blank lines only before more HTML.
+        (
+            "<div>\n\n    <!-- a\n\n    b -->\n    text\n  <p>x</p>\n\n  <p>y</p>\n\ntext",
+            "<div>\n\n    <!-- a\n\n    b -->\n    text\n  <p>x</p>\n\n  <p>y</p>\n<p>text</p>",
+        ),
+        // One that no line closes runs to the end of its container, or of the document.
+        (
+            "- <div>\n\n      <!--\n\n      a\n- b",
+            "<ul>\n<li>\n<div>\n\n    <!--\n\n    a\n</li>\n<li>b</li>\n</ul>",
+        ),
+        (
+            "> <div>\n>\n>     <pre>\n>\n> a\n\nb",
+            "<blockquote>\n<div>\n\n    <pre>\n\na\n</blockquote>\n<p>b</p>",
+        ),
+        ("<div>\n\n    <!--\n\ntext", "<div>\n\n    <!--\n\ntext"),
+    ] {
+        assert_eq!(
+            to_html_with_options(source, &options),
+            expected,
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// Markdown files on this machine, such as crate READMEs, render with the default options as
+/// `CommonMark` renders them, but for whitespace, as `html_block_blank_lines` keeps blank lines
+/// inside HTML, and for HTML that `CommonMark` reads as indented code: every file whose HTML
+/// differs otherwise is listed. It reads the `.md` files under the directories in
+/// `MARKDOWN_CORPUS`, divided by `:`, or `~/.cargo/registry/src`, and commits none. Run it with
+/// `MARKDOWN_CORPUS=~/.cargo/registry/src:~/Developer cargo test --release --test html_flow --
+/// --ignored local_markdown`.
+#[test]
+#[ignore = "reads Markdown files outside the repository"]
+fn local_markdown_renders_as_commonmark() {
+    use std::path::PathBuf;
+    fn files(directory: PathBuf, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => {
+                    if ![".git", "target", "node_modules"]
+                        .iter()
+                        .any(|skip| name == *skip)
+                    {
+                        files(path, found);
+                    }
+                }
+                Ok(kind)
+                    if kind.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|extension| extension.eq_ignore_ascii_case("md")) =>
+                {
+                    found.push(path);
+                }
+                _ => {}
+            }
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let corpus = std::env::var("MARKDOWN_CORPUS")
+        .unwrap_or_else(|_| format!("{}/.cargo/registry/src", home));
+    let mut found = Vec::new();
+    for directory in corpus.split(':') {
+        let directory = match directory.strip_prefix("~/") {
+            Some(rest) => format!("{}/{}", home, rest),
+            None => directory.to_owned(),
+        };
+        files(PathBuf::from(directory), &mut found);
+    }
+    let options = Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            ..CompileOptions::default()
+        },
+        ..Options::default()
+    };
+    let mut commonmark = Options {
+        compile: options.compile.clone(),
+        ..Options::default()
+    };
+    commonmark.parse.constructs.html_block_blank_lines = false;
+    let squash = |html: &str| html.split_whitespace().collect::<Vec<_>>().join(" ");
+    let (mut read, mut whitespace, mut code) = (0, 0, 0);
+    let mut differ = Vec::new();
+    for path in found {
+        let Ok(source) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        read += 1;
+        let default = to_html_with_options(&source, &options);
+        let strict = to_html_with_options(&source, &commonmark);
+        if default == strict {
+            continue;
+        }
+        let (default, strict) = (squash(&default), squash(&strict));
+        if default == strict {
+            whitespace += 1;
+            continue;
+        }
+        let common = default
+            .bytes()
+            .zip(strict.bytes())
+            .take_while(|(a, b)| a == b)
+            .count();
+        // The first difference is where `CommonMark` reads indented code.
+        let at = strict[..common]
+            .rfind('<')
+            .filter(|&at| !strict[at..common].contains('>'));
+        if strict[at.unwrap_or(common)..].starts_with("<pre><code>") {
+            code += 1;
+        } else {
+            differ.push(path);
+        }
+    }
+    eprintln!(
+        "{} files: {} differ in whitespace, {} where CommonMark reads indented code, {} otherwise",
+        read,
+        whitespace,
+        code,
+        differ.len()
+    );
+    assert!(differ.is_empty(), "{:#?}", differ);
+}

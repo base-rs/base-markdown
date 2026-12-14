@@ -189,29 +189,32 @@ pub struct Constructs {
     /// `    <p>b</p>` is indented code, and a `<table>` with a blank line
     /// between its cells breaks the same way.
     ///
-    /// The rule: a block of kind 6 or 7 continues over blank lines when the
-    /// next line that is not blank continues every container and, after all
-    /// the spaces and tabs at its start, including what is left of a tab that
-    /// a container took part of, starts an HTML block of kind 6 or 7, or of
-    /// kinds 1–5 when that indentation spans four columns or more. The blank
-    /// lines are then part of the block. Otherwise the block ends at the blank
-    /// line, exactly as in `CommonMark`. A line that starts a block of kinds
-    /// 1–5, such as `<pre>`, `<script>` or a comment, with less indentation
-    /// starts its own block, as in `CommonMark`, which ends at its own end
-    /// condition rather than at a blank line in it. Blocks of kinds 1–5 are
-    /// otherwise unchanged.
+    /// The rule: HTML that starts a line after blank lines inside an HTML
+    /// block of kind 6 or 7 continues the block, at any indentation, and the
+    /// blank lines are part of it. A comment, `<pre>`, `<script>` or similar
+    /// (kinds 1–5) runs to its own end condition, as in `CommonMark`, over
+    /// blank lines in it, and the block goes on after it; one that no line
+    /// closes runs to the end of its container. Anything else after a blank
+    /// line, Markdown included, ends the block there, exactly as in
+    /// `CommonMark`.
     ///
-    /// So the only change from `CommonMark` is that HTML indented four columns
-    /// or more after a blank line in an HTML block stays HTML, rather than
-    /// becoming indented code. A line of kind 6 or 7 indented less, which
-    /// `CommonMark` reads as an HTML block of its own, joins the block before
-    /// it, so the HTML differs from `CommonMark`'s only by the blank line
-    /// between them. Text after a blank line is Markdown, as in
+    /// In detail: the line must continue every container the block is in. A
+    /// comment, `<pre>`, `<script>` or similar indented less than four
+    /// columns, counted as for indented code, with tabs to their true columns,
+    /// is a block of its own, as in `CommonMark`, so that a line of text
+    /// right after its end is Markdown: it continues the block only where
+    /// `CommonMark` would read indented code.
+    ///
+    /// The HTML so differs from `CommonMark`'s in three ways. HTML indented
+    /// four columns or more after a blank line in an HTML block stays HTML,
+    /// rather than becoming indented code. A line of kind 6 or 7 indented
+    /// less, which `CommonMark` reads as an HTML block of its own, joins the
+    /// block before it, which differs only by the blank line between them.
+    /// And a blank line kept inside a block, like one inside fenced code, does
+    /// not make a list loose. Text after a blank line is Markdown, as in
     /// `CommonMark`, however far it is indented: text, not tags, indented four
     /// columns or more is still indented code. GitHub's pattern of Markdown
-    /// inside `<details>` reads as it does in `CommonMark`, and a blank line
-    /// kept inside a block, like one inside fenced code, does not make a list
-    /// loose.
+    /// inside `<details>` reads as it does in `CommonMark`.
     ///
     /// ```
     /// use base_markdown::{to_html_with_options, CompileOptions, Options};

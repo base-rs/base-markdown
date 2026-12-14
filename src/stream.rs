@@ -726,12 +726,15 @@ pub enum EventKind<'a> {
     /// which ends it, but where
     /// [`Constructs::html_block_blank_lines`][crate::Constructs::html_block_blank_lines]
     /// continues it: blank lines before a line that, after all its spaces and tabs, starts an
-    /// HTML block of kind 6 or 7, or of kinds 1–5 where they span four columns or more, so it
-    /// never ends in one. Namespace prefixes start a block of kind 7 where
+    /// HTML block of kind 6 or 7, or of kinds 1–5 where they span four columns or more at some
+    /// content column, which runs to its own end condition, over blank lines in it, after which
+    /// the block goes on; so it ends in a blank line only in one of those that no line closes.
+    /// Namespace prefixes start a block of kind 7 where
     /// [`Constructs::html_tag_namespaces`][crate::Constructs::html_tag_namespaces] reads them.
     /// So under the default options `abc`, `<b> x`, `    <div>`, `<div>\n\nb`, `<div>\n\n` and
     /// `<div>\n\n<!-- c -->` are rejected, as is an empty value, which no block is, and
-    /// `<div>\n\n    <p>` is valid. A renderer, which has no options, takes what any options
+    /// `<div>\n\n    <p>`, `<div>\n\n    <!-- a\n\n    b -->` and `<div>\n\n    <pre>\n\n` are
+    /// valid. A renderer, which has no options, takes what any options
     /// read.
     ///
     /// Both are raw, so they hold no CR.
