@@ -6,7 +6,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -167,24 +167,6 @@ fn code_text() -> Result<(), message::Message> {
         to_html("\\``x`"),
         "<p>`<code>x</code></p>",
         "should support an escaped initial grave accent"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "`a`",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        code_text: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>`a`</p>",
-        "should support turning off code (text)"
     );
 
     assert_eq!(

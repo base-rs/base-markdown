@@ -5,7 +5,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -823,24 +823,6 @@ fn definition() -> Result<(), message::Message> {
         to_html("[a]: b '\n```\n'"),
         "<p>[a]: b '</p>\n<pre><code>'\n</code></pre>\n",
         "should prefer code (fenced) over definition titles"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "[foo]: /url \"title\"",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        definition: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>[foo]: /url &quot;title&quot;</p>",
-        "should support turning off definitions"
     );
 
     assert_eq!(

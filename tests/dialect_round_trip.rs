@@ -6,14 +6,13 @@
 
 mod support;
 
-use base_markdown::{Constructs, Document, MarkdownOptions, ParseOptions};
+use base_markdown::{Document, MarkdownOptions, ParseOptions};
 use support::{
     corpus::{self, Random},
     round_trip::{round_trip, Outcome},
 };
 
-/// Pieces that exercise each construct an option turns on or off, and the spellings the writer
-/// falls back to when one is off.
+/// Pieces that exercise core constructs together with optional extensions.
 const DIALECT: &[&str] = &[
     "a",
     "b c",
@@ -153,49 +152,6 @@ fn adjacent_lists(random: &mut Random) -> String {
     source
 }
 
-/// Random options: each construct and option is on or off with even odds, so every combination is
-/// sampled, those where some shapes have no spelling at all too, such as `character_escape` or
-/// `code_indented` off.
-fn options(random: &mut Random) -> ParseOptions {
-    let mut flag = || random.below(2) == 0;
-    let constructs = Constructs {
-        attention: flag(),
-        autolink: flag(),
-        block_quote: flag(),
-        character_escape: flag(),
-        character_reference: flag(),
-        code_indented: flag(),
-        code_fenced: flag(),
-        code_text: flag(),
-        definition: flag(),
-        frontmatter: flag(),
-        autolink_literal: flag(),
-        footnote_definition: flag(),
-        label_start_footnote: flag(),
-        strikethrough: flag(),
-        table: flag(),
-        task_list_item: flag(),
-        hard_break_escape: flag(),
-        hard_break_trailing: flag(),
-        heading_atx: flag(),
-        heading_setext: flag(),
-        html_flow: flag(),
-        html_text: flag(),
-        label_start_image: flag(),
-        label_start_link: flag(),
-        label_end: flag(),
-        list_item: flag(),
-        thematic_break: flag(),
-    };
-    ParseOptions {
-        constructs,
-        inline_code_info: flag(),
-        html_block_blank_lines: flag(),
-        html_tag_namespaces: flag(),
-        strikethrough_single_tilde: flag(),
-    }
-}
-
 /// The options that differ from the defaults, for reports.
 fn describe(options: &ParseOptions) -> String {
     let constructs = format!("{:?}", options.constructs);
@@ -267,7 +223,7 @@ fn round_trip_under_every_dialect() {
     let mut unwritable = Vec::new();
     let count = inputs();
     for _ in 0..count {
-        let options = options(&mut random);
+        let options = random.parse_options();
         let source = source(&mut random);
         let document = Document::parse(source.as_str(), &options).unwrap();
         match round_trip(document, &markdown, false) {

@@ -5,7 +5,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -225,21 +225,6 @@ fn table() -> Result<(), message::Message> {
     );
 
     assert_eq!(
-        to_html_with_options("| a |\n    | - |", &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        code_indented: false,
-                        ..Constructs::gfm()
-                    },
-                    ..ParseOptions::gfm()
-                },
-                ..Options::gfm()
-            }),
-        "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>",
-        "should form a table if the delimiter row is indented w/ 4 spaces and indented code is turned off"
-    );
-
-    assert_eq!(
         to_html_with_options("| a |\n| - |\n> block quote?", &Options::gfm()),
         "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n<blockquote>\n<p>block quote?</p>\n</blockquote>",
         "should be interrupted by a block quote"
@@ -385,21 +370,6 @@ fn table() -> Result<(), message::Message> {
         to_html_with_options("[\na\n:-\n]: b", &Options::gfm()),
         "<p>[</p>\n<table>\n<thead>\n<tr>\n<th align=\"left\">a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"left\">]: b</td>\n</tr>\n</tbody>\n</table>",
         "should prefer GFM tables over definitions"
-    );
-
-    assert_eq!(
-        to_html_with_options("    | a |\n\t| - |\n    | b |", &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        code_indented: false,
-                        ..Constructs::gfm()
-                    },
-                    ..ParseOptions::gfm()
-                },
-                ..Options::gfm()
-            }),
-        "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b</td>\n</tr>\n</tbody>\n</table>",
-        "should support indented rows if code (indented) is off"
     );
 
     assert_eq!(

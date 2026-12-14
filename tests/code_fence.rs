@@ -82,26 +82,6 @@ fn indentation_excludes_container_prefixes_and_expands_tabs() {
             "{source:?}"
         );
     }
-
-    let options = ParseOptions {
-        constructs: Constructs {
-            code_indented: false,
-            ..Constructs::default()
-        },
-        ..ParseOptions::default()
-    };
-    for (source, indent) in [
-        ("\t```\n```", 4),
-        (" \t~~~\n~~~", 4),
-        ("\t\t```\n```", 8),
-        ("    ~~~\n~~~", 4),
-    ] {
-        assert_eq!(
-            fence(&code(source, &options)).unwrap().indent,
-            indent,
-            "{source:?}"
-        );
-    }
 }
 
 #[test]

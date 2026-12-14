@@ -4,7 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{message, to_html_with_options, Constructs, Options, ParseOptions};
+use base_markdown::{message, to_html_with_options, Options};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -284,24 +284,6 @@ fn heading_setext() -> Result<(), message::Message> {
         to_html_with_options("a\n* ---", &Options::commonmark()),
         "<p>a</p>\n<ul>\n<li>\n<hr />\n</li>\n</ul>",
         "should not support piercing (2)"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "a\n-",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        heading_setext: false,
-                        ..Constructs::commonmark()
-                    },
-                    ..ParseOptions::commonmark()
-                },
-                ..Options::commonmark()
-            }
-        ),
-        "<p>a\n-</p>",
-        "should support turning off setext underlines"
     );
 
     assert_eq!(

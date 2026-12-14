@@ -4,9 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{
-    message, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
-};
+use base_markdown::{message, to_html_with_options, CompileOptions, Options};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -205,24 +203,6 @@ fn character_reference() -> Result<(), message::Message> {
         to_html_with_options("&#x9-;", &Options::commonmark()),
         "<p>&amp;#x9-;</p>",
         "should not support the other characters inside a hexademical"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "&amp;",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        character_reference: false,
-                        ..Constructs::commonmark()
-                    },
-                    ..ParseOptions::commonmark()
-                },
-                ..Options::commonmark()
-            }
-        ),
-        "<p>&amp;amp;</p>",
-        "should support turning off character references"
     );
 
     assert_eq!(

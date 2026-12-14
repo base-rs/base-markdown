@@ -565,12 +565,6 @@ fn code_info_edges_round_trip() {
         ),
         Err(base_markdown::stream::StreamError::InvalidValue)
     ));
-    // With character references off, the info string is raw, and is written for a parser with
-    // references.
-    let mut raw = ParseOptions::default();
-    raw.constructs.character_reference = false;
-    let document = Document::parse("```x&amp; y\n```".to_string(), &raw).unwrap();
-    assert_eq!(to_markdown(&document).unwrap(), "```x\\&amp; y\n```\n");
 }
 
 /// The language is the first word of the decoded info string, up to a space, tab or line ending,
@@ -676,7 +670,7 @@ fn tilde_at_the_start_of_a_tilde_fence_info_is_escaped() {
 
 /// Random fences, info strings and containers, parsed with several options: every parsed code
 /// block passes the checks a hand-built one does (#144), its info string can be assigned again,
-/// and it reads back with the same info string, with escapes and references on (#188).
+/// and it reads back with the same info string (#188).
 #[test]
 fn parsed_code_blocks_are_valid_and_read_back() {
     use base_markdown::stream::Text;
@@ -693,22 +687,13 @@ fn parsed_code_blocks_are_valid_and_read_back() {
         state ^= state << 17;
         (state % bound as u64) as usize
     };
-    let mut references = ParseOptions::default();
-    references.constructs.character_reference = false;
-    let mut escapes = ParseOptions::default();
-    escapes.constructs.character_escape = false;
-    let mut neither = ParseOptions::default();
-    neither.constructs.character_escape = false;
-    neither.constructs.character_reference = false;
     // Each block reads back under the options it was read with, which the copy records.
     let parses = [
         ParseOptions::default(),
         ParseOptions::gfm(),
-        references,
-        escapes,
-        neither,
+        ParseOptions::commonmark(),
     ];
-    let (mut blocks, mut written, mut unwritable) = (0, 0, 0);
+    let (mut blocks, mut written) = (0, 0);
     for _ in 0..3000 {
         let mut source = String::from(PREFIXES[next(PREFIXES.len())]);
         source.push_str(OPENERS[next(OPENERS.len())]);
@@ -749,21 +734,7 @@ fn parsed_code_blocks_are_valid_and_read_back() {
             }) {
                 continue;
             }
-            // An info string that needs an escape where the options read none, such as one
-            // with a space at its end, has no spelling.
-            let markdown = match to_markdown(&document) {
-                Ok(markdown) => markdown,
-                Err(error) if error.rule_id == "unwritable-node" => {
-                    assert!(
-                        !parse.constructs.character_escape,
-                        "{:?}: {}",
-                        source, error
-                    );
-                    unwritable += 1;
-                    continue;
-                }
-                Err(error) => panic!("{:?}: {}", source, error),
-            };
+            let markdown = to_markdown(&document).unwrap();
             written += 1;
             let reparsed = Document::parse(markdown.clone(), parse).unwrap();
             assert_eq!(
@@ -776,11 +747,5 @@ fn parsed_code_blocks_are_valid_and_read_back() {
             assert_eq!(to_markdown(&reparsed).unwrap(), markdown, "{:?}", source);
         }
     }
-    assert!(
-        blocks > 10_000 && written > 3000 && unwritable < written / 10,
-        "{} {} {}",
-        blocks,
-        written,
-        unwritable
-    );
+    assert!(blocks > 6000 && written > 3000, "{} {}", blocks, written);
 }

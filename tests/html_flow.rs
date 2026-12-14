@@ -5,7 +5,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -51,24 +51,6 @@ fn html_flow() -> Result<(), message::Message> {
         to_html_with_options("<svg:circle />", &namespaced),
         "<svg:circle />",
         "should support namespace-prefixed flow tags when enabled"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "<x>",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        html_flow: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>&lt;x&gt;</p>",
-        "should support turning off html (flow)"
     );
 
     assert_eq!(

@@ -254,8 +254,7 @@ impl TagKind {
 /// rule for their children that [`TagKind::holds`] decides: a link holds no footnote reference,
 /// as a link's text cannot hold one, a table cell holds no soft or hard break, as it is one line
 /// of its row, and a heading that only an ATX heading can be holds no break either, as an ATX
-/// heading is one line: one of level 3 to 6, which a setext heading cannot be, or any heading
-/// when [`Constructs::heading_setext`][crate::Constructs::heading_setext] is off. The parser
+/// heading is one line: one of level 3 to 6, which a setext heading cannot be. The parser
 /// produces none of these. They are counted so that checking a node takes constant time where
 /// looking through its ancestors would make a deep nest quadratic.
 #[derive(Clone, Copy, Debug, Default)]
@@ -267,13 +266,12 @@ pub(crate) struct Reach {
 }
 
 impl Reach {
-    /// Count a container as above the nodes that follow, until it is left. `setext` is whether
-    /// the options read setext headings, or `true` for any options.
-    pub(crate) fn enter(&mut self, tag: &Tag<'_>, setext: bool) {
+    /// Count a container as above the nodes that follow, until it is left.
+    pub(crate) fn enter(&mut self, tag: &Tag<'_>) {
         match tag {
             Tag::Link(_) => self.links += 1,
             Tag::TableCell { .. } => self.cells += 1,
-            Tag::Heading(level) => self.heading = *level > 2 || !setext,
+            Tag::Heading(level) => self.heading = *level > 2,
             _ => {}
         }
     }
@@ -360,9 +358,7 @@ pub enum Tag<'a> {
     Paragraph { tight: bool },
     /// A heading level from one through six. Any other level is rejected with
     /// [`StreamError::InvalidValue`] wherever an event enters a document or renderer. Only a
-    /// setext heading, of level 1 or 2, spans lines, so a heading of level 3 to 6, or any heading
-    /// in a document whose options turn off
-    /// [`Constructs::heading_setext`][crate::Constructs::heading_setext], holds no soft or hard
+    /// setext heading, of level 1 or 2, spans lines, so a heading of level 3 to 6 holds no soft or hard
     /// break at any depth, which is rejected with [`StreamError::InvalidNesting`].
     Heading(u8),
     /// A block quote.
@@ -539,9 +535,9 @@ impl<'s> Target<'s> {
 /// The serializer writes a label as it is, so it must be one the parser can read with some
 /// options: it holds something other than whitespace, no carriage return, no blank line, no
 /// bracket without a backslash before it, and does not end in a backslash that would escape the
-/// closing bracket. A line after the first may look like the start of a block, such as `# b`, as
-/// a parser with headings turned off reads it as part of the label; `Document::normalize` indents
-/// such a line so the default options read it back too. A full
+/// closing bracket. An edited label may have a line after the first that looks like the start
+/// of a block, such as `# b`. `Document::normalize` indents it so it reads back as part of the
+/// label. A full
 /// reference's label is also at most 999 characters, counting a tab as the columns it spans, but
 /// not line endings and the spaces and tabs after them; the parser reads a shortcut or collapsed
 /// one at any size. A label that is not is rejected with [`StreamError::InvalidValue`] wherever
@@ -693,9 +689,7 @@ pub enum EventKind<'a> {
     /// normalizing adds one to a value without it anywhere else.
     ///
     /// `info` is the whole info string of a fenced block, as the parser decoded it: trimmed of the
-    /// spaces and tabs at its edges, with backslash escapes and character references decoded when
-    /// [`Constructs::character_escape`][crate::Constructs::character_escape] and
-    /// [`Constructs::character_reference`][crate::Constructs::character_reference] are on. A fence
+    /// spaces and tabs at its edges, with backslash escapes and character references decoded. A fence
     /// without an info string, and indented code, have none. The language is derived from it with
     /// [`code_language`]: its first word.
     ///
@@ -704,11 +698,6 @@ pub enum EventKind<'a> {
     /// back exactly. An empty info string is code without one, which is `None`, so `Some` empty
     /// info is rejected with [`StreamError::InvalidValue`] wherever an event enters a document or
     /// renderer.
-    ///
-    /// In a document whose options turn off
-    /// [`Constructs::code_fenced`][crate::Constructs::code_fenced], a code block is indented code,
-    /// which has no info string, and whose value is not empty and starts and ends with a line that
-    /// is not blank; any other is rejected with [`StreamError::InvalidValue`].
     CodeBlock {
         value: Text<'a>,
         info: Option<Text<'a>>,
@@ -722,18 +711,15 @@ pub enum EventKind<'a> {
     /// instruction, a declaration or CDATA, with nothing before or after it, as `<b>`,
     /// `<a\nhref="x">` or `<!-- c -->`. Tag names may have namespace prefixes only where
     /// [`ParseOptions::html_tag_namespaces`][crate::ParseOptions::html_tag_namespaces] reads them,
-    /// it is not what [`Constructs::autolink`][crate::Constructs::autolink] reads as an autolink
-    /// where that is on, such as `<tel:123>`, and it holds no blank line, which would end its
+    /// and an autolink such as `<tel:123>` is never inline HTML. It holds no blank line, which would end its
     /// paragraph. A renderer, which has no options, takes what any options read. An empty value is valid and
     /// writes nothing; normalizing removes it. Any other value, such as text, `<b>x</b>`, `<b> `,
     /// `<a\n\nb>`, or `<a\n  b>`, whose continuation line a paragraph would strip, is rejected
     /// with [`StreamError::InvalidValue`] wherever an event enters a document or renderer.
     ///
     /// An HTML block, with `block` true, is one block as the block parser reads it, by its start
-    /// and end conditions: the indentation the parser keeps before a block, at most three spaces,
-    /// or one or two spaces then a tab and spaces, where those spaces and the tab, counted as one column, are at most three,
-    /// or any spaces and tabs where [`Constructs::code_indented`][crate::Constructs::code_indented]
-    /// is off, then HTML that starts a block, and the lines the block takes, without the final line
+    /// and end conditions: indentation that spans at most three columns at some starting
+    /// column, then HTML that starts a block, and the lines the block takes, without the final line
     /// ending, as `<div>`, `<div>\na` or `<!-- a\n\nb -->`. A block of kinds 1–5 holds no line
     /// after the one that holds its end condition; one that no line closes may end in the blank
     /// lines it takes, as `<!-- a\n\n` holds `<!-- a\n`. One of kind 6 or 7 holds no blank line,
@@ -803,11 +789,8 @@ impl<'s> EventKind<'s> {
         if options.is_some_and(|options| !self.in_dialect(options)) {
             return Err(StreamError::InvalidValue);
         }
-        // Namespaced tag names, and HTML shaped as an autolink, each read as HTML under some
-        // options only, as is what `html_block_value` reads under some.
+        // Without a document dialect, allow namespaced HTML tags.
         let namespaces = options.is_none_or(|options| options.html_tag_namespaces);
-        let autolinks = options.is_some_and(|options| options.constructs.autolink);
-        let indented_only = options.is_some_and(|options| !options.constructs.code_fenced);
         // A value is valid only in the form the parser stores, so no value holds NUL, which it
         // stores as U+FFFD, and each kind has its own rule beyond that. A source-backed value is
         // checked once its source is known.
@@ -884,12 +867,8 @@ impl<'s> EventKind<'s> {
                 }
             }
             // An empty info string is code without one, which is `None`.
-            // Indented code, when no fence is read, starts and ends with a line that is not blank.
             Self::CodeBlock { value, info, .. } => {
-                check(value, &|value| {
-                    raw(value)
-                        && (!indented_only || crate::block_parser::indented_code_value(value))
-                })?;
+                check(value, &raw)?;
                 match info {
                     Some(info) => check(info, &|info| !info.is_empty()),
                     None => Ok(()),
@@ -905,9 +884,7 @@ impl<'s> EventKind<'s> {
                         crate::block_parser::html_block_value(value, options)
                     } else {
                         crate::util::html_text::HtmlText::is_inline(value, namespaces)
-                            && !(autolinks
-                                && crate::util::autolink::recognize(value.bytes().skip(1))
-                                    .is_some())
+                            && crate::util::autolink::recognize(value.bytes().skip(1)).is_none()
                     }
             }),
             // The parser stores each line of frontmatter with its line ending.
@@ -937,55 +914,28 @@ impl<'s> EventKind<'s> {
     /// [`EventKind::validate`] checks.
     fn in_dialect(&self, options: &crate::ParseOptions) -> bool {
         let constructs = &options.constructs;
-        // A `[^` that no footnote definition binds starts a link's label as `[` does.
-        let link = (constructs.label_start_link || constructs.label_start_footnote)
-            && constructs.label_end;
         match self {
-            Self::Start(tag) => match tag {
-                Tag::Document { frontmatter, .. } => {
-                    frontmatter.is_none() || constructs.frontmatter
-                }
-                // A setext heading is of level 1 or 2.
-                Tag::Heading(level) => {
-                    constructs.heading_atx || (*level <= 2 && constructs.heading_setext)
-                }
-                Tag::BlockQuote => constructs.block_quote,
-                Tag::List { .. } => constructs.list_item,
-                Tag::Item { checked, .. } => {
-                    constructs.list_item && (checked.is_none() || constructs.task_list_item)
-                }
-                Tag::Emphasis | Tag::Strong => constructs.attention,
-                Tag::Delete => constructs.strikethrough,
-                // Only a link of its own can be an autolink.
-                Tag::Link(target) => {
-                    link || (target.reference().is_none()
-                        && (constructs.autolink || constructs.autolink_literal))
-                }
-                Tag::Image(_) => constructs.label_start_image && constructs.label_end,
+            Self::Start(Tag::Document {
+                frontmatter: Some(_),
+                ..
+            }) => constructs.frontmatter,
+            Self::Start(Tag::Item {
+                checked: Some(_), ..
+            }) => constructs.task_list_item,
+            Self::Start(Tag::Delete) => constructs.strikethrough,
+            Self::Start(
                 Tag::Table
                 | Tag::TableHead
                 | Tag::TableBody
                 | Tag::TableRow
-                | Tag::TableCell { .. } => constructs.table,
-                Tag::FootnoteDefinition { .. } => constructs.footnote_definition,
-                Tag::Paragraph { .. } => true,
-            },
-            Self::HardBreak => constructs.hard_break_escape || constructs.hard_break_trailing,
-            Self::Rule => constructs.thematic_break,
-            Self::Code { language, .. } => {
-                constructs.code_text && (language.is_none() || options.inline_code_info)
-            }
-            // Only a fence has an info string.
-            Self::CodeBlock { info, .. } => {
-                constructs.code_fenced || (info.is_none() && constructs.code_indented)
-            }
-            Self::Html { block: true, .. } => constructs.html_flow,
-            Self::Html { block: false, .. } => constructs.html_text,
-            Self::Definition { .. } => constructs.definition,
-            Self::FootnoteReference { .. } => {
-                constructs.label_start_footnote && constructs.label_end
-            }
-            Self::End(_) | Self::Text(_) | Self::SoftBreak(_) | Self::Separator { .. } => true,
+                | Tag::TableCell { .. },
+            ) => constructs.table,
+            Self::Start(Tag::FootnoteDefinition { .. }) => constructs.footnote_definition,
+            Self::Code {
+                language: Some(_), ..
+            } => options.inline_code_info,
+            Self::FootnoteReference { .. } => constructs.label_start_footnote,
+            _ => true,
         }
     }
 

@@ -4,7 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{message, to_html, to_html_with_options, Constructs, Options, ParseOptions};
+use base_markdown::{message, to_html};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -208,24 +208,6 @@ fn heading_atx() -> Result<(), message::Message> {
         to_html("> a\n#"),
         "<blockquote>\n<p>a</p>\n</blockquote>\n<h1></h1>",
         "should not support lazyness (2)"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "# a",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        heading_atx: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p># a</p>",
-        "should support turning off heading (atx)"
     );
 
     assert_eq!(

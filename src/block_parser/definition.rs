@@ -4,8 +4,7 @@
 //! Definition metadata scanned over source fragments, without grammar tokens.
 use crate::byte_scan::AsciiSet;
 use crate::stream::Text;
-use crate::value_builder::{decode_string_with_options, ValueBuilder};
-use crate::ParseOptions;
+use crate::value_builder::{decode_string, ValueBuilder};
 use core::ops::Range;
 
 static LABEL_MARKERS: AsciiSet = AsciiSet::new(b"[]\\\r\n \t");
@@ -100,12 +99,13 @@ impl<'a, I: Iterator<Item = (Range<usize>, usize)> + Clone> Cursor<'a, I> {
             _ => None,
         }
     }
-    fn value(&self, end: usize, options: Option<&ParseOptions>) -> Text<'static> {
+    fn value(&self, end: usize, title: bool) -> Text<'static> {
         if end <= self.range.end {
             let range = self.at..end;
-            return match options {
-                Some(options) => decode_string_with_options(self.source, range, options),
-                None => Text::Source(range),
+            return if title {
+                decode_string(self.source, range)
+            } else {
+                Text::Source(range)
             };
         }
         let mut result = ValueBuilder::new(self.source);
@@ -114,7 +114,7 @@ impl<'a, I: Iterator<Item = (Range<usize>, usize)> + Clone> Cursor<'a, I> {
         let mut spaces = 0;
         while cursor.at < end && cursor.at < cursor.range.end {
             let range = cursor.at..end.min(cursor.range.end);
-            if let Some(options) = options {
+            if title {
                 let mut start = range.start;
                 // Each fragment is one physical line. Continuation indentation
                 // is syntax padding, not part of a title's semantic value.
@@ -124,11 +124,7 @@ impl<'a, I: Iterator<Item = (Range<usize>, usize)> + Clone> Cursor<'a, I> {
                         start += 1;
                     }
                 }
-                result.append(decode_string_with_options(
-                    self.source,
-                    start..range.end,
-                    options,
-                ));
+                result.append(decode_string(self.source, start..range.end));
             } else {
                 // A label keeps the spaces at the start of its lines, so the columns of a partly
                 // consumed tab are written into it as spaces, as the line means them.
@@ -157,7 +153,6 @@ impl<'a, I: Iterator<Item = (Range<usize>, usize)> + Clone> Cursor<'a, I> {
 pub(super) fn scan(
     source: &str,
     fragments: impl Iterator<Item = (Range<usize>, usize)> + Clone,
-    options: &ParseOptions,
 ) -> Option<Metadata> {
     let mut cursor = Cursor::new(source, fragments);
     cursor.spaces();
@@ -338,7 +333,7 @@ pub(super) fn scan(
             cursor.bump();
             if let Some(end) = cursor.line_end() {
                 if title_end > title_start.at {
-                    title = Some(title_start.value(title_end, Some(options)));
+                    title = Some(title_start.value(title_end, true));
                 }
                 end
             } else {
@@ -351,12 +346,8 @@ pub(super) fn scan(
         checkpoint?
     };
     Some(Metadata {
-        label: label_start.value(label_end, None),
-        destination: decode_string_with_options(
-            source,
-            destination_start..destination_end,
-            options,
-        ),
+        label: label_start.value(label_end, false),
+        destination: decode_string(source, destination_start..destination_end),
         title,
         end,
     })

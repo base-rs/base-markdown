@@ -72,17 +72,8 @@ impl<'a> ValueBuilder<'a> {
     }
 }
 
-pub(crate) fn decode_string_with_options(
-    source: &str,
-    range: Range<usize>,
-    options: &crate::ParseOptions,
-) -> Text<'static> {
-    decode::<false>(
-        source,
-        range,
-        options.constructs.character_escape,
-        options.constructs.character_reference,
-    )
+pub(crate) fn decode_string(source: &str, range: Range<usize>) -> Text<'static> {
+    decode::<false>(source, range, true)
 }
 
 /// Inline HTML and titles omit physical continuation indentation before decoding.
@@ -90,21 +81,15 @@ pub(crate) fn decode_string_with_options(
 pub(crate) fn decode_unpadded(
     source: &str,
     range: Range<usize>,
-    options: Option<&crate::ParseOptions>,
+    decode_markup: bool,
 ) -> Text<'static> {
-    decode::<true>(
-        source,
-        range,
-        options.is_some_and(|options| options.constructs.character_escape),
-        options.is_some_and(|options| options.constructs.character_reference),
-    )
+    decode::<true>(source, range, decode_markup)
 }
 
 fn decode<const UNPAD: bool>(
     source: &str,
     range: Range<usize>,
-    escapes: bool,
-    references: bool,
+    decode_markup: bool,
 ) -> Text<'static> {
     use crate::util::character_reference::{scan, Reference};
     let bytes = source.as_bytes();
@@ -132,7 +117,7 @@ fn decode<const UNPAD: bool>(
             }
             continue;
         }
-        if escapes
+        if decode_markup
             && bytes[index] == b'\\'
             && index + 1 < range.end
             && bytes[index + 1].is_ascii_punctuation()
@@ -143,7 +128,7 @@ fn decode<const UNPAD: bool>(
             index += 1;
             continue;
         }
-        if references && bytes[index] == b'&' {
+        if decode_markup && bytes[index] == b'&' {
             if let Some((end, reference)) = scan(source, index, range.end) {
                 let mut buffer = [0; 4];
                 let decoded = match reference {
@@ -167,8 +152,8 @@ fn decode<const UNPAD: bool>(
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_string_with_options, decode_unpadded, ValueBuilder};
-    use crate::{stream::Text, ParseOptions};
+    use super::{decode_string, decode_unpadded, ValueBuilder};
+    use crate::stream::Text;
     use alloc::{borrow::Cow, string::String};
 
     #[test]
@@ -284,24 +269,13 @@ mod tests {
 
     #[test]
     fn leading_escaped_punctuation_keeps_a_source_range() {
-        let options = ParseOptions::default();
         for source in [r"\*word", r"\*"] {
             assert_eq!(
-                decode_string_with_options(source, 0..source.len(), &options),
+                decode_string(source, 0..source.len()),
                 Text::Source(1..source.len())
             );
         }
-        assert_eq!(
-            decode_string_with_options("abc", 2..2, &options),
-            Text::Source(2..2)
-        );
-        let source = r"\*word";
-        let mut options = options;
-        options.constructs.character_escape = false;
-        assert_eq!(
-            decode_string_with_options(source, 0..source.len(), &options),
-            Text::Source(0..source.len())
-        );
+        assert_eq!(decode_string("abc", 2..2), Text::Source(2..2));
     }
 
     #[test]
@@ -314,7 +288,7 @@ mod tests {
             ("&#42;", "*"),
         ] {
             assert_eq!(
-                decode_string_with_options(source, 0..source.len(), &ParseOptions::default()),
+                decode_string(source, 0..source.len()),
                 Text::Value(Cow::Owned(String::from(expected)))
             );
         }
@@ -323,31 +297,21 @@ mod tests {
     #[test]
     fn continuation_padding_is_removed_before_entity_and_escape_decoding() {
         let source = "a&NewLine;  b\r\n \t&amp;\\* &#x1F980;\0";
-        for (escapes, references, expected) in [
-            (true, true, "a\n  b\n&* 🦀�"),
-            (false, true, "a\n  b\n&\\* 🦀�"),
-            (true, false, "a&NewLine;  b\n&amp;* &#x1F980;�"),
-            (false, false, "a&NewLine;  b\n&amp;\\* &#x1F980;�"),
-        ] {
-            let mut options = ParseOptions::default();
-            options.constructs.character_escape = escapes;
-            options.constructs.character_reference = references;
-            assert_eq!(
-                decode_unpadded(source, 0..source.len(), Some(&options))
-                    .resolve(source)
-                    .unwrap(),
-                expected
-            );
-        }
         assert_eq!(
-            decode_unpadded(source, 0..source.len(), None)
+            decode_unpadded(source, 0..source.len(), true)
+                .resolve(source)
+                .unwrap(),
+            "a\n  b\n&* 🦀�"
+        );
+        assert_eq!(
+            decode_unpadded(source, 0..source.len(), false)
                 .resolve(source)
                 .unwrap(),
             "a&NewLine;  b\n&amp;\\* &#x1F980;�"
         );
         for source in ["", "plain é", "a\nb", "a\rb", "a\r\nb", "&invalid; \\q"] {
             assert_eq!(
-                decode_unpadded(source, 0..source.len(), Some(&ParseOptions::default())),
+                decode_unpadded(source, 0..source.len(), true),
                 Text::Source(0..source.len())
             );
         }

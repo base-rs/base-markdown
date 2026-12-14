@@ -57,9 +57,7 @@ impl State<'_> {
             }
         };
         self.frames.push(plan.frame(position));
-        self.prefixes.push(("> ".into(), "> ".into()));
         let result = self.container_flow(document, node);
-        self.prefixes.pop();
         self.frames.pop();
         // The lines, by their index in the quote, that start with spaces before `>`.
         let mut spaces = Vec::new();
@@ -93,44 +91,8 @@ impl State<'_> {
     /// holds a break ([`crate::stream::Tag::Heading`]), and a heading of rank 1 or 2 that holds one
     /// is written setext (`format_heading_as_setext`), so a break is never written in an ATX
     /// heading, where a line ending would end it.
-    ///
-    /// The break is written as `\` before the line ending, or, where the document's options turn
-    /// `Constructs::hard_break_escape` off, as two spaces, after `before_hard_break` has encoded
-    /// a space or tab that the text before it ends in.
     pub(super) fn hard_break(&mut self) {
-        if self.parse.constructs.hard_break_escape {
-            self.output.push_str("\\\n");
-            return;
-        }
-        // Trailing spaces alone on a line make it blank, which ends the paragraph, so a hard
-        // break at the start of its phrasing or after a line ending has no spelling.
-        if self.output.len() == self.line_start || self.output.ends_with('\n') {
-            self.no_spelling();
-        }
-        self.output.push_str("  \n");
-    }
-
-    /// Encode the space or tab that the output ends in, before a hard break written with trailing
-    /// spaces: the parser drops the spaces and tabs before the break, so the text's last one is
-    /// encoded. This is done before the break is written, rather than as it is, because the break
-    /// is also written to see its first character, and only what it writes is then removed.
-    pub(super) fn before_hard_break(&mut self) {
-        if self.parse.constructs.hard_break_escape {
-            return;
-        }
-        // A backslash before the space would escape the reference's `&`, so it is escaped.
-        let end = self.output.len().saturating_sub(1);
-        if self.output.ends_with([' ', '\t']) && self.literal().escapes_next(&self.output[..end]) {
-            self.output.insert(end, '\\');
-        }
-        if let Some(character) = self.output.pop() {
-            if matches!(character, ' ' | '\t') {
-                // Where no reference is read, nothing keeps it, so the break has no spelling.
-                self.write_literal(character, false);
-            } else {
-                self.output.push(character);
-            }
-        }
+        self.output.push_str("\\\n");
     }
 
     /// `value` is the stored value, whose lines each end in a line ending except perhaps the last, so a body of one blank line is `"\n"` and an empty body is `""`.
@@ -143,15 +105,7 @@ impl State<'_> {
         fence: bool,
     ) -> Result<(), Message> {
         let content = trim_terminal_ending(value);
-        let mut marker = self.options.check_fence()?;
-        // A backtick fence's info holds no backtick, which is encoded as a reference, so where
-        // the options read no references the fence is tildes.
-        if marker == '`'
-            && !self.parse.constructs.character_reference
-            && info.is_some_and(|info| info.contains('`'))
-        {
-            marker = '~';
-        }
+        let marker = self.options.check_fence()?;
         let start = self.output.len();
         if !fence && format_code_as_indented(content, info.is_none(), self) {
             self.output.push_str(content);
@@ -281,11 +235,6 @@ impl State<'_> {
                 size,
             ));
             return Ok(());
-        }
-        // Without ATX headings, only a setext heading with content reads back as a heading, so
-        // an empty heading has no spelling (#270).
-        if !self.parse.constructs.heading_atx {
-            self.no_spelling_of(node);
         }
         self.enter(ConstructName::HeadingAtx);
         self.enter(ConstructName::Phrasing);
@@ -429,14 +378,6 @@ impl State<'_> {
                     self.output.push_str(text);
                     return Ok(());
                 }
-                WrittenLink::Loose(text) => {
-                    // What is next to the link can change where it ends, which is checked once
-                    // the block is written.
-                    self.output.push_str(text);
-                    self.loose_end = Some(self.output.len());
-                    self.loose_links = true;
-                    return Ok(());
-                }
                 WrittenLink::Angle(text) => {
                     let stack = mem::take(&mut self.stack);
                     self.enter(ConstructName::Autolink);
@@ -448,23 +389,10 @@ impl State<'_> {
                     self.stack = stack;
                     return Ok(());
                 }
-                WrittenLink::Explicit => {
-                    // Without a link start and end, an explicit link reads back as text, except
-                    // that `[^` still starts one, checked once its text is written.
-                    let constructs = &self.parse.constructs;
-                    if !constructs.label_end
-                        || !constructs.label_start_link && !constructs.label_start_footnote
-                    {
-                        self.no_spelling();
-                    }
-                }
+                WrittenLink::Explicit => {}
             }
         }
-        let text = self.link_label(document, node, image, "](")?;
-        if !image && !self.parse.constructs.label_start_link && !self.footnote_start(document, text)
-        {
-            self.no_spelling();
-        }
+        self.link_label(document, node, image, "](")?;
         self.output.push_str("](");
         self.destination_title(
             start,
@@ -475,27 +403,6 @@ impl State<'_> {
         );
         self.output.push(')');
         Ok(())
-    }
-
-    /// Whether link text written at `text` starts with `^` that reads back as the start of a link,
-    /// without `Constructs::label_start_link`, as `[^` starts a link where no footnote definition
-    /// binds its label.
-    fn footnote_start<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        text: core::ops::Range<usize>,
-    ) -> bool {
-        let constructs = &self.parse.constructs;
-        let Some(label) = self.output[text].strip_prefix('^') else {
-            return false;
-        };
-        constructs.label_start_footnote
-            && !(constructs.footnote_definition
-                && document
-                    .footnote_definition(&crate::util::normalize_identifier::normalize_identifier(
-                        label,
-                    ))
-                    .is_some())
     }
 
     pub(super) fn reference<S: AsRef<str>>(
@@ -563,14 +470,10 @@ impl State<'_> {
         self.container_phrasing(document, node, &info)?;
         // `![^` starts no image, as `[^` reads as a footnote call or text instead, and link text
         // that starts with `^` would read back as a footnote call where a definition binds it,
-        // in a dialect with footnote calls and definitions (#215). Without
-        // `Constructs::label_start_link`, only `[^` starts a link, one that no definition binds,
-        // so it is not escaped there.
+        // in a dialect with footnote calls and definitions (#215).
         let constructs = &self.parse.constructs;
         let footnotes = constructs.label_start_footnote && constructs.footnote_definition;
-        if (image || footnotes && constructs.label_start_link)
-            && self.output[text_start..].starts_with('^')
-        {
+        if (image || footnotes) && self.output[text_start..].starts_with('^') {
             self.escape_at(text_start);
         }
         self.exit();
@@ -666,10 +569,9 @@ impl State<'_> {
                     !excluded(marker, code) && next.is_none_or(|next| next & !bit(marker) != 0)
                 })
             };
-            // Where every bullet is ruled out with the code indented, the code is fenced, where
-            // the options read fences, and otherwise no spelling reads back.
+            // Where every bullet is ruled out with the code indented, fence the code.
             let chosen = choose(true).or_else(|| {
-                let chosen = choose(false).filter(|_| self.parse.constructs.code_fenced);
+                let chosen = choose(false);
                 fenced = chosen.is_some();
                 chosen
             });
@@ -709,15 +611,12 @@ impl State<'_> {
 
     /// Whether list `list` has an item that starts with a thematic break, and the first lines
     /// of its items that a bullet before them could make a thematic break: a line of code
-    /// written indented, and, where no character can be escaped, a line of text. Each is with
-    /// whether it is in the first item.
+    /// written indented, with whether it is in the first item.
     fn marker_lines<'d, S: AsRef<str>>(
         &self,
         document: &'d Document<S>,
         list: NodeId,
     ) -> (bool, Vec<(bool, &'d str, bool)>) {
-        let literal = self.literal();
-        let plain = !literal.backslash && !literal.reference;
         let mut has_rule = false;
         let mut lines = Vec::new();
         // The content model holds only items in a list.
@@ -732,20 +631,6 @@ impl State<'_> {
                     if format_code_as_indented(value, info.is_none(), self) {
                         let line = value.split('\n').next().unwrap_or_default();
                         lines.push((index == 0, line, true));
-                    }
-                }
-                EventKind::Start(Tag::Paragraph { .. })
-                    if plain && item_task(document, child).is_none() =>
-                {
-                    if let Some(EventKind::Text(value)) = document
-                        .node(first)
-                        .unwrap()
-                        .first_child()
-                        .map(|text| &document.node(text).unwrap().kind)
-                    {
-                        let value = value.resolve(document.source()).unwrap();
-                        let line = value.split('\n').next().unwrap_or_default();
-                        lines.push((index == 0, line, false));
                     }
                 }
                 _ => {}
@@ -804,9 +689,9 @@ impl State<'_> {
                         })
                         .fold(0, |set, marker| set | bit(marker))
                 };
-                // A list that has no bullet with its code indented fences it, where it can.
+                // A list that has no bullet with its code indented fences it.
                 let mut set = bullets(true);
-                if set == 0 && self.parse.constructs.code_fenced {
+                if set == 0 {
                     set = bullets(false);
                 }
                 self.bullet_plan.push((id, set));
@@ -877,19 +762,7 @@ impl State<'_> {
         let task_item = self
             .task_item
             .replace((node, item_task.map(|(paragraph, _)| paragraph)));
-        // What the item's first line starts with, for `check_block`.
-        let mut prefix = String::new();
-        if !blank_start {
-            prefix.push_str(&self.output[prefix_start..]);
-            prefix.extend(core::iter::repeat_n(' ', size - prefix_size));
-            if let Some((task, separator)) = task {
-                prefix.push_str(task);
-                prefix.push(separator);
-            }
-        }
-        self.prefixes.push((prefix, " ".repeat(size)));
         let result = self.container_flow(document, node);
-        self.prefixes.pop();
         self.frames.pop();
         result?;
         self.last_item = Some((node, size));
@@ -1012,9 +885,8 @@ impl State<'_> {
     /// with the preferred padding (`preferred_padding`) then the least, and then starting with a
     /// blank line. An empty item has a padding of one, which is not written, and one that starts
     /// with code its preferred padding, after which an indented line is written. One that starts
-    /// with an HTML block with indentation has a padding of one, which the parser reads only
-    /// after 5 columns of whitespace or more (`html_spaces`), or starts with a blank line, as one
-    /// that `item_starts_blank` must. The first item of a list after a paragraph or definition does
+    /// with an indented HTML block starts with a blank line so the padding does not consume
+    /// the indentation. The first item of a list after a paragraph or definition does
     /// not start with a blank line unless it must, as it would not interrupt them, nor a task item,
     /// whose checkbox is on its marker's line.
     pub(super) fn item_plans<S: AsRef<str>>(
@@ -1049,15 +921,6 @@ impl State<'_> {
             EventKind::CodeBlock { .. } => {
                 plans(&mut result, &[preferred], false);
                 return result;
-            }
-            EventKind::Html { value, block: true }
-                if !blank
-                    && value
-                        .resolve(document.source())
-                        .unwrap()
-                        .starts_with([' ', '\t']) =>
-            {
-                plans(&mut result, &[1], false);
             }
             _ if !blank => plans(&mut result, &[preferred, 1, 2, 3, 4], false),
             _ => {}

@@ -1273,76 +1273,17 @@ fn reference_syntax_distinguishes_escaped_brackets_after_backslash_runs() {
     }
 }
 
-/// A code block stores its info string as the parser decoded it with its own options, and the
-/// serializer writes it so the same options read it back exactly (#188): with backslash escapes
-/// where they are read, and otherwise with references, or as it is.
+/// Escapes and character references in fence info are decoded under every preset (#188).
 #[test]
-fn code_info_is_decoded_with_the_parse_options() {
-    let mut references = ParseOptions::default();
-    references.constructs.character_reference = false;
-    let mut escapes = ParseOptions::default();
-    escapes.constructs.character_escape = false;
-    let mut neither = ParseOptions::default();
-    neither.constructs.character_escape = false;
-    neither.constructs.character_reference = false;
-    let default = ParseOptions::default();
-    for (source, options, info, markdown) in [
-        // The table of #188, which main wrote as `x &`, `x *y` and `\&amp;` in the metadata.
-        (
-            "```x &amp;\nv\n```\n",
-            &references,
-            "x &amp;",
-            "```x \\&amp;\nv\n```\n",
-        ),
-        (
-            "```x \\*y\nv\n```\n",
-            &escapes,
-            "x \\*y",
-            "```x \\*y\nv\n```\n",
-        ),
-        (
-            "```\\* &amp; \\*\nv\n```\n",
-            &escapes,
-            "\\* & \\*",
-            "```\\* & \\*\nv\n```\n",
-        ),
-        (
-            "```&amp; y\nv\n```\n",
-            &references,
-            "&amp; y",
-            "```\\&amp; y\nv\n```\n",
-        ),
-        (
-            "```\\~x y\nv\n```\n",
-            &escapes,
-            "\\~x y",
-            "```\\~x y\nv\n```\n",
-        ),
-        (
-            "```\\~&amp; y\nv\n```\n",
-            &references,
-            "~&amp; y",
-            "```~\\&amp; y\nv\n```\n",
-        ),
-        (
-            "```\\~&amp; y\nv\n```\n",
-            &escapes,
-            "\\~& y",
-            "```\\~& y\nv\n```\n",
-        ),
-        (
-            "```\\~&amp; y\nv\n```\n",
-            &neither,
-            "\\~&amp; y",
-            "```\\~&amp; y\nv\n```\n",
-        ),
-        (
-            "```\\~&amp; y\nv\n```\n",
-            &default,
-            "~& y",
-            "```~& y\nv\n```\n",
-        ),
+fn code_info_is_decoded_under_every_preset() {
+    for options in &[
+        ParseOptions::default(),
+        ParseOptions::gfm(),
+        ParseOptions::commonmark(),
     ] {
+        let source = "```\\~&amp; y\nv\n```\n";
+        let info = "~& y";
+        let markdown = "```~& y\nv\n```\n";
         let document = Document::parse(source, options).unwrap();
         let id = document.children(document.root()).next().unwrap();
         let EventKind::CodeBlock {

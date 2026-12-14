@@ -5,7 +5,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{message, to_html, to_html_with_options, Constructs, Options, ParseOptions};
+use base_markdown::{message, to_html};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -203,24 +203,6 @@ fn block_quote() -> Result<(), message::Message> {
         to_html(">     a\n\n>    b"),
         "<blockquote>\n<pre><code>a\n</code></pre>\n</blockquote>\n<blockquote>\n<p>b</p>\n</blockquote>",
         "should support 5 spaces for indented code, not 4"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "> # a\n> b\n> c",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        block_quote: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>&gt; # a\n&gt; b\n&gt; c</p>",
-        "should support turning off block quotes"
     );
 
     assert_eq!(

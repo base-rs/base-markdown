@@ -273,8 +273,6 @@ fn serializes_table_cells_with_escaped_pipes() {
 fn html_block_shapes_record_the_columns_their_first_line_starts_at() {
     use crate::block_parser::HtmlBlockShape;
     let options = ParseOptions::default();
-    let mut unindented = ParseOptions::default();
-    unindented.constructs.code_indented = false;
     // Spaces alone fit every column up to three, and a tab fits only where it is at most three
     // columns wide, to the next multiple of four (#263, #266).
     for (value, residues) in [
@@ -294,10 +292,6 @@ fn html_block_shapes_record_the_columns_their_first_line_starts_at() {
             2 * residues.count_ones() as usize,
             "{:?}",
             value
-        );
-        assert_eq!(
-            HtmlBlockShape::of(value, &unindented).unwrap().residues,
-            0b1111
         );
     }
     assert!(HtmlBlockShape::of("  text", &options).is_none());

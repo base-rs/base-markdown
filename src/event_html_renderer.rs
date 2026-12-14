@@ -710,7 +710,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             }
             EventKind::Start(Tag::Document { .. }) => return Ok(()),
             _ if !self.reach.allows(kind) => return Err(StreamError::InvalidNesting),
-            EventKind::Start(tag) => self.reach.enter(tag, true),
+            EventKind::Start(tag) => self.reach.enter(tag),
             _ => {}
         }
         let fragment = self.fragment && self.stack.len() == 1;

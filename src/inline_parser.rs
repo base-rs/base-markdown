@@ -10,7 +10,7 @@ use crate::util::character_reference::{scan as scan_character_reference, Referen
 use crate::util::normalize_identifier::{
     normalize_identifier_into, normalize_reference_identifier_into,
 };
-use crate::value_builder::{decode_string_with_options, decode_unpadded};
+use crate::value_builder::{decode_string, decode_unpadded};
 use crate::ReferenceKind;
 use alloc::{
     string::{String, ToString},
@@ -434,12 +434,8 @@ impl InlineParser {
                         at += markers.find(&bytes[at..range.end]);
                         self.append(start, at, Kind::Text);
                     }
-                    b'<' if !EXTENSIONS
-                        || options.constructs.autolink
-                        || options.constructs.html_text =>
-                    {
-                        let Some((end, kind)) = angle::<EXTENSIONS>(bytes, at, range.end, options)
-                        else {
+                    b'<' => {
+                        let Some((end, kind)) = angle(bytes, at, range.end, options) else {
                             if fragments.peek().is_some() {
                                 return false;
                             }
@@ -481,23 +477,14 @@ impl InlineParser {
                         at += markers.find(&bytes[at..range.end]);
                         self.append(start, at, Kind::Text);
                     }
-                    b'\\'
-                        if at + 1 < range.end
-                            && (((!EXTENSIONS || options.constructs.character_escape)
-                                && bytes[at + 1].is_ascii_punctuation())
-                                || (self.table && bytes[at + 1] == b'|')) =>
-                    {
+                    b'\\' if at + 1 < range.end && bytes[at + 1].is_ascii_punctuation() => {
                         let text_start = at + 1;
                         at += 2;
                         // The escaped byte and the following ordinary run share one source slice. Stop before syntax candidates so delimiter and bracket nodes remain distinct.
                         at += markers.find(&bytes[at..range.end]);
                         self.append(text_start, at, Kind::EscapedText);
                     }
-                    b'\\'
-                        if (!EXTENSIONS || options.constructs.hard_break_escape)
-                            && at + 1 < range.end
-                            && matches!(bytes[at + 1], b'\r' | b'\n') =>
-                    {
+                    b'\\' if at + 1 < range.end && matches!(bytes[at + 1], b'\r' | b'\n') => {
                         self.append(at, at + 1, Kind::HardBreak);
                         at += 1;
                     }
@@ -511,8 +498,7 @@ impl InlineParser {
                             while spaces > node.start && bytes[spaces - 1] == b' ' {
                                 spaces -= 1;
                             }
-                            let hard = (!EXTENSIONS || options.constructs.hard_break_trailing)
-                                && node.end - spaces >= 2
+                            let hard = node.end - spaces >= 2
                                 && (spaces == node.start || bytes[spaces - 1] != b'\t');
                             while node.end > node.start
                                 && matches!(bytes[node.end - 1], b' ' | b'\t')
@@ -530,7 +516,7 @@ impl InlineParser {
                             at += 1;
                         }
                     }
-                    b'&' if !EXTENSIONS || options.constructs.character_reference => {
+                    b'&' => {
                         if let Some((end, value)) = scan_character_reference(source, at, range.end)
                         {
                             let kind = match value {
@@ -544,7 +530,7 @@ impl InlineParser {
                             at += 1;
                         }
                     }
-                    b'`' if !EXTENSIONS || options.constructs.code_text => {
+                    b'`' => {
                         while at < range.end && bytes[at] == b'`' {
                             at += 1;
                         }
@@ -580,8 +566,7 @@ impl InlineParser {
                         }
                     }
                     marker
-                        if ((!EXTENSIONS || options.constructs.attention)
-                            && matches!(marker, b'*' | b'_'))
+                        if matches!(marker, b'*' | b'_')
                             || (EXTENSIONS
                                 && marker == b'~'
                                 && options.constructs.strikethrough) =>
@@ -618,7 +603,7 @@ impl InlineParser {
                         let footnote = EXTENSIONS
                             && options.constructs.label_start_footnote
                             && bytes.get(footnote_start..footnote_start + 2) == Some(b"[^");
-                        if footnote && options.constructs.label_end {
+                        if footnote {
                             if let Some((end, label)) =
                                 label(bytes, footnote_start + 1, range.end, |at| {
                                     self.column(original_source, at)
@@ -646,17 +631,7 @@ impl InlineParser {
                                 return false;
                             }
                         }
-                        if (image
-                            && ((EXTENSIONS && !options.constructs.label_start_image)
-                                || (EXTENSIONS
-                                    && options.constructs.label_start_footnote
-                                    && bytes.get(at + 2) == Some(&b'^'))
-                                || bytes.get(at + 1) != Some(&b'[')))
-                            || (!image
-                                && EXTENSIONS
-                                && !options.constructs.label_start_link
-                                && !footnote)
-                        {
+                        if image && (footnote || bytes.get(at + 1) != Some(&b'[')) {
                             at += 1;
                             at += markers.find(&bytes[at..range.end]);
                             self.append(start, at, Kind::Text);
@@ -664,11 +639,6 @@ impl InlineParser {
                         }
                         at += 1 + usize::from(image);
                         let node = self.append(start, at, Kind::Text);
-                        // Without a label end no opener closes, so none is pending: it neither
-                        // waits for a `]` nor keeps a literal autolink from starting.
-                        if EXTENSIONS && !options.constructs.label_end {
-                            continue;
-                        }
                         if REFERENCES {
                             if let Some(parent) = self.brackets.last_mut() {
                                 // An unescaped nested bracket cannot occur in a definition label. Mark its parent now instead of rescanning nested labels at every close.
@@ -682,7 +652,7 @@ impl InlineParser {
                             label: true,
                         });
                     }
-                    b']' if !EXTENSIONS || options.constructs.label_end => {
+                    b']' => {
                         at += 1;
                         let Some(bracket) = self.brackets.pop() else {
                             self.append(start, at, Kind::Text);
@@ -949,32 +919,22 @@ impl InlineParser {
         Text::from(value)
     }
 
-    fn decoded(
-        &self,
-        source: &str,
-        range: Range<usize>,
-        options: &crate::ParseOptions,
-    ) -> Text<'static> {
-        match decode_string_with_options(source, range, options) {
+    fn decoded(&self, source: &str, range: Range<usize>) -> Text<'static> {
+        match decode_string(source, range) {
             Text::Source(range) => self.text(source, range),
             value => value,
         }
     }
 
     fn html_text(&self, source: &str, range: Range<usize>) -> Text<'static> {
-        match decode_unpadded(source, range, None) {
+        match decode_unpadded(source, range, false) {
             Text::Source(range) => self.text(source, range),
             value => value,
         }
     }
 
-    fn title(
-        &self,
-        source: &str,
-        range: Range<usize>,
-        options: &crate::ParseOptions,
-    ) -> Text<'static> {
-        match decode_unpadded(source, range, Some(options)) {
+    fn title(&self, source: &str, range: Range<usize>) -> Text<'static> {
+        match decode_unpadded(source, range, true) {
             Text::Source(range) => self.text(source, range),
             value => value,
         }
@@ -1036,7 +996,6 @@ impl InlineParser {
         &mut self,
         source: &str,
         definitions: &Definitions<'_>,
-        options: &crate::ParseOptions,
     ) -> Option<Event<'static>> {
         let source = if self.normalized {
             &self.logical
@@ -1128,11 +1087,8 @@ impl InlineParser {
                     TagKind::Delete => Tag::Delete,
                     TagKind::Link | TagKind::Image => {
                         let link = &self.links[index];
-                        let destination = self.decoded(source, link.destination.clone(), options);
-                        let title = link
-                            .title
-                            .clone()
-                            .map(|range| self.title(source, range, options));
+                        let destination = self.decoded(source, link.destination.clone());
+                        let title = link.title.clone().map(|range| self.title(source, range));
                         let target = Target::Resource { destination, title };
                         if tag == TagKind::Link {
                             Tag::Link(target)
@@ -1309,27 +1265,22 @@ fn resource(bytes: &[u8], start: usize, end: usize) -> Option<(usize, Link)> {
 
 /// Keep angle recognition shared across the compact parser's inline configurations.
 #[inline(never)]
-fn angle<const CONFIGURED: bool>(
+fn angle(
     bytes: &[u8],
     start: usize,
     limit: usize,
     options: &crate::ParseOptions,
 ) -> Option<(usize, Kind)> {
-    if !CONFIGURED || options.constructs.autolink {
-        if let Some((length, email)) =
-            crate::util::autolink::recognize(bytes[start + 1..limit].iter().copied())
-        {
-            return Some((start + 1 + length, Kind::AngleLink(email)));
-        }
+    if let Some((length, email)) =
+        crate::util::autolink::recognize(bytes[start + 1..limit].iter().copied())
+    {
+        return Some((start + 1 + length, Kind::AngleLink(email)));
     }
-    if !CONFIGURED || options.constructs.html_text {
-        let length = crate::util::html_text::HtmlText::scan(
-            &bytes[start + 1..limit],
-            options.html_tag_namespaces,
-        )?;
-        return Some((start + 1 + length, Kind::Html));
-    }
-    None
+    let length = crate::util::html_text::HtmlText::scan(
+        &bytes[start + 1..limit],
+        options.html_tag_namespaces,
+    )?;
+    Some((start + 1 + length, Kind::Html))
 }
 
 /// Whether a paragraph whose inline fragments are `fragments`, and whose first byte is `[`,

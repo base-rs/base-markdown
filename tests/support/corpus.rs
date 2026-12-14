@@ -7,6 +7,27 @@
 pub struct Random(pub u64);
 
 impl Random {
+    /// Keep the same source documents and extension choices for each seed. The corpus
+    /// originally drew 31 flags per document; slots 0–8 and 16–26 were core constructs.
+    pub fn parse_options(&mut self) -> base_markdown::ParseOptions {
+        let flags: [bool; 31] = std::array::from_fn(|_| self.below(2) == 0);
+        base_markdown::ParseOptions {
+            constructs: base_markdown::Constructs {
+                frontmatter: flags[9],
+                autolink_literal: flags[10],
+                footnote_definition: flags[11],
+                label_start_footnote: flags[12],
+                strikethrough: flags[13],
+                table: flags[14],
+                task_list_item: flags[15],
+            },
+            inline_code_info: flags[27],
+            html_block_blank_lines: flags[28],
+            html_tag_namespaces: flags[29],
+            strikethrough_single_tilde: flags[30],
+        }
+    }
+
     pub fn below(&mut self, bound: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;

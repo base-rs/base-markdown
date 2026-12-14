@@ -500,26 +500,22 @@ fn javascript_like_input_is_ordinary_markdown() {
             "<p>text &lt;Widget title=&quot;demo&quot; /&gt; <em>tail</em></p>",
         ),
     ];
-    for mut options in [Options::default(), Options::gfm()] {
-        for configured in [false, true] {
-            // These inputs contain no angle autolinks; toggling them must preserve output.
-            options.parse.constructs.autolink = !configured;
-            for (source, expected) in cases {
-                assert_eq!(
-                    base_markdown::to_html_with_options(source, &options),
-                    expected
-                );
-                let document = Document::parse(source, &options.parse).unwrap();
-                let mut output = String::new();
-                render_events(
-                    document.source(),
-                    document.events(),
-                    &options.compile,
-                    &mut output,
-                )
-                .unwrap();
-                assert_eq!(output, expected);
-            }
+    for options in [Options::commonmark(), Options::default(), Options::gfm()] {
+        for (source, expected) in cases {
+            assert_eq!(
+                base_markdown::to_html_with_options(source, &options),
+                expected
+            );
+            let document = Document::parse(source, &options.parse).unwrap();
+            let mut output = String::new();
+            render_events(
+                document.source(),
+                document.events(),
+                &options.compile,
+                &mut output,
+            )
+            .unwrap();
+            assert_eq!(output, expected);
         }
     }
 }

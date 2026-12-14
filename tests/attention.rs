@@ -5,8 +5,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Constructs, Document, Options,
-    ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Document, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -825,24 +824,6 @@ fn attention() -> Result<(), message::Message> {
         to_html("__a<http://foo.bar/?q=__>"),
         "<p>__a<a href=\"http://foo.bar/?q=__\">http://foo.bar/?q=__</a></p>",
         "should not end strong emphasis inside autolinks (2)"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "*a*",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        attention: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>*a*</p>",
-        "should support turning off attention"
     );
 
     assert_eq!(

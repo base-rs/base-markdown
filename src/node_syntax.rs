@@ -156,10 +156,8 @@ pub(crate) fn label_fits_anywhere(label: &str) -> bool {
 /// blank line, no bracket without a backslash before it, and does not end in a backslash that
 /// would escape its closing bracket. When `limited`, it also fits as [`label_fits`] checks: the
 /// parser reads a shortcut or collapsed reference's label, which is its link text, at any size,
-/// and every other one only up to that size. Whether a line of it starts a block depends on the
-/// options it is read with, as each such block can be turned off, so it is not checked here:
-/// [`normalized_label`] gives a label the shape that the Markdown serializer writes so that it
-/// reads back with the default options.
+/// and every other one only up to that size. An edit can introduce a line that would start a
+/// block. [`normalized_label`] indents such lines before serialization.
 pub(crate) fn valid_label(label: &str, limited: bool) -> bool {
     let bytes = label.as_bytes();
     let mut content = false;

@@ -5,7 +5,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -448,24 +448,6 @@ to_html_with_options("<x> a", &danger),
         to_html_with_options("a <?\n?>", &danger),
         "<p>a <?\n?></p>",
         "should support an EOL in an instruction"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "a <x>",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        html_text: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>a &lt;x&gt;</p>",
-        "should support turning off html (text)"
     );
 
     assert_eq!(

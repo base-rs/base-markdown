@@ -117,13 +117,12 @@ impl LineStart<'_> {
     pub(crate) fn scan_list_marker_with_indent(
         &mut self,
         indent: usize,
-        thematic: bool,
     ) -> Option<(u8, u64, usize)> {
         let save = self.clone();
         // Callers have already found a nonempty marker candidate.
         let c = self.bytes[self.ix];
         if c == b'-' || c == b'+' || c == b'*' {
-            if thematic && self.ix >= self.min_hrule_offset {
+            if self.ix >= self.min_hrule_offset {
                 // there could be an hrule here
                 if let Err(min_offset) = scan_hrule(&self.bytes[self.ix..]) {
                     self.min_hrule_offset = self.ix + min_offset;

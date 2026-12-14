@@ -81,31 +81,6 @@ fn escaped_punctuation_bounds_email_postprocessing_without_splitting_normal_text
 }
 
 #[test]
-fn footnote_calls_obey_the_independent_label_end_switch() {
-    let source = "note[^x]\n\n[^x]: body";
-    let mut options = Options::gfm();
-    options.parse.constructs.label_end = false;
-    assert!(EventParser::new(source, &options.parse)
-        .all(|event| !matches!(event.unwrap().kind, EventKind::FootnoteReference { .. })));
-}
-
-#[test]
-fn unresolved_footnote_openers_keep_link_fallback_when_ordinary_links_are_disabled() {
-    let mut options = Options::gfm();
-    options.parse.constructs.label_start_link = false;
-    options.parse.constructs.footnote_definition = false;
-    for (source, expected) in [
-        ("[^n](url)", "<p><a href=\"url\">^n</a></p>"),
-        ("![^n](url)", "<p>!<a href=\"url\">^n</a></p>"),
-        ("[^n]\n\n[^n]: /note", "<p><a href=\"/note\">^n</a></p>\n"),
-        ("![^n]\n\n[^n]: /note", "<p>!<a href=\"/note\">^n</a></p>\n"),
-        ("[n](url)", "<p>[n](url)</p>"),
-    ] {
-        assert_paths(source, &options, expected);
-    }
-}
-
-#[test]
 fn normalized_titles_decode_entities_and_escapes_after_indentation_is_removed() {
     assert_paths(
         "[a](url \"\n  a&amp;b\\*c\")",
@@ -165,9 +140,8 @@ fn task_markers_accept_authored_crlf_and_incomplete_markers_remain_literal() {
 }
 
 #[test]
-fn table_pipe_quoting_remains_active_when_character_escapes_are_disabled() {
-    let mut options = Options::gfm();
-    options.parse.constructs.character_escape = false;
+fn table_pipe_quoting_in_inline_text() {
+    let options = Options::gfm();
     assert_paths(
         "| a\\|b |\n| --- |",
         &options,
