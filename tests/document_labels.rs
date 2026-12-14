@@ -210,6 +210,9 @@ fn labels_parsed_with_any_options_are_valid() {
     let mut off = ParseOptions::default();
     off.constructs.strikethrough = base_markdown::Strikethrough::Off;
     options.insert(6, off);
+    let mut off = ParseOptions::default();
+    off.constructs.inline_code_info = false;
+    options.push(off);
     let mut seen = 0;
     for (index, options) in options.iter().enumerate() {
         for source in sources(450, 0x9e37_79b9_7f4a_7c15 ^ index as u64) {

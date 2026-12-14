@@ -9,9 +9,9 @@ use base_markdown::{
     markdown::to_markdown_node,
     normalize_markdown, render_events,
     stream::{Event, EventKind, Reference, StreamError, Tag, TagKind, Target, Text},
-    to_html_with_options, to_markdown, to_markdown_with_options, CompileOptions, Document,
-    FootnotePolicy, InsertOptions, LineWrapping, MarkdownOptions, NodeId, NodeSyntax, Options,
-    ParseOptions, ReferenceKind,
+    to_html_with_options, to_markdown, to_markdown_with_options, CompileOptions, Constructs,
+    Document, FootnotePolicy, InsertOptions, LineWrapping, MarkdownOptions, NodeId, NodeSyntax,
+    Options, ParseOptions, ReferenceKind,
 };
 use regex::Regex;
 use support::corpus::{self, Random};
@@ -893,7 +893,10 @@ fn clause_1_2_parsed_values_are_valid() {
             ..ParseOptions::default()
         },
         ParseOptions {
-            inline_code_info: true,
+            constructs: Constructs {
+                inline_code_info: false,
+                ..Constructs::default()
+            },
             ..ParseOptions::default()
         },
         {
@@ -1008,7 +1011,10 @@ fn clause_1_4_values_are_source_ranges_with_lf_line_endings() {
 /// namespaced tags.
 fn permissive() -> ParseOptions {
     ParseOptions {
-        inline_code_info: true,
+        constructs: Constructs {
+            inline_code_info: true,
+            ..Constructs::default()
+        },
         html_tag_namespaces: true,
         ..ParseOptions::default()
     }
@@ -1038,7 +1044,9 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         ("a[^1]\n\n[^1]: b\n", permissive(), |o| {
             o.constructs.footnote = false
         }),
-        ("c:`a`\n", permissive(), |o| o.inline_code_info = false),
+        ("c:`a`\n", permissive(), |o| {
+            o.constructs.inline_code_info = false
+        }),
         ("<a:b>\n", permissive(), |o| o.html_tag_namespaces = false),
         ("a <a:b>\n", permissive(), |o| o.html_tag_namespaces = false),
         // Blank lines in a block of kind 6 or 7.

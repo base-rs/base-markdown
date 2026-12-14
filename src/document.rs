@@ -99,7 +99,7 @@ impl AstBuilder {
     /// Create an empty builder of a document with `options`, which it records as
     /// [`Document::parse_options`]: each event must be one that a parse with them could produce,
     /// so a construct that they turn off, or a value only other options read, such as an inline
-    /// code language without [`ParseOptions::inline_code_info`][crate::ParseOptions::inline_code_info],
+    /// code language without [`Constructs::inline_code_info`][crate::Constructs::inline_code_info],
     /// is rejected. Give the options the events were parsed with.
     pub fn with_options(options: crate::ParseOptions) -> Self {
         Self {

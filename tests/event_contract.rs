@@ -297,16 +297,8 @@ fn paragraph(kind: EventKind<'static>) -> Vec<Result<Event<'static>, StreamError
     ])
 }
 
-/// The default options, with inline code languages.
-fn code_info() -> ParseOptions {
-    ParseOptions {
-        inline_code_info: true,
-        ..ParseOptions::default()
-    }
-}
-
 fn build(source: &str, kind: EventKind<'static>) -> Result<(), StreamError> {
-    let mut builder = AstBuilder::with_options(code_info());
+    let mut builder = AstBuilder::new();
     builder.consume(&mut paragraph(kind).into_iter(), usize::MAX)?;
     builder.finish(source).map(drop)
 }
@@ -317,14 +309,14 @@ fn build(source: &str, kind: EventKind<'static>) -> Result<(), StreamError> {
 fn inline_code_languages_outside_the_prefix_grammar_are_rejected() {
     let options = Options::default();
     // Options without inline code languages read none, valid or not.
-    let mut ast = Document::parse("`x`", &options.parse).unwrap();
+    let mut ast = Document::parse("`x`", &ParseOptions::gfm()).unwrap();
     let paragraph_id = ast.node(ast.root()).unwrap().first_child().unwrap();
     let text = ast.node(paragraph_id).unwrap().first_child().unwrap();
     assert!(matches!(
         ast.set_kind(text, code("rust")),
         Err(StreamError::InvalidValue)
     ));
-    let mut ast = Document::parse("`x`", &code_info()).unwrap();
+    let mut ast = Document::parse("`x`", &ParseOptions::default()).unwrap();
     let paragraph_id = ast.node(ast.root()).unwrap().first_child().unwrap();
     let text = ast.node(paragraph_id).unwrap().first_child().unwrap();
     let invalid = |result: Result<(), StreamError>| {
@@ -349,7 +341,7 @@ fn inline_code_languages_outside_the_prefix_grammar_are_rejected() {
                 &mut String::new(),
             ));
             // A literal or owned language is checked as it is consumed.
-            let mut builder = AstBuilder::with_options(code_info());
+            let mut builder = AstBuilder::new();
             invalid(
                 builder
                     .consume(&mut paragraph(kind).into_iter(), usize::MAX)
@@ -666,7 +658,7 @@ fn writer_failures_propagate_from_every_output_position() {
     ];
     for (heading_ids, checkable) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut options = Options::gfm();
-        options.parse.inline_code_info = true;
+        options.parse.constructs.inline_code_info = true;
         options.compile.heading_ids = heading_ids;
         options.compile.task_list_item_checkable = checkable;
         options.compile.allow_dangerous_html = true;
@@ -936,7 +928,7 @@ fn custom_phrasing_inside_images_contributes_only_alt_text() {
 #[test]
 fn extensions_and_unclosed_container_fences_keep_their_boundaries() {
     let mut options = Options::gfm();
-    options.parse.inline_code_info = true;
+    options.parse.constructs.inline_code_info = true;
     options.parse.constructs.frontmatter = true;
     for source in [
         "> ```\r> a",

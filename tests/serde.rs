@@ -258,13 +258,16 @@ fn invalid_serialized_arena_links_ranges_and_metadata_are_rejected() {
     let mut valid = base.clone();
     valid["nodes"][text]["kind"] =
         json!({"Code":{"value":{"Value":"v"},"language":{"Value":"c++"}}});
-    assert!(serde_json::from_value::<Document>(valid.clone()).is_err());
-    valid["options"]["inlineCodeInfo"] = json!(true);
     let document = serde_json::from_value::<Document>(valid.clone()).unwrap();
-    assert!(document.parse_options().inline_code_info);
-    // Without options, a document is valid under the default ones.
+    assert!(document.parse_options().constructs.inline_code_info);
+    valid["options"]["constructs"]["inlineCodeInfo"] = json!(false);
+    assert!(serde_json::from_value::<Document>(valid.clone()).is_err());
+    // The setting is a construct: the old key outside `constructs` is ignored, as unknown keys are.
+    valid["options"]["inlineCodeInfo"] = json!(true);
+    assert!(serde_json::from_value::<Document>(valid.clone()).is_err());
+    // Without options, a document is valid under the default ones, which read a language.
     valid.as_object_mut().unwrap().remove("options");
-    assert!(serde_json::from_value::<Document>(valid).is_err());
+    serde_json::from_value::<Document>(valid).unwrap();
     let mut plain = base.clone();
     plain.as_object_mut().unwrap().remove("options");
     let document = serde_json::from_value::<Document>(plain).unwrap();

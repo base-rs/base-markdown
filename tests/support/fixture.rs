@@ -264,14 +264,10 @@ impl Node {
             _ => None,
         }
     }
-    /// The tree as a document, under the default options with inline code languages, which a
-    /// fixture can hold.
+    /// The tree as a document, under the default options, which read the inline code languages
+    /// that a fixture can hold.
     pub fn document(&self) -> Document {
-        let options = ParseOptions {
-            inline_code_info: true,
-            ..ParseOptions::default()
-        };
-        let mut document = Document::parse(String::new(), &options).unwrap();
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         let root = document.root();
         if matches!(self, Self::Root(_) | Self::Fragment(_)) {
             let children = self.children().unwrap();

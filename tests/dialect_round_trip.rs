@@ -166,7 +166,6 @@ fn describe(options: &ParseOptions) -> String {
         })
         .collect();
     for (name, on) in [
-        ("inline_code_info", options.inline_code_info),
         ("html_block_blank_lines", options.html_block_blank_lines),
         ("html_tag_namespaces", options.html_tag_namespaces),
     ] {

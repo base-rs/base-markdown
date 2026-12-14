@@ -24,10 +24,10 @@ impl Random {
                     (true, false) => base_markdown::Strikethrough::Double,
                     (true, true) => base_markdown::Strikethrough::SingleOrDouble,
                 },
+                inline_code_info: flags[27],
                 table: flags[14],
                 task_list_item: flags[15],
             },
-            inline_code_info: flags[27],
             html_block_blank_lines: flags[28],
             html_tag_namespaces: flags[29],
         }
@@ -123,6 +123,57 @@ pub const EDGE_BLOCK: &[&str] = &["# ", "| ", "- ", "> "];
 pub const STRIKE: &[&str] = &[
     "~", "~", "~~", "~~", "~~~", "a", "b", "5", " ", " ", "*", "_", "(", ")", ".", "\\~", "del",
     "\n", "&#x20;", "[t](u)", "`~`",
+];
+
+/// Attention markers, literal autolinks, inline code with and without a language, and the
+/// characters that decide where a literal or a language starts and ends, under the default
+/// options, which read languages: emails before `_` and references, literals that attention
+/// closes before a language, what may come before them, such as `\`, `/` and `é`, and emails
+/// that start with or hold `_`, which attention next to them could join.
+pub const LANGUAGE: &[&str] = &[
+    "*",
+    "**",
+    "~~",
+    "_",
+    "__",
+    "*",
+    "**",
+    "~~",
+    "www.a.b",
+    "WWW.a.b",
+    "https://a.b",
+    "http://a.b/c",
+    "a@b.c",
+    "mailto:a@b.c",
+    "xmpp:a@b.c/r",
+    "www.a.b/(x)",
+    "_a@b.c",
+    "a._b@c.d",
+    "https://a.b/c_",
+    "www.a.b_",
+    "k:`c`",
+    "rust:`v`",
+    "x-y:``c``",
+    "www.d:`e`",
+    "`c`",
+    "x",
+    " ",
+    "(",
+    ")",
+    "[",
+    "]",
+    ".",
+    "!",
+    "\\",
+    "\\\\",
+    "é",
+    "/",
+    "&#x61;",
+    "a",
+    "_",
+    ":",
+    "-",
+    "\n",
 ];
 
 /// Block starts, list and task markers, definitions and footnotes, which make copies, and blank lines, for the block shapes that normalizing rewrites.
@@ -313,6 +364,11 @@ pub fn edge(random: &mut Random) -> String {
 /// Tilde runs among letters, attention, escapes, code and links.
 pub fn strike(random: &mut Random) -> String {
     random.concatenate(STRIKE, 10)
+}
+
+/// Attention, literals and languages, of one to eight pieces.
+pub fn language(random: &mut Random) -> String {
+    random.concatenate(LANGUAGE, 8)
 }
 
 /// Block structure of one to fourteen pieces.

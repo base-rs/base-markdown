@@ -29,7 +29,7 @@ fn options(changes: &[&str]) -> ParseOptions {
             "footnote" => constructs.footnote = on,
             "table" => constructs.table = on,
             "html_block_blank_lines" => options.html_block_blank_lines = on,
-            "inline_code_info" => options.inline_code_info = on,
+            "inline_code_info" => constructs.inline_code_info = on,
             _ => panic!("unknown option {}", name),
         }
     }
@@ -102,22 +102,257 @@ fn caret_link_text() {
     ]);
 }
 
-/// With `ParseOptions::inline_code_info`, a `:` after language characters before code is
-/// escaped, so the characters are not read as its language (#180), and attention next to a
-/// language is written with a marker that keeps it whole (#185).
+/// With `Constructs::inline_code_info`, which the default options enable, a `:` after language
+/// characters before code is escaped, so the characters are not read as its language (#180),
+/// and attention next to a language is written with a marker that keeps it whole (#185).
 #[test]
 fn inline_code_info() {
     check(&[
-        (&[], "a\\_b:`c`", "a_b:`c`\n"),
-        (&["inline_code_info"], "a\\_b:`c`", "a_b\\:`c`\n"),
-        (&["inline_code_info"], "- a\\_b:`c`", "- a_b\\:`c`\n"),
-        (
-            &["inline_code_info"],
-            "- [ ] a\\_b:`c`",
-            "- [ ] a_b\\:`c`\n",
-        ),
-        (&["inline_code_info"], "_a_**a**x:`v`", "_a_**a**x:`v`\n"),
+        (&["!inline_code_info"], "a\\_b:`c`", "a_b:`c`\n"),
+        (&[], "a\\_b:`c`", "a_b\\:`c`\n"),
+        (&[], "- a\\_b:`c`", "- a_b\\:`c`\n"),
+        (&[], "- [ ] a\\_b:`c`", "- [ ] a_b\\:`c`\n"),
+        (&[], "_a_**a**x:`v`", "_a_**a**x:`v`\n"),
+        // A literal autolink ends before a language, so one that starts with `www.` is written as
+        // it is, wherever a literal could start before it.
+        (&[], "www.a:`c`", "www.a:`c`\n"),
+        (&[], "[www.a:`c`", "\\[www.a:`c`\n"),
+        (&[], "[WWW.a:`c`", "\\[WWW.a:`c`\n"),
+        (&[], "&#126;www.a:`c`", "\\~www.a:`c`\n"),
+        (&[], "a&#x20;www.a:`c`", "a www.a:`c`\n"),
+        (&[], "&#x28;www.a:`c`", "(www.a:`c`\n"),
+        (&[], "a&#x2A;www.a:`c`", "a\\*www.a:`c`\n"),
+        (&[], "a&#xA;www.a:`c`", "a\nwww.a:`c`\n"),
+        (&[], "x~)\\.[www.a.b:`c~d`", "x\\~).\\[www.a.b:`c~d`\n"),
     ]);
+}
+
+/// A literal link that only closing emphasis, strong or strikethrough separates from code with a
+/// language is written bare, its only spelling: its runs cannot close after `)` or `>` before the
+/// language. The literal ends before the runs, which are trailing punctuation, and before the
+/// language (#185). A letter before a scheme or email is written as a reference, which the literal
+/// does not take, and so is a character after which an email does not start, or would start
+/// earlier, as `\\`, `/`, `_` or `@`, while it starts after `é`; elsewhere the link keeps its
+/// explicit form.
+#[test]
+fn literal_in_attention_before_a_language() {
+    check(&[
+        (&[], "*www.a.b*k:`c`", "*www.a.b*k:`c`\n"),
+        (&[], "**www.a.b**k:`c`", "**www.a.b**k:`c`\n"),
+        (&[], "~~www.a.b~~k:`c`", "~~www.a.b~~k:`c`\n"),
+        (&[], "***www.a.b***k:`c`", "***www.a.b***k:`c`\n"),
+        (&[], "*https://a.b*k:`c`", "*https://a.b*k:`c`\n"),
+        (&[], "*x www.a.b*k:`c`", "*x www.a.b*k:`c`\n"),
+        (&[], "*a@b.c*k:`c`", "*a@b.c*k:`c`\n"),
+        (&[], "*x mailto:a@b.c*k:`c`", "*x mailto:a@b.c*k:`c`\n"),
+        (&[], "*x:xmpp:a@b.c/r*k:`c`", "*x:xmpp:a@b.c/r*k:`c`\n"),
+        (&[], "*x(www.a.b*k:`c`", "*x(www.a.b*k:`c`\n"),
+        (&[], "*x\nwww.a.b*k:`c`", "*x\nwww.a.b*k:`c`\n"),
+        (&[], "~~-https://a.b~~k:`c`", "~~-https://a.b~~k:`c`\n"),
+        (
+            &[],
+            "~~__http://a.b/c~~k:`c`",
+            "~~\\_\\_http://a.b/c~~k:`c`\n",
+        ),
+        (&[], "*`c`a@b.c*k:`c`", "*`c`a@b.c*k:`c`\n"),
+        (&[], "*<b>www.a.b*k:`c`", "*<b>www.a.b*k:`c`\n"),
+        (
+            &[],
+            "*~~&#x61;https://a.b*k:`c`",
+            "*\\~\\~&#x61;https://a.b*k:`c`\n",
+        ),
+        (&[], "~~*a*https://a.b~~k:`c`", "~~*a*https://a.b~~k:`c`\n"),
+        (&[], "~~*a*b@c.d~~k:`c`", "~~*a*b@c.d~~k:`c`\n"),
+        (&[], "~~*a*www.a.b~~k:`c`", "~~*a*www.a.b~~k:`c`\n"),
+        (
+            &[],
+            "*[^1]www.a.b*k:`c`\n\n[^1]: n",
+            "*[^1]www.a.b*k:`c`\n\n[^1]: n\n",
+        ),
+        (&[], "*<b>https://a.b*k:`c`", "*<b>https://a.b*k:`c`\n"),
+        (
+            &[],
+            "*![i](u)https://a.b*k:`c`",
+            "*![i](u)https://a.b*k:`c`\n",
+        ),
+        (&[], "*[a](u)b@c.d*k:`c`", "*[a](u)b@c.d*k:`c`\n"),
+        (&[], "*x&#x61;b@c.d*k:`c`", "*x&#x61;b@c.d*k:`c`\n"),
+        (
+            &[],
+            "*x&#x61;mailto:b@c.d*k:`c`",
+            "*x&#x61;mailto:b@c.d*k:`c`\n",
+        ),
+        (&[], "*x  \nhttps://a.b*k:`c`", "*x\\\nhttps://a.b*k:`c`\n"),
+        (&[], "*:WWW.a.ba@b.c*k:`c`", "*:WWW.a.ba@b.c*k:`c`\n"),
+        (&[], "a *:WWW.a.ba@b.c*k:`c`", "a *:WWW.a.ba@b.c*k:`c`\n"),
+        (
+            &[],
+            "*x&#x61;WWW.a.ba@b.c*k:`c`",
+            "*x&#x61;WWW.a.ba@b.c*k:`c`\n",
+        ),
+        (&[], "*`c`www.a.ba@b.c*k:`c`", "*`c`www.a.ba@b.c*k:`c`\n"),
+        (&[], "*!www.a@b.cd*k:`c`", "*!www.a@b.cd*k:`c`\n"),
+        (&[], "*x:a@b.c*k:`c`", "*x:a@b.c*k:`c`\n"),
+        (
+            &[],
+            "*mailto&#x3A;a@b.c*k:`c`",
+            "*mailto&#x3A;a@b.c*k:`c`\n",
+        ),
+        (&[], "*éa@b.c*k:`c`", "*éa@b.c*k:`c`\n"),
+        (&[], "*\\\\a@b.c*k:`c`", "*&#x5C;a@b.c*k:`c`\n"),
+        (&[], "*\\/a@b.c*k:`c`", "*&#x2F;a@b.c*k:`c`\n"),
+        (&[], "*x\\_a@b.c*k:`c`", "*x&#x5F;a@b.c*k:`c`\n"),
+        (&[], "*x.a&#x2E;a@b.c*k:`c`", "*x.a&#x2E;a@b.c*k:`c`\n"),
+        (&[], "**a@b.c__a@b.c**k:`c`", "**a&#x40;b.c__a@b.c**k:`c`\n"),
+        (&[], "*\\\\https://a.b*k:`c`", "*\\https://a.b*k:`c`\n"),
+        (&[], "*éhttps://a.b*k:`c`", "*éhttps://a.b*k:`c`\n"),
+        // A `www.` literal whose text holds an `@` keeps the `_` before it.
+        (
+            &[],
+            "*x__WWW.a.ba@b.c*rust:`v`",
+            "*x__WWW.a.ba@b.c*rust:`v`\n",
+        ),
+        (
+            &[],
+            "*www.a.b* k:`c`",
+            "*[www.a.b](https://www.a.b)* k:`c`\n",
+        ),
+    ]);
+}
+
+/// Literals are escaped in text as written, after the edits at its end: before a language, a
+/// letter is written as a reference and the `_` before it escaped, which ends a domain that the
+/// `_` kept from being one, so `a@b.c_` before `&#x61;` would read back as an email.
+#[test]
+fn literals_after_edits_before_a_language() {
+    check(&[
+        (&[], "a@b.c_&#x61;rust:`v`", "a\\@b.c\\_&#x61;rust:`v`\n"),
+        (
+            &[],
+            "x.a@b.ca_&#x61;rust:`v`",
+            "x.a\\@b.ca\\_&#x61;rust:`v`\n",
+        ),
+        (
+            &[],
+            "mailto:a@b.c__&#x61;www.d:`e`",
+            "mailto:a\\@b.c\\_\\_&#x61;www.d:`e`\n",
+        ),
+        (
+            &[],
+            "xmpp:a@b.c/r_&#x61;rust:`v`",
+            "xmpp:a\\@b.c/r\\_&#x61;rust:`v`\n",
+        ),
+        (
+            &[],
+            "x-y:``c``mailto:a@b.cWWW.a.b_&#x61;x-y:``c``",
+            "x-y:`c`mailto:a\\@b.cWWW.a.b\\_&#x61;x-y:`c`\n",
+        ),
+        (
+            &[],
+            "a@b.c_&#x61;rust:`v`.a@b.c",
+            "a\\@b.c\\_&#x61;rust:`v`<.a@b.c>\n",
+        ),
+        (&[], "www.a.b_&#x61;rust:`v`", "www.a.b_&#x61;rust:`v`\n"),
+    ]);
+}
+
+/// An email written bare holds its `_` as text, which the parser reads as delimiters before it
+/// finds emails, unless it is between letters or digits: a `_` run next to one would join its
+/// first `_`, and a `_` run open around it, or one later that can open and close, could close at
+/// one. Between whitespace, such an email is written `<…>`; before a language, where it is the last
+/// child of attention, no `_` run is written next to or around it, and where only such a run would
+/// do, it has no spelling. A `www.` or scheme literal is read before attention, so its `_` is not
+/// a delimiter, and a literal never ends in a marker, which is trailing punctuation.
+#[test]
+fn email_with_underscore_in_attention() {
+    check(&[
+        (&[], "*_a@b.c*k:`c`", "*_a@b.c*k:`c`\n"),
+        (&[], "~~_a@b.c~~k:`c`", "~~_a@b.c~~k:`c`\n"),
+        (&[], "**x _a@b.c**k:`c`", "**x _a@b.c**k:`c`\n"),
+        (&[], "*x a._b@c.d*k:`c`", "*x a._b@c.d*k:`c`\n"),
+        (&[], "_a@b.c", "<_a@b.c>\n"),
+        (&[], "x a_b@c.d y", "x a_b@c.d y\n"),
+        // The `_` of the first email, written bare, would open emphasis that the run after `a.`,
+        // which can open and close, closes.
+        (
+            &[],
+            "a._b@c.d\n/a._b@c.dxmpp:a@b.c/ra._b@c.d__[",
+            "<a._b@c.d>\n/a.*<b@c.dxmpp>:<a@b.c>/ra._<b@c.d>_*\\[\n",
+        ),
+    ]);
+    let underscore = MarkdownOptions {
+        emphasis: '_',
+        strong: '_',
+        ..MarkdownOptions::default()
+    };
+    check_with(
+        &underscore,
+        &[
+            (&[], "*x _a@b.c y*", "_x <_a@b.c> y_\n"),
+            (&[], "*x mailto:_a@b.c y*", "_x <mailto:_a@b.c> y_\n"),
+            (&[], "*x a_b@c.d y*", "_x a_b@c.d y_\n"),
+            (&[], "*x https://a.b/_c y*", "_x https://a.b/_c y_\n"),
+        ],
+    );
+    // The inner emphasis cannot close with `_` before the email, nor with `*` after a run of two,
+    // and the outer one cannot close with `_` before the language.
+    let mut document =
+        Document::<String>::parse(String::from("***)*_a@b.c*k:`c`"), &ParseOptions::default())
+            .unwrap();
+    document.normalize();
+    assert!(unwritable(&document));
+}
+
+/// Code whose language starts with `www.` round trips wherever an edit puts it: a literal
+/// autolink ends before a language (#180).
+#[test]
+fn www_language_in_edited_trees() {
+    for (before, emphasis, expected) in [
+        (None, false, "www.a:`c`\n"),
+        (Some(" "), false, "&#x20;www.a:`c`\n"),
+        (Some("x "), false, "x www.a:`c`\n"),
+        (Some("("), false, "(www.a:`c`\n"),
+        (None, true, "*www.a:`c`*\n"),
+        (Some("x "), true, "x *www.a:`c`*\n"),
+    ] {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let paragraph = document
+            .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+            .unwrap();
+        if let Some(text) = before {
+            document
+                .append_child(paragraph, EventKind::Text(Text::from(String::from(text))))
+                .unwrap();
+        }
+        let parent = if emphasis {
+            document
+                .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+                .unwrap()
+        } else {
+            paragraph
+        };
+        document
+            .append_child(
+                parent,
+                EventKind::Code {
+                    value: Text::Literal("c"),
+                    language: Some(Text::Literal("www.a")),
+                },
+            )
+            .unwrap();
+        document.normalize();
+        assert_eq!(to_markdown(&document).unwrap(), expected, "{:?}", before);
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?} {} does not round trip",
+            before,
+            emphasis
+        );
+    }
 }
 
 /// With `ParseOptions::html_block_blank_lines`, an HTML block of kind 6 or 7 holds the blank
@@ -192,7 +427,8 @@ fn tables() {
 /// options prefer (#185).
 #[test]
 fn attention_next_to_a_language() {
-    let options = options(&["inline_code_info"]);
+    // The default options read languages.
+    let options = ParseOptions::default();
     let markdown = MarkdownOptions {
         emphasis: '_',
         ..MarkdownOptions::default()
@@ -602,22 +838,24 @@ fn unclosed_html_blocks() {
     }
 }
 
-/// Emphasis that ends in punctuation before code with a language has no spelling where
-/// `inline_code_info` reads the language: `*` cannot close before the language, and `_` would
-/// join it (#185).
+/// Emphasis, strong or strikethrough whose closing sequence follows punctuation before code with a
+/// language has no spelling where `inline_code_info` reads the language, as the default options
+/// do: `*` and `~~` cannot close before the language, and `_` would join it (#185). The parser
+/// reads no such node, so the text is edited to end in punctuation.
 #[test]
-fn emphasis_before_a_language() {
-    let names = &["inline_code_info"];
-    let mut document =
-        Document::<String>::parse(String::from("*a*rust:`v`"), &options(names)).unwrap();
-    let text = document
-        .descendants(document.root())
-        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
-        .unwrap();
-    document
-        .set_kind(text, EventKind::Text(Text::from(String::from("a."))))
-        .unwrap();
-    assert!(unwritable(&document), "{:?}", names);
+fn closing_sequence_before_a_language() {
+    for source in ["*a*rust:`v`", "**a**rust:`v`", "~~a~~rust:`v`"] {
+        let mut document =
+            Document::<String>::parse(String::from(source), &ParseOptions::default()).unwrap();
+        let text = document
+            .descendants(document.root())
+            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
+            .unwrap();
+        document
+            .set_kind(text, EventKind::Text(Text::from(String::from("a."))))
+            .unwrap();
+        assert!(unwritable(&document), "{:?}", source);
+    }
 }
 
 /// Under `html_block_blank_lines`, an HTML block of kind 6 or 7 takes the blocks after it with the

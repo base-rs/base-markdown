@@ -119,6 +119,55 @@ pub struct Constructs {
     /// assert_eq!(to_html_with_options("~a~ ~~b~~", &options), "<p><del>a</del> <del>b</del></p>");
     /// ```
     pub strikethrough: Strikethrough,
+    /// Inline code language: a language prefix, such as `rust:`, directly
+    /// before inline code.
+    ///
+    /// ```markdown
+    /// > | Call rust:`main()`.
+    ///          ^^^^^^^^^^^^^
+    /// ```
+    ///
+    /// The prefix is removed from the surrounding text and stored as the
+    /// inline code's `language`, and HTML rendering emits a `language-*`
+    /// class. A language is ASCII: it starts with a letter or digit, followed
+    /// by any number of letters, digits, `_`, `-`, `+`, `#` and `.`. It is the
+    /// longest such run that ends at a `:` directly before the opening
+    /// backtick, so `xrust:` names `xrust`; a run that starts with another
+    /// character, such as `-rust:`, is text. As `_` is a language character,
+    /// the prefix can take underscores that would otherwise delimit emphasis:
+    /// ``a-_b_:`x` `` is code in the language `a-_b_`, where without the
+    /// extension `_b_` is emphasis.
+    ///
+    /// The language belongs to the code, so a literal autolink
+    /// ([`Constructs::autolink_literal`]) ends before it: ``www.a.b:`c` `` is
+    /// code in the language `www.a.b`, not a link. Otherwise a literal runs
+    /// across code spans, as on GitHub: ``www.a.b`c` `` is one link, and so
+    /// is ``www.a.b:`c` `` without this extension. A literal left with no
+    /// domain before the language is text: ``https://a.b:`x` `` is `https://`
+    /// and code in the language `a.b`.
+    ///
+    /// This changes how `CommonMark` reads a word, a `:` and code with no space
+    /// before the backtick, such as ``word:`code` ``: without it, `word:` is
+    /// text. A space before the backtick, as in ``word: `code` ``, keeps it
+    /// text. [`Constructs::default`] enables it, and [`Constructs::gfm`] and
+    /// [`Constructs::commonmark`] do not, as GitHub and `CommonMark` read the
+    /// prefix as text.
+    ///
+    /// ```
+    /// use base_markdown::{to_html, to_html_with_options, Options};
+    ///
+    /// assert_eq!(
+    ///     to_html("Call rust:`main()`."),
+    ///     "<p>Call <code class=\"language-rust\">main()</code>.</p>"
+    /// );
+    ///
+    /// // GFM and CommonMark read the prefix as text:
+    /// assert_eq!(
+    ///     to_html_with_options("Call rust:`main()`.", &Options::gfm()),
+    ///     "<p>Call rust:<code>main()</code>.</p>"
+    /// );
+    /// ```
+    pub inline_code_info: bool,
     /// Table.
     ///
     /// ```markdown
@@ -142,13 +191,14 @@ pub struct Constructs {
 impl Default for Constructs {
     /// `CommonMark` with the extensions most documents expect: tables, task
     /// list items, footnotes, strikethrough with two tildes, literal
-    /// autolinks and frontmatter.
+    /// autolinks, frontmatter and inline code languages.
     ///
     /// [`Options`] lists what each preset enables.
     fn default() -> Self {
         Self {
             frontmatter: true,
             strikethrough: Strikethrough::Double,
+            inline_code_info: true,
             ..Self::gfm()
         }
     }
@@ -195,6 +245,7 @@ impl Constructs {
             autolink_literal: false,
             footnote: false,
             strikethrough: Strikethrough::Off,
+            inline_code_info: false,
             table: false,
             task_list_item: false,
         }
@@ -217,6 +268,7 @@ impl Constructs {
             autolink_literal: true,
             footnote: true,
             strikethrough: Strikethrough::SingleOrDouble,
+            inline_code_info: false,
             table: true,
             task_list_item: true,
             frontmatter: false,
@@ -837,25 +889,6 @@ pub struct ParseOptions {
     #[cfg_attr(feature = "serde", serde(default))]
     pub constructs: Constructs,
 
-    /// Whether to parse a language prefix, such as `ruby:`, before inline code.
-    ///
-    /// When enabled, the prefix is removed from the surrounding text and stored as the inline code's `language`, and HTML rendering emits a `language-*` class. A language starts with an ASCII letter or digit, followed by any number of ASCII letters, digits, `_`, `-`, `+`, `#` and `.`, and is the longest such run that ends at the `:` directly before the opening backtick, so `xrust:` names `xrust`; a run that starts with another character, such as `-rust:`, is text. The default is `false`, which retains `CommonMark` behavior.
-    ///
-    /// ```
-    /// use base_markdown::{to_html_with_options, Options, ParseOptions};
-    ///
-    /// let options = Options {
-    ///     parse: ParseOptions { inline_code_info: true, ..ParseOptions::default() },
-    ///     ..Options::default()
-    /// };
-    /// assert_eq!(
-    ///     to_html_with_options("Call rust:`main()`.", &options),
-    ///     "<p>Call <code class=\"language-rust\">main()</code>.</p>"
-    /// );
-    /// ```
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub inline_code_info: bool,
-
     /// Whether indented type 6 and type 7 HTML blocks continue across blank lines when later content keeps a consistent indentation.
     ///
     /// This keeps indented HTML content together instead of ending the block at the first blank line. The default is `false`, which follows `CommonMark`'s blank-line rule.
@@ -872,13 +905,13 @@ pub struct ParseOptions {
 impl Default for ParseOptions {
     /// `CommonMark` with the extensions most documents expect: tables, task
     /// list items, footnotes, strikethrough with two tildes, literal
-    /// autolinks and frontmatter. Single-tilde strikethrough is off.
+    /// autolinks, frontmatter and inline code languages. Single-tilde
+    /// strikethrough is off.
     ///
     /// [`Options`] lists what each preset enables.
     fn default() -> Self {
         Self {
             constructs: Constructs::default(),
-            inline_code_info: false,
             html_block_blank_lines: false,
             html_tag_namespaces: false,
         }
@@ -933,12 +966,15 @@ impl ParseOptions {
 /// | `table`, `task_list_item`, `footnote`, `autolink_literal` | yes | yes | no |
 /// | `strikethrough` | `Double` | `SingleOrDouble` | `Off` |
 /// | `frontmatter` | yes | no | no |
+/// | `inline_code_info` | yes | no | no |
 /// | `CompileOptions::tagfilter` | no | yes | no |
 ///
 /// * [`Options::default`] is what most documents expect: `CommonMark` and
 ///   GFM's tables, task list items, footnotes, strikethrough and literal
-///   autolinks, with frontmatter. Single-tilde strikethrough is off, so
-///   prose such as `~5 min` stays text.
+///   autolinks, with frontmatter and inline code languages. Single-tilde
+///   strikethrough is off, so prose such as `~5 min` stays text, and
+///   ``rust:`main()` `` is code in Rust, where GitHub and `CommonMark` read
+///   `rust:` as text.
 /// * [`Options::gfm`] is GitHub-flavored Markdown, which differs from GitHub
 ///   in the ways it lists.
 /// * [`Options::commonmark`] is strict `CommonMark`, which differs from the

@@ -374,7 +374,8 @@ impl State<'_> {
                 self,
             ) {
                 WrittenLink::Bare(text) => {
-                    // Between boundaries, nothing next to the link can change where it ends.
+                    // Between boundaries, or before closing runs and a language, nothing next to
+                    // the link can change where it ends (`written_link`).
                     self.output.push_str(text);
                     return Ok(());
                 }

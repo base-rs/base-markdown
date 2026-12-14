@@ -852,7 +852,7 @@ fn inline_regions_share_prepared_references_across_options() {
         let mut options = Options::default();
         options.compile.allow_dangerous_html = true;
         options.parse.html_tag_namespaces = extended_options;
-        options.parse.inline_code_info = extended_options;
+        options.parse.constructs.inline_code_info = extended_options;
         assert_eq!(to_html_with_options(source, &options), expected);
         let mut checked = String::new();
         render_events(

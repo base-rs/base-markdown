@@ -227,10 +227,8 @@ fn text() {
 /// is encoded instead of its escape, which would start the run with punctuation (#138).
 #[test]
 fn language_after_text_reads_back_alone() {
-    let options = ParseOptions {
-        inline_code_info: true,
-        ..ParseOptions::default()
-    };
+    // The default options read languages.
+    let options = ParseOptions::default();
     for (before, expected) in [
         ("x ", "x rust:`v`\n"),
         ("x*", "x\\*rust:`v`\n"),

@@ -5,10 +5,15 @@
 
 //! Autolink selection adapted from `mdast-util-to-markdown`.
 use crate::{
-    inline_parser::literal_autolink_prefix,
+    inline_parser::{email_may_follow, literal_autolink_prefix, www_previous},
     markdown::{construct_name::ConstructName, state::State},
     stream::{EventKind, Tag},
-    util::autolink::recognize,
+    util::{
+        attention::sides,
+        autolink::recognize,
+        char::{classify, Kind},
+        scheme::{scheme, SchemeKind},
+    },
     Document, LinkForm, NodeId, NodeSyntax,
 };
 
@@ -28,7 +33,12 @@ pub enum WrittenLink<'a> {
 /// A bare link is written bare only between whitespace or line boundaries, where nothing next to
 /// it can change where it ends, and outside link and image text, where no literal forms.
 /// `after_boundary` says whether the output before the link ends at one. Anywhere else it is
-/// written as `<…>` when that reads back as the same link, and explicitly otherwise.
+/// written as `<…>` when that reads back as the same link, and explicitly otherwise, but for a
+/// link that only closing emphasis, strong or strikethrough separates from code with a language
+/// (`before_language`): their runs could not close after `>` or `)` before the language, and the
+/// literal ends before them, as they are trailing punctuation and the literal ends before a
+/// language, so it is written bare where it would start where it does (`starts_here`). Its text
+/// is judged after what comes before it (`before_link`): after `:`, `www.a@b.cd` is an email.
 pub fn written_link<'a, S: AsRef<str>>(
     document: &'a Document<S>,
     id: NodeId,
@@ -38,17 +48,28 @@ pub fn written_link<'a, S: AsRef<str>>(
     state: &State,
 ) -> WrittenLink<'a> {
     let constructs = &state.parse.constructs;
-    let literal = || {
+    let literal = |www_start: bool| {
         link_text(document, id).filter(|text| {
             constructs.autolink_literal
                 && !has_title
-                && reads_back_bare(text, destination)
+                && reads_back_bare(text, destination, www_start)
                 && !state.stack.contains(&ConstructName::Label)
                 && !state.stack.contains(&ConstructName::ImageLabel)
                 && !(text.contains('|') && state.stack.contains(&ConstructName::TableCell))
         })
     };
-    let bare = || literal().filter(|_| after_boundary && boundary_after(document, id));
+    let bare = || {
+        if before_language(document, id) {
+            let before = before_link(document, id, destination);
+            literal(before.www_start()).filter(|text| before.starts(text))
+        } else {
+            literal(true).filter(|text| {
+                after_boundary
+                    && boundary_after(document, id)
+                    && !(is_email(destination, text) && underscores(text, Kind::Whitespace).0)
+            })
+        }
+    };
     let angle = || {
         auto_link_text(document, id, destination, has_title, state)
             .filter(|_| !state.options.resource_link)
@@ -67,10 +88,11 @@ pub fn written_link<'a, S: AsRef<str>>(
     stored.unwrap_or(WrittenLink::Explicit)
 }
 
-/// Whether the parser reads `text`, written alone, back as one literal autolink to `destination`.
+/// Whether the parser reads `text`, written alone, back as one literal autolink to `destination`,
+/// after a character that lets a `www.` literal start, or, unless `www_start`, one that does not.
 /// Edited text that no longer forms that link, or forms another, is not written bare.
-fn reads_back_bare(text: &str, destination: &str) -> bool {
-    literal_autolink_prefix(text)
+fn reads_back_bare(text: &str, destination: &str, www_start: bool) -> bool {
+    literal_autolink_prefix(text, www_start)
         .is_some_and(|prefix| destination.strip_prefix(prefix) == Some(text))
 }
 
@@ -128,6 +150,213 @@ fn boundary_after<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
                 _ => false,
             }),
     }
+}
+
+/// Whether only the closing runs of emphasis, strong or strikethrough, at least one, come between
+/// link `id` and code with a language after it.
+fn before_language<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
+    let kind = |node: NodeId| &document.node(node).unwrap().kind;
+    let mut node = id;
+    let mut closes = false;
+    loop {
+        let entry = document.node(node).expect("link exists");
+        if let Some(next) = entry.next_sibling() {
+            return closes
+                && matches!(
+                    kind(next),
+                    EventKind::Code {
+                        language: Some(_),
+                        ..
+                    }
+                );
+        }
+        match entry.parent().map(kind) {
+            Some(EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete)) => {
+                closes = true;
+                node = entry.parent().unwrap();
+            }
+            _ => return false,
+        }
+    }
+}
+
+/// Whether the bare `text` of a link to `destination` is an email, plain or after an address
+/// scheme, which the parser finds after attention, rather than a `www.` or scheme literal.
+pub fn is_email(destination: &str, text: &str) -> bool {
+    destination.strip_prefix("mailto:") == Some(text)
+        || destination == text && !text.contains("://")
+}
+
+/// Whether an email's `text`, written after a character of kind `before`, holds a run of `_`
+/// that can open emphasis, and one that can open or close it, as the parser reads its `_`, as
+/// delimiters, before it finds emails (`sides`). One between two letters or digits, as in
+/// `a_b@c.d`, can do neither; that of `_a@b.c` and `a._b@c.d` can open, and that of `a_@b.c` can
+/// close. An email that holds one that can open is written `<…>` between whitespace, as a later
+/// `_` run that can also open would close at it, and `<…>` is read before attention; before a
+/// language, where only the bare form is read, it is the last child of attention, whose
+/// delimiters the parser drops as it closes. No `_` run is written next to or around an email
+/// written bare that holds either (`Piece::Other`), which it could join or close.
+pub fn underscores(text: &str, before: Kind) -> (bool, bool) {
+    let bytes = text.as_bytes();
+    let (mut opens, mut either) = (false, false);
+    let mut at = 0;
+    while let Some(offset) = memchr::memchr(b'_', &bytes[at..]) {
+        let start = at + offset;
+        let mut end = start;
+        while end < bytes.len() && bytes[end] == b'_' {
+            end += 1;
+        }
+        let kind =
+            |byte: Option<&u8>| byte.map_or(Kind::Whitespace, |&byte| classify(char::from(byte)));
+        let before = if start == 0 {
+            before
+        } else {
+            kind(bytes.get(start - 1))
+        };
+        let (open, close) = sides(b'_', before, kind(bytes.get(end)));
+        opens |= open;
+        either |= open || close;
+        at = end;
+    }
+    (opens, either)
+}
+
+/// What the parser reads before a link written bare: the character it ends in, as written, and,
+/// when that is text, the text, which an email continues the run of.
+struct Before<'a> {
+    last: char,
+    text: Option<&'a str>,
+}
+
+impl Before<'_> {
+    /// Whether a `www.` literal can start after it.
+    fn www_start(&self) -> bool {
+        self.last.is_ascii() && www_previous(self.last as u8)
+    }
+
+    /// Whether the literal `text`, written bare after it, starts at its start. An email is read
+    /// within a run of text, which any other node bounds, and a scheme takes only the letters
+    /// before it, which no other node ends in, so only text before them matters: text that ends
+    /// at a boundary or in a character that lets the literal start after it. A `www.` literal
+    /// starts after what lets one start, which `www_start` judged its text by.
+    fn starts(&self, text: &str) -> bool {
+        if self.text.is_none() {
+            return true;
+        }
+        let last = self.last;
+        boundary(last)
+            || match literal_autolink_prefix(text, self.www_start()) {
+                Some("https://") => true,
+                // Text that would keep the email from starting, or start another before it, ends
+                // in a reference (`encodes_before`).
+                Some("mailto:") => !last.is_ascii() || email_after(last as u8),
+                _ if text.contains("://") => !last.is_ascii_alphabetic(),
+                _ => !last.is_ascii_alphanumeric(),
+            }
+    }
+}
+
+/// What comes before link `id`, which `before_language` holds, from the tree, as `Before`
+/// describes it: first in emphasis, strong or strikethrough, its opening run; text, its last
+/// character, or `;` when it is written as a reference (`encodes_before`); attention, its closing
+/// run; a footnote call, `]`; code, a backtick; inline HTML, `>`; a link or image, `)`, `>` or
+/// `]`, of which `)` is the one that lets the fewest literals start; and a break, a line ending.
+/// Empty text, which a normalized tree has none of, writes nothing, so what is before it counts.
+fn before_link<'a, S: AsRef<str>>(
+    document: &'a Document<S>,
+    id: NodeId,
+    destination: &str,
+) -> Before<'a> {
+    // A link before a language is in attention, so it has a parent.
+    let parent = document.node(id).expect("link exists").parent().unwrap();
+    let text = |child: NodeId| match &document.node(child).unwrap().kind {
+        EventKind::Text(value) => Some(value.resolve(document.source()).unwrap()),
+        _ => None,
+    };
+    let Some(previous) = document
+        .children(parent)
+        .take_while(|&child| child != id)
+        .filter(|&child| text(child) != Some(""))
+        .last()
+    else {
+        return Before {
+            last: '*',
+            text: None,
+        };
+    };
+    let last = match &document.node(previous).unwrap().kind {
+        EventKind::Text(_) => {
+            let text = text(previous).unwrap();
+            let last = text.chars().next_back().unwrap();
+            // A CR is written as a reference.
+            let last = if last == '\r' || encodes_before(document, id, destination, text) {
+                ';'
+            } else {
+                last
+            };
+            return Before {
+                last,
+                text: Some(text),
+            };
+        }
+        EventKind::SoftBreak(_) | EventKind::HardBreak => '\n',
+        EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => '*',
+        EventKind::FootnoteReference { .. } => ']',
+        EventKind::Code { .. } => '`',
+        EventKind::Html { .. } => '>',
+        _ => ')',
+    };
+    Before { last, text: None }
+}
+
+/// Whether `text` ends in an address scheme and `:`, which an email after it would join.
+fn address_scheme_before(text: &str) -> bool {
+    let name = text.strip_suffix(':').unwrap_or(text);
+    let word = name
+        .bytes()
+        .rev()
+        .take_while(u8::is_ascii_alphanumeric)
+        .count();
+    scheme(&name.as_bytes()[name.len() - word..])
+        .is_some_and(|scheme| matches!(scheme.kind, SchemeKind::Address { .. }))
+}
+
+/// Whether an email written bare starts after `byte`, the last byte of the text before it as
+/// written, which the email continues the run of: one after which the parser starts an email
+/// (`email_may_follow`), but for `@`, which could make an email of the text before it with the
+/// email's local part as its domain, as `x@` before `a.b@c.d` would make `x@a.b`.
+fn email_after(byte: u8) -> bool {
+    email_may_follow(byte) && byte != b'@'
+}
+
+/// Whether `text`, written before link `id` to `destination`, a scheme or email written bare
+/// before a language, is to end in a reference instead of its last character, which would keep
+/// the literal from starting there: for a scheme or an address scheme, whose text is its
+/// destination, a letter or digit, which it would take; for an email, whose destination is its
+/// text after `mailto:`, an ASCII character after which it does not start (`email_after`), or the
+/// `:` after an address scheme, which it would take with the scheme, as in `mailto:a@b.cd`. A
+/// `www.` literal starts only after the characters that let one start, which a reference is not.
+/// The link's kind is its destination's, as its text can read as either a `www.` literal or an
+/// email, as `www.a.b@c.d` does. A reference ends a run of text, and in `;`, after which no
+/// `www.` literal starts, so the link's text is judged so. The last character of text is written
+/// as it is or escaped, as no run comes between it and the link, and the escape is replaced. The
+/// text is not empty.
+pub fn encodes_before<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeId,
+    destination: &str,
+    text: &str,
+) -> bool {
+    let last = text.chars().next_back().expect("the text is not empty");
+    before_language(document, id)
+        && link_text(document, id).is_some_and(|link| {
+            if destination.strip_prefix("mailto:") == Some(link) {
+                last.is_ascii()
+                    && (!email_after(last as u8) || (last == ':' && address_scheme_before(text)))
+            } else {
+                destination == link && last.is_ascii_alphanumeric()
+            }
+        })
 }
 
 /// The text of a link whose only child is text.
