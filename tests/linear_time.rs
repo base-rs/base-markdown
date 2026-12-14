@@ -1,0 +1,690 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
+// Every operation takes time linear in its input (`design/linear-time.md`). These cover the entry
+// points and adversarial shapes that the other scaling tests do not. A shape that is not linear
+// yet is ignored with the issue that tracks it, and the change that fixes it un-ignores it. Where
+// the work or the output can be counted, the counts are compared, which needs no clock.
+
+mod support;
+
+use base_markdown::stream::{EventKind, Tag};
+use base_markdown::{
+    normalize_markdown, normalize_markdown_with_options, render_events, to_html,
+    to_html_with_options, to_markdown, to_markdown_with_options, AstBuilder, BuildProgress,
+    CompileOptions, Document, EventHtmlRenderer, EventParser, HeadingOptions, IncrementalParser,
+    IndentOptions, LineWrapping, LinkForm, MarkdownOptions, NodeId, NodeSyntax, Options,
+    ParseOptions,
+};
+use std::hint::black_box;
+use support::linear::{assert_linear, timed};
+
+fn parse(source: &str) -> Document {
+    Document::parse(source.to_owned(), &ParseOptions::default()).unwrap()
+}
+
+/// Assert that rendering `unit` repeated `size` times, after `prefix`, as HTML is linear.
+fn assert_html_linear(prefix: &str, unit: &str, size: usize) {
+    assert_linear((prefix, unit), size, |count| {
+        let source = prefix.to_owned() + &unit.repeat(count);
+        timed(|| {
+            black_box(to_html(&source));
+        })
+    });
+}
+
+/// Assert that parsing, normalizing and writing `source(size)` as a document is linear.
+fn assert_document_linear(label: &str, size: usize, source: impl Fn(usize) -> String) {
+    assert_linear(label, size, |count| {
+        let source = source(count);
+        timed(|| {
+            let mut document = parse(&source);
+            document.normalize();
+            // Content nested deeper than the writer writes returns an error.
+            black_box(to_markdown(&document).ok());
+        })
+    });
+}
+
+/// Assert that pushing the pieces `pieces(size)` to an incremental parser, one per push, and
+/// finishing is linear.
+fn assert_incremental_linear(label: &str, size: usize, pieces: impl Fn(usize) -> Vec<String>) {
+    assert_linear(label, size, |count| {
+        let pieces = pieces(count);
+        let options = ParseOptions::default();
+        timed(|| {
+            let mut parser = IncrementalParser::new(&options);
+            let mut events = 0;
+            for piece in &pieces {
+                events += parser.push(piece).count();
+            }
+            events += parser.finish().count();
+            black_box(events);
+        })
+    });
+}
+
+/// A document of `count` repetitions of most constructs, each with its own labels.
+fn mixed(count: usize) -> String {
+    (0..count)
+        .map(|index| {
+            format!(
+                "# h{index}\n\na *b* __c__ ~~d~~ `e` [f][a{index}] [g](/u) <h@i.j> www.k.l[^f{index}]\n\n\
+                 - [ ] m\n  > n\n\n1. o\n\n   ```rust\n   p\n   ```\n\n| q | r |\n| - | :-: |\n| s | t |\n\n\
+                 <div>\n\n<p>u</p>\n\n[a{index}]: /v 'w'\n\n[^f{index}]: x\n\n***\n\n"
+            )
+        })
+        .collect()
+}
+
+/// The lines of `source`, each with its line ending.
+fn lines(source: &str) -> Vec<String> {
+    source.split_inclusive('\n').map(str::to_owned).collect()
+}
+
+/// The children of `id` whose kind `keep` accepts.
+fn children(document: &Document, id: NodeId, keep: fn(&EventKind<'_>) -> bool) -> Vec<NodeId> {
+    document
+        .children(id)
+        .filter(|&child| keep(&document.node(child).unwrap().kind))
+        .collect()
+}
+
+fn paragraph(kind: &EventKind<'_>) -> bool {
+    matches!(kind, EventKind::Start(Tag::Paragraph { .. }))
+}
+
+// Parsing.
+
+#[test]
+fn parsing_adversarial_inline_shapes_is_linear() {
+    // Each unit, repeated on one line, opens a construct that a scan from it could follow to the
+    // end of the paragraph, or that a later unit could close. Definitions bind `[a]`.
+    let definitions = "[a]: /u\n\n[^a]: x\n\n";
+    for unit in [
+        "[",
+        "[a",
+        "![",
+        "[a](",
+        "[a](b \"",
+        "](b)",
+        "[[a]]",
+        "[a] ",
+        "[^a] ",
+        "*a",
+        "a**b*",
+        "**_*a",
+        "~~a",
+        "`a",
+        "``a",
+        "<a b=",
+        "<http://a",
+        "<a@b",
+        "www.",
+        "a@",
+        "a.b@c.d ",
+        "\\",
+        "&#",
+        "&aaaaaaaaaaaaaaaaaaaa",
+        "a:`b` ",
+        "x:`",
+    ] {
+        assert_html_linear(definitions, unit, 1 << 9);
+    }
+    // A nest of brackets, a link nested in each, and closers after openers.
+    for (open, close) in [("[", "]"), ("[a", "](b)"), ("*a ", " a*"), ("_a ", "a_")] {
+        assert_linear((open, close), 1 << 9, |count| {
+            let source = String::from(definitions) + &open.repeat(count) + &close.repeat(count);
+            timed(|| {
+                black_box(to_html(&source));
+            })
+        });
+    }
+}
+
+#[test]
+fn parsing_adversarial_block_shapes_is_linear() {
+    type Source = fn(usize) -> String;
+    // Each with a size that keeps the writer's share of the time small.
+    let shapes: [(&str, usize, Source); 16] = [
+        ("deep quotes", 1 << 8, |n| ">".repeat(n) + " a\n"),
+        ("deep lists", 1 << 8, |n| "- ".repeat(n) + "a\n"),
+        ("deep ordered lists", 1 << 8, |n| "1. ".repeat(n) + "a\n"),
+        ("lazy lines in deep quotes", 1 << 6, |n| {
+            "> ".repeat(16) + "a\n" + &"b\n".repeat(n)
+        }),
+        ("items after a deep list", 1 << 7, |n| {
+            "- ".repeat(64) + "a\n" + &"- b\n".repeat(n)
+        }),
+        ("tabs before a list", 1 << 8, |n| "-\t".repeat(n) + "a\n"),
+        ("an open fence", 1 << 8, |n| {
+            "```\n".to_owned() + &"a\n".repeat(n)
+        }),
+        ("blank lines in an HTML block", 1 << 8, |n| {
+            "<div>\n".to_owned() + &"\n".repeat(n) + "x\n"
+        }),
+        ("HTML blocks after blank lines", 1 << 8, |n| {
+            "<div>\n\n".repeat(n)
+        }),
+        ("an open comment", 1 << 8, |n| {
+            "<!--\n".to_owned() + &"a\n".repeat(n)
+        }),
+        ("a tall table", 1 << 5, |n| {
+            "|a|b|\n|-|-|\n".to_owned() + &"|c|d|\n".repeat(n)
+        }),
+        ("definitions with open titles", 1 << 8, |n| {
+            "[a]: /u '\n".repeat(n)
+        }),
+        ("lines after an open title", 1 << 5, |n| {
+            "[a]: /u '\n".to_owned() + &"b\n".repeat(n)
+        }),
+        ("setext headings", 1 << 5, |n| "a\n=\n".repeat(n)),
+        ("task items", 1 << 5, |n| "- [ ] a\n".repeat(n)),
+        ("open frontmatter", 1 << 5, |n| {
+            "---\n".to_owned() + &"a: b\n".repeat(n)
+        }),
+    ];
+    for (label, size, source) in shapes {
+        assert_document_linear(label, size, source);
+    }
+}
+
+#[test]
+fn building_with_a_small_budget_is_linear() {
+    for budget in [1, usize::MAX] {
+        assert_linear(("budget", budget), 1 << 6, |count| {
+            let source =
+                "# h\n\na *b* [c][d] `e`\n\n- f\n  > g\n\n[d]: /u\n[^x]: y [^x]\n".repeat(count);
+            let options = ParseOptions::default();
+            timed(|| {
+                let mut builder = AstBuilder::with_options(options.clone());
+                let mut events = EventParser::new(&source, &options);
+                while builder.consume(&mut events, budget).unwrap() == BuildProgress::Pending {}
+                black_box(builder.finish(source.as_str()).unwrap());
+            })
+        });
+    }
+}
+
+#[test]
+#[ignore = "#317: unclosed inline HTML is scanned again from each opener"]
+fn unclosed_inline_html_is_linear() {
+    for unit in ["<?", "<!--", "<![CDATA[", "<!A", "<?\nb "] {
+        assert_html_linear("a ", unit, 1 << 10);
+    }
+}
+
+#[test]
+#[ignore = "#318: a tab in a label scans back to the start of its line"]
+fn tabs_in_labels_on_one_line_are_linear() {
+    assert_html_linear("", "[^\t]", 1 << 10);
+    assert_html_linear("[a]: /u\n\n", "[x][\ta] ", 1 << 10);
+}
+
+#[test]
+#[ignore = "#319: each blank line walks every open container"]
+fn blank_lines_in_deep_containers_are_linear() {
+    for opener in ["- ", "1. ", "[^a]: "] {
+        assert_linear(opener, 1 << 9, |count| {
+            let source = opener.repeat(count) + "a\n" + &"\n".repeat(count);
+            timed(|| {
+                black_box(to_html(&source));
+            })
+        });
+    }
+}
+
+#[test]
+#[ignore = "#320: each row gets a cell for every column of the head"]
+fn rows_narrower_than_their_head_are_linear() {
+    // The events, and the bytes of HTML, are counted, so this needs no clock: a cell for every
+    // column in every row gives 64 times as many for eight times the source.
+    let source = |count: usize| {
+        "|a".repeat(count) + "\n" + &"|-".repeat(count) + "\n" + &"b\n".repeat(count)
+    };
+    let options = ParseOptions::default();
+    let counts = |count: usize| {
+        let source = source(count);
+        let events = EventParser::new(&source, &options).count();
+        (source.len(), events, to_html(&source).len())
+    };
+    let (small, large) = (counts(1 << 6), counts(1 << 9));
+    assert!(large.0 <= 8 * small.0, "{:?} {:?}", small, large);
+    assert!(
+        large.1 <= 9 * small.1,
+        "events: {:?} then {:?}",
+        small,
+        large
+    );
+    assert!(large.2 <= 9 * small.2, "HTML: {:?} then {:?}", small, large);
+}
+
+// HTML rendering.
+
+#[test]
+fn rendering_filtered_html_and_repeated_calls_is_linear() {
+    let options = Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            tagfilter: true,
+            ..CompileOptions::default()
+        },
+        ..Options::default()
+    };
+    assert_linear("tag filter", 1 << 9, |count| {
+        let source = "<div>".to_owned() + &"<scrip<script<h:style".repeat(count) + "\n";
+        timed(|| {
+            black_box(to_html_with_options(&source, &options));
+        })
+    });
+    // One footnote called many times, with a back reference for each call.
+    assert_html_linear("[^a]: x\n\n", "[^a] ", 1 << 9);
+    // Headings whose anchors collide with numbered ones.
+    assert_linear("anchors", 1 << 8, |count| {
+        let source: String = (2..count + 2)
+            .map(|index| format!("# a-{index}\n"))
+            .chain((0..count).map(|_| String::from("# a\n")))
+            .collect();
+        let document = parse(&source);
+        timed(|| {
+            black_box(to_html(&source));
+            black_box(document.headings(&HeadingOptions::default()));
+        })
+    });
+}
+
+#[test]
+fn rendering_events_directly_is_linear() {
+    let options = CompileOptions::default();
+    let parse = ParseOptions::default();
+    assert_linear("render_events", 1 << 5, |count| {
+        let source = mixed(count);
+        let events: Vec<_> = EventParser::new(&source, &parse)
+            .map(Result::unwrap)
+            .collect();
+        timed(|| {
+            let mut html = String::new();
+            render_events(&source, events.iter().cloned().map(Ok), &options, &mut html).unwrap();
+            black_box(html);
+        })
+    });
+    assert_linear("EventHtmlRenderer::event", 1 << 5, |count| {
+        let source = mixed(count);
+        let events: Vec<_> = EventParser::new(&source, &parse)
+            .map(Result::unwrap)
+            .collect();
+        timed(|| {
+            let mut html = String::new();
+            let mut renderer = EventHtmlRenderer::new(&source, &options, &mut html);
+            for event in &events {
+                renderer.event(event.clone()).unwrap();
+            }
+            black_box(html);
+        })
+    });
+}
+
+#[test]
+#[ignore = "#321: each footnote call searches every footnote called before it"]
+fn rendering_many_footnotes_is_linear() {
+    assert_linear("distinct footnotes", 1 << 11, |count| {
+        let source: String = (0..count)
+            .map(|index| format!("[^{index}]\n\n[^{index}]: x\n\n"))
+            .collect();
+        timed(|| {
+            black_box(to_html(&source));
+        })
+    });
+}
+
+// Documents.
+
+#[test]
+fn per_node_queries_and_edits_on_a_wide_document_are_linear() {
+    let source = |count: usize| "# h [a]\n\n[a] *b*\n\n".repeat(count) + "[a]: /u\n";
+    assert_linear("queries", 1 << 4, |count| {
+        let document = parse(&source(count));
+        let nodes: Vec<NodeId> = document.descendants(document.root()).collect();
+        let options = CompileOptions::default();
+        let markdown = MarkdownOptions::default();
+        timed(|| {
+            for &id in &nodes {
+                black_box(document.subtree_events(id).count());
+                black_box(document.text_content(id));
+                black_box(document.destination(id));
+                black_box(document.syntax(id));
+                let mut html = String::new();
+                black_box(document.render_node(id, &options, &mut html).is_ok());
+                black_box(base_markdown::to_markdown_node(&document, id, &markdown).is_ok());
+            }
+        })
+    });
+    assert_linear("edits", 1 << 7, |count| {
+        let mut document = parse(&source(count));
+        let nodes: Vec<NodeId> = document.descendants(document.root()).collect();
+        timed(|| {
+            for &id in &nodes {
+                match document.node(id).unwrap().kind {
+                    EventKind::Start(Tag::Heading(_)) => document
+                        .set_kind(id, EventKind::Start(Tag::Heading(2)))
+                        .unwrap(),
+                    EventKind::Text(_) => document.text_mut(id).unwrap().push('x'),
+                    _ => {}
+                }
+            }
+        })
+    });
+}
+
+#[test]
+fn whole_document_operations_are_linear() {
+    let source = |count: usize| {
+        "# h\n\na *b* [c][d] `e`\n\n- f\n  > g\n\n[d]: /u\n\n| a | b |\n| - | - |\n| c | d |\n"
+            .repeat(count)
+    };
+    assert_linear("whole", 1 << 6, |count| {
+        let mut document = parse(&source(count));
+        let root = document.root();
+        timed(|| {
+            black_box(document.is_normalized());
+            document.set_parse_options(ParseOptions::gfm()).unwrap();
+            black_box(document.headings(&HeadingOptions::default()));
+            black_box(document.bindings());
+            black_box(document.events().count());
+            black_box(document.extract_children(root).unwrap());
+        })
+    });
+    #[cfg(feature = "serde")]
+    assert_linear("deserialize", 1 << 5, |count| {
+        let json = serde_json::to_string(&parse(&source(count))).unwrap();
+        timed(|| {
+            black_box(serde_json::from_str::<Document>(&json).unwrap());
+        })
+    });
+}
+
+#[test]
+fn per_call_lookups_sections_and_syntax_are_linear() {
+    assert_linear("per call", 1 << 7, |count| {
+        let mut document = parse(&mixed(count));
+        let root = document.root();
+        let headings = children(&document, root, |kind| {
+            matches!(kind, EventKind::Start(Tag::Heading(_)))
+        });
+        let items: Vec<NodeId> = document
+            .descendants(root)
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Item { .. })
+                )
+            })
+            .collect();
+        let links: Vec<NodeId> = document
+            .descendants(root)
+            .filter(|&id| {
+                matches!(&document.node(id).unwrap().kind, EventKind::Start(Tag::Link(target))
+                    if target.reference().is_none())
+            })
+            .collect();
+        timed(|| {
+            for index in 0..count {
+                black_box(document.definition(&format!("A{index}")));
+                black_box(document.footnote_definition(&format!("F{index}")));
+            }
+            for &heading in &headings {
+                black_box(document.heading_section_last(heading, true));
+                black_box(document.heading_section_last(heading, false));
+            }
+            for &item in &items {
+                document
+                    .set_syntax(item, Some(NodeSyntax::ListItem { spread: true }))
+                    .unwrap();
+            }
+            for &link in &links {
+                document
+                    .set_syntax(
+                        link,
+                        Some(NodeSyntax::Link {
+                            form: LinkForm::Explicit,
+                        }),
+                    )
+                    .unwrap();
+            }
+        })
+    });
+}
+
+#[test]
+fn replacing_sections_without_footnotes_is_linear() {
+    // Each replacement of the first section takes time in what it replaces and copies, so `count`
+    // of them, into a document of `count` sections, take time linear in `count`.
+    let replacement = parse("# r\n\nc *d*\n");
+    assert_linear("replace", 1 << 7, |count| {
+        let mut document = parse(&"# a\n\nb\n\n".repeat(count));
+        let root = document.root();
+        timed(|| {
+            for _ in 0..count {
+                document
+                    .replace_heading_section(root, 0, &replacement, true, false)
+                    .unwrap();
+            }
+        })
+    });
+}
+
+#[test]
+fn writing_with_other_options_and_normalizing_markdown_is_linear() {
+    let options = [
+        MarkdownOptions {
+            fences: false,
+            list_item_indent: IndentOptions::Mixed,
+            tight_definitions: true,
+            ..MarkdownOptions::default()
+        },
+        MarkdownOptions {
+            line_wrapping: LineWrapping::Unwrap,
+            list_item_indent: IndentOptions::Tab,
+            bullet: '*',
+            bullet_ordered: ')',
+            emphasis: '_',
+            strong: '_',
+            fence: '~',
+            rule: '-',
+            close_atx: true,
+            resource_link: true,
+            increment_list_marker: false,
+            quote: '\'',
+            ..MarkdownOptions::default()
+        },
+        MarkdownOptions {
+            list_item_indent: IndentOptions::One,
+            rule_repetition: 5,
+            rule_spaces: true,
+            ..MarkdownOptions::default()
+        },
+    ];
+    for (index, options) in options.iter().enumerate() {
+        assert_linear(("options", index), 1 << 2, |count| {
+            let mut document = parse(&mixed(count));
+            document.normalize();
+            timed(|| {
+                black_box(to_markdown_with_options(&document, options).unwrap());
+            })
+        });
+    }
+    assert_linear("normalize_markdown", 1 << 2, |count| {
+        let source = mixed(count);
+        timed(|| {
+            black_box(normalize_markdown(&source).unwrap());
+            black_box(normalize_markdown_with_options(&source, &ParseOptions::gfm()).unwrap());
+        })
+    });
+}
+
+#[test]
+#[ignore = "#323: detaching or attaching before a child walks the siblings before it"]
+fn detaching_and_attaching_among_many_siblings_is_linear() {
+    assert_linear("detach last first", 1 << 9, |count| {
+        let mut document = parse(&"a\n\n".repeat(count));
+        let nodes: Vec<NodeId> = document.children(document.root()).collect();
+        timed(|| {
+            for &id in nodes.iter().rev() {
+                document.detach(id).unwrap();
+            }
+        })
+    });
+    assert_linear("attach before the last", 1 << 9, |count| {
+        let mut document = parse(&"a\n\n".repeat(count));
+        let root = document.root();
+        let nodes: Vec<NodeId> = document.children(root).collect();
+        let (&last, moved) = nodes.split_last().unwrap();
+        for &id in moved {
+            document.detach(id).unwrap();
+        }
+        timed(|| {
+            for &id in moved {
+                document.attach(root, id, Some(last)).unwrap();
+            }
+        })
+    });
+    assert_linear("detach from a wide item", 1 << 9, |count| {
+        let mut document = parse(&("- a\n".to_owned() + &"\n  b\n".repeat(count)));
+        let list = document.children(document.root()).next().unwrap();
+        let item = document.children(list).next().unwrap();
+        let nodes: Vec<NodeId> = document.children(item).collect();
+        timed(|| {
+            for &id in &nodes {
+                document.detach(id).unwrap();
+            }
+        })
+    });
+}
+
+#[test]
+#[ignore = "#324: appending to a parent other than the last one appended to scans its children"]
+fn appending_to_two_wide_parents_is_linear() {
+    assert_linear("append", 1 << 9, |count| {
+        let mut document = parse(&("> a\n".repeat(count) + "\n" + &"b\n\n".repeat(count)));
+        let root = document.root();
+        let quote = document.children(root).next().unwrap();
+        timed(|| {
+            for _ in 0..count {
+                document
+                    .append_child(quote, EventKind::Start(Tag::Paragraph { tight: false }))
+                    .unwrap();
+                document
+                    .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+                    .unwrap();
+            }
+        })
+    });
+}
+
+#[test]
+#[ignore = "#325: attaching walks every ancestor of the parent"]
+fn attaching_deep_in_block_containers_is_linear() {
+    assert_linear("attach deep", 1 << 8, |count| {
+        let mut document = parse(&("> ".repeat(count) + "a\n" + &"\nx\n".repeat(count)));
+        let root = document.root();
+        let mut bottom = document.children(root).next().unwrap();
+        while let Some(&quote) = children(&document, bottom, |kind| {
+            matches!(kind, EventKind::Start(Tag::BlockQuote))
+        })
+        .first()
+        {
+            bottom = quote;
+        }
+        let paragraphs = children(&document, root, paragraph);
+        timed(|| {
+            for &id in &paragraphs {
+                document.attach(bottom, id, None).unwrap();
+            }
+        })
+    });
+}
+
+#[test]
+#[ignore = "#326: an unsettled document is walked for unbound calls on each copy of a footnote definition"]
+fn replacing_sections_with_footnotes_is_linear() {
+    let replacement = parse("# r\n\nc[^z]\n\n[^z]: w\n");
+    assert_linear("replace", 1 << 7, |count| {
+        let mut document = parse(&"# a\n\nb\n\n".repeat(count));
+        let root = document.root();
+        timed(|| {
+            for _ in 0..count {
+                document
+                    .replace_heading_section(root, 0, &replacement, true, false)
+                    .unwrap();
+            }
+        })
+    });
+}
+
+// Incremental parsing.
+
+#[test]
+fn incremental_parsing_after_a_long_first_line_is_linear() {
+    // Each push completes a line, so each prepares a parser, which must not search the long first
+    // line for a line ending again.
+    assert_incremental_linear("long first line", 1 << 7, |count| {
+        let mut pieces = vec!["# ".to_owned() + &"a".repeat(count * 64) + "\n"];
+        pieces.extend((0..count).map(|_| String::from("b\n\n")));
+        pieces
+    });
+    assert_incremental_linear("one character per push", 1 << 8, |count| {
+        "a *b*\n\n"
+            .repeat(count)
+            .chars()
+            .map(String::from)
+            .collect()
+    });
+}
+
+#[test]
+#[ignore = "#322: each push prepares the block that stays open again"]
+fn incremental_parsing_of_open_blocks_is_linear() {
+    type Source = fn(usize) -> String;
+    let shapes: [(&str, Source); 4] = [
+        ("open fence", |n| "```\n".to_owned() + &"a\n".repeat(n)),
+        ("paragraph", |n| "a\n".repeat(n)),
+        ("list", |n| "- a\n".repeat(n)),
+        ("definitions", |n| {
+            (0..n).map(|index| format!("[a{index}]: /u\n")).collect()
+        }),
+    ];
+    for (label, source) in shapes {
+        assert_incremental_linear(label, 1 << 8, |count| lines(&source(count)));
+    }
+}
+
+#[test]
+#[ignore = "#322: each push that completes a line prepares the block that stays open again"]
+fn incremental_parsing_of_an_open_block_a_character_at_a_time_is_linear() {
+    for (label, line) in [
+        ("open fence", "a\n"),
+        ("paragraph", "a\n"),
+        ("list", "- a\n"),
+    ] {
+        let head = if label == "open fence" { "```\n" } else { "" };
+        assert_incremental_linear(label, 1 << 8, |count| {
+            (head.to_owned() + &line.repeat(count))
+                .chars()
+                .map(String::from)
+                .collect()
+        });
+    }
+}
+
+#[test]
+fn writing_lazy_lines_in_deep_quotes_is_linear() {
+    // Each enclosing container writes its prefix on every line, so the output is the depth times
+    // the lines, which the writer's nesting limit bounds (#327).
+    assert_linear("lazy lines", 1 << 7, |count| {
+        let mut document = parse(&("> ".repeat(32) + "a\n" + &"b\n".repeat(count)));
+        document.normalize();
+        timed(|| {
+            black_box(to_markdown(&document).unwrap());
+        })
+    });
+}

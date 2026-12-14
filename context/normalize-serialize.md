@@ -129,7 +129,7 @@ Same-document moves keep references as names, which bind as the document now doe
 
 **7.1 Linear.** Parsing, building, `normalize`, `is_normalized`, writing and rendering take time linear in their input, as do `parse_children`, `insert_from` and `replace_heading_section` in what they parse, copy and replace. Appending in document order takes amortized constant time per node. A name lookup in the attached document takes constant time usually, and at most logarithmic time in the number of labels.
 
-**7.2 Known quadratic cases.**
+**7.2 Known quadratic cases.** `design/linear-time.md` requires every operation to take time linear in its input, or per call in what it touches, so these are gaps to close, not accepted costs: the first is tracked in #226, the second in #233 and the third in #326. Other gaps of that requirement are tracked in issues of their own.
 
 - Lookups in a detached tree build a table of that tree each time, so a per-node call on each node of a large detached tree, `text_content`, `render_node` or `to_markdown_node`, and many `parse_children` or `insert_from` with footnotes into one detached tree, take quadratic time (#226).
 - An edit that has to know whether a link or table cell is above its parent walks up through every phrasing ancestor, so many edits deep in one phrasing nest take quadratic time: `append_child` of a footnote call or break, `attach` and `parse_children` (#233).

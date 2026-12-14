@@ -223,9 +223,13 @@ impl EventParser<'_> {
                 self.cursor = first;
                 self.closing = self.cursor == 0;
                 // Parsed values store every line ending as LF, so the output line ending is LF too, and
-                // only a document without line endings leaves it to the renderer's default.
-                let line_ending = memchr::memchr2(b'\r', b'\n', self.source.as_bytes())
-                    .map(|_| LineEnding::LineFeed);
+                // only a document without line endings leaves it to the renderer's default. The
+                // incremental parser prepares a source that ends in a line ending on every push
+                // that completes a line, so that is checked first rather than searching from a
+                // long first line each time.
+                let line_ending = (self.source.ends_with(['\r', '\n'])
+                    || memchr::memchr2(b'\r', b'\n', self.source.as_bytes()).is_some())
+                .then_some(LineEnding::LineFeed);
                 Some(Ok(Event {
                     kind: EventKind::Start(Tag::Document {
                         line_ending,

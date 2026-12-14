@@ -905,6 +905,10 @@ pub(crate) fn destination<'d>(
 
 impl<'d> Bindings<'d> {
     // The bindings of the attached document, whose root is `root`.
+    // SECURITY: This builds a table of the whole attached document on each call, so a caller that
+    // builds one for each node takes quadratic time. That is no weakness: `Document::bindings` is
+    // documented as a whole-document operation, linear in the document, and per-node lookups use
+    // the index that `Document::destination` and `Document::definition` keep.
     pub(crate) fn new(source: &'d str, nodes: &'d [Node], root: NodeId) -> Self {
         let mut attached = vec![false; nodes.len()];
         let mut current = Some(root);
