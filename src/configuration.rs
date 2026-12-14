@@ -194,7 +194,8 @@ pub struct Constructs {
     /// blank lines are part of it. A comment, `<pre>`, `<script>` or similar
     /// (kinds 1–5) runs to its own end condition, as in `CommonMark`, over
     /// blank lines in it, and the block goes on after it; one that no line
-    /// closes runs to the end of its container. Anything else after a blank
+    /// closes runs to the end of its container, as an unclosed one at the
+    /// margin does, where `CommonMark` would show it as indented code. Anything else after a blank
     /// line, Markdown included, ends the block there, exactly as in
     /// `CommonMark`.
     ///

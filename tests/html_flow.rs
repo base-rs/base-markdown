@@ -5,7 +5,10 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
+    message,
+    stream::{EventKind, Tag},
+    to_html, to_html_with_options, CompileOptions, Constructs, Document, NodeId, Options,
+    ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -1689,9 +1692,13 @@ fn continued_html_of_kinds_1_to_5_runs_to_its_end() {
 
 /// Markdown files on this machine, such as crate READMEs, render with the default options as
 /// `CommonMark` renders them, but for whitespace, as `html_block_blank_lines` keeps blank lines
-/// inside HTML, and for HTML that `CommonMark` reads as indented code: every file whose HTML
-/// differs otherwise is listed. It reads the `.md` files under the directories in
-/// `MARKDOWN_CORPUS`, divided by `:`, or `~/.cargo/registry/src`, and commits none. Run it with
+/// inside HTML, and for HTML that `CommonMark` reads as indented code: every file with another
+/// difference is listed. Each difference is classified on its own: the two readings are aligned
+/// on block boundaries, the runs of blocks that end at the same place in the source in both,
+/// and a run of one container that each reads the same way is compared block by block in it,
+/// so a difference where `CommonMark` reads indented code hides no other in the same file. It
+/// reads the `.md` files under the directories in `MARKDOWN_CORPUS`, divided by `:`, or
+/// `~/.cargo/registry/src`, and commits none. Run it with
 /// `MARKDOWN_CORPUS=~/.cargo/registry/src:~/Developer cargo test --release --test html_flow --
 /// --ignored local_markdown`.
 #[test]
@@ -1749,45 +1756,181 @@ fn local_markdown_renders_as_commonmark() {
         ..Options::default()
     };
     commonmark.parse.constructs.html_block_blank_lines = false;
-    let squash = |html: &str| html.split_whitespace().collect::<Vec<_>>().join(" ");
-    let (mut read, mut whitespace, mut code) = (0, 0, 0);
+    let (mut read, mut whitespace, mut code, mut code_runs) = (0, 0, 0, 0);
     let mut differ = Vec::new();
     for path in found {
         let Ok(source) = std::fs::read_to_string(&path) else {
             continue;
         };
         read += 1;
-        let default = to_html_with_options(&source, &options);
-        let strict = to_html_with_options(&source, &commonmark);
-        if default == strict {
+        if to_html_with_options(&source, &options) == to_html_with_options(&source, &commonmark) {
             continue;
         }
-        let (default, strict) = (squash(&default), squash(&strict));
-        if default == strict {
-            whitespace += 1;
-            continue;
-        }
-        let common = default
-            .bytes()
-            .zip(strict.bytes())
-            .take_while(|(a, b)| a == b)
-            .count();
-        // The first difference is where `CommonMark` reads indented code.
-        let at = strict[..common]
-            .rfind('<')
-            .filter(|&at| !strict[at..common].contains('>'));
-        if strict[at.unwrap_or(common)..].starts_with("<pre><code>") {
+        let default = Document::parse(source.as_str(), &options.parse).unwrap();
+        let strict = Document::parse(source.as_str(), &commonmark.parse).unwrap();
+        let mut runs = Runs::default();
+        let root = |document: &Document<&str>| blocks(document, document.root());
+        runs.compare(
+            (&default, root(&default)),
+            (&strict, root(&strict)),
+            &options.compile,
+        );
+        if !runs.other.is_empty() {
+            differ.push((path, runs.other));
+        } else if runs.code > 0 {
             code += 1;
+            code_runs += runs.code;
         } else {
-            differ.push(path);
+            whitespace += 1;
         }
     }
     eprintln!(
-        "{} files: {} differ in whitespace, {} where CommonMark reads indented code, {} otherwise",
+        "{} files: {} differ in whitespace, {} where CommonMark reads indented code ({} runs), {} otherwise",
         read,
         whitespace,
         code,
+        code_runs,
         differ.len()
     );
     assert!(differ.is_empty(), "{:#?}", differ);
+}
+
+/// The flow children of `parent`, without separators.
+fn blocks(document: &Document<&str>, parent: NodeId) -> Vec<NodeId> {
+    document
+        .children(parent)
+        .filter(|&id| !matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
+        .collect()
+}
+
+/// How the runs of aligned blocks of two readings of one source differ.
+#[derive(Default)]
+struct Runs {
+    /// Runs that differ where the second reading has indented code.
+    code: usize,
+    /// The HTML of each other run that differs, other than in whitespace, in both readings.
+    other: Vec<(String, String)>,
+}
+
+impl Runs {
+    /// Compare the blocks of two readings, aligned on the runs of them that end at the same
+    /// place in the source, recursing into a run of one container that both read the same way.
+    fn compare(
+        &mut self,
+        (first, mut left): (&Document<&str>, Vec<NodeId>),
+        (second, mut right): (&Document<&str>, Vec<NodeId>),
+        options: &CompileOptions,
+    ) {
+        let end = |document: &Document<&str>, id: NodeId| document.node(id).unwrap().span.end;
+        left.reverse();
+        right.reverse();
+        while !left.is_empty() || !right.is_empty() {
+            let (mut run_left, mut run_right) = (Vec::new(), Vec::new());
+            run_left.extend(left.pop());
+            run_right.extend(right.pop());
+            // Take blocks from the side that ends first until both end at the same place.
+            loop {
+                let left_end = run_left.last().map_or(0, |&id| end(first, id));
+                let right_end = run_right.last().map_or(0, |&id| end(second, id));
+                if left_end == right_end {
+                    break;
+                }
+                let taken = if left_end < right_end {
+                    left.pop().map(|id| run_left.push(id))
+                } else {
+                    right.pop().map(|id| run_right.push(id))
+                };
+                if taken.is_none() {
+                    // One side has no more blocks: the run takes the rest of the other.
+                    run_left.extend(left.drain(..).rev());
+                    run_right.extend(right.drain(..).rev());
+                    break;
+                }
+            }
+            self.run(first, &run_left, second, &run_right, options);
+        }
+    }
+
+    fn run(
+        &mut self,
+        first: &Document<&str>,
+        left: &[NodeId],
+        second: &Document<&str>,
+        right: &[NodeId],
+        options: &CompileOptions,
+    ) {
+        // The HTML of `ids`, each rendered in the start and end events of its ancestors, from the
+        // document's down, as a list item renders only in its list, without whitespace.
+        let html = |document: &Document<&str>, ids: &[NodeId]| {
+            let mut html = String::new();
+            for &id in ids {
+                let ancestors: Vec<NodeId> =
+                    core::iter::successors(document.node(id).unwrap().parent(), |&id| {
+                        document.node(id).unwrap().parent()
+                    })
+                    .collect();
+                let starts = ancestors
+                    .iter()
+                    .rev()
+                    .map(|&id| document.subtree_events(id).next().unwrap());
+                let ends = ancestors
+                    .iter()
+                    .map(|&id| document.subtree_events(id).last().unwrap());
+                let events = starts.chain(document.subtree_events(id)).chain(ends);
+                let mut one = String::new();
+                match base_markdown::render_events(document.source(), events, options, &mut one) {
+                    Ok(()) => html.push_str(&one),
+                    // A footnote call renders only with its definition, so a block that holds
+                    // one is compared by its events, which come from the same source.
+                    Err(_) => {
+                        for event in document.subtree_events(id) {
+                            html.push_str(&format!("{:?} ", event.unwrap().kind));
+                        }
+                    }
+                }
+                // Blocks rendered apart are apart in the HTML too.
+                html.push(' ');
+            }
+            html.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let (left_html, right_html) = (html(first, left), html(second, right));
+        if left_html == right_html {
+            return;
+        }
+        // One container of blocks that both read the same way: compare the blocks in it.
+        if let ([one], [other]) = (left, right) {
+            let (one_node, other_node) = (first.node(*one).unwrap(), second.node(*other).unwrap());
+            if matches!(
+                one_node.kind,
+                EventKind::Start(
+                    Tag::List { .. }
+                        | Tag::Item { .. }
+                        | Tag::BlockQuote
+                        | Tag::FootnoteDefinition { .. }
+                )
+            ) && format!("{:?}", one_node.kind) == format!("{:?}", other_node.kind)
+                && one_node.span == other_node.span
+            {
+                self.compare(
+                    (first, blocks(first, *one)),
+                    (second, blocks(second, *other)),
+                    options,
+                );
+                return;
+            }
+        }
+        let indented_code = right.iter().any(|&id| {
+            second.descendants(id).any(|id| {
+                matches!(
+                    second.node(id).unwrap().kind,
+                    EventKind::CodeBlock { fence: None, .. }
+                )
+            })
+        });
+        if indented_code {
+            self.code += 1;
+        } else {
+            self.other.push((left_html, right_html));
+        }
+    }
 }
