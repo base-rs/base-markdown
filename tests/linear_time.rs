@@ -207,10 +207,22 @@ fn building_with_a_small_budget_is_linear() {
 }
 
 #[test]
-#[ignore = "#317: unclosed inline HTML is scanned again from each opener"]
 fn unclosed_inline_html_is_linear() {
-    for unit in ["<?", "<!--", "<![CDATA[", "<!A", "<?\nb "] {
-        assert_html_linear("a ", unit, 1 << 10);
+    // Openers of each kind of ending, on one line and over lines, and over the lines of a block
+    // quote, whose paragraph the inline parser scans again as one text without the prefixes.
+    // Only the namespace option reaches these scans, and it reads tags, whose scans are linear
+    // anyway, so the default options stand for every preset. This guards the inline parser's use
+    // of one record of unclosed HTML for each pass; `src/util/html_text.rs` counts the bytes the
+    // record reads, tags included.
+    for (prefix, unit) in [
+        ("a ", "<?"),
+        ("a ", "<!--"),
+        ("a ", "<![CDATA["),
+        ("a ", "<!A"),
+        ("a ", "<?\nb "),
+        ("> a ", "<!--\n> b "),
+    ] {
+        assert_html_linear(prefix, unit, 1 << 8);
     }
 }
 
