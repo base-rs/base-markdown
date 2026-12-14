@@ -6,7 +6,7 @@
 #![allow(dead_code)]
 use base_markdown::stream::Text as EventText;
 pub use base_markdown::{AlignKind, CodeFence, ReferenceKind};
-use base_markdown::{Constructs, Document, NodeId, NodeSyntax, ParseOptions};
+use base_markdown::{Document, NodeId, NodeSyntax, ParseOptions};
 
 use base_markdown::stream::{EventKind, Reference, Tag, Target};
 /// Historical source coordinates retained only as fixture descriptions.
@@ -264,17 +264,10 @@ impl Node {
             _ => None,
         }
     }
-    /// The tree as a document, under the default options with inline code languages, which a
-    /// fixture can hold.
+    /// The tree as a document, under the default options, which read the inline code languages
+    /// that a fixture can hold.
     pub fn document(&self) -> Document {
-        let options = ParseOptions {
-            constructs: Constructs {
-                inline_code_info: true,
-                ..Constructs::default()
-            },
-            ..ParseOptions::default()
-        };
-        let mut document = Document::parse(String::new(), &options).unwrap();
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         let root = document.root();
         if matches!(self, Self::Root(_) | Self::Fragment(_)) {
             let children = self.children().unwrap();

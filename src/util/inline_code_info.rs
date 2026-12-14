@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! Helpers for the opt-in inline code language prefix extension.
+//! Helpers for the inline code language prefix extension, `Constructs::inline_code_info`.
 
 /// Find a valid language prefix ending immediately before an inline code span.
 ///

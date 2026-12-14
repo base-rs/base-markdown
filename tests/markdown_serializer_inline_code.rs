@@ -4,7 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{to_markdown, Constructs, Document, ParseOptions};
+use base_markdown::{to_markdown, Document, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::to_markdown as to;
 use support::fixture::{canonical, InlineCode, Node, Paragraph, Text};
@@ -227,13 +227,8 @@ fn text() {
 /// is encoded instead of its escape, which would start the run with punctuation (#138).
 #[test]
 fn language_after_text_reads_back_alone() {
-    let options = ParseOptions {
-        constructs: Constructs {
-            inline_code_info: true,
-            ..Constructs::default()
-        },
-        ..ParseOptions::default()
-    };
+    // The default options read languages.
+    let options = ParseOptions::default();
     for (before, expected) in [
         ("x ", "x rust:`v`\n"),
         ("x*", "x\\*rust:`v`\n"),

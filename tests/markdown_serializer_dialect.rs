@@ -113,7 +113,70 @@ fn inline_code_info() {
         (&[], "- a\\_b:`c`", "- a_b\\:`c`\n"),
         (&[], "- [ ] a\\_b:`c`", "- [ ] a_b\\:`c`\n"),
         (&[], "_a_**a**x:`v`", "_a_**a**x:`v`\n"),
+        // A literal autolink ends before a language, so one that starts with `www.` is written as
+        // it is, wherever a literal could start before it.
+        (&[], "www.a:`c`", "www.a:`c`\n"),
+        (&[], "[www.a:`c`", "\\[www.a:`c`\n"),
+        (&[], "[WWW.a:`c`", "\\[WWW.a:`c`\n"),
+        (&[], "&#126;www.a:`c`", "\\~www.a:`c`\n"),
+        (&[], "a&#x20;www.a:`c`", "a www.a:`c`\n"),
+        (&[], "&#x28;www.a:`c`", "(www.a:`c`\n"),
+        (&[], "a&#x2A;www.a:`c`", "a\\*www.a:`c`\n"),
+        (&[], "a&#xA;www.a:`c`", "a\nwww.a:`c`\n"),
+        (&[], "x~)\\.[www.a.b:`c~d`", "x\\~).\\[www.a.b:`c~d`\n"),
     ]);
+}
+
+/// Code whose language starts with `www.` round trips wherever an edit puts it: a literal
+/// autolink ends before a language (#180).
+#[test]
+fn www_language_in_edited_trees() {
+    for (before, emphasis, expected) in [
+        (None, false, "www.a:`c`\n"),
+        (Some(" "), false, "&#x20;www.a:`c`\n"),
+        (Some("x "), false, "x www.a:`c`\n"),
+        (Some("("), false, "(www.a:`c`\n"),
+        (None, true, "*www.a:`c`*\n"),
+        (Some("x "), true, "x *www.a:`c`*\n"),
+    ] {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let paragraph = document
+            .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+            .unwrap();
+        if let Some(text) = before {
+            document
+                .append_child(paragraph, EventKind::Text(Text::from(String::from(text))))
+                .unwrap();
+        }
+        let parent = if emphasis {
+            document
+                .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+                .unwrap()
+        } else {
+            paragraph
+        };
+        document
+            .append_child(
+                parent,
+                EventKind::Code {
+                    value: Text::Literal("c"),
+                    language: Some(Text::Literal("www.a")),
+                },
+            )
+            .unwrap();
+        document.normalize();
+        assert_eq!(to_markdown(&document).unwrap(), expected, "{:?}", before);
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?} {} does not round trip",
+            before,
+            emphasis
+        );
+    }
 }
 
 /// With `ParseOptions::html_block_blank_lines`, an HTML block of kind 6 or 7 holds the blank
@@ -188,7 +251,8 @@ fn tables() {
 /// options prefer (#185).
 #[test]
 fn attention_next_to_a_language() {
-    let options = options(&["inline_code_info"]);
+    // The default options read languages.
+    let options = ParseOptions::default();
     let markdown = MarkdownOptions {
         emphasis: '_',
         ..MarkdownOptions::default()
@@ -598,22 +662,24 @@ fn unclosed_html_blocks() {
     }
 }
 
-/// Emphasis that ends in punctuation before code with a language has no spelling where
-/// `inline_code_info` reads the language, as the default options do: `*` cannot close before the
-/// language, and `_` would join it (#185).
+/// Emphasis, strong or strikethrough whose closing sequence follows punctuation before code with a
+/// language has no spelling where `inline_code_info` reads the language, as the default options
+/// do: `*` and `~~` cannot close before the language, and `_` would join it (#185). The parser
+/// reads no such node, so the text is edited to end in punctuation.
 #[test]
-fn emphasis_before_a_language() {
-    let names: &[&str] = &[];
-    let mut document =
-        Document::<String>::parse(String::from("*a*rust:`v`"), &options(names)).unwrap();
-    let text = document
-        .descendants(document.root())
-        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
-        .unwrap();
-    document
-        .set_kind(text, EventKind::Text(Text::from(String::from("a."))))
-        .unwrap();
-    assert!(unwritable(&document), "{:?}", names);
+fn closing_sequence_before_a_language() {
+    for source in ["*a*rust:`v`", "**a**rust:`v`", "~~a~~rust:`v`"] {
+        let mut document =
+            Document::<String>::parse(String::from(source), &ParseOptions::default()).unwrap();
+        let text = document
+            .descendants(document.root())
+            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
+            .unwrap();
+        document
+            .set_kind(text, EventKind::Text(Text::from(String::from("a."))))
+            .unwrap();
+        assert!(unwritable(&document), "{:?}", source);
+    }
 }
 
 /// Under `html_block_blank_lines`, an HTML block of kind 6 or 7 takes the blocks after it with the

@@ -133,7 +133,16 @@ pub struct Constructs {
     /// by any number of letters, digits, `_`, `-`, `+`, `#` and `.`. It is the
     /// longest such run that ends at a `:` directly before the opening
     /// backtick, so `xrust:` names `xrust`; a run that starts with another
-    /// character, such as `-rust:`, is text.
+    /// character, such as `-rust:`, is text. As `_` is a language character,
+    /// the prefix can take underscores that would otherwise delimit emphasis:
+    /// ``a-_b_:`x` `` is code in the language `a-_b_`, where without the
+    /// extension `_b_` is emphasis.
+    ///
+    /// The language belongs to the code, so a literal autolink
+    /// ([`Constructs::autolink_literal`]) ends before it: ``www.a.b:`c` `` is
+    /// code in the language `www.a.b`, not a link. Otherwise a literal runs
+    /// across code spans, as on GitHub: ``www.a.b`c` `` is one link, and so
+    /// is ``www.a.b:`c` `` without this extension.
     ///
     /// This changes how `CommonMark` reads a word, a `:` and code with no space
     /// before the backtick, such as ``word:`code` ``: without it, `word:` is

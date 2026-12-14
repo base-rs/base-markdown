@@ -3380,3 +3380,85 @@ fn literals_in_link_text_are_linear() {
         });
     }
 }
+
+/// A literal runs across code spans, as on GitHub, whose parser reads literals in the raw text,
+/// but where inline code languages are read it ends before a language, which belongs to the code
+/// span after it: `www.a.b:` before code is that code's language.
+#[test]
+fn literals_end_before_an_inline_code_language() {
+    for (source, default, gfm) in [
+        (
+            "www.a.b:`c`",
+            "<p><code class=\"language-www.a.b\">c</code></p>",
+            "<p><a href=\"https://www.a.b:%60c%60\">www.a.b:`c`</a></p>",
+        ),
+        (
+            "WWW.a:`c`",
+            "<p><code class=\"language-WWW.a\">c</code></p>",
+            "<p><a href=\"https://WWW.a:%60c%60\">WWW.a:`c`</a></p>",
+        ),
+        // Code without a language does not stop a literal.
+        (
+            "www.a.b`c`",
+            "<p><a href=\"https://www.a.b%60c%60\">www.a.b`c`</a></p>",
+            "<p><a href=\"https://www.a.b%60c%60\">www.a.b`c`</a></p>",
+        ),
+        (
+            "www.a`b`x:`c`",
+            "<p><a href=\"https://www.a%60b%60\">www.a`b`</a><code class=\"language-x\">c</code></p>",
+            "<p><a href=\"https://www.a%60b%60x:%60c%60\">www.a`b`x:`c`</a></p>",
+        ),
+        (
+            "www.a.b/x-y:`c`",
+            "<p><a href=\"https://www.a.b/\">www.a.b/</a><code class=\"language-x-y\">c</code></p>",
+            "<p><a href=\"https://www.a.b/x-y:%60c%60\">www.a.b/x-y:`c`</a></p>",
+        ),
+        // A literal that keeps no domain before the language is none.
+        (
+            "https://a.b:`x`",
+            "<p>https://<code class=\"language-a.b\">x</code></p>",
+            "<p><a href=\"https://a.b:%60x%60\">https://a.b:`x`</a></p>",
+        ),
+        // A language is read only before code, so a run that does not close is text.
+        (
+            "www.a.b:`c",
+            "<p><a href=\"https://www.a.b:%60c\">www.a.b:`c</a></p>",
+            "<p><a href=\"https://www.a.b:%60c\">www.a.b:`c</a></p>",
+        ),
+        (
+            "www.a.b:`c d",
+            "<p><a href=\"https://www.a.b:%60c\">www.a.b:`c</a> d</p>",
+            "<p><a href=\"https://www.a.b:%60c\">www.a.b:`c</a> d</p>",
+        ),
+        // Code that closes on a later line of a container.
+        (
+            "> www.a.b:`c\n> d` e",
+            "<blockquote>\n<p><code class=\"language-www.a.b\">c d</code> e</p>\n</blockquote>",
+            "<blockquote>\n<p><a href=\"https://www.a.b:%60c\">www.a.b:`c</a>\nd` e</p>\n</blockquote>",
+        ),
+        (
+            "> www.a.b:`c\n> d e",
+            "<blockquote>\n<p><a href=\"https://www.a.b:%60c\">www.a.b:`c</a>\nd e</p>\n</blockquote>",
+            "<blockquote>\n<p><a href=\"https://www.a.b:%60c\">www.a.b:`c</a>\nd e</p>\n</blockquote>",
+        ),
+        // An escaped run of two ticks leaves the run of two before a language of two.
+        (
+            "x:`a` \\`` www.b:``c``",
+            "<p><code class=\"language-x\">a</code> `` <code class=\"language-www.b\">c</code></p>",
+            "<p>x:<code>a</code> `` <a href=\"https://www.b:%60%60c%60%60\">www.b:``c``</a></p>",
+        ),
+        // Literals before and after code with a language, and swallowed code between them.
+        (
+            "www.a.b:`c` www.d`e` www.f.g:`h` www.i",
+            "<p><code class=\"language-www.a.b\">c</code> <a href=\"https://www.d%60e%60\">www.d`e`</a> <code class=\"language-www.f.g\">h</code> <a href=\"https://www.i\">www.i</a></p>",
+            "<p><a href=\"https://www.a.b:%60c%60\">www.a.b:`c`</a> <a href=\"https://www.d%60e%60\">www.d`e`</a> <a href=\"https://www.f.g:%60h%60\">www.f.g:`h`</a> <a href=\"https://www.i\">www.i</a></p>",
+        ),
+    ] {
+        assert_eq!(to_html(source), default, "default: {source:?}");
+        assert_eq!(
+            to_html_with_options(source, &Options::gfm()),
+            gfm,
+            "gfm: {source:?}"
+        );
+    }
+}

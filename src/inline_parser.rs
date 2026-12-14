@@ -298,6 +298,58 @@ impl InlineParser {
         }
         None
     }
+    /// Where the language of the first code span at or after `at`, before `end`, that has one
+    /// starts, and where the span opens, or `end` twice when none does. A run there with a language
+    /// before it and no closer before `end`, when `more` fragments follow, may close in them, and
+    /// the scan restarts with them joined, as it does on reaching such a run: `None`. The ticks
+    /// must be indexed.
+    ///
+    /// A run is judged as the scan judges it on reaching it, which it does when a literal stops
+    /// before its language: it opens when a run of its size follows. A run after a backslash is not
+    /// where the scan reaches one, but has no language before it.
+    fn next_language(
+        &mut self,
+        bytes: &[u8],
+        at: usize,
+        end: usize,
+        more: bool,
+    ) -> Option<(usize, usize)> {
+        let mut from = at;
+        while let Some(index) = memchr::memchr(b'`', &bytes[from..end]) {
+            let open = from + index;
+            from = open + 1;
+            while from < end && bytes[from] == b'`' {
+                from += 1;
+            }
+            if let Some((prefix, _)) = crate::util::inline_code_info::before(bytes, open) {
+                if self.closes(at, open, from - open) {
+                    return Some((prefix, open));
+                }
+                if more {
+                    return None;
+                }
+            }
+        }
+        Some((end, end))
+    }
+    /// Whether a run of `count` ticks follows the run at `opening`, without taking it from the
+    /// index, as `closing_tick` does: a literal may still take the run at `opening`. Runs before
+    /// `at` are taken, as the scan, at `at`, opens no run before it, and so needs none of them.
+    fn closes(&mut self, at: usize, opening: usize, count: usize) -> bool {
+        let mut index = self.tick_heads[count];
+        while index != 0 && self.ticks[index - 1].start < at {
+            index = self.ticks[index - 1].next;
+        }
+        self.tick_heads[count] = index;
+        while index != 0 {
+            let tick = &self.ticks[index - 1];
+            if tick.start > opening {
+                return true;
+            }
+            index = tick.next;
+        }
+        false
+    }
     /// Ordinary lines keep their original source ranges. Only a construct that
     /// crosses stripped container prefixes needs a logical view, scanned by the
     /// same parser and mapped back to source coordinates when events are pulled.
@@ -405,6 +457,9 @@ impl InlineParser {
         while let Some(range) = fragments.next() {
             let mut autolink_trail = autolink::Trail::default();
             let mut indexed_ticks = false;
+            // Where literals end for the next code span with a language, and where that span
+            // opens, found for the literals before it; see `next_language`.
+            let mut next_language: Option<(usize, usize)> = None;
             let mut at = range.start;
             // Paragraph padding and stripped container prefixes are not inline data.
             while at < range.end && matches!(bytes[at], b' ' | b'\t') {
@@ -459,8 +514,33 @@ impl InlineParser {
                             && matches!(marker, b':' | b'.')
                             && self.brackets.is_empty() =>
                     {
-                        if let Some(found) =
-                            autolink::web(source, inline_start, at, range.end, &mut autolink_trail)
+                        // As in cmark-gfm, a literal runs across code spans, but where languages
+                        // are read it ends before one, which belongs to the code span after it:
+                        // `www.a.b:` before code is that code's language.
+                        let mut limit = range.end;
+                        if options.constructs.inline_code_info {
+                            if next_language.is_none_or(|(_, open)| open < at) {
+                                if !indexed_ticks {
+                                    self.index_ticks(bytes, range.clone());
+                                    indexed_ticks = true;
+                                }
+                                let Some(found) = self.next_language(
+                                    bytes,
+                                    at,
+                                    range.end,
+                                    fragments.peek().is_some(),
+                                ) else {
+                                    return false;
+                                };
+                                next_language = Some(found);
+                            }
+                            limit = next_language.map_or(limit, |(prefix, _)| prefix);
+                        }
+                        if let Some(found) = (limit > at)
+                            .then(|| {
+                                autolink::web(source, inline_start, at, limit, &mut autolink_trail)
+                            })
+                            .flatten()
                         {
                             // The prefix is letters, which only a text run holds, so it is in the last
                             // run, after the escaped byte of an escaped one. A literal ends before
