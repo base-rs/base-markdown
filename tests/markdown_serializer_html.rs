@@ -528,8 +528,7 @@ fn assert_writes(source: &str, options: &ParseOptions, markdown: &MarkdownOption
 fn parse_options(html_block_blank_lines: bool, footnotes: bool) -> ParseOptions {
     ParseOptions {
         constructs: base_markdown::Constructs {
-            footnote_definition: footnotes,
-            label_start_footnote: footnotes,
+            footnote: footnotes,
             ..base_markdown::Constructs::default()
         },
         html_block_blank_lines,
@@ -704,8 +703,7 @@ fn a_kept_blank_line_before_a_block_in_an_item_shows_the_list_loose() {
     let kept = parse_options(true, false);
     let footnotes = |options: &ParseOptions| ParseOptions {
         constructs: base_markdown::Constructs {
-            footnote_definition: true,
-            label_start_footnote: true,
+            footnote: true,
             ..options.constructs.clone()
         },
         ..options.clone()

@@ -26,8 +26,7 @@ fn options(changes: &[&str]) -> ParseOptions {
         let constructs = &mut options.constructs;
         match name {
             "autolink_literal" => constructs.autolink_literal = on,
-            "footnote_definition" => constructs.footnote_definition = on,
-            "label_start_footnote" => constructs.label_start_footnote = on,
+            "footnote" => constructs.footnote = on,
             "table" => constructs.table = on,
             "html_block_blank_lines" => options.html_block_blank_lines = on,
             "inline_code_info" => options.inline_code_info = on,
@@ -100,7 +99,7 @@ fn caret_link_text() {
             "[\\^n](/l)\n\n[^n]: note\n",
             "[\\^n](/l)\n\n[^n]: note\n",
         ),
-        (&["!label_start_footnote"], "[\\^n](/l)", "[^n](/l)\n"),
+        (&["!footnote"], "[\\^n](/l)", "[^n](/l)\n"),
     ]);
 }
 
@@ -428,19 +427,13 @@ fn caret_definitions() {
         ),
         (&[], "[^a b]: /u\n", "[^a b]: /u\n"),
     ]);
-    let mut document = Document::parse(
-        String::from("[^b]: /u\n"),
-        &options(&["!footnote_definition"]),
-    )
-    .unwrap();
+    let mut document =
+        Document::parse(String::from("[^b]: /u\n"), &options(&["!footnote"])).unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "[^b]: /u\n");
     document.set_parse_options(ParseOptions::default()).unwrap();
     assert!(unwritable(&document));
-    let mut document = Document::parse(
-        String::from("[a]: /u\n[^b]: #\n"),
-        &options(&["!footnote_definition"]),
-    )
-    .unwrap();
+    let mut document =
+        Document::parse(String::from("[a]: /u\n[^b]: #\n"), &options(&["!footnote"])).unwrap();
     document.set_parse_options(ParseOptions::default()).unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "[a]: /u\n    [^b]: #\n");
 }

@@ -41,8 +41,7 @@ fn syntax_extensions_can_be_enabled_without_a_preset() {
         (
             "note[^a]\n\n[^a]: explanation",
             Constructs {
-                footnote_definition: true,
-                label_start_footnote: true,
+                footnote: true,
                 ..Constructs::commonmark()
             },
             "data-footnote-ref",
@@ -67,4 +66,18 @@ fn syntax_extensions_can_be_enabled_without_a_preset() {
             .unwrap();
         assert_eq!(rendered, actual);
     }
+}
+
+/// Without `footnote`, `[^b]: /u` is a link reference definition whose label starts with `^`,
+/// and `a[^b]` a shortcut reference to it; with it, the two are a footnote definition and call.
+#[test]
+fn footnote_switches_definitions_and_calls_together() {
+    let source = "a[^b]\n\n[^b]: /u\n";
+    let mut options = Options::default();
+    assert!(to_html_with_options(source, &options).contains("data-footnote-ref"));
+    options.parse.constructs.footnote = false;
+    assert_eq!(
+        to_html_with_options(source, &options),
+        "<p>a<a href=\"/u\">^b</a></p>\n"
+    );
 }

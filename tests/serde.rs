@@ -336,8 +336,7 @@ fn extension_configuration_uses_syntax_names() {
     let wire = serde_json::to_value(&options).unwrap();
     for key in [
         "autolinkLiteral",
-        "footnoteDefinition",
-        "labelStartFootnote",
+        "footnote",
         "strikethrough",
         "table",
         "taskListItem",
@@ -375,6 +374,32 @@ fn extension_configuration_uses_syntax_names() {
     assert!(html.contains("id=\"notes-fn-a\""));
     assert!(html.contains("aria-label=\"Back to the note\""));
     assert!(!html.contains("disabled=\"\""));
+}
+
+/// One `footnote` key switches footnote definitions and calls.
+#[test]
+fn footnote_configuration_uses_one_key() {
+    use base_markdown::Constructs;
+    for constructs in [
+        Constructs::commonmark(),
+        Constructs::gfm(),
+        Constructs::default(),
+    ] {
+        let wire = serde_json::to_value(&constructs).unwrap();
+        assert_eq!(wire["footnote"], constructs.footnote);
+        assert_eq!(
+            serde_json::from_value::<Constructs>(wire).unwrap(),
+            constructs
+        );
+    }
+    let off: Constructs = serde_json::from_value(json!({ "footnote": false })).unwrap();
+    assert_eq!(
+        off,
+        Constructs {
+            footnote: false,
+            ..Constructs::default()
+        }
+    );
 }
 
 #[test]

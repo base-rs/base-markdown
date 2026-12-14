@@ -193,14 +193,13 @@ fn labels_parsed_with_any_options_are_valid() {
         ParseOptions::gfm(),
         ParseOptions::commonmark(),
     ];
-    for index in 0..7 {
+    for index in 0..6 {
         let mut off = ParseOptions::default();
         let constructs = &mut off.constructs;
         *[
             &mut constructs.frontmatter,
             &mut constructs.autolink_literal,
-            &mut constructs.footnote_definition,
-            &mut constructs.label_start_footnote,
+            &mut constructs.footnote,
             &mut constructs.strikethrough,
             &mut constructs.table,
             &mut constructs.task_list_item,

@@ -1034,11 +1034,9 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         ("| a |\n| - |\n", permissive(), |o| {
             o.constructs.table = false
         }),
-        ("[^a]: b\n", permissive(), |o| {
-            o.constructs.footnote_definition = false
-        }),
+        ("[^a]: b\n", permissive(), |o| o.constructs.footnote = false),
         ("a[^1]\n\n[^1]: b\n", permissive(), |o| {
-            o.constructs.label_start_footnote = false
+            o.constructs.footnote = false
         }),
         ("c:`a`\n", permissive(), |o| o.inline_code_info = false),
         ("<a:b>\n", permissive(), |o| o.html_tag_namespaces = false),
@@ -1091,11 +1089,41 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
             built
         );
     }
+    // A footnote call is checked alone: a call without a definition, which a document builds,
+    // rejects options without footnotes, attached and detached in its paragraph, as detached
+    // nodes are checked too.
+    let mut document = built_paragraph(vec![
+        EventKind::Text(Text::Literal("a")),
+        EventKind::FootnoteReference {
+            identifier: Text::Literal("1"),
+            label: None,
+        },
+    ]);
+    assert!(!document
+        .nodes()
+        .iter()
+        .any(|node| matches!(node.kind, EventKind::Start(Tag::FootnoteDefinition { .. }))));
+    let call = find(&document, |kind| {
+        matches!(kind, EventKind::FootnoteReference { .. })
+    });
+    let mut other = ParseOptions::default();
+    other.constructs.footnote = false;
+    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+        document.set_parse_options(other.clone())
+    });
+    let paragraph = document.node(call).unwrap().parent().unwrap();
+    document.detach(paragraph).unwrap();
+    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+        document.set_parse_options(other.clone())
+    });
+    // Without the call, they are accepted.
+    let mut document = built_paragraph(vec![EventKind::Text(Text::Literal("a"))]);
+    document.set_parse_options(other).unwrap();
     // A bare link can always be written explicitly or in angle brackets.
     let accepted: &[(&str, Change)] = &[
         ("www.a.com\n", |o| o.constructs.autolink_literal = false),
         ("<http://a>\n", |o| o.constructs.autolink_literal = false),
-        ("[a](/b)\n", |o| o.constructs.label_start_footnote = false),
+        ("[a](/b)\n", |o| o.constructs.footnote = false),
     ];
     for (source, change) in accepted {
         let mut document = Document::parse(*source, &permissive()).unwrap();
