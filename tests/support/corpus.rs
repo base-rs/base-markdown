@@ -359,6 +359,70 @@ pub fn edge(random: &mut Random) -> String {
     source
 }
 
+/// Emphasis and strong nested three deep around punctuation, which no run of their own spells,
+/// with encoded whitespace, escaped markers and line endings next to them, nested in attention
+/// and links and side by side.
+const ATTENTION_CORE: &[&str] = &[
+    "***|*~*",
+    "***.*",
+    "***.**",
+    "___|_~_",
+    "*__._*",
+    "**_._**",
+    "***|*",
+    "*_*.*_*",
+    "___.___",
+    "**.*b._~_**",
+    "*___._._*",
+    "_*_._*_",
+];
+const ATTENTION_EDGE: &[&str] = &[
+    "&#x20;", "\\*", "\\_", " ", "&#xA;", "\\*.", ".\\_", "a\\*", "\\_a", "", "", "(", "|",
+    "&#x9;", "\n",
+];
+const ATTENTION_BETWEEN: &[&str] = &["", " ", "a", ".", "\\*", "\\_", "&#x20;", "\\* ", " \\_"];
+const ATTENTION_BLOCK: &[&str] = &["", "", "", "# ", "| ", "> ", "- "];
+
+fn attention_item(random: &mut Random, depth: usize) -> String {
+    let inner = if depth == 0 || random.below(3) == 0 {
+        let edge = random.pick(ATTENTION_EDGE);
+        let core = random.pick(ATTENTION_CORE);
+        format!("{edge}{core}{}", random.pick(ATTENTION_EDGE))
+    } else {
+        attention_sequence(random, depth - 1)
+    };
+    match random.below(9) {
+        0 => format!("~~{inner}~~"),
+        1 => format!("_{inner}_"),
+        2 => format!("**{inner}**"),
+        3 => format!("[{inner}](u)"),
+        4 => format!("*a {inner}*"),
+        5 => format!("__{inner} b__"),
+        6 => format!("*{inner}*"),
+        _ => inner,
+    }
+}
+
+fn attention_sequence(random: &mut Random, depth: usize) -> String {
+    let mut source = attention_item(random, depth);
+    for _ in 0..random.below(3) {
+        source.push_str(random.pick(ATTENTION_BETWEEN));
+        source.push_str(&attention_item(random, depth));
+    }
+    source
+}
+
+/// Attention without a spelling of its own runs, next to whitespace, escaped markers and line
+/// endings, sometimes after a block start.
+pub fn attention(random: &mut Random) -> String {
+    let mut source = String::from(random.pick(ATTENTION_BLOCK));
+    source.push_str(&attention_sequence(random, 2));
+    if source.starts_with("| ") {
+        source.push_str(" |\n| - |");
+    }
+    source
+}
+
 /// Tilde runs among letters, attention, escapes, code and links.
 pub fn strike(random: &mut Random) -> String {
     random.concatenate(STRIKE, 10)

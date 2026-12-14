@@ -10,7 +10,7 @@ Each input is parsed with `ParseOptions::default()`, the syntax `normalize_markd
 - `html`: the HTML of the two documents differs. The final line ending is ignored, since a hand-built tree has no source for it, and so is a soft break directly after a hard break, in either document, as contract 3.3 compares them: it is the line ending the parser keeps as part of the break, and a hand-built hard break, with that soft break or without, is written as one break. A text that starts with a line ending after a hard break is no soft break, so it is compared.
 - `tree`: the HTML is the same, but the canonical trees of `support::fixture::canonical` differ. These count line endings that the HTML comparison ignores, so dropping one is not a fix, and structure the HTML flattens, such as links in image text. Code block values are compared exactly, except that the last node of the document, when it is a block without a final line ending, counts as having one: the parser stores it so for an unclosed fence or indented code that ends the source, which normalizing keeps, and the serializer closes the fence.
 - `unstable`: serializing the second document gives different Markdown.
-- `error`: serializing a parsed document returns an error. A hand-built tree that the serializer rejects is counted as rejected instead.
+- `error`: serializing a parsed document, or the second document, returns an error. A hand-built tree that the serializer rejects is counted as rejected instead.
 
 A panic fails the test whatever the baseline.
 
@@ -22,6 +22,7 @@ A panic fails the test whatever the baseline.
 | `soup` | Single characters from `*_~a. \n\`. |
 | `edge` | Markers next to `&#x20;`, `&#xA;`, `&#x9;`, encoded letters and escaped markers, sometimes in a heading, table cell, item or quote. |
 | `strike` | Tilde runs of every length among letters, digits, attention, escapes, code and links. |
+| `attention` | Deep emphasis and strong, wrapped in up to three levels of emphasis, strong, strikethrough or link text, beside and between short texts of letters, punctuation, whitespace, line endings, escaped markers and encoded spaces and line endings, sometimes in a heading, table cell, item or quote: nesting that no runs of its own spell, next to the whitespace that normalizing moves out of attention. Its failures are all `error` today, shapes that have no spelling the writer finds (contract 3.3). Its inputs take longer, so it runs one input for every ten of the other corpora. |
 | `language` | Attention markers, `www.`, scheme and email literals, inline code with and without a language, and the characters that decide where a literal or a language starts and ends, such as `(`, `:`, `_`, `\` and `&#x61;`, which the default options read with inline code languages: literals that attention closes before a language, and emails before `_` and an encoded letter. |
 | `frontmatter` | Frontmatter of zero to three body lines, blank or not, after `---` or `+++` with or without a format hint, with LF, CRLF or CR line endings and an optional byte order mark, and a little Markdown after it. The generator knows the body the parser should store, each line with its line ending as LF, and a parsed body that differs fails as `tree`, as a body read wrongly may read back as itself. |
 | `html` | Raw HTML pieces, whole and partial, of every kind and with namespaced names, among line endings, blank lines, container starts, escapes and the characters that end or break a tag. |
@@ -62,7 +63,7 @@ git worktree add /tmp/fuzz-main origin/main
 FUZZ_INPUTS=1000000 FUZZ_OUTPUT=/tmp/fuzz/branch cargo test --release --test roundtrip_fuzz round_trip_fuzz -- --nocapture
 
 export LC_ALL=C # The lists are sorted bytewise.
-for corpus in realistic soup edge strike language frontmatter html html-blocks blocky tree-asterisk tree-underscore; do
+for corpus in realistic soup edge strike attention language frontmatter html html-blocks blocky tree-asterisk tree-underscore; do
 	echo "$corpus: $(comm -13 /tmp/fuzz/main/$corpus.txt /tmp/fuzz/branch/$corpus.txt | wc -l) new, $(comm -23 /tmp/fuzz/main/$corpus.txt /tmp/fuzz/branch/$corpus.txt | wc -l) fixed"
 done
 comm -13 /tmp/fuzz/main/edge.txt /tmp/fuzz/branch/edge.txt | head
