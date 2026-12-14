@@ -1267,6 +1267,15 @@ impl<'a> State<'a> {
             .expect("an encoded character is written as a reference");
         let tail = self.output.split_off(reference);
         self.escape_tilde_end(start);
+        // So are a `*` or `_` that text writes as it is between letters, which next to the
+        // reference, punctuation, could close a run. Of a run of them, only the first can be
+        // escaped already.
+        let end = self.output.len();
+        let mut run = end - self.output[start..].trim_end_matches(['*', '_']).len() - start;
+        if run > 0 && safe::escapes_next(&self.output[..end - run]) {
+            run -= 1;
+        }
+        attention::escape_each(&mut self.output, end - run..end);
         self.output.push_str(&tail);
     }
 
@@ -1370,14 +1379,7 @@ impl<'a> State<'a> {
             .bytes()
             .take_while(|&byte| byte == b'~')
             .count();
-        if run > 0 {
-            let mut escaped = String::new();
-            for _ in 0..run {
-                escaped.push_str("\\~");
-            }
-            self.output
-                .replace_range(reference..reference + run, &escaped);
-        }
+        attention::escape_each(&mut self.output, reference..reference + run);
     }
 
     /// Serialize the phrasing children of a scope, whose attention pairs within it: a paragraph,

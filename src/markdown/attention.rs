@@ -31,7 +31,8 @@
 //! character before it and after its closing run. Where no choice keeps the invariants, the
 //! writer returns `unwritable-node`; emphasis nested four deep with nothing between, or
 //! emphasis and strong alternating six deep around emphasis, each the only child of the next,
-//! have none.
+//! have none, though normalizing, which unwraps emphasis in emphasis and strong in strong, leaves
+//! neither.
 use super::util::safe;
 use crate::util::attention::{closes_enclosing, pairs, sides, Run as AttentionRun};
 use crate::util::char::Kind;
@@ -1327,6 +1328,19 @@ fn write_run(output: &mut String, character: char, run: usize) {
     }
 }
 
+/// Escape each character of `output[range]` with a backslash, in one replacement, so that a run
+/// takes time linear in its length.
+pub(super) fn escape_each(output: &mut String, range: Range<usize>) {
+    if range.is_empty() {
+        return;
+    }
+    let escaped: String = output[range.clone()]
+        .chars()
+        .flat_map(|character| ['\\', character])
+        .collect();
+    output.replace_range(range, &escaped);
+}
+
 /// Edits for the start of the text written after an attention sequence.
 #[derive(Default)]
 pub(super) struct Edge {
@@ -1405,4 +1419,37 @@ pub(super) fn encode_end(output: &mut String, start: usize, character: char) {
     }
     write_run(output, '_', run);
     safe::write_literal(output, character, false);
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+    use super::escape_each;
+    use alloc::{string::String, vec::Vec};
+
+    // The writer escapes a run of markers next to a letter it encodes with `escape_each`, which
+    // takes time linear in the run: a run 8 times as long grows the time as much as 8 times as
+    // many short runs do. A backslash inserted before each marker in turn, which moves the rest
+    // of the run each time, grows it 8 times more once that dominates, which it does at these
+    // sizes in a debug build too, as the work of the writer around it does not count here.
+    #[test]
+    fn escaping_a_run_takes_linear_time() {
+        let time = |runs: usize, length: usize| {
+            (0..5)
+                .map(|_| {
+                    let mut outputs: Vec<String> = (0..runs).map(|_| "_".repeat(length)).collect();
+                    let start = std::time::Instant::now();
+                    for output in &mut outputs {
+                        escape_each(output, 0..length);
+                    }
+                    let elapsed = start.elapsed().as_secs_f64();
+                    assert!(outputs.iter().all(|output| output.len() == 2 * length));
+                    elapsed
+                })
+                .fold(f64::MAX, f64::min)
+        };
+        let ratio =
+            || (time(1, 1 << 18) / time(1, 1 << 15)) / (time(1 << 12, 64) / time(1 << 9, 64));
+        assert!((0..3).any(|_| ratio() < 2.5));
+    }
 }

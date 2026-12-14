@@ -58,17 +58,13 @@ fn markers(emphasis: char, strong: char) -> Options {
 }
 
 /// Render HTML, counting adjacent attention of the same kind as one node, as the serializer writes it.
+/// The HTML of `value` parsed and normalized, as contract 3.3 compares a document with what it
+/// reads back as: normalizing merges adjacent attention and unwraps attention inside its own
+/// kind, which changes where tags open and close (3.4).
 fn html(value: &str) -> String {
-    let mut html = base_markdown::to_html_with_options(value, &base_markdown::Options::gfm())
-        .trim_end()
-        .to_string();
-    while let Some(merged) = ["</em><em>", "</strong><strong>", "</del><del>"]
-        .iter()
-        .find(|boundary| html.contains(*boundary))
-    {
-        html = html.replace(merged, "");
-    }
-    html
+    let mut document = Document::parse(value, &ParseOptions::gfm()).unwrap();
+    document.normalize();
+    support::round_trip::html(&document)
 }
 
 /// The canonical tree, counting adjacent attention of the same kind as one node.
@@ -188,8 +184,8 @@ fn merge_attention() {
             ],
             &Options::default()
         ),
-        "*_ab_*\n",
-        "should merge the children of merged attention too"
+        "*ab*\n",
+        "should merge the children of merged attention too, and unwrap the emphasis left alone in emphasis"
     );
 
     assert_eq!(
@@ -233,46 +229,45 @@ fn join_opening() {
     for (children, options, expected) in [
         // Attention starting attention takes the other marker, so the runs stay apart.
         (
-            vec![emphasis(vec![emphasis(vec![text("a")]), text(" b")])],
+            vec![emphasis(vec![strong(vec![text("a")]), text(" b")])],
             markers('*', '*'),
-            "*_a_ b*\n",
+            "*__a__ b*\n",
         ),
         (
-            vec![emphasis(vec![emphasis(vec![text("a")]), text(".")])],
+            vec![emphasis(vec![strong(vec![text("a")]), text(".")])],
             markers('*', '*'),
-            "*_a_.*\n",
+            "*__a__.*\n",
         ),
-        // `_` cannot close between letters, so the inner emphasis takes `*`.
+        // `__` cannot close between letters, so the inner strong takes `**`.
         (
-            vec![emphasis(vec![emphasis(vec![text("a")]), text("b")])],
+            vec![emphasis(vec![strong(vec![text("a")]), text("b")])],
             markers('*', '*'),
-            "_*a*b_\n",
+            "_**a**b_\n",
         ),
-        // `*` cannot close between punctuation and a letter either, so the letter is encoded.
+        // `**` cannot close between punctuation and a letter either, so the letter is encoded.
         (
-            vec![emphasis(vec![emphasis(vec![text(".")]), text("b")])],
+            vec![emphasis(vec![strong(vec![text(".")]), text("b")])],
             markers('*', '*'),
-            "*_._&#x62;*\n",
+            "*__.__&#x62;*\n",
         ),
         (
-            vec![emphasis(vec![emphasis(vec![text(".")]), text(".")])],
+            vec![emphasis(vec![strong(vec![text(".")]), text(".")])],
             markers('_', '_'),
-            "_*.*._\n",
+            "_**.**._\n",
         ),
-        // Apart, the innermost opening sequence could close the outermost, so the three join one
-        // run, whose closing sequences each pair with it in turn.
+        (
+            vec![strong(vec![emphasis(vec![text("a")]), text(" b")])],
+            markers('*', '*'),
+            "**_a_ b**\n",
+        ),
+        // Emphasis in emphasis is unwrapped, so it is written once.
         (
             vec![emphasis(vec![
                 emphasis(vec![emphasis(vec![text("[")]), text("(")]),
                 text("-"),
             ])],
             markers('*', '*'),
-            "***\\[*(*-*\n",
-        ),
-        (
-            vec![strong(vec![strong(vec![text("a")]), text(" b")])],
-            markers('*', '*'),
-            "**__a__ b**\n",
+            "*\\[(-*\n",
         ),
     ] {
         assert_eq!(serialize(children, &options), expected);
@@ -320,8 +315,8 @@ fn attention() {
             vec![emphasis(vec![emphasis(text_a())])],
             &Options::default()
         ),
-        "*_a_*\n",
-        "should use the other marker for emphasis in emphasis"
+        "*a*\n",
+        "should write emphasis that is the only child of emphasis once"
     );
 
     assert_eq!(
@@ -352,27 +347,30 @@ fn attention() {
     );
 
     assert_eq!(
-        serialize(vec![strong(vec![strong(text_a())])], &Options::default()),
-        "**__a__**\n",
-        "should use the other marker for strong in strong, so the runs stay apart"
+        serialize(
+            vec![strong(vec![strong(text_a()), text(" b")])],
+            &Options::default()
+        ),
+        "**a b**\n",
+        "should unwrap strong in strong, which renders as the strong around it"
     );
 
     assert_eq!(
         serialize(
-            vec![emphasis(vec![emphasis(text_a()), text(" b")])],
+            vec![emphasis(vec![strong(text_a()), text(" b")])],
             &Options::default()
         ),
-        "*_a_ b*\n",
+        "*__a__ b*\n",
         "should use the other marker for attention starting attention, rather than join the runs"
     );
 
     assert_eq!(
         serialize(
-            vec![emphasis(vec![emphasis(text_a()), text("b")])],
+            vec![emphasis(vec![strong(text_a()), text("b")])],
             &Options::default()
         ),
-        "_*a*b_\n",
-        "should use `*` inside, where `_` would be between letters"
+        "_**a**b_\n",
+        "should use `**` inside, where `__` would be between letters"
     );
 
     assert_eq!(
@@ -428,12 +426,12 @@ fn attention() {
     assert_eq!(
         serialize(
             vec![strong(vec![emphasis(vec![
-                strong(vec![text(".a")]),
-                emphasis(text_b()),
+                delete(vec![text(".a")]),
+                text("b"),
             ])])],
             &markers('_', '_')
         ),
-        "__***.a**_b_*__\n",
+        "__*~~.a~~b*__\n",
         "should use other markers if sequences would pair partially"
     );
 
@@ -441,12 +439,13 @@ fn attention() {
     for _ in 0..5 {
         nested = emphasis(vec![nested]);
     }
-    // Emphasis nested this deeply with nothing between has no spelling: apart, a third opening
-    // run could close the first of its marker, and joined, the closing runs take the wrong sizes.
+    // Emphasis nested this deeply with nothing between would have no spelling, as a third
+    // opening run apart could close the first of its marker, and joined, the closing runs take
+    // the wrong sizes, but normalizing leaves it one emphasis.
     assert_eq!(
-        to(&nested).unwrap_err().rule_id,
-        "unwritable-node",
-        "should fail on emphasis nested deeply with nothing between"
+        to(&nested).unwrap(),
+        "*x*\n",
+        "should write emphasis nested deeply with nothing between once"
     );
 
     assert_eq!(
@@ -527,14 +526,14 @@ fn encode() {
 
     assert_eq!(
         serialize(
-            vec![emphasis(vec![
+            vec![strong(vec![
                 text("a"),
                 emphasis(vec![text("b c")]),
                 text("d")
             ])],
             &Options::default()
         ),
-        "_a*b c*d_\n",
+        "**a*b c*d**\n",
         "should use `*` between letters, where it needs nothing encoded"
     );
 
@@ -604,11 +603,11 @@ fn encode() {
 
     assert_eq!(
         serialize(
-            vec![emphasis(vec![text("d"), emphasis(vec![text("a_bc")])])],
+            vec![emphasis(vec![text("d"), strong(vec![text("a_bc")])])],
             &Options::default()
         ),
-        "_d*a_bc*_\n",
-        "should write `*` inside `_` where that encodes no letter"
+        "_d**a_bc**_\n",
+        "should write `**` inside `_` where that encodes no letter"
     );
 
     assert_eq!(
@@ -622,31 +621,31 @@ fn encode() {
 
     assert_eq!(
         serialize(
-            vec![emphasis(vec![emphasis(vec![text("ab_c")]), text("d")])],
+            vec![emphasis(vec![strong(vec![text("ab_c")]), text("d")])],
             &Options::default()
         ),
-        "_*ab_c*d_\n",
-        "should write `*` inside `_`, between letters, where that encodes no letter"
+        "_**ab_c**d_\n",
+        "should write `**` inside `_`, between letters, where that encodes no letter"
     );
 
     assert_eq!(
         serialize(
             vec![
                 text("y"),
-                emphasis(vec![text("ab_c"), emphasis(vec![text("x")])])
+                emphasis(vec![text("ab_c"), strong(vec![text(".x")])])
             ],
             &Options::default()
         ),
-        "y*ab\\_&#x63;_x_*\n",
+        "y*ab\\_&#x63;__.x__*\n",
         "should escape `_` before a letter that is encoded for attention"
     );
 
     assert_eq!(
         serialize(
-            vec![emphasis(vec![text("a__b"), emphasis(vec![text("x")])])],
+            vec![emphasis(vec![text("a__b"), strong(vec![text("x")])])],
             &Options::default()
         ),
-        "_a__b*x*_\n",
+        "_a__b**x**_\n",
         "should leave an underscore run between letters as it is where no letter is encoded"
     );
 
@@ -654,20 +653,20 @@ fn encode() {
         serialize(
             vec![
                 text("y"),
-                emphasis(vec![text("a__b"), emphasis(vec![text("x")])])
+                emphasis(vec![text("a__b"), strong(vec![text(".x")])])
             ],
             &Options::default()
         ),
-        "y*a\\_\\_&#x62;_x_*\n",
+        "y*a\\_\\_&#x62;__.x__*\n",
         "should escape an underscore run before a letter encoded for attention"
     );
 
     assert_eq!(
         serialize(
-            vec![emphasis(vec![text("a\\_b"), emphasis(vec![text("x")])])],
+            vec![emphasis(vec![text("a\\_b"), strong(vec![text("x")])])],
             &Options::default()
         ),
-        "_a\\\\\\_b*x*_\n",
+        "_a\\\\\\_b**x**_\n",
         "should escape a backslash and the underscore after it, which can open there"
     );
 
@@ -675,11 +674,11 @@ fn encode() {
         serialize(
             vec![
                 text("y"),
-                emphasis(vec![text("a\\_b"), emphasis(vec![text("x")])])
+                emphasis(vec![text("a\\_b"), strong(vec![text(".x")])])
             ],
             &Options::default()
         ),
-        "y*a\\\\\\_&#x62;_x_*\n",
+        "y*a\\\\\\_&#x62;__.x__*\n",
         "should not escape an escaped underscore before a letter encoded for attention again"
     );
 
@@ -725,10 +724,10 @@ fn encode() {
 fn encode_split_text() {
     // Unmatched delimiter runs stay in text next to attention, whose boundary escaping cannot see when the text is written.
     for (source, expected) in [
-        ("_x*a_b*_", "_x*a_b*_\n"),
-        ("_x*ab_c*d_", "_x*ab_c*d_\n"),
-        ("_a_b*x*_", "_a_b*x*_\n"),
-        ("_a\\_b*x*_", "_a_b*x*_\n"),
+        ("_x**a_b**_", "_x**a_b**_\n"),
+        ("_x**ab_c**d_", "*x**ab_c**d*\n"),
+        ("_a_b**x**_", "_a_b**x**_\n"),
+        ("_a\\_b**x**_", "_a_b**x**_\n"),
     ] {
         assert_eq!(
             roundtrip(source, &Options::default()),
@@ -833,19 +832,21 @@ fn encode_tilde() {
 
 #[test]
 fn encode_literal_domain() {
-    // Escaping the underscore before a reference would end the domain early and link it.
+    // The underscore before a reference is escaped, as next to it, punctuation, it could close a
+    // run. Escaped, it ends the domain early, which would link it, so the literal is escaped
+    // too.
     for (source, expected) in [
         (
             "\\*\\*www.a.bx_&#x62;_\\~b_",
-            "\\*\\*www.a.bx_&#x62;_\\~b_\n",
+            "\\*\\*www\\.a.bx\\_&#x62;_\\~b_\n",
         ),
         (
             "\\*\\*http://a.bx_&#x62;_\\~b_",
-            "\\*\\*http://a.bx_&#x62;_\\~b_\n",
+            "\\*\\*http\\://a.bx\\_&#x62;_\\~b_\n",
         ),
         (
             "\\*\\*https://a.bx_&#x62;_\\~b_",
-            "\\*\\*https://a.bx_&#x62;_\\~b_\n",
+            "\\*\\*https\\://a.bx\\_&#x62;_\\~b_\n",
         ),
         ("*www\\.a\\_1*", "_www.a_1_\n"),
         ("*http\\://www\\.a\\_b*", "_http://www.a_b_\n"),
@@ -1037,10 +1038,10 @@ fn exact_roundtrip(source: &str, options: &Options) -> String {
 fn nested_attention_sharing_an_edge() {
     // The enclosing sequence at the other edge would fail the rule of 3 against the joined run.
     for (source, expected) in [
-        ("**a*~**", "*_a_\\~*\\*\n"),
-        ("**a*.**", "*_a_.*\\*\n"),
-        ("**a*.**.", "*_a_.*\\*.\n"),
-        ("*.*a**.", "*._a_*.\n"),
+        ("***a**~*", "*__a__\\~*\n"),
+        ("***a**.*", "*__a__.*\n"),
+        ("***a**.*.", "*__a__.*.\n"),
+        ("*.**a***.", "*.__a__*.\n"),
     ] {
         assert_eq!(
             exact_roundtrip(source, &Options::default()),
@@ -1052,35 +1053,31 @@ fn nested_attention_sharing_an_edge() {
     for (children, expected) in [
         (
             vec![
-                emphasis(vec![emphasis(vec![text("a")]), text(".")]),
+                text("."),
+                emphasis(vec![text("."), strong(vec![text("a")])]),
                 text("."),
             ],
-            "*_a_.*.\n",
+            ".*.__a__*.\n",
+        ),
+        (
+            vec![
+                strong(vec![emphasis(vec![text("a")]), text(".")]),
+                text("."),
+            ],
+            "**_a_.**.\n",
         ),
         (
             vec![
                 text("."),
-                emphasis(vec![text("."), emphasis(vec![text("a")])]),
+                strong(vec![text("."), emphasis(vec![text("a")])]),
                 text("."),
             ],
-            ".*._a_*.\n",
-        ),
-        (
-            vec![strong(vec![strong(vec![text("a")]), text(".")]), text(".")],
-            "**__a__.**.\n",
-        ),
-        (
-            vec![
-                text("."),
-                strong(vec![text("."), strong(vec![text("a")])]),
-                text("."),
-            ],
-            ".**.__a__**.\n",
+            ".**._a_**.\n",
         ),
         // Where the rule of 3 would not keep them apart either, the runs stay apart.
         (
-            vec![emphasis(vec![emphasis(vec![text("a")]), text(" b")])],
-            "*_a_ b*\n",
+            vec![strong(vec![emphasis(vec![text("a")]), text(" b")])],
+            "**_a_ b**\n",
         ),
         (
             vec![emphasis(vec![text("a "), strong(vec![text("b")])])],
@@ -1097,7 +1094,7 @@ fn nested_attention_sharing_an_edge() {
         assert_eq!(serialize(children, &Options::default()), expected);
     }
 
-    // Attention at both edges of attention takes the other marker, and attention in it the first.
+    // Attention at both edges of attention in its own kind is unwrapped, so it is written once.
     let children = vec![
         emphasis(vec![strong(vec![
             emphasis(vec![text("c")]),
@@ -1106,10 +1103,7 @@ fn nested_attention_sharing_an_edge() {
         ])]),
         text("a"),
     ];
-    assert_eq!(
-        exact(children, &markers('*', '*')),
-        ("*__*c* **.**__*&#x61;\n".to_string(), true)
-    );
+    assert_eq!(serialize(children, &markers('*', '*')), "*__c .__*&#x61;\n");
 }
 
 #[test]
@@ -1226,10 +1220,10 @@ fn attention_after_literal_shaped_link_text() {
         (
             vec![link(vec![emphasis(vec![
                 text("http://a.b"),
-                emphasis(vec![text("a")]),
+                strong(vec![text("a")]),
             ])])],
             markers('_', '*'),
-            "[_http://a.b*a*_](u)\n",
+            "[_http://a.b**a**_](u)\n",
         ),
         (
             vec![link(vec![emphasis(vec![text("http://b")]), text("a")])],

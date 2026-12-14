@@ -2755,8 +2755,9 @@ fn autolink(
     ) && !(cell && text.contains('|'))
 }
 
-// Whether normalizing unwraps a node, given the nodes that enclose it: strikethrough inside other
-// strikethrough, and a link inside another link that is not written as an autolink.
+// Whether normalizing unwraps a node, given the nodes that enclose it: strikethrough, emphasis or
+// strong inside other attention of its kind (`nested`), and a link inside another link that is
+// not written as an autolink.
 fn unwrapped(
     syntax: &BTreeMap<NodeId, Option<NodeSyntax<'static>>>,
     source: &str,
@@ -2765,7 +2766,9 @@ fn unwrapped(
     enclosing: Enclosing,
 ) -> bool {
     match nodes[id.index()].kind {
-        EventKind::Start(Tag::Delete) => enclosing.deletes > 0,
+        EventKind::Start(Tag::Delete | Tag::Emphasis | Tag::Strong) => {
+            nested(&nodes[id.index()].kind, enclosing)
+        }
         EventKind::Start(Tag::Link { .. }) => {
             enclosing.links > 0 && !autolink(syntax, source, nodes, id, enclosing.cells > 0)
         }
@@ -2773,10 +2776,24 @@ fn unwrapped(
     }
 }
 
-// The strikethrough, links and table cells that enclose a node.
+// Whether `kind` is strikethrough, emphasis or strong inside other attention of its kind, at any
+// depth, through links and images too, which normalizing unwraps: it renders as the attention
+// around it does, and the writer has no spelling for many such shapes.
+fn nested(kind: &EventKind<'_>, enclosing: Enclosing) -> bool {
+    match kind {
+        EventKind::Start(Tag::Delete) => enclosing.deletes > 0,
+        EventKind::Start(Tag::Emphasis) => enclosing.emphases > 0,
+        EventKind::Start(Tag::Strong) => enclosing.strongs > 0,
+        _ => false,
+    }
+}
+
+// The strikethrough, emphasis, strong, links and table cells that enclose a node.
 #[derive(Clone, Copy, Default)]
 struct Enclosing {
     deletes: usize,
+    emphases: usize,
+    strongs: usize,
     links: usize,
     cells: usize,
     // Headings of rank 3 or more, which are written ATX, on one line.
@@ -2787,6 +2804,8 @@ impl Enclosing {
     // Count a node as enclosing the nodes below it.
     fn enter(&mut self, kind: &EventKind<'_>) {
         self.deletes += usize::from(delete(kind));
+        self.emphases += usize::from(matches!(kind, EventKind::Start(Tag::Emphasis)));
+        self.strongs += usize::from(matches!(kind, EventKind::Start(Tag::Strong)));
         self.links += usize::from(matches!(kind, EventKind::Start(Tag::Link { .. })));
         self.cells += usize::from(table_cell(kind));
         self.headings += usize::from(atx_heading(kind));
@@ -2794,6 +2813,8 @@ impl Enclosing {
     // Stop counting a node once the nodes below it are passed.
     fn leave(&mut self, kind: &EventKind<'_>) {
         self.deletes -= usize::from(delete(kind));
+        self.emphases -= usize::from(matches!(kind, EventKind::Start(Tag::Emphasis)));
+        self.strongs -= usize::from(matches!(kind, EventKind::Start(Tag::Strong)));
         self.links -= usize::from(matches!(kind, EventKind::Start(Tag::Link { .. })));
         self.cells -= usize::from(table_cell(kind));
         self.headings -= usize::from(atx_heading(kind));
@@ -3452,7 +3473,7 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// What this guarantees, idempotence, the round trip and which HTML changes, is stated in [the contract](crate::contract), sections 3 and 4; this says how each rule works.
     ///
-    /// Empty text is removed, and so is emphasis, strong or strikethrough that has no children once its own children are normalized, such as emphasis of empty text or strong that holds only empty emphasis. Strikethrough inside other strikethrough, at any depth, is unwrapped: its children take its place, since strikethrough cannot be written inside strikethrough and renders the same once. A link inside another link's text, at any depth, is unwrapped the same way, first of all, so its text stays and is normalized with what is around it, and one without children is removed, as the parser reads no link in a link's text other than an autolink: only a link stored as an autolink, `<…>`, without a title, whose children are text that reads back as an autolink to its destination, and in a table cell holds no `|`, stays. The serializer's `resource_link` option, which writes every link as a resource, is not known here, so such a link stays even when that option would write it as a resource that does not read back. A table is given the shape the parser gives one, so that it is written as it is: its rows, in order through its heads and bodies, become a head of the first row and a body of the others, if any, each row is given empty cells up to as many as the widest row has, each cell is marked as a header cell in the head and not in the body, and aligned as the head cell of its column, an empty head cell added being unaligned, and its separators are replaced with those the parser gives a table. A table without a cell cannot be written, so it is removed with one separator beside it. Adjacent text is joined into the first text, adjacent inline code is joined into the first code when the second has no language of its own, as adjacent code spans cannot be written apart. Adjacent emphasis, strong or strikethrough of the same kind is merged by moving the children of the second to the end of the first.
+    /// Empty text is removed, and so is emphasis, strong or strikethrough that has no children once its own children are normalized, such as emphasis of empty text or strong that holds only empty emphasis. Strikethrough inside other strikethrough, at any depth, is unwrapped: its children take its place, since strikethrough cannot be written inside strikethrough and renders the same once. Emphasis inside emphasis, and strong inside strong, at any depth, through strikethrough, links and images, are unwrapped the same way, as they render as the emphasis or strong around them, and the writer has no spelling for many such shapes, as `<em>a <em>b</em> c</em>` becomes `<em>a b c</em>`; emphasis inside strong, and strong inside emphasis, stay, as they render differently. A link inside another link's text, at any depth, is unwrapped the same way, first of all, so its text stays and is normalized with what is around it, and one without children is removed, as the parser reads no link in a link's text other than an autolink: only a link stored as an autolink, `<…>`, without a title, whose children are text that reads back as an autolink to its destination, and in a table cell holds no `|`, stays. The serializer's `resource_link` option, which writes every link as a resource, is not known here, so such a link stays even when that option would write it as a resource that does not read back. A table is given the shape the parser gives one, so that it is written as it is: its rows, in order through its heads and bodies, become a head of the first row and a body of the others, if any, each row is given empty cells up to as many as the widest row has, each cell is marked as a header cell in the head and not in the body, and aligned as the head cell of its column, an empty head cell added being unaligned, and its separators are replaced with those the parser gives a table. A table without a cell cannot be written, so it is removed with one separator beside it. Adjacent text is joined into the first text, adjacent inline code is joined into the first code when the second has no language of its own, as adjacent code spans cannot be written apart. Adjacent emphasis, strong or strikethrough of the same kind is merged by moving the children of the second to the end of the first.
     ///
     /// Markdown cannot write whitespace at the edges of emphasis, strong or strikethrough, so it moves out: Unicode whitespace in text and soft breaks at either edge, and hard breaks at the end, move out through any attention nested at that edge to just before or after the outermost attention whose edge they are. Attention left empty is removed, and what moved out takes its place. A hard break at the start of attention stays, and links and images keep whitespace at their edges. The parser reads no break at the edges of a paragraph, heading or table cell, so soft breaks at either edge of its phrasing are removed, and so are hard breaks at the end of a paragraph or heading, including those that moved out of attention; a hard break at the start stays.
     ///
@@ -3462,7 +3483,7 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// Call this before serializing a parsed or edited tree to Markdown: the serializer assumes normalized input, and writes other trees without panicking, but possibly incorrectly or unstably. [`Document::parse`] does not normalize, because joining text across a backslash escape or character reference would copy it out of the source: parsed text is split there, adjacent attention of the same kind, such as `*a*_b_`, stays separate, and strikethrough inside strikethrough, such as `~a~~b~~c~`, stays nested. Serializing a parsed document without normalizing it usually gives the same output; [`crate::normalize_markdown`] normalizes before serializing.
     ///
-    /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies, separators, and copies, with everything a copy holds other than the definitions and footnote definitions taken out of it, joined text, code and paragraphs, merged attention and unwrapped strikethrough and links no longer refer to nodes in the tree. Their arena slots remain, detached, but their contents are unspecified. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. The soft break between joined paragraphs is a new node with an empty span too, and the first paragraph keeps its ID, and so are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
+    /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies, separators, and copies, with everything a copy holds other than the definitions and footnote definitions taken out of it, joined text, code and paragraphs, merged attention and unwrapped strikethrough, emphasis, strong and links no longer refer to nodes in the tree. Their arena slots remain, detached, but their contents are unspecified. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. The soft break between joined paragraphs is a new node with an empty span too, and the first paragraph keeps its ID, and so are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
     pub fn normalize(&mut self) {
         let mut scratch = Scratch::default();
         for index in 0..self.nodes.len() {
@@ -3531,7 +3552,7 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    /// Whether [`Document::normalize`] would change nothing: no reference or footnote call, other than the root of a detached subtree, is unbound in its tree, which depends on the definitions anywhere in that tree; no tree holds two definitions, or two footnote definitions, of one label or identifier, but for a carrier, as [`Document::normalize`] keeps; no child list, attached or detached, has empty text, attention without children, adjacent text, adjacent inline code where the second has no language, adjacent attention of the same kind, HTML or code without a value in phrasing, or, outside phrasing, a list without items, not counting separators, or a table without a cell; no strikethrough is inside other strikethrough; no link is inside another link's text unless it is written as an autolink; no table with a cell has another shape than the one the parser gives a table; no attached emphasis, strong or strikethrough starts or ends with whitespace or a soft break, or ends with a hard break; no paragraph, heading or table cell starts or ends with a soft break, or ends with a hard break; no task item's checkbox is written before anything but a paragraph that starts with its separator and writes something after it; no label of a link, image, definition or footnote call has a line whose leading tabs start a block at some columns only, a tab where it is longer than the parser reads at some column, or a line ending in an ATX heading or table cell, and no shortcut or collapsed reference has a label longer than a full reference's can be at some column; no code block has a value that is not empty and has no final line ending, unless it is the last node of the document; no HTML block of kinds 1–5, or of kind 6 or 7 ending in one that continues it, whose last line does not hold its end condition has a block after it in its container; no attached paragraph is empty; no loose list has only one item with fewer than two blocks; no item of a tight list holds a list that starts with an empty item, or an ordered list that starts at a number other than 1, directly after a paragraph or link reference definition; and no item of a tight list holds two blocks in a row, not counting separators, that can be written apart only with a blank line between them, as [`Document::normalize`] lists, or two paragraphs in a row. This takes time linear in the size of the arena; see [the contract](crate::contract), section 3.2.
+    /// Whether [`Document::normalize`] would change nothing: no reference or footnote call, other than the root of a detached subtree, is unbound in its tree, which depends on the definitions anywhere in that tree; no tree holds two definitions, or two footnote definitions, of one label or identifier, but for a carrier, as [`Document::normalize`] keeps; no child list, attached or detached, has empty text, attention without children, adjacent text, adjacent inline code where the second has no language, adjacent attention of the same kind, HTML or code without a value in phrasing, or, outside phrasing, a list without items, not counting separators, or a table without a cell; no strikethrough, emphasis or strong is inside other attention of its kind; no link is inside another link's text unless it is written as an autolink; no table with a cell has another shape than the one the parser gives a table; no attached emphasis, strong or strikethrough starts or ends with whitespace or a soft break, or ends with a hard break; no paragraph, heading or table cell starts or ends with a soft break, or ends with a hard break; no task item's checkbox is written before anything but a paragraph that starts with its separator and writes something after it; no label of a link, image, definition or footnote call has a line whose leading tabs start a block at some columns only, a tab where it is longer than the parser reads at some column, or a line ending in an ATX heading or table cell, and no shortcut or collapsed reference has a label longer than a full reference's can be at some column; no code block has a value that is not empty and has no final line ending, unless it is the last node of the document; no HTML block of kinds 1–5, or of kind 6 or 7 ending in one that continues it, whose last line does not hold its end condition has a block after it in its container; no attached paragraph is empty; no loose list has only one item with fewer than two blocks; no item of a tight list holds a list that starts with an empty item, or an ordered list that starts at a number other than 1, directly after a paragraph or link reference definition; and no item of a tight list holds two blocks in a row, not counting separators, that can be written apart only with a blank line between them, as [`Document::normalize`] lists, or two paragraphs in a row. This takes time linear in the size of the arena; see [the contract](crate::contract), section 3.2.
     pub fn is_normalized(&self) -> bool {
         let cx = self.context();
         let source = self.source.as_ref();
@@ -4971,7 +4992,7 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Normalize each child list from the top down, so that children moved into attention are normalized with its own children, counting the strikethrough and table cells that enclose each node so that nested strikethrough is unwrapped without searching ancestors.
+    // Normalize each child list from the top down, so that children moved into attention are normalized with its own children, counting the strikethrough, emphasis, strong and table cells that enclose each node so that attention inside attention of its kind is unwrapped without searching ancestors.
     fn normalize_subtree(&mut self, root: NodeId, scratch: &mut Trailing) {
         let mut enclosing = Enclosing::default();
         let mut current = Some(root);
@@ -4990,7 +5011,7 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Normalize the children of `parent`, enclosed by `enclosing` including itself, in one pass: unwrap each strikethrough child of strikethrough in place, so its children are normalized next; unlink each child joined into the last child kept as it is met, merging attention first; once no more attention merges into the last kept attention, move whitespace out of its end and of the attention nested there, and continue from what moved after it; and move whitespace out of the start of each attention child and of the attention nested there, and continue from what moved before it. Then remove the breaks at the edges of a paragraph, heading or table cell. Empty children have already been removed, and paragraphs emptied by removing breaks are removed afterwards.
+    // Normalize the children of `parent`, enclosed by `enclosing` including itself, in one pass: unwrap each strikethrough, emphasis or strong child inside attention of its kind in place, so its children are normalized next; unlink each child joined into the last child kept as it is met, merging attention first; once no more attention merges into the last kept attention, move whitespace out of its end and of the attention nested there, and continue from what moved after it; and move whitespace out of the start of each attention child and of the attention nested there, and continue from what moved before it. Then remove the breaks at the edges of a paragraph, heading or table cell. Empty children have already been removed, and paragraphs emptied by removing breaks are removed afterwards.
     fn normalize_children(
         &mut self,
         parent: NodeId,
@@ -5000,7 +5021,7 @@ impl<S: AsRef<str>> Document<S> {
     ) {
         let source = self.source.as_ref();
         let nodes = &mut self.nodes;
-        let enclosed = enclosing.deletes > 0;
+
         // Attached attention has had whitespace moved out of its edges, and out of the children at its edges, by the parent that holds it.
         let covered =
             attention(&nodes[parent.index()].kind) && nodes[parent.index()].parent.is_some();
@@ -5031,7 +5052,7 @@ impl<S: AsRef<str>> Document<S> {
                 }
             };
             current = nodes[id.index()].next_sibling;
-            if enclosed && delete(&nodes[id.index()].kind) {
+            if nested(&nodes[id.index()].kind, enclosing) {
                 // Link the children of the strikethrough in its place, and continue from the first of them.
                 changed = true;
                 let first = nodes[id.index()]

@@ -77,7 +77,8 @@ fn links_and_images_in_image_text_are_written() {
         ("![![![a](b)](c)](d)", "![![![a](b)](c)](d)\n"),
         (
             "![a *b ![c *d*](e) f* g](u)",
-            "![a *b ![c *d*](e) f* g](u)\n",
+            // Emphasis in emphasis is unwrapped, through the image between them.
+            "![a *b ![c d](e) f* g](u)\n",
         ),
         (
             "![a [b](/v)][r]\n\n[r]: /i\n",

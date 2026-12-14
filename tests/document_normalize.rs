@@ -318,11 +318,94 @@ fn unwraps_strikethrough_in_strikethrough() {
         ]))),
         r#"paragraph(delete("ab"))"#
     );
-    // Strikethrough outside strikethrough stays.
+    // Strikethrough outside strikethrough stays, though emphasis in emphasis does not.
     assert_eq!(
         normalized(build(emphasis(delete(emphasis(vec![text("a")]))))),
-        r#"paragraph(emphasis(delete(emphasis("a"))))"#
+        r#"paragraph(emphasis(delete("a")))"#
     );
+}
+
+#[test]
+fn unwraps_emphasis_and_strong_inside_their_own_kind() {
+    // Emphasis inside emphasis renders as the emphasis around it, and so does strong inside
+    // strong, at any depth, so they are unwrapped as strikethrough is, and what meets is joined.
+    assert_eq!(
+        normalized(build(emphasis(emphasis(emphasis(vec![text("a")]))))),
+        r#"paragraph(emphasis("a"))"#
+    );
+    assert_eq!(
+        normalized(build(emphasis(concat([
+            vec![text("a ")],
+            emphasis(vec![text("b")]),
+            vec![text(" c")],
+        ])))),
+        r#"paragraph(emphasis("a b c"))"#
+    );
+    assert_eq!(
+        normalized(build(strong(concat([
+            strong(vec![text("a")]),
+            vec![text("b")],
+            strong(vec![text("")]),
+        ])))),
+        r#"paragraph(strong("ab"))"#
+    );
+    // Through the other kind, which stays, as emphasis and strong render differently, and
+    // through strikethrough, a link and an image, which render inside the attention around them.
+    assert_eq!(
+        normalized(build(emphasis(strong(emphasis(strong(vec![text("a")])))))),
+        r#"paragraph(emphasis(strong("a")))"#
+    );
+    assert_eq!(
+        normalized(build(delete(emphasis(delete(emphasis(vec![text("a")])))))),
+        r#"paragraph(delete(emphasis("a")))"#
+    );
+    assert_eq!(
+        normalized(build(emphasis(link(emphasis(vec![text("a")]))))),
+        r#"paragraph(emphasis(link "http://a.b"("a")))"#
+    );
+    assert_eq!(
+        normalized(build(strong(image(strong(vec![text("a")]))))),
+        r#"paragraph(strong(Start(Image(Resource { destination: Literal("http://a.b"), title: None }))("a")))"#
+    );
+    // Whitespace moves out first, through the attention nested at each edge, and attention
+    // merged into attention is unwrapped inside it.
+    assert_eq!(
+        normalized(build(emphasis(concat([
+            vec![text(" ")],
+            emphasis(vec![text("a")]),
+            vec![text(" ")],
+        ])))),
+        r#"paragraph(" " emphasis("a") " ")"#
+    );
+    assert_eq!(
+        normalized(build(concat([
+            emphasis(emphasis(vec![text("a")])),
+            emphasis(vec![text("b")]),
+        ]))),
+        r#"paragraph(emphasis("ab"))"#
+    );
+    assert!(!build(emphasis(strong(emphasis(vec![text("a")])))).is_normalized());
+    // A detached subtree is normalized alike.
+    let mut document = build(emphasis(strong(emphasis(vec![text("a")]))));
+    let paragraph = document.children(document.root()).next().unwrap();
+    let outer = document.children(paragraph).next().unwrap();
+    document.detach(outer).unwrap();
+    assert!(!document.is_normalized());
+    document.normalize();
+    assert!(document.is_normalized());
+    assert_eq!(describe(&document, outer), r#"emphasis(strong("a"))"#);
+    // Parsed, it is written once.
+    for (source, expected) in [
+        ("*_a_*", "*a*\n"),
+        ("**__a__**", "**a**\n"),
+        ("*a _b_ c*", "*a b c*\n"),
+        ("*[_a_](u)*", "*[a](u)*\n"),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        assert!(!document.is_normalized());
+        document.normalize();
+        assert_eq!(to_markdown(&document).unwrap(), expected, "{source:?}");
+    }
 }
 
 #[test]
@@ -969,7 +1052,8 @@ fn merging_nested_attention_is_linear() {
         document.normalize();
         let elapsed = started.elapsed();
         assert!(document.is_normalized());
-        assert_eq!(document.descendants(document.root()).count(), size / 2 + 3);
+        // The emphasis in emphasis and strong in strong are unwrapped, and the text joined.
+        assert_eq!(document.descendants(document.root()).count(), 5);
         elapsed
     });
 }
@@ -1025,25 +1109,54 @@ fn removing_nested_empty_attention_is_linear() {
 
 #[test]
 fn unwrapping_nested_strikethrough_is_linear() {
-    // Whether a node is inside strikethrough is counted on the way down, not found by searching its ancestors. Strikethrough alternating with emphasis keeps the emphasis, so it stays deep, and only normalizing is timed, as the serializer recurses per level.
-    assert_linear("strikethrough alternating with emphasis", 1 << 11, |size| {
-        let mut events = Vec::new();
-        for _ in 0..size / 2 {
-            events.push(start(Tag::Delete));
-            events.push(start(Tag::Emphasis));
-        }
+    // Whether a node is inside strikethrough, emphasis or strong is counted on the way down, not found by searching its ancestors, so a deep chain of them in turn is unwrapped to one of each in linear time. Only normalizing is timed, as the serializer recurses per level.
+    assert_linear(
+        "strikethrough in turn with strong and emphasis",
+        1 << 11,
+        |size| {
+            let cycles = size / 3;
+            let mut events = Vec::new();
+            for _ in 0..cycles {
+                events.push(start(Tag::Delete));
+                events.push(start(Tag::Strong));
+                events.push(start(Tag::Emphasis));
+            }
+            events.push(text("a"));
+            for _ in 0..cycles {
+                events.push(end(TagKind::Emphasis));
+                events.push(end(TagKind::Strong));
+                events.push(end(TagKind::Delete));
+            }
+            let mut document = build(events);
+            let started = Instant::now();
+            document.normalize();
+            let elapsed = started.elapsed();
+            assert!(document.is_normalized());
+            assert_eq!(document.descendants(document.root()).count(), 6);
+            elapsed
+        },
+    );
+}
+
+#[test]
+fn unwrapping_nested_emphasis_is_linear() {
+    // Each unwrapping links the children in place and passes over them once more, as they would
+    // have been at their own level.
+    assert_linear("emphasis in emphasis", 1 << 11, |size| {
+        let mut events: Vec<_> = (0..size).map(|_| start(Tag::Emphasis)).collect();
         events.push(text("a"));
-        for _ in 0..size / 2 {
-            events.push(end(TagKind::Emphasis));
-            events.push(end(TagKind::Delete));
-        }
+        events.extend((0..size).map(|_| end(TagKind::Emphasis)));
         let mut document = build(events);
         let started = Instant::now();
         document.normalize();
         let elapsed = started.elapsed();
         assert!(document.is_normalized());
-        assert_eq!(document.descendants(document.root()).count(), size / 2 + 4);
+        assert_eq!(document.descendants(document.root()).count(), 4);
         elapsed
+    });
+    // Strong that holds strong, merged into one, which is then unwrapped.
+    assert_normalize_linear("merged strong in strong", 1 << 11, |size| {
+        build(strong(concat((0..size).map(|_| strong(vec![text("a")])))))
     });
 }
 
@@ -1137,6 +1250,19 @@ fn appending_after_an_edit_elsewhere_finds_the_last_child() {
         describe(&document, document.root()),
         r#"paragraph(emphasis("a") "b" "c" "d" "e")"#
     );
+}
+
+fn image(
+    children: Vec<Result<Event<'static>, StreamError>>,
+) -> Vec<Result<Event<'static>, StreamError>> {
+    attention(
+        Tag::Image(Target::Resource {
+            destination: Text::Literal("http://a.b"),
+            title: None,
+        }),
+        TagKind::Image,
+        children,
+    )
 }
 
 fn link(
@@ -2006,10 +2132,10 @@ fn moving_whitespace_out_of_deep_attention_is_linear() {
             ]))
         },
         |document, size| {
-            // Before the levels, the text that moved out stays apart between the soft breaks, the first joining "x"; after them, it all joins "y".
+            // Before the levels, the text that moved out stays apart between the soft breaks, the first joining "x"; after them, it all joins "y". The levels are unwrapped to one emphasis and one strong.
             assert_eq!(
                 document.descendants(document.root()).count(),
-                2 + size / 4 * 3 + 2
+                2 + size / 4 * 2 + 4
             );
         },
     );

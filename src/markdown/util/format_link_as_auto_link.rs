@@ -62,10 +62,13 @@ pub fn written_link<'a, S: AsRef<str>>(
             let before = before_link(document, id, destination);
             literal(before.www_start()).filter(|text| before.starts(text))
         } else {
+            // A `:` and a backtick in the literal would read as a language and code after
+            // whitespace, which only what is before the literal, as `_` is, keeps from being one.
             literal(true).filter(|text| {
                 after_boundary
                     && boundary_after(document, id)
                     && !(is_email(destination, text) && underscores(text, Kind::Whitespace).0)
+                    && !(state.parse.inline_code_info && text.contains(":`"))
             })
         }
     };
