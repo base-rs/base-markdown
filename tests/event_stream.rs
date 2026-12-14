@@ -123,7 +123,7 @@ fn one_event_budgets_preserve_empty_regions_and_block_separators() {
 #[test]
 fn extended_metadata_and_rendering_options_roundtrip() {
     let mut options = Options::gfm();
-    options.parse.inline_code_info = true;
+    options.parse.constructs.inline_code_info = true;
     options.parse.constructs.frontmatter = true;
     options.compile.heading_ids = true;
     options.compile.default_line_ending = base_markdown::LineEnding::CarriageReturnLineFeed;

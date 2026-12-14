@@ -5,7 +5,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -46,15 +46,18 @@ fn reference_paragraphs_resolve_emphasis_like_other_compact_inlines() {
 #[test]
 fn compact_references_preserve_resolution_and_event_roundtrips() {
     use base_markdown::{render_events, Document, EventParser};
-    let options = Options::default();
-    let configured = Options {
+    // Code metadata, on by default, must not change references without language prefixes.
+    let options = Options {
         parse: ParseOptions {
-            // Enabling code metadata must not change references without language prefixes.
-            inline_code_info: true,
+            constructs: Constructs {
+                inline_code_info: false,
+                ..Constructs::default()
+            },
             ..ParseOptions::default()
         },
         ..Options::default()
     };
+    let configured = Options::default();
     let mut sources = vec![
         "[b][z] [a] ![b][z] [x][]\n\n[z]: /z \"title\"\n[a]: /a\n[x]: /x\n[z]: /ignored"
             .to_string(),

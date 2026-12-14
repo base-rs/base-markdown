@@ -24,10 +24,10 @@ impl Random {
                     (true, false) => base_markdown::Strikethrough::Double,
                     (true, true) => base_markdown::Strikethrough::SingleOrDouble,
                 },
+                inline_code_info: flags[27],
                 table: flags[14],
                 task_list_item: flags[15],
             },
-            inline_code_info: flags[27],
             html_block_blank_lines: flags[28],
             html_tag_namespaces: flags[29],
         }

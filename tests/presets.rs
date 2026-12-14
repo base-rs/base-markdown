@@ -34,6 +34,12 @@ fn presets_enable_their_extensions() {
             "<hr />\n<h2>a: b</h2>\n<p>c</p>",
         ),
         ("$a$", "<p>$a$</p>", "<p>$a$</p>", "<p>$a$</p>"),
+        (
+            "rust:`a`",
+            "<p><code class=\"language-rust\">a</code></p>",
+            "<p>rust:<code>a</code></p>",
+            "<p>rust:<code>a</code></p>",
+        ),
     ];
 
     for (source, default, gfm, commonmark) in cases {

@@ -542,7 +542,7 @@ impl InlineParser {
                         if let Some(end) = self.closing_tick(start, count) {
                             let mut kind = Kind::Code(count);
                             let mut event_start = start;
-                            if options.inline_code_info {
+                            if options.constructs.inline_code_info {
                                 if let Some((prefix_start, info)) =
                                     crate::util::inline_code_info::before(bytes, start)
                                 {

@@ -6,7 +6,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -234,7 +234,10 @@ fn code_text() -> Result<(), message::Message> {
 fn parses_inline_code_info_and_removes_its_prefix() {
     let options = Options {
         parse: ParseOptions {
-            inline_code_info: true,
+            constructs: Constructs {
+                inline_code_info: true,
+                ..Constructs::default()
+            },
             ..ParseOptions::default()
         },
         ..Options::default()

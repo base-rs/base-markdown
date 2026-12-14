@@ -29,7 +29,7 @@ fn options(changes: &[&str]) -> ParseOptions {
             "footnote" => constructs.footnote = on,
             "table" => constructs.table = on,
             "html_block_blank_lines" => options.html_block_blank_lines = on,
-            "inline_code_info" => options.inline_code_info = on,
+            "inline_code_info" => constructs.inline_code_info = on,
             _ => panic!("unknown option {}", name),
         }
     }
@@ -102,21 +102,17 @@ fn caret_link_text() {
     ]);
 }
 
-/// With `ParseOptions::inline_code_info`, a `:` after language characters before code is
-/// escaped, so the characters are not read as its language (#180), and attention next to a
-/// language is written with a marker that keeps it whole (#185).
+/// With `Constructs::inline_code_info`, which the default options enable, a `:` after language
+/// characters before code is escaped, so the characters are not read as its language (#180),
+/// and attention next to a language is written with a marker that keeps it whole (#185).
 #[test]
 fn inline_code_info() {
     check(&[
-        (&[], "a\\_b:`c`", "a_b:`c`\n"),
-        (&["inline_code_info"], "a\\_b:`c`", "a_b\\:`c`\n"),
-        (&["inline_code_info"], "- a\\_b:`c`", "- a_b\\:`c`\n"),
-        (
-            &["inline_code_info"],
-            "- [ ] a\\_b:`c`",
-            "- [ ] a_b\\:`c`\n",
-        ),
-        (&["inline_code_info"], "_a_**a**x:`v`", "_a_**a**x:`v`\n"),
+        (&["!inline_code_info"], "a\\_b:`c`", "a_b:`c`\n"),
+        (&[], "a\\_b:`c`", "a_b\\:`c`\n"),
+        (&[], "- a\\_b:`c`", "- a_b\\:`c`\n"),
+        (&[], "- [ ] a\\_b:`c`", "- [ ] a_b\\:`c`\n"),
+        (&[], "_a_**a**x:`v`", "_a_**a**x:`v`\n"),
     ]);
 }
 
@@ -603,11 +599,11 @@ fn unclosed_html_blocks() {
 }
 
 /// Emphasis that ends in punctuation before code with a language has no spelling where
-/// `inline_code_info` reads the language: `*` cannot close before the language, and `_` would
-/// join it (#185).
+/// `inline_code_info` reads the language, as the default options do: `*` cannot close before the
+/// language, and `_` would join it (#185).
 #[test]
 fn emphasis_before_a_language() {
-    let names = &["inline_code_info"];
+    let names: &[&str] = &[];
     let mut document =
         Document::<String>::parse(String::from("*a*rust:`v`"), &options(names)).unwrap();
     let text = document

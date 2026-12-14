@@ -6,7 +6,7 @@
 #![allow(dead_code)]
 use base_markdown::stream::Text as EventText;
 pub use base_markdown::{AlignKind, CodeFence, ReferenceKind};
-use base_markdown::{Document, NodeId, NodeSyntax, ParseOptions};
+use base_markdown::{Constructs, Document, NodeId, NodeSyntax, ParseOptions};
 
 use base_markdown::stream::{EventKind, Reference, Tag, Target};
 /// Historical source coordinates retained only as fixture descriptions.
@@ -268,7 +268,10 @@ impl Node {
     /// fixture can hold.
     pub fn document(&self) -> Document {
         let options = ParseOptions {
-            inline_code_info: true,
+            constructs: Constructs {
+                inline_code_info: true,
+                ..Constructs::default()
+            },
             ..ParseOptions::default()
         };
         let mut document = Document::parse(String::new(), &options).unwrap();

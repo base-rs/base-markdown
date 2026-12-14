@@ -6,7 +6,8 @@ mod support;
 use base_markdown::stream::Target;
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    to_markdown, AstBuilder, CompileOptions, Document, NodeId, NodeSyntax, ParseOptions,
+    to_markdown, AstBuilder, CompileOptions, Constructs, Document, NodeId, NodeSyntax,
+    ParseOptions,
 };
 use std::borrow::Cow;
 use std::time::Instant;
@@ -45,7 +46,10 @@ fn separator() -> Result<Event<'static>, StreamError> {
 /// The default options, with inline code languages, which the built trees have.
 fn code_info() -> ParseOptions {
     ParseOptions {
-        inline_code_info: true,
+        constructs: Constructs {
+            inline_code_info: true,
+            ..Constructs::default()
+        },
         ..ParseOptions::default()
     }
 }

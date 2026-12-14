@@ -5,7 +5,7 @@ use base_markdown::stream::Target;
 use base_markdown::{
     render_events,
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    AstBuilder, BuildProgress, Document, EventHtmlRenderer, Options, ParseOptions,
+    AstBuilder, BuildProgress, Constructs, Document, EventHtmlRenderer, Options, ParseOptions,
 };
 
 fn event(kind: EventKind<'static>) -> Result<Event<'static>, StreamError> {
@@ -300,7 +300,10 @@ fn paragraph(kind: EventKind<'static>) -> Vec<Result<Event<'static>, StreamError
 /// The default options, with inline code languages.
 fn code_info() -> ParseOptions {
     ParseOptions {
-        inline_code_info: true,
+        constructs: Constructs {
+            inline_code_info: true,
+            ..Constructs::default()
+        },
         ..ParseOptions::default()
     }
 }
@@ -317,7 +320,7 @@ fn build(source: &str, kind: EventKind<'static>) -> Result<(), StreamError> {
 fn inline_code_languages_outside_the_prefix_grammar_are_rejected() {
     let options = Options::default();
     // Options without inline code languages read none, valid or not.
-    let mut ast = Document::parse("`x`", &options.parse).unwrap();
+    let mut ast = Document::parse("`x`", &ParseOptions::gfm()).unwrap();
     let paragraph_id = ast.node(ast.root()).unwrap().first_child().unwrap();
     let text = ast.node(paragraph_id).unwrap().first_child().unwrap();
     assert!(matches!(
@@ -666,7 +669,7 @@ fn writer_failures_propagate_from_every_output_position() {
     ];
     for (heading_ids, checkable) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut options = Options::gfm();
-        options.parse.inline_code_info = true;
+        options.parse.constructs.inline_code_info = true;
         options.compile.heading_ids = heading_ids;
         options.compile.task_list_item_checkable = checkable;
         options.compile.allow_dangerous_html = true;
@@ -936,7 +939,7 @@ fn custom_phrasing_inside_images_contributes_only_alt_text() {
 #[test]
 fn extensions_and_unclosed_container_fences_keep_their_boundaries() {
     let mut options = Options::gfm();
-    options.parse.inline_code_info = true;
+    options.parse.constructs.inline_code_info = true;
     options.parse.constructs.frontmatter = true;
     for source in [
         "> ```\r> a",

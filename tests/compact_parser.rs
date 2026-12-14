@@ -67,7 +67,7 @@ fn compact_inline_resolution_keeps_escaped_markers_and_unmatched_code() {
 
 #[test]
 fn resources_and_multiline_regions_agree_with_arena_rendering() {
-    use base_markdown::ParseOptions;
+    use base_markdown::{Constructs, ParseOptions};
     for source in [
         "a [x]( b)",
         "Literal ! and !x.",
@@ -134,7 +134,10 @@ fn resources_and_multiline_regions_agree_with_arena_rendering() {
     assert_eq!(to_html(&deep_destination), expected);
     let options = Options {
         parse: ParseOptions {
-            inline_code_info: true,
+            constructs: Constructs {
+                inline_code_info: true,
+                ..Constructs::default()
+            },
             ..ParseOptions::default()
         },
         ..Options::default()
@@ -407,10 +410,10 @@ fn inline_angles_preserve_syntax_and_authored_ranges() {
         cases.push(format!("text <user@{}.test> after", "a".repeat(size)));
     }
     for source in cases {
-        let options = Options::default();
-        let mut configured = Options::default();
-        // Code metadata does not change these inputs without language prefixes.
-        configured.parse.inline_code_info = true;
+        let mut options = Options::default();
+        // Code metadata, on by default, does not change these inputs without language prefixes.
+        options.parse.constructs.inline_code_info = false;
+        let configured = Options::default();
         let expected = to_html_with_options(&source, &configured);
         assert_eq!(
             to_html_with_options(&source, &options),

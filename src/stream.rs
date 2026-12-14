@@ -671,12 +671,12 @@ pub enum EventKind<'a> {
     /// backticks with nothing between them is not code: normalizing removes it. Any other value can
     /// be written, as the writer pads one whose edge spaces the parser would strip.
     ///
-    /// The language is what [`ParseOptions::inline_code_info`][crate::ParseOptions::inline_code_info]
+    /// The language is what [`Constructs::inline_code_info`][crate::Constructs::inline_code_info]
     /// reads before the span: a nonempty ASCII token whose first character is a letter or digit
     /// and whose other characters are letters, digits, `_`, `-`, `+`, `#` or `.`. Any other
     /// language, including an empty one, cannot be written and is rejected with
     /// [`StreamError::InvalidValue`] wherever an event enters a document or renderer, and so is
-    /// any language in a document whose options do not set that option.
+    /// any language in a document whose options do not enable that extension.
     Code {
         value: Text<'a>,
         language: Option<Text<'a>>,
@@ -935,7 +935,7 @@ impl<'s> EventKind<'s> {
             }
             Self::Code {
                 language: Some(_), ..
-            } => options.inline_code_info,
+            } => constructs.inline_code_info,
             _ => true,
         }
     }
@@ -1083,7 +1083,7 @@ pub enum StreamError {
     InvalidNesting,
     /// A value has a form its event or syntax cannot hold, such as a heading level outside one
     /// through six, an inline code language that
-    /// [`ParseOptions::inline_code_info`][crate::ParseOptions::inline_code_info] would not read
+    /// [`Constructs::inline_code_info`][crate::Constructs::inline_code_info] would not read
     /// back, or an empty code block info string, or, in a document, a node or value that its
     /// [`Document::parse_options`][crate::Document::parse_options] do not read, such as a table
     /// without [`Constructs::table`][crate::Constructs::table].

@@ -1257,7 +1257,7 @@ impl<'a> State<'a> {
         }
     }
 
-    /// Escape the `:` that text written last ends in when, with `ParseOptions::inline_code_info`,
+    /// Escape the `:` that text written last ends in when, with `Constructs::inline_code_info`,
     /// the code written next would read back with the language characters before it as its
     /// language (#180). Escaped, the `:` is still the character before the code, but the run
     /// before it ends at the backslash, which no language holds.
@@ -1267,7 +1267,7 @@ impl<'a> State<'a> {
     /// output is complete.
     fn separate_colon(&mut self, start: usize) {
         let phrasing = &self.output.as_bytes()[start..];
-        if self.parse.inline_code_info
+        if self.parse.constructs.inline_code_info
             && crate::util::inline_code_info::before(phrasing, phrasing.len()).is_some()
         {
             self.escape_at(self.output.len() - 1);
