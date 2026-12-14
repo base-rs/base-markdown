@@ -38,6 +38,10 @@ fn tagfilter(value: &str) -> String {
 
 /// Emit source runs and escaped tag openers without constructing filtered HTML.
 /// Any further escaping remains the caller's responsibility.
+///
+/// A name with a namespace prefix, as `Constructs::html_tag_namespaces` reads one, is matched by
+/// its local name, so `<h:script>` is escaped like `<script>`: an XHTML document that binds the
+/// prefix to the XHTML namespace runs it as a script.
 pub(crate) fn write_filtered<E>(
     value: &str,
     mut write: impl FnMut(&str) -> Result<(), E>,
@@ -47,7 +51,21 @@ pub(crate) fn write_filtered<E>(
     let mut start = 0;
     while let Some(offset) = memchr::memchr(b'<', &bytes[index..]) {
         index += offset;
-        let name_start = index + 1 + usize::from(bytes.get(index + 1) == Some(&b'/'));
+        let mut name_start = index + 1 + usize::from(bytes.get(index + 1) == Some(&b'/'));
+        // A prefix is a letter, then letters, digits and `-`, and a `:`.
+        let mut prefix_end = name_start;
+        if bytes.get(prefix_end).is_some_and(u8::is_ascii_alphabetic) {
+            prefix_end += 1;
+            while bytes
+                .get(prefix_end)
+                .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+            {
+                prefix_end += 1;
+            }
+            if bytes.get(prefix_end) == Some(&b':') {
+                name_start = prefix_end + 1;
+            }
+        }
         let mut name_end = name_start;
         while name_end < bytes.len()
             && name_end - name_start < HTML_TAGFILTER_SIZE_MAX
@@ -70,8 +88,8 @@ pub(crate) fn write_filtered<E>(
             write("&lt;")?;
             start = index + 1;
         }
-        // Tag names contain no '<', including names too long to be filtered.
-        index = name_end;
+        // Tag names and prefixes contain no '<', including names too long to be filtered.
+        index = name_end.max(prefix_end);
     }
     write(&value[start..])
 }
@@ -112,6 +130,25 @@ mod tests {
             tagfilter("<<sCrIpT>\0</ScRiPt>"),
             "<&lt;sCrIpT>\0&lt;/ScRiPt>"
         );
+    }
+
+    #[test]
+    fn matches_a_namespaced_name_by_its_local_name() {
+        for (source, filtered) in [
+            ("<h:script>x</h:script>", "&lt;h:script>x&lt;/h:script>"),
+            ("<X-1:STYLE/>", "&lt;X-1:STYLE/>"),
+            ("<svg:title\n>", "&lt;svg:title\n>"),
+            // Not a prefix, or not a filtered local name: left alone.
+            ("<1:script>", "<1:script>"),
+            ("<:script>", "<:script>"),
+            ("<a::script>", "<a::script>"),
+            ("<h:scripts>", "<h:scripts>"),
+            ("<h:circle/>", "<h:circle/>"),
+            ("<h-x2", "<h-x2"),
+            ("<h:script", "&lt;h:script"),
+        ] {
+            assert_eq!(tagfilter(source), filtered, "{source:?}");
+        }
     }
 
     #[test]

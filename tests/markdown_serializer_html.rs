@@ -790,3 +790,66 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
         "> <div>\n"
     );
 }
+
+/// Under `html_block_blank_lines`, as by default, an HTML block of kind 6 or 7 at the end of an
+/// item that another follows keeps its final line ending, and takes the blank line that would
+/// otherwise be written between the items. A loose list shows that it is loose by a blank line
+/// between the blocks of that item, or of the item after it, written spread.
+#[test]
+fn loose_lists_around_html_blocks_that_keep_their_line_ending() {
+    for (source, written) in [
+        // The list is loose as the quote ends in a line of `>` before another block.
+        (
+            "1. >     a\n   >\n   <div>\n2.",
+            "1. > ```\n   > a\n   > ```\n\n   <div>\n2.\n",
+        ),
+        (
+            "1. >\t >\n\t>\n\t<div\n1.",
+            "1. > ```\n   > >\n   > ```\n\n    <div\n2.\n",
+        ),
+        (
+            "1. <v>\n2. >     a\n   >\n   b",
+            "1. <v>\n2. > ```\n   > a\n   > ```\n\n   b\n",
+        ),
+        (
+            "-\t<E>\n- >\t\tx\n\t>\n  a",
+            "- <E>\n- > ```\n  > x\n  > ```\n\n  a\n",
+        ),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        document.normalize();
+        assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
+        assert_writes(
+            source,
+            &ParseOptions::default(),
+            &MarkdownOptions::default(),
+        );
+    }
+}
+
+/// A removed copy leaves no separator after an HTML block of kind 6 or 7 that keeps its blank
+/// lines, as the parser puts none there, so the HTML stays the same.
+#[test]
+fn removed_copies_leave_no_separator_after_html_blocks_that_keep_blank_lines() {
+    let source = "[a]: /u\n<div>\n\n[a]: /u\n\n<div>";
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let mut before = String::new();
+    document
+        .render_html(&CompileOptions::default(), &mut before)
+        .unwrap();
+    document.normalize();
+    let mut after = String::new();
+    document
+        .render_html(&CompileOptions::default(), &mut after)
+        .unwrap();
+    assert_eq!(after, before);
+    assert_eq!(
+        to_markdown(&document).unwrap(),
+        "[a]: /u\n\n<div>\n\n<div>\n"
+    );
+    assert_writes(
+        source,
+        &ParseOptions::default(),
+        &MarkdownOptions::default(),
+    );
+}

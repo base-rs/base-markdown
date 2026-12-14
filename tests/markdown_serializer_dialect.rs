@@ -860,7 +860,8 @@ fn closing_sequence_before_a_language() {
 
 /// Under `html_block_blank_lines`, an HTML block of kind 6 or 7 takes the blocks after it with the
 /// blank line before them, so one that keeps a final line ending without a blank line, which
-/// only the end of the document gives, has no spelling before another block.
+/// the end of the document or of its container gives, has no spelling before another block.
+/// Normalizing gives it the blank line, which the parser keeps before a block in its container.
 #[test]
 fn html_block_line_ending_before_a_block() {
     let mut document = Document::parse(
@@ -875,6 +876,11 @@ fn html_block_line_ending_before_a_block() {
     document
         .append_child(paragraph, EventKind::Text(Text::Literal("a")))
         .unwrap();
-    document.normalize();
     assert!(unwritable(&document));
+    document.normalize();
+    assert_eq!(to_markdown(&document).unwrap(), "<div>\n\na\n");
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), false),
+        Outcome::Pass
+    ));
 }

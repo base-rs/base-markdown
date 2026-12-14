@@ -4726,11 +4726,45 @@ fn removes_html_that_cannot_be_written() {
         );
     }
     // HTML that can be written stays: an HTML block, and inline HTML with a value, which is one HTML construct (#193).
-    for document in [
+    let blocks = || {
         build_blocks(concat([
             vec![html_block("<div>"), separator(), html_block(" <b>")],
             vec![separator(), html_block("<!-- x -->")],
-        ])),
+        ]))
+    };
+    let mut commonmark_blocks = blocks();
+    let mut options = ParseOptions::default();
+    options.constructs.html_block_blank_lines = false;
+    commonmark_blocks.set_parse_options(options).unwrap();
+    // Under `html_block_blank_lines`, as by default, a block of kind 6 or 7 keeps its final line
+    // ending and, before a block in its container, a blank line, and the parser puts no separator
+    // after it, so normalizing gives it them. ` <b>` would then continue `<div>`, as any line
+    // indented after its blank line does, so it has no spelling.
+    let mut document = blocks();
+    assert!(!document.is_normalized());
+    document.normalize();
+    assert!(document.is_normalized());
+    let values: Vec<String> = document
+        .children(document.root())
+        .map(|id| match &document.node(id).unwrap().kind {
+            EventKind::Html { value, .. } => value.resolve(document.source()).unwrap().to_owned(),
+            kind => format!("{kind:?}"),
+        })
+        .collect();
+    assert_eq!(values, ["<div>\n\n", " <b>\n\n", "<!-- x -->"]);
+    assert_eq!(
+        to_markdown(&document).unwrap_err().rule_id,
+        "unwritable-node"
+    );
+    // One that has its final line ending loses the separator after it, which would render one
+    // more line ending than it reads back with.
+    let mut document = build_blocks(vec![html_block("<div>\n"), separator()]);
+    assert!(!document.is_normalized());
+    assert_eq!(reads_back(document.clone()), "<div>\n");
+    document.normalize();
+    assert_eq!(document.children(document.root()).count(), 1);
+    for document in [
+        commonmark_blocks,
         build(vec![
             text("a"),
             html("<b>"),

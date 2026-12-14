@@ -18,4 +18,4 @@ Agents generate HTML with semantic blank lines between elements. Under `CommonMa
 
 ## Validation
 
-Run `html_blocks_continue_across_blank_lines_by_default` and `namespaced_tag_names_start_html_blocks` in `tests/html_flow.rs`, `namespaced_inline_tag_names` in `tests/html_text.rs`, `phone_autolinks_are_not_namespaced_tags` in `tests/link_scheme.rs`, and the doctests of both fields. Check that the CommonMark specification suite, which runs under `commonmark()`, passes unchanged. Inspect the presets in `src/configuration.rs`.
+Run `html_blocks_continue_across_blank_lines_by_default` and `namespaced_tag_names_start_html_blocks` in `tests/html_flow.rs`, `namespaced_inline_tag_names` in `tests/html_text.rs`, `phone_autolinks_are_not_namespaced_tags` in `tests/link_scheme.rs`, and the doctests of both fields. Run the `html`, `html-blocks` and `blocky` corpora of `tests/roundtrip_fuzz.rs`, which parse with the default options, so that documents with such HTML round trip through `normalize` and the writer. Check that the CommonMark specification suite, which runs under `commonmark()`, passes unchanged. Inspect the presets in `src/configuration.rs`.

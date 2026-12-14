@@ -867,6 +867,11 @@ pub struct CompileOptions {
     /// The tag filter is a naïve attempt at XSS protection.
     /// You should use a proper HTML sanitizing algorithm instead.
     ///
+    /// It filters a tag name with a namespace prefix by its local name, as
+    /// [`Constructs::html_tag_namespaces`] reads one, so `<h:script>` is
+    /// filtered like `<script>`, which GFM does not do: an XHTML document that
+    /// binds `h` to the XHTML namespace runs it as a script.
+    ///
     /// ## Examples
     ///
     /// ```

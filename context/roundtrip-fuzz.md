@@ -24,9 +24,12 @@ A panic fails the test whatever the baseline.
 | `strike` | Tilde runs of every length among letters, digits, attention, escapes, code and links. |
 | `language` | Attention markers, `www.`, scheme and email literals, inline code with and without a language, and the characters that decide where a literal or a language starts and ends, such as `(`, `:`, `_`, `\` and `&#x61;`, which the default options read with inline code languages: literals that attention closes before a language, and emails before `_` and an encoded letter. |
 | `frontmatter` | Frontmatter of zero to three body lines, blank or not, after `---` or `+++` with or without a format hint, with LF, CRLF or CR line endings and an optional byte order mark, and a little Markdown after it. The generator knows the body the parser should store, each line with its line ending as LF, and a parsed body that differs fails as `tree`, as a body read wrongly may read back as itself. |
+| `html` | Raw HTML pieces, whole and partial, of every kind and with namespaced names, among line endings, blank lines, container starts, escapes and the characters that end or break a tag. |
+| `html-blocks` | Lines of HTML blocks of every kind, whole and partial, with their end conditions and text, in block quotes and list items and out of them, after indentation of spaces and tabs that a container takes part of, and with blank lines. |
+| `blocky` | Block starts, containers, definitions and their copies, footnote labels, task markers, HTML blocks, tables and blank lines, so normalizing removes copies between blocks. |
 | `tree-asterisk`, `tree-underscore` | The same hand-built paragraphs, headings and table cells of nested emphasis, strong, strikethrough, links, code and breaks, serialized with `*` and with `_` as the emphasis and strong marker. Hard breaks also fall at the end of a block or attention and in table cells, where Markdown cannot write them, so normalizing moves them out of attention, removes them at the end of a paragraph or heading, and turns them into a space in a table cell. Soft breaks fall anywhere in phrasing, next to whitespace text and other breaks; the generator builds each as text `\n`, which the reference HTML renders the same, and the harness turns it into a soft break before normalizing. |
 
-Each corpus has its own seed and a small xorshift generator, so the inputs and counts are the same on every platform, and the first inputs of a larger run are the inputs of a smaller one.
+Each corpus has its own seed and a small xorshift generator, the HTML corpora those of the contract tests' corpora of the same generators, so the inputs and counts are the same on every platform, and the first inputs of a larger run are the inputs of a smaller one.
 
 ## Baseline
 

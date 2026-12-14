@@ -165,6 +165,9 @@ pub struct State<'a> {
     pub(super) plans: super::plan::Plans,
     /// By node index, the shape of each HTML block asked for (`html_parts`).
     shapes: core::cell::RefCell<Vec<Option<Option<HtmlBlockShape>>>>,
+    /// By node index, for the items of each list asked about at once, whether the item before
+    /// takes the blank line after it (`follows_blank_taker`).
+    after_takers: core::cell::RefCell<Vec<Option<bool>>>,
     /// For each list being written, whether one of its joins, or one of its items', is written
     /// as a blank line, and whether one that would be is not, as an HTML block of kinds 1–5 that
     /// no line closes before it would take it.
@@ -282,7 +285,13 @@ impl<'a> State<'a> {
     /// spread now.
     ///
     /// The only item of a loose list is also written spread when no blank line would be written
-    /// between its blocks. Nothing else can show the list is loose.
+    /// between its blocks. Nothing else can show the list is loose. So is an item of two blocks or
+    /// more that another item follows and that ends in an HTML block that takes the blank line
+    /// after it (`takes_blank_line`), as the blank line between the items, which would otherwise
+    /// show the list loose, is part of that block: `1. >     a\n   >\n   <div>\n2.`, loose as its
+    /// quote ends in a line of `>` after code, is written with a blank line before `<div>`. For
+    /// the same reason, so is an item of two blocks or more after an item that ends in such a
+    /// block: in `1. <v>\n2. >     a\n   >\n   b`, the second.
     ///
     /// `spread` is what `records_spread` gives for `item`.
     pub(super) fn spreads_item<S: AsRef<str>>(
@@ -327,7 +336,10 @@ impl<'a> State<'a> {
             before = left;
             left = Some(right);
         }
-        lone && joined
+        joined
+            && (lone
+                || node.next_sibling().is_some() && self.takes_blank_line(document, item)
+                || self.follows_blank_taker(document, item))
     }
 
     /// Whether `id` is a definition whose label starts with `^`, and holds no whitespace, which
@@ -407,7 +419,8 @@ impl<'a> State<'a> {
                 // after it, which `Document::normalize` closes for that (#191). Under
                 // `html_block_blank_lines`, one of kind 6 or 7 takes them too, and keeps the blank
                 // line before them, so one that keeps a final line ending without a blank line,
-                // which only the end of the document gives, has none either.
+                // which the end of the document or of its container gives, has none either.
+                // `Document::normalize` gives one before a block the blank line it needs.
                 if let Some((value, shape)) = self.html_parts(document, child) {
                     let last_line = value.trim_end_matches('\n').rsplit('\n').next();
                     if shape.unclosed
@@ -2319,6 +2332,7 @@ impl<'a> State<'a> {
             quote_lines: Vec::new(),
             plans: super::plan::Plans::default(),
             shapes: core::cell::RefCell::new(Vec::new()),
+            after_takers: core::cell::RefCell::new(Vec::new()),
             looseness: Vec::new(),
         }
     }
@@ -3209,6 +3223,34 @@ impl State<'_> {
         id: NodeId,
     ) -> Option<HtmlBlockShape> {
         self.html_parts(document, id).map(|(_, shape)| shape)
+    }
+
+    /// Whether the item before `item` in its list takes the blank line after it
+    /// (`takes_blank_line`). The items of a list are looked at once, when the first is asked
+    /// about, so this takes time linear in the list.
+    fn follows_blank_taker<S: AsRef<str>>(&self, document: &Document<S>, item: NodeId) -> bool {
+        if let Some(Some(after)) = self.after_takers.borrow().get(item.index()) {
+            return *after;
+        }
+        let list = document
+            .node(item)
+            .unwrap()
+            .parent()
+            .expect("an item is in a list");
+        let mut taken = false;
+        let mut found = Vec::new();
+        for sibling in flow_children(document, list) {
+            found.push((sibling, taken));
+            taken = self.takes_blank_line(document, sibling);
+        }
+        let mut after = self.after_takers.borrow_mut();
+        let needed = found.iter().map(|(sibling, _)| sibling.index() + 1).max();
+        let length = after.len().max(needed.unwrap_or(0));
+        after.resize(length, None);
+        for (sibling, taken) in found {
+            after[sibling.index()] = Some(taken);
+        }
+        after[item.index()] == Some(true)
     }
 
     /// Where HTML block `id`, starting at `position`, can start, or `None` where it is no HTML block.

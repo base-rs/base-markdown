@@ -47,10 +47,7 @@ fn parse(source: &str) -> Document<&str> {
 }
 
 /// The default options, but with HTML blocks that end at a blank line, as `CommonMark` reads
-/// them. Under `html_block_blank_lines`, a block of kind 6 or 7 keeps its final line ending and
-/// the blank lines after it, and the blocks that edits build or bring next to one without them
-/// are a known gap (section 8 of the contract), so the tests of tight items and copies, which
-/// build such shapes, read without it.
+/// them, for the tests that check what is written both ways.
 fn blank_line_html_blocks() -> ParseOptions {
     ParseOptions {
         constructs: Constructs {
@@ -2201,7 +2198,7 @@ fn clause_3_3_blocky_round_trip_failures_are_known_gaps() {
     let mut random = Random(5u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..SAMPLES {
         let source = corpus::blocky(&mut random);
-        let mut document = Document::parse(source.as_str(), &blank_line_html_blocks()).unwrap();
+        let mut document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
         document.normalize();
         if let Outcome::Fail(failure) =
             round_trip(document.clone(), &MarkdownOptions::default(), false)
@@ -2518,7 +2515,7 @@ fn clause_3_4_copy_removal_keeps_html_but_for_five_exceptions() {
     let mut checked = [0, 0];
     let mut numbered = 0;
     each_input(|name, source| {
-        let mut document = Document::parse(source, &blank_line_html_blocks()).unwrap();
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         let before = html(&document);
         let parsed = document.clone();
         let definitions = all(&document, is_definition).len();
@@ -2661,7 +2658,7 @@ fn blocks_of<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Vec<NodeId> {
 
 /// The first item of the tight list in `context` whose first block is a paragraph, and `document` with its children parsed from `fragment`.
 fn parsed_into(context: &'static str, fragment: &str) -> (Document<&'static str>, NodeId) {
-    let mut document = Document::parse(context, &blank_line_html_blocks()).unwrap();
+    let mut document = Document::parse(context, &ParseOptions::default()).unwrap();
     let item = all(&document, is_item)
         .into_iter()
         .find(|&item| is_paragraph(&document.node(first(&document, item)).unwrap().kind))
@@ -2863,33 +2860,59 @@ fn clause_3_3_tight_items_round_trip_random_blocks() {
 
 #[test]
 fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
-    for (fragment, output) in [
+    // Each fragment is written as the first output where HTML blocks end at a blank line, and as
+    // the second under `html_block_blank_lines`, as by default, where a kind-7 block at the end
+    // of the item keeps its final line ending, so the next item follows it on the next line and
+    // the blank line in the item shows that the list is loose.
+    let cases = [
         // A paragraph and a kind-7 HTML block, which cannot interrupt it (#232, #219).
-        ("a\n\n <b>", "- a\n\n   <b>\n\n- q\n"),
+        (
+            "a\n\n <b>",
+            "- a\n\n   <b>\n\n- q\n",
+            "- a\n\n   <b>\n- q\n",
+        ),
         // A kind-7 HTML block and a heading, which it would take as a line (#232, #191).
-        ("<b>\n\n#\t", "- <b>\n\n  #\n\n- q\n"),
+        (
+            "<b>\n\n#\t",
+            "- <b>\n\n  #\n\n- q\n",
+            "- <b>\n\n  #\n\n- q\n",
+        ),
         // A paragraph and a definition, which cannot interrupt it (#232).
-        ("a\n\n[a]: /x", "- a\n\n  [a]: /x\n\n- q\n"),
+        (
+            "a\n\n[a]: /x",
+            "- a\n\n  [a]: /x\n\n- q\n",
+            "- a\n\n  [a]: /x\n\n- q\n",
+        ),
         // A kind-6 HTML block and a paragraph (#191).
-        ("<div>\n\na", "- <div>\n\n  a\n\n- q\n"),
-    ] {
-        let mut document = Document::parse("- p\n- q\n", &blank_line_html_blocks()).unwrap();
-        let item = find(&document, is_item);
-        document.parse_children(item, fragment).unwrap();
-        let mut normalized = document.clone();
-        normalized.normalize();
-        let loose = html(&with_lists_of(&document, &normalized));
-        assert!(loose.contains("<li>\n"), "{:?}: {}", fragment, loose);
-        assert_eq!(html(&normalized), loose, "{:?}", fragment);
-        assert_eq!(to_markdown(&normalized).unwrap(), output, "{:?}", fragment);
-        assert!(
-            matches!(
-                round_trip(document, &MarkdownOptions::default(), false),
-                Outcome::Pass
-            ),
-            "{:?}",
-            fragment
-        );
+        (
+            "<div>\n\na",
+            "- <div>\n\n  a\n\n- q\n",
+            "- <div>\n\n  a\n\n- q\n",
+        ),
+    ];
+    for (fragment, without, with) in cases {
+        for (options, output) in [
+            (blank_line_html_blocks(), without),
+            (ParseOptions::default(), with),
+        ] {
+            let mut document = Document::parse("- p\n- q\n", &options).unwrap();
+            let item = find(&document, is_item);
+            document.parse_children(item, fragment).unwrap();
+            let mut normalized = document.clone();
+            normalized.normalize();
+            let loose = html(&with_lists_of(&document, &normalized));
+            assert!(loose.contains("<li>\n"), "{:?}: {}", fragment, loose);
+            assert_eq!(html(&normalized), loose, "{:?}", fragment);
+            assert_eq!(to_markdown(&normalized).unwrap(), output, "{:?}", fragment);
+            assert!(
+                matches!(
+                    round_trip(document, &MarkdownOptions::default(), false),
+                    Outcome::Pass
+                ),
+                "{:?}",
+                fragment
+            );
+        }
     }
     // Loosening this list changes the separator after its last table, but not after
     // a table at the root or in a different list.
