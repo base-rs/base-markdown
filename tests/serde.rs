@@ -334,12 +334,7 @@ fn extension_configuration_uses_syntax_names() {
     options.compile.footnote_label_tag_name = Some("h3".into());
     options.compile.task_list_item_checkable = true;
     let wire = serde_json::to_value(&options).unwrap();
-    for key in [
-        "autolinkLiteral",
-        "footnote",
-        "table",
-        "taskListItem",
-    ] {
+    for key in ["autolinkLiteral", "footnote", "table", "taskListItem"] {
         assert_eq!(wire["parse"]["constructs"][key], true, "{key}");
     }
     assert_eq!(

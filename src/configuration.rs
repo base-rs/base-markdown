@@ -889,8 +889,7 @@ impl ParseOptions {
     /// `CommonMark`, with no extensions.
     ///
     /// This is the default of earlier releases. Its options other than
-    /// `constructs` are those of [`ParseOptions::default`], so an extension
-    /// turned on afterward behaves as it does there.
+    /// `constructs` are those of [`ParseOptions::default`].
     ///
     /// Parsing differs from `CommonMark` in one deliberate way, which
     /// [`Options::commonmark`](crate::Options::commonmark) describes.

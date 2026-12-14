@@ -31,7 +31,7 @@ fn parse_presets_and_debug_retain_markdown_options() {
     assert_eq!(default.constructs.strikethrough, Strikethrough::Double);
     let commonmark = ParseOptions::commonmark();
     assert_eq!(commonmark.constructs, Constructs::commonmark());
-    // Only the constructs differ, so an extension turned on afterward behaves as in the default.
+    // Only the constructs differ.
     assert_eq!(
         format!("{commonmark:?}"),
         format!(
