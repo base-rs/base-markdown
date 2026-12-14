@@ -125,6 +125,49 @@ pub const STRIKE: &[&str] = &[
     "\n", "&#x20;", "[t](u)", "`~`",
 ];
 
+/// Attention markers, literal autolinks, inline code with and without a language, and the
+/// characters that decide where a literal or a language starts and ends, under the default
+/// options, which read languages: emails before `_` and references, and literals that attention
+/// closes before a language.
+pub const LANGUAGE: &[&str] = &[
+    "*",
+    "**",
+    "~~",
+    "_",
+    "__",
+    "*",
+    "**",
+    "~~",
+    "www.a.b",
+    "WWW.a.b",
+    "https://a.b",
+    "http://a.b/c",
+    "a@b.c",
+    "mailto:a@b.c",
+    "xmpp:a@b.c/r",
+    "www.a.b/(x)",
+    "k:`c`",
+    "rust:`v`",
+    "x-y:``c``",
+    "www.d:`e`",
+    "`c`",
+    "x",
+    " ",
+    "(",
+    ")",
+    "[",
+    "]",
+    ".",
+    "!",
+    "\\",
+    "&#x61;",
+    "a",
+    "_",
+    ":",
+    "-",
+    "\n",
+];
+
 /// Block starts, list and task markers, definitions and footnotes, which make copies, and blank lines, for the block shapes that normalizing rewrites.
 pub const BLOCKY: &[&str] = &[
     "- ",
@@ -313,6 +356,11 @@ pub fn edge(random: &mut Random) -> String {
 /// Tilde runs among letters, attention, escapes, code and links.
 pub fn strike(random: &mut Random) -> String {
     random.concatenate(STRIKE, 10)
+}
+
+/// Attention, literals and languages, of one to eight pieces.
+pub fn language(random: &mut Random) -> String {
+    random.concatenate(LANGUAGE, 8)
 }
 
 /// Block structure of one to fourteen pieces.

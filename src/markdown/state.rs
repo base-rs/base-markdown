@@ -1447,9 +1447,6 @@ impl<'a> State<'a> {
                 tilde: edge.tilde,
             };
             self.edit_start(start, &edge);
-            if self.literals() {
-                self.escape_literals(start, info);
-            }
             if let Some(character) = last.filter(|_| plan & attention::ENCODE_LAST != 0) {
                 self.encode_end(start, character);
             }
@@ -1462,13 +1459,19 @@ impl<'a> State<'a> {
             Some(EventKind::Code {
                 language: Some(_), ..
             }) if text => self.separate_language(start),
-            Some(EventKind::Start(Tag::Link(_))) if text => {
+            Some(EventKind::Start(Tag::Link(_)))
+                if text && encodes_before(document, next.unwrap(), &self.output[start..]) =>
+            {
                 let last = self.output[start..].chars().next_back().unwrap();
-                if encodes_before(document, next.unwrap(), last) {
-                    self.encode_end(start, last);
-                }
+                self.encode_end(start, last);
             }
             _ => {}
+        }
+        // Literals are escaped in the text as written, once every edit to its edges has been made:
+        // an escape or reference there can end a domain that the character it replaced kept from
+        // being one, as `\_` before a reference ends `a@b.c_` at `a@b.c`.
+        if text && self.literals() {
+            self.escape_literals(start, info);
         }
         Ok(())
     }

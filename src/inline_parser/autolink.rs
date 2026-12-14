@@ -139,16 +139,19 @@ impl Host {
 /// so an email is one only where no such literal forms in its text, judged at each marker as the
 /// parser judges it, on the text as it is: `www.a` in `_www.a@b.cd` takes the `www.`, while
 /// `www.a.@b.cd`, whose `www.` domain `a.` ends in a dot and so is no host name, is an email. Such an
-/// email forms in phrasing only after an opener that no `]` closes, where no `www.` literal starts.
-pub(crate) fn literal_autolink_prefix(text: &str) -> Option<&'static str> {
+/// email forms in phrasing only after an opener that no `]` closes, or a character such as `:`,
+/// where no `www.` literal starts: `text` is judged after a character that lets one start, or,
+/// unless `www_start`, after one that does not, after which `www.a@b.cd` is an email.
+pub(crate) fn literal_autolink_prefix(text: &str, www_start: bool) -> Option<&'static str> {
     let whole = |found: Option<Match>| {
         found
             .filter(|found| found.start == 0 && found.end == text.len())
             .map(|found| found.prefix.as_str())
     };
     let bytes = text.as_bytes();
-    let marker = if bytes.len() >= 4 && bytes[..4].eq_ignore_ascii_case(b"www.") {
-        Some(3)
+    let www = bytes.len() >= 4 && bytes[..4].eq_ignore_ascii_case(b"www.");
+    let marker = if www {
+        www_start.then_some(3)
     } else {
         text.find(':')
     };
@@ -157,7 +160,9 @@ pub(crate) fn literal_autolink_prefix(text: &str) -> Option<&'static str> {
         .or_else(|| {
             let at = text.find('@')?;
             let mut trail = Trail::default();
+            // The `www` that the text starts with starts no literal unless `www_start`.
             if memchr::memchr2_iter(b'.', b':', bytes)
+                .filter(|&marker| www_start || !www || marker != 3)
                 .any(|marker| web(text, 0, marker, text.len(), &mut trail).is_some())
             {
                 return None;
@@ -230,7 +235,10 @@ pub(crate) fn literal_markers(text: &str, from: usize, www_start: bool, markers:
             }
             next += 1;
         }
-        if email(text, min, at, bytes.len()).is_some() {
+        // The escape before the next web marker ends the email's domain or resource there, as in
+        // `xmpp:a@b.c/r_www\.a.b`, where the escape after `www` leaves `xmpp:a@b.c/r_www`.
+        let limit = markers[next..web].first().copied().unwrap_or(bytes.len());
+        if email(text, min, at, limit).is_some() {
             markers.push(at);
         }
     }

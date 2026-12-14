@@ -99,6 +99,10 @@ fn strike(random: &mut Random) -> Input {
     Input::Source(corpus::strike(random))
 }
 
+fn language(random: &mut Random) -> Input {
+    Input::Source(corpus::language(random))
+}
+
 fn text(value: String) -> Node {
     Node::Text(Text {
         value,
@@ -263,6 +267,12 @@ const CORPORA: &[Corpus] = &[
         name: "strike",
         seed: 0x9E37_79B9_7F4A_7C16,
         generate: strike,
+        marker: '*',
+    },
+    Corpus {
+        name: "language",
+        seed: 0x5EED_1234_ABCD_0001,
+        generate: language,
         marker: '*',
     },
     Corpus {

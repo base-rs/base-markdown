@@ -495,3 +495,30 @@ fn a_prefix_before_underscore_attention_needs_no_escape() {
         }
     }
 }
+
+/// The escape after `www` ends an email's domain or resource before it, so an email that only that
+/// escape makes valid is escaped too: `xmpp:a@b.c/r_www.a.b` forms no literal after a pending
+/// opener, but `xmpp:a@b.c/r_www\.a.b` would link `xmpp:a@b.c/r_www`.
+#[test]
+fn escapes_after_www_end_an_email_before_it() {
+    for (source, expected) in [
+        (
+            "**[xmpp:a@b.c/r_www.a.b/(x)",
+            "\\*\\*\\[xmpp:a\\@b.c/r_www\\.a.b/(x)\n",
+        ),
+        (
+            "[-xmpp:a@b.c/r__www.a.b/(x)&#x61;)",
+            "\\[-xmpp:a\\@b.c/r__www\\.a.b/(x)a)\n",
+        ),
+        (
+            "[[xmpp:a@b.c/rWWW.a.b_www.a.b/(x)&#x61;",
+            "\\[\\[xmpp:a\\@b.c/rWWW.a.b_www\\.a.b/(x)a\n",
+        ),
+        // An email that the escape leaves invalid, with `_` in its domain, needs no escape.
+        ("[a@b.c_www.d.e", "\\[a@b.c_www\\.d.e\n"),
+    ] {
+        let mut document = parse(source);
+        document.normalize();
+        assert_round_trip(&document, expected);
+    }
+}

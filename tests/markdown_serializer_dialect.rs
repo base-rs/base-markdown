@@ -181,11 +181,62 @@ fn literal_in_attention_before_a_language() {
             "*x&#x61;mailto:b@c.d*k:`c`\n",
         ),
         (&[], "*x  \nhttps://a.b*k:`c`", "*x\\\nhttps://a.b*k:`c`\n"),
+        (&[], "*:WWW.a.ba@b.c*k:`c`", "*:WWW.a.ba@b.c*k:`c`\n"),
+        (&[], "a *:WWW.a.ba@b.c*k:`c`", "a *:WWW.a.ba@b.c*k:`c`\n"),
+        (
+            &[],
+            "*x&#x61;WWW.a.ba@b.c*k:`c`",
+            "*x&#x61;WWW.a.ba@b.c*k:`c`\n",
+        ),
+        (&[], "*`c`www.a.ba@b.c*k:`c`", "*`c`www.a.ba@b.c*k:`c`\n"),
+        (&[], "*!www.a@b.cd*k:`c`", "*!www.a@b.cd*k:`c`\n"),
+        (&[], "*x:a@b.c*k:`c`", "*x:a@b.c*k:`c`\n"),
+        (
+            &[],
+            "*mailto&#x3A;a@b.c*k:`c`",
+            "*mailto&#x3A;a@b.c*k:`c`\n",
+        ),
         (
             &[],
             "*www.a.b* k:`c`",
             "*[www.a.b](https://www.a.b)* k:`c`\n",
         ),
+    ]);
+}
+
+/// Literals are escaped in text as written, after the edits at its end: before a language, a
+/// letter is written as a reference and the `_` before it escaped, which ends a domain that the
+/// `_` kept from being one, so `a@b.c_` before `&#x61;` would read back as an email.
+#[test]
+fn literals_after_edits_before_a_language() {
+    check(&[
+        (&[], "a@b.c_&#x61;rust:`v`", "a\\@b.c\\_&#x61;rust:`v`\n"),
+        (
+            &[],
+            "x.a@b.ca_&#x61;rust:`v`",
+            "x.a\\@b.ca\\_&#x61;rust:`v`\n",
+        ),
+        (
+            &[],
+            "mailto:a@b.c__&#x61;www.d:`e`",
+            "mailto:a\\@b.c\\_\\_&#x61;www.d:`e`\n",
+        ),
+        (
+            &[],
+            "xmpp:a@b.c/r_&#x61;rust:`v`",
+            "xmpp:a\\@b.c/r\\_&#x61;rust:`v`\n",
+        ),
+        (
+            &[],
+            "x-y:``c``mailto:a@b.cWWW.a.b_&#x61;x-y:``c``",
+            "x-y:`c`mailto:a\\@b.cWWW.a.b\\_&#x61;x-y:`c`\n",
+        ),
+        (
+            &[],
+            "a@b.c_&#x61;rust:`v`.a@b.c",
+            "a\\@b.c\\_&#x61;rust:`v`<.a@b.c>\n",
+        ),
+        (&[], "www.a.b_&#x61;rust:`v`", "www.a.b_&#x61;rust:`v`\n"),
     ]);
 }
 
