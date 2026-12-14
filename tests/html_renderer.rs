@@ -4,7 +4,7 @@
 use base_markdown::stream::Target;
 use base_markdown::stream::{EventKind, Tag};
 use base_markdown::{
-    message, to_html_with_options, CompileOptions, Constructs, Document, Options, ParseOptions,
+    message, to_html_with_options, CompileOptions, Document, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 
@@ -89,10 +89,8 @@ fn renders_references_and_rich_inline_code() -> Result<(), message::Message> {
         render(
             "Use ruby:`puts 1`.",
             &ParseOptions {
-                constructs: Constructs {
-                    inline_code_info: true,
-                    ..Constructs::commonmark()
-                },
+                inline_code_info: true,
+                ..ParseOptions::commonmark()
             },
             CompileOptions::default(),
         )?,
@@ -183,8 +181,10 @@ fn renders_constructed_nodes_and_subtrees() {
 
 #[test]
 fn covers_parser_html_options_and_generated_heading_ids() {
-    let mut parse_options = ParseOptions::gfm();
-    parse_options.constructs.inline_code_info = true;
+    let parse_options = ParseOptions {
+        inline_code_info: true,
+        ..ParseOptions::gfm()
+    };
     let options = Options {
         parse: parse_options,
         compile: CompileOptions {

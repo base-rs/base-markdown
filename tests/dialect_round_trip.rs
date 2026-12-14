@@ -154,9 +154,9 @@ fn adjacent_lists(random: &mut Random) -> String {
 
 /// The options that differ from the defaults, for reports.
 fn describe(options: &ParseOptions) -> String {
-    let constructs = format!("{:?}", options.constructs);
-    let changed: Vec<String> = constructs
-        .trim_start_matches("Constructs { ")
+    let fields = format!("{options:?}");
+    let changed: Vec<String> = fields
+        .trim_start_matches("ParseOptions { ")
         .trim_end_matches(" }")
         .split(", ")
         .filter_map(|field| match field.split_once(": ") {

@@ -701,10 +701,9 @@ impl<'a> State<'a> {
     /// last line of a definition the block follows across a line ending when `after_definition`.
     /// Text writes such a line as it is, and it reads back as text where it is a lazy line in
     /// the source, but not where a container prefix is written before it (#146). An escaped
-    /// line is the head the next line is judged under. Without `Constructs::table`, no line is.
+    /// line is the head the next line is judged under. Without `ParseOptions::table`, no line is.
     fn escape_delimiter_rows(&mut self, start: usize, after_definition: bool) {
-        if !self.parse.constructs.table || !after_definition && !self.output[start..].contains('\n')
-        {
+        if !self.parse.table || !after_definition && !self.output[start..].contains('\n') {
             return;
         }
         let mut header = after_definition.then(|| {
@@ -1314,8 +1313,8 @@ impl<'a> State<'a> {
         for line in lines {
             at += value[at..].find('\n').unwrap() + 1;
             let header = self.output.rfind('\n').map_or(0, |index| index + 1);
-            let row = self.parse.constructs.table
-                && crate::block_parser::starts_table(&self.output[header..], line);
+            let row =
+                self.parse.table && crate::block_parser::starts_table(&self.output[header..], line);
             self.output.push('\n');
             if row
                 || crate::block_parser::continuation_starts_block(
@@ -1330,7 +1329,7 @@ impl<'a> State<'a> {
         }
     }
 
-    /// Escape the `:` that text written last ends in when, with `Constructs::inline_code_info`,
+    /// Escape the `:` that text written last ends in when, with `ParseOptions::inline_code_info`,
     /// the code written next would read back with the language characters before it as its
     /// language (#180). Escaped, the `:` is still the character before the code, but the run
     /// before it ends at the backslash, which no language holds.
@@ -1340,7 +1339,7 @@ impl<'a> State<'a> {
     /// output is complete.
     fn separate_colon(&mut self, start: usize) {
         let phrasing = &self.output.as_bytes()[start..];
-        if self.parse.constructs.inline_code_info
+        if self.parse.inline_code_info
             && crate::util::inline_code_info::before(phrasing, phrasing.len()).is_some()
         {
             self.escape_at(self.output.len() - 1);
@@ -3305,7 +3304,7 @@ impl State<'_> {
     /// containers in it, and whether a block quote holds it, which a line without `>` ends, blank or
     /// not. This is the one walk for what the end of a block leaves open: the blank lines an HTML
     /// block of kinds 1–5 that no line closes would take (#191, #273), a block of kind 6 or 7 that
-    /// `Constructs::html_block_blank_lines` continues over blank lines to code after it, and the
+    /// `ParseOptions::html_block_blank_lines` continues over blank lines to code after it, and the
     /// empty line a block ends in, which the final line ending must not take.
     pub(super) fn trailing_html<S: AsRef<str>>(
         &self,
@@ -3330,10 +3329,10 @@ impl State<'_> {
     /// (#273). So the join after it is a single line ending, and a list it is in shows that it is
     /// loose only by another join.
     /// Whether HTML block of `shape` is one of kind 6 or 7 that, under
-    /// `Constructs::html_block_blank_lines`, continues over blank lines to a line that starts HTML
+    /// `ParseOptions::html_block_blank_lines`, continues over blank lines to a line that starts HTML
     /// (`block_parser::continues_html`).
     pub(super) fn continues_over_blank_lines(&self, shape: HtmlBlockShape) -> bool {
-        shape.blank_terminated() && self.parse.constructs.html_block_blank_lines
+        shape.blank_terminated() && self.parse.html_block_blank_lines
     }
 
     fn takes_blank_line<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {
@@ -3347,7 +3346,7 @@ impl State<'_> {
 
     /// Whether code as a flow child of `parent` after flow child `before`, if any, needs a fence
     /// whatever the options. After an HTML block of kind 6 or 7, under
-    /// `Constructs::html_block_blank_lines`, indented code whose first line starts HTML would
+    /// `ParseOptions::html_block_blank_lines`, indented code whose first line starts HTML would
     /// continue it (`code_starts_html`). Directly after a footnote definition, indented code would continue the
     /// definition, which takes in indented lines after a blank line.
     ///
@@ -3406,10 +3405,6 @@ fn code_starts_html<S: AsRef<str>>(
         .split('\n')
         .find(|line| !line.trim_matches([' ', '\t']).is_empty())
         .is_some_and(|line| {
-            crate::block_parser::continues_html(
-                line.as_bytes(),
-                true,
-                options.constructs.html_tag_namespaces,
-            )
+            crate::block_parser::continues_html(line.as_bytes(), true, options.html_tag_namespaces)
         })
 }

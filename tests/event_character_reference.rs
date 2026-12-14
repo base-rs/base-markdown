@@ -38,7 +38,7 @@ fn references_keep_their_meaning_across_regions_and_rendering_paths() {
         for mut options in [Options::default(), Options::gfm()] {
             // Unrelated code metadata options preserve the same semantic values.
             for configured in [false, true] {
-                options.parse.constructs.inline_code_info = configured;
+                options.parse.inline_code_info = configured;
                 assert_eq!(
                     base_markdown::to_html_with_options(source, &options),
                     expected,

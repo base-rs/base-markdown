@@ -39,7 +39,7 @@ fn tagfilter(value: &str) -> String {
 /// Emit source runs and escaped tag openers without constructing filtered HTML.
 /// Any further escaping remains the caller's responsibility.
 ///
-/// A name with a namespace prefix, as `Constructs::html_tag_namespaces` reads one, is matched by
+/// A name with a namespace prefix, as `ParseOptions::html_tag_namespaces` reads one, is matched by
 /// its local name, so `<h:script>` is escaped like `<script>`: an XHTML document that binds the
 /// prefix to the XHTML namespace runs it as a script.
 pub(crate) fn write_filtered<E>(

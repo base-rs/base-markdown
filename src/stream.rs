@@ -351,7 +351,7 @@ pub enum Tag<'a> {
         /// The body of the document's frontmatter, the lines between its fences, each with its
         /// line ending, or `None` when it has none, so a body is empty or ends in LF, and, being
         /// raw, holds no CR; any other body is rejected with [`StreamError::InvalidValue`]. A root
-        /// with frontmatter holds blocks, so an inline root has none. It is omitted from HTML. See [`Constructs::frontmatter`][crate::Constructs::frontmatter].
+        /// with frontmatter holds blocks, so an inline root has none. It is omitted from HTML. See [`ParseOptions::frontmatter`][crate::ParseOptions::frontmatter].
         frontmatter: Option<Text<'a>>,
     },
     /// Whether the containing list suppresses paragraph tags.
@@ -671,7 +671,7 @@ pub enum EventKind<'a> {
     /// backticks with nothing between them is not code: normalizing removes it. Any other value can
     /// be written, as the writer pads one whose edge spaces the parser would strip.
     ///
-    /// The language is what [`Constructs::inline_code_info`][crate::Constructs::inline_code_info]
+    /// The language is what [`ParseOptions::inline_code_info`][crate::ParseOptions::inline_code_info]
     /// reads before the span: a nonempty ASCII token whose first character is a letter or digit
     /// and whose other characters are letters, digits, `_`, `-`, `+`, `#` or `.`. Any other
     /// language, including an empty one, cannot be written and is rejected with
@@ -710,7 +710,7 @@ pub enum EventKind<'a> {
     /// construct as the parser reads it: an open tag, a closing tag, a comment, a processing
     /// instruction, a declaration or CDATA, with nothing before or after it, as `<b>`,
     /// `<a\nhref="x">` or `<!-- c -->`. Tag names may have namespace prefixes only where
-    /// [`Constructs::html_tag_namespaces`][crate::Constructs::html_tag_namespaces] reads them,
+    /// [`ParseOptions::html_tag_namespaces`][crate::ParseOptions::html_tag_namespaces] reads them,
     /// and an autolink such as `<tel:123>` is never inline HTML. It holds no blank line, which would end its
     /// paragraph. A renderer, which has no options, takes what any options read. An empty value is valid and
     /// writes nothing; normalizing removes it. Any other value, such as text, `<b>x</b>`, `<b> `,
@@ -724,13 +724,13 @@ pub enum EventKind<'a> {
     /// after the one that holds its end condition; one that no line closes may end in the blank
     /// lines it takes, as `<!-- a\n\n` holds `<!-- a\n`. One of kind 6 or 7 holds no blank line,
     /// which ends it, but where
-    /// [`Constructs::html_block_blank_lines`][crate::Constructs::html_block_blank_lines]
+    /// [`ParseOptions::html_block_blank_lines`][crate::ParseOptions::html_block_blank_lines]
     /// continues it: blank lines before a line that, after all its spaces and tabs, starts an
     /// HTML block of kind 6 or 7, or of kinds 1–5 where they span four columns or more at some
     /// content column, which runs to its own end condition, over blank lines in it, after which
     /// the block goes on; so it ends in a blank line only in one of those that no line closes.
     /// Namespace prefixes start a block of kind 7 where
-    /// [`Constructs::html_tag_namespaces`][crate::Constructs::html_tag_namespaces] reads them.
+    /// [`ParseOptions::html_tag_namespaces`][crate::ParseOptions::html_tag_namespaces] reads them.
     /// So under the default options `abc`, `<b> x`, `    <div>`, `<div>\n\nb`, `<div>\n\n` and
     /// `<div>\n\n<!-- c -->` are rejected, as is an empty value, which no block is, and
     /// `<div>\n\n    <p>`, `<div>\n\n    <!-- a\n\n    b -->` and `<div>\n\n    <pre>\n\n` are
@@ -795,7 +795,7 @@ impl<'s> EventKind<'s> {
             return Err(StreamError::InvalidValue);
         }
         // Without a document dialect, allow namespaced HTML tags.
-        let namespaces = options.is_none_or(|options| options.constructs.html_tag_namespaces);
+        let namespaces = options.is_none_or(|options| options.html_tag_namespaces);
         // A value is valid only in the form the parser stores, so no value holds NUL, which it
         // stores as U+FFFD, and each kind has its own rule beyond that. A source-backed value is
         // checked once its source is known.
@@ -917,29 +917,28 @@ impl<'s> EventKind<'s> {
     /// Whether `options` read the construct this event is, ignoring its values, which
     /// [`EventKind::validate`] checks.
     fn in_dialect(&self, options: &crate::ParseOptions) -> bool {
-        let constructs = &options.constructs;
         match self {
             Self::Start(Tag::Document {
                 frontmatter: Some(_),
                 ..
-            }) => constructs.frontmatter,
+            }) => options.frontmatter,
             Self::Start(Tag::Item {
                 checked: Some(_), ..
-            }) => constructs.task_list_item,
-            Self::Start(Tag::Delete) => constructs.strikethrough != crate::Strikethrough::Off,
+            }) => options.task_list_item,
+            Self::Start(Tag::Delete) => options.strikethrough != crate::Strikethrough::Off,
             Self::Start(
                 Tag::Table
                 | Tag::TableHead
                 | Tag::TableBody
                 | Tag::TableRow
                 | Tag::TableCell { .. },
-            ) => constructs.table,
+            ) => options.table,
             Self::Start(Tag::FootnoteDefinition { .. }) | Self::FootnoteReference { .. } => {
-                constructs.footnote
+                options.footnote
             }
             Self::Code {
                 language: Some(_), ..
-            } => constructs.inline_code_info,
+            } => options.inline_code_info,
             _ => true,
         }
     }
@@ -1087,10 +1086,10 @@ pub enum StreamError {
     InvalidNesting,
     /// A value has a form its event or syntax cannot hold, such as a heading level outside one
     /// through six, an inline code language that
-    /// [`Constructs::inline_code_info`][crate::Constructs::inline_code_info] would not read
+    /// [`ParseOptions::inline_code_info`][crate::ParseOptions::inline_code_info] would not read
     /// back, or an empty code block info string, or, in a document, a node or value that its
     /// [`Document::parse_options`][crate::Document::parse_options] do not read, such as a table
-    /// without [`Constructs::table`][crate::Constructs::table].
+    /// without [`ParseOptions::table`][crate::ParseOptions::table].
     InvalidValue,
     /// The caller's output writer failed.
     Write(fmt::Error),

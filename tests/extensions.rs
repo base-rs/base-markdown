@@ -1,56 +1,54 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use base_markdown::{
-    to_html_with_options, Constructs, Document, Options, ParseOptions, Strikethrough,
-};
+use base_markdown::{to_html_with_options, Document, Options, ParseOptions, Strikethrough};
 
 #[test]
 fn syntax_extensions_can_be_enabled_without_a_preset() {
-    for (source, constructs, expected) in [
+    for (source, parse, expected) in [
         (
             "www.example.com",
-            Constructs {
+            ParseOptions {
                 autolink_literal: true,
-                ..Constructs::commonmark()
+                ..ParseOptions::commonmark()
             },
             "<a href=\"https://www.example.com\">",
         ),
         (
             "~~removed~~",
-            Constructs {
+            ParseOptions {
                 strikethrough: Strikethrough::Double,
-                ..Constructs::commonmark()
+                ..ParseOptions::commonmark()
             },
             "<del>removed</del>",
         ),
         (
             "| a |\n| - |\n| b |",
-            Constructs {
+            ParseOptions {
                 table: true,
-                ..Constructs::commonmark()
+                ..ParseOptions::commonmark()
             },
             "<table>",
         ),
         (
             "- [x] done",
-            Constructs {
+            ParseOptions {
                 task_list_item: true,
-                ..Constructs::commonmark()
+                ..ParseOptions::commonmark()
             },
             "<input type=\"checkbox\"",
         ),
         (
             "note[^a]\n\n[^a]: explanation",
-            Constructs {
+            ParseOptions {
                 footnote: true,
-                ..Constructs::commonmark()
+                ..ParseOptions::commonmark()
             },
             "data-footnote-ref",
         ),
     ] {
         let options = Options {
-            parse: ParseOptions { constructs },
+            parse,
             ..Options::commonmark()
         };
         let actual = to_html_with_options(source, &options);
@@ -74,7 +72,7 @@ fn footnote_switches_definitions_and_calls_together() {
     let source = "a[^b]\n\n[^b]: /u\n";
     let mut options = Options::default();
     assert!(to_html_with_options(source, &options).contains("data-footnote-ref"));
-    options.parse.constructs.footnote = false;
+    options.parse.footnote = false;
     assert_eq!(
         to_html_with_options(source, &options),
         "<p>a<a href=\"/u\">^b</a></p>\n"

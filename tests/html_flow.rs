@@ -7,8 +7,7 @@ mod support;
 use base_markdown::{
     message,
     stream::{EventKind, Tag},
-    to_html, to_html_with_options, CompileOptions, Constructs, Document, NodeId, Options,
-    ParseOptions,
+    to_html, to_html_with_options, CompileOptions, Document, NodeId, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -28,10 +27,8 @@ fn html_flow() -> Result<(), message::Message> {
 
     let namespaced = Options {
         parse: ParseOptions {
-            constructs: Constructs {
-                html_tag_namespaces: true,
-                ..Constructs::default()
-            },
+            html_tag_namespaces: true,
+            ..ParseOptions::default()
         },
         compile: CompileOptions {
             allow_dangerous_html: true,
@@ -79,10 +76,8 @@ fn html_flow() -> Result<(), message::Message> {
 #[test]
 fn html_flow_continues_across_blank_lines_before_html() {
     let options = ParseOptions {
-        constructs: Constructs {
-            html_block_blank_lines: true,
-            ..Constructs::default()
-        },
+        html_block_blank_lines: true,
+        ..ParseOptions::default()
     };
     for (source, values) in [
         // Text is Markdown, and text indented four columns indented code.
@@ -1199,10 +1194,8 @@ fn html_blocks_continue_only_inside_their_containers() {
     use base_markdown::{render_events, stream::EventKind, Document, EventParser};
     let options = Options {
         parse: ParseOptions {
-            constructs: Constructs {
-                html_block_blank_lines: true,
-                ..Constructs::default()
-            },
+            html_block_blank_lines: true,
+            ..ParseOptions::default()
         },
         ..Options::default()
     };
@@ -1261,10 +1254,8 @@ fn retained_html_preserves_adjacent_sibling_list_items() {
     use base_markdown::{render_events, Document, EventParser};
     let options = Options {
         parse: ParseOptions {
-            constructs: Constructs {
-                html_block_blank_lines: true,
-                ..Constructs::default()
-            },
+            html_block_blank_lines: true,
+            ..ParseOptions::default()
         },
         ..Options::default()
     };
@@ -1311,7 +1302,7 @@ fn compact_html_preserves_values_spans_and_rendering_paths() {
     configured.compile.allow_dangerous_html = true;
     // None of these sources starts with frontmatter. Enabling it must preserve HTML
     // blank-line and namespace semantics.
-    configured.parse.constructs.frontmatter = true;
+    configured.parse.frontmatter = true;
     let blocks = [
         "<!-- comment -->",
         "<!-->",
@@ -1413,7 +1404,7 @@ fn unclosed_html_container_boundaries_preserve_terminal_source_endings() {
     options.compile.allow_dangerous_html = true;
     let mut configured = Options::default();
     configured.compile.allow_dangerous_html = true;
-    configured.parse.constructs.frontmatter = true;
+    configured.parse.frontmatter = true;
     for opening in ["<script>", "<!--", "<?target", "<!DOCTYPE", "<![CDATA["] {
         for prefix in ["- ", "> "] {
             for between in ["", "  \n", "  \n  \n"] {
@@ -1559,7 +1550,7 @@ fn namespaced_tag_names_start_html_blocks() {
 }
 
 /// By default, an HTML block of kind 6 or 7 continues across blank lines only before more HTML
-/// (`Constructs::html_block_blank_lines`), so README shapes that mix HTML and Markdown render as
+/// (`ParseOptions::html_block_blank_lines`), so README shapes that mix HTML and Markdown render as
 /// `CommonMark` renders them, and HTML that agents write with blank lines between nested
 /// elements, which `CommonMark` reads in part as indented code, stays one HTML block. The
 /// README fixtures are written for this test after shapes found in crate READMEs.
@@ -1755,7 +1746,7 @@ fn local_markdown_renders_as_commonmark() {
         compile: options.compile.clone(),
         ..Options::default()
     };
-    commonmark.parse.constructs.html_block_blank_lines = false;
+    commonmark.parse.html_block_blank_lines = false;
     let (mut read, mut whitespace, mut code, mut code_runs) = (0, 0, 0, 0);
     let mut differ = Vec::new();
     for path in found {

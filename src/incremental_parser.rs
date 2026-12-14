@@ -285,7 +285,7 @@ mod tests {
     use crate::definitions::Definitions;
     use crate::event_parser::EventParser;
     use crate::stream::Event;
-    use crate::{Constructs, ParseOptions};
+    use crate::ParseOptions;
     use alloc::string::String;
     use alloc::vec::Vec;
     use core::convert::TryFrom;
@@ -340,10 +340,9 @@ mod tests {
             "```",
             "<div>",
         ];
-        let mut options = ParseOptions::gfm();
-        options.constructs = Constructs {
+        let options = ParseOptions {
             frontmatter: true,
-            ..Constructs::gfm()
+            ..ParseOptions::gfm()
         };
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
         let mut random = move || {

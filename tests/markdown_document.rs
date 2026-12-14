@@ -722,10 +722,8 @@ fn nul_language_normalization_preserves_code_metadata_for_both_producers() {
     let source = "```r\0ust extra &amp;\nx\n```\n";
     for configured in [false, true] {
         let options = ParseOptions {
-            constructs: base_markdown::Constructs {
-                html_tag_namespaces: configured,
-                ..base_markdown::Constructs::commonmark()
-            },
+            html_tag_namespaces: configured,
+            ..base_markdown::ParseOptions::commonmark()
         };
         let document = Document::parse(source, &options).unwrap();
         assert_eq!(

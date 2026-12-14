@@ -423,7 +423,7 @@ fn an_existing_reference_binds_to_the_definition_that_replaces_its_own() {
 #[test]
 fn frontmatter_is_never_read_and_the_documents_own_is_kept() {
     let mut options = gfm();
-    options.constructs.frontmatter = true;
+    options.frontmatter = true;
     let mut document = Document::parse("---\nk: v\n---\n\nOld.\n".to_owned(), &options).unwrap();
     let root = document.root();
     document

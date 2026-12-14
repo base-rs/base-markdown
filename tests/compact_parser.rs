@@ -67,7 +67,7 @@ fn compact_inline_resolution_keeps_escaped_markers_and_unmatched_code() {
 
 #[test]
 fn resources_and_multiline_regions_agree_with_arena_rendering() {
-    use base_markdown::{Constructs, ParseOptions};
+    use base_markdown::ParseOptions;
     for source in [
         "a [x]( b)",
         "Literal ! and !x.",
@@ -134,10 +134,8 @@ fn resources_and_multiline_regions_agree_with_arena_rendering() {
     assert_eq!(to_html(&deep_destination), expected);
     let options = Options {
         parse: ParseOptions {
-            constructs: Constructs {
-                inline_code_info: true,
-                ..Constructs::default()
-            },
+            inline_code_info: true,
+            ..ParseOptions::default()
         },
         ..Options::default()
     };
@@ -195,7 +193,7 @@ fn inline_regions_preserve_document_structure() {
         // The blocks around inline regions are those `CommonMark` reads: an HTML block ends at
         // a blank line, which it does not keep.
         let mut options = Options::default();
-        options.parse.constructs.html_block_blank_lines = false;
+        options.parse.html_block_blank_lines = false;
         let output = base_markdown::to_html_with_options(source, &options);
         assert_eq!(output, expected, "{source:?}");
         let document = Document::parse(source, &options.parse).unwrap();
@@ -312,7 +310,7 @@ fn ordinary_regions_preserve_extension_boundaries() {
         let options = Options::gfm();
         let mut configured = Options::gfm();
         // Enabling frontmatter must not change these sources, which do not start with it.
-        configured.parse.constructs.frontmatter = true;
+        configured.parse.frontmatter = true;
         let direct = base_markdown::to_html_with_options(source, &options);
         let expected = base_markdown::to_html_with_options(source, &configured);
         assert_eq!(direct, expected, "source: {source:?}");
@@ -359,7 +357,7 @@ fn preserves_the_same_literal_line_endings_as_commonmark() {
 #[test]
 fn extensions_preserve_virtual_spaces_in_code() {
     let mut options = Options::default();
-    options.parse.constructs.html_tag_namespaces = false;
+    options.parse.html_tag_namespaces = false;
     for source in [
         "-\t\tcode",
         "> \t\tcode",
@@ -415,7 +413,7 @@ fn inline_angles_preserve_syntax_and_authored_ranges() {
     for source in cases {
         let mut options = Options::default();
         // Code metadata, on by default, does not change these inputs without language prefixes.
-        options.parse.constructs.inline_code_info = false;
+        options.parse.inline_code_info = false;
         let configured = Options::default();
         let expected = to_html_with_options(&source, &configured);
         assert_eq!(

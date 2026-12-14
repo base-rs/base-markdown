@@ -357,7 +357,7 @@ fn thematic_break_between_setext_headings() {
     let expected = "<h2>First heading</h2>\n<hr />\n<h2>Second heading</h2>\n";
     for frontmatter in [false, true] {
         let mut options = Options::gfm();
-        options.parse.constructs.frontmatter = frontmatter;
+        options.parse.frontmatter = frontmatter;
         assert_eq!(to_html_with_options(source, &options), expected);
 
         let mut document = base_markdown::Document::parse(source, &options.parse).unwrap();

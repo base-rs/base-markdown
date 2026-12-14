@@ -8,28 +8,40 @@
 use crate::util::line_ending::LineEnding;
 use alloc::string::String;
 
-/// Extensions to the always-enabled `CommonMark` core. See [`Options::commonmark`]
-/// for the scheme restriction on angle-bracket autolinks.
+/// Configuration that describes how to parse from markdown.
+///
+/// The `CommonMark` core is always enabled, and each field selects an
+/// extension. See [`Options::commonmark`] for the scheme restriction on
+/// angle-bracket autolinks.
+///
+/// In most cases, you will want to use the default trait, or the `gfm` or
+/// `commonmark` method. [`Options`] lists what each preset enables.
+///
+/// A [`Document`](crate::Document) records the options it was parsed with as its
+/// [`Document::parse_options`](crate::Document::parse_options), and holds only what a parse with
+/// them could produce. Serialized, as in [`Options`]' `parse` field or a document's `options` field,
+/// the options have one camel-case key for each field, such as `{"table": true}`, and a missing key
+/// takes its default.
 ///
 /// ## Examples
 ///
 /// ```
-/// use base_markdown::Constructs;
+/// use base_markdown::ParseOptions;
 /// # fn main() {
 ///
-/// // Use the default trait to get `CommonMark` and the common extensions:
-/// let default = Constructs::default();
+/// // Use the default trait to parse `CommonMark` with the common extensions:
+/// let default = ParseOptions::default();
 ///
-/// // Use the `commonmark` method for `CommonMark` without extensions:
-/// let commonmark = Constructs::commonmark();
+/// // Use the `commonmark` method to parse markdown according to `CommonMark`:
+/// let commonmark = ParseOptions::commonmark();
 ///
-/// // To turn on all of GFM, use the `gfm` method:
-/// let gfm = Constructs::gfm();
+/// // Use the `gfm` method to parse markdown according to GFM:
+/// let gfm = ParseOptions::gfm();
 ///
-/// // Or, mix and match:
-/// let custom = Constructs {
-///   frontmatter: true,
-///   ..Constructs::gfm()
+/// // Or, mix and match, here `CommonMark` with tables only:
+/// let custom = ParseOptions {
+///   table: true,
+///   ..ParseOptions::commonmark()
 /// };
 /// # }
 /// ```
@@ -40,7 +52,7 @@ use alloc::string::String;
     derive(serde::Serialize, serde::Deserialize),
     serde(default, rename_all = "camelCase")
 )]
-pub struct Constructs {
+pub struct ParseOptions {
     /// Frontmatter with an unindented opening fence on the first document line,
     /// outside list items and blockquotes, and a matching closing fence.
     ///
@@ -103,16 +115,14 @@ pub struct Constructs {
     /// `"off"`, `"double"` or `"singleOrDouble"`.
     ///
     /// ```
-    /// use base_markdown::{to_html, to_html_with_options, Constructs, Options, ParseOptions, Strikethrough};
+    /// use base_markdown::{to_html, to_html_with_options, Options, ParseOptions, Strikethrough};
     ///
     /// // A single tilde is text by default:
     /// assert_eq!(to_html("~a~ ~~b~~"), "<p>~a~ <del>b</del></p>");
     ///
     /// // `SingleOrDouble`, as GFM uses, turns it on:
     /// let options = Options {
-    ///     parse: ParseOptions {
-    ///         constructs: Constructs { strikethrough: Strikethrough::SingleOrDouble, ..Constructs::default() },
-    ///     },
+    ///     parse: ParseOptions { strikethrough: Strikethrough::SingleOrDouble, ..ParseOptions::default() },
     ///     ..Options::default()
     /// };
     /// assert_eq!(to_html_with_options("~a~ ~~b~~", &options), "<p><del>a</del> <del>b</del></p>");
@@ -138,7 +148,7 @@ pub struct Constructs {
     /// extension `_b_` is emphasis.
     ///
     /// The language belongs to the code, so a literal autolink
-    /// ([`Constructs::autolink_literal`]) ends before it: ``www.a.b:`c` `` is
+    /// ([`ParseOptions::autolink_literal`]) ends before it: ``www.a.b:`c` `` is
     /// code in the language `www.a.b`, not a link. Otherwise a literal runs
     /// across code spans, as on GitHub: ``www.a.b`c` `` is one link, and so
     /// is ``www.a.b:`c` `` without this extension. A literal left with no
@@ -148,8 +158,8 @@ pub struct Constructs {
     /// This changes how `CommonMark` reads a word, a `:` and code with no space
     /// before the backtick, such as ``word:`code` ``: without it, `word:` is
     /// text. A space before the backtick, as in ``word: `code` ``, keeps it
-    /// text. [`Constructs::default`] enables it, and [`Constructs::gfm`] and
-    /// [`Constructs::commonmark`] do not, as GitHub and `CommonMark` read the
+    /// text. [`ParseOptions::default`] enables it, and [`ParseOptions::gfm`] and
+    /// [`ParseOptions::commonmark`] do not, as GitHub and `CommonMark` read the
     /// prefix as text.
     ///
     /// ```
@@ -241,8 +251,8 @@ pub struct Constructs {
     /// assert_eq!(to_html_with_options(details, &commonmark), expected);
     /// ```
     ///
-    /// [`Constructs::default`] enables it, and [`Constructs::gfm`] and
-    /// [`Constructs::commonmark`] do not.
+    /// [`ParseOptions::default`] enables it, and [`ParseOptions::gfm`] and
+    /// [`ParseOptions::commonmark`] do not.
     pub html_block_blank_lines: bool,
     /// Namespace prefixes in HTML tag names, such as `<svg:circle/>`.
     ///
@@ -277,8 +287,8 @@ pub struct Constructs {
     /// );
     /// ```
     ///
-    /// [`Constructs::default`] enables it, and [`Constructs::gfm`] and
-    /// [`Constructs::commonmark`] do not.
+    /// [`ParseOptions::default`] enables it, and [`ParseOptions::gfm`] and
+    /// [`ParseOptions::commonmark`] do not.
     pub html_tag_namespaces: bool,
     /// Table.
     ///
@@ -300,11 +310,12 @@ pub struct Constructs {
     pub task_list_item: bool,
 }
 
-impl Default for Constructs {
+impl Default for ParseOptions {
     /// `CommonMark` with the extensions most documents expect: tables, task
     /// list items, footnotes, strikethrough with two tildes, literal
     /// autolinks, frontmatter, inline code languages, and HTML blocks that
-    /// continue across blank lines before more HTML, with namespaced tag names.
+    /// continue across blank lines before more HTML, with namespaced tag
+    /// names. Single-tilde strikethrough is off.
     ///
     /// [`Options`] lists what each preset enables.
     fn default() -> Self {
@@ -319,7 +330,7 @@ impl Default for Constructs {
     }
 }
 
-/// Which runs of tildes form strikethrough, if any: [`Constructs::strikethrough`].
+/// Which runs of tildes form strikethrough, if any: [`ParseOptions::strikethrough`].
 ///
 /// A run of three or more tildes never forms strikethrough, and an opening run
 /// pairs only with a closing run of the same length.
@@ -333,16 +344,16 @@ pub enum Strikethrough {
     /// No strikethrough, as in `CommonMark`: `~~a~~` and `~a~` are text.
     Off,
     /// Two tildes form strikethrough and one is text: `~~a~~` is struck
-    /// through, and `~a~` is text. [`Constructs::default`] uses this, as `~`
+    /// through, and `~a~` is text. [`ParseOptions::default`] uses this, as `~`
     /// often means "approximately", as in `~5 min` or `~3 GB`.
     Double,
     /// One or two tildes form strikethrough: `~~a~~` and `~a~` are both
     /// struck through, as on GitHub and in the GFM specification.
-    /// [`Constructs::gfm`] uses this.
+    /// [`ParseOptions::gfm`] uses this.
     SingleOrDouble,
 }
 
-impl Constructs {
+impl ParseOptions {
     /// `CommonMark`, with no extensions.
     ///
     /// `CommonMark` is a relatively strong specification of how markdown
@@ -351,6 +362,8 @@ impl Constructs {
     ///
     /// For more information, see the `CommonMark` specification:
     /// <https://spec.commonmark.org>.
+    ///
+    /// This is the default of earlier releases.
     ///
     /// Parsing differs from `CommonMark` in one deliberate way, which
     /// [`Options::commonmark`](crate::Options::commonmark) describes.
@@ -875,7 +888,7 @@ pub struct CompileOptions {
     /// You should use a proper HTML sanitizing algorithm instead.
     ///
     /// It filters a tag name with a namespace prefix by its local name, as
-    /// [`Constructs::html_tag_namespaces`] reads one, so `<h:script>` is
+    /// [`ParseOptions::html_tag_namespaces`] reads one, so `<h:script>` is
     /// filtered like `<script>`, which GFM does not do: an XHTML document that
     /// binds `h` to the XHTML namespace runs it as a script.
     ///
@@ -962,108 +975,11 @@ impl CompileOptions {
     }
 }
 
-/// Configuration that describes how to parse from markdown.
-///
-/// Use [`Constructs`] to select extensions. The `CommonMark` core is always
-/// enabled.
-///
-/// In most cases, you will want to use the default trait, or the `gfm` or
-/// `commonmark` method. [`Options`] lists what each preset enables.
-///
-/// A [`Document`](crate::Document) records the options it was parsed with as its
-/// [`Document::parse_options`](crate::Document::parse_options), and holds only what a parse with
-/// them could produce. Serialized, a document's options are in its `options` field, and a missing
-/// field, or a missing construct, takes its default.
-///
-/// ## Examples
-///
-/// ```
-/// use base_markdown::ParseOptions;
-/// # fn main() {
-///
-/// // Use the default trait to parse `CommonMark` with the common extensions:
-/// let default = ParseOptions::default();
-///
-/// // Use the `commonmark` method to parse markdown according to `CommonMark`:
-/// let commonmark = ParseOptions::commonmark();
-///
-/// // Use the `gfm` method to parse markdown according to GFM:
-/// let gfm = ParseOptions::gfm();
-/// # }
-/// ```
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(default, rename_all = "camelCase")
-)]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ParseOptions {
-    /// Which extensions to enable. The default is [`Constructs::default`].
-    ///
-    /// ```
-    /// use base_markdown::{Constructs, ParseOptions};
-    ///
-    /// // CommonMark with tables only.
-    /// let options = ParseOptions {
-    ///     constructs: Constructs { table: true, ..Constructs::commonmark() },
-    /// };
-    /// ```
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub constructs: Constructs,
-}
-
-impl Default for ParseOptions {
-    /// `CommonMark` with the extensions most documents expect: tables, task
-    /// list items, footnotes, strikethrough with two tildes, literal
-    /// autolinks, frontmatter, inline code languages, and HTML blocks that
-    /// continue across blank lines before more HTML, with namespaced tag names. Single-tilde
-    /// strikethrough is off.
-    ///
-    /// [`Options`] lists what each preset enables.
-    fn default() -> Self {
-        Self {
-            constructs: Constructs::default(),
-        }
-    }
-}
-
-impl ParseOptions {
-    /// `CommonMark`, with no extensions.
-    ///
-    /// This is the default of earlier releases.
-    ///
-    /// Parsing differs from `CommonMark` in one deliberate way, which
-    /// [`Options::commonmark`](crate::Options::commonmark) describes.
-    pub fn commonmark() -> Self {
-        Self {
-            constructs: Constructs::commonmark(),
-        }
-    }
-
-    /// GFM.
-    ///
-    /// GFM stands for GitHub flavored markdown.
-    /// GFM extends `CommonMark` and adds support for autolink literals,
-    /// footnotes, strikethrough, tables, and tasklists. Strikethrough also
-    /// forms with a single tilde, as on GitHub.
-    ///
-    /// For more information, see the GFM specification:
-    /// <https://github.github.com/gfm/>
-    ///
-    /// Parsing differs from GitHub in a few deliberate ways, which
-    /// [`Options::gfm`](crate::Options::gfm) lists.
-    pub fn gfm() -> Self {
-        Self {
-            constructs: Constructs::gfm(),
-        }
-    }
-}
-
 /// Configuration that describes how to parse from markdown and compile to
 /// HTML.
 ///
 /// `CommonMark` is the core syntax. Each extension is a field of
-/// [`Constructs`], which describes what it recognizes. Three presets combine
+/// [`ParseOptions`], which describes what it recognizes. Three presets combine
 /// them:
 ///
 /// | Syntax | `default()` | `gfm()` | `commonmark()` |
@@ -1096,7 +1012,7 @@ impl ParseOptions {
 /// ## Examples
 ///
 /// ```
-/// use base_markdown::{Constructs, Options, ParseOptions, Strikethrough};
+/// use base_markdown::{Options, ParseOptions, Strikethrough};
 /// # fn main() {
 ///
 /// // Use the default trait for `CommonMark` with the common extensions:
@@ -1111,10 +1027,8 @@ impl ParseOptions {
 /// // Or adjust a preset, here to add single-tilde strikethrough:
 /// let single_tilde = Options {
 ///     parse: ParseOptions {
-///         constructs: Constructs {
-///             strikethrough: Strikethrough::SingleOrDouble,
-///             ..Constructs::default()
-///         },
+///         strikethrough: Strikethrough::SingleOrDouble,
+///         ..ParseOptions::default()
 ///     },
 ///     ..Options::default()
 /// };

@@ -27,7 +27,7 @@ fn assert_html(source: &str, options: &Options, expected: &str) {
 #[test]
 fn disabling_tables_keeps_other_classifiers() {
     let mut options = Options::gfm();
-    options.parse.constructs.table = false;
+    options.parse.table = false;
     assert_html("a|b\n-|-\nc|d", &options, "<p>a|b\n-|-\nc|d</p>");
 }
 

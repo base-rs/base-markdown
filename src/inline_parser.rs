@@ -471,7 +471,7 @@ impl InlineParser {
             let inline_start = at;
             if EXTENSIONS
                 && task
-                && options.constructs.task_list_item
+                && options.task_list_item
                 && self.nodes.len() == 1
                 && bytes.get(at) == Some(&b'[')
             {
@@ -512,7 +512,7 @@ impl InlineParser {
                     // cannot hold a link, and its bytes stay open to emphasis and code spans.
                     marker
                         if EXTENSIONS
-                            && options.constructs.autolink_literal
+                            && options.autolink_literal
                             && matches!(marker, b':' | b'.')
                             && self.brackets.is_empty() =>
                     {
@@ -520,7 +520,7 @@ impl InlineParser {
                         // are read it ends before one, which belongs to the code span after it:
                         // `www.a.b:` before code is that code's language.
                         let mut limit = range.end;
-                        if options.constructs.inline_code_info {
+                        if options.inline_code_info {
                             if next_language.is_none_or(|(_, open)| open < at) {
                                 if !indexed_ticks {
                                     self.index_ticks(bytes, range.clone());
@@ -624,7 +624,7 @@ impl InlineParser {
                         if let Some(end) = self.closing_tick(start, count) {
                             let mut kind = Kind::Code(count);
                             let mut event_start = start;
-                            if options.constructs.inline_code_info {
+                            if options.inline_code_info {
                                 if let Some((prefix_start, info)) =
                                     crate::util::inline_code_info::before(bytes, start)
                                 {
@@ -651,7 +651,7 @@ impl InlineParser {
                         if matches!(marker, b'*' | b'_')
                             || (EXTENSIONS
                                 && marker == b'~'
-                                && options.constructs.strikethrough != Strikethrough::Off) =>
+                                && options.strikethrough != Strikethrough::Off) =>
                     {
                         let marker = bytes[at];
                         while at < range.end && bytes[at] == marker {
@@ -667,8 +667,7 @@ impl InlineParser {
                             && marker == b'~'
                             && (at - start > 2
                                 || (at - start == 1
-                                    && options.constructs.strikethrough
-                                        != Strikethrough::SingleOrDouble))
+                                    && options.strikethrough != Strikethrough::SingleOrDouble))
                         {
                             continue;
                         }
@@ -685,7 +684,7 @@ impl InlineParser {
                         let image = bytes[at] == b'!';
                         let footnote_start = at + usize::from(image);
                         let footnote = EXTENSIONS
-                            && options.constructs.footnote
+                            && options.footnote
                             && bytes.get(footnote_start..footnote_start + 2) == Some(b"[^");
                         if footnote {
                             if let Some((end, label)) =
@@ -828,7 +827,7 @@ impl InlineParser {
             }
         }
         self.attention::<EXTENSIONS>(0);
-        if EXTENSIONS && options.constructs.autolink_literal && saw_email {
+        if EXTENSIONS && options.autolink_literal && saw_email {
             self.resolve_email(source);
         }
         self.labels.sort_unstable_by_key(|&(node, ..)| node);
@@ -1362,7 +1361,7 @@ fn angle(
     }
     let length = crate::util::html_text::HtmlText::scan(
         &bytes[start + 1..limit],
-        options.constructs.html_tag_namespaces,
+        options.html_tag_namespaces,
     )?;
     Some((start + 1 + length, Kind::Html))
 }

@@ -69,7 +69,7 @@ fn main() {
     options.compile.allow_dangerous_html = true;
     options.compile.allow_dangerous_protocol = true;
     if args[1] == "gfm" {
-        options.parse.constructs.footnote = false;
+        options.parse.footnote = false;
     }
     let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(&args[2]).unwrap()).unwrap();
     for case in cases {

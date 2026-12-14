@@ -378,7 +378,7 @@ fn core() {
 #[test]
 fn writes_lf_line_endings_for_source_values() {
     let mut options = base_markdown::Options::gfm();
-    options.parse.constructs.frontmatter = true;
+    options.parse.frontmatter = true;
     for source in [
         "```\r\na\r\nb\r\n```\r\n",
         "```\ra\rb\r```\r",

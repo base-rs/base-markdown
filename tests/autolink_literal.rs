@@ -2911,7 +2911,7 @@ fn compact_literal_links_preserve_destinations_and_boundaries() {
     };
     let options = Options::gfm();
     let mut configured = Options::gfm();
-    configured.parse.constructs.frontmatter = true;
+    configured.parse.frontmatter = true;
     for address in [
         "https://example.com",
         "HTTP://localhost",

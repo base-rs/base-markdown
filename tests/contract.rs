@@ -9,9 +9,9 @@ use base_markdown::{
     markdown::to_markdown_node,
     normalize_markdown, render_events,
     stream::{Event, EventKind, Reference, StreamError, Tag, TagKind, Target, Text},
-    to_html_with_options, to_markdown, to_markdown_with_options, CompileOptions, Constructs,
-    Document, FootnotePolicy, InsertOptions, LineWrapping, MarkdownOptions, NodeId, NodeSyntax,
-    Options, ParseOptions, ReferenceKind,
+    to_html_with_options, to_markdown, to_markdown_with_options, CompileOptions, Document,
+    FootnotePolicy, InsertOptions, LineWrapping, MarkdownOptions, NodeId, NodeSyntax, Options,
+    ParseOptions, ReferenceKind,
 };
 use regex::Regex;
 use support::corpus::{self, Random};
@@ -52,10 +52,8 @@ fn parse(source: &str) -> Document<&str> {
 /// them, for the tests that check what is written both ways.
 fn blank_line_html_blocks() -> ParseOptions {
     ParseOptions {
-        constructs: Constructs {
-            html_block_blank_lines: false,
-            ..Constructs::default()
-        },
+        html_block_blank_lines: false,
+        ..ParseOptions::default()
     }
 }
 
@@ -327,10 +325,8 @@ fn clause_1_2_inline_html_is_one_construct() {
     ];
     // Namespaced tag names are read with `html_tag_namespaces`.
     let options = ParseOptions {
-        constructs: Constructs {
-            html_tag_namespaces: true,
-            ..Constructs::default()
-        },
+        html_tag_namespaces: true,
+        ..ParseOptions::default()
     };
     let mut document = Document::parse("[r] <b>\n\n[r]: /u\n", &options).unwrap();
     let root = document.root();
@@ -578,7 +574,7 @@ fn clause_1_2_html_block_values_keep_what_the_parser_reads() {
         ),
     ] {
         let mut options = Options::default();
-        options.parse.constructs.html_block_blank_lines = blank_lines;
+        options.parse.html_block_blank_lines = blank_lines;
         options.compile.allow_dangerous_html = true;
         let document = Document::parse(source, &options.parse)
             .unwrap_or_else(|error| panic!("{:?}: {}", source, error));
@@ -731,10 +727,8 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
     }
     // Blank lines are read in kinds 6 and 7 with `html_block_blank_lines`.
     let options = ParseOptions {
-        constructs: Constructs {
-            html_block_blank_lines: true,
-            ..Constructs::default()
-        },
+        html_block_blank_lines: true,
+        ..ParseOptions::default()
     };
     let mut document = Document::parse("<div>\n", &options).unwrap();
     let root = document.root();
@@ -934,26 +928,20 @@ fn clause_1_2_parsed_values_are_valid() {
     let options = [
         ParseOptions::default(),
         ParseOptions {
-            constructs: Constructs {
-                html_tag_namespaces: false,
-                ..Constructs::default()
-            },
+            html_tag_namespaces: false,
+            ..ParseOptions::default()
         },
         ParseOptions {
-            constructs: Constructs {
-                html_block_blank_lines: false,
-                ..Constructs::default()
-            },
+            html_block_blank_lines: false,
+            ..ParseOptions::default()
         },
         ParseOptions {
-            constructs: Constructs {
-                inline_code_info: false,
-                ..Constructs::default()
-            },
+            inline_code_info: false,
+            ..ParseOptions::default()
         },
         {
             let mut options = Options::gfm().parse;
-            options.constructs.frontmatter = true;
+            options.frontmatter = true;
             options
         },
         ParseOptions::gfm(),
@@ -1059,12 +1047,10 @@ fn clause_1_4_values_are_source_ranges_with_lf_line_endings() {
 /// namespaced tags and blank lines in HTML blocks, which they enable too.
 fn permissive() -> ParseOptions {
     ParseOptions {
-        constructs: Constructs {
-            inline_code_info: true,
-            html_tag_namespaces: true,
-            html_block_blank_lines: true,
-            ..Constructs::default()
-        },
+        inline_code_info: true,
+        html_tag_namespaces: true,
+        html_block_blank_lines: true,
+        ..ParseOptions::default()
     }
 }
 
@@ -1076,34 +1062,20 @@ fn permissive() -> ParseOptions {
 fn clause_1_2_values_are_valid_under_the_documents_options() {
     type Change = fn(&mut ParseOptions);
     let rejected: &[(&str, ParseOptions, Change)] = &[
-        ("---\na: b\n---\n", permissive(), |o| {
-            o.constructs.frontmatter = false
-        }),
-        ("- [x] a\n", permissive(), |o| {
-            o.constructs.task_list_item = false
-        }),
+        ("---\na: b\n---\n", permissive(), |o| o.frontmatter = false),
+        ("- [x] a\n", permissive(), |o| o.task_list_item = false),
         ("~~a~~\n", permissive(), |o| {
-            o.constructs.strikethrough = base_markdown::Strikethrough::Off
+            o.strikethrough = base_markdown::Strikethrough::Off
         }),
-        ("| a |\n| - |\n", permissive(), |o| {
-            o.constructs.table = false
-        }),
-        ("[^a]: b\n", permissive(), |o| o.constructs.footnote = false),
-        ("a[^1]\n\n[^1]: b\n", permissive(), |o| {
-            o.constructs.footnote = false
-        }),
-        ("c:`a`\n", permissive(), |o| {
-            o.constructs.inline_code_info = false
-        }),
-        ("<a:b>\n", permissive(), |o| {
-            o.constructs.html_tag_namespaces = false
-        }),
-        ("a <a:b>\n", permissive(), |o| {
-            o.constructs.html_tag_namespaces = false
-        }),
+        ("| a |\n| - |\n", permissive(), |o| o.table = false),
+        ("[^a]: b\n", permissive(), |o| o.footnote = false),
+        ("a[^1]\n\n[^1]: b\n", permissive(), |o| o.footnote = false),
+        ("c:`a`\n", permissive(), |o| o.inline_code_info = false),
+        ("<a:b>\n", permissive(), |o| o.html_tag_namespaces = false),
+        ("a <a:b>\n", permissive(), |o| o.html_tag_namespaces = false),
         // Blank lines in a block of kind 6 or 7.
         ("<div>\n  a\n\n  <b>\n", permissive(), |o| {
-            o.constructs.html_block_blank_lines = false
+            o.html_block_blank_lines = false
         }),
     ];
     for (source, options, change) in rejected {
@@ -1153,8 +1125,10 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
     let call = find(&document, |kind| {
         matches!(kind, EventKind::FootnoteReference { .. })
     });
-    let mut other = ParseOptions::default();
-    other.constructs.footnote = false;
+    let other = ParseOptions {
+        footnote: false,
+        ..ParseOptions::default()
+    };
     assert_rejected(&mut document, StreamError::InvalidValue, |document| {
         document.set_parse_options(other.clone())
     });
@@ -1168,9 +1142,9 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
     document.set_parse_options(other).unwrap();
     // A bare link can always be written explicitly or in angle brackets.
     let accepted: &[(&str, Change)] = &[
-        ("www.a.com\n", |o| o.constructs.autolink_literal = false),
-        ("<http://a>\n", |o| o.constructs.autolink_literal = false),
-        ("[a](/b)\n", |o| o.constructs.footnote = false),
+        ("www.a.com\n", |o| o.autolink_literal = false),
+        ("<http://a>\n", |o| o.autolink_literal = false),
+        ("[a](/b)\n", |o| o.footnote = false),
     ];
     for (source, change) in accepted {
         let mut document = Document::parse(*source, &permissive()).unwrap();
@@ -1188,7 +1162,7 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         let mut document = Document::parse("a <b>\n", &options).unwrap();
         let paragraph = first(&document, document.root());
         let html = find(&document, |kind| matches!(kind, EventKind::Html { .. }));
-        if options.constructs.html_tag_namespaces {
+        if options.html_tag_namespaces {
             document.set_kind(html, inline_html("<a:b>")).unwrap();
         } else {
             assert_rejected(&mut document, StreamError::InvalidValue, |document| {

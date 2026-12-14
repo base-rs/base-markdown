@@ -472,7 +472,7 @@ impl State<'_> {
         // `![^` starts no image, as `[^` reads as a footnote call or text instead, and link text
         // that starts with `^` would read back as a footnote call where a definition binds it,
         // in a dialect with footnotes (#215).
-        if (image || self.parse.constructs.footnote) && self.output[text_start..].starts_with('^') {
+        if (image || self.parse.footnote) && self.output[text_start..].starts_with('^') {
             self.escape_at(text_start);
         }
         self.exit();

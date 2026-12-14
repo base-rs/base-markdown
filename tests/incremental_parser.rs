@@ -2,7 +2,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 use base_markdown::stream::{Event, EventKind, Tag, TagKind};
-use base_markdown::{Constructs, EventParser, IncrementalParser, ParseOptions};
+use base_markdown::{EventParser, IncrementalParser, ParseOptions};
 use pretty_assertions::assert_eq;
 
 /// Documents in which every reference follows its definition.
@@ -66,13 +66,14 @@ const CORPUS: &[&str] = &[
 ];
 
 fn options() -> Vec<ParseOptions> {
-    let mut frontmatter = ParseOptions::gfm();
-    frontmatter.constructs = Constructs {
+    let frontmatter = ParseOptions {
         frontmatter: true,
-        ..Constructs::gfm()
+        ..ParseOptions::gfm()
     };
-    let mut blank_lines = ParseOptions::gfm();
-    blank_lines.constructs.html_block_blank_lines = true;
+    let blank_lines = ParseOptions {
+        html_block_blank_lines: true,
+        ..ParseOptions::gfm()
+    };
     vec![
         ParseOptions::commonmark(),
         ParseOptions::default(),
@@ -214,8 +215,10 @@ fn most_corpus_events_are_delivered_before_finishing() {
 
 #[test]
 fn frontmatter_holds_output_until_it_closes() {
-    let mut options = ParseOptions::default();
-    options.constructs.frontmatter = true;
+    let options = ParseOptions {
+        frontmatter: true,
+        ..ParseOptions::default()
+    };
     let mut random = Random(7);
     for source in [
         "---\ntitle: x\n---\n# Heading\n\ntext\n",

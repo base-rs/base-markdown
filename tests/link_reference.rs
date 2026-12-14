@@ -5,7 +5,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -49,10 +49,8 @@ fn compact_references_preserve_resolution_and_event_roundtrips() {
     // Code metadata, on by default, must not change references without language prefixes.
     let options = Options {
         parse: ParseOptions {
-            constructs: Constructs {
-                inline_code_info: false,
-                ..Constructs::default()
-            },
+            inline_code_info: false,
+            ..ParseOptions::default()
         },
         ..Options::default()
     };
