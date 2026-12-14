@@ -128,7 +128,8 @@ pub const STRIKE: &[&str] = &[
 /// Attention markers, literal autolinks, inline code with and without a language, and the
 /// characters that decide where a literal or a language starts and ends, under the default
 /// options, which read languages: emails before `_` and references, literals that attention
-/// closes before a language, and what may come before them, such as `\`, `/` and `é`.
+/// closes before a language, what may come before them, such as `\`, `/` and `é`, and emails
+/// that start with or hold `_`, which attention next to them could join.
 pub const LANGUAGE: &[&str] = &[
     "*",
     "**",
@@ -146,6 +147,10 @@ pub const LANGUAGE: &[&str] = &[
     "mailto:a@b.c",
     "xmpp:a@b.c/r",
     "www.a.b/(x)",
+    "_a@b.c",
+    "a._b@c.d",
+    "https://a.b/c_",
+    "www.a.b_",
     "k:`c`",
     "rust:`v`",
     "x-y:``c``",

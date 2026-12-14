@@ -256,6 +256,53 @@ fn literals_after_edits_before_a_language() {
     ]);
 }
 
+/// An email written bare holds its `_` as text, which the parser reads as delimiters before it
+/// finds emails, unless it is between letters or digits: a `_` run next to one would join its
+/// first `_`, and a `_` run open around it, or one later that can open and close, could close at
+/// one. Between whitespace, such an email is written `<…>`; before a language, where it is the last
+/// child of attention, no `_` run is written next to or around it, and where only such a run would
+/// do, it has no spelling. A `www.` or scheme literal is read before attention, so its `_` is not
+/// a delimiter, and a literal never ends in a marker, which is trailing punctuation.
+#[test]
+fn email_with_underscore_in_attention() {
+    check(&[
+        (&[], "*_a@b.c*k:`c`", "*_a@b.c*k:`c`\n"),
+        (&[], "~~_a@b.c~~k:`c`", "~~_a@b.c~~k:`c`\n"),
+        (&[], "**x _a@b.c**k:`c`", "**x _a@b.c**k:`c`\n"),
+        (&[], "*x a._b@c.d*k:`c`", "*x a._b@c.d*k:`c`\n"),
+        (&[], "_a@b.c", "<_a@b.c>\n"),
+        (&[], "x a_b@c.d y", "x a_b@c.d y\n"),
+        // The `_` of the first email, written bare, would open emphasis that the run after `a.`,
+        // which can open and close, closes.
+        (
+            &[],
+            "a._b@c.d\n/a._b@c.dxmpp:a@b.c/ra._b@c.d__[",
+            "<a._b@c.d>\n/a.*<b@c.dxmpp>:<a@b.c>/ra._<b@c.d>_*\\[\n",
+        ),
+    ]);
+    let underscore = MarkdownOptions {
+        emphasis: '_',
+        strong: '_',
+        ..MarkdownOptions::default()
+    };
+    check_with(
+        &underscore,
+        &[
+            (&[], "*x _a@b.c y*", "_x <_a@b.c> y_\n"),
+            (&[], "*x mailto:_a@b.c y*", "_x <mailto:_a@b.c> y_\n"),
+            (&[], "*x a_b@c.d y*", "_x a_b@c.d y_\n"),
+            (&[], "*x https://a.b/_c y*", "_x https://a.b/_c y_\n"),
+        ],
+    );
+    // The inner emphasis cannot close with `_` before the email, nor with `*` after a run of two,
+    // and the outer one cannot close with `_` before the language.
+    let mut document =
+        Document::<String>::parse(String::from("***)*_a@b.c*k:`c`"), &ParseOptions::default())
+            .unwrap();
+    document.normalize();
+    assert!(unwritable(&document));
+}
+
 /// Code whose language starts with `www.` round trips wherever an edit puts it: a literal
 /// autolink ends before a language (#180).
 #[test]

@@ -296,14 +296,15 @@ fn emails_a_www_literal_would_take_are_written_as_autolinks() {
 #[test]
 fn emails_no_www_literal_takes_are_written_bare() {
     // The `www.` domain in each is invalid, so no `www.` literal forms: the parser reads the
-    // email, and so does it when the email is written bare.
-    for source in [
-        "www.a.@b.cd\n",
-        "x www.a_@b.cd y\n",
-        "a_www.b.@c.de\n",
-        "www.a..@b.cd\n",
-        "x _www.a.@b.cd\n",
-        "x www.a_www.b_c@d.ef y\n",
+    // email, and so does it when the email is written bare, but for one that starts with a `_`
+    // that can open emphasis, which a later run could close, which is written `<…>`.
+    for (source, expected) in [
+        ("www.a.@b.cd\n", "www.a.@b.cd\n"),
+        ("x www.a_@b.cd y\n", "x www.a_@b.cd y\n"),
+        ("a_www.b.@c.de\n", "a_www.b.@c.de\n"),
+        ("www.a..@b.cd\n", "www.a..@b.cd\n"),
+        ("x _www.a.@b.cd\n", "x <_www.a.@b.cd>\n"),
+        ("x www.a_www.b_c@d.ef y\n", "x www.a_www.b_c@d.ef y\n"),
     ] {
         let mut document = parse(source);
         document.normalize();
@@ -317,7 +318,7 @@ fn emails_no_www_literal_takes_are_written_bare() {
             })
             .count();
         assert_eq!(links, 1, "{source:?}");
-        assert_round_trip(&document, source);
+        assert_round_trip(&document, expected);
     }
 }
 

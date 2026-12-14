@@ -55,12 +55,15 @@ pub(super) enum Piece {
         last: Kind,
         single: bool,
     },
-    /// Anything else, by the kinds of the characters it is written to start and end with, and
-    /// whether it starts with the language of code, which `_` before it would join (#185).
+    /// Anything else, by the kinds of the characters it is written to start and end with,
+    /// whether it starts with the language of code, which `_` before it would join (#185), and
+    /// whether it is a link written bare as an email that holds a `_` the parser reads as a
+    /// delimiter (`underscore`), which no `_` run may touch or be open around (`UNDERSCORE`).
     Other {
         first: Kind,
         last: Kind,
         language: bool,
+        underscore: bool,
     },
     /// Attention, by its sequences in order of preference and the pieces of its children.
     Attention {
@@ -218,6 +221,7 @@ fn simple(
         first: Kind,
         last: Kind,
         language: bool,
+        underscore: bool,
         run: Option<(usize, bool)>,
     }
     fn tokens(pieces: &[Piece], list: Range<usize>, out: &mut Vec<Token>) {
@@ -227,16 +231,19 @@ fn simple(
                     first: *first,
                     last: *last,
                     language: false,
+                    underscore: false,
                     run: None,
                 }),
                 Piece::Other {
                     first,
                     last,
                     language,
+                    underscore,
                 } => out.push(Token {
                     first: *first,
                     last: *last,
                     language: *language,
+                    underscore: *underscore,
                     run: None,
                 }),
                 Piece::Empty => {}
@@ -245,6 +252,7 @@ fn simple(
                         first: Kind::Punctuation,
                         last: Kind::Punctuation,
                         language: false,
+                        underscore: false,
                         run: Some((index, opens)),
                     };
                     out.push(run(true));
@@ -273,6 +281,9 @@ fn simple(
         };
         for (index, token) in written.iter().enumerate() {
             let Some((piece, opening)) = token.run else {
+                if token.underscore && bits & UNDERSCORE != 0 {
+                    return false;
+                }
                 continue;
             };
             let sequence = sequence(piece, changed);
@@ -281,7 +292,7 @@ fn simple(
             let previous = index.checked_sub(1).map(|at| &written[at]);
             let next = written.get(index + 1);
             if previous.is_some_and(|previous| byte(previous) == Some(byte_of))
-                || byte_of == b'_' && next.is_some_and(|next| next.language)
+                || byte_of == b'_' && next.is_some_and(|next| next.language || next.underscore)
             {
                 return false;
             }
@@ -427,6 +438,12 @@ fn bit(marker: u8, size: usize) -> u16 {
             bits | 1 << (usize::from(marker) * 3 + opening % 3)
         })
 }
+
+/// The bits of a set of open attention (`bit`) of `_` runs, one of which every open `_` run sets.
+/// An email written bare holds its `_` as text, which the parser reads as delimiters before it
+/// finds emails, so an open `_` run around one could close at its `_`: such a link is planned only
+/// outside them (`Piece::Other`), and tests them (`tested`).
+const UNDERSCORE: u16 = 0b111 << 3;
 
 /// Whether an opening run of `marker` and `size`, which can also close, would close attention in
 /// `open` (`bit`).
@@ -609,6 +626,12 @@ fn tested(pieces: &[Piece]) -> Vec<u16> {
             children,
         } = &pieces[index]
         else {
+            if let Piece::Other {
+                underscore: true, ..
+            } = pieces[index]
+            {
+                tested[index] = UNDERSCORE;
+            }
             continue;
         };
         let joins = shares(&pieces[index])
@@ -1065,8 +1088,10 @@ impl Planner<'_> {
                 first,
                 last: end,
                 language,
+                underscore,
             } => {
-                if !(*language && last == RUN + 1
+                if !((*language || *underscore) && last == RUN + 1
+                    || *underscore && list.open & UNDERSCORE != 0
                     || required != NONE && required != 1 + edge(*first))
                 {
                     visit(state(edge(*end), NONE), 0, 0);

@@ -13,7 +13,9 @@ use crate::markdown::{
     util::{
         format_code_as_indented::format_code_as_indented,
         format_heading_as_setext::{format_heading_as_setext, heading_as_setext},
-        format_link_as_auto_link::{encodes_before, ends_at_boundary, written_link, WrittenLink},
+        format_link_as_auto_link::{
+            encodes_before, ends_at_boundary, is_email, underscores, written_link, WrittenLink,
+        },
         safe::{self, EscapeInfos},
     },
     LineWrapping, Options,
@@ -910,6 +912,7 @@ impl<'a> State<'a> {
                         first,
                         last,
                         language,
+                        underscore: false,
                     }
                 }
             });
@@ -953,12 +956,13 @@ impl<'a> State<'a> {
                 }
                 Piece::Other { language, .. } => {
                     let language = *language;
-                    if let Some([first, last]) = self.link_ends(document, child) {
+                    if let Some(([first, last], underscore)) = self.link_ends(document, child) {
                         self.output.extend([first, last]);
                         pieces[index] = Piece::Other {
                             first: classify(first),
                             last: classify(last),
                             language,
+                            underscore,
                         };
                         after_hard_break = false;
                         continue;
@@ -1034,6 +1038,7 @@ impl<'a> State<'a> {
                     first: Kind::Punctuation,
                     last: Kind::Punctuation,
                     language: false,
+                    underscore: false,
                 };
                 continue;
             }
@@ -1049,6 +1054,7 @@ impl<'a> State<'a> {
                     first: classify(first),
                     last: classify(last),
                     language,
+                    underscore: false,
                 },
                 _ if matches!(kind, EventKind::Text(_)) => Piece::Text {
                     first: classify(first),
@@ -1059,6 +1065,7 @@ impl<'a> State<'a> {
                     first: classify(first),
                     last: classify(last),
                     language: false,
+                    underscore: false,
                 },
             };
         }
@@ -1102,8 +1109,9 @@ impl<'a> State<'a> {
 
     /// Whether the runs of attention written in the scope from `runs[first..]` read back as
     /// `attention::plan` chose them for the characters it expected, against the characters now
-    /// next to them: that no two join, that each opens or closes, and that each closing run
-    /// takes its levels from the opening run it was written for. `before` and `after` are the
+    /// next to them: that no two join, and no run of `*` or `_` joins its marker written next to
+    /// it unescaped, as the `_` an email written bare starts with, that each opens or closes, and
+    /// that each closing run takes its levels from the opening run it was written for. `before` and `after` are the
     /// characters around the scope, which starts at `start`. The plan models every character
     /// next to a run but for those of what the block is checked to read back for, so debug
     /// builds assert this elsewhere.
@@ -1131,7 +1139,16 @@ impl<'a> State<'a> {
             };
             let next = self.output[end..].chars().next().or(after);
             let (opens, closes) = attention_sides(byte, before, next);
-            let joins = previous_end == Some((run.start, byte));
+            // Text escapes every `*` and `_`, so one next to a run is another node's, as the `_`
+            // an email written bare starts with, which would join it. A `~` that cannot pair is
+            // text, which a tree that is not normalized can write next to a run.
+            let marker = (byte != b'~').then_some(char::from(byte));
+            let joins = previous_end == Some((run.start, byte))
+                || marker.is_some()
+                    && (next == marker
+                        || run.start > start
+                            && before == marker
+                            && !safe::escapes_next(&self.output[..run.start - 1]));
             let whole = AttentionRun::whole(size, opens, closes);
             let forms = match &run.side {
                 Side::Opening => {
@@ -1600,7 +1617,7 @@ impl<'a> State<'a> {
                             state.write_leaf(document, child, &info, &pending, plan, next)
                         }
                         None => match state.link_ends(document, child) {
-                            Some(ends) => {
+                            Some((ends, _)) => {
                                 state.output.extend(ends);
                                 Ok(())
                             }
@@ -2427,13 +2444,17 @@ impl<'a> State<'a> {
 
     /// The first and last characters the writer writes link or image `id` with, after the
     /// output, by the choices it writes it by: its target, a reference or a resource, and the
-    /// form of the link (`written_link`). Trial writes take them without writing its text, which
-    /// plans and writes the links in it again at every level.
+    /// form of the link (`written_link`), and whether it is written bare as an email that holds a
+    /// `_` the parser reads as a delimiter, which it does before it finds emails (`underscores`,
+    /// `Piece::Other`). A `www.` or scheme literal is read before attention, so its `_` is not
+    /// one. Trial writes take
+    /// them without writing its text, which plans and writes the links in it again at every
+    /// level.
     fn link_ends<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
         id: NodeId,
-    ) -> Option<[char; 2]> {
+    ) -> Option<([char; 2], bool)> {
         let (EventKind::Start(Tag::Link(target)) | EventKind::Start(Tag::Image(target))) =
             &document.node(id).unwrap().kind
         else {
@@ -2455,17 +2476,24 @@ impl<'a> State<'a> {
                     after_boundary,
                     self,
                 ) {
-                    WrittenLink::Bare(text) => [
-                        text.chars().next().unwrap_or(start),
-                        text.chars().next_back().unwrap_or(')'),
-                    ],
-                    WrittenLink::Angle(_) => ['<', '>'],
-                    WrittenLink::Explicit => [start, ')'],
+                    WrittenLink::Bare(text) => (
+                        [
+                            text.chars().next().unwrap_or(start),
+                            text.chars().next_back().unwrap_or(')'),
+                        ],
+                        // The character before it is whitespace or punctuation, as it starts.
+                        is_email(destination, text)
+                            && [Kind::Whitespace, Kind::Punctuation]
+                                .iter()
+                                .any(|&before| underscores(text, before).1),
+                    ),
+                    WrittenLink::Angle(_) => (['<', '>'], false),
+                    WrittenLink::Explicit => ([start, ')'], false),
                 }
             }
-            Ok(_) => [start, ')'],
+            Ok(_) => ([start, ')'], false),
             // A reference ends with its label.
-            Err(_) => [start, ']'],
+            Err(_) => ([start, ']'], false),
         })
     }
 

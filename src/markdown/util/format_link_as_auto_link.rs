@@ -9,7 +9,9 @@ use crate::{
     markdown::{construct_name::ConstructName, state::State},
     stream::{EventKind, Tag},
     util::{
+        attention::sides,
         autolink::recognize,
+        char::{classify, Kind},
         scheme::{scheme, SchemeKind},
     },
     Document, LinkForm, NodeId, NodeSyntax,
@@ -61,7 +63,11 @@ pub fn written_link<'a, S: AsRef<str>>(
             let before = before_link(document, id, destination);
             literal(before.www_start()).filter(|text| before.starts(text))
         } else {
-            literal(true).filter(|_| after_boundary && boundary_after(document, id))
+            literal(true).filter(|text| {
+                after_boundary
+                    && boundary_after(document, id)
+                    && !(is_email(destination, text) && underscores(text, Kind::Whitespace).0)
+            })
         }
     };
     let angle = || {
@@ -172,6 +178,47 @@ fn before_language<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
             _ => return false,
         }
     }
+}
+
+/// Whether the bare `text` of a link to `destination` is an email, plain or after an address
+/// scheme, which the parser finds after attention, rather than a `www.` or scheme literal.
+pub fn is_email(destination: &str, text: &str) -> bool {
+    destination.strip_prefix("mailto:") == Some(text)
+        || destination == text && !text.contains("://")
+}
+
+/// Whether an email's `text`, written after a character of kind `before`, holds a run of `_`
+/// that can open emphasis, and one that can open or close it, as the parser reads its `_`, as
+/// delimiters, before it finds emails (`sides`). One between two letters or digits, as in
+/// `a_b@c.d`, can do neither; that of `_a@b.c` and `a._b@c.d` can open, and that of `a_@b.c` can
+/// close. An email that holds one that can open is written `<…>` between whitespace, as a later
+/// `_` run that can also open would close at it, and `<…>` is read before attention; before a
+/// language, where only the bare form is read, it is the last child of attention, whose
+/// delimiters the parser drops as it closes. No `_` run is written next to or around an email
+/// written bare that holds either (`Piece::Other`), which it could join or close.
+pub fn underscores(text: &str, before: Kind) -> (bool, bool) {
+    let bytes = text.as_bytes();
+    let (mut opens, mut either) = (false, false);
+    let mut at = 0;
+    while let Some(offset) = memchr::memchr(b'_', &bytes[at..]) {
+        let start = at + offset;
+        let mut end = start;
+        while end < bytes.len() && bytes[end] == b'_' {
+            end += 1;
+        }
+        let kind =
+            |byte: Option<&u8>| byte.map_or(Kind::Whitespace, |&byte| classify(char::from(byte)));
+        let before = if start == 0 {
+            before
+        } else {
+            kind(bytes.get(start - 1))
+        };
+        let (open, close) = sides(b'_', before, kind(bytes.get(end)));
+        opens |= open;
+        either |= open || close;
+        at = end;
+    }
+    (opens, either)
 }
 
 /// What the parser reads before a link written bare: the character it ends in, as written, and,
