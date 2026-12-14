@@ -17,7 +17,7 @@ use base_markdown::{
     ParseOptions,
 };
 use std::hint::black_box;
-use support::linear::{assert_linear, timed};
+use support::linear::{assert_against_control, assert_linear, timed};
 
 fn parse(source: &str) -> Document {
     Document::parse(source.to_owned(), &ParseOptions::default()).unwrap()
@@ -520,6 +520,140 @@ fn writing_with_other_options_and_normalizing_markdown_is_linear() {
             black_box(normalize_markdown_with_options(&source, &ParseOptions::gfm()).unwrap());
         })
     });
+}
+
+// Writing attention and literals, the writer's later paths: each shape is repeated in one
+// paragraph, block, list or quote, which the writer plans or searches as a whole.
+
+/// Assert that writing `source(size)`, parsed and normalized, with `options` takes linear time.
+/// The document is built outside the timed region, and a shape with no spelling is timed until
+/// the writer returns the error.
+fn assert_writes_linear(
+    label: &str,
+    size: usize,
+    options: &MarkdownOptions,
+    source: impl Fn(usize) -> String,
+) {
+    assert_linear(label, size, |count| {
+        let mut document = parse(&source(count));
+        document.normalize();
+        timed(|| {
+            black_box(to_markdown_with_options(&document, options).ok());
+        })
+    });
+}
+
+/// `assert_writes_linear` with the default options, of `unit` repeated after `prefix`.
+fn assert_repeated_writes_linear(label: &str, size: usize, prefix: &str, unit: &str) {
+    assert_writes_linear(label, size, &MarkdownOptions::default(), |count| {
+        prefix.to_owned() + &unit.repeat(count)
+    });
+}
+
+#[test]
+fn writing_attention_is_linear() {
+    assert_repeated_writes_linear("chain", 32, "", "***a* b** c ");
+    assert_repeated_writes_linear("emphasis in emphasis", 64, "", "*a *b* c* ");
+    // Shapes with no spelling, which the planner searches all of before it fails.
+    assert_repeated_writes_linear("closing before a language", 8, "", "*__.__*k:`c`** ");
+    assert_repeated_writes_linear("languages on both sides", 8, "", "_*k:`c`*_**k:`c`** ");
+    // Normalizing unwraps emphasis nested to any depth, which the parser reads in linear time.
+    assert_document_linear("deep emphasis in emphasis", 1 << 9, |count| {
+        "*a ".repeat(count) + "b" + &" c*".repeat(count)
+    });
+}
+
+/// Assert that writing the run of `marker` in `shape`, next to a letter that the plan encodes, is
+/// escaped in linear time: one paragraph with a run of `size` markers grows as the same markers
+/// do split into paragraphs of 64, so that work repeated per marker over the run shows. A
+/// backslash inserted before each marker moves the rest of the run with `memmove`, which only an
+/// optimized build's writer is fast enough beside to show at these sizes, so in a debug build
+/// `escape_each`'s own test in `src/markdown/attention.rs` checks the escape alone.
+fn assert_run_escaped_linear(
+    label: &str,
+    options: &MarkdownOptions,
+    marker: &str,
+    shape: fn(&str) -> String,
+) {
+    let write = |paragraphs: usize, length: usize| {
+        let source = vec![shape(&marker.repeat(length)); paragraphs].join("\n\n");
+        let mut document = parse(&source);
+        document.normalize();
+        timed(|| {
+            black_box(to_markdown_with_options(&document, options).unwrap());
+        })
+    };
+    assert_against_control(
+        label,
+        1 << 14,
+        |count| write(1, count),
+        |count| write(count / 64, 64),
+    );
+}
+
+#[test]
+fn escaping_runs_next_to_an_encoded_letter_is_linear() {
+    // The plan encodes the edge letter of text next to a run of attention as a reference,
+    // punctuation, so a run that text writes as it is next to it is escaped: `_` at the end of
+    // text, which a `www.` literal's domain keeps as it is, and `~` at the start.
+    let underscore = MarkdownOptions {
+        emphasis: '_',
+        strong: '_',
+        ..MarkdownOptions::default()
+    };
+    assert_run_escaped_linear("`_` before an encoded letter", &underscore, "_", |run| {
+        format!("*WWW.b{run}&#x78;**.a***")
+    });
+    assert_run_escaped_linear(
+        "`~` after an encoded letter",
+        &MarkdownOptions::default(),
+        "~",
+        |run| format!("**a.**&#x78;{run}"),
+    );
+}
+
+#[test]
+fn literals_next_to_attention_are_linear() {
+    assert_repeated_writes_linear("email after attention", 64, "", "*a*x@y.z ");
+    assert_repeated_writes_linear("literal before a language", 64, "", "*www.a.b*k:`c` ");
+    assert_repeated_writes_linear("email starting with `_`", 128, "", "_a@b.c ");
+    assert_repeated_writes_linear(
+        "email starting with `_` in attention",
+        32,
+        "",
+        "*x _a@b.c y* ",
+    );
+    // Where a scope has no spelling, the planner fails on all of it, so judging each link in it
+    // by its siblings must not scan them all for each.
+    assert_repeated_writes_linear(
+        "links without a spelling",
+        1024,
+        "*__.__*k:`c`** ",
+        "x@y.z ",
+    );
+}
+
+#[test]
+fn colons_before_code_are_linear() {
+    assert_repeated_writes_linear("colon before code", 32, "", "_x.**:`c`**_ ");
+}
+
+#[test]
+fn html_continued_over_blank_lines_is_linear() {
+    assert_repeated_writes_linear("indented html", 1024, "<div>", "\n\n    <p>a</p>");
+    assert_repeated_writes_linear(
+        "continued comments",
+        512,
+        "<div>",
+        "\n\n    <!--\n    a\n\n    b\n    -->",
+    );
+    assert_repeated_writes_linear("items of html", 128, "", "- <div>\n\n  x\n");
+    assert_repeated_writes_linear(
+        "quoted comments",
+        256,
+        "",
+        "> - <div>\n>\n>   \t<!-- c -->\n",
+    );
 }
 
 #[test]
