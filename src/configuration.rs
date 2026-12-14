@@ -78,20 +78,19 @@ pub struct Constructs {
     ///
     /// Domains must be RFC 952 and RFC 1123 host names, which is stricter than GitHub: see [`Options::gfm`](crate::Options::gfm).
     pub autolink_literal: bool,
-    /// Footnote definition.
-    ///
-    /// ```markdown
-    /// > | [^a]: b
-    ///     ^^^^^^^
-    /// ```
-    pub footnote_definition: bool,
-    /// Footnote label start.
+    /// Footnotes: definitions and the calls that refer to them.
     ///
     /// ```markdown
     /// > | a[^b]
-    ///      ^^
+    ///      ^^^^
+    /// > |
+    /// > | [^b]: c
+    ///     ^^^^^^^
     /// ```
-    pub label_start_footnote: bool,
+    ///
+    /// Without footnotes, `[^b]: c` is a link reference definition whose
+    /// label starts with `^`, and `a[^b]` refers to it.
+    pub footnote: bool,
     /// Strikethrough.
     ///
     /// ```markdown
@@ -151,8 +150,7 @@ impl Constructs {
         Self {
             frontmatter: false,
             autolink_literal: false,
-            label_start_footnote: false,
-            footnote_definition: false,
+            footnote: false,
             strikethrough: false,
             table: false,
             task_list_item: false,
@@ -173,8 +171,7 @@ impl Constructs {
     pub fn gfm() -> Self {
         Self {
             autolink_literal: true,
-            footnote_definition: true,
-            label_start_footnote: true,
+            footnote: true,
             strikethrough: true,
             table: true,
             task_list_item: true,
@@ -930,7 +927,7 @@ impl ParseOptions {
 /// | Syntax | `default()` | `gfm()` | `commonmark()` |
 /// | --- | --- | --- | --- |
 /// | `CommonMark` | yes | yes | yes |
-/// | `table`, `task_list_item`, footnotes, `autolink_literal` | yes | yes | no |
+/// | `table`, `task_list_item`, `footnote`, `autolink_literal` | yes | yes | no |
 /// | `strikethrough` with `~~` | yes | yes | no |
 /// | `strikethrough_single_tilde` | no | yes | no |
 /// | `frontmatter` | yes | no | no |

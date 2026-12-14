@@ -601,7 +601,7 @@ impl InlineParser {
                         let image = bytes[at] == b'!';
                         let footnote_start = at + usize::from(image);
                         let footnote = EXTENSIONS
-                            && options.constructs.label_start_footnote
+                            && options.constructs.footnote
                             && bytes.get(footnote_start..footnote_start + 2) == Some(b"[^");
                         if footnote {
                             if let Some((end, label)) =

@@ -470,10 +470,8 @@ impl State<'_> {
         self.container_phrasing(document, node, &info)?;
         // `![^` starts no image, as `[^` reads as a footnote call or text instead, and link text
         // that starts with `^` would read back as a footnote call where a definition binds it,
-        // in a dialect with footnote calls and definitions (#215).
-        let constructs = &self.parse.constructs;
-        let footnotes = constructs.label_start_footnote && constructs.footnote_definition;
-        if (image || footnotes) && self.output[text_start..].starts_with('^') {
+        // in a dialect with footnotes (#215).
+        if (image || self.parse.constructs.footnote) && self.output[text_start..].starts_with('^') {
             self.escape_at(text_start);
         }
         self.exit();

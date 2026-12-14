@@ -930,11 +930,12 @@ impl<'s> EventKind<'s> {
                 | Tag::TableRow
                 | Tag::TableCell { .. },
             ) => constructs.table,
-            Self::Start(Tag::FootnoteDefinition { .. }) => constructs.footnote_definition,
+            Self::Start(Tag::FootnoteDefinition { .. }) | Self::FootnoteReference { .. } => {
+                constructs.footnote
+            }
             Self::Code {
                 language: Some(_), ..
             } => options.inline_code_info,
-            Self::FootnoteReference { .. } => constructs.label_start_footnote,
             _ => true,
         }
     }

@@ -439,7 +439,7 @@ impl Builder<'_> {
                 break (definition_start, indent, spaces);
             }
             let at = start + line.bytes_scanned();
-            if bytes.get(at) == Some(&b'[') && self.options.constructs.footnote_definition {
+            if bytes.get(at) == Some(&b'[') && self.options.constructs.footnote {
                 if let Some((label, end)) = footnote_prefix(bytes, at) {
                     self.finish_list(start);
                     line.advance(end - at);
@@ -1123,7 +1123,7 @@ pub(crate) fn starts_footnote_definition(bytes: &[u8]) -> bool {
 /// as a footnote definition under `options`: its label starts with `^`, which only a definition
 /// on a lazy line after another one has.
 pub(crate) fn caret_definition_label(label: &str, options: &crate::ParseOptions) -> bool {
-    options.constructs.footnote_definition
+    options.constructs.footnote
         && label.starts_with('^')
         && starts_footnote_definition(alloc::format!("[{label}]:").as_bytes())
 }
@@ -1412,7 +1412,7 @@ fn interrupts(options: &ParseOptions, bytes: &[u8], current_container: bool) -> 
     match bytes.first().copied() {
         None | Some(b'\r' | b'\n' | b'>') => true,
         Some(b'<') => html::Html::start(bytes, options.html_tag_namespaces, false).is_some(),
-        Some(b'[') => constructs.footnote_definition && footnote_prefix(bytes, 0).is_some(),
+        Some(b'[') => constructs.footnote && footnote_prefix(bytes, 0).is_some(),
         Some(b'#') => scan_atx_heading(bytes).is_some(),
         Some(b'`' | b'~') => scan_code_fence(bytes).is_some(),
         Some(b'*' | b'_' | b'-') if scan_hrule(bytes).is_ok() => true,
