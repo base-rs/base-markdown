@@ -127,8 +127,8 @@ pub const STRIKE: &[&str] = &[
 
 /// Attention markers, literal autolinks, inline code with and without a language, and the
 /// characters that decide where a literal or a language starts and ends, under the default
-/// options, which read languages: emails before `_` and references, and literals that attention
-/// closes before a language.
+/// options, which read languages: emails before `_` and references, literals that attention
+/// closes before a language, and what may come before them, such as `\`, `/` and `é`.
 pub const LANGUAGE: &[&str] = &[
     "*",
     "**",
@@ -160,6 +160,9 @@ pub const LANGUAGE: &[&str] = &[
     ".",
     "!",
     "\\",
+    "\\\\",
+    "é",
+    "/",
     "&#x61;",
     "a",
     "_",

@@ -5,7 +5,7 @@
 
 //! Autolink selection adapted from `mdast-util-to-markdown`.
 use crate::{
-    inline_parser::{literal_autolink_prefix, www_previous},
+    inline_parser::{email_may_follow, literal_autolink_prefix, www_previous},
     markdown::{construct_name::ConstructName, state::State},
     stream::{EventKind, Tag},
     util::{
@@ -58,7 +58,7 @@ pub fn written_link<'a, S: AsRef<str>>(
     };
     let bare = || {
         if before_language(document, id) {
-            let before = before_link(document, id);
+            let before = before_link(document, id, destination);
             literal(before.www_start()).filter(|text| before.starts(text))
         } else {
             literal(true).filter(|_| after_boundary && boundary_after(document, id))
@@ -200,10 +200,9 @@ impl Before<'_> {
         boundary(last)
             || match literal_autolink_prefix(text, self.www_start()) {
                 Some("https://") => true,
-                Some("mailto:") => {
-                    last.is_ascii_punctuation()
-                        && !matches!(last, '+' | '-' | '.' | '_' | '/' | '\\' | '@')
-                }
+                // Text that would keep the email from starting, or start another before it, ends
+                // in a reference (`encodes_before`).
+                Some("mailto:") => !last.is_ascii() || email_after(last as u8),
                 _ if text.contains("://") => !last.is_ascii_alphabetic(),
                 _ => !last.is_ascii_alphanumeric(),
             }
@@ -216,7 +215,11 @@ impl Before<'_> {
 /// run; a footnote call, `]`; code, a backtick; inline HTML, `>`; a link or image, `)`, `>` or
 /// `]`, of which `)` is the one that lets the fewest literals start; and a break, a line ending.
 /// Empty text, which a normalized tree has none of, writes nothing, so what is before it counts.
-fn before_link<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Before<'_> {
+fn before_link<'a, S: AsRef<str>>(
+    document: &'a Document<S>,
+    id: NodeId,
+    destination: &str,
+) -> Before<'a> {
     // A link before a language is in attention, so it has a parent.
     let parent = document.node(id).expect("link exists").parent().unwrap();
     let text = |child: NodeId| match &document.node(child).unwrap().kind {
@@ -239,7 +242,7 @@ fn before_link<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Before<'_> 
             let text = text(previous).unwrap();
             let last = text.chars().next_back().unwrap();
             // A CR is written as a reference.
-            let last = if last == '\r' || encodes_before(document, id, text) {
+            let last = if last == '\r' || encodes_before(document, id, destination, text) {
                 ';'
             } else {
                 last
@@ -271,23 +274,42 @@ fn address_scheme_before(text: &str) -> bool {
         .is_some_and(|scheme| matches!(scheme.kind, SchemeKind::Address { .. }))
 }
 
-/// Whether `text`, written before link `id`, is to end in a reference instead of its last
-/// character, which the literal the link is written as, a scheme or email written bare before a
-/// language, would take: a letter or digit, or the `:` after an address scheme, which an email
-/// would take with the scheme, as in `mailto:a@b.cd`. After the reference, which ends in `;`, no
-/// `www.` literal starts, so the link's text is judged so. The text is the same written as in the
-/// tree here: its last character is written as it is, as no run comes between it and the link,
-/// and the letters and `:` before it need no escape. The text is not empty.
-pub fn encodes_before<S: AsRef<str>>(document: &Document<S>, id: NodeId, text: &str) -> bool {
+/// Whether an email written bare starts after `byte`, the last byte of the text before it as
+/// written, which the email continues the run of: one after which the parser starts an email
+/// (`email_may_follow`), but for `@`, which could make an email of the text before it with the
+/// email's local part as its domain, as `x@` before `a.b@c.d` would make `x@a.b`.
+fn email_after(byte: u8) -> bool {
+    email_may_follow(byte) && byte != b'@'
+}
+
+/// Whether `text`, written before link `id` to `destination`, a scheme or email written bare
+/// before a language, is to end in a reference instead of its last character, which would keep
+/// the literal from starting there: for a scheme or an address scheme, whose text is its
+/// destination, a letter or digit, which it would take; for an email, whose destination is its
+/// text after `mailto:`, an ASCII character after which it does not start (`email_after`), or the
+/// `:` after an address scheme, which it would take with the scheme, as in `mailto:a@b.cd`. A
+/// `www.` literal starts only after the characters that let one start, which a reference is not.
+/// The link's kind is its destination's, as its text can read as either a `www.` literal or an
+/// email, as `www.a.b@c.d` does. A reference ends a run of text, and in `;`, after which no
+/// `www.` literal starts, so the link's text is judged so. The last character of text is written
+/// as it is or escaped, as no run comes between it and the link, and the escape is replaced. The
+/// text is not empty.
+pub fn encodes_before<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeId,
+    destination: &str,
+    text: &str,
+) -> bool {
     let last = text.chars().next_back().expect("the text is not empty");
     before_language(document, id)
-        && match link_text(document, id).and_then(|link| literal_autolink_prefix(link, false)) {
-            Some(prefix) => {
-                last.is_ascii_alphanumeric()
-                    || (last == ':' && prefix == "mailto:" && address_scheme_before(text))
+        && link_text(document, id).is_some_and(|link| {
+            if destination.strip_prefix("mailto:") == Some(link) {
+                last.is_ascii()
+                    && (!email_after(last as u8) || (last == ':' && address_scheme_before(text)))
+            } else {
+                destination == link && last.is_ascii_alphanumeric()
             }
-            None => false,
-        }
+        })
 }
 
 /// The text of a link whose only child is text.

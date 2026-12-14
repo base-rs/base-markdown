@@ -1221,11 +1221,17 @@ impl<'a> State<'a> {
         else {
             return;
         };
-        let end = self.output.len() - 1;
+        self.encode_last(start, char::from(last));
+    }
+
+    /// Encode `last`, the last character of text written at `output[start..]`, as a reference, in
+    /// place of its escape if it is escaped.
+    fn encode_last(&mut self, start: usize, last: char) {
+        let end = self.output.len() - last.len_utf8();
         if last.is_ascii_punctuation() && safe::escapes_next(&self.output[start..end]) {
             self.output.remove(end - 1);
         }
-        self.encode_end(start, char::from(last));
+        self.encode_end(start, last);
     }
 
     /// Write inline HTML, indenting each line after a line ending in it that would otherwise start
@@ -1459,11 +1465,19 @@ impl<'a> State<'a> {
             Some(EventKind::Code {
                 language: Some(_), ..
             }) if text => self.separate_language(start),
-            Some(EventKind::Start(Tag::Link(_)))
-                if text && encodes_before(document, next.unwrap(), &self.output[start..]) =>
+            Some(EventKind::Start(Tag::Link(target)))
+                if text
+                    && target.destination().is_some_and(|(destination, _)| {
+                        encodes_before(
+                            document,
+                            next.unwrap(),
+                            destination.resolve(document.source()).unwrap(),
+                            &self.output[start..],
+                        )
+                    }) =>
             {
                 let last = self.output[start..].chars().next_back().unwrap();
-                self.encode_end(start, last);
+                self.encode_last(start, last);
             }
             _ => {}
         }

@@ -131,7 +131,9 @@ fn inline_code_info() {
 /// language is written bare, its only spelling: its runs cannot close after `)` or `>` before the
 /// language. The literal ends before the runs, which are trailing punctuation, and before the
 /// language (#185). A letter before a scheme or email is written as a reference, which the literal
-/// does not take; elsewhere the link keeps its explicit form.
+/// does not take, and so is a character after which an email does not start, or would start
+/// earlier, as `\\`, `/`, `_` or `@`, while it starts after `é`; elsewhere the link keeps its
+/// explicit form.
 #[test]
 fn literal_in_attention_before_a_language() {
     check(&[
@@ -195,6 +197,20 @@ fn literal_in_attention_before_a_language() {
             &[],
             "*mailto&#x3A;a@b.c*k:`c`",
             "*mailto&#x3A;a@b.c*k:`c`\n",
+        ),
+        (&[], "*éa@b.c*k:`c`", "*éa@b.c*k:`c`\n"),
+        (&[], "*\\\\a@b.c*k:`c`", "*&#x5C;a@b.c*k:`c`\n"),
+        (&[], "*\\/a@b.c*k:`c`", "*&#x2F;a@b.c*k:`c`\n"),
+        (&[], "*x\\_a@b.c*k:`c`", "*x&#x5F;a@b.c*k:`c`\n"),
+        (&[], "*x.a&#x2E;a@b.c*k:`c`", "*x.a&#x2E;a@b.c*k:`c`\n"),
+        (&[], "**a@b.c__a@b.c**k:`c`", "**a&#x40;b.c__a@b.c**k:`c`\n"),
+        (&[], "*\\\\https://a.b*k:`c`", "*\\https://a.b*k:`c`\n"),
+        (&[], "*éhttps://a.b*k:`c`", "*éhttps://a.b*k:`c`\n"),
+        // A `www.` literal whose text holds an `@` keeps the `_` before it.
+        (
+            &[],
+            "*x__WWW.a.ba@b.c*rust:`v`",
+            "*x__WWW.a.ba@b.c*rust:`v`\n",
         ),
         (
             &[],

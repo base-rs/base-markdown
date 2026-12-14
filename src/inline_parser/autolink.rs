@@ -451,6 +451,14 @@ fn local_part(byte: u8) -> bool {
     matches!(byte, b'+' | b'-' | b'.' | b'0'..=b'9' | b'A'..=b'Z' | b'_' | b'a'..=b'z')
 }
 
+/// Whether an email literal can start after `byte` in the run of text it is found in: a byte that
+/// its local part cannot hold, so that the local part starts after it, other than `/` and `\`,
+/// which a path holds before an address, as browsers read `\` as `/`. An email always starts at
+/// the start of a run, which an escaped byte or a character reference ends, as other nodes do.
+pub(crate) fn email_may_follow(byte: u8) -> bool {
+    !local_part(byte) && !matches!(byte, b'/' | b'\\')
+}
+
 /// Email expansion follows inline resolution and sees only a contiguous ordinary text run. Protocols already present in the source retain their spelling.
 pub(super) fn email(source: &str, min: usize, at: usize, limit: usize) -> Option<Match> {
     let bytes = source.as_bytes();
@@ -458,8 +466,7 @@ pub(super) fn email(source: &str, min: usize, at: usize, limit: usize) -> Option
     while start > min && local_part(bytes[start - 1]) {
         start -= 1;
     }
-    // Browsers read a backslash as `/`, so it blocks the local part as a path separator would.
-    if start == at || (start > min && matches!(bytes[start - 1], b'/' | b'\\')) {
+    if start == at || (start > min && !email_may_follow(bytes[start - 1])) {
         return None;
     }
     let mut prefix = AutolinkPrefix::Mailto;
