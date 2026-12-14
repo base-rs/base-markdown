@@ -11,7 +11,7 @@ use crate::util::normalize_identifier::{
     normalize_identifier_into, normalize_reference_identifier_into,
 };
 use crate::value_builder::{decode_string, decode_unpadded};
-use crate::ReferenceKind;
+use crate::{ReferenceKind, Strikethrough};
 use alloc::{
     string::{String, ToString},
     vec::Vec,
@@ -569,7 +569,7 @@ impl InlineParser {
                         if matches!(marker, b'*' | b'_')
                             || (EXTENSIONS
                                 && marker == b'~'
-                                && options.constructs.strikethrough) =>
+                                && options.constructs.strikethrough != Strikethrough::Off) =>
                     {
                         let marker = bytes[at];
                         while at < range.end && bytes[at] == marker {
@@ -584,7 +584,9 @@ impl InlineParser {
                         if EXTENSIONS
                             && marker == b'~'
                             && (at - start > 2
-                                || (at - start == 1 && !options.strikethrough_single_tilde))
+                                || (at - start == 1
+                                    && options.constructs.strikethrough
+                                        != Strikethrough::SingleOrDouble))
                         {
                             continue;
                         }

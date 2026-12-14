@@ -193,19 +193,23 @@ fn labels_parsed_with_any_options_are_valid() {
         ParseOptions::gfm(),
         ParseOptions::commonmark(),
     ];
-    for index in 0..6 {
+    for index in 0..5 {
         let mut off = ParseOptions::default();
         let constructs = &mut off.constructs;
         *[
             &mut constructs.frontmatter,
             &mut constructs.autolink_literal,
             &mut constructs.footnote,
-            &mut constructs.strikethrough,
             &mut constructs.table,
             &mut constructs.task_list_item,
         ][index] = false;
         options.push(off);
     }
+    // Strikethrough off keeps its place after `footnote`, as each entry's corpus is
+    // seeded by its index.
+    let mut off = ParseOptions::default();
+    off.constructs.strikethrough = base_markdown::Strikethrough::Off;
+    options.insert(6, off);
     let mut seen = 0;
     for (index, options) in options.iter().enumerate() {
         for source in sources(450, 0x9e37_79b9_7f4a_7c15 ^ index as u64) {

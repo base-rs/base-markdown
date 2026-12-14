@@ -91,15 +91,34 @@ pub struct Constructs {
     /// Without footnotes, `[^b]: c` is a link reference definition whose
     /// label starts with `^`, and `a[^b]` refers to it.
     pub footnote: bool,
-    /// Strikethrough.
+    /// Strikethrough, and which runs of tildes form it.
     ///
     /// ```markdown
     /// > | a ~~b~~ c.
     ///       ^^^^^
     /// ```
     ///
-    /// Two tildes form strikethrough; [`ParseOptions::strikethrough_single_tilde`] also lets one tilde form it, as on GitHub.
-    pub strikethrough: bool,
+    /// [`Strikethrough::Double`] lets two tildes form strikethrough, and
+    /// [`Strikethrough::SingleOrDouble`] also one, as on GitHub. Serialized, it is
+    /// `"off"`, `"double"` or `"singleOrDouble"`.
+    ///
+    /// ```
+    /// use base_markdown::{to_html, to_html_with_options, Constructs, Options, ParseOptions, Strikethrough};
+    ///
+    /// // A single tilde is text by default:
+    /// assert_eq!(to_html("~a~ ~~b~~"), "<p>~a~ <del>b</del></p>");
+    ///
+    /// // `SingleOrDouble`, as GFM uses, turns it on:
+    /// let options = Options {
+    ///     parse: ParseOptions {
+    ///         constructs: Constructs { strikethrough: Strikethrough::SingleOrDouble, ..Constructs::default() },
+    ///         ..ParseOptions::default()
+    ///     },
+    ///     ..Options::default()
+    /// };
+    /// assert_eq!(to_html_with_options("~a~ ~~b~~", &options), "<p><del>a</del> <del>b</del></p>");
+    /// ```
+    pub strikethrough: Strikethrough,
     /// Table.
     ///
     /// ```markdown
@@ -122,16 +141,40 @@ pub struct Constructs {
 
 impl Default for Constructs {
     /// `CommonMark` with the extensions most documents expect: tables, task
-    /// list items, footnotes, strikethrough, literal autolinks and
-    /// frontmatter.
+    /// list items, footnotes, strikethrough with two tildes, literal
+    /// autolinks and frontmatter.
     ///
     /// [`Options`] lists what each preset enables.
     fn default() -> Self {
         Self {
             frontmatter: true,
+            strikethrough: Strikethrough::Double,
             ..Self::gfm()
         }
     }
+}
+
+/// Which runs of tildes form strikethrough, if any: [`Constructs::strikethrough`].
+///
+/// A run of three or more tildes never forms strikethrough, and an opening run
+/// pairs only with a closing run of the same length.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(rename_all = "camelCase")
+)]
+pub enum Strikethrough {
+    /// No strikethrough, as in `CommonMark`: `~~a~~` and `~a~` are text.
+    Off,
+    /// Two tildes form strikethrough and one is text: `~~a~~` is struck
+    /// through, and `~a~` is text. [`Constructs::default`] uses this, as `~`
+    /// often means "approximately", as in `~5 min` or `~3 GB`.
+    Double,
+    /// One or two tildes form strikethrough: `~~a~~` and `~a~` are both
+    /// struck through, as on GitHub and in the GFM specification.
+    /// [`Constructs::gfm`] uses this.
+    SingleOrDouble,
 }
 
 impl Constructs {
@@ -151,7 +194,7 @@ impl Constructs {
             frontmatter: false,
             autolink_literal: false,
             footnote: false,
-            strikethrough: false,
+            strikethrough: Strikethrough::Off,
             table: false,
             task_list_item: false,
         }
@@ -161,7 +204,8 @@ impl Constructs {
     ///
     /// GFM stands for **GitHub flavored markdown**.
     /// GFM extends `CommonMark` and adds support for autolink literals,
-    /// footnotes, strikethrough, tables, and tasklists.
+    /// footnotes, strikethrough, tables, and tasklists. Strikethrough forms
+    /// with one or two tildes, as on GitHub.
     ///
     /// For more information, see the GFM specification:
     /// <https://github.github.com/gfm/>.
@@ -172,7 +216,7 @@ impl Constructs {
         Self {
             autolink_literal: true,
             footnote: true,
-            strikethrough: true,
+            strikethrough: Strikethrough::SingleOrDouble,
             table: true,
             task_list_item: true,
             frontmatter: false,
@@ -823,43 +867,6 @@ pub struct ParseOptions {
     /// The default is `false` to preserve `CommonMark` parsing of text such as `<m:abc>`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub html_tag_namespaces: bool,
-
-    /// Whether to support strikethrough with a single tilde
-    ///
-    /// This option does nothing if `strikethrough` is not turned on in
-    /// `constructs`.
-    /// This option does not affect strikethrough with double tildes.
-    ///
-    /// The default is `false`, which follows the GFM spec, so a single tilde
-    /// stays text, as it does in prose such as `~5 min`.
-    /// [`ParseOptions::gfm`] sets it to `true`, which follows how markdown on
-    /// `github.com` works, as strikethrough with single tildes is supported.
-    ///
-    /// ## Examples
-    ///
-    /// ```
-    /// use base_markdown::{to_html, to_html_with_options, Options, ParseOptions};
-    ///
-    /// // A single tilde is text by default:
-    /// assert_eq!(to_html("~a~ ~~b~~"), "<p>~a~ <del>b</del></p>");
-    ///
-    /// // Pass `strikethrough_single_tilde: true`, as GFM does, to turn it on:
-    /// assert_eq!(
-    ///     to_html_with_options(
-    ///         "~a~",
-    ///         &Options {
-    ///             parse: ParseOptions {
-    ///               strikethrough_single_tilde: true,
-    ///               ..ParseOptions::default()
-    ///             },
-    ///             ..Options::default()
-    ///         }
-    ///     ),
-    ///     "<p><del>a</del></p>"
-    /// );
-    /// ```
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub strikethrough_single_tilde: bool,
 }
 
 impl Default for ParseOptions {
@@ -874,7 +881,6 @@ impl Default for ParseOptions {
             inline_code_info: false,
             html_block_blank_lines: false,
             html_tag_namespaces: false,
-            strikethrough_single_tilde: false,
         }
     }
 }
@@ -883,9 +889,7 @@ impl ParseOptions {
     /// `CommonMark`, with no extensions.
     ///
     /// This is the default of earlier releases. Its options other than
-    /// `constructs` are those of [`ParseOptions::default`], so an extension
-    /// turned on afterward behaves as it does there: strikethrough needs two
-    /// tildes unless `strikethrough_single_tilde` is also set.
+    /// `constructs` are those of [`ParseOptions::default`].
     ///
     /// Parsing differs from `CommonMark` in one deliberate way, which
     /// [`Options::commonmark`](crate::Options::commonmark) describes.
@@ -911,7 +915,6 @@ impl ParseOptions {
     pub fn gfm() -> Self {
         Self {
             constructs: Constructs::gfm(),
-            strikethrough_single_tilde: true,
             ..Self::default()
         }
     }
@@ -921,15 +924,14 @@ impl ParseOptions {
 /// HTML.
 ///
 /// `CommonMark` is the core syntax. Each extension is a field of
-/// [`Constructs`], which describes what it recognizes, and some have a
-/// [`ParseOptions`] field that adjusts it. Three presets combine them:
+/// [`Constructs`], which describes what it recognizes. Three presets combine
+/// them:
 ///
 /// | Syntax | `default()` | `gfm()` | `commonmark()` |
 /// | --- | --- | --- | --- |
 /// | `CommonMark` | yes | yes | yes |
 /// | `table`, `task_list_item`, `footnote`, `autolink_literal` | yes | yes | no |
-/// | `strikethrough` with `~~` | yes | yes | no |
-/// | `strikethrough_single_tilde` | no | yes | no |
+/// | `strikethrough` | `Double` | `SingleOrDouble` | `Off` |
 /// | `frontmatter` | yes | no | no |
 /// | `CompileOptions::tagfilter` | no | yes | no |
 ///
@@ -948,7 +950,7 @@ impl ParseOptions {
 /// ## Examples
 ///
 /// ```
-/// use base_markdown::{Options, ParseOptions};
+/// use base_markdown::{Constructs, Options, ParseOptions, Strikethrough};
 /// # fn main() {
 ///
 /// // Use the default trait for `CommonMark` with the common extensions:
@@ -963,7 +965,10 @@ impl ParseOptions {
 /// // Or adjust a preset, here to add single-tilde strikethrough:
 /// let single_tilde = Options {
 ///     parse: ParseOptions {
-///         strikethrough_single_tilde: true,
+///         constructs: Constructs {
+///             strikethrough: Strikethrough::SingleOrDouble,
+///             ..Constructs::default()
+///         },
 ///         ..ParseOptions::default()
 ///     },
 ///     ..Options::default()

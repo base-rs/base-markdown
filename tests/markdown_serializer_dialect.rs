@@ -30,7 +30,6 @@ fn options(changes: &[&str]) -> ParseOptions {
             "table" => constructs.table = on,
             "html_block_blank_lines" => options.html_block_blank_lines = on,
             "inline_code_info" => options.inline_code_info = on,
-            "strikethrough_single_tilde" => options.strikethrough_single_tilde = on,
             _ => panic!("unknown option {}", name),
         }
     }

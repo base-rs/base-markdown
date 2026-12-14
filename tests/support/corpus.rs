@@ -8,8 +8,9 @@ pub struct Random(pub u64);
 
 impl Random {
     /// Keep the same source documents and extension choices for each seed. The corpus
-    /// originally drew 31 flags per document; slots 0–8 and 16–26 were core constructs, and slot 12
-    /// is unused.
+    /// originally drew 31 flags per document; slots 0–8 and 16–26 were core constructs, slot 12
+    /// is unused, and slot 30 is single-tilde strikethrough, which counts only where slot 13 turns
+    /// it on.
     pub fn parse_options(&mut self) -> base_markdown::ParseOptions {
         let flags: [bool; 31] = std::array::from_fn(|_| self.below(2) == 0);
         base_markdown::ParseOptions {
@@ -18,14 +19,17 @@ impl Random {
                 autolink_literal: flags[10],
                 footnote: flags[11],
                 // Slot 12 was the footnote call switch, which `footnote` now sets with slot 11.
-                strikethrough: flags[13],
+                strikethrough: match (flags[13], flags[30]) {
+                    (false, _) => base_markdown::Strikethrough::Off,
+                    (true, false) => base_markdown::Strikethrough::Double,
+                    (true, true) => base_markdown::Strikethrough::SingleOrDouble,
+                },
                 table: flags[14],
                 task_list_item: flags[15],
             },
             inline_code_info: flags[27],
             html_block_blank_lines: flags[28],
             html_tag_namespaces: flags[29],
-            strikethrough_single_tilde: flags[30],
         }
     }
 

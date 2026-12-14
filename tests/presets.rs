@@ -51,28 +51,34 @@ fn presets_enable_their_extensions() {
     }
 }
 
+/// The tilde setting is part of the constructs, so constructs from one preset with the other
+/// parse options of another read tildes as the constructs' preset does.
 #[test]
-fn commonmark_with_an_extension_matches_the_default() {
-    let constructs = Constructs {
-        strikethrough: true,
-        ..Constructs::commonmark()
+fn constructs_bring_their_tilde_setting() {
+    let html = |parse: ParseOptions| {
+        to_html_with_options(
+            "~a~ ~~b~~",
+            &Options {
+                parse,
+                ..Options::default()
+            },
+        )
     };
-    let with = |parse: ParseOptions| Options {
-        parse: ParseOptions {
-            constructs: constructs.clone(),
-            ..parse
-        },
-        ..Options::default()
-    };
-    let source = "~~a~~ ~b~ $c$";
-    let expected = "<p><del>a</del> ~b~ $c$</p>";
+    // Single tildes were text, as `ParseOptions::default()` turned them off.
     assert_eq!(
-        to_html_with_options(source, &with(ParseOptions::commonmark())),
-        expected
+        html(ParseOptions {
+            constructs: Constructs::gfm(),
+            ..ParseOptions::default()
+        }),
+        "<p><del>a</del> <del>b</del></p>"
     );
+    // Single tildes were struck through, as `ParseOptions::gfm()` turned them on.
     assert_eq!(
-        to_html_with_options(source, &with(ParseOptions::default())),
-        expected
+        html(ParseOptions {
+            constructs: Constructs::default(),
+            ..ParseOptions::gfm()
+        }),
+        "<p>~a~ <del>b</del></p>"
     );
 }
 
