@@ -13,7 +13,7 @@ use crate::markdown::{
     util::{
         format_code_as_indented::format_code_as_indented,
         format_heading_as_setext::{format_heading_as_setext, heading_as_setext},
-        format_link_as_auto_link::{ends_at_boundary, written_link, WrittenLink},
+        format_link_as_auto_link::{encodes_before, ends_at_boundary, written_link, WrittenLink},
         safe::{self, EscapeInfos},
     },
     LineWrapping, Options,
@@ -1415,7 +1415,8 @@ impl<'a> State<'a> {
     /// `info`, then for text the edits attention makes to its edges, `edge` at its start and
     /// those `plan` chooses (`attention::plan`), and then the edits that `next`, the sibling
     /// written after it, makes to its end: code with a language encodes a language
-    /// character before it (`separate_language`).
+    /// character before it (`separate_language`), and a scheme or email written bare before a
+    /// language a letter or digit (`encodes_before`).
     ///
     /// The plan learns the characters at the edges of text and breaks by writing them with this
     /// and no edits of its own (`pieces`), so that it plans for the characters written.
@@ -1461,6 +1462,12 @@ impl<'a> State<'a> {
             Some(EventKind::Code {
                 language: Some(_), ..
             }) if text => self.separate_language(start),
+            Some(EventKind::Start(Tag::Link(_))) if text => {
+                let last = self.output[start..].chars().next_back().unwrap();
+                if encodes_before(document, next.unwrap(), last) {
+                    self.encode_end(start, last);
+                }
+            }
             _ => {}
         }
         Ok(())

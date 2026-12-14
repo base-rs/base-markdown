@@ -127,6 +127,68 @@ fn inline_code_info() {
     ]);
 }
 
+/// A literal link that only closing emphasis, strong or strikethrough separates from code with a
+/// language is written bare, its only spelling: its runs cannot close after `)` or `>` before the
+/// language. The literal ends before the runs, which are trailing punctuation, and before the
+/// language (#185). A letter before a scheme or email is written as a reference, which the literal
+/// does not take; elsewhere the link keeps its explicit form.
+#[test]
+fn literal_in_attention_before_a_language() {
+    check(&[
+        (&[], "*www.a.b*k:`c`", "*www.a.b*k:`c`\n"),
+        (&[], "**www.a.b**k:`c`", "**www.a.b**k:`c`\n"),
+        (&[], "~~www.a.b~~k:`c`", "~~www.a.b~~k:`c`\n"),
+        (&[], "***www.a.b***k:`c`", "***www.a.b***k:`c`\n"),
+        (&[], "*https://a.b*k:`c`", "*https://a.b*k:`c`\n"),
+        (&[], "*x www.a.b*k:`c`", "*x www.a.b*k:`c`\n"),
+        (&[], "*a@b.c*k:`c`", "*a@b.c*k:`c`\n"),
+        (&[], "*x mailto:a@b.c*k:`c`", "*x mailto:a@b.c*k:`c`\n"),
+        (&[], "*x:xmpp:a@b.c/r*k:`c`", "*x:xmpp:a@b.c/r*k:`c`\n"),
+        (&[], "*x(www.a.b*k:`c`", "*x(www.a.b*k:`c`\n"),
+        (&[], "*x\nwww.a.b*k:`c`", "*x\nwww.a.b*k:`c`\n"),
+        (&[], "~~-https://a.b~~k:`c`", "~~-https://a.b~~k:`c`\n"),
+        (
+            &[],
+            "~~__http://a.b/c~~k:`c`",
+            "~~\\_\\_http://a.b/c~~k:`c`\n",
+        ),
+        (&[], "*`c`a@b.c*k:`c`", "*`c`a@b.c*k:`c`\n"),
+        (&[], "*<b>www.a.b*k:`c`", "*<b>www.a.b*k:`c`\n"),
+        (
+            &[],
+            "*~~&#x61;https://a.b*k:`c`",
+            "*\\~\\~&#x61;https://a.b*k:`c`\n",
+        ),
+        (&[], "~~*a*https://a.b~~k:`c`", "~~*a*https://a.b~~k:`c`\n"),
+        (&[], "~~*a*b@c.d~~k:`c`", "~~*a*b@c.d~~k:`c`\n"),
+        (&[], "~~*a*www.a.b~~k:`c`", "~~*a*www.a.b~~k:`c`\n"),
+        (
+            &[],
+            "*[^1]www.a.b*k:`c`\n\n[^1]: n",
+            "*[^1]www.a.b*k:`c`\n\n[^1]: n\n",
+        ),
+        (&[], "*<b>https://a.b*k:`c`", "*<b>https://a.b*k:`c`\n"),
+        (
+            &[],
+            "*![i](u)https://a.b*k:`c`",
+            "*![i](u)https://a.b*k:`c`\n",
+        ),
+        (&[], "*[a](u)b@c.d*k:`c`", "*[a](u)b@c.d*k:`c`\n"),
+        (&[], "*x&#x61;b@c.d*k:`c`", "*x&#x61;b@c.d*k:`c`\n"),
+        (
+            &[],
+            "*x&#x61;mailto:b@c.d*k:`c`",
+            "*x&#x61;mailto:b@c.d*k:`c`\n",
+        ),
+        (&[], "*x  \nhttps://a.b*k:`c`", "*x\\\nhttps://a.b*k:`c`\n"),
+        (
+            &[],
+            "*www.a.b* k:`c`",
+            "*[www.a.b](https://www.a.b)* k:`c`\n",
+        ),
+    ]);
+}
+
 /// Code whose language starts with `www.` round trips wherever an edit puts it: a literal
 /// autolink ends before a language (#180).
 #[test]

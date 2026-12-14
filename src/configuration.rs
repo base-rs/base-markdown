@@ -142,7 +142,9 @@ pub struct Constructs {
     /// ([`Constructs::autolink_literal`]) ends before it: ``www.a.b:`c` `` is
     /// code in the language `www.a.b`, not a link. Otherwise a literal runs
     /// across code spans, as on GitHub: ``www.a.b`c` `` is one link, and so
-    /// is ``www.a.b:`c` `` without this extension.
+    /// is ``www.a.b:`c` `` without this extension. A literal left with no
+    /// domain before the language is text: ``https://a.b:`x` `` is `https://`
+    /// and code in the language `a.b`.
     ///
     /// This changes how `CommonMark` reads a word, a `:` and code with no space
     /// before the backtick, such as ``word:`code` ``: without it, `word:` is
