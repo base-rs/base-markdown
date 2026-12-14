@@ -235,7 +235,9 @@ fn html_block_indentation_keeps_its_columns() {
             allow_dangerous_html: true,
             ..CompileOptions::default()
         };
-        Document::parse(source, &ParseOptions::default())
+        // Without blank lines in HTML blocks, which would keep the final line ending of a
+        // block at the end of the document.
+        Document::parse(source, &parse_options(false, true))
             .unwrap()
             .render_html(&options, &mut output)
             .unwrap();
@@ -280,7 +282,9 @@ fn html_block_indentation_keeps_its_columns() {
         ("[^1]:\n     <v>", "[^1]:\n     <v>\n"),
         (
             "-\t-\t  <a:b c=\"d\">\n       \t<![CDATA[\n1.    \t</style>\n  <a:b>\n",
-            "-  - ```\n     <a:b c=\"d\">\n     ```\n      \t<![CDATA[\n1. ```\n    </style>\n   ```\n\n\\<a:b>\n",
+            // Under the default `html_tag_namespaces`, `<a:b>` is an HTML block, which the
+            // last item, three columns wide, leaves at two.
+            "-  - ```\n     <a:b c=\"d\">\n     ```\n      \t<![CDATA[\n1. ```\n    </style>\n   ```\n\n  <a:b>\n",
         ),
     ] {
         assert_written(source, written);
@@ -315,7 +319,8 @@ fn assert_round_trips(
 
 #[test]
 fn html_blocks_continue_no_block_before_them() {
-    let options = ParseOptions::default();
+    // Blocks that end at a blank line, which they do not keep, as `CommonMark` reads them.
+    let options = parse_options(false, true);
     // A footnote definition takes a line indented 4 columns or more after a blank line, so the
     // item keeps the block indented less, whatever its preferred padding.
     for indent in [
@@ -343,8 +348,10 @@ fn html_blocks_continue_no_block_before_them() {
     // An HTML block that keeps its blank lines takes a line indented at all after them, so the
     // block quote or list after it has no spaces before its `>` or marker.
     let blank_lines = ParseOptions {
-        html_block_blank_lines: true,
-        ..ParseOptions::default()
+        constructs: base_markdown::Constructs {
+            html_block_blank_lines: true,
+            ..base_markdown::Constructs::default()
+        },
     };
     for (source, html) in [
         (
@@ -529,10 +536,9 @@ fn parse_options(html_block_blank_lines: bool, footnotes: bool) -> ParseOptions 
     ParseOptions {
         constructs: base_markdown::Constructs {
             footnote: footnotes,
+            html_block_blank_lines,
             ..base_markdown::Constructs::default()
         },
-        html_block_blank_lines,
-        ..ParseOptions::default()
     }
 }
 
@@ -706,7 +712,6 @@ fn a_kept_blank_line_before_a_block_in_an_item_shows_the_list_loose() {
             footnote: true,
             ..options.constructs.clone()
         },
-        ..options.clone()
     };
     for options in [&kept, &footnotes(&kept)] {
         for source in [
@@ -739,9 +744,11 @@ fn nested_items_that_start_blank_are_no_thematic_break() {
 
 #[test]
 fn containers_serialized_on_their_own_plan_only_themselves() {
-    // A serialized node is planned without the blocks after it, which are not written.
+    // A serialized node is planned without the blocks after it, which are not written. Blocks
+    // end at a blank line, which they do not keep, as `CommonMark` reads them.
     let options = MarkdownOptions::default();
-    let document = Document::parse("- <div>\n\n  a\n- b\n\nc\n", &ParseOptions::default()).unwrap();
+    let parse = parse_options(false, true);
+    let document = Document::parse("- <div>\n\n  a\n- b\n\nc\n", &parse).unwrap();
     let list = document.children(document.root()).next().unwrap();
     let item = document.children(list).next().unwrap();
     assert_eq!(
@@ -753,13 +760,13 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
         "- <div>\n\n  a\n\n- b\n"
     );
     // The last item's width reaches no block after the serialized list.
-    let document = Document::parse("- <div>\n\n<div>\n", &ParseOptions::default()).unwrap();
+    let document = Document::parse("- <div>\n\n<div>\n", &parse).unwrap();
     let list = document.children(document.root()).next().unwrap();
     assert_eq!(
         base_markdown::to_markdown_node(&document, list, &options).unwrap(),
         "- <div>\n"
     );
-    let document = Document::parse("> <div>\n\nc\n", &ParseOptions::default()).unwrap();
+    let document = Document::parse("> <div>\n\nc\n", &parse).unwrap();
     let quote = document.children(document.root()).next().unwrap();
     assert_eq!(
         base_markdown::to_markdown_node(&document, quote, &options).unwrap(),
@@ -767,7 +774,7 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
     );
     // A node moved after its parent was made sits past the parent in the arena, and its plan
     // stops at it.
-    let mut document = Document::parse("> <div>\n\n- x\n", &ParseOptions::default()).unwrap();
+    let mut document = Document::parse("> <div>\n\n- x\n", &parse).unwrap();
     let mut flow = document.children(document.root());
     let (quote, list) = (flow.next().unwrap(), flow.nth(1).unwrap());
     let item = document.children(list).next().unwrap();

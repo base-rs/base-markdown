@@ -108,7 +108,6 @@ fn frontmatter_exposes_its_existing_opening_fence() {
             frontmatter: true,
             ..Constructs::default()
         },
-        ..ParseOptions::default()
     };
     for (source, character, length) in [
         ("---\nyaml: body\n---", '-', 3),

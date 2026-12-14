@@ -129,7 +129,6 @@ fn serializes_frontmatter() -> Result<(), base_markdown::message::Message> {
             frontmatter: true,
             ..Constructs::default()
         },
-        ..ParseOptions::default()
     };
     let node = parse("---\ntitle: Example\n---\n\nHello", &options)?;
 

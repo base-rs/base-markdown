@@ -53,7 +53,6 @@ fn compact_references_preserve_resolution_and_event_roundtrips() {
                 inline_code_info: false,
                 ..Constructs::default()
             },
-            ..ParseOptions::default()
         },
         ..Options::default()
     };

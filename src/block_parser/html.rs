@@ -33,10 +33,13 @@ impl Html {
         }
         let closing = bytes.get(1) == Some(&b'/');
         let start = 1 + usize::from(closing);
+        // The names of kinds 1 and 6, which hold no `:`. A namespaced name, which only kind 7
+        // reads, is not followed by a boundary here, and `HtmlText` reads the rest of it.
         let mut end = start;
-        while bytes.get(end).is_some_and(|byte| {
-            byte.is_ascii_alphanumeric() || *byte == b'-' || namespaces && *byte == b':'
-        }) {
+        while bytes
+            .get(end)
+            .is_some_and(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+        {
             end += 1;
         }
         let name = &bytes[start..end];

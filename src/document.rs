@@ -354,7 +354,7 @@ impl<S: AsRef<str>> Document<S> {
     /// Record other options for the document to be valid under, when every node, attached or
     /// detached, is valid under them: a node of a construct that they turn off, such as a table
     /// without [`Constructs::table`](crate::Constructs::table), or a value that they do not read,
-    /// such as a namespaced tag without [`ParseOptions::html_tag_namespaces`](crate::ParseOptions::html_tag_namespaces),
+    /// such as a namespaced tag without [`Constructs::html_tag_namespaces`](crate::Constructs::html_tag_namespaces),
     /// makes them invalid. Nothing is converted, so to move content to options
     /// that do not read it, change the nodes first. This takes time linear in the nodes.
     ///
@@ -2048,7 +2048,6 @@ impl<S: AsRef<str>> Document<S> {
                 frontmatter: false,
                 ..self.options.constructs.clone()
             },
-            ..self.options.clone()
         };
         // Phrasing in a cell or link is read in one, which a lone head cell of a table and a
         // link without a destination are, with spaces in the cell, which it trims, so that a

@@ -21,7 +21,6 @@ fn frontmatter() -> Result<(), message::Message> {
                 frontmatter: true,
                 ..Default::default()
             },
-            ..Default::default()
         },
         ..Default::default()
     };
@@ -193,7 +192,6 @@ fn parse_options() -> ParseOptions {
             frontmatter: true,
             ..Constructs::default()
         },
-        ..ParseOptions::default()
     }
 }
 

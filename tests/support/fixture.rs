@@ -954,7 +954,7 @@ pub fn canonical<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
             EventKind::Html { value, block } => {
                 let body = text(&value);
                 if block
-                    && document.parse_options().html_block_blank_lines
+                    && document.parse_options().constructs.html_block_blank_lines
                     && !body.is_empty()
                     && !body.ends_with('\n')
                 {

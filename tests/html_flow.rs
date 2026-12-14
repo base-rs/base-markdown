@@ -5,7 +5,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -25,8 +25,10 @@ fn html_flow() -> Result<(), message::Message> {
 
     let namespaced = Options {
         parse: ParseOptions {
-            html_tag_namespaces: true,
-            ..Default::default()
+            constructs: Constructs {
+                html_tag_namespaces: true,
+                ..Constructs::default()
+            },
         },
         compile: CompileOptions {
             allow_dangerous_html: true,
@@ -71,8 +73,10 @@ fn html_flow() -> Result<(), message::Message> {
 #[test]
 fn html_flow_can_continue_across_blank_lines_when_indented() {
     let options = ParseOptions {
-        html_block_blank_lines: true,
-        ..Default::default()
+        constructs: Constructs {
+            html_block_blank_lines: true,
+            ..Constructs::default()
+        },
     };
 
     for (source, expected_children, expected_first) in [
@@ -110,13 +114,14 @@ fn html_flow_can_continue_across_blank_lines_when_indented() {
 
 #[test]
 fn html_flow_1_raw() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -280,13 +285,14 @@ p {color:blue;}
 
 #[test]
 fn html_flow_2_comment() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -387,13 +393,14 @@ fn html_flow_2_comment() {
 
 #[test]
 fn html_flow_3_instruction() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -442,13 +449,14 @@ fn html_flow_3_instruction() {
 
 #[test]
 fn html_flow_4_declaration() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -505,13 +513,14 @@ fn html_flow_4_declaration() {
 
 #[test]
 fn html_flow_5_cdata() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -577,13 +586,14 @@ fn html_flow_5_cdata() {
 
 #[test]
 fn html_flow_6_basic() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -862,13 +872,14 @@ okay.",
 
 #[test]
 fn html_flow_7_complete() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -1177,8 +1188,10 @@ fn retained_blank_lines_end_at_the_enclosing_container_boundary() {
     use base_markdown::{render_events, Document, EventParser};
     let options = Options {
         parse: ParseOptions {
-            html_block_blank_lines: true,
-            ..ParseOptions::default()
+            constructs: Constructs {
+                html_block_blank_lines: true,
+                ..Constructs::default()
+            },
         },
         ..Options::default()
     };
@@ -1216,8 +1229,10 @@ fn retained_html_keeps_only_lines_inside_the_active_container() {
     use base_markdown::{render_events, stream::EventKind, Document, EventParser};
     let options = Options {
         parse: ParseOptions {
-            html_block_blank_lines: true,
-            ..ParseOptions::default()
+            constructs: Constructs {
+                html_block_blank_lines: true,
+                ..Constructs::default()
+            },
         },
         ..Options::default()
     };
@@ -1257,8 +1272,10 @@ fn retained_html_preserves_adjacent_sibling_list_items() {
     use base_markdown::{render_events, Document, EventParser};
     let options = Options {
         parse: ParseOptions {
-            html_block_blank_lines: true,
-            ..ParseOptions::default()
+            constructs: Constructs {
+                html_block_blank_lines: true,
+                ..Constructs::default()
+            },
         },
         ..Options::default()
     };
@@ -1442,5 +1459,169 @@ fn unclosed_html_container_boundaries_preserve_terminal_source_endings() {
                 }
             }
         }
+    }
+}
+
+/// A namespaced tag name, as `html_tag_namespaces` reads it by default, is a prefix and a local
+/// name divided by one `:`, each an ASCII letter followed by ASCII letters, digits and `-`, in open
+/// and closing tags. Such a tag alone on its line starts an HTML block of kind 7, and any other
+/// name with a `:` starts none, as `CommonMark` reads every name with one.
+#[test]
+fn namespaced_tag_names_start_html_blocks() {
+    use base_markdown::{
+        render_events,
+        stream::{Event, EventKind, Text},
+        Document,
+    };
+    let danger = |options: Options| Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            ..CompileOptions::default()
+        },
+        ..options
+    };
+    let (default, commonmark) = (danger(Options::default()), danger(Options::commonmark()));
+    let accepted = [
+        "<svg:circle/>",
+        "</m:math>",
+        "<a-b:c-d1>",
+        "<A1:B-2 x=\"y\">",
+        "</svg:rect >",
+    ];
+    let rejected = [
+        "<a::b>", "<a:>", "<:a>", "<a:1>", "<a:b:c>", "<a:-b>", "</a::b>", "</a:>", "</:a>",
+        "</a:1>", "</a:b:c>",
+    ];
+    let escaped = |source: &str| {
+        source
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    for source in accepted {
+        assert_eq!(to_html_with_options(source, &default), source, "{source:?}");
+        assert_eq!(
+            to_html_with_options(source, &commonmark),
+            format!("<p>{}</p>", escaped(source)),
+            "{source:?}"
+        );
+    }
+    for source in rejected {
+        for options in [&default, &commonmark] {
+            assert_eq!(
+                to_html_with_options(source, options),
+                format!("<p>{}</p>", escaped(source)),
+                "{source:?}"
+            );
+        }
+    }
+    // A namespaced tag starts a block only alone on its line, so it interrupts no paragraph.
+    assert_eq!(
+        to_html_with_options("a\n<svg:circle/>", &default),
+        "<p>a\n<svg:circle/></p>"
+    );
+    // A document's HTML block and a renderer's take the names the block parser reads.
+    let mut document = Document::parse("<div>\n", &default.parse).unwrap();
+    let block = document.children(document.root()).next().unwrap();
+    let html = |value: &'static str| EventKind::Html {
+        value: Text::Literal(value),
+        block: true,
+    };
+    let render = |value: &'static str| {
+        let events = vec![
+            EventKind::Start(base_markdown::stream::Tag::Document {
+                line_ending: None,
+                frontmatter: None,
+            }),
+            html(value),
+            EventKind::End(base_markdown::stream::TagKind::Document),
+        ];
+        render_events(
+            "",
+            events
+                .into_iter()
+                .map(|kind| Ok(Event { kind, span: 0..0 })),
+            &CompileOptions::default(),
+            &mut String::new(),
+        )
+    };
+    for value in accepted {
+        document.set_kind(block, html(value)).unwrap();
+        render(value).unwrap();
+    }
+    for value in rejected {
+        assert!(
+            matches!(
+                document.set_kind(block, html(value)),
+                Err(base_markdown::stream::StreamError::InvalidValue)
+            ),
+            "{:?}",
+            value
+        );
+        assert!(
+            matches!(
+                render(value),
+                Err(base_markdown::stream::StreamError::InvalidValue)
+            ),
+            "{:?}",
+            value
+        );
+    }
+}
+
+/// By default, an HTML block of kind 6 or 7 continues across blank lines before a line indented
+/// at least as far as its least indented line, so HTML with blank lines between its elements
+/// stays one block, and Markdown after a blank line at the margin, as in GitHub's `<details>`,
+/// is still Markdown (`Constructs::html_block_blank_lines`).
+#[test]
+fn html_blocks_continue_across_blank_lines_by_default() {
+    let options = Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            ..CompileOptions::default()
+        },
+        ..Options::default()
+    };
+    let commonmark = Options {
+        parse: ParseOptions::commonmark(),
+        compile: options.compile.clone(),
+    };
+    for (source, default, strict) in [
+        (
+            "<div class=\"card\">\n  <div class=\"body\">\n    <p>a</p>\n\n    <p>b</p>\n  </div>\n</div>",
+            "<div class=\"card\">\n  <div class=\"body\">\n    <p>a</p>\n\n    <p>b</p>\n  </div>\n</div>",
+            "<div class=\"card\">\n  <div class=\"body\">\n    <p>a</p>\n<pre><code>&lt;p&gt;b&lt;/p&gt;\n</code></pre>\n  </div>\n</div>",
+        ),
+        (
+            "<table>\n  <tr>\n    <td>a</td>\n\n    <td>b</td>\n  </tr>\n</table>",
+            "<table>\n  <tr>\n    <td>a</td>\n\n    <td>b</td>\n  </tr>\n</table>",
+            "<table>\n  <tr>\n    <td>a</td>\n<pre><code>&lt;td&gt;b&lt;/td&gt;\n</code></pre>\n  </tr>\n</table>",
+        ),
+        // The `CommonMark` example of indented, blank-line delimited HTML.
+        (
+            "<table>\n\n  <tr>\n\n    <td>\n      Hi\n    </td>\n\n  </tr>\n\n</table>",
+            "<table>\n\n  <tr>\n\n    <td>\n      Hi\n    </td>\n\n  </tr>\n\n</table>",
+            "<table>\n  <tr>\n<pre><code>&lt;td&gt;\n  Hi\n&lt;/td&gt;\n</code></pre>\n  </tr>\n</table>",
+        ),
+        // Markdown at the margin after a blank line is Markdown, though the block keeps the
+        // blank line before it.
+        (
+            "<details>\n<summary>More</summary>\n\n**bold**\n\n</details>",
+            "<details>\n<summary>More</summary>\n\n<p><strong>bold</strong></p>\n</details>",
+            "<details>\n<summary>More</summary>\n<p><strong>bold</strong></p>\n</details>",
+        ),
+        // A line indented less than the least indented line before the blank line ends it.
+        (
+            "<div>\n    <p>a</p>\n\n  <p>b</p>",
+            "<div>\n    <p>a</p>\n\n  <p>b</p>",
+            "<div>\n    <p>a</p>\n  <p>b</p>",
+        ),
+    ] {
+        assert_eq!(to_html_with_options(source, &options), default, "{source:?}");
+        assert_eq!(
+            to_html_with_options(source, &commonmark),
+            strict,
+            "{source:?}"
+        );
     }
 }

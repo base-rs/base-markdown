@@ -28,7 +28,7 @@ fn options(changes: &[&str]) -> ParseOptions {
             "autolink_literal" => constructs.autolink_literal = on,
             "footnote" => constructs.footnote = on,
             "table" => constructs.table = on,
-            "html_block_blank_lines" => options.html_block_blank_lines = on,
+            "html_block_blank_lines" => constructs.html_block_blank_lines = on,
             "inline_code_info" => constructs.inline_code_info = on,
             _ => panic!("unknown option {}", name),
         }
@@ -355,7 +355,7 @@ fn www_language_in_edited_trees() {
     }
 }
 
-/// With `ParseOptions::html_block_blank_lines`, an HTML block of kind 6 or 7 holds the blank
+/// With `Constructs::html_block_blank_lines`, an HTML block of kind 6 or 7 holds the blank
 /// lines after it, which are not written again (#265).
 #[test]
 fn html_block_blank_lines() {

@@ -68,7 +68,7 @@ fn options() -> Vec<ParseOptions> {
         ..Constructs::gfm()
     };
     let mut blank_lines = ParseOptions::gfm();
-    blank_lines.html_block_blank_lines = true;
+    blank_lines.constructs.html_block_blank_lines = true;
     vec![
         ParseOptions::commonmark(),
         ParseOptions::default(),

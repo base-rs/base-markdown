@@ -3293,7 +3293,7 @@ impl State<'_> {
     /// containers in it, and whether a block quote holds it, which a line without `>` ends, blank or
     /// not. This is the one walk for what the end of a block leaves open: the blank lines an HTML
     /// block of kinds 1–5 that no line closes would take (#191, #273), the line ending that
-    /// `ParseOptions::html_block_blank_lines` keeps in a block of kind 6 or 7 (#265), and the empty
+    /// `Constructs::html_block_blank_lines` keeps in a block of kind 6 or 7 (#265), and the empty
     /// line a block ends in, which the final line ending must not take.
     pub(super) fn trailing_html<S: AsRef<str>>(
         &self,
@@ -3315,7 +3315,7 @@ impl State<'_> {
     /// quote, is an HTML block that takes a blank line after it: one of kinds 1–5 that no line closes,
     /// as more of that block, which a line indented less than that item ends instead, as the parser
     /// reads it: `- <pre>\nx`, `- - <pre>\n  x` in an item (#191), and `1. <!--x\n2. a` between items
-    /// (#273); and, under `ParseOptions::html_block_blank_lines`, one of kind 6 or 7 that keeps its
+    /// (#273); and, under `Constructs::html_block_blank_lines`, one of kind 6 or 7 that keeps its
     /// blank lines, `1. <div>\n\n2. a`. So the join after it is a single line ending, and a list it
     /// is in shows that it is loose only by another join.
     fn takes_blank_line<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {

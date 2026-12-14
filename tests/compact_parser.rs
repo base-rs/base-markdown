@@ -138,7 +138,6 @@ fn resources_and_multiline_regions_agree_with_arena_rendering() {
                 inline_code_info: true,
                 ..Constructs::default()
             },
-            ..ParseOptions::default()
         },
         ..Options::default()
     };
@@ -193,8 +192,11 @@ fn inline_regions_preserve_document_structure() {
         ("[not a definition] *emphasis*\n\n-\t**bold**\n\n[id]: /path\n", "<p>[not a definition] <em>emphasis</em></p>\n<ul>\n<li><strong>bold</strong></li>\n</ul>"),
         ("[x](url)\n\n## *heading*\n\n> **a**\n> b\n", "<p><a href=\"url\">x</a></p>\n<h2><em>heading</em></h2>\n<blockquote>\n<p><strong>a</strong>\nb</p>\n</blockquote>\n"),
     ] {
-        let options = Options::default();
-        let output = to_html(source);
+        // The blocks around inline regions are those `CommonMark` reads: an HTML block ends at
+        // a blank line, which it does not keep.
+        let mut options = Options::default();
+        options.parse.constructs.html_block_blank_lines = false;
+        let output = base_markdown::to_html_with_options(source, &options);
         assert_eq!(output, expected, "{source:?}");
         let document = Document::parse(source, &options.parse).unwrap();
         let mut arena = String::new();
@@ -357,7 +359,7 @@ fn preserves_the_same_literal_line_endings_as_commonmark() {
 #[test]
 fn extensions_preserve_virtual_spaces_in_code() {
     let mut options = Options::default();
-    options.parse.html_tag_namespaces = true;
+    options.parse.constructs.html_tag_namespaces = false;
     for source in [
         "-\t\tcode",
         "> \t\tcode",
@@ -365,7 +367,8 @@ fn extensions_preserve_virtual_spaces_in_code() {
         "- ```\n\tcode\n  ```",
     ] {
         let direct = base_markdown::to_html_with_options(source, &options);
-        // Enabling an unrelated extension preserves container indentation and code values.
+        // Turning off an unrelated extension, which the default options enable, preserves
+        // container indentation and code values.
         assert_eq!(direct, base_markdown::to_html(source));
         let document = Document::parse(source, &options.parse).unwrap();
         let mut output = String::new();

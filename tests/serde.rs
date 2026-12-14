@@ -376,6 +376,44 @@ fn extension_configuration_uses_syntax_names() {
     assert!(!html.contains("disabled=\"\""));
 }
 
+/// The HTML extensions are constructs, under camel-case keys in `constructs`, and on by default.
+/// The old keys beside `constructs` are ignored, as unknown keys are.
+#[test]
+fn html_extension_configuration_is_in_the_constructs() {
+    use base_markdown::{Constructs, ParseOptions};
+    for (options, on) in [
+        (ParseOptions::default(), true),
+        (ParseOptions::gfm(), false),
+        (ParseOptions::commonmark(), false),
+    ] {
+        let wire = serde_json::to_value(&options).unwrap();
+        for key in ["htmlBlockBlankLines", "htmlTagNamespaces"] {
+            assert_eq!(wire["constructs"][key], on, "{key}");
+        }
+        assert_eq!(wire.as_object().unwrap().len(), 1, "{wire}");
+        assert_eq!(
+            serde_json::from_value::<ParseOptions>(wire).unwrap(),
+            options
+        );
+    }
+    // Stored constructs without the keys read them as on.
+    let constructs: Constructs = serde_json::from_value(json!({})).unwrap();
+    assert!(constructs.html_block_blank_lines && constructs.html_tag_namespaces);
+    let old: ParseOptions = serde_json::from_value(json!({
+        "constructs": { "htmlBlockBlankLines": false, "htmlTagNamespaces": false },
+        "htmlBlockBlankLines": true,
+        "htmlTagNamespaces": true,
+    }))
+    .unwrap();
+    assert!(!old.constructs.html_block_blank_lines && !old.constructs.html_tag_namespaces);
+    // A document's options decide whether its namespaced tags are valid.
+    let document = Document::parse("<svg:circle/>\n".to_owned(), &ParseOptions::default()).unwrap();
+    let mut wire = serde_json::to_value(&document).unwrap();
+    serde_json::from_value::<Document>(wire.clone()).unwrap();
+    wire["options"]["constructs"]["htmlTagNamespaces"] = json!(false);
+    assert!(serde_json::from_value::<Document>(wire).is_err());
+}
+
 /// One `footnote` key switches footnote definitions and calls.
 #[test]
 fn footnote_configuration_uses_one_key() {

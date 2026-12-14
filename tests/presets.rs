@@ -40,6 +40,21 @@ fn presets_enable_their_extensions() {
             "<p>rust:<code>a</code></p>",
             "<p>rust:<code>a</code></p>",
         ),
+        // An HTML block continues across a blank line before an indented line, and its raw HTML
+        // is escaped by default.
+        (
+            "<div>\n  <p>a</p>\n\n    <p>b</p>\n</div>",
+            "&lt;div&gt;\n  &lt;p&gt;a&lt;/p&gt;\n\n    &lt;p&gt;b&lt;/p&gt;\n&lt;/div&gt;",
+            "&lt;div&gt;\n  &lt;p&gt;a&lt;/p&gt;\n<pre><code>&lt;p&gt;b&lt;/p&gt;\n</code></pre>\n&lt;/div&gt;",
+            "&lt;div&gt;\n  &lt;p&gt;a&lt;/p&gt;\n<pre><code>&lt;p&gt;b&lt;/p&gt;\n</code></pre>\n&lt;/div&gt;",
+        ),
+        // A namespaced tag starts an HTML block, where GFM and `CommonMark` read text.
+        (
+            "<svg:circle/>",
+            "&lt;svg:circle/&gt;",
+            "<p>&lt;svg:circle/&gt;</p>",
+            "<p>&lt;svg:circle/&gt;</p>",
+        ),
     ];
 
     for (source, default, gfm, commonmark) in cases {
@@ -57,8 +72,8 @@ fn presets_enable_their_extensions() {
     }
 }
 
-/// The tilde setting is part of the constructs, so constructs from one preset with the other
-/// parse options of another read tildes as the constructs' preset does.
+/// The tilde setting is part of the constructs, which are all that parse options hold, so parse
+/// options read tildes as their constructs' preset does.
 #[test]
 fn constructs_bring_their_tilde_setting() {
     let html = |parse: ParseOptions| {
@@ -70,19 +85,15 @@ fn constructs_bring_their_tilde_setting() {
             },
         )
     };
-    // Single tildes were text, as `ParseOptions::default()` turned them off.
     assert_eq!(
         html(ParseOptions {
             constructs: Constructs::gfm(),
-            ..ParseOptions::default()
         }),
         "<p><del>a</del> <del>b</del></p>"
     );
-    // Single tildes were struck through, as `ParseOptions::gfm()` turned them on.
     assert_eq!(
         html(ParseOptions {
             constructs: Constructs::default(),
-            ..ParseOptions::gfm()
         }),
         "<p>~a~ <del>b</del></p>"
     );

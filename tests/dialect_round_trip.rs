@@ -155,7 +155,7 @@ fn adjacent_lists(random: &mut Random) -> String {
 /// The options that differ from the defaults, for reports.
 fn describe(options: &ParseOptions) -> String {
     let constructs = format!("{:?}", options.constructs);
-    let mut changed: Vec<String> = constructs
+    let changed: Vec<String> = constructs
         .trim_start_matches("Constructs { ")
         .trim_end_matches(" }")
         .split(", ")
@@ -165,14 +165,6 @@ fn describe(options: &ParseOptions) -> String {
             _ => None,
         })
         .collect();
-    for (name, on) in [
-        ("html_block_blank_lines", options.html_block_blank_lines),
-        ("html_tag_namespaces", options.html_tag_namespaces),
-    ] {
-        if on {
-            changed.push(name.into());
-        }
-    }
     changed.join(" ")
 }
 

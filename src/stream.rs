@@ -710,7 +710,7 @@ pub enum EventKind<'a> {
     /// construct as the parser reads it: an open tag, a closing tag, a comment, a processing
     /// instruction, a declaration or CDATA, with nothing before or after it, as `<b>`,
     /// `<a\nhref="x">` or `<!-- c -->`. Tag names may have namespace prefixes only where
-    /// [`ParseOptions::html_tag_namespaces`][crate::ParseOptions::html_tag_namespaces] reads them,
+    /// [`Constructs::html_tag_namespaces`][crate::Constructs::html_tag_namespaces] reads them,
     /// and an autolink such as `<tel:123>` is never inline HTML. It holds no blank line, which would end its
     /// paragraph. A renderer, which has no options, takes what any options read. An empty value is valid and
     /// writes nothing; normalizing removes it. Any other value, such as text, `<b>x</b>`, `<b> `,
@@ -725,9 +725,9 @@ pub enum EventKind<'a> {
     /// lines it takes, as `<!-- a\n\n` holds `<!-- a\n`. One of kind 6 or 7 holds no blank line,
     /// which ends it; but blank lines before a line indented at least as far as the least indented
     /// line before it, and a final line ending, are valid in one of kind 6 or 7 where
-    /// [`ParseOptions::html_block_blank_lines`][crate::ParseOptions::html_block_blank_lines]
+    /// [`Constructs::html_block_blank_lines`][crate::Constructs::html_block_blank_lines]
     /// keeps them. Namespace prefixes start a block of kind 7 where
-    /// [`ParseOptions::html_tag_namespaces`][crate::ParseOptions::html_tag_namespaces] reads them.
+    /// [`Constructs::html_tag_namespaces`][crate::Constructs::html_tag_namespaces] reads them.
     /// So under the default options `abc`, `<b> x`, `    <div>`, `<div>\n\nb` and
     /// `<div>\n    a\n\n  b` are rejected, as is an empty value, which no block is. A renderer,
     /// which has no options, takes what any options read.
@@ -790,7 +790,7 @@ impl<'s> EventKind<'s> {
             return Err(StreamError::InvalidValue);
         }
         // Without a document dialect, allow namespaced HTML tags.
-        let namespaces = options.is_none_or(|options| options.html_tag_namespaces);
+        let namespaces = options.is_none_or(|options| options.constructs.html_tag_namespaces);
         // A value is valid only in the form the parser stores, so no value holds NUL, which it
         // stores as U+FFFD, and each kind has its own rule beyond that. A source-backed value is
         // checked once its source is known.
@@ -884,7 +884,6 @@ impl<'s> EventKind<'s> {
                         crate::block_parser::html_block_value(value, options)
                     } else {
                         crate::util::html_text::HtmlText::is_inline(value, namespaces)
-                            && crate::util::autolink::recognize(value.bytes().skip(1)).is_none()
                     }
             }),
             // The parser stores each line of frontmatter with its line ending.

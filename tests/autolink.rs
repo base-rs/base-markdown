@@ -4,7 +4,9 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{message, to_html_with_options, CompileOptions, Options, ParseOptions};
+use base_markdown::{
+    message, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
+};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -217,8 +219,10 @@ fn autolink() -> Result<(), message::Message> {
             "a <xs:element>",
             &Options {
                 parse: ParseOptions {
-                    html_tag_namespaces: true,
-                    ..ParseOptions::commonmark()
+                    constructs: Constructs {
+                        html_tag_namespaces: true,
+                        ..Constructs::commonmark()
+                    },
                 },
                 ..danger
             }
