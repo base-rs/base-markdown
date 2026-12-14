@@ -42,6 +42,10 @@ const CORPUS: &[&str] = &[
     "    code\n\n\n",
     "<div>\nhello\n</div>\n\n<!-- comment\n\nstill -->\nafter\n",
     "<div>\n\n*emphasis*\n\n</div>\n",
+    // Under `html_block_blank_lines`, a later line decides whether a block continues over blank
+    // lines.
+    "<div>\n  <p>a</p>\n\n\n    <p>b</p>\n\n  text\n\n</div>\n",
+    "- <div>\n\n      <p>\n\n  b\n",
     "line  \nbreak\\\nagain\n",
     "| a | b |\n| :- | -: |\n| c | d |\n\nafter\n",
     "paragraph\n| a | b |\n| - | - |\n| c | d |\nmore row\n\n",
@@ -68,7 +72,7 @@ fn options() -> Vec<ParseOptions> {
         ..Constructs::gfm()
     };
     let mut blank_lines = ParseOptions::gfm();
-    blank_lines.html_block_blank_lines = true;
+    blank_lines.constructs.html_block_blank_lines = true;
     vec![
         ParseOptions::commonmark(),
         ParseOptions::default(),

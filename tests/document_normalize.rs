@@ -4726,11 +4726,28 @@ fn removes_html_that_cannot_be_written() {
         );
     }
     // HTML that can be written stays: an HTML block, and inline HTML with a value, which is one HTML construct (#193).
-    for document in [
+    let blocks = || {
         build_blocks(concat([
             vec![html_block("<div>"), separator(), html_block(" <b>")],
             vec![separator(), html_block("<!-- x -->")],
-        ])),
+        ]))
+    };
+    let mut commonmark_blocks = blocks();
+    let mut options = ParseOptions::default();
+    options.constructs.html_block_blank_lines = false;
+    commonmark_blocks.set_parse_options(options).unwrap();
+    // Under `html_block_blank_lines`, as by default, a block of kind 6 or 7 continues over the
+    // blank line before an HTML block of kind 6 or 7, so the parser never reads ` <b>` apart
+    // from `<div>` before it: the tree is normalized, as normalizing converts nothing, but has no
+    // spelling.
+    let document = blocks();
+    assert!(document.is_normalized());
+    assert_eq!(
+        to_markdown(&document).unwrap_err().rule_id,
+        "unwritable-node"
+    );
+    for document in [
+        commonmark_blocks,
         build(vec![
             text("a"),
             html("<b>"),
@@ -4903,7 +4920,11 @@ fn removing_unwritable_html_and_lists_is_removing_them_by_hand() {
     for _ in 0..5_000 {
         let blocks = Block::Quote(random_flow(&mut random, 3));
         let mut document = build_list(&blocks);
-        to_markdown(&document).unwrap();
+        // Two HTML blocks of kind 6 or 7 in a row, which the parser never reads apart, have no
+        // spelling.
+        if let Err(error) = to_markdown(&document) {
+            assert_eq!(error.rule_id, "unwritable-node");
+        }
         let mut expected = build_list(&without_unwritable(&blocks).unwrap());
         let normal = document.is_normalized();
         let before = describe(&document, document.root());

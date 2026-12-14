@@ -895,7 +895,7 @@ impl State<'_> {
         position: Position,
         marker: usize,
     ) -> ItemPlans {
-        let most = self.marker_spaces(document, position, true);
+        let most = Self::marker_spaces(position, true);
         let mut result = ItemPlans::default();
         let plans = |result: &mut ItemPlans, paddings: &[usize], blank: bool| {
             for spaces in 0..=most {

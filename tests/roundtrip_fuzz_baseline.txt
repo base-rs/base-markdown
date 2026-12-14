@@ -5,5 +5,8 @@ edge 0 0 cbf29ce484222325
 strike 0 0 cbf29ce484222325
 language 0 0 cbf29ce484222325
 frontmatter 0 0 cbf29ce484222325
+html 0 0 cbf29ce484222325
+html-blocks 0 0 cbf29ce484222325
+blocky 0 0 cbf29ce484222325
 tree-asterisk 0 0 cbf29ce484222325
 tree-underscore 0 0 cbf29ce484222325

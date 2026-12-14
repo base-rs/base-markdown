@@ -31,7 +31,7 @@ mod util;
 
 /// Normalize a Markdown document.
 ///
-/// Parses with the default options ([`ParseOptions::default`]: `CommonMark`, tables, task list items, footnotes, strikethrough, literal autolinks, frontmatter and inline code languages), then serializes the result with default formatting and soft source line breaks unwrapped. Explicit hard breaks, code content, and block boundaries are preserved. The output uses LF line endings and ends with one when non-empty. Tools that generate Markdown can pass their output through this function to produce exactly what `bake-markdown`'s `markdown:normalize` task writes. Section 5.5 of [the contract](crate::contract) states what the output reads back as.
+/// Parses with the default options ([`ParseOptions::default`]: `CommonMark`, tables, task list items, footnotes, strikethrough, literal autolinks, frontmatter, inline code languages, HTML blocks that continue across blank lines before more HTML, and namespaced tags), then serializes the result with default formatting and soft source line breaks unwrapped. Explicit hard breaks, code content, and block boundaries are preserved. The output uses LF line endings and ends with one when non-empty. Tools that generate Markdown can pass their output through this function to produce exactly what `bake-markdown`'s `markdown:normalize` task writes. Section 5.5 of [the contract](crate::contract) states what the output reads back as.
 ///
 /// ```
 /// use base_markdown::normalize_markdown;
@@ -128,7 +128,7 @@ pub fn to_markdown_node<S: AsRef<str>>(
         && (!result.ends_with('\n')
             || state
                 .trailing_html(document, node)
-                .is_some_and(|(shape, _)| shape.ends_in_empty_line || shape.keeps_line_ending))
+                .is_some_and(|(shape, _)| shape.ends_in_empty_line))
     {
         result.push('\n');
     }

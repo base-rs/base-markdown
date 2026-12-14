@@ -165,6 +165,9 @@ pub struct State<'a> {
     pub(super) plans: super::plan::Plans,
     /// By node index, the shape of each HTML block asked for (`html_parts`).
     shapes: core::cell::RefCell<Vec<Option<Option<HtmlBlockShape>>>>,
+    /// By node index, for each loose list asked about, the item written spread to show that it is
+    /// loose, if any (`spread_to_show_loose`).
+    loose_spreads: core::cell::RefCell<Vec<Option<Option<NodeId>>>>,
     /// For each list being written, whether one of its joins, or one of its items', is written
     /// as a blank line, and whether one that would be is not, as an HTML block of kinds 1–5 that
     /// no line closes before it would take it.
@@ -281,8 +284,12 @@ impl<'a> State<'a> {
     /// records spread is written with a blank line between each of its blocks, so it is written
     /// spread now.
     ///
-    /// The only item of a loose list is also written spread when no blank line would be written
-    /// between its blocks. Nothing else can show the list is loose.
+    /// A loose list shows that it is loose by a blank line between two of its items, which each
+    /// item but the last that ends in an HTML block that takes the blank line after it
+    /// (`takes_blank_line`) cannot write, or between two blocks of an item. Where no join does,
+    /// as for the only item of a loose list, the first item of two blocks or more is written
+    /// spread (`spread_to_show_loose`): `1. <pre>\n2. >     a\n   >\n   b`, loose as its quote
+    /// ends in a line of `>` after code, is written with a blank line before `b`.
     ///
     /// `spread` is what `records_spread` gives for `item`.
     pub(super) fn spreads_item<S: AsRef<str>>(
@@ -304,9 +311,19 @@ impl<'a> State<'a> {
         ) {
             return false;
         }
-        // Whether `item` is the list's only child, as a list holds only items.
-        let lone = node.next_sibling().is_none()
-            && document.node(list).unwrap().first_child() == Some(item);
+        let (shows, joined) = self.item_joins(document, item, spread);
+        shows || joined && self.spread_to_show_loose(document, list) == Some(item)
+    }
+
+    /// Whether item `item`, of a loose list, is written with a blank line between two of its
+    /// blocks by the rules of `spreads_item` before the last, and whether it has two blocks or more.
+    /// `spread` is what `records_spread` gives for it.
+    fn item_joins<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        item: NodeId,
+        spread: bool,
+    ) -> (bool, bool) {
         let mut joined = false;
         let mut before = None;
         let mut left = None;
@@ -320,14 +337,49 @@ impl<'a> State<'a> {
                     self.default_separator(document, before, left, right, item, spread),
                 );
                 if apart || written {
-                    return true;
+                    return (true, true);
                 }
                 joined = true;
             }
             before = left;
             left = Some(right);
         }
-        lone && joined
+        (false, joined)
+    }
+
+    /// The item of loose list `list` that is written spread to show that the list is loose, where
+    /// no join between its items can, as each item but the last ends in an HTML block that takes
+    /// the blank line after it, and no item is written spread otherwise: the first with two blocks
+    /// or more. The items of a list are looked at once, so this takes time linear in the list.
+    fn spread_to_show_loose<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        list: NodeId,
+    ) -> Option<NodeId> {
+        if let Some(Some(item)) = self.loose_spreads.borrow().get(list.index()) {
+            return *item;
+        }
+        let mut items = flow_children(document, list).peekable();
+        let mut chosen = None;
+        let mut shown = false;
+        while let Some(item) = items.next() {
+            if items.peek().is_some() && !self.takes_blank_line(document, item) {
+                shown = true;
+                break;
+            }
+            let (shows, joined) =
+                self.item_joins(document, item, self.records_spread(document, item));
+            shown |= shows;
+            if joined && chosen.is_none() {
+                chosen = Some(item);
+            }
+        }
+        let chosen = chosen.filter(|_| !shown);
+        let mut spreads = self.loose_spreads.borrow_mut();
+        let length = spreads.len().max(list.index() + 1);
+        spreads.resize(length, None);
+        spreads[list.index()] = Some(chosen);
+        chosen
     }
 
     /// Whether `id` is a definition whose label starts with `^`, and holds no whitespace, which
@@ -365,10 +417,11 @@ impl<'a> State<'a> {
             }
             // Only code reads the flag, and only code walks into the block before it. The joins are
             // blank lines when the item records spread or is written spread.
-            self.fence_code = matches!(
-                document.node(child).unwrap().kind,
-                EventKind::CodeBlock { .. }
-            ) && self.fences(document, parent, before, records_spread || spread);
+            self.fence_code =
+                matches!(
+                    document.node(child).unwrap().kind,
+                    EventKind::CodeBlock { .. }
+                ) && self.fences(document, parent, before, child, records_spread || spread);
             self.atx_heading = matches!(
                 document.node(child).unwrap().kind,
                 EventKind::Start(Tag::Heading(_))
@@ -403,18 +456,19 @@ impl<'a> State<'a> {
             self.write_node(document, child, &Info::new("\n", "\n"))?;
             self.joined_definition = None;
             if let Some(&next) = children.peek() {
-                // An HTML block of kinds 1–5 that its last line does not close takes the blocks
-                // after it, which `Document::normalize` closes for that (#191). Under
-                // `html_block_blank_lines`, one of kind 6 or 7 takes them too, and keeps the blank
-                // line before them, so one that keeps a final line ending without a blank line,
-                // which only the end of the document gives, has none either.
-                if let Some((value, shape)) = self.html_parts(document, child) {
-                    let last_line = value.trim_end_matches('\n').rsplit('\n').next();
+                // An HTML block of kinds 1–5 that its last line does not close, or of kind 6 or 7
+                // ending in one that continues it, takes the blocks after it, which
+                // `Document::normalize` closes for that (#191). Under `html_block_blank_lines`,
+                // one of kind 6 or 7 continues over the blank line before an HTML block of kind 6
+                // or 7, which the parser so never gives after it in its container: a block of
+                // kinds 1–5 written there, with less than four columns of indentation, as its
+                // columns allow it, starts its own (`continues_html`).
+                if let Some(shape) = self.shape(document, child) {
                     if shape.unclosed
-                        || shape.keeps_line_ending
-                            && !value.ends_with("\n\n")
-                            && last_line
-                                .is_some_and(|line| !line.trim_matches([' ', '\t']).is_empty())
+                        || self.continues_over_blank_lines(shape)
+                            && self
+                                .shape(document, next)
+                                .is_some_and(|next| next.starts_blank_terminated())
                     {
                         self.no_spelling_of(child);
                     }
@@ -430,15 +484,11 @@ impl<'a> State<'a> {
                 );
                 self.output.push_str(separator);
                 blank = writes_blank_line(separator);
-                // A kept blank line at the end of an HTML block shows that the list is loose
-                // where a block follows it in the same item, as a blank line between them, though
-                // not at the end of an item or nested list, where the block holds it
+                // A blank line that an HTML block of kinds 1–5 that no line closes would take at
+                // the end of an item or nested list does not show the list loose
                 // (`takes_blank_line`).
                 if in_list(document, parent) {
-                    let shown = writes_blank_line(separator)
-                        || self
-                            .shape(document, child)
-                            .is_some_and(|shape| shape.keeps_line_ending);
+                    let shown = writes_blank_line(separator);
                     let lost = !shown
                         && (records_spread || spread)
                         && self.takes_blank_line(document, child);
@@ -1930,15 +1980,8 @@ impl<'a> State<'a> {
             }
             EventKind::Html { value, block: true } => {
                 let value = value.resolve(source).unwrap();
-                let shape = self
-                    .shape(document, id)
-                    .expect("a document's HTML block starts one");
                 self.html_block(document, id);
-                self.output.push_str(if shape.keeps_line_ending {
-                    &value[..value.len() - 1]
-                } else {
-                    value
-                });
+                self.output.push_str(value);
                 Ok(())
             }
             EventKind::Html { value, .. } => {
@@ -2128,17 +2171,6 @@ impl<'a> State<'a> {
     ) -> &'static str {
         let left_kind = &document.node(left).unwrap().kind;
         let right_kind = &document.node(right).unwrap().kind;
-        // The HTML block that `left` ends in, outside any block quote, which a line without `>`
-        // ends, blank or not.
-        let trailing = self
-            .trailing_html(document, left)
-            .filter(|&(_, quoted)| !quoted)
-            .map(|(shape, _)| shape);
-        // It holds the blank lines after it, which its containers continue over, and is written
-        // without the line ending that this one gives back (#265).
-        if trailing.is_some_and(|shape| shape.keeps_line_ending) {
-            return "\n";
-        }
         let unclosed = self.takes_blank_line(document, left);
         if self.indented_code(document, parent, spread, Some(left), right)
             && (matches!(left_kind, EventKind::Start(Tag::List { .. }))
@@ -2244,9 +2276,10 @@ impl<'a> State<'a> {
         document: &Document<S>,
         parent: NodeId,
         before: Option<NodeId>,
+        code: NodeId,
         spread: bool,
     ) -> bool {
-        self.fences_code(document, parent, before, spread)
+        self.fences_code(document, parent, before, code, spread)
             || before.is_none()
                 && document
                     .node(parent)
@@ -2267,7 +2300,7 @@ impl<'a> State<'a> {
         id: NodeId,
     ) -> bool {
         if let EventKind::CodeBlock { value, info, .. } = &document.node(id).unwrap().kind {
-            !self.fences(document, parent, before, spread)
+            !self.fences(document, parent, before, id, spread)
                 && format_code_as_indented(
                     trim_terminal_ending(value.resolve(document.source()).unwrap()),
                     info.is_none(),
@@ -2319,6 +2352,7 @@ impl<'a> State<'a> {
             quote_lines: Vec::new(),
             plans: super::plan::Plans::default(),
             shapes: core::cell::RefCell::new(Vec::new()),
+            loose_spreads: core::cell::RefCell::new(Vec::new()),
             looseness: Vec::new(),
         }
     }
@@ -3005,15 +3039,16 @@ pub(crate) fn needs_blank_line<S: AsRef<str>>(
 
 /// The content columns an HTML block can start at where it is written: those its shape fits,
 /// and, after a block that a line indented as far as its first line would continue, those where
-/// that indentation is narrower (`below`). An HTML block that keeps its blank lines takes a
-/// line indented as far as its own lines are, at
-/// least one column, and an item one indented as wide as it is (`Position::prev`, #229, #262).
+/// that indentation is narrower (`below`): an item takes a line indented as wide as it is
+/// (`Position::prev`, #229, #262).
 #[derive(Clone, Copy)]
 pub(super) struct HtmlFit<'a> {
     pub(super) shape: HtmlBlockShape,
     value: &'a [u8],
     /// The indentation from which the block before it would continue over its first line.
     below: Option<usize>,
+    /// The content column of its other lines.
+    rest: usize,
 }
 
 impl HtmlFit<'_> {
@@ -3022,8 +3057,9 @@ impl HtmlFit<'_> {
         indentation_width(self.value, column)
     }
 
+    /// Whether it fits with its first line at content column `column`.
     pub(super) fn fits(self, column: usize) -> bool {
-        self.shape.fits(column)
+        self.shape.fits(column, self.rest)
             && self
                 .below
                 .is_none_or(|below| self.indentation(column) < below)
@@ -3218,16 +3254,11 @@ impl State<'_> {
         id: NodeId,
         position: Position,
     ) -> Option<HtmlFit<'d>> {
-        self.html_parts(document, id).map(|(value, shape)| {
-            let continued = position
-                .before
-                .and_then(|before| self.shape(document, before)?.continued_from);
-            // Only a list or item before leaves a width, and neither continues from an indentation.
-            HtmlFit {
-                shape,
-                value: value.as_bytes(),
-                below: continued.or(position.prev),
-            }
+        self.html_parts(document, id).map(|(value, shape)| HtmlFit {
+            shape,
+            value: value.as_bytes(),
+            below: position.prev,
+            rest: position.rest,
         })
     }
 
@@ -3254,47 +3285,28 @@ impl State<'_> {
         })
     }
 
-    /// The indentation from which HTML block `before`, if it is one that keeps its blank lines,
-    /// would continue over the line after it: the spaces before a marker or `>` there must be fewer.
-    pub(super) fn continued_from<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        before: Option<NodeId>,
-    ) -> Option<usize> {
-        self.shape(document, before?)?.continued_from
-    }
-
     /// The most spaces that an item or block quote starting at `position` can be written with
     /// before its marker: up to three, but none after an item's marker, whose padding would take
     /// them, or after a footnote definition's label for an item, which would not count them in its
     /// width (`After`), and fewer than the width of the item before it, which a line indented that
-    /// far would continue (`Position::prev`), or than the indentation from which an HTML block before
-    /// it that keeps its blank lines would continue over its line.
-    pub(super) fn marker_spaces<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        position: Position,
-        item: bool,
-    ) -> usize {
+    /// far would continue (`Position::prev`).
+    pub(super) fn marker_spaces(position: Position, item: bool) -> usize {
         match position.after {
             After::Marker => return 0,
             After::Label if item => return 0,
             _ => {}
         }
-        let most = self
-            .continued_from(document, position.before)
-            .map_or(3, |from| (from - 1).min(3));
         position
             .prev
-            .map_or(most, |width| width.saturating_sub(1).min(most))
+            .map_or(3, |width| width.saturating_sub(1).min(3))
     }
 
     /// The shape of the HTML block that `node` is or ends in, through the last blocks of the
     /// containers in it, and whether a block quote holds it, which a line without `>` ends, blank or
     /// not. This is the one walk for what the end of a block leaves open: the blank lines an HTML
-    /// block of kinds 1–5 that no line closes would take (#191, #273), the line ending that
-    /// `ParseOptions::html_block_blank_lines` keeps in a block of kind 6 or 7 (#265), and the empty
-    /// line a block ends in, which the final line ending must not take.
+    /// block of kinds 1–5 that no line closes would take (#191, #273), a block of kind 6 or 7 that
+    /// `Constructs::html_block_blank_lines` continues over blank lines to code after it, and the
+    /// empty line a block ends in, which the final line ending must not take.
     pub(super) fn trailing_html<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -3315,21 +3327,28 @@ impl State<'_> {
     /// quote, is an HTML block that takes a blank line after it: one of kinds 1–5 that no line closes,
     /// as more of that block, which a line indented less than that item ends instead, as the parser
     /// reads it: `- <pre>\nx`, `- - <pre>\n  x` in an item (#191), and `1. <!--x\n2. a` between items
-    /// (#273); and, under `ParseOptions::html_block_blank_lines`, one of kind 6 or 7 that keeps its
-    /// blank lines, `1. <div>\n\n2. a`. So the join after it is a single line ending, and a list it
-    /// is in shows that it is loose only by another join.
+    /// (#273). So the join after it is a single line ending, and a list it is in shows that it is
+    /// loose only by another join.
+    /// Whether HTML block of `shape` is one of kind 6 or 7 that, under
+    /// `Constructs::html_block_blank_lines`, continues over blank lines to a line that starts HTML
+    /// (`block_parser::continues_html`).
+    pub(super) fn continues_over_blank_lines(&self, shape: HtmlBlockShape) -> bool {
+        shape.blank_terminated() && self.parse.constructs.html_block_blank_lines
+    }
+
     fn takes_blank_line<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {
         matches!(
             document.node(node).unwrap().kind,
             EventKind::Start(Tag::List { .. } | Tag::Item { .. } | Tag::FootnoteDefinition { .. })
         ) && self
             .trailing_html(document, node)
-            .is_some_and(|(shape, quoted)| (shape.unclosed || shape.keeps_line_ending) && !quoted)
+            .is_some_and(|(shape, quoted)| shape.unclosed && !quoted)
     }
 
     /// Whether code as a flow child of `parent` after flow child `before`, if any, needs a fence
-    /// whatever the options. After an HTML block that keeps its blank lines (#265), indented code
-    /// would continue it. Directly after a footnote definition, indented code would continue the
+    /// whatever the options. After an HTML block of kind 6 or 7, under
+    /// `Constructs::html_block_blank_lines`, indented code whose first line starts HTML would
+    /// continue it (`code_starts_html`). Directly after a footnote definition, indented code would continue the
     /// definition, which takes in indented lines after a blank line.
     ///
     /// In a list or item whose blocks are not joined by blank lines (`spread` is false: it records no
@@ -3345,14 +3364,19 @@ impl State<'_> {
         document: &Document<S>,
         parent: NodeId,
         before: Option<NodeId>,
+        code: NodeId,
         spread: bool,
     ) -> bool {
         before.is_some_and(|before| match document.node(before).unwrap().kind {
-            // The HTML block that `before` ends in would take indented lines after its blank lines,
-            // unless a block quote, which a blank line ends, holds it.
+            // The HTML block of kind 6 or 7 that `before` ends in would continue over the blank
+            // line to code indented after it whose first line starts HTML, unless a block quote,
+            // which a blank line ends, holds it.
             _ if self
                 .trailing_html(document, before)
-                .is_some_and(|(shape, quoted)| shape.keeps_line_ending && !quoted) =>
+                .is_some_and(|(shape, quoted)| {
+                    self.continues_over_blank_lines(shape) && !quoted
+                })
+                && code_starts_html(document, code, &self.parse) =>
             {
                 true
             }
@@ -3363,4 +3387,29 @@ impl State<'_> {
             _ => !spread && in_list(document, parent) && ends_in_paragraph(document, before),
         })
     }
+}
+
+/// Whether the first line of code block `code` that is not blank, written indented, would
+/// continue an HTML block of kind 6 or 7 before it over the blank line between them under
+/// `options` (`block_parser::continues_html`).
+fn code_starts_html<S: AsRef<str>>(
+    document: &Document<S>,
+    code: NodeId,
+    options: &ParseOptions,
+) -> bool {
+    let EventKind::CodeBlock { value, .. } = &document.node(code).unwrap().kind else {
+        unreachable!("only code is fenced");
+    };
+    value
+        .resolve(document.source())
+        .unwrap()
+        .split('\n')
+        .find(|line| !line.trim_matches([' ', '\t']).is_empty())
+        .is_some_and(|line| {
+            crate::block_parser::continues_html(
+                line.as_bytes(),
+                true,
+                options.constructs.html_tag_namespaces,
+            )
+        })
 }

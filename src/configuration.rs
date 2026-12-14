@@ -112,7 +112,6 @@ pub struct Constructs {
     /// let options = Options {
     ///     parse: ParseOptions {
     ///         constructs: Constructs { strikethrough: Strikethrough::SingleOrDouble, ..Constructs::default() },
-    ///         ..ParseOptions::default()
     ///     },
     ///     ..Options::default()
     /// };
@@ -168,6 +167,119 @@ pub struct Constructs {
     /// );
     /// ```
     pub inline_code_info: bool,
+    /// HTML blocks that continue across blank lines before more HTML.
+    ///
+    /// `CommonMark` ends an HTML block that starts with a block-level tag, such
+    /// as `<div>`, `<table>` or `<details>` (its kind 6), or with any other
+    /// complete tag alone on its line (kind 7), at the first blank line, and a
+    /// line indented four columns or more after it is indented code. HTML with
+    /// blank lines between nested elements, as agents and formatters often
+    /// write it, then falls apart: in
+    ///
+    /// ```html
+    /// <div class="card">
+    ///   <div class="body">
+    ///     <p>a</p>
+    ///
+    ///     <p>b</p>
+    ///   </div>
+    /// </div>
+    /// ```
+    ///
+    /// `    <p>b</p>` is indented code, and a `<table>` with a blank line
+    /// between its cells breaks the same way.
+    ///
+    /// The rule: HTML that starts a line after blank lines inside an HTML
+    /// block of kind 6 or 7 continues the block, at any indentation, and the
+    /// blank lines are part of it. A comment, `<pre>`, `<script>` or similar
+    /// (kinds 1–5) runs to its own end condition, as in `CommonMark`, over
+    /// blank lines in it, and the block goes on after it; one that no line
+    /// closes runs to the end of its container, as an unclosed one at the
+    /// margin does, where `CommonMark` would show it as indented code. Anything else after a blank
+    /// line, Markdown included, ends the block there, exactly as in
+    /// `CommonMark`.
+    ///
+    /// In detail: the line must continue every container the block is in. A
+    /// comment, `<pre>`, `<script>` or similar indented less than four
+    /// columns, counted as for indented code, with tabs to their true columns,
+    /// is a block of its own, as in `CommonMark`, so that a line of text
+    /// right after its end is Markdown: it continues the block only where
+    /// `CommonMark` would read indented code.
+    ///
+    /// The HTML so differs from `CommonMark`'s in three ways. HTML indented
+    /// four columns or more after a blank line in an HTML block stays HTML,
+    /// rather than becoming indented code. A line of kind 6 or 7 indented
+    /// less, which `CommonMark` reads as an HTML block of its own, joins the
+    /// block before it, which differs only by the blank line between them.
+    /// And a blank line kept inside a block, like one inside fenced code, does
+    /// not make a list loose. Text after a blank line is Markdown, as in
+    /// `CommonMark`, however far it is indented: text, not tags, indented four
+    /// columns or more is still indented code. GitHub's pattern of Markdown
+    /// inside `<details>` reads as it does in `CommonMark`.
+    ///
+    /// ```
+    /// use base_markdown::{to_html_with_options, CompileOptions, Options};
+    ///
+    /// let options = Options {
+    ///     compile: CompileOptions { allow_dangerous_html: true, ..CompileOptions::default() },
+    ///     ..Options::default()
+    /// };
+    /// let card = "<div class=\"card\">\n  <div class=\"body\">\n    <p>a</p>\n\n    <p>b</p>\n  </div>\n</div>";
+    /// // One HTML block, as written:
+    /// assert_eq!(to_html_with_options(card, &options), card);
+    /// // `CommonMark` reads `<p>b</p>` as indented code:
+    /// let commonmark = Options { parse: Options::commonmark().parse, compile: options.compile.clone() };
+    /// assert_eq!(
+    ///     to_html_with_options(card, &commonmark),
+    ///     "<div class=\"card\">\n  <div class=\"body\">\n    <p>a</p>\n<pre><code>&lt;p&gt;b&lt;/p&gt;\n</code></pre>\n  </div>\n</div>"
+    /// );
+    ///
+    /// // Markdown after a blank line is Markdown, as in `CommonMark`:
+    /// let details = "<details>\n<summary>More</summary>\n\n**bold**\n\n</details>";
+    /// let expected = "<details>\n<summary>More</summary>\n<p><strong>bold</strong></p>\n</details>";
+    /// assert_eq!(to_html_with_options(details, &options), expected);
+    /// assert_eq!(to_html_with_options(details, &commonmark), expected);
+    /// ```
+    ///
+    /// [`Constructs::default`] enables it, and [`Constructs::gfm`] and
+    /// [`Constructs::commonmark`] do not.
+    pub html_block_blank_lines: bool,
+    /// Namespace prefixes in HTML tag names, such as `<svg:circle/>`.
+    ///
+    /// A `CommonMark` tag name is an ASCII letter followed by ASCII letters,
+    /// digits and `-`, so `<svg:circle/>` and `</m:math>` are text. With this
+    /// extension a tag name may also be a prefix and a local name divided by
+    /// one `:`, each following that rule, in open and closing tags, in HTML
+    /// blocks and inline HTML. So `<svg:circle/>`, `</m:math>` and
+    /// `<a-b:c-d1>` are tags, and `<a::b>`, `<a:>`, `<:a>`, `<a:1>` and
+    /// `<a:b:c>` are not. A namespaced tag starts an HTML block only alone on
+    /// its line (kind 7), so it never interrupts a paragraph.
+    ///
+    /// No angle-bracket autolink is a namespaced tag, as a `tel:` or `sms:`
+    /// target starts with `+` or a digit, a host scheme needs `//` and
+    /// `mailto:` and `xmpp:` need `@`, so `<tel:1>` and
+    /// `<mailto:a@example.com>` are links under every preset.
+    ///
+    /// ```
+    /// use base_markdown::{to_html_with_options, CompileOptions, Options};
+    ///
+    /// let options = Options {
+    ///     compile: CompileOptions { allow_dangerous_html: true, ..CompileOptions::default() },
+    ///     ..Options::default()
+    /// };
+    /// assert_eq!(to_html_with_options("a <svg:circle/> b", &options), "<p>a <svg:circle/> b</p>");
+    /// assert_eq!(to_html_with_options("a <a:1> b", &options), "<p>a &lt;a:1&gt; b</p>");
+    /// // `CommonMark` reads the namespaced tag as text:
+    /// let commonmark = Options { parse: Options::commonmark().parse, compile: options.compile.clone() };
+    /// assert_eq!(
+    ///     to_html_with_options("a <svg:circle/> b", &commonmark),
+    ///     "<p>a &lt;svg:circle/&gt; b</p>"
+    /// );
+    /// ```
+    ///
+    /// [`Constructs::default`] enables it, and [`Constructs::gfm`] and
+    /// [`Constructs::commonmark`] do not.
+    pub html_tag_namespaces: bool,
     /// Table.
     ///
     /// ```markdown
@@ -191,7 +303,8 @@ pub struct Constructs {
 impl Default for Constructs {
     /// `CommonMark` with the extensions most documents expect: tables, task
     /// list items, footnotes, strikethrough with two tildes, literal
-    /// autolinks, frontmatter and inline code languages.
+    /// autolinks, frontmatter, inline code languages, and HTML blocks that
+    /// continue across blank lines before more HTML, with namespaced tag names.
     ///
     /// [`Options`] lists what each preset enables.
     fn default() -> Self {
@@ -199,6 +312,8 @@ impl Default for Constructs {
             frontmatter: true,
             strikethrough: Strikethrough::Double,
             inline_code_info: true,
+            html_block_blank_lines: true,
+            html_tag_namespaces: true,
             ..Self::gfm()
         }
     }
@@ -246,6 +361,8 @@ impl Constructs {
             footnote: false,
             strikethrough: Strikethrough::Off,
             inline_code_info: false,
+            html_block_blank_lines: false,
+            html_tag_namespaces: false,
             table: false,
             task_list_item: false,
         }
@@ -269,6 +386,8 @@ impl Constructs {
             footnote: true,
             strikethrough: Strikethrough::SingleOrDouble,
             inline_code_info: false,
+            html_block_blank_lines: false,
+            html_tag_namespaces: false,
             table: true,
             task_list_item: true,
             frontmatter: false,
@@ -755,6 +874,11 @@ pub struct CompileOptions {
     /// The tag filter is a naïve attempt at XSS protection.
     /// You should use a proper HTML sanitizing algorithm instead.
     ///
+    /// It filters a tag name with a namespace prefix by its local name, as
+    /// [`Constructs::html_tag_namespaces`] reads one, so `<h:script>` is
+    /// filtered like `<script>`, which GFM does not do: an XHTML document that
+    /// binds `h` to the XHTML namespace runs it as a script.
+    ///
     /// ## Examples
     ///
     /// ```
@@ -840,8 +964,8 @@ impl CompileOptions {
 
 /// Configuration that describes how to parse from markdown.
 ///
-/// Use [`Constructs`] to select extensions and the other fields to adjust how
-/// they are parsed. The `CommonMark` core is always enabled.
+/// Use [`Constructs`] to select extensions. The `CommonMark` core is always
+/// enabled.
 ///
 /// In most cases, you will want to use the default trait, or the `gfm` or
 /// `commonmark` method. [`Options`] lists what each preset enables.
@@ -867,7 +991,6 @@ impl CompileOptions {
 /// let gfm = ParseOptions::gfm();
 /// # }
 /// ```
-#[allow(clippy::struct_excessive_bools)]
 #[cfg_attr(
     feature = "serde",
     derive(serde::Serialize, serde::Deserialize),
@@ -883,37 +1006,23 @@ pub struct ParseOptions {
     /// // CommonMark with tables only.
     /// let options = ParseOptions {
     ///     constructs: Constructs { table: true, ..Constructs::commonmark() },
-    ///     ..ParseOptions::commonmark()
     /// };
     /// ```
     #[cfg_attr(feature = "serde", serde(default))]
     pub constructs: Constructs,
-
-    /// Whether indented type 6 and type 7 HTML blocks continue across blank lines when later content keeps a consistent indentation.
-    ///
-    /// This keeps indented HTML content together instead of ending the block at the first blank line. The default is `false`, which follows `CommonMark`'s blank-line rule.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub html_block_blank_lines: bool,
-
-    /// Whether `:` is allowed in HTML tag names for namespace prefixes such as `<svg:circle />`, in both block and inline HTML.
-    ///
-    /// The default is `false` to preserve `CommonMark` parsing of text such as `<m:abc>`.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub html_tag_namespaces: bool,
 }
 
 impl Default for ParseOptions {
     /// `CommonMark` with the extensions most documents expect: tables, task
     /// list items, footnotes, strikethrough with two tildes, literal
-    /// autolinks, frontmatter and inline code languages. Single-tilde
+    /// autolinks, frontmatter, inline code languages, and HTML blocks that
+    /// continue across blank lines before more HTML, with namespaced tag names. Single-tilde
     /// strikethrough is off.
     ///
     /// [`Options`] lists what each preset enables.
     fn default() -> Self {
         Self {
             constructs: Constructs::default(),
-            html_block_blank_lines: false,
-            html_tag_namespaces: false,
         }
     }
 }
@@ -921,15 +1030,13 @@ impl Default for ParseOptions {
 impl ParseOptions {
     /// `CommonMark`, with no extensions.
     ///
-    /// This is the default of earlier releases. Its options other than
-    /// `constructs` are those of [`ParseOptions::default`].
+    /// This is the default of earlier releases.
     ///
     /// Parsing differs from `CommonMark` in one deliberate way, which
     /// [`Options::commonmark`](crate::Options::commonmark) describes.
     pub fn commonmark() -> Self {
         Self {
             constructs: Constructs::commonmark(),
-            ..Self::default()
         }
     }
 
@@ -948,7 +1055,6 @@ impl ParseOptions {
     pub fn gfm() -> Self {
         Self {
             constructs: Constructs::gfm(),
-            ..Self::default()
         }
     }
 }
@@ -967,14 +1073,18 @@ impl ParseOptions {
 /// | `strikethrough` | `Double` | `SingleOrDouble` | `Off` |
 /// | `frontmatter` | yes | no | no |
 /// | `inline_code_info` | yes | no | no |
+/// | `html_block_blank_lines`, `html_tag_namespaces` | yes | no | no |
 /// | `CompileOptions::tagfilter` | no | yes | no |
 ///
 /// * [`Options::default`] is what most documents expect: `CommonMark` and
 ///   GFM's tables, task list items, footnotes, strikethrough and literal
-///   autolinks, with frontmatter and inline code languages. Single-tilde
-///   strikethrough is off, so prose such as `~5 min` stays text, and
-///   ``rust:`main()` `` is code in Rust, where GitHub and `CommonMark` read
-///   `rust:` as text.
+///   autolinks, with frontmatter, inline code languages and robust raw
+///   HTML. Single-tilde strikethrough is off, so prose such as `~5 min`
+///   stays text, and ``rust:`main()` `` is code in Rust, where GitHub and
+///   `CommonMark` read `rust:` as text. An HTML block continues across a
+///   blank line before more HTML, so indented HTML after it stays HTML where
+///   GitHub and `CommonMark` read indented code, and `<svg:circle/>` is a
+///   tag, where they read it as text.
 /// * [`Options::gfm`] is GitHub-flavored Markdown, which differs from GitHub
 ///   in the ways it lists.
 /// * [`Options::commonmark`] is strict `CommonMark`, which differs from the
@@ -1005,7 +1115,6 @@ impl ParseOptions {
 ///             strikethrough: Strikethrough::SingleOrDouble,
 ///             ..Constructs::default()
 ///         },
-///         ..ParseOptions::default()
 ///     },
 ///     ..Options::default()
 /// };

@@ -335,12 +335,16 @@ fn bare_host_links_end_at_a_backslash() {
     );
 }
 
+/// A namespaced tag's local name starts with a letter, and a phone target with `+` or a digit,
+/// so no phone autolink is a namespaced tag, in a paragraph or alone on a line.
 #[test]
-fn phone_autolinks_precede_namespaced_tags() {
+fn phone_autolinks_are_not_namespaced_tags() {
     let options = Options {
         parse: ParseOptions {
-            html_tag_namespaces: true,
-            ..ParseOptions::commonmark()
+            constructs: base_markdown::Constructs {
+                html_tag_namespaces: true,
+                ..base_markdown::Constructs::commonmark()
+            },
         },
         ..danger()
     };
@@ -351,7 +355,12 @@ fn phone_autolinks_precede_namespaced_tags() {
     );
     assert_eq!(
         to_html_with_options("<tel:1>", &options),
-        "<tel:1>",
-        "should still start an HTML block alone on a line"
+        "<p><a href=\"tel:1\">tel:1</a></p>",
+        "should read a phone link alone on a line as an autolink, not an HTML block"
+    );
+    assert_eq!(
+        to_html_with_options("<sms:+1>\n\n<tel:a>", &options),
+        "<p><a href=\"sms:+1\">sms:+1</a></p>\n<tel:a>",
+        "should read a namespaced tag whose local name is a letter as HTML"
     );
 }

@@ -577,7 +577,7 @@ impl State<'_> {
         let Some(first) = flow_children(document, node).next() else {
             return Some(QuotePlan::Spaces(0));
         };
-        let most = self.marker_spaces(document, position, false);
+        let most = State::marker_spaces(position, false);
         (0..=most)
             .map(QuotePlan::Spaces)
             .chain([QuotePlan::Alone])

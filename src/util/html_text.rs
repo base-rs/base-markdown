@@ -22,8 +22,14 @@ pub(crate) enum HtmlText {
     InstructionQuestion,
     CloseStart,
     CloseName,
+    /// After the `:` of a namespaced closing tag name, before its local name.
+    CloseLocalStart,
+    CloseLocalName,
     CloseSpace,
     Name,
+    /// After the `:` of a namespaced open tag name, before its local name.
+    LocalStart,
+    LocalName,
     Between,
     Attribute,
     AfterAttribute,
@@ -54,7 +60,11 @@ impl HtmlText {
     /// empty, which writes nothing, or exactly one inline HTML construct as the inline parser
     /// reads it, an open tag, a closing tag, a comment, a processing instruction, a declaration
     /// or CDATA, with nothing after it, in the form the parser stores. Namespace prefixes in tag
-    /// names are allowed when `namespaces`, as `ParseOptions::html_tag_namespaces` reads them.
+    /// names are allowed when `namespaces`, as `Constructs::html_tag_namespaces` reads them.
+    ///
+    /// No angle autolink is such a value under any options: a tag name holds no `@`, which an
+    /// email needs, and a namespaced one has a letter after its `:`, where a host scheme needs
+    /// `//` and a phone scheme `+` or a digit.
     pub fn is_inline(value: &str, namespaces: bool) -> bool {
         let bytes = value.as_bytes();
         match bytes.split_first() {
@@ -70,9 +80,10 @@ impl HtmlText {
     pub fn advance(&mut self, byte: u8, namespaces: bool) -> Option<bool> {
         use HtmlText::{
             AfterAttribute, AfterQuoted, Attribute, BeforeValue, Between, Cdata, CdataBracket,
-            CdataEnd, CdataOpen, CloseName, CloseSpace, CloseStart, Comment, CommentDash,
-            CommentEnd, CommentOpen, Declaration, DeclarationOpen, End, Instruction,
-            InstructionQuestion, Name, Open, Quoted, Unquoted,
+            CdataEnd, CdataOpen, CloseLocalName, CloseLocalStart, CloseName, CloseSpace,
+            CloseStart, Comment, CommentDash, CommentEnd, CommentOpen, Declaration,
+            DeclarationOpen, End, Instruction, InstructionQuestion, LocalName, LocalStart, Name,
+            Open, Quoted, Unquoted,
         };
         loop {
             *self = match *self {
@@ -134,14 +145,26 @@ impl HtmlText {
                     }
                     CloseName
                 }
-                Name | CloseName
-                    if byte.is_ascii_alphanumeric()
-                        || byte == b'-'
-                        || (namespaces && byte == b':') =>
+                // A tag name is a letter, then letters, digits and `-`. With `namespaces` it may
+                // also be a prefix and a local name of that form divided by one `:`.
+                Name | CloseName | LocalName | CloseLocalName
+                    if byte.is_ascii_alphanumeric() || byte == b'-' =>
                 {
                     *self
                 }
-                CloseName => {
+                Name if namespaces && byte == b':' => LocalStart,
+                CloseName if namespaces && byte == b':' => CloseLocalStart,
+                LocalStart | CloseLocalStart => {
+                    if !byte.is_ascii_alphabetic() {
+                        return None;
+                    }
+                    if matches!(self, LocalStart) {
+                        LocalName
+                    } else {
+                        CloseLocalName
+                    }
+                }
+                CloseName | CloseLocalName => {
                     *self = CloseSpace;
                     continue;
                 }
@@ -150,7 +173,7 @@ impl HtmlText {
                     b'>' => return Some(true),
                     _ => return None,
                 },
-                Name => {
+                Name | LocalName => {
                     if !matches!(byte, b' ' | b'\t' | b'\n' | b'/' | b'>') {
                         return None;
                     }

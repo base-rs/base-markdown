@@ -238,7 +238,6 @@ fn parses_inline_code_info_and_removes_its_prefix() {
                 inline_code_info: true,
                 ..Constructs::default()
             },
-            ..ParseOptions::default()
         },
         ..Options::default()
     };

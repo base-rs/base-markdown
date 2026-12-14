@@ -28,7 +28,7 @@ fn options(changes: &[&str]) -> ParseOptions {
             "autolink_literal" => constructs.autolink_literal = on,
             "footnote" => constructs.footnote = on,
             "table" => constructs.table = on,
-            "html_block_blank_lines" => options.html_block_blank_lines = on,
+            "html_block_blank_lines" => constructs.html_block_blank_lines = on,
             "inline_code_info" => constructs.inline_code_info = on,
             _ => panic!("unknown option {}", name),
         }
@@ -355,33 +355,23 @@ fn www_language_in_edited_trees() {
     }
 }
 
-/// With `ParseOptions::html_block_blank_lines`, an HTML block of kind 6 or 7 holds the blank
-/// lines after it, which are not written again (#265).
+/// With `Constructs::html_block_blank_lines`, an HTML block of kind 6 or 7 holds the blank
+/// lines before more HTML, which are written as they are, truly blank, but for a block quote's
+/// `>`.
 #[test]
 fn html_block_blank_lines() {
+    let on = &["html_block_blank_lines"][..];
     check(&[
-        (&["html_block_blank_lines"], "<div>\n\nx\n", "<div>\n\nx\n"),
+        (on, "<div>\n\nx\n", "<div>\n\nx\n"),
+        (on, "<div>\n\n<p>\n", "<div>\n\n<p>\n"),
+        (on, "<div>\n\n\n    <p>\n", "<div>\n\n\n    <p>\n"),
         (
-            &["html_block_blank_lines"],
-            "<div>\n\n\nx\n",
-            "<div>\n\n\nx\n",
+            on,
+            "- <div>\n\n      <p>\n- b\n",
+            "- <div>\n\n      <p>\n- b\n",
         ),
-        (
-            &["html_block_blank_lines"],
-            "- <div>\n\n  x\n",
-            "- <div>\n\n  x\n",
-        ),
-        (
-            &["html_block_blank_lines"],
-            "> <div>\n\n> x\n",
-            "> <div>\n\n> x\n",
-        ),
-        (
-            &["html_block_blank_lines"],
-            "> <div>\n>\n> y\n\n> x\n",
-            "> <div>\n>\n> y\n\n> x\n",
-        ),
-        (&["html_block_blank_lines"], "<div>\n", "<div>\n"),
+        (on, "> <div>\n>\n>     <p>\n", "> <div>\n>\n>     <p>\n"),
+        (on, "<div>\n", "<div>\n"),
     ]);
 }
 
@@ -453,8 +443,9 @@ fn attention_next_to_a_language() {
     }
 }
 
-/// Code after an HTML block that holds the blank lines after it is fenced, even where the options
-/// prefer indented code, as the block would take indented lines after its blank lines (#265).
+/// Code after an HTML block of kind 6 or 7 whose first line starts HTML is fenced, even where the
+/// options prefer indented code, as the block would continue over the blank line to it; other
+/// code stays indented.
 #[test]
 fn code_after_html_block_blank_lines() {
     let options = options(&["html_block_blank_lines"]);
@@ -462,14 +453,24 @@ fn code_after_html_block_blank_lines() {
         fences: false,
         ..MarkdownOptions::default()
     };
-    let mut document = Document::parse("<div>\n\n```\nx\n```\n", &options).unwrap();
-    document.normalize();
-    let output = base_markdown::to_markdown_with_options(&document, &markdown).unwrap();
-    assert_eq!(output, "<div>\n\n```\nx\n```\n");
-    assert!(matches!(
-        round_trip(document, &markdown, false),
-        Outcome::Pass
-    ));
+    for (source, written) in [
+        ("<div>\n\n```\n<p>\n```\n", "<div>\n\n```\n<p>\n```\n"),
+        (
+            "<div>\n\n```\n\n  <!-- c -->\n```\n",
+            "<div>\n\n```\n\n  <!-- c -->\n```\n",
+        ),
+        ("<div>\n\n```\nx\n```\n", "<div>\n\n    x\n"),
+        ("> <div>\n\n```\n<p>\n```\n", "> <div>\n\n    <p>\n"),
+    ] {
+        let mut document = Document::parse(source, &options).unwrap();
+        document.normalize();
+        let output = base_markdown::to_markdown_with_options(&document, &markdown).unwrap();
+        assert_eq!(output, written, "{:?}", source);
+        assert!(matches!(
+            round_trip(document, &markdown, false),
+            Outcome::Pass
+        ));
+    }
 }
 
 /// A list's bullet neither joins it to the list before nor makes a line of an item's indented
@@ -858,23 +859,76 @@ fn closing_sequence_before_a_language() {
     }
 }
 
-/// Under `html_block_blank_lines`, an HTML block of kind 6 or 7 takes the blocks after it with the
-/// blank line before them, so one that keeps a final line ending without a blank line, which
-/// only the end of the document gives, has no spelling before another block.
+/// Under `html_block_blank_lines`, an HTML block of kind 6 or 7 continues over the blank line
+/// before an HTML block of kind 6 or 7, so the parser never reads two such blocks in a row in a
+/// container, which an edit can put there, and they have no spelling. One of kinds 1–5, which
+/// starts its own block, can follow.
 #[test]
-fn html_block_line_ending_before_a_block() {
-    let mut document = Document::parse(
-        String::from("<div>\n"),
-        &options(&["html_block_blank_lines"]),
-    )
-    .unwrap();
-    let root = document.root();
-    let paragraph = document
-        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+fn html_block_before_an_html_block() {
+    for (second, written) in [("<p>", None), ("<!-- c -->", Some("<div>\n\n<!-- c -->\n"))] {
+        let mut document = Document::parse(
+            String::from("<div>\n"),
+            &options(&["html_block_blank_lines"]),
+        )
         .unwrap();
-    document
-        .append_child(paragraph, EventKind::Text(Text::Literal("a")))
-        .unwrap();
-    document.normalize();
-    assert!(unwritable(&document));
+        let root = document.root();
+        document
+            .append_child(
+                root,
+                EventKind::Html {
+                    value: Text::Literal(second),
+                    block: true,
+                },
+            )
+            .unwrap();
+        document.normalize();
+        match written {
+            None => assert!(unwritable(&document)),
+            Some(written) => assert_eq!(to_markdown(&document).unwrap(), written),
+        }
+    }
+}
+
+/// Under `html_block_blank_lines`, a block of kinds 1–5 that continues an HTML block of kind 6
+/// or 7, which an edit leaves unclosed before a block in its container, is closed as one of its
+/// own is (#191), after which the block of kind 6 or 7 ends at the blank line before that block.
+#[test]
+fn continued_html_left_unclosed_is_closed() {
+    for (value, after, written) in [
+        (
+            "<div>\n\n    <!--\n    a",
+            EventKind::Rule,
+            "<div>\n\n    <!--\n    a\n-->\n\n***\n",
+        ),
+        (
+            "<div>\n\n    <pre>\n\n",
+            EventKind::Html {
+                value: Text::Literal("<p>"),
+                block: true,
+            },
+            "",
+        ),
+        (
+            "<div>\n\n    <PRE x>\n\n",
+            EventKind::Rule,
+            "<div>\n\n    <PRE x>\n\n</PRE>\n\n***\n",
+        ),
+    ] {
+        let mut document =
+            Document::parse(String::from(value), &options(&["html_block_blank_lines"])).unwrap();
+        let root = document.root();
+        document.append_child(root, after).unwrap();
+        assert!(!document.is_normalized());
+        document.normalize();
+        if written.is_empty() {
+            // Closed, the block of kind 6 or 7 would continue over the blank line to the next.
+            assert!(unwritable(&document));
+            continue;
+        }
+        assert_eq!(to_markdown(&document).unwrap(), written);
+        assert!(matches!(
+            round_trip(document, &MarkdownOptions::default(), false),
+            Outcome::Pass
+        ));
+    }
 }

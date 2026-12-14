@@ -11,10 +11,14 @@ fn constructs_presets_enable_their_extensions() {
     assert!(!commonmark.frontmatter);
     assert_eq!(commonmark.strikethrough, Strikethrough::Off);
     assert!(!commonmark.inline_code_info);
+    assert!(!commonmark.html_block_blank_lines);
+    assert!(!commonmark.html_tag_namespaces);
     let gfm = Constructs::gfm();
     assert!(gfm.autolink_literal);
     assert!(!gfm.frontmatter);
     assert!(!gfm.inline_code_info);
+    assert!(!gfm.html_block_blank_lines);
+    assert!(!gfm.html_tag_namespaces);
     let default = Constructs::default();
     assert_eq!(
         default,
@@ -22,6 +26,8 @@ fn constructs_presets_enable_their_extensions() {
             frontmatter: true,
             strikethrough: Strikethrough::Double,
             inline_code_info: true,
+            html_block_blank_lines: true,
+            html_tag_namespaces: true,
             ..Constructs::gfm()
         }
     );
@@ -34,21 +40,11 @@ fn parse_presets_and_debug_retain_markdown_options() {
     assert_eq!(default.constructs.strikethrough, Strikethrough::Double);
     let commonmark = ParseOptions::commonmark();
     assert_eq!(commonmark.constructs, Constructs::commonmark());
-    // Only the constructs differ.
-    assert_eq!(
-        format!("{commonmark:?}"),
-        format!(
-            "{:?}",
-            ParseOptions {
-                constructs: Constructs::commonmark(),
-                ..ParseOptions::default()
-            }
-        )
-    );
     let gfm = ParseOptions::gfm();
     assert_eq!(gfm.constructs, Constructs::gfm());
     assert_eq!(gfm.constructs.strikethrough, Strikethrough::SingleOrDouble);
     assert!(format!("{commonmark:?}").contains("html_tag_namespaces: false"));
+    assert!(format!("{default:?}").contains("html_block_blank_lines: true"));
 }
 
 #[test]

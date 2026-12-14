@@ -114,6 +114,9 @@ struct Recorder {
     line: usize,
     clean: bool,
     interrupted: bool,
+    /// Whether an HTML block of kind 6 or 7 ended before blank lines that end the source, which
+    /// a line appended later can continue it over (`html_continuation`), so they settle nothing.
+    pending: bool,
 }
 
 /// A document-level block and the line where its preparation began.
@@ -483,7 +486,7 @@ impl Builder<'_> {
         let at = start + line.bytes_scanned();
         if let Some(length) = scan_blank_line(&bytes[at..]) {
             if let Some(recorder) = &mut self.recorder {
-                recorder.outline.closed = self.open.len() == 1;
+                recorder.outline.closed = self.open.len() == 1 && !recorder.pending;
             }
             let parent = *self.open.last().unwrap();
             match &mut self.blocks.nodes[parent].body {
@@ -501,9 +504,11 @@ impl Builder<'_> {
             return self.indented(at, line.remaining_space());
         }
         if bytes[at] == b'<' {
-            if let Some(html) =
-                html::Html::start(&bytes[at..], self.options.html_tag_namespaces, true)
-            {
+            if let Some(html) = html::Html::start(
+                &bytes[at..],
+                self.options.constructs.html_tag_namespaces,
+                true,
+            ) {
                 self.finish_list(start);
                 // The block keeps its line from where its containers end, as cmark does, with
                 // what is left of a tab they took part of as spaces.
@@ -609,7 +614,7 @@ impl Builder<'_> {
                         && bytes.get(content) == Some(&b'<')
                         && html::Html::start(
                             &bytes[content..],
-                            self.options.html_tag_namespaces,
+                            self.options.constructs.html_tag_namespaces,
                             true,
                         )
                         .is_some()
@@ -841,8 +846,12 @@ impl Builder<'_> {
             let content = at + line.bytes_scanned();
             if self.interrupts(&bytes[content..], false)
                 || bytes.get(content) == Some(&b'<')
-                    && html::Html::start(&bytes[content..], self.options.html_tag_namespaces, true)
-                        .is_some()
+                    && html::Html::start(
+                        &bytes[content..],
+                        self.options.constructs.html_tag_namespaces,
+                        true,
+                    )
+                    .is_some()
             {
                 break;
             }
@@ -867,64 +876,53 @@ impl Builder<'_> {
         self.append(start, start, Body::Html(start));
         self.push();
         let bytes = self.source.as_bytes();
-        let retain_blanks = kind.blank_terminated() && self.options.html_block_blank_lines;
-        let mut minimum_indent = 0;
         let mut at = start + usize::from(spaces > 0);
+        // The kind whose end condition the block waits for: its own, or that of a block of kinds
+        // 1–5 that continues a block of kind 6 or 7 over blank lines, until a line closes it.
+        let mut awaited = kind;
         loop {
             let next = at + scan_nextline(&bytes[at..]);
-            if retain_blanks {
-                let mut indent = LineStart::new(&bytes[at..]);
-                indent.scan_all_space();
-                // Widths are those of the line as the value stores it, which `html_block_value`
-                // measures the same way.
-                let width = spaces + indentation_width(&bytes[at..], spaces);
-                if !indent.is_at_eol()
-                    && width > 0
-                    && (minimum_indent == 0 || width < minimum_indent)
-                {
-                    minimum_indent = width;
-                }
-            }
             self.fragment(at, next, spaces);
-            let closed = kind.closed(&bytes[at..next]);
+            let mut closed = awaited.closed(&bytes[at..next]);
+            if closed && awaited != kind {
+                // The block of kinds 1–5 ends, and the block of kind 6 or 7 goes on.
+                awaited = kind;
+                closed = false;
+            }
             let mut line = LineStart::new(&bytes[next..]);
             let continued = self.containers(&mut line) == self.open.len();
             let content = next + line.bytes_scanned();
             if closed || next == bytes.len() || !continued {
-                return self.finish_html(next, retain_blanks);
+                return self.finish_html(next);
             }
-            if kind.blank_terminated() && scan_blank_line(&bytes[content..]).is_some() {
-                if !retain_blanks {
-                    return self.finish_html(next, false);
-                }
+            if awaited.blank_terminated() && scan_blank_line(&bytes[content..]).is_some() {
+                // `Constructs::html_block_blank_lines` continues the block over the blank
+                // lines before a line that starts HTML (`html_continuation`).
+                let Some((after, continuing)) = self
+                    .options
+                    .constructs
+                    .html_block_blank_lines
+                    .then(|| self.html_continuation(next))
+                    .flatten()
+                else {
+                    return self.finish_html(next);
+                };
                 let mut blank = next;
-                let mut prefix = line;
-                loop {
+                while blank < after {
+                    let mut prefix = LineStart::new(&bytes[blank..]);
+                    self.containers(&mut prefix);
                     let begin = blank + prefix.bytes_scanned();
                     let end = begin + scan_nextline(&bytes[begin..]);
                     self.fragment(begin, end, prefix.remaining_space());
-                    if end == bytes.len() {
-                        return self.finish_html(end, true);
-                    }
-                    prefix = LineStart::new(&bytes[end..]);
-                    if self.containers(&mut prefix) != self.open.len() {
-                        return self.finish_html(end, true);
-                    }
-                    let begin = end + prefix.bytes_scanned();
-                    let mut indentation = prefix.clone();
-                    indentation.scan_all_space();
-                    if !indentation.is_at_eol() {
-                        // The line keeps what is left of a tab its containers took part of.
-                        let width = prefix.remaining_space()
-                            + indentation_width(&bytes[begin..], prefix.remaining_space());
-                        if width == 0 || (minimum_indent > 0 && width < minimum_indent) {
-                            return self.finish_html(end, true);
-                        }
-                        at = begin;
-                        spaces = prefix.remaining_space();
-                        break;
-                    }
                     blank = end;
+                }
+                line = LineStart::new(&bytes[after..]);
+                self.containers(&mut line);
+                // The line keeps what is left of a tab its containers took part of.
+                at = after + line.bytes_scanned();
+                spaces = line.remaining_space();
+                if !continuing.blank_terminated() {
+                    awaited = continuing;
                 }
             } else {
                 // The line keeps what is left of a tab its containers took part of (#274).
@@ -933,12 +931,48 @@ impl Builder<'_> {
             }
         }
     }
-    fn finish_html(&mut self, next: usize, retain_ending: bool) -> usize {
+    /// Where the line after the blank lines that start at `blank` starts, and the kind of HTML
+    /// block it starts, when an HTML block of kind 6 or 7 before them continues over them to it,
+    /// under `Constructs::html_block_blank_lines`: the line continues every container and, after
+    /// all the spaces and tabs at its start, starts an HTML block of kind 6 or 7, or of kinds 1–5
+    /// when they span four columns or more from where its containers end, where it would
+    /// otherwise be indented code (`continuing_html`). A line that starts one of kinds 1–5 with
+    /// less starts its own block, as in `CommonMark`. The block ends before blank lines that the
+    /// end of a container or of the source follows; at the end of the source, the outline is
+    /// left open, as a line appended later decides.
+    fn html_continuation(&mut self, mut blank: usize) -> Option<(usize, html::Html)> {
+        let bytes = self.source.as_bytes();
+        loop {
+            let mut prefix = LineStart::new(&bytes[blank..]);
+            if self.containers(&mut prefix) != self.open.len() {
+                return None;
+            }
+            let content = blank + prefix.bytes_scanned();
+            if scan_blank_line(&bytes[content..]).is_none() {
+                // Four columns from where the containers end, as indented code takes them, with
+                // what is left of a tab they took part of and tabs to their true columns.
+                let wide = prefix.scan_space(4);
+                return continuing_html(
+                    &bytes[content..],
+                    wide,
+                    self.options.constructs.html_tag_namespaces,
+                )
+                .map(|kind| (blank, kind));
+            }
+            let end = content + scan_nextline(&bytes[content..]);
+            if end == bytes.len() {
+                if let Some(recorder) = &mut self.recorder {
+                    recorder.pending = true;
+                }
+                return None;
+            }
+            blank = end;
+        }
+    }
+    fn finish_html(&mut self, next: usize) -> usize {
         let last = &mut self.blocks.nodes[self.current];
         let bytes = self.source.as_bytes();
-        if !retain_ending {
-            last.end = terminal_ending_start(bytes, last.end);
-        }
+        last.end = terminal_ending_start(bytes, last.end);
         let end = last.end;
         self.pop(next);
         self.blocks.nodes[self.current].body = Body::Html(end);
@@ -1177,9 +1211,9 @@ pub(crate) fn starts_table(header: &str, delimiter: &str) -> bool {
 /// of its first line is blank (kind 7), so that a line ending written as a character reference
 /// keeps it from starting one.
 ///
-/// Namespaced tag names are recognized with `ParseOptions::html_tag_namespaces`.
+/// Namespaced tag names are recognized with `Constructs::html_tag_namespaces`.
 pub(crate) fn complete_tag_starts_html_block(bytes: &[u8], options: &ParseOptions) -> bool {
-    let namespaces = options.html_tag_namespaces;
+    let namespaces = options.constructs.html_tag_namespaces;
     bytes.first() == Some(&b'<')
         && html::Html::start(bytes, namespaces, false).is_none()
         && html::Html::start(bytes, namespaces, true).is_some()
@@ -1191,24 +1225,21 @@ pub(crate) fn html_interrupts_paragraph(bytes: &[u8]) -> bool {
 }
 
 /// What the writer and the checks of a value read from the value of an HTML block under some
-/// options: its kind, how it ends and the columns its first line can start at.
+/// options: how it starts and ends, and the columns its lines can start at.
 #[derive(Clone, Copy)]
-#[allow(clippy::struct_excessive_bools)]
 pub(crate) struct HtmlBlockShape {
+    /// The kind whose end condition the block waits for at its end: its own, or, under
+    /// `Constructs::html_block_blank_lines`, that of a block of kinds 1–5 that continues it.
+    awaited: html::Html,
+    /// Where the line that starts `awaited` starts in the value.
+    awaited_at: usize,
+    /// The kind its first line starts.
     kind: html::Html,
-    /// Whether it is of kind 6 or 7, which ends only at a blank line.
-    pub(crate) blank_terminated: bool,
-    /// Whether it is of kinds 1–5 and its last line does not close it, so that it takes every
-    /// line after it in its container, blank or not, until one does.
+    /// Whether it waits for the end condition of kinds 1–5 that its last line does not hold, so
+    /// that it takes every line after it in its container, blank or not, until one does.
     pub(crate) unclosed: bool,
-    /// Whether it ends with the line ending of its last line, which
-    /// `ParseOptions::html_block_blank_lines` keeps in a block of kind 6 or 7, after the blank
-    /// lines it takes, those that every container continues over before a line that does not
-    /// continue it. The writer writes the value without that line ending, which the line ending
-    /// after the block gives back (#265).
-    pub(crate) keeps_line_ending: bool,
-    /// Whether it ends in an empty line whose line ending is not in it: one of kinds 1–5 that
-    /// ends in a blank line it took.
+    /// Whether it ends in an empty line whose line ending is not in it, which it took waiting
+    /// for the end condition of kinds 1–5.
     pub(crate) ends_in_empty_line: bool,
     /// The content columns, by their remainder mod 4 as bits, at which the indentation of its
     /// first line is at most three columns wide, so that it starts an HTML block there rather
@@ -1216,55 +1247,103 @@ pub(crate) struct HtmlBlockShape {
     /// and only some where it holds a tab, which
     /// reaches the next multiple of four.
     pub(crate) residues: u8,
-    /// Under `ParseOptions::html_block_blank_lines`, for one of kind 6 or 7, the least
-    /// indentation of a line after blank lines that continues it: one column, and the least
-    /// positive indentation of its lines (`html_block_value`).
-    pub(crate) continued_from: Option<usize>,
+    /// The content columns, by their remainder mod 4 as bits, at which its other lines read as
+    /// they do in it: where each line after blank lines that starts a block of kinds 1–5 is
+    /// indented four columns or more, so that it continues the block (`continuing_html`).
+    pub(crate) rest_residues: u8,
+    /// Whether the lines read as one block at some columns, `read_html_block`.
+    valid: bool,
 }
 
 impl HtmlBlockShape {
     /// The shape of an HTML block whose value is `value` under `options`, or `None` where its
     /// first line, after its indentation, starts no HTML block, which only a hand-built value
-    /// does. Namespace prefixes start a block of kind 7 under `ParseOptions::html_tag_namespaces`.
+    /// does. Namespace prefixes start a block of kind 7 under `Constructs::html_tag_namespaces`.
+    ///
+    /// Its lines are read as the block parser reads them (`Builder::html`): a block of kinds
+    /// 1–5 waits for the line that holds its end condition, which ends it, so no line before
+    /// its last holds it, and one that no line closes takes every line to the end of its
+    /// container, blank or not, so its last line may be blank. A block of kind 6 or 7 ends before
+    /// a blank line, so it holds none, but under `Constructs::html_block_blank_lines`, which
+    /// continues it over a run of blank lines before a line that starts HTML
+    /// (`continuing_html`), so it never ends in one; one of kinds 1–5 that so continues it
+    /// waits for the line that holds its end condition, and blank lines before it are its
+    /// content.
     pub(crate) fn of(value: &str, options: &ParseOptions) -> Option<Self> {
         let bytes = value.as_bytes();
+        let namespaces = options.constructs.html_tag_namespaces;
         let indent = bytes
             .iter()
             .take_while(|&&byte| matches!(byte, b' ' | b'\t'))
             .count();
-        let html = &bytes[indent..];
-        if html.first() != Some(&b'<') {
+        if bytes.get(indent) != Some(&b'<') {
             return None;
         }
-        let kind = html::Html::start(html, options.html_tag_namespaces, true)?;
-        let last = memchr::memrchr(b'\n', html).map_or(0, |at| at + 1);
-        let blank_terminated = kind.blank_terminated();
-        let residues = (0..4).fold(0, |residues, column| {
-            if indentation_width(&bytes[..indent], column) <= 3 {
-                residues | 1 << column
-            } else {
-                residues
-            }
-        });
-        Some(Self {
+        let kind = html::Html::start(&bytes[indent..], namespaces, true)?;
+        let mut shape = Self {
+            awaited: kind,
+            awaited_at: 0,
             kind,
-            blank_terminated,
-            unclosed: !blank_terminated && !kind.closed(&html[last..]),
-            keeps_line_ending: blank_terminated
-                && options.html_block_blank_lines
-                && value.ends_with('\n'),
-            ends_in_empty_line: !blank_terminated && value.ends_with('\n'),
-            residues,
-            continued_from: (blank_terminated && options.html_block_blank_lines).then(|| {
-                bytes
-                    .split(|&byte| byte == b'\n')
-                    .filter(|line| !line.iter().all(|byte| matches!(byte, b' ' | b'\t')))
-                    .map(|line| indentation_width(line, 0))
-                    .filter(|&width| width > 0)
-                    .min()
-                    .unwrap_or(1)
-            }),
-        })
+            unclosed: false,
+            ends_in_empty_line: false,
+            residues: columns(|column| indentation_width(&bytes[..indent], column) <= 3),
+            rest_residues: 0b1111,
+            valid: true,
+        };
+        let mut at = 0;
+        let mut after_blank = false;
+        let mut closed = false;
+        for line in value.split('\n') {
+            let blank = line.bytes().all(|byte| matches!(byte, b' ' | b'\t'));
+            if at > 0 && shape.blank_terminated() {
+                if blank {
+                    // A blank line ends the block, unless the option continues it over the
+                    // blank lines to a line that starts HTML.
+                    shape.valid &= options.constructs.html_block_blank_lines;
+                } else if after_blank {
+                    let wide = |column| indentation_width(line.as_bytes(), column) >= 4;
+                    match html_start(line.as_bytes(), namespaces) {
+                        Some(continuing) if continuing.blank_terminated() => {}
+                        Some(continuing) => {
+                            // The block of kinds 1–5 continues it where it is indented four
+                            // columns or more, and is waited for.
+                            shape.rest_residues &= columns(wide);
+                            shape.awaited = continuing;
+                            shape.awaited_at = at;
+                        }
+                        None => shape.valid = false,
+                    }
+                }
+            }
+            // A line that holds the end condition of kinds 1–5 ends the block, unless the block
+            // waited for continues one of kind 6 or 7, which goes on after it.
+            closed = shape.awaited.closed(line.as_bytes());
+            if closed && shape.awaited != kind {
+                shape.awaited = kind;
+                closed = false;
+            }
+            at += line.len() + 1;
+            shape.valid &= !closed || at > value.len();
+            after_blank = blank;
+        }
+        // A block of kind 6 or 7 never ends in a blank line, which ends it.
+        let blank_terminated = shape.blank_terminated();
+        shape.valid &= !(blank_terminated && after_blank);
+        shape.unclosed = !blank_terminated && !closed;
+        shape.ends_in_empty_line = !blank_terminated && value.ends_with('\n');
+        Some(shape)
+    }
+
+    /// Whether its first line starts a block of kind 6 or 7, which such a block before it
+    /// continues over a blank line under `Constructs::html_block_blank_lines`.
+    pub(crate) fn starts_blank_terminated(self) -> bool {
+        self.kind.blank_terminated()
+    }
+
+    /// Whether it ends only at a blank line: it is of kind 6 or 7, and no block of kinds 1–5
+    /// that continues it is left open.
+    pub(crate) fn blank_terminated(self) -> bool {
+        self.awaited.blank_terminated()
     }
 
     /// The options under which a renderer, which has none, reads a value: those that read the
@@ -1272,23 +1351,37 @@ impl HtmlBlockShape {
     /// and 7.
     pub(crate) fn any_options() -> ParseOptions {
         ParseOptions {
-            html_tag_namespaces: true,
-            html_block_blank_lines: true,
-            ..ParseOptions::default()
+            constructs: crate::Constructs {
+                html_tag_namespaces: true,
+                html_block_blank_lines: true,
+                ..crate::Constructs::default()
+            },
         }
     }
 
-    /// Whether the block's first line starts an HTML block at content column `column`.
-    pub(crate) fn fits(self, column: usize) -> bool {
-        self.residues & 1 << (column % 4) != 0
+    /// Whether the block's first line starts an HTML block at content column `first`, and its
+    /// other lines read as they do in it at content column `rest`.
+    pub(crate) fn fits(self, first: usize, rest: usize) -> bool {
+        self.residues & 1 << (first % 4) != 0 && self.rest_residues & 1 << (rest % 4) != 0
     }
 
-    /// Whether the line after the block can start another block: it is of kinds 1–5 and its last
-    /// line holds its end condition. One of kind 6 or 7 ends only at a blank line, and one of
-    /// kinds 1–5 that its last line does not close takes the lines after it until one does.
+    /// Whether the line after the block can start another block: it waits for no end condition
+    /// that its last line does not hold, and is not of kind 6 or 7, which ends only at a blank
+    /// line.
     pub(crate) fn ends_on_last_line(self) -> bool {
-        !self.blank_terminated && !self.unclosed
+        !self.blank_terminated() && !self.unclosed
     }
+}
+
+/// The remainders mod 4, as bits, of the columns where `fits`.
+fn columns(fits: impl Fn(usize) -> bool) -> u8 {
+    (0..4).fold(0, |residues, column| {
+        if fits(column) {
+            residues | 1 << column
+        } else {
+            residues
+        }
+    })
 }
 
 /// The end condition that closes an HTML block whose value is `value`, when it is one of kinds
@@ -1301,7 +1394,8 @@ pub(crate) fn html_block_end(value: &str) -> Option<alloc::string::String> {
     if !shape.unclosed {
         return None;
     }
-    Some(match shape.kind {
+    let value = &value[shape.awaited_at..];
+    Some(match shape.awaited {
         html::Html::Comment => "-->".into(),
         html::Html::Instruction => "?>".into(),
         html::Html::Declaration => ">".into(),
@@ -1334,17 +1428,10 @@ pub(crate) fn indentation_width(bytes: &[u8], column: usize) -> usize {
 ///
 /// It starts with the indentation the parser keeps before a block, from where its containers end,
 /// which is at most three columns wide at some content column, as `HtmlBlockShape::residues`
-/// says. HTML that starts a block follows, then the
-/// lines the block takes, with no line ending after the last. A block of kinds 1–5 ends at the
-/// first line that holds its end condition, so no line before its last holds it; one that no line
-/// closes takes every line to the end of its container, blank or not, so its last line may be
-/// blank. A block of kind 6 or 7 ends before a blank line, so it holds none, except under
-/// `ParseOptions::html_block_blank_lines`, which continues it: a run of blank lines before a line
-/// indented by at least one column, and by at least the least positive indentation of the lines
-/// before it that are not blank, or at its end, which that option keeps with the line ending
-/// after it. Namespace prefixes in tag names start a block of kind 7 under
-/// `ParseOptions::html_tag_namespaces`. Without `options`, each of these is read as some options
-/// read it, `HtmlBlockShape::any_options`.
+/// says. HTML that starts a block follows, then the lines the block takes, with no line ending
+/// after the last, as `HtmlBlockShape::of` reads them, which read as they do in it at some
+/// content column (`HtmlBlockShape::rest_residues`). Without `options`, each of these is read as
+/// some options read it, `HtmlBlockShape::any_options`.
 pub(crate) fn html_block_value(value: &str, options: Option<&ParseOptions>) -> bool {
     let any;
     let options = if let Some(options) = options {
@@ -1353,38 +1440,38 @@ pub(crate) fn html_block_value(value: &str, options: Option<&ParseOptions>) -> b
         any = HtmlBlockShape::any_options();
         &any
     };
-    let Some(shape) = HtmlBlockShape::of(value, options) else {
-        return false;
-    };
-    if shape.residues == 0 {
-        return false;
+    HtmlBlockShape::of(value, options)
+        .is_some_and(|shape| shape.valid && shape.residues != 0 && shape.rest_residues != 0)
+}
+
+/// The kind of HTML block that `line`, which is not blank, from where its containers end,
+/// starts after all its spaces and tabs, if any.
+fn html_start(line: &[u8], namespaces: bool) -> Option<html::Html> {
+    let text = line
+        .iter()
+        .position(|&byte| !matches!(byte, b' ' | b'\t'))
+        .expect("the line is not blank");
+    if line[text] != b'<' {
+        return None;
     }
-    let mut lines = value.as_bytes().split(|&byte| byte == b'\n').peekable();
-    let mut blank = false;
-    let mut minimum_indent = 0;
-    while let Some(line) = lines.next() {
-        let after_blank = blank;
-        blank = line.iter().all(|byte| matches!(byte, b' ' | b'\t'));
-        let last = lines.peek().is_none();
-        if shape.blank_terminated {
-            if blank {
-                if !options.html_block_blank_lines {
-                    return false;
-                }
-                continue;
-            }
-            let width = indentation_width(line, 0);
-            if after_blank && (width == 0 || width < minimum_indent) {
-                return false;
-            }
-            if width > 0 && (minimum_indent == 0 || width < minimum_indent) {
-                minimum_indent = width;
-            }
-        } else if !last && shape.kind.closed(line) {
-            return false;
-        }
-    }
-    true
+    html::Html::start(&line[text..], namespaces, true)
+}
+
+/// The kind of HTML block that `line`, which is not blank, from where its containers end, starts
+/// when it continues an HTML block of kind 6 or 7 after blank lines under
+/// `Constructs::html_block_blank_lines`, its indentation `wide` when it spans four columns or
+/// more: after all its spaces and tabs, one of kind 6 or 7, or of kinds 1–5 where it is `wide`,
+/// where it would otherwise be indented code. One of kinds 1–5 indented less starts a block of
+/// its own, as in `CommonMark`, as after the line that closes it a line of text would continue
+/// the block it continued.
+fn continuing_html(line: &[u8], wide: bool, namespaces: bool) -> Option<html::Html> {
+    html_start(line, namespaces).filter(|kind| kind.blank_terminated() || wide)
+}
+
+/// Whether `line` continues an HTML block of kind 6 or 7 after blank lines
+/// (`continuing_html`).
+pub(crate) fn continues_html(line: &[u8], wide: bool, namespaces: bool) -> bool {
+    continuing_html(line, wide, namespaces).is_some()
 }
 
 pub(crate) fn footnote_prefix(bytes: &[u8], start: usize) -> Option<(Range<usize>, usize)> {
@@ -1411,7 +1498,9 @@ fn interrupts(options: &ParseOptions, bytes: &[u8], current_container: bool) -> 
     let constructs = &options.constructs;
     match bytes.first().copied() {
         None | Some(b'\r' | b'\n' | b'>') => true,
-        Some(b'<') => html::Html::start(bytes, options.html_tag_namespaces, false).is_some(),
+        Some(b'<') => {
+            html::Html::start(bytes, options.constructs.html_tag_namespaces, false).is_some()
+        }
         Some(b'[') => constructs.footnote && footnote_prefix(bytes, 0).is_some(),
         Some(b'#') => scan_atx_heading(bytes).is_some(),
         Some(b'`' | b'~') => scan_code_fence(bytes).is_some(),

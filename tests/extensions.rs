@@ -50,10 +50,7 @@ fn syntax_extensions_can_be_enabled_without_a_preset() {
         ),
     ] {
         let options = Options {
-            parse: ParseOptions {
-                constructs,
-                ..ParseOptions::commonmark()
-            },
+            parse: ParseOptions { constructs },
             ..Options::commonmark()
         };
         let actual = to_html_with_options(source, &options);

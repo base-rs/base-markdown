@@ -24,12 +24,14 @@ const SAMPLES: usize = 3000;
 
 type Generator = fn(&mut Random) -> String;
 
-const CORPORA: [(&str, u64, Generator); 5] = [
+const CORPORA: [(&str, u64, Generator); 7] = [
     ("realistic", 1, corpus::realistic),
     ("soup", 2, corpus::soup),
     ("edge", 3, corpus::edge),
     ("strike", 4, corpus::strike),
     ("blocky", 5, corpus::blocky),
+    ("html", 6, corpus::html),
+    ("html blocks", 7, corpus::html_blocks),
 ];
 
 /// Each input of each corpus.
@@ -44,6 +46,17 @@ fn each_input(mut check: impl FnMut(&str, &str)) {
 
 fn parse(source: &str) -> Document<&str> {
     Document::parse(source, &ParseOptions::default()).unwrap()
+}
+
+/// The default options, but with HTML blocks that end at a blank line, as `CommonMark` reads
+/// them, for the tests that check what is written both ways.
+fn blank_line_html_blocks() -> ParseOptions {
+    ParseOptions {
+        constructs: Constructs {
+            html_block_blank_lines: false,
+            ..Constructs::default()
+        },
+    }
 }
 
 fn html<S: AsRef<str>>(document: &Document<S>) -> String {
@@ -314,8 +327,10 @@ fn clause_1_2_inline_html_is_one_construct() {
     ];
     // Namespaced tag names are read with `html_tag_namespaces`.
     let options = ParseOptions {
-        html_tag_namespaces: true,
-        ..ParseOptions::default()
+        constructs: Constructs {
+            html_tag_namespaces: true,
+            ..Constructs::default()
+        },
     };
     let mut document = Document::parse("[r] <b>\n\n[r]: /u\n", &options).unwrap();
     let root = document.root();
@@ -540,30 +555,30 @@ fn clause_1_2_html_block_values_keep_what_the_parser_reads() {
             vec![" \t<div>"],
             "<ul>\n<li>\n<p>a</p>\n \t<div>\n</li>\n</ul>",
         ),
-        // A line after blank lines keeps what is left of a tab its containers took part of.
+        // A line after blank lines that continues the block keeps what is left of a tab its
+        // containers took part of.
         (
-            "- <div>\n\n\tb",
+            "- <div>\n\n\t<b>",
             true,
-            vec!["<div>\n\n  b"],
-            "<ul>\n<li>\n<div>\n\n  b\n</li>\n</ul>",
+            vec!["<div>\n\n  <b>"],
+            "<ul>\n<li>\n<div>\n\n  <b>\n</li>\n</ul>",
         ),
         (
-            "> <div>\n>\n>\tb",
+            "> <div>\n>\n>\t<b>",
             true,
-            vec!["<div>\n\n  b"],
-            "<blockquote>\n<div>\n\n  b\n</blockquote>",
+            vec!["<div>\n\n  <b>"],
+            "<blockquote>\n<div>\n\n  <b>\n</blockquote>",
         ),
-        // A line after blank lines indented less than the least indented line before them ends
-        // the block.
+        // Text after blank lines ends the block before them, as in `CommonMark`.
         (
             "<div>\n    a\n\n  b",
             true,
-            vec!["<div>\n    a\n\n"],
-            "<div>\n    a\n\n<p>b</p>",
+            vec!["<div>\n    a"],
+            "<div>\n    a\n<p>b</p>",
         ),
     ] {
         let mut options = Options::default();
-        options.parse.html_block_blank_lines = blank_lines;
+        options.parse.constructs.html_block_blank_lines = blank_lines;
         options.compile.allow_dangerous_html = true;
         let document = Document::parse(source, &options.parse)
             .unwrap_or_else(|error| panic!("{:?}: {}", source, error));
@@ -602,14 +617,22 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
     // One block, by the start and end conditions the block parser reads it with, without its
     // final line ending (#213), with the indentation the parser keeps before it, and with no blank
     // line where its kind ends at one, or, as `html_block_blank_lines` continues it, a blank line
-    // only before a line indented at least as far as the least indented line before it.
+    // only before a line that starts HTML of kind 6 or 7, or of kinds 1–5 indented four columns or
+    // more.
     let valid = [
         "<!-- a\n",
         "<!-- a\n\n",
         " \t<div>",
         "  \t<div>",
-        "<div>\n    a\n\n      b",
-        "<div>\n\n",
+        "<div>\n    a\n\n      <b>",
+        "<div>\n\n<p>",
+        "<div>\n\n\n\t<p>\n\n    <!-- c -->",
+        // A block of kinds 1–5 that continues one of kind 6 or 7 runs to its end condition, over
+        // blank lines, or, where no line closes it, to the end of its container, and blank lines
+        // it takes may end the block; a tab reaches four columns at some content columns only.
+        "<div>\n\n    <!-- a\n\n    b -->\n  b -->\n\n<p>",
+        "<div>\n\n    <pre>\n\n",
+        "<div>\n\n  \t<!-- c -->",
         "<div>",
         "<div>\na",
         "   <div>",
@@ -652,40 +675,66 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
         "<pre></pre>\nb",
         "<div>\n    a\n\n  b",
         "<div>\n  a\n\nb",
+        "<div>\n\n    b",
+        "<div>\n\n",
+        "<div>\n",
+        "<div>\n\n<p>\n\n",
+        "<div>\n\n<!-- c -->",
+        "<div>\n\n   <pre>",
+        "<div>\n\n    <!-- a -->\n\n",
+        "<div>\n\n    <!-- a -->\n\nb",
         "<div>\r\na",
         "<div>\ra",
         "<div>\0",
     ];
     // The parser gives no block its final line ending, which is a separator, so an unclosed block
-    // at the end of a quote reads back as itself (#213). The blank lines an unclosed block of kinds
-    // 1–5 takes are its content, and stay in its value; at the end of an item, the blank line
-    // written before what follows the list is one more (#191).
+    // at the end of a quote reads back as itself (#213). The blank lines an unclosed block of
+    // kinds 1–5 takes are its content, and stay in its value; at the end of an item, the blank
+    // line written before what follows the list is one more (#191). With and without
+    // `html_block_blank_lines`, a block of kind 6 or 7 ends before blank lines that no HTML
+    // follows.
+    let commonmark_blocks = blank_line_html_blocks();
     for (source, expected) in [
         ("<!-- a\n\n\n", vec!["<!-- a\n\n"]),
         ("> <!-- a\n>\n\nb\n", vec!["<!-- a\n"]),
         ("- <div>\n\n  b\n", vec!["<div>"]),
         ("<div>\n", vec!["<div>"]),
+        ("<div>\n\n", vec!["<div>"]),
         ("- a\n\n   \t<div>", vec![" \t<div>"]),
     ] {
-        let document = parse(source);
-        let values: Vec<_> = all(&document, |kind| {
-            matches!(kind, EventKind::Html { block: true, .. })
-        })
-        .into_iter()
-        .map(|id| {
-            let EventKind::Html { value, .. } = &document.node(id).unwrap().kind else {
-                unreachable!("the node is HTML");
-            };
-            value.resolve(document.source()).unwrap().to_owned()
-        })
-        .collect();
-        assert_eq!(values, expected, "{:?}", source);
-        assert_round_trips(source);
+        for options in [&commonmark_blocks, &ParseOptions::default()] {
+            let expected = expected.clone();
+            let document = Document::parse(source, options).unwrap();
+            let values: Vec<_> = all(&document, |kind| {
+                matches!(kind, EventKind::Html { block: true, .. })
+            })
+            .into_iter()
+            .map(|id| {
+                let EventKind::Html { value, .. } = &document.node(id).unwrap().kind else {
+                    unreachable!("the node is HTML");
+                };
+                value.resolve(document.source()).unwrap().to_owned()
+            })
+            .collect();
+            assert_eq!(values, expected, "{:?} {:?}", source, options);
+            match round_trip(document, &MarkdownOptions::default(), false) {
+                Outcome::Pass => {}
+                Outcome::Rejected | Outcome::Unwritable(_) => {
+                    panic!("rejected {:?} {:?}", source, options)
+                }
+                Outcome::Fail(failure) => panic!(
+                    "{} {:?} {:?}: {:?}\n{}\n{}",
+                    failure.kind, source, options, failure.output, failure.before, failure.after
+                ),
+            }
+        }
     }
     // Blank lines are read in kinds 6 and 7 with `html_block_blank_lines`.
     let options = ParseOptions {
-        html_block_blank_lines: true,
-        ..ParseOptions::default()
+        constructs: Constructs {
+            html_block_blank_lines: true,
+            ..Constructs::default()
+        },
     };
     let mut document = Document::parse("<div>\n", &options).unwrap();
     let root = document.root();
@@ -885,19 +934,22 @@ fn clause_1_2_parsed_values_are_valid() {
     let options = [
         ParseOptions::default(),
         ParseOptions {
-            html_tag_namespaces: true,
-            ..ParseOptions::default()
+            constructs: Constructs {
+                html_tag_namespaces: false,
+                ..Constructs::default()
+            },
         },
         ParseOptions {
-            html_block_blank_lines: true,
-            ..ParseOptions::default()
+            constructs: Constructs {
+                html_block_blank_lines: false,
+                ..Constructs::default()
+            },
         },
         ParseOptions {
             constructs: Constructs {
                 inline_code_info: false,
                 ..Constructs::default()
             },
-            ..ParseOptions::default()
         },
         {
             let mut options = Options::gfm().parse;
@@ -911,11 +963,7 @@ fn clause_1_2_parsed_values_are_valid() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(SAMPLES);
-    let generators = IntoIterator::into_iter(CORPORA).chain(IntoIterator::into_iter([
-        ("html", 6, corpus::html as Generator),
-        ("html blocks", 7, corpus::html_blocks as Generator),
-    ]));
-    for (name, seed, generate) in generators {
+    for (name, seed, generate) in CORPORA {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         for _ in 0..samples {
             let mut source = generate(&mut random);
@@ -1007,16 +1055,16 @@ fn clause_1_4_values_are_source_ranges_with_lf_line_endings() {
     assert_eq!(output, "```\na\n```\n\nb!\nc\n");
 }
 
-/// Options that read everything the default options read, and inline code languages and
-/// namespaced tags.
+/// Options that read everything the default options read, and inline code languages,
+/// namespaced tags and blank lines in HTML blocks, which they enable too.
 fn permissive() -> ParseOptions {
     ParseOptions {
         constructs: Constructs {
             inline_code_info: true,
+            html_tag_namespaces: true,
+            html_block_blank_lines: true,
             ..Constructs::default()
         },
-        html_tag_namespaces: true,
-        ..ParseOptions::default()
     }
 }
 
@@ -1047,25 +1095,16 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         ("c:`a`\n", permissive(), |o| {
             o.constructs.inline_code_info = false
         }),
-        ("<a:b>\n", permissive(), |o| o.html_tag_namespaces = false),
-        ("a <a:b>\n", permissive(), |o| o.html_tag_namespaces = false),
+        ("<a:b>\n", permissive(), |o| {
+            o.constructs.html_tag_namespaces = false
+        }),
+        ("a <a:b>\n", permissive(), |o| {
+            o.constructs.html_tag_namespaces = false
+        }),
         // Blank lines in a block of kind 6 or 7.
-        (
-            "<div>\n  a\n\n  b\n",
-            ParseOptions {
-                html_block_blank_lines: true,
-                ..permissive()
-            },
-            |o| o.html_block_blank_lines = false,
-        ),
-        (
-            "<div>\n",
-            ParseOptions {
-                html_block_blank_lines: true,
-                ..permissive()
-            },
-            |o| o.html_block_blank_lines = false,
-        ),
+        ("<div>\n  a\n\n  <b>\n", permissive(), |o| {
+            o.constructs.html_block_blank_lines = false
+        }),
     ];
     for (source, options, change) in rejected {
         let mut document = Document::parse(*source, options).unwrap();
@@ -1142,16 +1181,26 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
             .unwrap_or_else(|error| panic!("{:?}: {:?}", source, error));
         assert_eq!(document.parse_options(), &other);
     }
-    // Every edit checks against the options: the default ones read no namespaced tag.
-    let mut document = parse("a <b>\n");
-    let paragraph = first(&document, document.root());
-    let html = first(&document, paragraph);
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.set_kind(html, inline_html("<a:b>"))
-    });
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.append_child(paragraph, inline_html("<tel:123>"))
-    });
+    // Every edit checks against the options: those without `html_tag_namespaces`, such as the
+    // `gfm()` ones, read no namespaced tag, and the default ones read one. No options read an
+    // angle autolink as inline HTML.
+    for options in [ParseOptions::gfm(), ParseOptions::default()] {
+        let mut document = Document::parse("a <b>\n", &options).unwrap();
+        let paragraph = first(&document, document.root());
+        let html = find(&document, |kind| matches!(kind, EventKind::Html { .. }));
+        if options.constructs.html_tag_namespaces {
+            document.set_kind(html, inline_html("<a:b>")).unwrap();
+        } else {
+            assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+                document.set_kind(html, inline_html("<a:b>"))
+            });
+        }
+        for autolink in ["<tel:123>", "<a@b.c>", "<http://a>", "<mailto:a@b.c>"] {
+            assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+                document.append_child(paragraph, inline_html(autolink))
+            });
+        }
+    }
     // A renderer accepts namespaced tags, but an angle autolink is never inline HTML.
     let render = |value| {
         render_events(
@@ -2120,7 +2169,12 @@ fn known_gap(
     {
         return Some("#110 nested attention");
     }
-    if involves(&["&lt;", "Html"]) && html_blocks(&normalized(output)) > html_blocks(document) {
+    let read_back = || {
+        let mut read_back = Document::parse(output.as_str(), document.parse_options()).unwrap();
+        read_back.normalize();
+        read_back
+    };
+    if involves(&["&lt;", "Html"]) && html_blocks(&read_back()) > html_blocks(document) {
         return Some("#193 a paragraph starting with inline HTML is written as an HTML block");
     }
     None
@@ -2146,7 +2200,8 @@ fn clause_3_3_blocky_round_trip_failures_are_known_gaps() {
     let mut random = Random(5u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
     for _ in 0..SAMPLES {
         let source = corpus::blocky(&mut random);
-        let document = normalized(&source);
+        let mut document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+        document.normalize();
         if let Outcome::Fail(failure) =
             round_trip(document.clone(), &MarkdownOptions::default(), false)
         {
@@ -2462,7 +2517,7 @@ fn clause_3_4_copy_removal_keeps_html_but_for_five_exceptions() {
     let mut checked = [0, 0];
     let mut numbered = 0;
     each_input(|name, source| {
-        let mut document = parse(source);
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         let before = html(&document);
         let parsed = document.clone();
         let definitions = all(&document, is_definition).len();
@@ -2605,7 +2660,7 @@ fn blocks_of<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Vec<NodeId> {
 
 /// The first item of the tight list in `context` whose first block is a paragraph, and `document` with its children parsed from `fragment`.
 fn parsed_into(context: &'static str, fragment: &str) -> (Document<&'static str>, NodeId) {
-    let mut document = parse(context);
+    let mut document = Document::parse(context, &ParseOptions::default()).unwrap();
     let item = all(&document, is_item)
         .into_iter()
         .find(|&item| is_paragraph(&document.node(first(&document, item)).unwrap().kind))
@@ -2677,7 +2732,8 @@ fn with_lists_of<'s>(
 
 /// Assert that `blocks` in a row in an item of the tight list `context` normalize idempotently (3.2), change the HTML only where a list is made loose or renumbered (3.4) and round trip with `options` (3.3). With `fences: false`, indented code after a list is written after `<!---->`, which is #157.
 fn assert_tight_item_settles(context: &'static str, blocks: &[&str], options: &MarkdownOptions) {
-    let (document, _) = tight_item(context, blocks);
+    let (document, item) = tight_item(context, blocks);
+    let adjacent = adjacent_html_blocks(&document, item);
     let mut normalized = document.clone();
     normalized.normalize();
     assert!(normalized.is_normalized(), "{:?}", blocks);
@@ -2695,12 +2751,38 @@ fn assert_tight_item_settles(context: &'static str, blocks: &[&str], options: &M
     match round_trip(document, options, false) {
         Outcome::Pass => {}
         Outcome::Fail(failure) if !options.fences && failure.output.contains("<!---->") => {}
+        Outcome::Unwritable(_) if adjacent => {}
         Outcome::Rejected | Outcome::Unwritable(_) => panic!("rejected {:?}", blocks),
         Outcome::Fail(failure) => panic!(
             "{} {:?} in {:?}: {:?}\n{}\n{}",
             failure.kind, blocks, context, failure.output, failure.before, failure.after
         ),
     }
+}
+
+/// Whether `parent` holds two HTML blocks in a row, not counting separators, that the parser
+/// never reads apart under the document's options: the first continues over the blank line to
+/// the second, as under `html_block_blank_lines` one of kind 6 or 7 does before another, so they
+/// have no spelling (3.3). An edit, such as removing the comment `tight_item` puts between them,
+/// gives them. The parser decides, reading the two with a blank line between them.
+fn adjacent_html_blocks(document: &Document<&str>, parent: NodeId) -> bool {
+    let html: Vec<Option<&str>> = blocks_of(document, parent)
+        .into_iter()
+        .map(|id| match &document.node(id).unwrap().kind {
+            EventKind::Html { value, block: true } => {
+                Some(value.resolve(document.source()).unwrap())
+            }
+            _ => None,
+        })
+        .collect();
+    html.windows(2).any(|pair| match pair {
+        [Some(first), Some(second)] => {
+            let source = format!("{}\n\n{}", first, second);
+            let read = Document::parse(source.as_str(), document.parse_options()).unwrap();
+            blocks_of(&read, read.root()).len() == 1
+        }
+        _ => false,
+    })
 }
 
 /// One block of each kind that can be in an item, with variants where what follows or precedes it matters: paragraphs that could be read as a title, headings ATX and setext, code fenced and indented, HTML blocks of each of the seven kinds, definitions with and without a title, a table, footnote definitions, and block quotes and lists ending in a paragraph or in something else. An HTML block of kinds 1–5 that its last line does not close, which takes every line after it, is not here.
@@ -2807,7 +2889,8 @@ fn clause_3_3_tight_items_round_trip_random_blocks() {
 
 #[test]
 fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
-    for (fragment, output) in [
+    // Each fragment is written the same with and without `html_block_blank_lines`.
+    let cases = [
         // A paragraph and a kind-7 HTML block, which cannot interrupt it (#232, #219).
         ("a\n\n <b>", "- a\n\n   <b>\n\n- q\n"),
         // A kind-7 HTML block and a heading, which it would take as a line (#232, #191).
@@ -2816,24 +2899,27 @@ fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
         ("a\n\n[a]: /x", "- a\n\n  [a]: /x\n\n- q\n"),
         // A kind-6 HTML block and a paragraph (#191).
         ("<div>\n\na", "- <div>\n\n  a\n\n- q\n"),
-    ] {
-        let mut document = parse("- p\n- q\n");
-        let item = find(&document, is_item);
-        document.parse_children(item, fragment).unwrap();
-        let mut normalized = document.clone();
-        normalized.normalize();
-        let loose = html(&with_lists_of(&document, &normalized));
-        assert!(loose.contains("<li>\n"), "{:?}: {}", fragment, loose);
-        assert_eq!(html(&normalized), loose, "{:?}", fragment);
-        assert_eq!(to_markdown(&normalized).unwrap(), output, "{:?}", fragment);
-        assert!(
-            matches!(
-                round_trip(document, &MarkdownOptions::default(), false),
-                Outcome::Pass
-            ),
-            "{:?}",
-            fragment
-        );
+    ];
+    for (fragment, output) in cases {
+        for options in [blank_line_html_blocks(), ParseOptions::default()] {
+            let mut document = Document::parse("- p\n- q\n", &options).unwrap();
+            let item = find(&document, is_item);
+            document.parse_children(item, fragment).unwrap();
+            let mut normalized = document.clone();
+            normalized.normalize();
+            let loose = html(&with_lists_of(&document, &normalized));
+            assert!(loose.contains("<li>\n"), "{:?}: {}", fragment, loose);
+            assert_eq!(html(&normalized), loose, "{:?}", fragment);
+            assert_eq!(to_markdown(&normalized).unwrap(), output, "{:?}", fragment);
+            assert!(
+                matches!(
+                    round_trip(document, &MarkdownOptions::default(), false),
+                    Outcome::Pass
+                ),
+                "{:?}",
+                fragment
+            );
+        }
     }
     // Loosening this list changes the separator after its last table, but not after
     // a table at the root or in a different list.

@@ -397,7 +397,6 @@ u ~**xxx**~ zzz
                         strikethrough: Strikethrough::Double,
                         ..Constructs::gfm()
                     },
-                    ..ParseOptions::gfm()
                 },
                 ..Options::gfm()
             }
@@ -415,7 +414,6 @@ u ~**xxx**~ zzz
                         strikethrough: Strikethrough::SingleOrDouble,
                         ..Constructs::gfm()
                     },
-                    ..ParseOptions::gfm()
                 },
                 ..Options::gfm()
             }

@@ -235,7 +235,9 @@ fn html_block_indentation_keeps_its_columns() {
             allow_dangerous_html: true,
             ..CompileOptions::default()
         };
-        Document::parse(source, &ParseOptions::default())
+        // Without blank lines in HTML blocks, which would keep the final line ending of a
+        // block at the end of the document.
+        Document::parse(source, &parse_options(false, true))
             .unwrap()
             .render_html(&options, &mut output)
             .unwrap();
@@ -280,7 +282,9 @@ fn html_block_indentation_keeps_its_columns() {
         ("[^1]:\n     <v>", "[^1]:\n     <v>\n"),
         (
             "-\t-\t  <a:b c=\"d\">\n       \t<![CDATA[\n1.    \t</style>\n  <a:b>\n",
-            "-  - ```\n     <a:b c=\"d\">\n     ```\n      \t<![CDATA[\n1. ```\n    </style>\n   ```\n\n\\<a:b>\n",
+            // Under the default `html_tag_namespaces`, `<a:b>` is an HTML block, which the
+            // last item, three columns wide, leaves at two.
+            "-  - ```\n     <a:b c=\"d\">\n     ```\n      \t<![CDATA[\n1. ```\n    </style>\n   ```\n\n  <a:b>\n",
         ),
     ] {
         assert_written(source, written);
@@ -315,7 +319,8 @@ fn assert_round_trips(
 
 #[test]
 fn html_blocks_continue_no_block_before_them() {
-    let options = ParseOptions::default();
+    // Blocks that end at a blank line, which they do not keep, as `CommonMark` reads them.
+    let options = parse_options(false, true);
     // A footnote definition takes a line indented 4 columns or more after a blank line, so the
     // item keeps the block indented less, whatever its preferred padding.
     for indent in [
@@ -340,24 +345,26 @@ fn html_blocks_continue_no_block_before_them() {
             "<ol start=\"10\">\n<li>\n\t<div>\n</li>\n</ol>\n",
         );
     }
-    // An HTML block that keeps its blank lines takes a line indented at all after them, so the
-    // block quote or list after it has no spaces before its `>` or marker.
+    // Under `html_block_blank_lines`, an HTML block before a blank line and a block quote or
+    // list ends there, as in `CommonMark`.
     let blank_lines = ParseOptions {
-        html_block_blank_lines: true,
-        ..ParseOptions::default()
+        constructs: base_markdown::Constructs {
+            html_block_blank_lines: true,
+            ..base_markdown::Constructs::default()
+        },
     };
     for (source, html) in [
         (
             "  > <div>\n  >\n  > > \t<p>\n",
-            "<blockquote>\n<div>\n\n<blockquote>\n\t<p>\n</blockquote>\n</blockquote>",
+            "<blockquote>\n<div>\n<blockquote>\n\t<p>\n</blockquote>\n</blockquote>\n",
         ),
         (
             "-  <div>\n\n   -\n     \t<p>\n",
-            "<ul>\n<li>\n<div>\n\n<ul>\n<li>\n\t<p>\n</li>\n</ul>\n</li>\n</ul>",
+            "<ul>\n<li>\n<div>\n<ul>\n<li>\n\t<p>\n</li>\n</ul>\n</li>\n</ul>\n",
         ),
         (
             "- <div>\n    x\n\n   - a\n",
-            "<ul>\n<li>\n<div>\n  x\n\n<ul>\n<li>a</li>\n</ul>\n</li>\n</ul>\n",
+            "<ul>\n<li>\n<div>\n  x\n<ul>\n<li>a</li>\n</ul>\n</li>\n</ul>\n",
         ),
     ] {
         assert_round_trips(source, &blank_lines, &MarkdownOptions::default(), html);
@@ -529,10 +536,9 @@ fn parse_options(html_block_blank_lines: bool, footnotes: bool) -> ParseOptions 
     ParseOptions {
         constructs: base_markdown::Constructs {
             footnote: footnotes,
+            html_block_blank_lines,
             ..base_markdown::Constructs::default()
         },
-        html_block_blank_lines,
-        ..ParseOptions::default()
     }
 }
 
@@ -609,10 +615,9 @@ fn html_blocks_after_nested_containers_find_a_spelling() {
 }
 
 #[test]
-fn a_loose_list_whose_blank_line_a_kept_html_block_holds_is_unwritable() {
-    // Detaching the item whose blank line made the list loose leaves only the blank line the HTML
-    // block keeps as its content, which does not make a list loose, so no spelling reads back
-    // loose and the write fails instead of writing a tight list.
+fn a_loose_list_after_detaching_an_item_is_written_loose() {
+    // Detaching the item whose blank line made the list loose leaves the blank line before the
+    // last item, as an HTML block of kind 6 or 7 ends before a blank line that no HTML follows.
     let options = parse_options(true, false);
     let mut document = Document::parse("1. <div>\n   y\n\n2. x\n\n3. q\n", &options).unwrap();
     let list = document.children(document.root()).next().unwrap();
@@ -622,9 +627,11 @@ fn a_loose_list_whose_blank_line_a_kept_html_block_holds_is_unwritable() {
         base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Item { .. })
     ));
     document.detach(third).unwrap();
+    document.normalize();
+    assert_eq!(to_markdown(&document).unwrap(), "1. <div>\n   y\n\n2. x\n");
     assert!(matches!(
         round_trip(document, &MarkdownOptions::default(), false),
-        Outcome::Unwritable(_)
+        Outcome::Pass
     ));
 }
 
@@ -696,17 +703,16 @@ fn an_html_block_whose_last_line_is_blank_keeps_it_in_an_item() {
 }
 
 #[test]
-fn a_kept_blank_line_before_a_block_in_an_item_shows_the_list_loose() {
+fn a_blank_line_after_an_html_block_in_an_item_shows_the_list_loose() {
     use base_markdown::IndentOptions::{Mixed, One, Tab};
-    // Under `html_block_blank_lines`, an HTML block keeps the blank line after it, which shows
-    // the list loose where a block follows in the same item, so the list is writable (R2).
+    // Under `html_block_blank_lines`, an HTML block ends before a blank line that no HTML follows,
+    // which shows the list loose where a block follows in the same item (R2).
     let kept = parse_options(true, false);
     let footnotes = |options: &ParseOptions| ParseOptions {
         constructs: base_markdown::Constructs {
             footnote: true,
             ..options.constructs.clone()
         },
-        ..options.clone()
     };
     for options in [&kept, &footnotes(&kept)] {
         for source in [
@@ -739,9 +745,11 @@ fn nested_items_that_start_blank_are_no_thematic_break() {
 
 #[test]
 fn containers_serialized_on_their_own_plan_only_themselves() {
-    // A serialized node is planned without the blocks after it, which are not written.
+    // A serialized node is planned without the blocks after it, which are not written. Blocks
+    // end at a blank line, which they do not keep, as `CommonMark` reads them.
     let options = MarkdownOptions::default();
-    let document = Document::parse("- <div>\n\n  a\n- b\n\nc\n", &ParseOptions::default()).unwrap();
+    let parse = parse_options(false, true);
+    let document = Document::parse("- <div>\n\n  a\n- b\n\nc\n", &parse).unwrap();
     let list = document.children(document.root()).next().unwrap();
     let item = document.children(list).next().unwrap();
     assert_eq!(
@@ -753,13 +761,13 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
         "- <div>\n\n  a\n\n- b\n"
     );
     // The last item's width reaches no block after the serialized list.
-    let document = Document::parse("- <div>\n\n<div>\n", &ParseOptions::default()).unwrap();
+    let document = Document::parse("- <div>\n\n<div>\n", &parse).unwrap();
     let list = document.children(document.root()).next().unwrap();
     assert_eq!(
         base_markdown::to_markdown_node(&document, list, &options).unwrap(),
         "- <div>\n"
     );
-    let document = Document::parse("> <div>\n\nc\n", &ParseOptions::default()).unwrap();
+    let document = Document::parse("> <div>\n\nc\n", &parse).unwrap();
     let quote = document.children(document.root()).next().unwrap();
     assert_eq!(
         base_markdown::to_markdown_node(&document, quote, &options).unwrap(),
@@ -767,7 +775,7 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
     );
     // A node moved after its parent was made sits past the parent in the arena, and its plan
     // stops at it.
-    let mut document = Document::parse("> <div>\n\n- x\n", &ParseOptions::default()).unwrap();
+    let mut document = Document::parse("> <div>\n\n- x\n", &parse).unwrap();
     let mut flow = document.children(document.root());
     let (quote, list) = (flow.next().unwrap(), flow.nth(1).unwrap());
     let item = document.children(list).next().unwrap();
@@ -782,4 +790,222 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
         base_markdown::to_markdown_node(&document, quote, &options).unwrap(),
         "> <div>\n"
     );
+}
+
+/// A loose list shows that it is loose by a blank line between two of its items, which an HTML
+/// block of kinds 1–5 that no line closes at the end of an item takes, or between two blocks of
+/// an item. Where no join would show it, the first item of two blocks or more is written spread,
+/// and only then.
+#[test]
+fn loose_lists_show_that_they_are_loose() {
+    for (source, written) in [
+        // Loose as the quote ends in a line of `>` before another block.
+        (
+            "1. >     a\n   >\n   <div>\n2.",
+            "1. > ```\n   > a\n   > ```\n   <div>\n\n2.\n",
+        ),
+        (
+            "1. <pre>\n2. >     a\n   >\n   b",
+            "1. <pre>\n2. > ```\n   > a\n   > ```\n\n   b\n",
+        ),
+        (
+            "- <pre>\n- <!--\n- >     c\n  >\n  d",
+            "- <pre>\n- <!--\n- > ```\n  > c\n  > ```\n\n  d\n",
+        ),
+        // The join after the second item shows it, so no item is written spread.
+        (
+            "- <pre>\n- >     a\n  >\n  b\n- <!--\n- >     c\n  >\n  d",
+            "- <pre>\n- > ```\n  > a\n  > ```\n  b\n\n- <!--\n- > ```\n  > c\n  > ```\n  d\n",
+        ),
+        // A join between items shows it, so no item is written spread.
+        (
+            "1. > a\n   <!--x\n2. b\n\n3. c",
+            "1. > a\n   <!--x\n2. b\n\n3. c\n",
+        ),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        document.normalize();
+        assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
+        assert_writes(
+            source,
+            &ParseOptions::default(),
+            &MarkdownOptions::default(),
+        );
+        assert_writes(source, &ParseOptions::gfm(), &MarkdownOptions::default());
+    }
+}
+
+/// Under `html_block_blank_lines`, a copy between two HTML blocks of kind 6 or 7 stays, as without
+/// it the first would continue over the blank line to the second, and it renders nothing.
+#[test]
+fn copies_between_html_blocks_stay() {
+    for source in [
+        "[a]: /u\n<div>\n\n[a]: /u\n\n<div>",
+        "[a]: /u\n<div>\n\n[a]: /u\n[a]: /u\n\n<p>",
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let mut before = String::new();
+        document
+            .render_html(&CompileOptions::default(), &mut before)
+            .unwrap();
+        document.normalize();
+        let mut after = String::new();
+        document
+            .render_html(&CompileOptions::default(), &mut after)
+            .unwrap();
+        assert_eq!(after, before);
+        assert!(to_markdown(&document)
+            .unwrap()
+            .starts_with("[a]: /u\n\n<div>\n\n[a]: /u\n\n"));
+        assert_writes(
+            source,
+            &ParseOptions::default(),
+            &MarkdownOptions::default(),
+        );
+    }
+    // Before a block that is not HTML, the copy goes.
+    let mut document =
+        Document::parse("[a]: /u\n<div>\n\n[a]: /u\n\nx", &ParseOptions::default()).unwrap();
+    document.normalize();
+    assert_eq!(to_markdown(&document).unwrap(), "[a]: /u\n\n<div>\n\nx\n");
+    // Without the option, the copy goes.
+    let mut document = Document::parse(
+        "[a]: /u\n<div>\n\n[a]: /u\n\n<div>",
+        &parse_options(false, true),
+    )
+    .unwrap();
+    document.normalize();
+    assert_eq!(
+        to_markdown(&document).unwrap(),
+        "[a]: /u\n\n<div>\n\n<div>\n"
+    );
+}
+
+/// Under `html_block_blank_lines`, as by default, a line after blank lines in an HTML block of
+/// kind 6 or 7 that starts one of kinds 1–5 continues it where it is indented four columns or
+/// more, with tabs to their true columns from where its containers end, as indented code is, and
+/// otherwise starts its own block, as in `CommonMark`; one of kind 6 or 7 always continues it.
+/// Every container, indentation and kind reads so, and round trips under every item
+/// indentation, as it is and with a copy of a definition between the blocks, which normalizing
+/// removes.
+#[test]
+fn html_after_blank_lines_in_every_container_and_indentation() {
+    use base_markdown::stream::EventKind;
+    use base_markdown::IndentOptions::{Mixed, One, Tab};
+    // Each container's first line, and its content column.
+    let containers = [
+        ("", 0),
+        ("- ", 2),
+        ("-  ", 3),
+        ("1. ", 3),
+        ("10. ", 4),
+        ("> ", 2),
+        (">\t", 2),
+        ("- > ", 4),
+        ("> - ", 4),
+    ];
+    let indents = [
+        "", " ", "  ", "   ", "    ", "\t", " \t", "  \t", "   \t", "\t ",
+    ];
+    // Blocks of kinds 1–5, then of kinds 6 and 7.
+    let seconds = [
+        "<!-- c -->",
+        "<pre>\nx\n\ny\n</pre>",
+        "<?x?>",
+        "<!X>",
+        "<![CDATA[x]]>",
+        "<script>",
+        "<p>",
+        "<x-y/>",
+    ];
+    let commonmark = {
+        let mut options = ParseOptions::default();
+        options.constructs.html_block_blank_lines = false;
+        options
+    };
+    let html_blocks = |document: &Document<&str>| {
+        document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Html { block: true, .. }
+                )
+            })
+            .count()
+    };
+    let render = |source: &str, options: &ParseOptions| {
+        let document = Document::parse(source, options).unwrap();
+        let mut html = String::new();
+        document
+            .render_html(&CompileOptions::default(), &mut html)
+            .unwrap();
+        html
+    };
+    for (container, column) in containers {
+        let next: String = container
+            .chars()
+            .map(|character| if character == '>' { '>' } else { ' ' })
+            .collect();
+        let blank = next.trim_end();
+        for indent in indents {
+            let width = indent.chars().fold(0, |width, character| match character {
+                '\t' => width + 4 - (column + width) % 4,
+                _ => width + 1,
+            });
+            for (kind, second) in seconds.iter().enumerate() {
+                let lines: Vec<String> = second
+                    .split('\n')
+                    .enumerate()
+                    .map(|(index, line)| match index {
+                        0 => format!("{}{}{}", next, indent, line),
+                        _ if line.is_empty() => blank.to_owned(),
+                        _ => format!("{}{}", next, line),
+                    })
+                    .collect();
+                let second = lines.join("\n");
+                let continues = kind >= 6 || width >= 4;
+                let source = format!("{}<div>\n{}\n{}\n", container, blank, second);
+                let copied = format!(
+                    "[a]: /x\n\n{}<div>\n{}\n{}[a]: /u\n{}\n{}\n",
+                    container, blank, next, blank, second
+                );
+                let document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+                assert_eq!(
+                    html_blocks(&document),
+                    if continues { 1 } else { 2 },
+                    "{:?}",
+                    source
+                );
+                if !continues {
+                    assert_eq!(
+                        render(&source, &ParseOptions::default()),
+                        render(&source, &commonmark),
+                        "{:?}",
+                        source
+                    );
+                }
+                for source in [&source, &copied] {
+                    for list_item_indent in [One, Tab, Mixed] {
+                        let options = MarkdownOptions {
+                            list_item_indent,
+                            ..MarkdownOptions::default()
+                        };
+                        let document =
+                            Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+                        match round_trip(document, &options, false) {
+                            Outcome::Pass => {}
+                            Outcome::Fail(failure) => panic!(
+                                "{} {:?}: {:?}\n{}\n{}",
+                                failure.kind, source, failure.output, failure.before, failure.after
+                            ),
+                            Outcome::Rejected | Outcome::Unwritable(_) => {
+                                panic!("unwritable {:?}", source)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

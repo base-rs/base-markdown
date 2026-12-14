@@ -196,3 +196,26 @@ fn filtered_html_uses_the_same_heading_and_footnote_captures() {
     render_events(source, document.events(), &options.compile, &mut checked).unwrap();
     assert_eq!(checked, expected);
 }
+
+/// The tag filter matches a namespaced name, which the default options read as a tag, by its
+/// local name, so `<h:script>` is filtered like `<script>`, as an XHTML document that binds `h`
+/// to the XHTML namespace runs it as a script.
+#[test]
+fn tagfilter_matches_namespaced_names_by_their_local_name() {
+    let options = Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            tagfilter: true,
+            ..CompileOptions::default()
+        },
+        ..Options::default()
+    };
+    assert_eq!(
+        to_html_with_options("<h:script>\n\na <h:Style>b</h:Style>", &options),
+        "&lt;h:script>\n<p>a &lt;h:Style>b&lt;/h:Style></p>"
+    );
+    assert_eq!(
+        to_html_with_options("<svg:circle/> <svg:scripts/>", &options),
+        "<p><svg:circle/> <svg:scripts/></p>"
+    );
+}

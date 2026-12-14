@@ -103,6 +103,18 @@ fn language(random: &mut Random) -> Input {
     Input::Source(corpus::language(random))
 }
 
+fn html(random: &mut Random) -> Input {
+    Input::Source(corpus::html(random))
+}
+
+fn html_blocks(random: &mut Random) -> Input {
+    Input::Source(corpus::html_blocks(random))
+}
+
+fn blocky(random: &mut Random) -> Input {
+    Input::Source(corpus::blocky(random))
+}
+
 fn text(value: String) -> Node {
     Node::Text(Text {
         value,
@@ -279,6 +291,25 @@ const CORPORA: &[Corpus] = &[
         name: "frontmatter",
         seed: 0xF0F0_F0F0,
         generate: frontmatter,
+        marker: '*',
+    },
+    // The seeds of the contract tests' corpora of the same generators.
+    Corpus {
+        name: "html",
+        seed: 6u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+        generate: html,
+        marker: '*',
+    },
+    Corpus {
+        name: "html-blocks",
+        seed: 7u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+        generate: html_blocks,
+        marker: '*',
+    },
+    Corpus {
+        name: "blocky",
+        seed: 5u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
+        generate: blocky,
         marker: '*',
     },
     Corpus {

@@ -5,7 +5,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -25,8 +25,10 @@ fn html_text() -> Result<(), message::Message> {
 
     let namespaced = Options {
         parse: ParseOptions {
-            html_tag_namespaces: true,
-            ..Default::default()
+            constructs: Constructs {
+                html_tag_namespaces: true,
+                ..Constructs::default()
+            },
         },
         compile: CompileOptions {
             allow_dangerous_html: true,
@@ -484,4 +486,128 @@ to_html_with_options("<x> a", &danger),
     );
 
     Ok(())
+}
+
+/// Inline HTML takes the namespaced tag names that `html_tag_namespaces` reads by default: a
+/// prefix and a local name divided by one `:`, each an ASCII letter followed by ASCII letters,
+/// digits and `-`. No angle autolink is such a tag, so each stays a link.
+#[test]
+fn namespaced_inline_tag_names() {
+    use base_markdown::{
+        render_events,
+        stream::{Event, EventKind, Tag, TagKind, Text},
+        Document,
+    };
+    let danger = |options: Options| Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            ..CompileOptions::default()
+        },
+        ..options
+    };
+    let (default, gfm) = (danger(Options::default()), danger(Options::gfm()));
+    let accepted = [
+        "<svg:circle/>",
+        "</m:math>",
+        "<a-b:c-d1>",
+        "<x:y\nz=\"1\">",
+        "</A:B\t>",
+    ];
+    let rejected = [
+        "<a::b>", "<a:>", "<:a>", "<a:1>", "<a:b:c>", "<a:-b>", "</a::b>", "</a:>", "</:a>",
+        "</a:1>", "</a:b:c>",
+    ];
+    let escaped = |source: &str| {
+        source
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    for value in accepted {
+        let source = format!("a {value} b");
+        assert_eq!(
+            to_html_with_options(&source, &default),
+            format!("<p>{source}</p>"),
+            "{source:?}"
+        );
+        assert_eq!(
+            to_html_with_options(&source, &gfm),
+            format!("<p>{}</p>", escaped(&source)),
+            "{source:?}"
+        );
+    }
+    for value in rejected {
+        let source = format!("a {value} b");
+        assert_eq!(
+            to_html_with_options(&source, &default),
+            format!("<p>{}</p>", escaped(&source)),
+            "{source:?}"
+        );
+    }
+    for (source, link) in [
+        ("<tel:1>", "tel:1"),
+        ("<sms:+1-2>", "sms:+1-2"),
+        ("<mailto:a@b.c>", "mailto:a@b.c"),
+        ("<xmpp:a@b.c/r>", "xmpp:a@b.c/r"),
+        ("<https://a.b>", "https://a.b"),
+    ] {
+        assert_eq!(
+            to_html_with_options(&format!("a {source} b"), &default),
+            format!("<p>a <a href=\"{link}\">{link}</a> b</p>"),
+            "{source:?}"
+        );
+    }
+    // A document's inline HTML and a renderer's take the names the inline parser reads.
+    let mut document = Document::parse("a <b>\n", &default.parse).unwrap();
+    let html = document
+        .descendants(document.root())
+        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
+        .unwrap();
+    let inline = |value: &'static str| EventKind::Html {
+        value: Text::Literal(value),
+        block: false,
+    };
+    let render = |value: &'static str| {
+        let events = vec![
+            EventKind::Start(Tag::Document {
+                line_ending: None,
+                frontmatter: None,
+            }),
+            EventKind::Start(Tag::Paragraph { tight: false }),
+            inline(value),
+            EventKind::End(TagKind::Paragraph),
+            EventKind::End(TagKind::Document),
+        ];
+        render_events(
+            "",
+            events
+                .into_iter()
+                .map(|kind| Ok(Event { kind, span: 0..0 })),
+            &CompileOptions::default(),
+            &mut String::new(),
+        )
+    };
+    for value in ["<svg:circle/>", "</m:math>", "<a-b:c-d1>"] {
+        document.set_kind(html, inline(value)).unwrap();
+        render(value).unwrap();
+    }
+    for value in rejected.iter().chain(&["<tel:1>", "<mailto:a@b.c>"]) {
+        let value = *value;
+        assert!(
+            matches!(
+                document.set_kind(html, inline(value)),
+                Err(base_markdown::stream::StreamError::InvalidValue)
+            ),
+            "{:?}",
+            value
+        );
+        assert!(
+            matches!(
+                render(value),
+                Err(base_markdown::stream::StreamError::InvalidValue)
+            ),
+            "{:?}",
+            value
+        );
+    }
 }

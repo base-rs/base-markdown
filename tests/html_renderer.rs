@@ -93,7 +93,6 @@ fn renders_references_and_rich_inline_code() -> Result<(), message::Message> {
                     inline_code_info: true,
                     ..Constructs::commonmark()
                 },
-                ..ParseOptions::commonmark()
             },
             CompileOptions::default(),
         )?,

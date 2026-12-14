@@ -5,7 +5,10 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
+    message,
+    stream::{EventKind, Tag},
+    to_html, to_html_with_options, CompileOptions, Constructs, Document, NodeId, Options,
+    ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -25,8 +28,10 @@ fn html_flow() -> Result<(), message::Message> {
 
     let namespaced = Options {
         parse: ParseOptions {
-            html_tag_namespaces: true,
-            ..Default::default()
+            constructs: Constructs {
+                html_tag_namespaces: true,
+                ..Constructs::default()
+            },
         },
         compile: CompileOptions {
             allow_dangerous_html: true,
@@ -68,55 +73,64 @@ fn html_flow() -> Result<(), message::Message> {
     Ok(())
 }
 
+/// Under `html_block_blank_lines`, an HTML block of kind 6 or 7 continues over blank lines when
+/// the next line, after all its spaces and tabs, starts an HTML block of kind 6 or 7, or of kinds
+/// 1–5 indented four columns or more; otherwise it ends at the blank line, as in `CommonMark`.
 #[test]
-fn html_flow_can_continue_across_blank_lines_when_indented() {
+fn html_flow_continues_across_blank_lines_before_html() {
     let options = ParseOptions {
-        html_block_blank_lines: true,
-        ..Default::default()
+        constructs: Constructs {
+            html_block_blank_lines: true,
+            ..Constructs::default()
+        },
     };
-
-    for (source, expected_children, expected_first) in [
-        ("<div>\n\n  text\n", 1, "<div>\n\n  text\n"),
-        ("<div>\n\ntext\n", 2, "<div>\n\n"),
-        ("<div>\n\n", 1, "<div>\n\n"),
-        ("<div>\n  \n  text\n", 1, "<div>\n  \n  text\n"),
-        ("<div>\n\n\ttext\n", 1, "<div>\n\n\ttext\n"),
-        ("<div>\n  ", 1, "<div>\n  "),
+    for (source, values) in [
+        // Text is Markdown, and text indented four columns indented code.
+        ("<div>\n\n  text\n", &["<div>"][..]),
+        ("<div>\n\n    text\n", &["<div>"]),
+        ("<div>\n\n", &["<div>"]),
+        // A tag of kind 6 or 7, at any indentation.
+        ("<div>\n\n<p>\n", &["<div>\n\n<p>"]),
+        ("<div>\n\n    <p>\n", &["<div>\n\n    <p>"]),
+        ("<div>\n  \n\t<p>\n", &["<div>\n  \n\t<p>"]),
+        ("<b>\n\n\n        <x-y/>\n", &["<b>\n\n\n        <x-y/>"]),
+        // A block of kinds 1–5 starts its own, as in `CommonMark`, but where it would be
+        // indented code.
+        ("<div>\n\n<!-- c -->\n", &["<div>", "<!-- c -->"]),
+        ("<div>\n\n   <pre>\n", &["<div>", "   <pre>"]),
+        ("<div>\n\n    <!-- c -->\n", &["<div>\n\n    <!-- c -->"]),
+        // Blocks of kinds 1–5 are unchanged.
+        ("<!-- a\n\n    <p>\n", &["<!-- a\n\n    <p>"]),
+        (
+            "<pre>\n\n<p>\n</pre>\n\n    <p>\n",
+            &["<pre>\n\n<p>\n</pre>"],
+        ),
     ] {
+        let values: Vec<String> = values.iter().map(|value| value.to_string()).collect();
         let document = base_markdown::Document::parse(source, &options).unwrap();
-        let children: Vec<_> = document
+        let found: Vec<String> = document
             .children(document.root())
-            .filter(|id| {
-                !matches!(
-                    document.node(*id).unwrap().kind,
-                    base_markdown::stream::EventKind::Separator { .. }
-                )
+            .filter_map(|id| match &document.node(id).unwrap().kind {
+                base_markdown::stream::EventKind::Html { value, .. } => {
+                    Some(value.resolve(document.source()).unwrap().to_owned())
+                }
+                _ => None,
             })
             .collect();
-        assert_eq!(children.len(), expected_children);
-        assert!(matches!(
-            document.node(children[0]).unwrap().kind,
-            base_markdown::stream::EventKind::Html { .. }
-        ));
-        assert_eq!(document.text_content(children[0]), expected_first);
-        if children.len() > 1 {
-            assert_eq!(document.text_content(children[1]), "text");
-        }
+        assert_eq!(found, values, "{:?}", source);
     }
-    let source = "<div>\n\tfirst\n  second\n\n  last\n";
-    let document = base_markdown::Document::parse(source, &options).unwrap();
-    assert!(document.text_content(document.root()).contains("<div>"));
 }
 
 #[test]
 fn html_flow_1_raw() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -280,13 +294,14 @@ p {color:blue;}
 
 #[test]
 fn html_flow_2_comment() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -387,13 +402,14 @@ fn html_flow_2_comment() {
 
 #[test]
 fn html_flow_3_instruction() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -442,13 +458,14 @@ fn html_flow_3_instruction() {
 
 #[test]
 fn html_flow_4_declaration() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -505,13 +522,14 @@ fn html_flow_4_declaration() {
 
 #[test]
 fn html_flow_5_cdata() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -577,13 +595,14 @@ fn html_flow_5_cdata() {
 
 #[test]
 fn html_flow_6_basic() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -862,13 +881,14 @@ okay.",
 
 #[test]
 fn html_flow_7_complete() {
+    // `CommonMark`'s HTML blocks, which end at a blank line.
     let danger = Options {
         compile: CompileOptions {
             allow_dangerous_html: true,
             allow_dangerous_protocol: true,
             ..Default::default()
         },
-        ..Default::default()
+        ..Options::commonmark()
     };
 
     assert_eq!(
@@ -1172,79 +1192,63 @@ fn html_flow_7_complete() {
     );
 }
 
+/// A line after blank lines continues an HTML block only where it continues every container the
+/// block is in, and its blank lines are those of that container.
 #[test]
-fn retained_blank_lines_end_at_the_enclosing_container_boundary() {
-    use base_markdown::{render_events, Document, EventParser};
-    let options = Options {
-        parse: ParseOptions {
-            html_block_blank_lines: true,
-            ..ParseOptions::default()
-        },
-        ..Options::default()
-    };
-    for (source, expected) in [
-        ("><v>\n\n", "<blockquote>\n&lt;v&gt;\n</blockquote>\n"),
-        (
-            "> <v>\n>\n\na",
-            "<blockquote>\n&lt;v&gt;\n\n</blockquote>\n<p>a</p>",
-        ),
-        (
-            "- <v>\n\na",
-            "<ul>\n<li>\n&lt;v&gt;\n\n</li>\n</ul>\n<p>a</p>",
-        ),
-    ] {
-        let output = to_html_with_options(source, &options);
-        assert_eq!(output, expected, "{source:?}");
-        let mut checked = String::new();
-        render_events(
-            source,
-            EventParser::new(source, &options.parse),
-            &options.compile,
-            &mut checked,
-        )
-        .unwrap();
-        assert_eq!(checked, expected);
-        let document = Document::parse(source, &options.parse).unwrap();
-        let mut arena = String::new();
-        render_events(source, document.events(), &options.compile, &mut arena).unwrap();
-        assert_eq!(arena, expected);
-    }
-}
-
-#[test]
-fn retained_html_keeps_only_lines_inside_the_active_container() {
+fn html_blocks_continue_only_inside_their_containers() {
     use base_markdown::{render_events, stream::EventKind, Document, EventParser};
     let options = Options {
         parse: ParseOptions {
-            html_block_blank_lines: true,
-            ..ParseOptions::default()
+            constructs: Constructs {
+                html_block_blank_lines: true,
+                ..Constructs::default()
+            },
         },
         ..Options::default()
     };
-    for (source, raw, quotes) in [
-        ("> <v>\n>\n>\n\n", "<v>\n\n\n", 1),
-        ("><v>\n \t", "<v>\n", 1),
-        ("> > <v>\n> >\n>\n> outside", "<v>\n\n", 2),
-        ("> - <v>\n>\n> outside", "<v>\n\n", 1),
+    for (source, values, expected) in [
+        (
+            "> <v>\n>\n\n    <p>",
+            &["<v>"][..],
+            "<blockquote>\n&lt;v&gt;\n</blockquote>\n<pre><code>&lt;p&gt;\n</code></pre>",
+        ),
+        (
+            "- <v>\n\n<p>",
+            &["<v>", "<p>"],
+            "<ul>\n<li>\n&lt;v&gt;\n</li>\n</ul>\n&lt;p&gt;",
+        ),
+        (
+            "- <v>\n\n  <p>",
+            &["<v>\n\n<p>"],
+            "<ul>\n<li>\n&lt;v&gt;\n\n&lt;p&gt;\n</li>\n</ul>",
+        ),
+        (
+            "> <v>\n>\n>    <p>",
+            &["<v>\n\n   <p>"],
+            "<blockquote>\n&lt;v&gt;\n\n   &lt;p&gt;\n</blockquote>",
+        ),
+        (
+            "> - <v>\n>\n>   <p>\n> outside",
+            &["<v>\n\n<p>"],
+            "<blockquote>\n<ul>\n<li>\n&lt;v&gt;\n\n&lt;p&gt;\n</li>\n</ul>\n<p>outside</p>\n</blockquote>",
+        ),
+        (
+            "> > <v>\n> >\n>  <p>",
+            &["<v>", " <p>"],
+            "<blockquote>\n<blockquote>\n&lt;v&gt;\n</blockquote>\n &lt;p&gt;\n</blockquote>",
+        ),
     ] {
-        let events = EventParser::new(source, &options.parse);
-        let mut bodies = Vec::new();
-        for event in events {
-            if let EventKind::Html { value, block: true } = event.unwrap().kind {
-                bodies.push(value.resolve(source).unwrap().to_string());
-            }
-        }
-        assert_eq!(bodies, [raw], "{source:?}");
+        let found: Vec<String> = EventParser::new(source, &options.parse)
+            .filter_map(|event| match event.unwrap().kind {
+                EventKind::Html { value, block: true } => {
+                    Some(value.resolve(source).unwrap().to_owned())
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(found, values, "{:?}", source);
         let output = to_html_with_options(source, &options);
-        assert_eq!(output.matches("<blockquote>").count(), quotes);
-        assert_eq!(output.matches("</blockquote>").count(), quotes);
-        if source.ends_with("outside") {
-            assert!(
-                output.ends_with("<p>outside</p>\n</blockquote>"),
-                "{:?}",
-                output
-            );
-        }
+        assert_eq!(output, expected, "{:?}", source);
         let document = Document::parse(source, &options.parse).unwrap();
         let mut arena = String::new();
         render_events(source, document.events(), &options.compile, &mut arena).unwrap();
@@ -1257,8 +1261,10 @@ fn retained_html_preserves_adjacent_sibling_list_items() {
     use base_markdown::{render_events, Document, EventParser};
     let options = Options {
         parse: ParseOptions {
-            html_block_blank_lines: true,
-            ..ParseOptions::default()
+            constructs: Constructs {
+                html_block_blank_lines: true,
+                ..Constructs::default()
+            },
         },
         ..Options::default()
     };
@@ -1441,6 +1447,490 @@ fn unclosed_html_container_boundaries_preserve_terminal_source_endings() {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A namespaced tag name, as `html_tag_namespaces` reads it by default, is a prefix and a local
+/// name divided by one `:`, each an ASCII letter followed by ASCII letters, digits and `-`, in open
+/// and closing tags. Such a tag alone on its line starts an HTML block of kind 7, and any other
+/// name with a `:` starts none, as `CommonMark` reads every name with one.
+#[test]
+fn namespaced_tag_names_start_html_blocks() {
+    use base_markdown::{
+        render_events,
+        stream::{Event, EventKind, Text},
+        Document,
+    };
+    let danger = |options: Options| Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            ..CompileOptions::default()
+        },
+        ..options
+    };
+    let (default, commonmark) = (danger(Options::default()), danger(Options::commonmark()));
+    let accepted = [
+        "<svg:circle/>",
+        "</m:math>",
+        "<a-b:c-d1>",
+        "<A1:B-2 x=\"y\">",
+        "</svg:rect >",
+    ];
+    let rejected = [
+        "<a::b>", "<a:>", "<:a>", "<a:1>", "<a:b:c>", "<a:-b>", "</a::b>", "</a:>", "</:a>",
+        "</a:1>", "</a:b:c>",
+    ];
+    let escaped = |source: &str| {
+        source
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+    };
+    for source in accepted {
+        assert_eq!(to_html_with_options(source, &default), source, "{source:?}");
+        assert_eq!(
+            to_html_with_options(source, &commonmark),
+            format!("<p>{}</p>", escaped(source)),
+            "{source:?}"
+        );
+    }
+    for source in rejected {
+        for options in [&default, &commonmark] {
+            assert_eq!(
+                to_html_with_options(source, options),
+                format!("<p>{}</p>", escaped(source)),
+                "{source:?}"
+            );
+        }
+    }
+    // A namespaced tag starts a block only alone on its line, so it interrupts no paragraph.
+    assert_eq!(
+        to_html_with_options("a\n<svg:circle/>", &default),
+        "<p>a\n<svg:circle/></p>"
+    );
+    // A document's HTML block and a renderer's take the names the block parser reads.
+    let mut document = Document::parse("<div>\n", &default.parse).unwrap();
+    let block = document.children(document.root()).next().unwrap();
+    let html = |value: &'static str| EventKind::Html {
+        value: Text::Literal(value),
+        block: true,
+    };
+    let render = |value: &'static str| {
+        let events = vec![
+            EventKind::Start(base_markdown::stream::Tag::Document {
+                line_ending: None,
+                frontmatter: None,
+            }),
+            html(value),
+            EventKind::End(base_markdown::stream::TagKind::Document),
+        ];
+        render_events(
+            "",
+            events
+                .into_iter()
+                .map(|kind| Ok(Event { kind, span: 0..0 })),
+            &CompileOptions::default(),
+            &mut String::new(),
+        )
+    };
+    for value in accepted {
+        document.set_kind(block, html(value)).unwrap();
+        render(value).unwrap();
+    }
+    for value in rejected {
+        assert!(
+            matches!(
+                document.set_kind(block, html(value)),
+                Err(base_markdown::stream::StreamError::InvalidValue)
+            ),
+            "{:?}",
+            value
+        );
+        assert!(
+            matches!(
+                render(value),
+                Err(base_markdown::stream::StreamError::InvalidValue)
+            ),
+            "{:?}",
+            value
+        );
+    }
+}
+
+/// By default, an HTML block of kind 6 or 7 continues across blank lines only before more HTML
+/// (`Constructs::html_block_blank_lines`), so README shapes that mix HTML and Markdown render as
+/// `CommonMark` renders them, and HTML that agents write with blank lines between nested
+/// elements, which `CommonMark` reads in part as indented code, stays one HTML block. The
+/// README fixtures are written for this test after shapes found in crate READMEs.
+#[test]
+fn html_blocks_continue_across_blank_lines_only_before_html() {
+    let options = Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            ..CompileOptions::default()
+        },
+        ..Options::default()
+    };
+    let commonmark = Options {
+        parse: ParseOptions::commonmark(),
+        compile: options.compile.clone(),
+    };
+    // Rendered as `CommonMark` renders them.
+    for source in [
+        // Badges indented in a centered block.
+        "<div align=\"center\">\n\n  [![Build](https://ci.example/badge.svg)](https://ci.example)\n  [![Crate](https://img.example/crate.svg)](https://crates.example)\n\n</div>\n",
+        // A heading at the margin after a closing tag.
+        "<div align=\"center\">\n  <img src=\"logo.png\">\n</div>\n\n### Supported functions\n\n- a\n",
+        // A paragraph that starts with inline HTML after a blank line in a block.
+        "<p align=\"center\">\n  <img src=\"logo.png\" width=\"100\">\n\n  <strong>A project of the example foundation</strong>\n</p>\n",
+        // Markdown inside `<details>`, at the margin and indented.
+        "<details>\n<summary>More</summary>\n\n**bold**\n\n</details>\n",
+        "<details>\n  <summary>Example</summary>\n\n  Run `cargo test`.\n\n  ```sh\n  cargo test\n  ```\n</details>\n",
+        // An image and a caption in an item, which a blank line makes loose.
+        "- <img src=\"a.png\">\n\n  Caption\n- Next\n",
+        // A `<pre>` with a blank line after a block starts its own block.
+        "<div>\n\n<pre>\na\n\nb\n</pre>\n",
+    ] {
+        assert_eq!(
+            to_html_with_options(source, &options),
+            to_html_with_options(source, &commonmark),
+            "{:?}",
+            source
+        );
+    }
+    // Agent HTML stays one HTML block, as written, where `CommonMark` reads indented code.
+    for source in [
+        "<div class=\"card\">\n  <div class=\"body\">\n    <p>a</p>\n\n    <p>b</p>\n  </div>\n</div>",
+        "<div class=\"card\">\n\t<div class=\"body\">\n\t\t<p>a</p>\n\n\t\t<p>b</p>\n\t</div>\n</div>",
+        "<table>\n  <tr>\n    <td>a</td>\n\n    <td>b</td>\n  </tr>\n</table>",
+        "<table>\n\t<tr>\n\t\t<td>a</td>\n\n\t\t<td>b</td>\n\t</tr>\n</table>",
+        "<div>\n  <section>\n    <p>a</p>\n\n    <!-- next -->\n    <p>b</p>\n  </section>\n</div>",
+        // The `CommonMark` example of indented, blank-line delimited HTML.
+        "<table>\n\n  <tr>\n\n    <td>\n      Hi\n    </td>\n\n  </tr>\n\n</table>",
+    ] {
+        assert_eq!(to_html_with_options(source, &options), source);
+        assert!(
+            to_html_with_options(source, &commonmark).contains("<pre><code>"),
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// Under `html_block_blank_lines`, as by default, a comment, `<pre>`, `<script>` or other block
+/// of kinds 1–5 that continues an HTML block of kind 6 or 7 after a blank line runs to its own
+/// end condition, over blank lines in it, as in `CommonMark`, and the block of kind 6 or 7 goes
+/// on after it; one that no line closes runs to the end of its container.
+#[test]
+fn continued_html_of_kinds_1_to_5_runs_to_its_end() {
+    let options = Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            ..CompileOptions::default()
+        },
+        ..Options::default()
+    };
+    for (source, expected) in [
+        (
+            "<div>\n\n    <!--\n    a\n\n    b\n    -->\n\nTail paragraph.",
+            "<div>\n\n    <!--\n    a\n\n    b\n    -->\n<p>Tail paragraph.</p>",
+        ),
+        (
+            "<div>\n\n    <script>\n    let a = 1;\n\n    let b = 2;\n    </script>\n</div>",
+            "<div>\n\n    <script>\n    let a = 1;\n\n    let b = 2;\n    </script>\n</div>",
+        ),
+        (
+            "<details>\n\n    <pre>\n    one\n\n    two\n    </pre>\n</details>",
+            "<details>\n\n    <pre>\n    one\n\n    two\n    </pre>\n</details>",
+        ),
+        (
+            "<div>\n\n    <style>\n\n    </style>\n\ntext",
+            "<div>\n\n    <style>\n\n    </style>\n<p>text</p>",
+        ),
+        (
+            "<div>\n\n    <textarea>\n\n    </textarea>\n\ntext",
+            "<div>\n\n    <textarea>\n\n    </textarea>\n<p>text</p>",
+        ),
+        (
+            "<div>\n\n    <?php\n\n    ?>\n\ntext",
+            "<div>\n\n    <?php\n\n    ?>\n<p>text</p>",
+        ),
+        (
+            "<div>\n\n    <!DOCTYPE\n\n    html>\n\ntext",
+            "<div>\n\n    <!DOCTYPE\n\n    html>\n<p>text</p>",
+        ),
+        (
+            "<div>\n\n    <![CDATA[\n\n    ]]>\n\ntext",
+            "<div>\n\n    <![CDATA[\n\n    ]]>\n<p>text</p>",
+        ),
+        // After its end condition, the block of kind 6 or 7 takes the lines up to a blank line,
+        // and continues over blank lines only before more HTML.
+        (
+            "<div>\n\n    <!-- a\n\n    b -->\n    text\n  <p>x</p>\n\n  <p>y</p>\n\ntext",
+            "<div>\n\n    <!-- a\n\n    b -->\n    text\n  <p>x</p>\n\n  <p>y</p>\n<p>text</p>",
+        ),
+        // One that no line closes runs to the end of its container, or of the document.
+        (
+            "- <div>\n\n      <!--\n\n      a\n- b",
+            "<ul>\n<li>\n<div>\n\n    <!--\n\n    a\n</li>\n<li>b</li>\n</ul>",
+        ),
+        (
+            "> <div>\n>\n>     <pre>\n>\n> a\n\nb",
+            "<blockquote>\n<div>\n\n    <pre>\n\na\n</blockquote>\n<p>b</p>",
+        ),
+        ("<div>\n\n    <!--\n\ntext", "<div>\n\n    <!--\n\ntext"),
+    ] {
+        assert_eq!(
+            to_html_with_options(source, &options),
+            expected,
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// Markdown files on this machine, such as crate READMEs, render with the default options as
+/// `CommonMark` renders them, but for whitespace, as `html_block_blank_lines` keeps blank lines
+/// inside HTML, and for HTML that `CommonMark` reads as indented code: every file with another
+/// difference is listed. Each difference is classified on its own: the two readings are aligned
+/// on block boundaries, the runs of blocks that end at the same place in the source in both,
+/// and a run of one container that each reads the same way is compared block by block in it,
+/// so a difference where `CommonMark` reads indented code hides no other in the same file. It
+/// reads the `.md` files under the directories in `MARKDOWN_CORPUS`, divided by `:`, or
+/// `~/.cargo/registry/src`, and commits none. Run it with
+/// `MARKDOWN_CORPUS=~/.cargo/registry/src:~/Developer cargo test --release --test html_flow --
+/// --ignored local_markdown`.
+#[test]
+#[ignore = "reads Markdown files outside the repository"]
+fn local_markdown_renders_as_commonmark() {
+    use std::path::PathBuf;
+    fn files(directory: PathBuf, found: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let name = entry.file_name();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => {
+                    if ![".git", "target", "node_modules"]
+                        .iter()
+                        .any(|skip| name == *skip)
+                    {
+                        files(path, found);
+                    }
+                }
+                Ok(kind)
+                    if kind.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|extension| extension.eq_ignore_ascii_case("md")) =>
+                {
+                    found.push(path);
+                }
+                _ => {}
+            }
+        }
+    }
+    let home = std::env::var("HOME").unwrap_or_default();
+    let corpus = std::env::var("MARKDOWN_CORPUS")
+        .unwrap_or_else(|_| format!("{}/.cargo/registry/src", home));
+    let mut found = Vec::new();
+    for directory in corpus.split(':') {
+        let directory = match directory.strip_prefix("~/") {
+            Some(rest) => format!("{}/{}", home, rest),
+            None => directory.to_owned(),
+        };
+        files(PathBuf::from(directory), &mut found);
+    }
+    let options = Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            ..CompileOptions::default()
+        },
+        ..Options::default()
+    };
+    let mut commonmark = Options {
+        compile: options.compile.clone(),
+        ..Options::default()
+    };
+    commonmark.parse.constructs.html_block_blank_lines = false;
+    let (mut read, mut whitespace, mut code, mut code_runs) = (0, 0, 0, 0);
+    let mut differ = Vec::new();
+    for path in found {
+        let Ok(source) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        read += 1;
+        if to_html_with_options(&source, &options) == to_html_with_options(&source, &commonmark) {
+            continue;
+        }
+        let default = Document::parse(source.as_str(), &options.parse).unwrap();
+        let strict = Document::parse(source.as_str(), &commonmark.parse).unwrap();
+        let mut runs = Runs::default();
+        let root = |document: &Document<&str>| blocks(document, document.root());
+        runs.compare(
+            (&default, root(&default)),
+            (&strict, root(&strict)),
+            &options.compile,
+        );
+        if !runs.other.is_empty() {
+            differ.push((path, runs.other));
+        } else if runs.code > 0 {
+            code += 1;
+            code_runs += runs.code;
+        } else {
+            whitespace += 1;
+        }
+    }
+    eprintln!(
+        "{} files: {} differ in whitespace, {} where CommonMark reads indented code ({} runs), {} otherwise",
+        read,
+        whitespace,
+        code,
+        code_runs,
+        differ.len()
+    );
+    assert!(differ.is_empty(), "{:#?}", differ);
+}
+
+/// The flow children of `parent`, without separators.
+fn blocks(document: &Document<&str>, parent: NodeId) -> Vec<NodeId> {
+    document
+        .children(parent)
+        .filter(|&id| !matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
+        .collect()
+}
+
+/// How the runs of aligned blocks of two readings of one source differ.
+#[derive(Default)]
+struct Runs {
+    /// Runs that differ where the second reading has indented code.
+    code: usize,
+    /// The HTML of each other run that differs, other than in whitespace, in both readings.
+    other: Vec<(String, String)>,
+}
+
+impl Runs {
+    /// Compare the blocks of two readings, aligned on the runs of them that end at the same
+    /// place in the source, recursing into a run of one container that both read the same way.
+    fn compare(
+        &mut self,
+        (first, mut left): (&Document<&str>, Vec<NodeId>),
+        (second, mut right): (&Document<&str>, Vec<NodeId>),
+        options: &CompileOptions,
+    ) {
+        let end = |document: &Document<&str>, id: NodeId| document.node(id).unwrap().span.end;
+        left.reverse();
+        right.reverse();
+        while !left.is_empty() || !right.is_empty() {
+            let (mut run_left, mut run_right) = (Vec::new(), Vec::new());
+            run_left.extend(left.pop());
+            run_right.extend(right.pop());
+            // Take blocks from the side that ends first until both end at the same place.
+            loop {
+                let left_end = run_left.last().map_or(0, |&id| end(first, id));
+                let right_end = run_right.last().map_or(0, |&id| end(second, id));
+                if left_end == right_end {
+                    break;
+                }
+                let taken = if left_end < right_end {
+                    left.pop().map(|id| run_left.push(id))
+                } else {
+                    right.pop().map(|id| run_right.push(id))
+                };
+                if taken.is_none() {
+                    // One side has no more blocks: the run takes the rest of the other.
+                    run_left.extend(left.drain(..).rev());
+                    run_right.extend(right.drain(..).rev());
+                    break;
+                }
+            }
+            self.run(first, &run_left, second, &run_right, options);
+        }
+    }
+
+    fn run(
+        &mut self,
+        first: &Document<&str>,
+        left: &[NodeId],
+        second: &Document<&str>,
+        right: &[NodeId],
+        options: &CompileOptions,
+    ) {
+        // The HTML of `ids`, each rendered in the start and end events of its ancestors, from the
+        // document's down, as a list item renders only in its list, without whitespace.
+        let html = |document: &Document<&str>, ids: &[NodeId]| {
+            let mut html = String::new();
+            for &id in ids {
+                let ancestors: Vec<NodeId> =
+                    core::iter::successors(document.node(id).unwrap().parent(), |&id| {
+                        document.node(id).unwrap().parent()
+                    })
+                    .collect();
+                let starts = ancestors
+                    .iter()
+                    .rev()
+                    .map(|&id| document.subtree_events(id).next().unwrap());
+                let ends = ancestors
+                    .iter()
+                    .map(|&id| document.subtree_events(id).last().unwrap());
+                let events = starts.chain(document.subtree_events(id)).chain(ends);
+                let mut one = String::new();
+                match base_markdown::render_events(document.source(), events, options, &mut one) {
+                    Ok(()) => html.push_str(&one),
+                    // A footnote call renders only with its definition, so a block that holds
+                    // one is compared by its events, which come from the same source.
+                    Err(_) => {
+                        for event in document.subtree_events(id) {
+                            html.push_str(&format!("{:?} ", event.unwrap().kind));
+                        }
+                    }
+                }
+                // Blocks rendered apart are apart in the HTML too.
+                html.push(' ');
+            }
+            html.split_whitespace().collect::<Vec<_>>().join(" ")
+        };
+        let (left_html, right_html) = (html(first, left), html(second, right));
+        if left_html == right_html {
+            return;
+        }
+        // One container of blocks that both read the same way: compare the blocks in it.
+        if let ([one], [other]) = (left, right) {
+            let (one_node, other_node) = (first.node(*one).unwrap(), second.node(*other).unwrap());
+            if matches!(
+                one_node.kind,
+                EventKind::Start(
+                    Tag::List { .. }
+                        | Tag::Item { .. }
+                        | Tag::BlockQuote
+                        | Tag::FootnoteDefinition { .. }
+                )
+            ) && format!("{:?}", one_node.kind) == format!("{:?}", other_node.kind)
+                && one_node.span == other_node.span
+            {
+                self.compare(
+                    (first, blocks(first, *one)),
+                    (second, blocks(second, *other)),
+                    options,
+                );
+                return;
+            }
+        }
+        let indented_code = right.iter().any(|&id| {
+            second.descendants(id).any(|id| {
+                matches!(
+                    second.node(id).unwrap().kind,
+                    EventKind::CodeBlock { fence: None, .. }
+                )
+            })
+        });
+        if indented_code {
+            self.code += 1;
+        } else {
+            self.other.push((left_html, right_html));
         }
     }
 }

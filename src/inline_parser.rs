@@ -1362,7 +1362,7 @@ fn angle(
     }
     let length = crate::util::html_text::HtmlText::scan(
         &bytes[start + 1..limit],
-        options.html_tag_namespaces,
+        options.constructs.html_tag_namespaces,
     )?;
     Some((start + 1 + length, Kind::Html))
 }
