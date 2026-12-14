@@ -11,6 +11,17 @@ use crate::value_builder::ValueBuilder;
 use crate::{LineEnding, ParseOptions};
 use alloc::string::ToString;
 
+/// What delivery resumed after a document-level block yields first
+/// (`EventParser::resume_after`).
+pub(crate) enum Resumed {
+    /// The block's end event, then any separator after it.
+    End,
+    /// The block's own events again, as it has no end event, then any separator after it.
+    Again,
+    /// The events of the block after it.
+    Next,
+}
+
 /// A pull producer of resolved semantic events. Preparation records block structure; inline syntax is scanned only when its containing block is consumed.
 pub struct EventParser<'a> {
     blocks: Blocks,
@@ -26,6 +37,9 @@ pub struct EventParser<'a> {
     phase: Phase,
     // Whether the source has a CR or NUL, so that values need the form the parser stores.
     raw: bool,
+    /// How many times `next` was called, a measure of delivery work.
+    #[cfg(test)]
+    pub(crate) pulled: usize,
 }
 impl<'a> EventParser<'a> {
     /// Prepare Markdown for pull consumption.
@@ -71,6 +85,8 @@ impl<'a> EventParser<'a> {
             closing: false,
             phase: Phase::Start,
             raw,
+            #[cfg(test)]
+            pulled: 0,
         }
     }
 }
@@ -93,6 +109,37 @@ impl EventParser<'_> {
     pub(crate) fn set_definition_limit(&mut self, limit: Option<usize>) {
         self.definitions.set_limit(limit);
     }
+
+    /// Continue delivery after the document-level block at node `index`, which has been
+    /// delivered, without starting the document, and return what comes first.
+    pub(crate) fn resume_after(&mut self, index: usize) -> Resumed {
+        let node = self.blocks.nodes[index];
+        self.phase = Phase::Body;
+        self.cursor = index;
+        self.closing = false;
+        match node.body {
+            Body::Paragraph
+            | Body::Heading(_)
+            | Body::Quote
+            | Body::Footnote(_)
+            | Body::List { .. }
+            | Body::Table => {
+                self.closing = true;
+                Resumed::End
+            }
+            // Frontmatter is carried on the document start, with no separator after it.
+            Body::Opaque => {
+                self.cursor = node.next;
+                Resumed::Next
+            }
+            _ => Resumed::Again,
+        }
+    }
+
+    /// The prepared blocks, to prepare more of the same document.
+    pub(crate) fn into_blocks(self) -> Blocks {
+        self.blocks
+    }
 }
 impl Iterator for EventParser<'_> {
     type Item = Result<Event<'static>, StreamError>;
@@ -100,6 +147,10 @@ impl Iterator for EventParser<'_> {
     #[allow(clippy::inline_always)]
     #[inline(always)]
     fn next(&mut self) -> Option<Self::Item> {
+        #[cfg(test)]
+        {
+            self.pulled += 1;
+        }
         let event = self.next_event();
         if !self.raw {
             return event;

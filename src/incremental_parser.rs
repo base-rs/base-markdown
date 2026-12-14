@@ -2,9 +2,9 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! Emit semantic events for Markdown that arrives in pieces.
-use crate::block_parser::{Blocks, TopLevel};
+use crate::block_parser::{Preparation, TopLevel};
 use crate::definitions::{Definitions, Seed};
-use crate::event_parser::EventParser;
+use crate::event_parser::{EventParser, Resumed};
 use crate::stream::{Event, EventKind, Tag, TagKind, Text};
 use crate::ParseOptions;
 use alloc::string::String;
@@ -44,15 +44,14 @@ use alloc::vec::Vec;
 /// Reference resolution is scoped to make the output independent of how the text is divided. Inline content in a document-level block resolves against the definitions that begin before the end of that block, including definitions inside the block itself. A reference to a definition in a later document-level block remains literal text, whereas [`EventParser`] resolves forward references across the whole document.
 ///
 /// Container contents are not emitted separately: a list is emitted once it ends, because its tightness depends on every item. Frontmatter holds back all output until its closing fence arrives, and is then [`IncrementalParser::frontmatter`].
-#[derive(Debug)]
 pub struct IncrementalParser<'a> {
     source: String,
     options: &'a ParseOptions,
-    // Owned definitions authored before `anchor`.
+    // Owned definitions authored in the prepared lines.
     seed: Seed,
-    // The line of a clean document-level block from which preparation restarts.
-    anchor: usize,
-    // How many document-level blocks from `anchor` have been emitted; the separators after the last of them are not.
+    // Block preparation of the complete lines, which resumes where it stopped.
+    preparation: Preparation,
+    // How many document-level blocks have been emitted; the separators after the last of them are not.
     emitted: usize,
     // The end of the complete lines already prepared.
     complete: usize,
@@ -65,6 +64,19 @@ pub struct IncrementalParser<'a> {
     frontmatter: Option<Text<'static>>,
 }
 
+impl core::fmt::Debug for IncrementalParser<'_> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("IncrementalParser")
+            .field("source", &self.source)
+            .field("options", &self.options)
+            .field("emitted", &self.emitted)
+            .field("stable", &self.stable)
+            .field("finished", &self.finished)
+            .finish_non_exhaustive()
+    }
+}
+
 impl<'a> IncrementalParser<'a> {
     /// Create a parser for an empty document.
     pub fn new(options: &'a ParseOptions) -> Self {
@@ -72,7 +84,7 @@ impl<'a> IncrementalParser<'a> {
             source: String::new(),
             options,
             seed: Seed::default(),
-            anchor: 0,
+            preparation: Preparation::new(),
             emitted: 0,
             complete: 0,
             stable: 0,
@@ -110,7 +122,7 @@ impl<'a> IncrementalParser<'a> {
     ///
     /// The text is parsed before this returns; dropping the iterator discards the events it has not yielded.
     ///
-    /// Only complete lines are prepared, so text without a line ending costs no parsing. Each preparation restarts from the most recent clean document-level block that has been emitted.
+    /// Only complete lines are prepared, so text without a line ending costs no parsing. Preparation resumes where the previous one stopped, so the total work of all pushes is linear in the length of the text.
     ///
     /// # Panics
     ///
@@ -137,17 +149,18 @@ impl<'a> IncrementalParser<'a> {
     pub fn finish(&mut self) -> impl Iterator<Item = Event<'static>> + '_ {
         assert!(!self.finished, "cannot finish twice");
         self.finished = true;
-        let (blocks, definitions, outline) = Blocks::parse_from(
+        let definitions = self.preparation.advance(
             &self.source,
-            self.anchor,
             self.options,
             Definitions::seeded(&self.seed),
+            false,
         );
-        let parser =
-            EventParser::from_blocks(&self.source, self.options, blocks, definitions, self.raw);
-        deliver(
-            parser,
-            &outline.blocks,
+        emit(
+            &mut self.preparation,
+            &self.source,
+            self.options,
+            definitions,
+            self.raw,
             self.emitted,
             None,
             &mut self.events,
@@ -159,50 +172,32 @@ impl<'a> IncrementalParser<'a> {
 
     fn prepare(&mut self) {
         let source = &self.source[..self.complete];
-        if self.anchor == 0
-            && self.emitted == 0
-            && Blocks::frontmatter_pending(source, self.options)
-        {
+        let definitions =
+            self.preparation
+                .advance(source, self.options, Definitions::seeded(&self.seed), true);
+        self.seed.append(definitions.into_authored());
+        let Some(last) = self
+            .preparation
+            .settled()
+            .filter(|&last| last >= self.emitted)
+        else {
             return;
-        }
-        let (blocks, definitions, outline) = Blocks::parse_from(
+        };
+        let mut definitions = Definitions::seeded(&self.seed);
+        definitions.finish();
+        self.stable = emit(
+            &mut self.preparation,
             source,
-            self.anchor,
             self.options,
-            Definitions::seeded(&self.seed),
-        );
-        let tops = &outline.blocks;
-        // A clean block proves every earlier block closed; a trailing blank line at document level closes the last block too.
-        let last = if outline.closed {
-            tops.len().checked_sub(1)
-        } else {
-            (1..tops.len())
-                .rev()
-                .find(|&next| tops[next].clean)
-                .map(|next| next - 1)
-        };
-        let Some(last) = last.filter(|&last| last >= self.emitted) else {
-            return;
-        };
-        // The first prepared block always begins at the clean anchor.
-        let anchor = (0..=last)
-            .rev()
-            .find(|&index| tops[index].clean)
-            .unwrap_or(0);
-        let authored = definitions.before(tops[anchor].line);
-        let parser = EventParser::from_blocks(source, self.options, blocks, definitions, self.raw);
-        deliver(
-            parser,
-            tops,
+            definitions,
+            self.raw,
             self.emitted,
             Some(last),
             &mut self.events,
             &mut self.frontmatter,
         );
-        self.stable = tops[last].end;
-        self.seed.append(authored);
-        self.anchor = tops[anchor].line;
-        self.emitted = last - anchor + 1;
+        // Only the last delivered block is needed again, for the separator after it.
+        self.emitted = last + 1 - self.preparation.release(last);
     }
 }
 
@@ -216,22 +211,56 @@ fn complete_lines(source: &str, from: usize) -> usize {
         .map_or(0, |index| from + index + 1)
 }
 
-/// Move events into `output`, skipping the first `skip` document-level blocks and stopping after block `until`. Separators between blocks are delivered only with the block that follows them, unless delivering to the end of the document. Frontmatter is the first document-level block when there is any, and it is delivered into `frontmatter`.
-fn deliver(
-    mut parser: EventParser<'_>,
+/// Move the events of the document-level blocks from `first` through `until`, or to the end of the document, into `output`, and return where the last of them ends. Frontmatter is the first document-level block when there is any, and it is delivered into `frontmatter`.
+#[allow(clippy::too_many_arguments)]
+fn emit(
+    preparation: &mut Preparation,
+    source: &str,
+    options: &ParseOptions,
+    definitions: Definitions<'_>,
+    raw: bool,
+    first: usize,
+    until: Option<usize>,
+    output: &mut Vec<Event<'static>>,
+    frontmatter: &mut Option<Text<'static>>,
+) -> usize {
+    // Delivery starts after the block before `first`, which has been delivered, for the separator between them, or at the document start.
+    let previous = first.checked_sub(1);
+    let (blocks, tops) = preparation.delivery(previous.unwrap_or(0), until);
+    let mut parser = EventParser::from_blocks(source, options, blocks, definitions, raw);
+    let (from, depth) = match previous {
+        Some(previous) => match parser.resume_after(tops[previous].node) {
+            Resumed::End => (previous, 1),
+            Resumed::Again => (previous, 0),
+            Resumed::Next => (first, 0),
+        },
+        None => (0, 0),
+    };
+    let parser = deliver(parser, tops, from, depth, first, until, output, frontmatter);
+    let end = until.map_or(source.len(), |until| tops[until].end);
+    #[cfg(test)]
+    preparation.count(parser.pulled);
+    preparation.restore_blocks(parser.into_blocks());
+    end
+}
+
+/// Move events into `output` from `parser`, and return it, which yields document-level block `block` next, from `depth` within it, skipping the blocks before `skip` and stopping after block `until`. Separators between blocks are delivered only with the block that follows them, unless delivering to the end of the document. Frontmatter is the first document-level block when there is any, and it is delivered into `frontmatter`.
+#[allow(clippy::too_many_arguments)]
+fn deliver<'a>(
+    mut parser: EventParser<'a>,
     tops: &[TopLevel],
+    mut block: usize,
+    mut depth: usize,
     skip: usize,
     until: Option<usize>,
     output: &mut Vec<Event<'static>>,
     frontmatter: &mut Option<Text<'static>>,
-) {
-    let mut block = 0;
-    let mut depth = 0usize;
+) -> EventParser<'a> {
     let mut separators = Vec::new();
     loop {
         if depth == 0 {
             if until.is_some_and(|until| block > until) {
-                return;
+                return parser;
             }
             parser.set_definition_limit(Some(tops.get(block).map_or(usize::MAX, |top| top.end)));
         }
@@ -276,14 +305,17 @@ fn deliver(
     }
     // Only delivery to the end of the document exhausts the parser, after every skipped block.
     output.append(&mut separators);
+    parser
 }
 
 #[cfg(test)]
+mod cost_tests;
+
+#[cfg(test)]
 mod tests {
-    use super::{complete_lines, deliver, IncrementalParser};
-    use crate::block_parser::Blocks;
+    use super::{complete_lines, emit, IncrementalParser};
+    use crate::block_parser::Preparation;
     use crate::definitions::Definitions;
-    use crate::event_parser::EventParser;
     use crate::stream::Event;
     use crate::ParseOptions;
     use alloc::string::String;
@@ -292,12 +324,21 @@ mod tests {
 
     /// A one-shot parse that scopes references to each document-level block, independent of anchors, seeds and stability.
     fn scoped(source: &str, options: &ParseOptions) -> Vec<Event<'static>> {
-        let (blocks, definitions, outline) =
-            Blocks::parse_from(source, 0, options, Definitions::default());
+        let mut preparation = Preparation::new();
+        let definitions = preparation.advance(source, options, Definitions::default(), false);
         let raw = crate::util::line_ending::needs_normalizing(source);
-        let parser = EventParser::from_blocks(source, options, blocks, definitions, raw);
         let mut events = Vec::new();
-        deliver(parser, &outline.blocks, 0, None, &mut events, &mut None);
+        emit(
+            &mut preparation,
+            source,
+            options,
+            definitions,
+            raw,
+            0,
+            None,
+            &mut events,
+            &mut None,
+        );
         events
     }
 
@@ -386,25 +427,5 @@ mod tests {
         assert_eq!(complete_lines("a\rb", 0), 2);
         assert_eq!(complete_lines("a\nbc", 2), 0);
         assert_eq!(complete_lines("a\nb\r\n", 3), 5);
-    }
-
-    #[test]
-    fn preparation_restarts_near_the_end_of_closed_blocks() {
-        let options = ParseOptions::gfm();
-        let mut parser = IncrementalParser::new(&options);
-        for index in 0..200 {
-            let block = match index % 4 {
-                0 => "# Heading\n\n",
-                1 => "A paragraph with *emphasis*.\n\n",
-                2 => "- a list\n- of items\n\n",
-                _ => "```\ncode\n```\n\n",
-            };
-            for character in block.split_inclusive(' ') {
-                let _ = parser.push(character);
-            }
-            // Preparation restarts at most two of these short blocks before the end, independent of the document length.
-            assert!(parser.anchor <= parser.stable_offset());
-            assert!(parser.source.len() - parser.anchor <= 64);
-        }
     }
 }
