@@ -561,3 +561,17 @@ fn attention_next_to_urls_in_link_text() {
         same_tree(source);
     }
 }
+
+#[test]
+fn a_colon_before_code_is_escaped_across_runs() {
+    // With inline code languages, the language characters before a `:` and code are judged
+    // across the runs of attention written before the text, as `_` is one: unescaped, `x._:`
+    // would read back as the language of the code.
+    let underscore = MarkdownOptions {
+        emphasis: '_',
+        strong: '_',
+        ..MarkdownOptions::default()
+    };
+    parsed_writes_as("b.*:`c`*", &underscore, "b._\\:`c`_\n");
+    parsed_writes_as("_x.*:`c`*_", &MarkdownOptions::default(), "*x._\\:`c`_*\n");
+}
