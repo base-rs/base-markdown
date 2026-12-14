@@ -297,11 +297,7 @@ impl EventParser<'_> {
     fn next_event(&mut self) -> Option<Result<Event<'static>, StreamError>> {
         match self.phase {
             Phase::Inline => {
-                if let Some(event) = self
-                    .inline
-                    .next(self.source, &self.definitions, self.options)
-                    .map(Ok)
-                {
+                if let Some(event) = self.inline.next(self.source, &self.definitions).map(Ok) {
                     return Some(event);
                 }
                 self.phase = Phase::Body;
@@ -488,11 +484,7 @@ impl EventParser<'_> {
                     // A raw info string decodes to a nonempty one: escapes and references
                     // decode to at least one character.
                     info: (!code.info.is_empty()).then(|| {
-                        crate::value_builder::decode_string_with_options(
-                            self.source,
-                            code.info.clone(),
-                            self.options,
-                        )
+                        crate::value_builder::decode_string(self.source, code.info.clone())
                     }),
                     fence: code.fence,
                     unclosed: code.unclosed,

@@ -4,7 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{message, to_html, to_html_with_options, Constructs, Options, ParseOptions};
+use base_markdown::{message, to_html};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -112,24 +112,6 @@ fn hard_break_trailing() -> Result<(), message::Message> {
         to_html("*a*  \t  \nbb"),
         "<p><em>a</em>\nbb</p>",
         "should support a mixed line suffix after a span (3)"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "a  \nb",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        hard_break_trailing: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>a\nb</p>",
-        "should support turning off hard break (trailing)"
     );
 
     assert_eq!(

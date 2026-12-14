@@ -3359,13 +3359,6 @@ fn literals_do_not_start_while_an_opener_is_pending() {
             "{source:?}"
         );
     }
-    // Without a label end no opener is pending, so literals form after `[`.
-    let mut options = Options::gfm();
-    options.parse.constructs.label_end = false;
-    assert_eq!(
-        to_html_with_options("[ www.a.b", &options),
-        r#"<p>[ <a href="https://www.a.b">www.a.b</a></p>"#
-    );
 }
 
 #[test]

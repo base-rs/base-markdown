@@ -315,13 +315,7 @@ fn assert_round_trips(
 
 #[test]
 fn html_blocks_continue_no_block_before_them() {
-    let unindented = ParseOptions {
-        constructs: base_markdown::Constructs {
-            code_indented: false,
-            ..base_markdown::Constructs::default()
-        },
-        ..ParseOptions::default()
-    };
+    let options = ParseOptions::default();
     // A footnote definition takes a line indented 4 columns or more after a blank line, so the
     // item keeps the block indented less, whatever its preferred padding.
     for indent in [
@@ -335,33 +329,16 @@ fn html_blocks_continue_no_block_before_them() {
         };
         assert_round_trips(
             "- [^ab]: a\n\n  \t<div>\n",
-            &unindented,
+            &options,
             &markdown,
             "<ul>\n<li>\n\t<div>\n</li>\n</ul>\n",
         );
         assert_round_trips(
             " 10. [^a]: a\n\n     \t<div>\n",
-            &unindented,
+            &options,
             &markdown,
             "<ol start=\"10\">\n<li>\n\t<div>\n</li>\n</ol>\n",
         );
-    }
-    // An empty item takes no line after the blank line after it.
-    for (source, html) in [
-        (
-            "-\n\n      <div>\n",
-            "<ul>\n<li></li>\n</ul>\n      <div>\n",
-        ),
-        (
-            "- a\n-\n\n      <div>\n",
-            "<ul>\n<li>a</li>\n<li></li>\n</ul>\n      <div>\n",
-        ),
-        (
-            "2)\n\n        <pre>x</pre>\n",
-            "<ol start=\"2\">\n<li></li>\n</ol>\n        <pre>x</pre>\n",
-        ),
-    ] {
-        assert_round_trips(source, &unindented, &MarkdownOptions::default(), html);
     }
     // An HTML block that keeps its blank lines takes a line indented at all after them, so the
     // block quote or list after it has no spaces before its `>` or marker.
@@ -385,15 +362,6 @@ fn html_blocks_continue_no_block_before_them() {
     ] {
         assert_round_trips(source, &blank_lines, &MarkdownOptions::default(), html);
     }
-    // At the root, a block after a footnote definition indented 4 columns has no other column.
-    let mut document =
-        Document::parse("[^ab]: x\n\n<p>\n\n    <a href=\"x\">\n", &unindented).unwrap();
-    let block = document.children(document.root()).nth(1).unwrap();
-    document.detach(block).unwrap();
-    assert_eq!(
-        to_markdown(&document).unwrap_err().rule_id,
-        "unwritable-node"
-    );
 }
 
 #[test]
@@ -411,32 +379,6 @@ fn html_blocks_with_no_column_are_unwritable() {
             },
         )
         .unwrap();
-    assert_eq!(
-        to_markdown(&document).unwrap_err().rule_id,
-        "unwritable-node"
-    );
-    // An item is at most 8 columns wide with a bullet, so a block indented 8 columns after its
-    // list, which only options without indented code read, would continue it.
-    let unindented = ParseOptions {
-        constructs: base_markdown::Constructs {
-            code_indented: false,
-            ..base_markdown::Constructs::default()
-        },
-        ..ParseOptions::default()
-    };
-    let mut document = Document::parse("- x\n\nb\n\n        <div>\n", &unindented).unwrap();
-    let paragraph = document
-        .children(document.root())
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                base_markdown::stream::EventKind::Start(
-                    base_markdown::stream::Tag::Paragraph { .. }
-                )
-            )
-        })
-        .unwrap();
-    document.detach(paragraph).unwrap();
     assert_eq!(
         to_markdown(&document).unwrap_err().rule_id,
         "unwritable-node"
@@ -496,36 +438,10 @@ fn html_block_containers_that_cannot_be_written_are_unwritable() {
         to_markdown(&document).unwrap_err().rule_id,
         "unwritable-node"
     );
-    // Code that a tight item keeps after a paragraph needs a fence.
-    let unfenced = ParseOptions {
-        constructs: base_markdown::Constructs {
-            code_fenced: false,
-            ..base_markdown::Constructs::default()
-        },
-        ..ParseOptions::default()
-    };
-    let mut document = Document::parse(String::from("- a\n"), &unfenced).unwrap();
-    let list = document.children(document.root()).next().unwrap();
-    let item = document.children(list).next().unwrap();
-    document
-        .append_child(
-            item,
-            base_markdown::stream::EventKind::CodeBlock {
-                value: base_markdown::stream::Text::Literal("code\n"),
-                info: None,
-                fence: None,
-                unclosed: false,
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        to_markdown(&document).unwrap_err().rule_id,
-        "unwritable-node"
-    );
 }
 
 /// Each indentation, kind of HTML block, open or closed, and container, with a list before or
-/// after, round trips, with indented code or without (#275).
+/// after, round trips (#275).
 #[test]
 fn html_blocks_round_trip_in_every_container() {
     let indents = ["", " ", "  ", "   ", " \t", "  \t", "\t", " \t "];
@@ -569,33 +485,25 @@ fn html_blocks_round_trip_in_every_container() {
         ("", "- a\n"),
         ("", "1. a\n\n2. b\n"),
     ];
-    let unindented = ParseOptions {
-        constructs: base_markdown::Constructs {
-            code_indented: false,
-            ..base_markdown::Constructs::default()
-        },
-        ..ParseOptions::default()
-    };
-    for options in [ParseOptions::default(), unindented] {
-        for indent in indents {
-            for block in blocks {
-                for (start, rest) in &containers {
-                    for (before, after) in lists {
-                        let source = format!(
-                            "{}{}{}{}\n{}c\n\n{}",
-                            before, start, indent, block, rest, after
-                        );
-                        let document = Document::parse(source.as_str(), &options).unwrap();
-                        match round_trip(document, &MarkdownOptions::default(), false) {
-                            Outcome::Pass => {}
-                            Outcome::Unwritable(_) | Outcome::Rejected => {
-                                panic!("rejected {:?}", source)
-                            }
-                            Outcome::Fail(failure) => panic!(
-                                "{} {:?}: {:?}\n{}\n{}",
-                                failure.kind, source, failure.output, failure.before, failure.after
-                            ),
+    let options = ParseOptions::default();
+    for indent in indents {
+        for block in blocks {
+            for (start, rest) in &containers {
+                for (before, after) in lists {
+                    let source = format!(
+                        "{}{}{}{}\n{}c\n\n{}",
+                        before, start, indent, block, rest, after
+                    );
+                    let document = Document::parse(source.as_str(), &options).unwrap();
+                    match round_trip(document, &MarkdownOptions::default(), false) {
+                        Outcome::Pass => {}
+                        Outcome::Unwritable(_) | Outcome::Rejected => {
+                            panic!("rejected {:?}", source)
                         }
+                        Outcome::Fail(failure) => panic!(
+                            "{} {:?}: {:?}\n{}\n{}",
+                            failure.kind, source, failure.output, failure.before, failure.after
+                        ),
                     }
                 }
             }
@@ -617,14 +525,9 @@ fn assert_writes(source: &str, options: &ParseOptions, markdown: &MarkdownOption
     }
 }
 
-fn parse_options(
-    code_indented: bool,
-    html_block_blank_lines: bool,
-    footnotes: bool,
-) -> ParseOptions {
+fn parse_options(html_block_blank_lines: bool, footnotes: bool) -> ParseOptions {
     ParseOptions {
         constructs: base_markdown::Constructs {
-            code_indented,
             footnote_definition: footnotes,
             label_start_footnote: footnotes,
             ..base_markdown::Constructs::default()
@@ -645,9 +548,9 @@ fn indent(list_item_indent: base_markdown::IndentOptions) -> MarkdownOptions {
 fn html_blocks_after_nested_containers_find_a_spelling() {
     use base_markdown::IndentOptions::{Mixed, One, Tab};
     let default = ParseOptions::default();
-    let unindented = parse_options(false, false, false);
-    let footnotes = parse_options(true, false, true);
-    let kept = parse_options(false, true, true);
+    let without_footnotes = parse_options(false, false);
+    let footnotes = parse_options(false, true);
+    let kept = parse_options(true, true);
     // A list ending in an empty item and written with a blank line after it.
     for source in [
         "- -\n\n    <div>\n",
@@ -665,7 +568,7 @@ fn html_blocks_after_nested_containers_find_a_spelling() {
         "- - a\n  -\n\n      <div>",
         "-\n\n-\n    -\n\n    <div>\n\n    \tw",
     ] {
-        assert_writes(source, &unindented, &MarkdownOptions::default());
+        assert_writes(source, &without_footnotes, &MarkdownOptions::default());
     }
     // An item starting with indented HTML after an empty item.
     for source in [
@@ -684,16 +587,16 @@ fn html_blocks_after_nested_containers_find_a_spelling() {
     }
     // Spaces before the `>` of a quote holding the item.
     assert_writes(">-\n>*\n  >   \t <b>\n", &default, &indent(One));
-    assert_writes(" *\n  * \t<!x", &unindented, &indent(Mixed));
+    assert_writes(" *\n  * \t<!x", &without_footnotes, &indent(Mixed));
     for source in ["-  >\n  - \t<?", "-     -\n\t<x>"] {
-        assert_writes(source, &unindented, &indent(One));
+        assert_writes(source, &without_footnotes, &indent(One));
     }
     assert_writes("- 1.\n  \t<!--", &kept, &indent(Tab));
     // The outer item leaves the inner one the columns the later blocks need, and the padding does
     // not depend on how the source was spaced, so the write is stable.
     assert_writes(
         "-   1.   <pre>x\n\n         <div>\n\n            w\n\n       \t<!-- c -->\n",
-        &unindented,
+        &without_footnotes,
         &indent(Mixed),
     );
     // #288: the inner item takes padding that keeps the HTML block after it in the outer item.
@@ -711,7 +614,7 @@ fn a_loose_list_whose_blank_line_a_kept_html_block_holds_is_unwritable() {
     // Detaching the item whose blank line made the list loose leaves only the blank line the HTML
     // block keeps as its content, which does not make a list loose, so no spelling reads back
     // loose and the write fails instead of writing a tight list.
-    let options = parse_options(true, true, false);
+    let options = parse_options(true, false);
     let mut document = Document::parse("1. <div>\n   y\n\n2. x\n\n3. q\n", &options).unwrap();
     let list = document.children(document.root()).next().unwrap();
     let third = document.children(list).nth(2).unwrap();
@@ -728,7 +631,7 @@ fn a_loose_list_whose_blank_line_a_kept_html_block_holds_is_unwritable() {
 
 #[test]
 fn html_block_plans_cover_every_container() {
-    let footnotes = parse_options(true, false, true);
+    let footnotes = parse_options(false, true);
     // An empty footnote definition before an HTML block in an item.
     assert_writes(
         "- [^a]:\n\n  <div>\n",
@@ -742,48 +645,37 @@ fn html_block_plans_cover_every_container() {
     };
     assert_writes(
         "1. a\n1. - b\n     \t<div>\n",
-        &parse_options(false, false, false),
+        &parse_options(false, false),
         &same,
     );
-    // A footnote definition holding a block that fits neither line after its label is
-    // unwritable, at that block.
-    let options = parse_options(false, false, true);
-    let mut document =
-        Document::parse("[^a]: - x\n\n    b\n\n            <div>\n", &options).unwrap();
-    let definition = document.children(document.root()).next().unwrap();
-    let paragraph = document
-        .children(definition)
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                base_markdown::stream::EventKind::Start(
-                    base_markdown::stream::Tag::Paragraph { .. }
+    // At column four the tab reaches column eight, so this HTML block fits neither
+    // layout of the footnote, whether it starts the definition or follows a paragraph.
+    for source in ["[^a]: <div>\n", "[^a]: text\n\n    <div>\n"] {
+        let mut document = Document::parse(source, &footnotes).unwrap();
+        let definition = document.children(document.root()).next().unwrap();
+        let block = document
+            .children(definition)
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    base_markdown::stream::EventKind::Html { .. }
                 )
+            })
+            .unwrap();
+        document
+            .set_kind(
+                block,
+                base_markdown::stream::EventKind::Html {
+                    value: base_markdown::stream::Text::Literal(" \t<div>"),
+                    block: true,
+                },
             )
-        })
-        .unwrap();
-    document.detach(paragraph).unwrap();
-    assert!(matches!(
-        round_trip(document, &MarkdownOptions::default(), false),
-        Outcome::Unwritable(_)
-    ));
-    // And so is one whose first block is such an HTML block.
-    let mut document = Document::parse("[^a]: <div>\n", &parse_options(true, false, true)).unwrap();
-    let definition = document.children(document.root()).next().unwrap();
-    let block = document.children(definition).next().unwrap();
-    document
-        .set_kind(
-            block,
-            base_markdown::stream::EventKind::Html {
-                value: base_markdown::stream::Text::Literal(" \t<div>"),
-                block: true,
-            },
-        )
-        .unwrap();
-    assert!(matches!(
-        round_trip(document, &MarkdownOptions::default(), false),
-        Outcome::Unwritable(_)
-    ));
+            .unwrap();
+        assert!(matches!(
+            round_trip(document, &MarkdownOptions::default(), false),
+            Outcome::Unwritable(_)
+        ));
+    }
 }
 
 #[test]
@@ -809,21 +701,7 @@ fn a_kept_blank_line_before_a_block_in_an_item_shows_the_list_loose() {
     use base_markdown::IndentOptions::{Mixed, One, Tab};
     // Under `html_block_blank_lines`, an HTML block keeps the blank line after it, which shows
     // the list loose where a block follows in the same item, so the list is writable (R2).
-    let kept = parse_options(true, true, false);
-    let unfenced = ParseOptions {
-        constructs: base_markdown::Constructs {
-            code_fenced: false,
-            ..kept.constructs.clone()
-        },
-        ..kept.clone()
-    };
-    let plain = ParseOptions {
-        constructs: base_markdown::Constructs {
-            code_indented: false,
-            ..unfenced.constructs.clone()
-        },
-        ..unfenced.clone()
-    };
+    let kept = parse_options(true, false);
     let footnotes = |options: &ParseOptions| ParseOptions {
         constructs: base_markdown::Constructs {
             footnote_definition: true,
@@ -832,27 +710,15 @@ fn a_kept_blank_line_before_a_block_in_an_item_shows_the_list_loose() {
         },
         ..options.clone()
     };
-    for options in [
-        &kept,
-        &unfenced,
-        &plain,
-        &footnotes(&kept),
-        &footnotes(&plain),
-    ] {
-        let indentable = options.constructs.footnote_definition || options.constructs.code_indented;
+    for options in [&kept, &footnotes(&kept)] {
         for source in [
             "- <e>\n- <e>\n\n  h",
             "- <div>\n- <div>\n\n  a",
             "9. <div>\n9.\t<a f=\"\">\n\n    y",
             ">- <y>\n>\n>   <e>\n>-",
             "- 9. <!x\n  <y>\n\n  .",
-            // Without footnotes, `[^b]:<y>` is a definition, and the paragraph after it, whose
-            // line would start an HTML block, has no spelling where `code_indented` is off.
             "*\t[^b]:<y>\n    <v>\n\n    >",
-        ]
-        .iter()
-        .filter(|source| indentable || !source.contains("[^b]"))
-        {
+        ] {
             for indent_option in [One, Tab, Mixed] {
                 assert_writes(source, options, &indent(indent_option));
             }
@@ -868,7 +734,7 @@ fn nested_items_that_start_blank_are_no_thematic_break() {
     assert_written("-\n  -\n    -\n        <y>", "- - *\n        <y>\n");
     assert_writes(
         "[^bb]:[^a]:[^n]:\n+  [^bb]:\n      +   [^bb]:\n             +   [^n]:\n                \t<y>",
-        &parse_options(true, false, true),
+        &parse_options(false, true),
         &indent(base_markdown::IndentOptions::Mixed),
     );
 }

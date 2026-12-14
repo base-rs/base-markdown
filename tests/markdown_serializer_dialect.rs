@@ -25,21 +25,9 @@ fn options(changes: &[&str]) -> ParseOptions {
         };
         let constructs = &mut options.constructs;
         match name {
-            "autolink" => constructs.autolink = on,
             "autolink_literal" => constructs.autolink_literal = on,
-            "character_escape" => constructs.character_escape = on,
-            "character_reference" => constructs.character_reference = on,
-            "code_fenced" => constructs.code_fenced = on,
-            "code_indented" => constructs.code_indented = on,
             "footnote_definition" => constructs.footnote_definition = on,
-            "hard_break_escape" => constructs.hard_break_escape = on,
-            "hard_break_trailing" => constructs.hard_break_trailing = on,
-            "heading_atx" => constructs.heading_atx = on,
-            "heading_setext" => constructs.heading_setext = on,
-            "html_flow" => constructs.html_flow = on,
-            "label_end" => constructs.label_end = on,
             "label_start_footnote" => constructs.label_start_footnote = on,
-            "label_start_link" => constructs.label_start_link = on,
             "table" => constructs.table = on,
             "html_block_blank_lines" => options.html_block_blank_lines = on,
             "inline_code_info" => options.inline_code_info = on,
@@ -78,68 +66,28 @@ fn check_with(markdown: &MarkdownOptions, cases: &[(&[&str], &str, &str)]) {
     }
 }
 
-/// A heading is written setext where ATX headings are off, and ATX where setext ones are.
+/// Single-line headings are written ATX.
 #[test]
 fn headings() {
-    check(&[
-        (&[], "a\n=\n", "# a\n"),
-        (&["!heading_atx"], "a\n=\n", "a\n=\n"),
-        (&["!heading_atx"], "a\n-\n", "a\n-\n"),
-        (&["!heading_setext"], "# a\n", "# a\n"),
-    ]);
+    check(&[(&[], "a\n=\n", "# a\n"), (&[], "a\n-\n", "## a\n")]);
 }
 
-/// A hard break is written with trailing spaces where the escape is off, after the space or tab
-/// the text ends in encoded, and after the backslash before it escaped.
 #[test]
 fn hard_breaks() {
-    check(&[
-        (&["!hard_break_escape"], "a  \nb", "a  \nb\n"),
-        (&["!hard_break_escape"], "a&#x20;  \nb", "a&#x20;  \nb\n"),
-        (&["!hard_break_escape"], "a&#x9;  \nb", "a&#x9;  \nb\n"),
-        (
-            &["!hard_break_escape"],
-            "a\\\\&#x20;  \nb",
-            "a\\\\&#x20;  \nb\n",
-        ),
-        (&["!hard_break_escape"], "*a* *b*  \nc", "*a* *b*  \nc\n"),
-        (
-            &["!hard_break_escape"],
-            "[^b]: a *b*  \nc",
-            "[^b]: a *b*  \n    c\n",
-        ),
-        (&["!hard_break_trailing"], "a\\\nb", "a\\\nb\n"),
-    ]);
+    check(&[(&[], "a  \nb", "a\\\nb\n"), (&[], "a\\\nb", "a\\\nb\n")]);
 }
 
-/// Code is indented where fenced code is off.
 #[test]
 fn code() {
-    check(&[
-        (&[], "    x\n", "```\nx\n```\n"),
-        (&["!code_fenced"], "    x\n", "    x\n"),
-        // A backtick in the info string makes the fence tildes where references are off.
-        (
-            &["!character_reference"],
-            "~~~[ `\nx\n~~~\n",
-            "~~~[ `\nx\n~~~\n",
-        ),
-    ]);
+    check(&[(&[], "    x\n", "```\nx\n```\n")]);
 }
 
-/// A link is written in a form the options read: the form it was read in, or an autolink where
-/// links with text are off.
+/// Angle autolinks are independent of the literal autolink extension.
 #[test]
 fn links() {
     check(&[
-        (&["!autolink"], "https://a.b", "https://a.b\n"),
         (&["!autolink_literal"], "<https://a.b>", "<https://a.b>\n"),
-        (&["!label_start_link"], "<https://a.b>", "<https://a.b>\n"),
-        (
-            &["!label_end"],
-            "x <https://a.b> www.a.b",
-            "x <https://a.b> www.a.b\n",
-        ),
+        (&[], "x <https://a.b> www.a.b", "x <https://a.b> www.a.b\n"),
     ]);
 }
 
@@ -295,35 +243,28 @@ fn code_after_html_block_blank_lines() {
 /// that alternates with it, else the third.
 #[test]
 fn bullets_around_indented_code() {
+    let indented = MarkdownOptions {
+        fences: false,
+        ..MarkdownOptions::default()
+    };
+    check_with(
+        &indented,
+        &[
+            (&[], "*     --\n", "*     --\n"),
+            (&[], "*     - -\n", "*     - -\n"),
+            (&[], "+     -\t-\n", "*     -\t-\n"),
+            (&[], "+     ++\n+     **\n", "-     ++\n-     **\n"),
+            (&[], "+     **\n+     --\n", "+     **\n+     --\n"),
+            (&[], "+     --\n+     **\n", "+     --\n+     **\n"),
+            (&[], "* a\n+     **\n", "- a\n\n+     **\n"),
+            (&[], "+     **\n\n\n-     **\n", "-     **\n\n+     **\n"),
+            (&[], "- *     -\n", "- *     -\n"),
+            // The marker of an ordered item before is not part of a thematic break.
+            (&[], "1. +     --\n", "1. *     --\n"),
+            (&[], "1. +     **\n", "1. -     **\n"),
+        ],
+    );
     check(&[
-        (&["!code_fenced"], "*     --\n", "*     --\n"),
-        (&["!code_fenced"], "*     - -\n", "*     - -\n"),
-        (&["!code_fenced"], "+     -\t-\n", "*     -\t-\n"),
-        (
-            &["!code_fenced"],
-            "+     ++\n+     **\n",
-            "-     ++\n-     **\n",
-        ),
-        (
-            &["!code_fenced"],
-            "+     **\n+     --\n",
-            "+     **\n+     --\n",
-        ),
-        (
-            &["!code_fenced"],
-            "+     --\n+     **\n",
-            "+     --\n+     **\n",
-        ),
-        (&["!code_fenced"], "* a\n+     **\n", "- a\n\n+     **\n"),
-        (
-            &["!code_fenced"],
-            "+     **\n\n\n-     **\n",
-            "-     **\n\n+     **\n",
-        ),
-        (&["!code_fenced"], "- *     -\n", "- *     -\n"),
-        // The marker of an ordered item before is not part of a thematic break.
-        (&["!code_fenced"], "1. +     --\n", "1. *     --\n"),
-        (&["!code_fenced"], "1. +     **\n", "1. -     **\n"),
         // A list after one of `-` whose item starts with a rule of `*` takes the third, as `*`
         // would make the item a rule (#227).
         (&[], "- a\n+ ***\n", "- a\n\n+ ***\n"),
@@ -356,11 +297,6 @@ fn bullets_around_indented_code() {
             "- ~~~\n  --\n  ~~~\n\n* ~~~\n  --\n  ~~~\n",
         )],
     );
-    // Without fences, the code is indented under the defaults too.
-    let indented = MarkdownOptions {
-        fences: false,
-        ..MarkdownOptions::default()
-    };
     check_with(
         &indented,
         &[(
@@ -385,24 +321,23 @@ fn bullets_around_indented_code() {
     };
     check_with(
         &plus,
-        &[
-            (
-                &["!code_fenced"],
-                "+     ++\n+     **\n",
-                "+     ++\n+     **\n",
-            ),
-            (
-                &[],
-                "- ```\n  ++\n  ```\n* ```\n  ++\n  ```\n",
-                "+ ```\n  ++\n  ```\n\n* ```\n  ++\n  ```\n",
-            ),
-        ],
+        &[(
+            &[],
+            "- ```\n  ++\n  ```\n* ```\n  ++\n  ```\n",
+            "+ ```\n  ++\n  ```\n\n* ```\n  ++\n  ```\n",
+        )],
+    );
+    check_with(
+        &MarkdownOptions {
+            fences: false,
+            ..plus
+        },
+        &[(&[], "+     ++\n+     **\n", "+     ++\n+     **\n")],
     );
 }
 
 /// Where every bullet would join the list before or make a line of indented code a thematic
-/// break, the code is fenced, where the options read fences, whatever `MarkdownOptions::fences`
-/// says, and otherwise the list has no spelling (#257).
+/// break, the code is fenced even with `MarkdownOptions::fences` off (#257).
 #[test]
 fn bullets_all_ruled_out() {
     let indented = MarkdownOptions {
@@ -416,11 +351,19 @@ fn bullets_all_ruled_out() {
         to_markdown_with_options(&document, &indented).unwrap(),
         "- ```\n  --\n  ```\n- ```\n  **\n  ```\n\n+     --\n+     **\n"
     );
-    document
-        .set_parse_options(options(&["!code_fenced"]))
-        .unwrap();
-    let error = to_markdown_with_options(&document, &indented).unwrap_err();
-    assert_eq!(error.rule_id, "unwritable-node");
+
+    // For the nested list, `-` would make a rule with the outer markers, `*` with
+    // its second item, and `+` would join the following list of indented code (#227).
+    let source =
+        "- - +\n    + ***\n    - ```\n      --\n      ```\n    - ```\n      **\n      ```\n";
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    document.normalize();
+    assert!(to_markdown_with_options(&document, &indented)
+        .is_err_and(|error| error.rule_id == "unwritable-node"));
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), false),
+        Outcome::Pass
+    ));
 }
 
 /// Whether writing `document` returns `unwritable-node`.
@@ -441,42 +384,21 @@ fn heading(options: &ParseOptions, children: Vec<EventKind<'static>>) -> Documen
     document
 }
 
-/// Where no character can be escaped, the writer still finds a spelling where one reads back: a
-/// `[^` that no footnote definition binds starts a link, a line that would start a block is
-/// indented as a paragraph's continuation, a marker that the text holds is swapped for the other,
-/// and a run of two tildes is struck through with one where the options read one.
-#[test]
-fn spellings_without_escapes() {
-    let plain: &[&str] = &["!character_escape", "!character_reference"];
-    let single: &[&str] = &[
-        "!character_escape",
-        "!character_reference",
-        "strikethrough_single_tilde",
-    ];
-    check(&[
-        (&["!label_start_link"], "[^t](u)\n", "[^t](u)\n"),
-        (plain, "a\n    > b\n", "a\n    > b\n"),
-        (plain, "_a*b_\n", "_a*b_\n"),
-        (plain, "**a*b**\n", "__a*b__\n"),
-        (single, "~a~~b~\n", "~a~~b~\n"),
-        (single, "~~a~b~~\n", "~~a~b~~\n"),
-        (
-            &["!label_end", "!autolink"],
-            "www.a.b\\.x\n",
-            "www.a.b\\.x\n",
-        ),
-    ]);
-}
-
 /// Without fences, the bullet of each list is chosen so that the lists after it still have one
 /// that makes no line of their indented code a thematic break.
 #[test]
 fn bullets_looking_ahead() {
-    check(&[(
-        &["!code_fenced"],
-        "* a\n-     **\n+     --\n+     **\n",
-        "* a\n\n-     **\n\n+     --\n+     **\n",
-    )]);
+    check_with(
+        &MarkdownOptions {
+            fences: false,
+            ..MarkdownOptions::default()
+        },
+        &[(
+            &[],
+            "* a\n-     **\n+     --\n+     **\n",
+            "* a\n\n-     **\n\n+     --\n+     **\n",
+        )],
+    );
     // A list whose indented code leaves it no bullet fences its code, so the list after it
     // keeps the bullet that it needs.
     let indented = MarkdownOptions {
@@ -494,8 +416,7 @@ fn bullets_looking_ahead() {
 }
 
 /// A definition whose label starts with `^` is joined to the definition before it, indented so
-/// it starts no footnote definition, and otherwise has no spelling, as without indented code no
-/// indent keeps it from starting one (#208).
+/// it starts no footnote definition, and otherwise has no spelling (#208).
 #[test]
 fn caret_definitions() {
     check(&[
@@ -520,10 +441,8 @@ fn caret_definitions() {
         &options(&["!footnote_definition"]),
     )
     .unwrap();
-    document
-        .set_parse_options(options(&["!code_indented"]))
-        .unwrap();
-    assert!(unwritable(&document));
+    document.set_parse_options(ParseOptions::default()).unwrap();
+    assert_eq!(to_markdown(&document).unwrap(), "[a]: /u\n    [^b]: #\n");
 }
 
 /// `normalize` keeps a copy of a definition that a definition whose label starts with `^`
@@ -584,44 +503,52 @@ fn caret_definition_carriers() {
     assert_eq!(document.descendants(quote).count(), 4);
 }
 
-/// Without escapes, a block that would read as a table's delimiter row under the line before is
-/// escaped before its block is read back, so it is written.
+/// Escape a line that could start a delimiter row.
 #[test]
 fn delimiter_rows_checked_once_escaped() {
     check(&[(
-        &["!label_end"],
+        &[],
         ">www.b] ||\n-|-",
-        "> www.b\\] ||\n> \\-|-\n",
+        "> [www.b](https://www.b)] ||\n> \\-|-\n",
     )]);
 }
 
-/// Without ATX headings, an empty heading has no spelling, as a setext heading needs content, and
-/// `normalize` leaves it, as it removes no heading (#270). A heading that ends in a hard break has
-/// none either, as the parser drops a break there, which `normalize` does too (#271).
+/// Strikethrough between a letter and punctuation needs a character reference on each side.
+#[test]
+fn strikethrough_between_letters() {
+    let mut document = heading(
+        &ParseOptions::default(),
+        vec![EventKind::Text(Text::Literal("a"))],
+    );
+    let heading = document
+        .node(document.root())
+        .unwrap()
+        .first_child()
+        .unwrap();
+    let delete = document
+        .append_child(heading, EventKind::Start(Tag::Delete))
+        .unwrap();
+    document
+        .append_child(delete, EventKind::Text(Text::Literal(".b.")))
+        .unwrap();
+    document
+        .append_child(heading, EventKind::Text(Text::Literal("c")))
+        .unwrap();
+    assert_eq!(to_markdown(&document).unwrap(), "# &#x61;~~.b.~~&#x63;\n");
+}
+
+/// A heading ending in a hard break has no spelling until normalized (#271).
 #[test]
 fn headings_without_spelling() {
-    let mut document = heading(&options(&["!heading_atx"]), Vec::new());
+    let options = ParseOptions::default();
+    let mut document = heading(
+        &options,
+        vec![EventKind::Text(Text::Literal("ab")), EventKind::HardBreak],
+    );
     assert!(unwritable(&document));
     document.normalize();
-    assert!(unwritable(&document));
-    for changes in [&[][..], &["!heading_atx"]] {
-        let options = options(changes);
-        let mut document = heading(
-            &options,
-            vec![EventKind::Text(Text::Literal("ab")), EventKind::HardBreak],
-        );
-        assert!(unwritable(&document), "{:?}", changes);
-        document.normalize();
-        let markdown = to_markdown(&document).unwrap();
-        assert_eq!(
-            markdown,
-            if changes.is_empty() {
-                "# ab\n"
-            } else {
-                "ab\n==\n"
-            }
-        );
-    }
+    let markdown = to_markdown(&document).unwrap();
+    assert_eq!(markdown, "# ab\n");
     assert!(unwritable(&heading(
         &ParseOptions::default(),
         vec![EventKind::HardBreak]
@@ -688,46 +615,17 @@ fn unclosed_html_blocks() {
 /// join it (#185).
 #[test]
 fn emphasis_before_a_language() {
-    // Without escapes too, where the block it is in is read back instead.
-    for names in [
-        &["inline_code_info"][..],
-        &["inline_code_info", "!character_escape"],
-    ] {
-        let mut document =
-            Document::<String>::parse(String::from("*a*rust:`v`"), &options(names)).unwrap();
-        let text = document
-            .descendants(document.root())
-            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
-            .unwrap();
-        document
-            .set_kind(text, EventKind::Text(Text::from(String::from("a."))))
-            .unwrap();
-        assert!(unwritable(&document), "{:?}", names);
-    }
-}
-
-/// Without `\` hard breaks, trailing spaces alone on a line make it blank, so a hard break after
-/// another, or at the start of a paragraph, has no spelling.
-#[test]
-fn hard_breaks_without_spelling() {
-    let options = options(&["!hard_break_escape"]);
-    for breaks in [
-        vec![EventKind::Text(Text::Literal("a")), EventKind::HardBreak],
-        vec![EventKind::HardBreak],
-    ] {
-        let mut document = Document::parse(String::new(), &options).unwrap();
-        let root = document.root();
-        let paragraph = document
-            .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
-            .unwrap();
-        for child in breaks
-            .into_iter()
-            .chain([EventKind::HardBreak, EventKind::Text(Text::Literal("b"))])
-        {
-            document.append_child(paragraph, child).unwrap();
-        }
-        assert!(unwritable(&document));
-    }
+    let names = &["inline_code_info"];
+    let mut document =
+        Document::<String>::parse(String::from("*a*rust:`v`"), &options(names)).unwrap();
+    let text = document
+        .descendants(document.root())
+        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
+        .unwrap();
+    document
+        .set_kind(text, EventKind::Text(Text::from(String::from("a."))))
+        .unwrap();
+    assert!(unwritable(&document), "{:?}", names);
 }
 
 /// Under `html_block_blank_lines`, an HTML block of kind 6 or 7 takes the blocks after it with the
@@ -749,94 +647,4 @@ fn html_block_line_ending_before_a_block() {
         .unwrap();
     document.normalize();
     assert!(unwritable(&document));
-}
-
-/// Whether `source`, read under `read` and normalized, has no spelling under `write`.
-fn unwritable_under(read: &[&str], write: &[&str], source: &str) -> bool {
-    let mut document = Document::parse(String::from(source), &options(read)).unwrap();
-    document.normalize();
-    document.set_parse_options(options(write)).unwrap();
-    unwritable(&document)
-}
-
-/// Without indented code, an indented line starts the blocks it would start unindented, so
-/// phrasing whose line would start one has no spelling: inline HTML after a definition, after a
-/// line ending or in a tag's attribute.
-#[test]
-fn lines_without_indented_code() {
-    for (read, source) in [
-        (&[][..], "[a]: /u\n    <div>\n"),
-        (&["!html_flow"], "x <a b='\n<div>'>\n"),
-        (&["!html_flow"], "x\n<div>\n"),
-    ] {
-        assert!(
-            unwritable_under(read, &["!code_indented"], source),
-            "{:?}",
-            source
-        );
-    }
-}
-
-/// Without escapes or references, inline HTML alone on a paragraph's first line starts an HTML
-/// block, and text that forms a literal autolink reads back as one, so neither has a spelling,
-/// with or without footnote calls in the paragraph.
-#[test]
-fn phrasing_without_escapes() {
-    let plain: &[&str] = &["!character_escape", "!character_reference"];
-    assert!(unwritable_under(&["!html_flow"], plain, "<b>\ny\n"));
-    assert!(unwritable_under(
-        &["!autolink_literal"],
-        plain,
-        "a www.a.b\n"
-    ));
-    assert!(unwritable_under(
-        &["!autolink_literal"],
-        plain,
-        "[^1] www.a.b\n\n[^1]: n\n"
-    ));
-}
-
-/// Without explicit links, a link is written bare, and in a paragraph with footnote calls, which
-/// is read back with its definitions, it is written where its links read back the same.
-#[test]
-fn bare_links_with_footnote_calls() {
-    let bare: &[&str] = &["!label_start_link", "!autolink"];
-    check(&[(
-        bare,
-        "[^1] https://a.b.\n\n[^1]: n\n",
-        "[^1] https://a.b\\.\n\n[^1]: n\n",
-    )]);
-    assert!(unwritable_under(
-        &[],
-        bare,
-        "[^1] <https://a.b>x\n\n[^1]: n\n"
-    ));
-}
-
-/// Strikethrough between a letter and punctuation opens and closes only after a letter written as
-/// a character reference, so where the options read none, the node has no spelling.
-#[test]
-fn attention_without_references() {
-    for (changes, expected) in [
-        (&[][..], Some("# &#x61;~~.b.~~&#x63;\n")),
-        (&["!character_reference"], None),
-    ] {
-        let options = options(changes);
-        let mut document = heading(&options, vec![EventKind::Text(Text::Literal("a"))]);
-        let root = document.root();
-        let heading = document.node(root).unwrap().first_child().unwrap();
-        let delete = document
-            .append_child(heading, EventKind::Start(Tag::Delete))
-            .unwrap();
-        document
-            .append_child(delete, EventKind::Text(Text::Literal(".b.")))
-            .unwrap();
-        document
-            .append_child(heading, EventKind::Text(Text::Literal("c")))
-            .unwrap();
-        match expected {
-            Some(expected) => assert_eq!(to_markdown(&document).unwrap(), expected),
-            None => assert!(unwritable(&document)),
-        }
-    }
 }

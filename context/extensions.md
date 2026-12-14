@@ -1,6 +1,6 @@
 # Extension Configuration
 
-Enable Markdown extensions by their syntax names. `Constructs` controls parsing, `ParseOptions` adjusts syntax details, and `CompileOptions` controls HTML output.
+Every configuration parses the CommonMark core. `Constructs` selects extensions, `ParseOptions` adjusts syntax details, and `CompileOptions` controls HTML output. Angle-bracket autolinks always recognize email addresses and the library's known schemes, so `Option<std::io::Error>` stays text. `autolink_literal` controls bare links such as `www.example.com`.
 
 ```rust
 use base_markdown::{to_html_with_options, Constructs, Options, ParseOptions};
@@ -21,13 +21,18 @@ let html = to_html_with_options("~~removed~~", &options);
 assert_eq!(html, "<p><del>removed</del></p>");
 ```
 
-The extension constructs are `autolink_literal`, `table`, `strikethrough`, `task_list_item`, `footnote_definition`, and `label_start_footnote`. Enable both footnote constructs to recognize definitions and references. Other optional constructs, such as `frontmatter`, use the same configuration pattern. The default presets enable the GFM extensions and frontmatter, and the `commonmark()` presets enable none; start from `commonmark()` to enable extensions one by one. `ParseOptions::commonmark()` differs from `ParseOptions::default()` only in its constructs, so an extension enabled on it behaves as in the default: strikethrough needs two tildes unless `strikethrough_single_tilde` is set. Start from `gfm()` for GitHub's single-tilde strikethrough.
+The seven extension switches are `frontmatter`, `autolink_literal`, `table`, `strikethrough`, `task_list_item`, `footnote_definition`, and `label_start_footnote`. Enable both footnote constructs to recognize definitions and references. The default presets enable the GFM extensions and frontmatter, and the `commonmark()` presets enable none; start from `commonmark()` to enable extensions one by one. `ParseOptions::commonmark()` differs from `ParseOptions::default()` only in its constructs, so an extension enabled on it behaves as in the default: strikethrough needs two tildes unless `strikethrough_single_tilde` is set. Start from `gfm()` for GitHub's single-tilde strikethrough.
 
 `ParseOptions::strikethrough_single_tilde` adjusts whether one tilde can delimit strikethrough. HTML options use the same feature names: `CompileOptions::footnote_label`, `footnote_back_label`, `footnote_clobber_prefix`, `footnote_label_attributes`, `footnote_label_tag_name`, `task_list_item_checkable`, and `tagfilter`.
 
 `Constructs::gfm()`, `ParseOptions::gfm()`, `CompileOptions::gfm()`, and `Options::gfm()` remain presets for the GitHub-flavored Markdown combination, and the `commonmark()` presets of the same types enable no extensions. Their individual features can still be adjusted afterward. References to GFM in specifications and corpus names identify the dialect being compared.
 
 ## Migrating configuration names
+
+Remove the following fields from `Constructs` literals and their camel-case equivalents from stored configuration. These constructs are always enabled, even if an old configuration set them to `false`:
+
+- Blocks: `block_quote`, `code_indented`, `code_fenced`, `definition`, `heading_atx`, `heading_setext`, `html_flow`, `list_item`, `thematic_break`.
+- Inlines: `attention`, `autolink`, `character_escape`, `character_reference`, `code_text`, `hard_break_escape`, `hard_break_trailing`, `html_text`, `label_start_image`, `label_start_link`, `label_end`.
 
 Remove `gfm_` from individual extension fields. For example, `constructs.gfm_table` becomes `constructs.table`, `parse.gfm_strikethrough_single_tilde` becomes `parse.strikethrough_single_tilde`, and `compile.gfm_footnote_label` becomes `compile.footnote_label`. Internal modules, tokenizer names, and scratch fields follow the same syntax-based naming; `gfm_footnote_definitions` becomes `footnote_definitions`.
 

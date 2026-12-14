@@ -629,8 +629,7 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
         "\t<div>",
         "\t <div>",
     ];
-    // Code-block indentation, which only options without indented code read as the HTML's.
-    // That includes a tab wherever it is wider than 4 columns less what is before it.
+    // Indentation that spans at least four columns at every starting column.
     let indented = [
         "    <div>",
         "   \t<div>",
@@ -736,22 +735,19 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
             Err(StreamError::InvalidValue)
         ));
     }
-    let mut unindented = options.clone();
-    unindented.constructs.code_indented = false;
-    let mut other = Document::parse("<div>\n", &unindented).unwrap();
     for value in indented {
         assert_rejected(&mut document, StreamError::InvalidValue, |document| {
             document.set_kind(block, html_block(value))
         });
-        other.set_kind(block, html_block(value)).unwrap();
-        let mut output = String::new();
-        render_events(
-            "",
-            document_of(vec![html_block(value)]).into_iter().map(Ok),
-            &CompileOptions::default(),
-            &mut output,
-        )
-        .unwrap();
+        assert!(matches!(
+            render_events(
+                "",
+                document_of(vec![html_block(value)]).into_iter().map(Ok),
+                &CompileOptions::default(),
+                &mut String::new()
+            ),
+            Err(StreamError::InvalidValue)
+        ));
     }
 }
 
@@ -883,47 +879,7 @@ fn clause_3_3_titles_and_destinations_round_trip() {
     }
 }
 
-/// Random options: each construct, and each option that changes what is read, on or off.
-fn random_options(random: &mut Random) -> ParseOptions {
-    let mut flip = || random.below(2) == 0;
-    ParseOptions {
-        constructs: base_markdown::Constructs {
-            attention: flip(),
-            autolink: flip(),
-            block_quote: flip(),
-            character_escape: flip(),
-            character_reference: flip(),
-            code_indented: flip(),
-            code_fenced: flip(),
-            code_text: flip(),
-            definition: flip(),
-            frontmatter: flip(),
-            autolink_literal: flip(),
-            footnote_definition: flip(),
-            label_start_footnote: flip(),
-            strikethrough: flip(),
-            table: flip(),
-            task_list_item: flip(),
-            hard_break_escape: flip(),
-            hard_break_trailing: flip(),
-            heading_atx: flip(),
-            heading_setext: flip(),
-            html_flow: flip(),
-            html_text: flip(),
-            label_start_image: flip(),
-            label_start_link: flip(),
-            label_end: flip(),
-            list_item: flip(),
-            thematic_break: flip(),
-        },
-        inline_code_info: flip(),
-        html_block_blank_lines: flip(),
-        html_tag_namespaces: flip(),
-        strikethrough_single_tilde: flip(),
-    }
-}
-
-/// Every value the parser gives is valid, in the form it stores, under the options it parsed with, which the document records, in any container, with any line endings and with NUL, so a parsed document always rebuilds under them, and its values need no rewriting: a value holds no NUL, a raw value no CR, inline HTML no whitespace after a line ending, and an HTML block is one block construct. Each input is also parsed with random options, each construct on or off (#257).
+/// Every value the parser gives is valid, in the form it stores, under the options it parsed with, which the document records, in any container, with any line endings and with NUL, so a parsed document always rebuilds under them, and its values need no rewriting: a value holds no NUL, a raw value no CR, inline HTML no whitespace after a line ending, and an HTML block is one block construct. Each input is also parsed with random options, each extension on or off (#257).
 #[test]
 fn clause_1_2_parsed_values_are_valid() {
     let options = [
@@ -945,12 +901,7 @@ fn clause_1_2_parsed_values_are_valid() {
             options.constructs.frontmatter = true;
             options
         },
-        {
-            let mut options = ParseOptions::default();
-            options.constructs.character_reference = false;
-            options.constructs.character_escape = false;
-            options
-        },
+        ParseOptions::gfm(),
         Options::commonmark().parse,
     ];
     let samples = std::env::var("FUZZ_INPUTS")
@@ -970,7 +921,7 @@ fn clause_1_2_parsed_values_are_valid() {
                 source.insert_str(0, random.pick(&["---\na: b\n---\n", "+++\nx = 1\n+++\n\n"]));
             }
             let mut options = options.to_vec();
-            options.extend([random_options(&mut random), random_options(&mut random)]);
+            options.extend([random.parse_options(), random.parse_options()]);
             // NUL after each `<`, `` ` ``, `[` and space reaches HTML, code, labels and text.
             let mut nul = String::with_capacity(source.len() * 2);
             for character in source.chars() {
@@ -1074,38 +1025,11 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         ("---\na: b\n---\n", permissive(), |o| {
             o.constructs.frontmatter = false
         }),
-        ("### h\n", permissive(), |o| {
-            o.constructs.heading_atx = false
-        }),
-        ("a\n=\n", permissive(), |o| {
-            o.constructs.heading_atx = false;
-            o.constructs.heading_setext = false;
-        }),
-        ("> a\n", permissive(), |o| o.constructs.block_quote = false),
-        ("- a\n", permissive(), |o| o.constructs.list_item = false),
         ("- [x] a\n", permissive(), |o| {
             o.constructs.task_list_item = false
         }),
-        ("*a*\n", permissive(), |o| o.constructs.attention = false),
-        ("**a**\n", permissive(), |o| o.constructs.attention = false),
         ("~~a~~\n", permissive(), |o| {
             o.constructs.strikethrough = false
-        }),
-        // A resource could be an autolink, under options that read one.
-        ("[a](/b)\n", permissive(), |o| {
-            o.constructs.label_end = false;
-            o.constructs.autolink = false;
-            o.constructs.autolink_literal = false;
-        }),
-        ("[a]\n\n[a]: /b\n", permissive(), |o| {
-            o.constructs.label_start_link = false;
-            o.constructs.label_start_footnote = false;
-        }),
-        ("![a](/b)\n", permissive(), |o| {
-            o.constructs.label_start_image = false
-        }),
-        ("![a](/b)\n", permissive(), |o| {
-            o.constructs.label_end = false
         }),
         ("| a |\n| - |\n", permissive(), |o| {
             o.constructs.table = false
@@ -1116,55 +1040,10 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         ("a[^1]\n\n[^1]: b\n", permissive(), |o| {
             o.constructs.label_start_footnote = false
         }),
-        ("a[^1]\n\n[^1]: b\n", permissive(), |o| {
-            o.constructs.label_end = false
-        }),
-        ("a\\\nb\n", permissive(), |o| {
-            o.constructs.hard_break_escape = false;
-            o.constructs.hard_break_trailing = false;
-        }),
-        ("***\n", permissive(), |o| {
-            o.constructs.thematic_break = false
-        }),
-        ("`a`\n", permissive(), |o| o.constructs.code_text = false),
         ("c:`a`\n", permissive(), |o| o.inline_code_info = false),
-        ("```c\na\n```\n", permissive(), |o| {
-            o.constructs.code_fenced = false
-        }),
-        // Indented code holds no blank line first or last, which a fence can.
-        ("```\n\na\n```\n", permissive(), |o| {
-            o.constructs.code_fenced = false
-        }),
-        ("```\na\n\n```\n", permissive(), |o| {
-            o.constructs.code_fenced = false
-        }),
-        ("```\n```\n", permissive(), |o| {
-            o.constructs.code_fenced = false
-        }),
-        ("    a\n", permissive(), |o| {
-            o.constructs.code_fenced = false;
-            o.constructs.code_indented = false;
-        }),
-        ("<div>\n", permissive(), |o| o.constructs.html_flow = false),
-        ("a <b>\n", permissive(), |o| o.constructs.html_text = false),
-        ("[a]: /b\n", permissive(), |o| {
-            o.constructs.definition = false
-        }),
         ("<a:b>\n", permissive(), |o| o.html_tag_namespaces = false),
         ("a <a:b>\n", permissive(), |o| o.html_tag_namespaces = false),
-        // HTML that autolinks would read as a link.
-        (
-            "a <tel:123>\n",
-            ParseOptions {
-                constructs: base_markdown::Constructs {
-                    autolink: false,
-                    ..permissive().constructs
-                },
-                ..permissive()
-            },
-            |o| o.constructs.autolink = true,
-        ),
-        // Blank lines in a block of kind 6 or 7, and indentation that indented code would read.
+        // Blank lines in a block of kind 6 or 7.
         (
             "<div>\n  a\n\n  b\n",
             ParseOptions {
@@ -1180,17 +1059,6 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
                 ..permissive()
             },
             |o| o.html_block_blank_lines = false,
-        ),
-        (
-            "    <div>\n",
-            ParseOptions {
-                constructs: base_markdown::Constructs {
-                    code_indented: false,
-                    ..permissive().constructs
-                },
-                ..permissive()
-            },
-            |o| o.constructs.code_indented = true,
         ),
     ];
     for (source, options, change) in rejected {
@@ -1223,27 +1091,11 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
             built
         );
     }
-    // What other constructs could have given is valid.
+    // A bare link can always be written explicitly or in angle brackets.
     let accepted: &[(&str, Change)] = &[
-        // A setext heading is of level 1 or 2.
-        ("# h\n", |o| o.constructs.heading_atx = false),
-        ("## h\n", |o| o.constructs.heading_atx = false),
-        // A `[^` that no footnote definition binds starts a link as `[` does.
-        ("[a](/b)\n", |o| o.constructs.label_start_link = false),
-        // An autolink is a link of its own.
-        ("<http://a>\n", |o| {
-            o.constructs.label_start_link = false;
-            o.constructs.label_start_footnote = false;
-        }),
-        ("www.a.com\n", |o| {
-            o.constructs.label_start_link = false;
-            o.constructs.label_start_footnote = false;
-            o.constructs.autolink = false;
-        }),
-        ("a\\\nb\n", |o| o.constructs.hard_break_escape = false),
-        ("```\na\n```\n", |o| o.constructs.code_fenced = false),
-        ("<tel:123>\n", |o| o.constructs.autolink = false),
-        ("a <tel:123>\n", |o| o.constructs.autolink = true),
+        ("www.a.com\n", |o| o.constructs.autolink_literal = false),
+        ("<http://a>\n", |o| o.constructs.autolink_literal = false),
+        ("[a](/b)\n", |o| o.constructs.label_start_footnote = false),
     ];
     for (source, change) in accepted {
         let mut document = Document::parse(*source, &permissive()).unwrap();
@@ -1264,22 +1116,24 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
     assert_rejected(&mut document, StreamError::InvalidValue, |document| {
         document.append_child(paragraph, inline_html("<tel:123>"))
     });
-    // A renderer has no options, so what any reads is valid there.
-    for value in ["<a:b>", "<tel:123>"] {
-        let mut output = String::new();
+    // A renderer accepts namespaced tags, but an angle autolink is never inline HTML.
+    let render = |value| {
         render_events(
             "",
             paragraph_of(inline_html(value)).into_iter().map(Ok),
             &CompileOptions::default(),
-            &mut output,
+            &mut String::new(),
         )
-        .unwrap();
-    }
+    };
+    render("<a:b>").unwrap();
+    assert!(matches!(
+        render("<tel:123>"),
+        Err(StreamError::InvalidValue)
+    ));
 }
 
-/// A heading of level 3 to 6, which only an ATX heading gives, and any heading without setext
-/// headings, holds no soft or hard break, at any depth, as an ATX heading is one line (#217,
-/// #257).
+/// A heading of level 3 to 6 holds no soft or hard break at any depth, as only an ATX
+/// heading gives those levels and it is one line (#217, #257).
 #[test]
 fn clause_1_2_no_break_in_a_heading_of_one_line() {
     let breaks = [
@@ -1359,17 +1213,9 @@ fn clause_1_2_no_break_in_a_heading_of_one_line() {
     });
     document.parse_children(setext, "a\\\nb").unwrap();
     document.parse_children(heading, "a *b*").unwrap();
-    // Without setext headings, no heading holds a break.
-    let mut atx = permissive();
-    atx.constructs.heading_setext = false;
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.set_parse_options(atx.clone())
-    });
-    let mut document = Document::parse("## h\n", &atx).unwrap();
-    let heading = first(&document, document.root());
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.append_child(heading, EventKind::HardBreak)
-    });
+    document
+        .set_parse_options(ParseOptions::commonmark())
+        .unwrap();
 }
 
 /// A copy is checked against this document's options, which it is not converted to: a construct
@@ -1401,16 +1247,9 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
     });
     source.detach(definition).unwrap();
     insert(&mut document, &source, 0).unwrap();
-    // A bound reference becomes a resource, which needs a link's `[`.
+    // A bound reference becomes a resource under every preset.
     let source = Document::parse("[a]\n\n[a]: /u\n", &gfm).unwrap();
-    let mut links = commonmark.clone();
-    links.constructs.label_start_link = false;
-    links.constructs.label_start_footnote = false;
-    links.constructs.autolink = false;
-    let mut other = Document::parse("a\n", &links).unwrap();
-    assert_rejected(&mut other, StreamError::InvalidValue, |document| {
-        insert(document, &source, 0)
-    });
+    let mut other = Document::parse("a\n", &commonmark).unwrap();
     // One that nothing binds becomes text.
     let mut unbound = source.clone();
     let definition = find(&unbound, |kind| {
@@ -1418,23 +1257,13 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
     });
     unbound.detach(definition).unwrap();
     insert(&mut other, &unbound, 0).unwrap();
-    let mut images = commonmark.clone();
-    images.constructs.label_start_image = false;
-    let mut other = Document::parse("a\n", &images).unwrap();
     insert(&mut other, &source, 0).unwrap();
     let source = Document::parse("![a]\n\n[a]: /u\n", &gfm).unwrap();
-    assert_rejected(&mut other, StreamError::InvalidValue, |document| {
-        insert(document, &source, 0)
-    });
-    // A shifted heading's level is read under them, and holds a break only where they allow.
-    let mut atx = gfm.clone();
-    atx.constructs.heading_atx = false;
-    let mut other = Document::parse("a\n", &atx).unwrap();
+    insert(&mut other, &source, 0).unwrap();
+    // A shifted heading holds a break only at levels 1 and 2.
     let source = Document::parse("# a\n", &gfm).unwrap();
     insert(&mut other, &source, 1).unwrap();
-    assert_rejected(&mut other, StreamError::InvalidValue, |document| {
-        insert(document, &source, 2)
-    });
+    insert(&mut other, &source, 2).unwrap();
     let mut same = Document::parse("a\n", &gfm).unwrap();
     let source = Document::parse("a\nb\n-\n", &gfm).unwrap();
     insert(&mut same, &source, 0).unwrap();
@@ -2970,6 +2799,13 @@ fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
             fragment
         );
     }
+    // Loosening this list changes the separator after its last table, but not after
+    // a table at the root or in a different list.
+    assert_tight_item_settles(
+        "- p\n- q\n\n| b |\n| - |\n\n- | c |\n  | - |\n- d\n",
+        &["<div>", "| a |\n| - |"],
+        &MarkdownOptions::default(),
+    );
     // A kind 1–5 HTML block closed on its last line ends there, so the list stays tight.
     let (mut document, _) = tight_item("- p\n- q\n", &["<!-- c -->", "a"]);
     document.normalize();

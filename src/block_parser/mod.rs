@@ -434,11 +434,8 @@ impl Builder<'_> {
         let (definition_start, indent, spaces) = loop {
             let spaces = line.remaining_space();
             let definition_start = start + line.bytes_scanned() - usize::from(spaces > 0);
-            let mut indent = line.scan_space_upto(4);
-            if !self.options.constructs.code_indented {
-                indent += line.scan_space_upto(usize::MAX);
-            }
-            if indent == 4 && self.options.constructs.code_indented {
+            let indent = line.scan_space_upto(4);
+            if indent == 4 {
                 break (definition_start, indent, spaces);
             }
             let at = start + line.bytes_scanned();
@@ -459,10 +456,8 @@ impl Builder<'_> {
                     continue;
                 }
             }
-            let marker = if matches!(bytes.get(at), Some(b'*' | b'-' | b'+' | b'0'..=b'9'))
-                && self.options.constructs.list_item
-            {
-                line.scan_list_marker_with_indent(indent, self.options.constructs.thematic_break)
+            let marker = if matches!(bytes.get(at), Some(b'*' | b'-' | b'+' | b'0'..=b'9')) {
+                line.scan_list_marker_with_indent(indent)
             } else {
                 None
             };
@@ -476,7 +471,7 @@ impl Builder<'_> {
                     self.empty_item = Some(content + length);
                     return content + length;
                 }
-            } else if self.options.constructs.block_quote && line.scan_blockquote_marker() {
+            } else if line.scan_blockquote_marker() {
                 self.finish_list(start);
                 self.append(at, at, Body::Quote);
                 self.push();
@@ -501,11 +496,11 @@ impl Builder<'_> {
             }
             return at + length;
         }
-        if indent == 4 && self.options.constructs.code_indented {
+        if indent == 4 {
             self.finish_list(start);
             return self.indented(at, line.remaining_space());
         }
-        if bytes[at] == b'<' && self.options.constructs.html_flow {
+        if bytes[at] == b'<' {
             if let Some(html) =
                 html::Html::start(&bytes[at..], self.options.html_tag_namespaces, true)
             {
@@ -516,7 +511,7 @@ impl Builder<'_> {
             }
         }
         match bytes[at] {
-            b'*' | b'_' | b'-' if self.options.constructs.thematic_break => {
+            b'*' | b'_' | b'-' => {
                 if let Ok(length) = scan_hrule(&bytes[at..]) {
                     self.finish_list(start);
                     self.append(at, at + length, Body::Rule);
@@ -524,7 +519,7 @@ impl Builder<'_> {
                     return at + length;
                 }
             }
-            b'#' if self.options.constructs.heading_atx => {
+            b'#' => {
                 if let Some(level) = scan_atx_heading(&bytes[at..]) {
                     self.finish_list(start);
                     let end = self.heading(at, level);
@@ -532,7 +527,7 @@ impl Builder<'_> {
                     return end;
                 }
             }
-            b'`' | b'~' if self.options.constructs.code_fenced => {
+            b'`' | b'~' => {
                 if let Some((length, marker)) = scan_code_fence(&bytes[at..]) {
                     self.finish_list(start);
                     return self.fenced_block(at, indent, marker, length);
@@ -558,8 +553,7 @@ impl Builder<'_> {
     fn paragraph(&mut self, start: usize, line_start: usize, indent: usize) -> usize {
         self.finish_list(line_start);
         let bytes = self.source.as_bytes();
-        let mut definitions = (bytes[start] == b'[' && self.options.constructs.definition)
-            .then_some((self.current, indent));
+        let mut definitions = (bytes[start] == b'[').then_some((self.current, indent));
         let mut paragraph = self.append(start, start, Body::Paragraph);
         self.push();
         let mut at = start;
@@ -572,7 +566,7 @@ impl Builder<'_> {
             let continued = self.containers(&mut line) == self.open.len();
             let content_start = next + line.bytes_scanned();
             spaces = line.remaining_space();
-            let indented = line.scan_space(4) && self.options.constructs.code_indented;
+            let indented = line.scan_space(4);
             line.scan_all_space();
             if line.is_at_eol() {
                 self.close_paragraph(paragraph, definitions, next);
@@ -580,10 +574,7 @@ impl Builder<'_> {
             }
             if !indented {
                 let content = next + line.bytes_scanned();
-                if matches!(bytes.get(content), Some(b'=' | b'-'))
-                    && continued
-                    && self.options.constructs.heading_setext
-                {
+                if matches!(bytes.get(content), Some(b'=' | b'-')) && continued {
                     if let Some((length, level)) = scan_setext_heading(&bytes[content..]) {
                         if let Some((before, indent)) = definitions.take() {
                             if let Some(rest) = self.definitions(paragraph, before, indent) {
@@ -616,7 +607,6 @@ impl Builder<'_> {
                 if self.interrupts(&bytes[content..], continued)
                     || !continued
                         && bytes.get(content) == Some(&b'<')
-                        && self.options.constructs.html_flow
                         && html::Html::start(
                             &bytes[content..],
                             self.options.html_tag_namespaces,
@@ -685,9 +675,7 @@ impl Builder<'_> {
             if bytes.get(text) != Some(&b'[') {
                 break;
             }
-            let Some(metadata) =
-                definition::scan(source, lines[first..].iter().cloned(), self.options)
-            else {
+            let Some(metadata) = definition::scan(source, lines[first..].iter().cloned()) else {
                 break;
             };
             let start = if first == 0 {
@@ -780,18 +768,13 @@ impl Builder<'_> {
         let bytes = self.source.as_bytes();
         let next = start + scan_nextline(&bytes[start..]);
         let mut line = LineStart::new(&bytes[next..]);
-        if self.containers(&mut line) != self.open.len()
-            || (self.options.constructs.code_indented && line.scan_space(4))
-        {
+        if self.containers(&mut line) != self.open.len() || line.scan_space(4) {
             return None;
-        }
-        if !self.options.constructs.code_indented {
-            line.scan_all_space();
         }
         let at = next + line.bytes_scanned();
         if !matches!(bytes.get(at), Some(b'|' | b'-' | b':'))
             || LineStart::new(&bytes[at..])
-                .scan_list_marker_with_indent(0, self.options.constructs.thematic_break)
+                .scan_list_marker_with_indent(0)
                 .is_some()
         {
             return None;
@@ -852,16 +835,12 @@ impl Builder<'_> {
                 break;
             }
             let row = at + line.bytes_scanned();
-            if self.options.constructs.code_indented && line.scan_space(4) {
+            if line.scan_space(4) {
                 break;
-            }
-            if !self.options.constructs.code_indented {
-                line.scan_all_space();
             }
             let content = at + line.bytes_scanned();
             if self.interrupts(&bytes[content..], false)
                 || bytes.get(content) == Some(&b'<')
-                    && self.options.constructs.html_flow
                     && html::Html::start(&bytes[content..], self.options.html_tag_namespaces, true)
                         .is_some()
             {
@@ -1047,13 +1026,7 @@ impl Builder<'_> {
             }
             line.scan_space(indent);
             let mut closer = line.clone();
-            let closing_allowed = if self.options.constructs.code_indented {
-                !closer.scan_space(4usize.saturating_sub(indent))
-            } else {
-                closer.scan_all_space();
-                true
-            };
-            if closing_allowed {
+            if !closer.scan_space(4usize.saturating_sub(indent)) {
                 let close = at + closer.bytes_scanned();
                 if let Some(length) = scan_closing_code_fence(&bytes[close..], marker, length) {
                     let end = close + length;
@@ -1123,22 +1096,21 @@ pub(crate) fn frontmatter_extent(source: &str) -> Option<core::ops::Range<usize>
 }
 
 /// Whether `source`, which starts with `[` at the start of a paragraph and has no container
-/// prefixes, starts with a definition under `options`.
-pub(crate) fn starts_definition(source: &str, options: &ParseOptions) -> bool {
-    options.constructs.definition
-        && definition::scan(source, core::iter::once((0..source.len(), 0)), options).is_some()
+/// prefixes, starts with a definition.
+pub(crate) fn starts_definition(source: &str) -> bool {
+    definition::scan(source, core::iter::once((0..source.len(), 0))).is_some()
 }
 
 /// Whether `source`, a definition without a title on its first line and the lines of a block
-/// after it, with no container prefixes, reads back under `options` as a definition with a title
+/// after it, with no container prefixes, reads back as a definition with a title
 /// from those lines.
-pub(crate) fn definition_has_title(source: &str, options: &ParseOptions) -> bool {
+pub(crate) fn definition_has_title(source: &str) -> bool {
     let lines = source.split_inclusive('\n').scan(0, |at, line| {
         let range = *at..*at + line.len();
         *at = range.end;
         Some((range, 0))
     });
-    definition::scan(source, lines, options).is_some_and(|definition| definition.title.is_some())
+    definition::scan(source, lines).is_some_and(|definition| definition.title.is_some())
 }
 
 /// Whether `bytes`, at the start of a line, starts a footnote definition, which can interrupt a
@@ -1185,7 +1157,7 @@ fn delimiter_columns(delimiter: &[u8]) -> Option<usize> {
 pub(crate) fn delimiter_row(delimiter: &[u8]) -> bool {
     matches!(delimiter.first(), Some(b'|' | b'-' | b':'))
         && LineStart::new(delimiter)
-            .scan_list_marker_with_indent(0, true)
+            .scan_list_marker_with_indent(0)
             .is_none()
         && delimiter_columns(delimiter).is_some()
 }
@@ -1196,7 +1168,7 @@ pub(crate) fn starts_table(header: &str, delimiter: &str) -> bool {
     let delimiter = delimiter.as_bytes();
     matches!(delimiter.first(), Some(b'|' | b'-' | b':'))
         && LineStart::new(delimiter)
-            .scan_list_marker_with_indent(0, true)
+            .scan_list_marker_with_indent(0)
             .is_none()
         && table_start(header.as_bytes(), delimiter)
 }
@@ -1205,23 +1177,17 @@ pub(crate) fn starts_table(header: &str, delimiter: &str) -> bool {
 /// of its first line is blank (kind 7), so that a line ending written as a character reference
 /// keeps it from starting one.
 ///
-/// Under `options`, only where `Constructs::html_flow` is on, and with namespaced tag names
-/// where `ParseOptions::html_tag_namespaces` is.
+/// Namespaced tag names are recognized with `ParseOptions::html_tag_namespaces`.
 pub(crate) fn complete_tag_starts_html_block(bytes: &[u8], options: &ParseOptions) -> bool {
     let namespaces = options.html_tag_namespaces;
-    options.constructs.html_flow
-        && bytes.first() == Some(&b'<')
+    bytes.first() == Some(&b'<')
         && html::Html::start(bytes, namespaces, false).is_none()
         && html::Html::start(bytes, namespaces, true).is_some()
 }
 
-/// Whether HTML at the start of a line would start an HTML block inside a paragraph (kinds 1–6),
-/// under `options`, where `Constructs::html_flow` is on. Only a value that starts with `<` can: a
-/// hand-built value need not, and an empty one has no name to read.
-pub(crate) fn html_interrupts_paragraph(bytes: &[u8], options: &ParseOptions) -> bool {
-    options.constructs.html_flow
-        && bytes.first() == Some(&b'<')
-        && html::Html::start(bytes, false, false).is_some()
+/// Whether HTML at the start of a line interrupts a paragraph (kinds 1–6).
+pub(crate) fn html_interrupts_paragraph(bytes: &[u8]) -> bool {
+    bytes.first() == Some(&b'<') && html::Html::start(bytes, false, false).is_some()
 }
 
 /// What the writer and the checks of a value read from the value of an HTML block under some
@@ -1247,7 +1213,7 @@ pub(crate) struct HtmlBlockShape {
     /// The content columns, by their remainder mod 4 as bits, at which the indentation of its
     /// first line is at most three columns wide, so that it starts an HTML block there rather
     /// than indented code: every column where that indentation is spaces alone, at most three,
-    /// or where `Constructs::code_indented` is off, and only some where it holds a tab, which
+    /// and only some where it holds a tab, which
     /// reaches the next multiple of four.
     pub(crate) residues: u8,
     /// Under `ParseOptions::html_block_blank_lines`, for one of kind 6 or 7, the least
@@ -1273,17 +1239,13 @@ impl HtmlBlockShape {
         let kind = html::Html::start(html, options.html_tag_namespaces, true)?;
         let last = memchr::memrchr(b'\n', html).map_or(0, |at| at + 1);
         let blank_terminated = kind.blank_terminated();
-        let residues = if options.constructs.code_indented {
-            (0..4).fold(0, |residues, column| {
-                if indentation_width(&bytes[..indent], column) <= 3 {
-                    residues | 1 << column
-                } else {
-                    residues
-                }
-            })
-        } else {
-            0b1111
-        };
+        let residues = (0..4).fold(0, |residues, column| {
+            if indentation_width(&bytes[..indent], column) <= 3 {
+                residues | 1 << column
+            } else {
+                residues
+            }
+        });
         Some(Self {
             kind,
             blank_terminated,
@@ -1307,15 +1269,13 @@ impl HtmlBlockShape {
 
     /// The options under which a renderer, which has none, reads a value: those that read the
     /// most values as HTML blocks, with namespaced tag names, blank lines in blocks of kinds 6
-    /// and 7, and any indentation, as without `Constructs::code_indented`.
+    /// and 7.
     pub(crate) fn any_options() -> ParseOptions {
-        let mut options = ParseOptions {
+        ParseOptions {
             html_tag_namespaces: true,
             html_block_blank_lines: true,
             ..ParseOptions::default()
-        };
-        options.constructs.code_indented = false;
-        options
+        }
     }
 
     /// Whether the block's first line starts an HTML block at content column `column`.
@@ -1374,7 +1334,7 @@ pub(crate) fn indentation_width(bytes: &[u8], column: usize) -> usize {
 ///
 /// It starts with the indentation the parser keeps before a block, from where its containers end,
 /// which is at most three columns wide at some content column, as `HtmlBlockShape::residues`
-/// says, or any under `Constructs::code_indented` off. HTML that starts a block follows, then the
+/// says. HTML that starts a block follows, then the
 /// lines the block takes, with no line ending after the last. A block of kinds 1–5 ends at the
 /// first line that holds its end condition, so no line before its last holds it; one that no line
 /// closes takes every line to the end of its container, blank or not, so its last line may be
@@ -1427,14 +1387,6 @@ pub(crate) fn html_block_value(value: &str, options: Option<&ParseOptions>) -> b
     true
 }
 
-/// Whether `value`, a code block's, is one that indented code gives: not empty, and starting and
-/// ending with a line that is not blank, as the blank lines around indented code are not in it.
-pub(crate) fn indented_code_value(value: &str) -> bool {
-    let content = |line: &str| !line.trim_matches([' ', '\t']).is_empty();
-    let lines = value.strip_suffix('\n').unwrap_or(value);
-    lines.split('\n').next().is_some_and(content) && lines.rsplit('\n').next().is_some_and(content)
-}
-
 pub(crate) fn footnote_prefix(bytes: &[u8], start: usize) -> Option<(Range<usize>, usize)> {
     if !bytes[start..].starts_with(b"[^") {
         return None;
@@ -1458,27 +1410,21 @@ pub(crate) fn footnote_prefix(bytes: &[u8], start: usize) -> Option<(Range<usize
 fn interrupts(options: &ParseOptions, bytes: &[u8], current_container: bool) -> bool {
     let constructs = &options.constructs;
     match bytes.first().copied() {
-        None | Some(b'\r' | b'\n') => true,
-        Some(b'>') => constructs.block_quote,
-        Some(b'<') => {
-            constructs.html_flow
-                && html::Html::start(bytes, options.html_tag_namespaces, false).is_some()
-        }
+        None | Some(b'\r' | b'\n' | b'>') => true,
+        Some(b'<') => html::Html::start(bytes, options.html_tag_namespaces, false).is_some(),
         Some(b'[') => constructs.footnote_definition && footnote_prefix(bytes, 0).is_some(),
-        Some(b'#') => constructs.heading_atx && scan_atx_heading(bytes).is_some(),
-        Some(b'`' | b'~') => constructs.code_fenced && scan_code_fence(bytes).is_some(),
-        Some(b'*' | b'_' | b'-') if constructs.thematic_break && scan_hrule(bytes).is_ok() => true,
-        Some(b'*' | b'-' | b'+' | b'0'..=b'9') if constructs.list_item => {
-            list_interrupts(options, bytes, current_container)
-        }
+        Some(b'#') => scan_atx_heading(bytes).is_some(),
+        Some(b'`' | b'~') => scan_code_fence(bytes).is_some(),
+        Some(b'*' | b'_' | b'-') if scan_hrule(bytes).is_ok() => true,
+        Some(b'*' | b'-' | b'+' | b'0'..=b'9') => list_interrupts(bytes, current_container),
         _ => false,
     }
 }
 // List lookahead needs an aligned line cursor; ordinary interruption dispatch does not need its stack frame.
 #[inline(never)]
-fn list_interrupts(options: &ParseOptions, bytes: &[u8], current_container: bool) -> bool {
+fn list_interrupts(bytes: &[u8], current_container: bool) -> bool {
     let mut line = LineStart::new(bytes);
-    line.scan_list_marker_with_indent(0, options.constructs.thematic_break)
+    line.scan_list_marker_with_indent(0)
         .is_some_and(|(marker, number, _)| {
             !current_container
                 || ((matches!(marker, b'*' | b'-' | b'+') || number == 1)
@@ -1498,8 +1444,6 @@ pub(crate) fn continuation_starts_block(
     definition: bool,
     options: &ParseOptions,
 ) -> bool {
-    (options.constructs.heading_setext
-        && matches!(bytes.first(), Some(b'=' | b'-'))
-        && scan_setext_heading(bytes).is_some())
+    (matches!(bytes.first(), Some(b'=' | b'-')) && scan_setext_heading(bytes).is_some())
         || interrupts(options, bytes, !definition)
 }

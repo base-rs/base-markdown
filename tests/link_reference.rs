@@ -5,7 +5,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -485,42 +485,6 @@ fn link_reference() -> Result<(), message::Message> {
         to_html("[x] missing-colon\n\nWill it link? [x]"),
         "<p>[x] missing-colon</p>\n<p>Will it link? [x]</p>",
         "should not fail on a missing colon in a definition"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "[x]()",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        label_start_link: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>[x]()</p>",
-        "should support turning off label start (link)"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "[x]()",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        label_end: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>[x]()</p>",
-        "should support turning off label end"
     );
 
     assert_eq!(

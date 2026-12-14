@@ -307,9 +307,8 @@ fn labels_the_parser_cannot_read_are_rejected() {
         ("a\\".into(), false, false, false),
         ("a\\\\\\".into(), false, false, false),
         ("a\\\nb".into(), true, true, false),
-        // A line after the first may start a block where it would continue a paragraph, as the
-        // parser reads one as part of the label where that block is turned off, so validity
-        // does not depend on the options; normalizing gives such a line an indent.
+        // An edited label may contain a line that would start a block.
+        // Normalizing gives such a line an indent.
         ("a\n#b".into(), true, true, false),
         ("a\n# b".into(), true, true, false),
         ("a\n   # b".into(), true, true, false),

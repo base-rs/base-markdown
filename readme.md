@@ -32,6 +32,8 @@ assert_eq!(to_html("~~done~~"), "<p><del>done</del></p>");
 assert_eq!(to_html_with_options("~~done~~", &Options::commonmark()), "<p>~~done~~</p>");
 ```
 
+`Constructs` now selects [extensions](context/extensions.md) only. When upgrading, remove settings for core syntax such as `heading_atx`, `code_fenced`, and `autolink`. All three presets already enabled the full core. Use `autolink_literal` for bare URLs and `MarkdownOptions::fences` to choose how the writer formats code blocks.
+
 See the [API documentation](https://docs.rs/base-markdown/latest/base_markdown/) for pull events, document editing, parser options, and frontmatter, the [architecture guide](context/pull-parser.md) for the parser design, and the [performance comparison](benches/comparison/readme.md) for benchmarks against other Markdown engines.
 
 ## Releasing

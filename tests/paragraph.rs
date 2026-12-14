@@ -49,12 +49,6 @@ fn paragraphs_and_definitions_share_forward_references() {
         to_html_with_options(source, &Options::default()),
         "<p>first <a href=\"/url\" title=\"title\">ref</a>\ncontinued</p>\n<p>after <a href=\"/url\" title=\"title\">ref</a></p>\n<p>last <a href=\"/other\">other</a></p>"
     );
-    let mut options = Options::default();
-    options.parse.constructs.definition = false;
-    assert_eq!(
-        to_html_with_options("[ref]: /url\nnext\n\ntext [ref]", &options),
-        "<p>[ref]: /url\nnext</p>\n<p>text [ref]</p>"
-    );
     assert_eq!(
         to_html_with_options("- [x] first\n  continued\n\n  second\n\n- [ ] next", &Options::gfm()),
         "<ul>\n<li>\n<p><input type=\"checkbox\" disabled=\"\" checked=\"\" /> first\ncontinued</p>\n<p>second</p>\n</li>\n<li>\n<p><input type=\"checkbox\" disabled=\"\" /> next</p>\n</li>\n</ul>"

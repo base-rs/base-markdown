@@ -8,10 +8,8 @@
 use crate::util::line_ending::LineEnding;
 use alloc::string::String;
 
-/// Control which constructs are enabled.
-///
-/// Not all constructs can be configured.
-/// Notably, blank lines and paragraphs cannot be turned off.
+/// Extensions to the always-enabled `CommonMark` core. See [`Options::commonmark`]
+/// for the scheme restriction on angle-bracket autolinks.
 ///
 /// ## Examples
 ///
@@ -22,7 +20,7 @@ use alloc::string::String;
 /// // Use the default trait to get `CommonMark` and the common extensions:
 /// let default = Constructs::default();
 ///
-/// // Use the `commonmark` method for strict `CommonMark`:
+/// // Use the `commonmark` method for `CommonMark` without extensions:
 /// let commonmark = Constructs::commonmark();
 ///
 /// // To turn on all of GFM, use the `gfm` method:
@@ -43,81 +41,6 @@ use alloc::string::String;
     serde(default, rename_all = "camelCase")
 )]
 pub struct Constructs {
-    /// Attention.
-    ///
-    /// ```markdown
-    /// > | a *b* c **d**.
-    ///       ^^^   ^^^^^
-    /// ```
-    pub attention: bool,
-    /// Autolink.
-    ///
-    /// ```markdown
-    /// > | a <https://example.com> b <user@example.org>.
-    ///       ^^^^^^^^^^^^^^^^^^^^^   ^^^^^^^^^^^^^^^^^^
-    /// ```
-    ///
-    /// Only these schemes, in any case, and email addresses form autolinks:
-    ///
-    /// * `http`, `https`, `ftp`, `sftp`, `ssh`, `irc` and `ircs`, followed by `://` and a host, such as `<ssh://example.com>`.
-    /// * `mailto` and `xmpp`, followed by one email address and an optional `?query`, such as `<mailto:a@example.com?subject=x>`. `xmpp` also allows a `/resource` after the address.
-    /// * `tel` and `sms`, followed by `+`, digits, `-`, `.`, `(` and `)`, with at least one digit, such as `<tel:+1-555-0100>`.
-    ///
-    /// This deliberately diverges from `CommonMark`, which accepts any scheme of 2–32 characters and an empty target: other text such as `<svg:rect>` or `Option<std::io::Error>` is raw HTML when valid and text otherwise.
-    pub autolink: bool,
-    /// Block quote.
-    ///
-    /// ```markdown
-    /// > | > a
-    ///     ^^^
-    /// ```
-    pub block_quote: bool,
-    /// Character escape.
-    ///
-    /// ```markdown
-    /// > | a \* b
-    ///       ^^
-    /// ```
-    pub character_escape: bool,
-    /// Character reference.
-    ///
-    /// ```markdown
-    /// > | a &amp; b
-    ///       ^^^^^
-    /// ```
-    pub character_reference: bool,
-    /// Code (indented).
-    ///
-    /// ```markdown
-    /// > |     a
-    ///     ^^^^^
-    /// ```
-    pub code_indented: bool,
-    /// Code (fenced).
-    ///
-    /// ```markdown
-    /// > | ~~~js
-    ///     ^^^^^
-    /// > | console.log(1)
-    ///     ^^^^^^^^^^^^^^
-    /// > | ~~~
-    ///     ^^^
-    /// ```
-    pub code_fenced: bool,
-    /// Code (text).
-    ///
-    /// ```markdown
-    /// > | a `b` c
-    ///       ^^^
-    /// ```
-    pub code_text: bool,
-    /// Definition.
-    ///
-    /// ```markdown
-    /// > | [a]: b "c"
-    ///     ^^^^^^^^^^
-    /// ```
-    pub definition: bool,
     /// Frontmatter with an unindented opening fence on the first document line,
     /// outside list items and blockquotes, and a matching closing fence.
     ///
@@ -196,87 +119,6 @@ pub struct Constructs {
     ///       ^^^
     /// ```
     pub task_list_item: bool,
-    /// Hard break (escape).
-    ///
-    /// ```markdown
-    /// > | a\
-    ///      ^
-    ///   | b
-    /// ```
-    pub hard_break_escape: bool,
-    /// Hard break (trailing).
-    ///
-    /// ```markdown
-    /// > | a␠␠
-    ///      ^^
-    ///   | b
-    /// ```
-    pub hard_break_trailing: bool,
-    /// Heading (atx).
-    ///
-    /// ```markdown
-    /// > | # a
-    ///     ^^^
-    /// ```
-    pub heading_atx: bool,
-    /// Heading (setext).
-    ///
-    /// ```markdown
-    /// > | a
-    ///     ^^
-    /// > | ==
-    ///     ^^
-    /// ```
-    pub heading_setext: bool,
-    /// HTML (flow).
-    ///
-    /// ```markdown
-    /// > | <div>
-    ///     ^^^^^
-    /// ```
-    pub html_flow: bool,
-    /// HTML (text).
-    ///
-    /// ```markdown
-    /// > | a <b> c
-    ///       ^^^
-    /// ```
-    pub html_text: bool,
-    /// Label start (image).
-    ///
-    /// ```markdown
-    /// > | a ![b](c) d
-    ///       ^^
-    /// ```
-    pub label_start_image: bool,
-    /// Label start (link).
-    ///
-    /// ```markdown
-    /// > | a [b](c) d
-    ///       ^
-    /// ```
-    pub label_start_link: bool,
-    /// Label end.
-    ///
-    /// ```markdown
-    /// > | a [b](c) d
-    ///         ^^^^
-    /// ```
-    pub label_end: bool,
-    /// List items.
-    ///
-    /// ```markdown
-    /// > | * a
-    ///     ^^^
-    /// ```
-    pub list_item: bool,
-    /// Thematic break.
-    ///
-    /// ```markdown
-    /// > | ***
-    ///     ^^^
-    /// ```
-    pub thematic_break: bool,
 }
 
 impl Default for Constructs {
@@ -307,15 +149,6 @@ impl Constructs {
     /// [`Options::commonmark`](crate::Options::commonmark) describes.
     pub fn commonmark() -> Self {
         Self {
-            attention: true,
-            autolink: true,
-            block_quote: true,
-            character_escape: true,
-            character_reference: true,
-            code_indented: true,
-            code_fenced: true,
-            code_text: true,
-            definition: true,
             frontmatter: false,
             autolink_literal: false,
             label_start_footnote: false,
@@ -323,18 +156,6 @@ impl Constructs {
             strikethrough: false,
             table: false,
             task_list_item: false,
-            hard_break_escape: true,
-            hard_break_trailing: true,
-            heading_atx: true,
-            heading_setext: true,
-            html_flow: true,
-            html_text: true,
-            label_start_image: true,
-            label_start_link: true,
-            label_end: true,
-            list_item: true,
-
-            thematic_break: true,
         }
     }
 
@@ -357,7 +178,7 @@ impl Constructs {
             strikethrough: true,
             table: true,
             task_list_item: true,
-            ..Self::commonmark()
+            frontmatter: false,
         }
     }
 }
@@ -926,10 +747,8 @@ impl CompileOptions {
 
 /// Configuration that describes how to parse from markdown.
 ///
-/// You can use this:
-///
-/// * To control what markdown constructs are turned on and off
-/// * To control some of those constructs
+/// Use [`Constructs`] to select extensions and the other fields to adjust how
+/// they are parsed. The `CommonMark` core is always enabled.
 ///
 /// In most cases, you will want to use the default trait, or the `gfm` or
 /// `commonmark` method. [`Options`] lists what each preset enables.
@@ -963,39 +782,16 @@ impl CompileOptions {
 )]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ParseOptions {
-    /// Which constructs to enable and disable.
-    ///
-    /// The default is [`Constructs::default`]: `CommonMark` with the common
-    /// extensions.
-    ///
-    /// ## Examples
+    /// Which extensions to enable. The default is [`Constructs::default`].
     ///
     /// ```
-    /// use base_markdown::{to_html, to_html_with_options, Constructs, Options, ParseOptions};
+    /// use base_markdown::{Constructs, ParseOptions};
     ///
-    /// // Indented code is part of CommonMark:
-    /// assert_eq!(
-    ///     to_html("    indented code?"),
-    ///     "<pre><code>indented code?\n</code></pre>"
-    /// );
-    ///
-    /// // Pass `constructs` to choose what to enable and disable:
-    /// assert_eq!(
-    ///     to_html_with_options(
-    ///         "    indented code?",
-    ///         &Options {
-    ///             parse: ParseOptions {
-    ///               constructs: Constructs {
-    ///                 code_indented: false,
-    ///                 ..Constructs::default()
-    ///               },
-    ///               ..ParseOptions::default()
-    ///             },
-    ///             ..Options::default()
-    ///         }
-    ///     ),
-    ///     "<p>indented code?</p>"
-    /// );
+    /// // CommonMark with tables only.
+    /// let options = ParseOptions {
+    ///     constructs: Constructs { table: true, ..Constructs::commonmark() },
+    ///     ..ParseOptions::commonmark()
+    /// };
     /// ```
     #[cfg_attr(feature = "serde", serde(default))]
     pub constructs: Constructs,
@@ -1199,11 +995,18 @@ impl Options {
     ///
     /// # Differences from `CommonMark`
     ///
-    /// This is deliberate:
+    /// In every preset, angle-bracket autolinks accept email addresses and only these
+    /// schemes, in any case:
     ///
-    /// * Angle-bracket autolinks need a scheme from the link-scheme table, followed by what its
-    ///   kind requires, or an email address: `<gopher://a>`, `<http:>` and
-    ///   `Option<std::io::Error>` are not links. See [`Constructs::autolink`].
+    /// * `http`, `https`, `ftp`, `sftp`, `ssh`, `irc` and `ircs`, followed by `://` and a host,
+    ///   such as `<ssh://example.com>`.
+    /// * `mailto` and `xmpp`, followed by one email address and an optional `?query`, such as
+    ///   `<mailto:a@example.com?subject=x>`. `xmpp` also allows a `/resource` after the address.
+    /// * `tel` and `sms`, followed by `+`, digits, `-`, `.`, `(` and `)`, with at least one
+    ///   digit, such as `<tel:+1-555-0100>`.
+    ///
+    /// `CommonMark` accepts any scheme of 2–32 characters and an empty target. The restriction
+    /// deliberately keeps `<gopher://a>`, `<http:>` and `Option<std::io::Error>` from linking.
     pub fn commonmark() -> Self {
         Self {
             parse: ParseOptions::commonmark(),

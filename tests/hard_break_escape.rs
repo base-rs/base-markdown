@@ -4,7 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{message, to_html, to_html_with_options, Constructs, Options, ParseOptions};
+use base_markdown::{message, to_html};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -46,24 +46,6 @@ fn hard_break_escape() -> Result<(), message::Message> {
         to_html("### foo\\"),
         "<h3>foo\\</h3>",
         "should not support escape hard breaks at the end of a heading"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "a\\\nb",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        hard_break_escape: false,
-                        ..Constructs::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>a\\\nb</p>",
-        "should support turning off hard break (escape)"
     );
 
     assert_eq!(

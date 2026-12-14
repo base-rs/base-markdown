@@ -508,10 +508,9 @@ impl<S: AsRef<str>> Document<S> {
             match kind {
                 EventKind::Start(Tag::Heading(level)) => {
                     let heading = Tag::Heading(shifted(*level, shift)?);
-                    EventKind::Start(heading.clone()).validate(None, Some(&self.options))?;
-                    // A heading of some levels holds no break.
+                    // `shifted` checks the level. Levels 3–6 also exclude breaks.
                     let mut reach = crate::stream::Reach::default();
-                    reach.enter(&heading, self.options.constructs.heading_setext);
+                    reach.enter(&heading);
                     if source
                         .descendants(id)
                         .any(|id| !reach.allows(&source.nodes[id.index()].kind))

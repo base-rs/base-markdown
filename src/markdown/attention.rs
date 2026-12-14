@@ -32,7 +32,7 @@
 //! writer returns `unwritable-node`; emphasis nested four deep with nothing between, or
 //! emphasis and strong alternating six deep around emphasis, each the only child of the next,
 //! have none.
-use super::util::safe::Literal;
+use super::util::safe;
 use crate::util::attention::{closes_enclosing, pairs, sides, Run as AttentionRun};
 use crate::util::char::Kind;
 use alloc::{string::String, vec::Vec};
@@ -45,9 +45,6 @@ pub(super) static EMPHASIS_UNDERSCORE: &[&str] = &["_", "*"];
 pub(super) static STRONG_ASTERISK: &[&str] = &["**", "__"];
 pub(super) static STRONG_UNDERSCORE: &[&str] = &["__", "**"];
 pub(super) static STRIKETHROUGH: &[&str] = &["~~"];
-/// Where `ParseOptions::strikethrough_single_tilde` reads one tilde and the text holds a run of
-/// two tildes, which no escape keeps from closing two, and none of one.
-pub(super) static STRIKETHROUGH_SINGLE: &[&str] = &["~", "~~"];
 
 /// A phrasing node of the scope being planned, as far as the attention in it needs.
 pub(super) enum Piece {
@@ -116,8 +113,7 @@ impl Spelling {
 }
 
 /// Choose how each piece of a scope is written, where the scope's `pieces` from `root` are
-/// written between characters of kinds `before` and `after`, and characters can be encoded
-/// where `encode` holds. `None` where no choice keeps every invariant.
+/// written between characters of kinds `before` and `after`. `None` where no choice keeps every invariant.
 ///
 /// Fewer encoded characters come first, then fewer runs written in one, then fewer sequences
 /// other than the preferred one; among choices that cost as little, each piece in turn takes
@@ -127,7 +123,6 @@ pub(super) fn plan(
     root: Range<usize>,
     before: Kind,
     after: Kind,
-    encode: bool,
 ) -> Option<Vec<Choice>> {
     // Pieces not assigned are empty attention, which only empty pieces hold.
     let choices: Vec<Choice> = pieces
@@ -144,12 +139,12 @@ pub(super) fn plan(
     if simple(pieces, root.clone(), before, after, &mut simplest) {
         // The stages choose it too.
         debug_assert!(
-            plan_stages(pieces, root, before, after, encode, choices).as_ref() == Some(&simplest),
+            plan_stages(pieces, root, before, after, choices).as_ref() == Some(&simplest),
             "the simple plan is the planned one"
         );
         return Some(simplest);
     }
-    plan_stages(pieces, root, before, after, encode, choices)
+    plan_stages(pieces, root, before, after, choices)
 }
 
 /// `plan`, by the stages, from `choices` that hold `EMPTY` for empty attention.
@@ -158,7 +153,6 @@ fn plan_stages(
     root: Range<usize>,
     before: Kind,
     after: Kind,
-    encode: bool,
     mut choices: Vec<Choice>,
 ) -> Option<Vec<Choice>> {
     let start = state(edge(before), NONE);
@@ -177,7 +171,6 @@ fn plan_stages(
     };
     let mut planner = Planner {
         pieces,
-        encode,
         stage: Stage::Sequences,
         tested: tested(pieces),
         costs: Memo::default(),
@@ -587,7 +580,6 @@ enum Detail {
 
 struct Planner<'p> {
     pieces: &'p [Piece],
-    encode: bool,
     /// Which choices are considered.
     stage: Stage,
     /// For each attention piece, the bits of the open attention around it that a run in it can
@@ -722,7 +714,7 @@ impl Planner<'_> {
         match &self.pieces[index] {
             Piece::Text { first, .. } => {
                 let first = edge(*first);
-                let encoded = self.stage == Stage::Full && self.encode && first == OTHER;
+                let encoded = self.stage == Stage::Full && first == OTHER;
                 1 << first | u8::from(encoded) << PUNCTUATION
             }
             Piece::Other { first, .. } => 1 << edge(*first),
@@ -1034,7 +1026,7 @@ impl Planner<'_> {
             } => {
                 let first = edge(*first);
                 let end = edge(*end);
-                let encodes = |kind: u8| self.stage == Stage::Full && self.encode && kind == OTHER;
+                let encodes = |kind: u8| self.stage == Stage::Full && kind == OTHER;
                 for encode_first in [false, true] {
                     if encode_first && !encodes(first) {
                         continue;
@@ -1303,20 +1295,11 @@ fn literal_domain(text: &str) -> bool {
         || prefix.ends_with("https://")
 }
 
-/// Write `character` as a character reference, or as it is, returning `false`, where the options
-/// decode none.
-fn write_reference(output: &mut String, character: char, literal: Literal) -> bool {
-    literal.write(output, character, false)
-}
-
-/// Write `run` copies of `character` so that each reads back as text, returning `false` where the
-/// options read no escape.
-fn write_run(output: &mut String, character: char, run: usize, literal: Literal) -> bool {
-    let mut written = true;
+/// Write a run of escaped punctuation.
+fn write_run(output: &mut String, character: char, run: usize) {
     for _ in 0..run {
-        written &= literal.write(output, character, true);
+        safe::write_literal(output, character, true);
     }
-    written
 }
 
 /// Edits for the start of the text written after an attention sequence.
@@ -1328,82 +1311,73 @@ pub(super) struct Edge {
     pub tilde: bool,
 }
 
-/// Apply `edge` to text written at `output[start..]`, returning `false` where the options read
-/// no spelling that the edit needs.
+/// Apply `edge` to text written at `output[start..]`.
 ///
 /// Underscores between letters are written unescaped, but next to a reference they can form attention, so they are escaped here.
-pub(super) fn edit_start(output: &mut String, start: usize, edge: &Edge, literal: Literal) -> bool {
+pub(super) fn edit_start(output: &mut String, start: usize, edge: &Edge) {
     let text = &output[start..];
     let mut result = String::new();
-    let written;
     if edge.tilde && text.starts_with('~') {
         let run = text.bytes().take_while(|&byte| byte == b'~').count();
-        written = write_run(&mut result, '~', run, literal);
+        write_run(&mut result, '~', run);
         result.push_str(&text[run..]);
     } else if let Some(character) = edge.encode.filter(|&character| text.starts_with(character)) {
-        let encoded = write_reference(&mut result, character, literal);
+        safe::write_literal(&mut result, character, false);
         let rest = &text[character.len_utf8()..];
         let run = rest.bytes().take_while(|&byte| byte == b'_').count();
-        written = write_run(&mut result, '_', run, literal) && encoded;
+        write_run(&mut result, '_', run);
         result.push_str(&rest[run..]);
     } else {
-        return true;
+        return;
     }
     output.truncate(start);
     output.push_str(&result);
-    written
 }
 
-/// Escape tildes at the end of text written at `output[start..]`, as a sequence follows it,
-/// returning `false` where the options read no escape.
+/// Escape tildes at the end of text written at `output[start..]`, as a sequence follows it.
 ///
 /// The whole run is escaped, as part of a run would still pair.
-pub(super) fn escape_tilde_end(output: &mut String, start: usize, literal: Literal) -> bool {
+pub(super) fn escape_tilde_end(output: &mut String, start: usize) {
     let text = &output[start..];
     let run = text.bytes().rev().take_while(|&byte| byte == b'~').count();
     let before = &text[..text.len() - run];
     // An odd number of backslashes escapes the first tilde, which ends the run.
-    let run = if literal.escapes_next(before) {
+    let run = if safe::escapes_next(before) {
         run.saturating_sub(1)
     } else {
         run
     };
     if run == 0 {
-        return true;
+        return;
     }
     output.truncate(output.len() - run);
-    write_run(output, '~', run, literal)
+    write_run(output, '~', run)
 }
 
 /// Encode the last character of text written at `output[start..]` if it is `character`, as a
-/// sequence follows it, returning `false` where the options read no spelling the edit needs.
+/// sequence follows it.
 ///
 /// It is not if it was encoded already, as the first character of the same text.
-pub(super) fn encode_end(
-    output: &mut String,
-    start: usize,
-    character: char,
-    literal: Literal,
-) -> bool {
+pub(super) fn encode_end(output: &mut String, start: usize, character: char) {
     let text = &output[start..];
     let Some(rest) = text.strip_suffix(character) else {
-        return true;
+        return;
     };
     let run = rest.bytes().rev().take_while(|&byte| byte == b'_').count();
     let before = &rest[..rest.len() - run];
     // Escaped underscores alternate with backslashes, so an escaped one ends any run.
     // An underscore can also be what keeps a literal `www.` or `http://` domain from linking.
-    let run = if literal.escapes_next(before) || literal_domain(before) {
+    let run = if safe::escapes_next(before) || literal_domain(before) {
         0
     } else {
         run
     };
     // An odd number of backslashes would escape the `&`.
-    let backslash = run == 0 && literal.escapes_next(rest);
+    let backslash = run == 0 && safe::escapes_next(rest);
     output.truncate(output.len() - character.len_utf8() - run);
     if backslash {
         output.push('\\');
     }
-    let escaped = write_run(output, '_', run, literal);
-    write_reference(output, character, literal) && escaped
+    write_run(output, '_', run);
+    safe::write_literal(output, character, false);
 }

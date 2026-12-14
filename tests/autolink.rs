@@ -4,9 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{
-    message, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
-};
+use base_markdown::{message, to_html_with_options, CompileOptions, Options, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -355,24 +353,6 @@ fn autolink() -> Result<(), message::Message> {
         to_html_with_options("<@example.com>", &Options::commonmark()),
         "<p>&lt;@example.com&gt;</p>",
         "should not support an at sign at the start of email autolinks"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "<a@b.co>",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        autolink: false,
-                        ..Constructs::commonmark()
-                    },
-                    ..ParseOptions::commonmark()
-                },
-                ..Options::commonmark()
-            }
-        ),
-        "<p>&lt;a@b.co&gt;</p>",
-        "should support turning off autolinks"
     );
 
     assert_eq!(

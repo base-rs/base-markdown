@@ -43,15 +43,8 @@ pub(crate) fn heading_as_setext<S: AsRef<str>>(
     ) {
         return false;
     }
-    // The document's options decide when one kind is off (contract 3.3): without ATX headings,
-    // any heading with content is written setext, and without setext headings, none is, a line
-    // ending in text being written as `&#xA;`, as a break cannot be in one (1.2).
-    let constructs = &document.parse_options().constructs;
-    if !constructs.heading_setext {
-        return false;
-    }
     let mut nonempty = false;
-    let mut setext = !constructs.heading_atx;
+    let mut setext = false;
     // Unwrapping writes soft breaks and line endings in text as spaces, so they no longer need a multi-line heading. Inline code holds no line ending ([`EventKind::Code`]), and a code block cannot be written in a heading.
     // Walk the descendants in document order.
     let mut current = document.node(id).unwrap().first_child();

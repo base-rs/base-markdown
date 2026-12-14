@@ -695,14 +695,6 @@ fn frontmatter_serde_roundtrip_preserves_body_and_fences() {
 }
 
 #[test]
-fn frontmatter_does_not_require_the_code_fenced_construct() {
-    let mut options = parse_options();
-    options.constructs.code_fenced = false;
-    let document = parse_document("--- json\n{}\n---", &options);
-    assert!(document.frontmatter().is_some());
-}
-
-#[test]
 fn rejected_multiline_frontmatter_restores_line_positions() {
     let mut options = Options::gfm();
     options.parse.constructs.frontmatter = true;

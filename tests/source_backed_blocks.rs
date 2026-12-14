@@ -1,9 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use base_markdown::{
-    render_events, to_html_with_options, Constructs, Document, EventParser, Options,
-};
+use base_markdown::{render_events, to_html_with_options, Document, EventParser, Options};
 
 fn assert_html(source: &str, options: &Options, expected: &str) {
     assert_eq!(
@@ -27,57 +25,10 @@ fn assert_html(source: &str, options: &Options, expected: &str) {
 }
 
 #[test]
-fn disabled_block_constructs_do_not_disable_other_classifiers() {
-    type Configure = fn(&mut Constructs);
-    let cases: &[(Configure, &str, &str)] = &[
-        (
-            |c| c.block_quote = false,
-            "> a\n# b",
-            "<p>&gt; a</p>\n<h1>b</h1>",
-        ),
-        (|c| c.list_item = false, "- a\n\n***", "<p>- a</p>\n<hr />"),
-        (
-            |c| c.code_fenced = false,
-            "~~~\na\n~~~",
-            "<p>~~~\na\n~~~</p>",
-        ),
-        (
-            |c| c.code_indented = false,
-            "    # a\n    > b",
-            "<h1>a</h1>\n<blockquote>\n<p>b</p>\n</blockquote>",
-        ),
-        (|c| c.heading_atx = false, "# a\n***", "<p># a</p>\n<hr />"),
-        (|c| c.heading_setext = false, "a\n===", "<p>a\n===</p>"),
-        (|c| c.thematic_break = false, "***", "<p>***</p>"),
-        (
-            |c| c.definition = false,
-            "[a]: /a\n\n[a]",
-            "<p>[a]: /a</p>\n<p>[a]</p>",
-        ),
-        (|c| c.html_flow = false, "<div>\ntext", "<p><div>\ntext</p>"),
-    ];
-    for &(configure, source, expected) in cases {
-        let mut options = Options::default();
-        options.compile.allow_dangerous_html = true;
-        configure(&mut options.parse.constructs);
-        assert_html(source, &options, expected);
-    }
+fn disabling_tables_keeps_other_classifiers() {
     let mut options = Options::gfm();
     options.parse.constructs.table = false;
     assert_html("a|b\n-|-\nc|d", &options, "<p>a|b\n-|-\nc|d</p>");
-}
-
-#[test]
-fn disabling_indented_code_allows_indented_interruptions_and_fence_closers() {
-    let mut options = Options::gfm();
-    options.parse.constructs.code_indented = false;
-    for (source, expected) in [
-        ("a\n        # b", "<p>a</p>\n<h1>b</h1>"),
-        ("    ```\n    a\n        ```", "<pre><code>a\n</code></pre>"),
-        ("a|b\n        -|-\n        c|d", "<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>c</td>\n<td>d</td>\n</tr>\n</tbody>\n</table>"),
-    ] {
-        assert_html(source, &options, expected);
-    }
 }
 
 #[test]
@@ -153,10 +104,8 @@ fn complete_html_ends_a_lazy_container_but_not_an_ordinary_paragraph() {
 }
 
 #[test]
-fn frontmatter_is_independent_of_code_fences() {
-    let mut options = Options::default();
-    options.parse.constructs.code_fenced = false;
-    options.parse.constructs.frontmatter = true;
+fn frontmatter_is_removed_before_parsing_the_body() {
+    let options = Options::default();
     for source in ["", "\u{feff}"] {
         assert_html(source, &options, "");
     }
@@ -200,9 +149,8 @@ fn invalid_definitions_leave_their_authored_text_visible() {
 
 #[test]
 fn definition_label_limits_include_expanded_tabs_and_escaped_brackets() {
-    let mut options = Options::default();
-    options.parse.constructs.code_indented = false;
-    for prefix in ["", "\t", "> \t"] {
+    let options = Options::default();
+    for prefix in ["", "   ", "> \t"] {
         let label = "a\t\\]\\\\b";
         let source = format!("{prefix}[{label}]: /d\n\n{prefix}[{label}]");
         let expected = if prefix.starts_with('>') {

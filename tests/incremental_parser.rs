@@ -70,6 +70,7 @@ fn options() -> Vec<ParseOptions> {
     let mut blank_lines = ParseOptions::gfm();
     blank_lines.html_block_blank_lines = true;
     vec![
+        ParseOptions::commonmark(),
         ParseOptions::default(),
         ParseOptions::gfm(),
         frontmatter,
@@ -262,7 +263,11 @@ fn specification_examples_are_independent_of_division() {
     let examples = specification();
     assert!(examples.len() > 600);
     let mut random = Random(0x2545_f491_4f6c_dd1d);
-    for options in [ParseOptions::default(), ParseOptions::gfm()] {
+    for options in [
+        ParseOptions::commonmark(),
+        ParseOptions::default(),
+        ParseOptions::gfm(),
+    ] {
         for source in &examples {
             let whole = check_divisions(source, &options, &mut random);
             // Forward references resolve only in a one-shot parse.

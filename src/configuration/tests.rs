@@ -7,11 +7,9 @@ use alloc::format;
 #[test]
 fn constructs_presets_enable_their_extensions() {
     let commonmark = Constructs::commonmark();
-    assert!(commonmark.attention);
     assert!(!commonmark.autolink_literal);
     assert!(!commonmark.frontmatter);
     let gfm = Constructs::gfm();
-    assert!(gfm.attention);
     assert!(gfm.autolink_literal);
     assert!(!gfm.frontmatter);
     let default = Constructs::default();

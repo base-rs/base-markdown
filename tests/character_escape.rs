@@ -4,9 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{
-    message, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
-};
+use base_markdown::{message, to_html_with_options, CompileOptions, Options};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -92,24 +90,6 @@ fn character_escape() -> Result<(), message::Message> {
         to_html_with_options("``` foo\\+bar\nfoo\n```", &Options::commonmark()),
         "<pre><code class=\"language-foo+bar\">foo\n</code></pre>",
         "should escape in fenced code info"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "\\> a",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        character_escape: false,
-                        ..Constructs::commonmark()
-                    },
-                    ..ParseOptions::commonmark()
-                },
-                ..Options::commonmark()
-            }
-        ),
-        "<p>\\&gt; a</p>",
-        "should support turning off character escapes"
     );
 
     assert_eq!(

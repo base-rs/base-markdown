@@ -16,9 +16,6 @@ use crate::{
 pub enum WrittenLink<'a> {
     /// The link's text, as a GFM literal autolink.
     Bare(&'a str),
-    /// The link's text, as a GFM literal autolink next to what may change where it ends, which is
-    /// written only where no explicit link is read, and is checked once its block is written.
-    Loose(&'a str),
     /// The text between angle brackets.
     Angle(&'a str),
     /// `[text](destination)`.
@@ -32,13 +29,6 @@ pub enum WrittenLink<'a> {
 /// it can change where it ends, and outside link and image text, where no literal forms.
 /// `after_boundary` says whether the output before the link ends at one. Anywhere else it is
 /// written as `<…>` when that reads back as the same link, and explicitly otherwise.
-///
-/// Only forms whose constructs the document's options turn on are written (contract 3.3): without
-/// `Constructs::autolink` no `<…>`, without `Constructs::autolink_literal` no bare link, and
-/// without a label start and `Constructs::label_end` no explicit link, for which a link is written
-/// as `<…>` when that reads back as it, and bare otherwise, also next to text, where the writer
-/// checks once the block is written that it reads back as the same link. Any other link has no
-/// spelling there, and is written explicitly, for `unwritable-node`.
 pub fn written_link<'a, S: AsRef<str>>(
     document: &'a Document<S>,
     id: NodeId,
@@ -61,7 +51,7 @@ pub fn written_link<'a, S: AsRef<str>>(
     let bare = || literal().filter(|_| after_boundary && boundary_after(document, id));
     let angle = || {
         auto_link_text(document, id, destination, has_title, state)
-            .filter(|_| constructs.autolink && !state.options.resource_link)
+            .filter(|_| !state.options.resource_link)
     };
     let stored = match document.syntax(id) {
         Some(NodeSyntax::Link {
@@ -74,18 +64,7 @@ pub fn written_link<'a, S: AsRef<str>>(
         }) => angle().map(WrittenLink::Angle),
         _ => None,
     };
-    stored
-        .or_else(|| {
-            if constructs.label_start_link && constructs.label_end {
-                return None;
-            }
-            auto_link_text(document, id, destination, has_title, state)
-                .filter(|_| constructs.autolink)
-                .map(WrittenLink::Angle)
-                .or_else(|| bare().map(WrittenLink::Bare))
-                .or_else(|| literal().map(WrittenLink::Loose))
-        })
-        .unwrap_or(WrittenLink::Explicit)
+    stored.unwrap_or(WrittenLink::Explicit)
 }
 
 /// Whether the parser reads `text`, written alone, back as one literal autolink to `destination`.

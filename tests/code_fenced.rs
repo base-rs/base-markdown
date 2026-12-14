@@ -4,7 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{message, to_html, to_html_with_options, Constructs, Options, ParseOptions};
+use base_markdown::{message, to_html};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -269,24 +269,6 @@ fn code_fenced() -> Result<(), message::Message> {
         to_html("> ```a\n```"),
         "<blockquote>\n<pre><code class=\"language-a\"></code></pre>\n</blockquote>\n<pre><code></code></pre>\n",
         "should not support lazyness (3)"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "```",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        code_fenced: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>```</p>",
-        "should support turning off code (fenced)"
     );
 
     assert_eq!(

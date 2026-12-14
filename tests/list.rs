@@ -6,8 +6,8 @@
 mod support;
 use base_markdown::stream::{EventKind, Tag};
 use base_markdown::{
-    message, to_html, to_html_with_options, to_markdown, CompileOptions, Constructs, Document,
-    MarkdownOptions, NodeId, NodeSyntax, Options, ParseOptions,
+    message, to_html, to_html_with_options, to_markdown, CompileOptions, Document, MarkdownOptions,
+    NodeId, NodeSyntax, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -583,24 +583,6 @@ fn list() -> Result<(), message::Message> {
     );
 
     assert_eq!(
-        to_html_with_options(
-            "- one\n\n two",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        list_item: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>- one</p>\n<p>two</p>",
-        "should support turning off lists"
-    );
-
-    assert_eq!(
         parse_fixture("* a", &Default::default())?,
         Node::Root(Root {
             children: vec![Node::List(List {
@@ -840,20 +822,9 @@ fn item_spread_agrees_with_list_looseness() {
 
 #[test]
 fn a_list_after_a_tab_starts_at_the_tab() {
-    // The indent before a list marker is counted in columns, and a tab is one byte of up to four, so a list starts at the byte where its indent does (#171). Without indented code, a tab at the start of the document used to start the list before it, which panicked.
-    for (source, code_indented, start) in [
-        ("- a\n\n\t-", true, 5),
-        ("- a\n\n\t - b", true, 5),
-        ("\t- a", false, 0),
-        ("x\n\n\t\t- a", false, 3),
-    ] {
-        let options = ParseOptions {
-            constructs: Constructs {
-                code_indented,
-                ..Constructs::default()
-            },
-            ..ParseOptions::default()
-        };
+    // The list starts at the byte where its tab-expanded indent starts (#171).
+    for (source, start) in [("- a\n\n\t-", 5), ("- a\n\n\t - b", 5)] {
+        let options = ParseOptions::default();
         let document = Document::parse(source, &options).unwrap();
         let item = items(&document, document.root()).last().unwrap();
         let list = document.node(item).unwrap().parent().unwrap();

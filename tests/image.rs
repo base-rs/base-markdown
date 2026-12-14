@@ -5,9 +5,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
-};
+use base_markdown::{message, to_html, to_html_with_options, CompileOptions, Options};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -203,24 +201,6 @@ fn image() -> Result<(), message::Message> {
         to_html("![](<> \"\")"),
         "<p><img src=\"\" alt=\"\" /></p>",
         "should ignore an empty title"
-    );
-
-    assert_eq!(
-        to_html_with_options(
-            "![x]()",
-            &Options {
-                parse: ParseOptions {
-                    constructs: Constructs {
-                        label_start_image: false,
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                },
-                ..Default::default()
-            }
-        ),
-        "<p>!<a href=\"\">x</a></p>",
-        "should support turning off label start (image)"
     );
 
     assert_eq!(
