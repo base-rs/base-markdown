@@ -72,7 +72,7 @@ pub fn normalize_markdown_with_options(
 ///
 /// Output is written for the options the document records, [`Document::parse_options`].
 /// For example, the writer escapes a table delimiter row in text only when
-/// [`crate::Constructs::table`] is enabled. Reading with other options may give a
+/// [`crate::ParseOptions::table`] is enabled. Reading with other options may give a
 /// different document. If no spelling reads back under the recorded options, the
 /// writer returns an error.
 ///

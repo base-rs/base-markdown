@@ -1997,7 +1997,7 @@ fn compact_tables_preserve_cells_spans_and_rendering_paths() {
     ];
     let options = Options::gfm();
     let mut configured = Options::gfm();
-    configured.parse.constructs.frontmatter = true;
+    configured.parse.frontmatter = true;
     for case in cases {
         for ending in ["", "\n", "\n\n", "\r\n"] {
             let case = format!("{case}{ending}");

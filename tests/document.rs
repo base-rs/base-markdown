@@ -313,8 +313,10 @@ fn source_syntax_is_lazy_and_explicit_edits_can_disconnect_it() {
 
 #[test]
 fn frontmatter_edits_detach_the_body_and_keep_fence_metadata() {
-    let mut options = ParseOptions::default();
-    options.constructs.frontmatter = true;
+    let options = ParseOptions {
+        frontmatter: true,
+        ..ParseOptions::default()
+    };
     for source in [
         "--- yaml meta\na: b\n---",
         "+++\nx = 1\n+++",
@@ -840,7 +842,7 @@ fn copied_references_keep_bound_targets_and_unbound_text() {
 #[test]
 fn copied_sections_materialize_frontmatter_footnotes_and_edited_values() {
     let mut options = Options::gfm();
-    options.parse.constructs.frontmatter = true;
+    options.parse.frontmatter = true;
     let mut replacement=Document::parse("--- custom\nbody\n---\n\n- a\n\n  b\n\nNote[^Mixed] &amp;.\n\n[^Mixed]: Body.\n\n```rust meta\nx\n```\n".to_owned(),&options.parse).unwrap();
     set_frontmatter(&mut replacement, "body\nedited\n").unwrap();
     let text = replacement

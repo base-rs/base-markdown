@@ -21,7 +21,7 @@ fn renderer(parser: &str, profile: &str) -> Box<dyn Fn(&str) -> String> {
                 options.compile.allow_dangerous_protocol = true;
             }
             if profile == "gfm" {
-                options.parse.constructs.footnote = false;
+                options.parse.footnote = false;
             }
             Box::new(move |s| {
                 let events = base_markdown::EventParser::new(s, &options.parse);
@@ -45,7 +45,7 @@ fn renderer(parser: &str, profile: &str) -> Box<dyn Fn(&str) -> String> {
                 options.compile.allow_dangerous_protocol = true;
             }
             if profile == "gfm" {
-                options.parse.constructs.footnote = false;
+                options.parse.footnote = false;
             }
             Box::new(move |s| {
                 if prepare || events {

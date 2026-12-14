@@ -6,7 +6,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, Constructs, Document, NodeSyntax, Options, ParseOptions,
+    message, to_html, to_html_with_options, Document, NodeSyntax, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -17,10 +17,8 @@ use support::fixture::{Frontmatter, Node, Root};
 fn frontmatter() -> Result<(), message::Message> {
     let frontmatter = Options {
         parse: ParseOptions {
-            constructs: Constructs {
-                frontmatter: true,
-                ..Default::default()
-            },
+            frontmatter: true,
+            ..Default::default()
         },
         ..Default::default()
     };
@@ -188,10 +186,8 @@ fn frontmatter() -> Result<(), message::Message> {
 
 fn parse_options() -> ParseOptions {
     ParseOptions {
-        constructs: Constructs {
-            frontmatter: true,
-            ..Constructs::default()
-        },
+        frontmatter: true,
+        ..ParseOptions::default()
     }
 }
 
@@ -695,7 +691,7 @@ fn frontmatter_serde_roundtrip_preserves_body_and_fences() {
 #[test]
 fn rejected_multiline_frontmatter_restores_line_positions() {
     let mut options = Options::gfm();
-    options.parse.constructs.frontmatter = true;
+    options.parse.frontmatter = true;
     for source in ["---\n\n>", "---\r\r>", "---x\n\n>x", "+++\n\n> x"] {
         let expected = to_html_with_options(source, &Options::gfm());
         assert_eq!(to_html_with_options(source, &options), expected);

@@ -2,7 +2,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 use base_markdown::stream::EventKind;
-use base_markdown::{CodeFence, Constructs, Document, NodeId, NodeSyntax, ParseOptions};
+use base_markdown::{CodeFence, Document, NodeId, NodeSyntax, ParseOptions};
 use pretty_assertions::assert_eq;
 
 fn code(source: &str, options: &ParseOptions) -> EventKind<'static> {
@@ -104,10 +104,8 @@ fn unfenced_nodes_have_no_code_fence() {
 #[test]
 fn frontmatter_exposes_its_existing_opening_fence() {
     let options = ParseOptions {
-        constructs: Constructs {
-            frontmatter: true,
-            ..Constructs::default()
-        },
+        frontmatter: true,
+        ..ParseOptions::default()
     };
     for (source, character, length) in [
         ("---\nyaml: body\n---", '-', 3),

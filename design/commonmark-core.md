@@ -2,7 +2,7 @@
 
 ## Requirement
 
-Every parser configuration recognizes the core CommonMark constructs wherever the grammar permits them. `Constructs` switches select extensions only. Angle-bracket autolinks use the library's known schemes and email rules in every configuration; bare autolinks are an extension.
+Every parser configuration recognizes the core CommonMark constructs wherever the grammar permits them. Every `ParseOptions` field that changes syntax selects an extension; none turns off core syntax. Angle-bracket autolinks use the library's known schemes and email rules in every configuration; bare autolinks are an extension.
 
 ## Rationale
 
@@ -14,4 +14,4 @@ This applies to parsing, document validation and Markdown serialization. It does
 
 ## Validation
 
-Inspect `Constructs` for extension-only switches. Run the CommonMark examples and incremental parser tests, the autolink tests, and the contract and dialect round trips with varied extensions. Check that switching presets accepts core content and rejects nodes requiring unavailable extensions.
+Inspect `ParseOptions` for extension-only switches. Run the CommonMark examples and incremental parser tests, the autolink tests, and the contract and dialect round trips with varied extensions. Check that switching presets accepts core content and rejects nodes requiring unavailable extensions.

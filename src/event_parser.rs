@@ -18,6 +18,8 @@ pub struct EventParser<'a> {
     options: &'a ParseOptions,
     definitions: Definitions<'a>,
     inline: InlineParser,
+    /// Whether any extension is enabled; without one, inline parsing takes its `CommonMark` fast
+    /// path. See `from_blocks`.
     extensions: bool,
     cursor: usize,
     closing: bool,
@@ -42,13 +44,29 @@ impl<'a> EventParser<'a> {
         definitions: Definitions<'a>,
         raw: bool,
     ) -> Self {
+        // The `CommonMark` fast path is taken when no extension is enabled, which is when the
+        // options equal `ParseOptions::commonmark()`, as every field selects an extension. This
+        // pattern names every field, so adding one fails to compile here until it is decided
+        // whether it is an extension; one that is not, such as a limit, must be left out of the
+        // comparison.
+        let ParseOptions {
+            frontmatter: _,
+            autolink_literal: _,
+            footnote: _,
+            strikethrough: _,
+            inline_code_info: _,
+            html_block_blank_lines: _,
+            html_tag_namespaces: _,
+            table: _,
+            task_list_item: _,
+        } = options;
         Self {
             blocks,
             source,
             options,
             definitions,
             inline: InlineParser::default(),
-            extensions: options.constructs != crate::Constructs::commonmark(),
+            extensions: *options != ParseOptions::commonmark(),
             cursor: 0,
             closing: false,
             phase: Phase::Start,
@@ -357,7 +375,7 @@ impl EventParser<'_> {
         let kind = match node.body {
             Body::Paragraph | Body::Heading(_) | Body::TableCell { .. } => {
                 let nodes = &self.blocks.nodes;
-                let task = self.options.constructs.task_list_item
+                let task = self.options.task_list_item
                     && matches!(node.body, Body::Paragraph)
                     && matches!(nodes[node.parent].body, Body::Item(_))
                     && self.source[node.start..node.end].starts_with('[')
@@ -419,7 +437,6 @@ impl EventParser<'_> {
                 // A task item's checkbox starts its first paragraph, after any definitions.
                 let checked = self
                     .options
-                    .constructs
                     .task_list_item
                     .then(|| {
                         self.blocks

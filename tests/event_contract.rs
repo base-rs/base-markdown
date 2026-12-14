@@ -658,7 +658,7 @@ fn writer_failures_propagate_from_every_output_position() {
     ];
     for (heading_ids, checkable) in [(false, false), (false, true), (true, false), (true, true)] {
         let mut options = Options::gfm();
-        options.parse.constructs.inline_code_info = true;
+        options.parse.inline_code_info = true;
         options.compile.heading_ids = heading_ids;
         options.compile.task_list_item_checkable = checkable;
         options.compile.allow_dangerous_html = true;
@@ -928,8 +928,8 @@ fn custom_phrasing_inside_images_contributes_only_alt_text() {
 #[test]
 fn extensions_and_unclosed_container_fences_keep_their_boundaries() {
     let mut options = Options::gfm();
-    options.parse.constructs.inline_code_info = true;
-    options.parse.constructs.frontmatter = true;
+    options.parse.inline_code_info = true;
+    options.parse.frontmatter = true;
     for source in [
         "> ```\r> a",
         "> ```\r\n> a",

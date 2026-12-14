@@ -195,30 +195,37 @@ fn labels_parsed_with_any_options_are_valid() {
     ];
     for index in 0..5 {
         let mut off = ParseOptions::default();
-        let constructs = &mut off.constructs;
         *[
-            &mut constructs.frontmatter,
-            &mut constructs.autolink_literal,
-            &mut constructs.footnote,
-            &mut constructs.table,
-            &mut constructs.task_list_item,
+            &mut off.frontmatter,
+            &mut off.autolink_literal,
+            &mut off.footnote,
+            &mut off.table,
+            &mut off.task_list_item,
         ][index] = false;
         options.push(off);
     }
     // Strikethrough off keeps its place after `footnote`, as each entry's corpus is
     // seeded by its index.
-    let mut off = ParseOptions::default();
-    off.constructs.strikethrough = base_markdown::Strikethrough::Off;
+    let off = ParseOptions {
+        strikethrough: base_markdown::Strikethrough::Off,
+        ..ParseOptions::default()
+    };
     options.insert(6, off);
-    let mut off = ParseOptions::default();
-    off.constructs.inline_code_info = false;
+    let off = ParseOptions {
+        inline_code_info: false,
+        ..ParseOptions::default()
+    };
     options.push(off);
     // Appended, so each earlier entry keeps its index and corpus.
-    let mut off = ParseOptions::default();
-    off.constructs.html_block_blank_lines = false;
+    let off = ParseOptions {
+        html_block_blank_lines: false,
+        ..ParseOptions::default()
+    };
     options.push(off);
-    let mut off = ParseOptions::default();
-    off.constructs.html_tag_namespaces = false;
+    let off = ParseOptions {
+        html_tag_namespaces: false,
+        ..ParseOptions::default()
+    };
     options.push(off);
     let mut seen = 0;
     for (index, options) in options.iter().enumerate() {

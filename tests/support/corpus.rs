@@ -14,22 +14,20 @@ impl Random {
     pub fn parse_options(&mut self) -> base_markdown::ParseOptions {
         let flags: [bool; 31] = std::array::from_fn(|_| self.below(2) == 0);
         base_markdown::ParseOptions {
-            constructs: base_markdown::Constructs {
-                frontmatter: flags[9],
-                autolink_literal: flags[10],
-                footnote: flags[11],
-                // Slot 12 was the footnote call switch, which `footnote` now sets with slot 11.
-                strikethrough: match (flags[13], flags[30]) {
-                    (false, _) => base_markdown::Strikethrough::Off,
-                    (true, false) => base_markdown::Strikethrough::Double,
-                    (true, true) => base_markdown::Strikethrough::SingleOrDouble,
-                },
-                inline_code_info: flags[27],
-                html_block_blank_lines: flags[28],
-                html_tag_namespaces: flags[29],
-                table: flags[14],
-                task_list_item: flags[15],
+            frontmatter: flags[9],
+            autolink_literal: flags[10],
+            footnote: flags[11],
+            // Slot 12 was the footnote call switch, which `footnote` now sets with slot 11.
+            strikethrough: match (flags[13], flags[30]) {
+                (false, _) => base_markdown::Strikethrough::Off,
+                (true, false) => base_markdown::Strikethrough::Double,
+                (true, true) => base_markdown::Strikethrough::SingleOrDouble,
             },
+            inline_code_info: flags[27],
+            html_block_blank_lines: flags[28],
+            html_tag_namespaces: flags[29],
+            table: flags[14],
+            task_list_item: flags[15],
         }
     }
 

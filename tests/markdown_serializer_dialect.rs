@@ -23,13 +23,12 @@ fn options(changes: &[&str]) -> ParseOptions {
             Some(name) => (false, name),
             None => (true, *change),
         };
-        let constructs = &mut options.constructs;
         match name {
-            "autolink_literal" => constructs.autolink_literal = on,
-            "footnote" => constructs.footnote = on,
-            "table" => constructs.table = on,
-            "html_block_blank_lines" => constructs.html_block_blank_lines = on,
-            "inline_code_info" => constructs.inline_code_info = on,
+            "autolink_literal" => options.autolink_literal = on,
+            "footnote" => options.footnote = on,
+            "table" => options.table = on,
+            "html_block_blank_lines" => options.html_block_blank_lines = on,
+            "inline_code_info" => options.inline_code_info = on,
             _ => panic!("unknown option {}", name),
         }
     }
@@ -102,7 +101,7 @@ fn caret_link_text() {
     ]);
 }
 
-/// With `Constructs::inline_code_info`, which the default options enable, a `:` after language
+/// With `ParseOptions::inline_code_info`, which the default options enable, a `:` after language
 /// characters before code is escaped, so the characters are not read as its language (#180),
 /// and attention next to a language is written with a marker that keeps it whole (#185).
 #[test]
@@ -355,7 +354,7 @@ fn www_language_in_edited_trees() {
     }
 }
 
-/// With `Constructs::html_block_blank_lines`, an HTML block of kind 6 or 7 holds the blank
+/// With `ParseOptions::html_block_blank_lines`, an HTML block of kind 6 or 7 holds the blank
 /// lines before more HTML, which are written as they are, truly blank, but for a block quote's
 /// `>`.
 #[test]
@@ -404,7 +403,7 @@ fn default_dialect() {
     ]);
 }
 
-/// A table parsed as text without `Constructs::table` is written as it is.
+/// A table parsed as text without `ParseOptions::table` is written as it is.
 #[test]
 fn tables() {
     check(&[

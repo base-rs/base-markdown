@@ -63,7 +63,7 @@ fn multiline_resources_and_html_share_continuation_padding_rules() {
 #[test]
 fn optional_code_metadata_survives_literal_link_candidate_splitting() {
     let mut options = Options::gfm();
-    options.parse.constructs.inline_code_info = true;
+    options.parse.inline_code_info = true;
     assert_paths(
         "Use ruby:`Object.new` and rust:`Vec::new()`.",
         &options,

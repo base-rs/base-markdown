@@ -2,7 +2,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{Constructs, Document, MarkdownOptions, ParseOptions};
+use base_markdown::{Document, MarkdownOptions, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::{to_markdown as markdown, to_markdown_with_options};
 use support::fixture::{
@@ -125,10 +125,8 @@ fn serializes_constructs() -> Result<(), base_markdown::message::Message> {
 #[test]
 fn serializes_frontmatter() -> Result<(), base_markdown::message::Message> {
     let options = ParseOptions {
-        constructs: Constructs {
-            frontmatter: true,
-            ..Constructs::default()
-        },
+        frontmatter: true,
+        ..ParseOptions::default()
     };
     let node = parse("---\ntitle: Example\n---\n\nHello", &options)?;
 

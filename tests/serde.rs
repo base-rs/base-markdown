@@ -259,11 +259,11 @@ fn invalid_serialized_arena_links_ranges_and_metadata_are_rejected() {
     valid["nodes"][text]["kind"] =
         json!({"Code":{"value":{"Value":"v"},"language":{"Value":"c++"}}});
     let document = serde_json::from_value::<Document>(valid.clone()).unwrap();
-    assert!(document.parse_options().constructs.inline_code_info);
-    valid["options"]["constructs"]["inlineCodeInfo"] = json!(false);
+    assert!(document.parse_options().inline_code_info);
+    valid["options"]["inlineCodeInfo"] = json!(false);
     assert!(serde_json::from_value::<Document>(valid.clone()).is_err());
-    // The setting is a construct: the old key outside `constructs` is ignored, as unknown keys are.
-    valid["options"]["inlineCodeInfo"] = json!(true);
+    // The options are flat: an old `constructs` object is ignored, as unknown keys are.
+    valid["options"]["constructs"] = json!({ "inlineCodeInfo": true });
     assert!(serde_json::from_value::<Document>(valid.clone()).is_err());
     // Without options, a document is valid under the default ones, which read a language.
     valid.as_object_mut().unwrap().remove("options");
@@ -338,12 +338,9 @@ fn extension_configuration_uses_syntax_names() {
     options.compile.task_list_item_checkable = true;
     let wire = serde_json::to_value(&options).unwrap();
     for key in ["autolinkLiteral", "footnote", "table", "taskListItem"] {
-        assert_eq!(wire["parse"]["constructs"][key], true, "{key}");
+        assert_eq!(wire["parse"][key], true, "{key}");
     }
-    assert_eq!(
-        wire["parse"]["constructs"]["strikethrough"],
-        "singleOrDouble"
-    );
+    assert_eq!(wire["parse"]["strikethrough"], "singleOrDouble");
     for (key, expected) in [
         ("footnoteBackLabel", json!("Back to the note")),
         ("footnoteClobberPrefix", json!("notes-")),
@@ -355,11 +352,7 @@ fn extension_configuration_uses_syntax_names() {
     ] {
         assert_eq!(wire["compile"][key], expected, "{key}");
     }
-    for object in [
-        &wire["parse"],
-        &wire["parse"]["constructs"],
-        &wire["compile"],
-    ] {
+    for object in [&wire["parse"], &wire["compile"]] {
         assert!(object
             .as_object()
             .unwrap()
@@ -376,11 +369,61 @@ fn extension_configuration_uses_syntax_names() {
     assert!(!html.contains("disabled=\"\""));
 }
 
-/// The HTML extensions are constructs, under camel-case keys in `constructs`, and on by default.
-/// The old keys beside `constructs` are ignored, as unknown keys are.
+/// Parse options serialize flat, one camel-case key for each extension, and a missing key takes
+/// its default. An old `constructs` object, from before the extensions moved onto the options,
+/// is ignored, as unknown keys are.
 #[test]
-fn html_extension_configuration_is_in_the_constructs() {
-    use base_markdown::{Constructs, ParseOptions};
+fn parse_options_serialize_flat() {
+    use base_markdown::{ParseOptions, Strikethrough};
+    assert_eq!(
+        serde_json::to_value(ParseOptions::default()).unwrap(),
+        json!({
+            "frontmatter": true,
+            "autolinkLiteral": true,
+            "footnote": true,
+            "strikethrough": "double",
+            "inlineCodeInfo": true,
+            "htmlBlockBlankLines": true,
+            "htmlTagNamespaces": true,
+            "table": true,
+            "taskListItem": true,
+        })
+    );
+    for options in [
+        ParseOptions::commonmark(),
+        ParseOptions::gfm(),
+        ParseOptions::default(),
+    ] {
+        let wire = serde_json::to_value(&options).unwrap();
+        assert!(wire.get("constructs").is_none(), "{}", wire);
+        assert_eq!(
+            serde_json::from_value::<ParseOptions>(wire).unwrap(),
+            options
+        );
+    }
+    let table: ParseOptions = serde_json::from_value(json!({ "table": false })).unwrap();
+    assert_eq!(
+        table,
+        ParseOptions {
+            table: false,
+            ..ParseOptions::default()
+        }
+    );
+    let old: ParseOptions = serde_json::from_value(json!({
+        "constructs": { "table": false, "strikethrough": "off" },
+    }))
+    .unwrap();
+    assert_eq!(old, ParseOptions::default());
+    assert_eq!(old.strikethrough, Strikethrough::Double);
+    let options: Options =
+        serde_json::from_value(json!({ "parse": { "footnote": false } })).unwrap();
+    assert!(!options.parse.footnote && options.parse.table);
+}
+
+/// The HTML extensions are under camel-case keys, and on by default.
+#[test]
+fn html_extension_configuration_uses_camel_case_keys() {
+    use base_markdown::ParseOptions;
     for (options, on) in [
         (ParseOptions::default(), true),
         (ParseOptions::gfm(), false),
@@ -388,61 +431,59 @@ fn html_extension_configuration_is_in_the_constructs() {
     ] {
         let wire = serde_json::to_value(&options).unwrap();
         for key in ["htmlBlockBlankLines", "htmlTagNamespaces"] {
-            assert_eq!(wire["constructs"][key], on, "{key}");
+            assert_eq!(wire[key], on, "{key}");
         }
-        assert_eq!(wire.as_object().unwrap().len(), 1, "{wire}");
         assert_eq!(
             serde_json::from_value::<ParseOptions>(wire).unwrap(),
             options
         );
     }
-    // Stored constructs without the keys read them as on.
-    let constructs: Constructs = serde_json::from_value(json!({})).unwrap();
-    assert!(constructs.html_block_blank_lines && constructs.html_tag_namespaces);
-    let old: ParseOptions = serde_json::from_value(json!({
-        "constructs": { "htmlBlockBlankLines": false, "htmlTagNamespaces": false },
-        "htmlBlockBlankLines": true,
-        "htmlTagNamespaces": true,
+    // Stored options without the keys read them as on.
+    let options: ParseOptions = serde_json::from_value(json!({})).unwrap();
+    assert!(options.html_block_blank_lines && options.html_tag_namespaces);
+    let off: ParseOptions = serde_json::from_value(json!({
+        "htmlBlockBlankLines": false,
+        "htmlTagNamespaces": false,
     }))
     .unwrap();
-    assert!(!old.constructs.html_block_blank_lines && !old.constructs.html_tag_namespaces);
+    assert!(!off.html_block_blank_lines && !off.html_tag_namespaces);
     // A document's options decide whether its namespaced tags are valid.
     let document = Document::parse("<svg:circle/>\n".to_owned(), &ParseOptions::default()).unwrap();
     let mut wire = serde_json::to_value(&document).unwrap();
     serde_json::from_value::<Document>(wire.clone()).unwrap();
-    wire["options"]["constructs"]["htmlTagNamespaces"] = json!(false);
+    wire["options"]["htmlTagNamespaces"] = json!(false);
     assert!(serde_json::from_value::<Document>(wire).is_err());
 }
 
 /// One `footnote` key switches footnote definitions and calls.
 #[test]
 fn footnote_configuration_uses_one_key() {
-    use base_markdown::Constructs;
-    for constructs in [
-        Constructs::commonmark(),
-        Constructs::gfm(),
-        Constructs::default(),
+    use base_markdown::ParseOptions;
+    for options in [
+        ParseOptions::commonmark(),
+        ParseOptions::gfm(),
+        ParseOptions::default(),
     ] {
-        let wire = serde_json::to_value(&constructs).unwrap();
-        assert_eq!(wire["footnote"], constructs.footnote);
+        let wire = serde_json::to_value(&options).unwrap();
+        assert_eq!(wire["footnote"], options.footnote);
         assert_eq!(
-            serde_json::from_value::<Constructs>(wire).unwrap(),
-            constructs
+            serde_json::from_value::<ParseOptions>(wire).unwrap(),
+            options
         );
     }
-    let off: Constructs = serde_json::from_value(json!({ "footnote": false })).unwrap();
+    let off: ParseOptions = serde_json::from_value(json!({ "footnote": false })).unwrap();
     assert_eq!(
         off,
-        Constructs {
+        ParseOptions {
             footnote: false,
-            ..Constructs::default()
+            ..ParseOptions::default()
         }
     );
 }
 
 #[test]
 fn strikethrough_configuration_is_one_construct() {
-    use base_markdown::{Constructs, ParseOptions, Strikethrough};
+    use base_markdown::{ParseOptions, Strikethrough};
     for (value, wire) in [
         (Strikethrough::Off, json!("off")),
         (Strikethrough::Double, json!("double")),
@@ -460,7 +501,7 @@ fn strikethrough_configuration_is_one_construct() {
         (ParseOptions::gfm(), "singleOrDouble"),
     ] {
         let value = serde_json::to_value(&options).unwrap();
-        assert_eq!(value["constructs"]["strikethrough"], wire);
+        assert_eq!(value["strikethrough"], wire);
         assert!(value.get("strikethroughSingleTilde").is_none());
         assert_eq!(
             serde_json::from_value::<ParseOptions>(value).unwrap(),
@@ -468,12 +509,12 @@ fn strikethrough_configuration_is_one_construct() {
         );
     }
     // A missing setting takes the default, two tildes.
-    let constructs: Constructs = serde_json::from_value(json!({})).unwrap();
-    assert_eq!(constructs.strikethrough, Strikethrough::Double);
+    let options: ParseOptions = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(options.strikethrough, Strikethrough::Double);
     // A boolean is not a setting, nor is an unknown name.
     for value in [json!(true), json!(false), json!("single")] {
         assert!(
-            serde_json::from_value::<Constructs>(json!({ "strikethrough": value })).is_err(),
+            serde_json::from_value::<ParseOptions>(json!({ "strikethrough": value })).is_err(),
             "{}",
             value
         );
@@ -490,7 +531,7 @@ fn strikethrough_configuration_is_one_construct() {
         (json!("double"), true),
         (json!("singleOrDouble"), true),
     ] {
-        wire["options"]["constructs"]["strikethrough"] = value.clone();
+        wire["options"]["strikethrough"] = value.clone();
         assert_eq!(
             serde_json::from_value::<Document>(wire.clone()).is_ok(),
             valid,

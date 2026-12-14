@@ -348,10 +348,8 @@ fn html_blocks_continue_no_block_before_them() {
     // Under `html_block_blank_lines`, an HTML block before a blank line and a block quote or
     // list ends there, as in `CommonMark`.
     let blank_lines = ParseOptions {
-        constructs: base_markdown::Constructs {
-            html_block_blank_lines: true,
-            ..base_markdown::Constructs::default()
-        },
+        html_block_blank_lines: true,
+        ..base_markdown::ParseOptions::default()
     };
     for (source, html) in [
         (
@@ -534,11 +532,9 @@ fn assert_writes(source: &str, options: &ParseOptions, markdown: &MarkdownOption
 
 fn parse_options(html_block_blank_lines: bool, footnotes: bool) -> ParseOptions {
     ParseOptions {
-        constructs: base_markdown::Constructs {
-            footnote: footnotes,
-            html_block_blank_lines,
-            ..base_markdown::Constructs::default()
-        },
+        footnote: footnotes,
+        html_block_blank_lines,
+        ..base_markdown::ParseOptions::default()
     }
 }
 
@@ -709,10 +705,8 @@ fn a_blank_line_after_an_html_block_in_an_item_shows_the_list_loose() {
     // which shows the list loose where a block follows in the same item (R2).
     let kept = parse_options(true, false);
     let footnotes = |options: &ParseOptions| ParseOptions {
-        constructs: base_markdown::Constructs {
-            footnote: true,
-            ..options.constructs.clone()
-        },
+        footnote: true,
+        ..options.clone()
     };
     for options in [&kept, &footnotes(&kept)] {
         for source in [
@@ -918,10 +912,9 @@ fn html_after_blank_lines_in_every_container_and_indentation() {
         "<p>",
         "<x-y/>",
     ];
-    let commonmark = {
-        let mut options = ParseOptions::default();
-        options.constructs.html_block_blank_lines = false;
-        options
+    let commonmark = ParseOptions {
+        html_block_blank_lines: false,
+        ..ParseOptions::default()
     };
     let html_blocks = |document: &Document<&str>| {
         document

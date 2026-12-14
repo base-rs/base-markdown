@@ -1,9 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use base_markdown::{
-    normalize_markdown, to_html, to_html_with_options, Constructs, Options, ParseOptions,
-};
+use base_markdown::{normalize_markdown, to_html, to_html_with_options, Options};
 
 #[test]
 fn presets_enable_their_extensions() {
@@ -70,33 +68,6 @@ fn presets_enable_their_extensions() {
             "commonmark: {source:?}"
         );
     }
-}
-
-/// The tilde setting is part of the constructs, which are all that parse options hold, so parse
-/// options read tildes as their constructs' preset does.
-#[test]
-fn constructs_bring_their_tilde_setting() {
-    let html = |parse: ParseOptions| {
-        to_html_with_options(
-            "~a~ ~~b~~",
-            &Options {
-                parse,
-                ..Options::default()
-            },
-        )
-    };
-    assert_eq!(
-        html(ParseOptions {
-            constructs: Constructs::gfm(),
-        }),
-        "<p><del>a</del> <del>b</del></p>"
-    );
-    assert_eq!(
-        html(ParseOptions {
-            constructs: Constructs::default(),
-        }),
-        "<p>~a~ <del>b</del></p>"
-    );
 }
 
 #[test]

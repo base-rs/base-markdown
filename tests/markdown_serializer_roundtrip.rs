@@ -7,7 +7,7 @@ use base_markdown::markdown::{
     to_markdown as to, to_markdown_with_options as to_md_with_opts, Options,
 };
 mod support;
-use base_markdown::{Constructs, Document, ParseOptions};
+use base_markdown::{Document, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::canonical;
 use support::linear::{assert_linear, timed};
@@ -517,10 +517,8 @@ fn angle_bracket_autolinks_roundtrip() {
 #[test]
 fn text_angle_brackets_escape_only_before_email_autolinks() {
     let namespaces = || ParseOptions {
-        constructs: Constructs {
-            html_tag_namespaces: true,
-            ..Constructs::default()
-        },
+        html_tag_namespaces: true,
+        ..ParseOptions::default()
     };
     // Inputs and their CommonMark serialization, where one is fixed. Every input must keep its tree and serialize stably in each mode.
     // Only the rest of the same text node is scanned, so an email the parser splits across text
@@ -551,7 +549,7 @@ fn text_angle_brackets_escape_only_before_email_autolinks() {
         ] {
             let tree = Document::parse(input, &options).unwrap();
             let first = to(&tree).unwrap();
-            if let (Some(expected), false) = (expected, options.constructs.autolink_literal) {
+            if let (Some(expected), false) = (expected, options.autolink_literal) {
                 assert_eq!(first, expected, "{:?}", input);
             }
             let reparsed = Document::parse(&first, &options).unwrap();

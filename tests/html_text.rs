@@ -5,7 +5,7 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Constructs, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -25,10 +25,8 @@ fn html_text() -> Result<(), message::Message> {
 
     let namespaced = Options {
         parse: ParseOptions {
-            constructs: Constructs {
-                html_tag_namespaces: true,
-                ..Constructs::default()
-            },
+            html_tag_namespaces: true,
+            ..ParseOptions::default()
         },
         compile: CompileOptions {
             allow_dangerous_html: true,

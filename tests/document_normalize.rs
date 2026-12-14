@@ -4733,8 +4733,10 @@ fn removes_html_that_cannot_be_written() {
         ]))
     };
     let mut commonmark_blocks = blocks();
-    let mut options = ParseOptions::default();
-    options.constructs.html_block_blank_lines = false;
+    let options = ParseOptions {
+        html_block_blank_lines: false,
+        ..ParseOptions::default()
+    };
     commonmark_blocks.set_parse_options(options).unwrap();
     // Under `html_block_blank_lines`, as by default, a block of kind 6 or 7 continues over the
     // blank line before an HTML block of kind 6 or 7, so the parser never reads ` <b>` apart

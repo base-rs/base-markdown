@@ -341,10 +341,8 @@ fn bare_host_links_end_at_a_backslash() {
 fn phone_autolinks_are_not_namespaced_tags() {
     let options = Options {
         parse: ParseOptions {
-            constructs: base_markdown::Constructs {
-                html_tag_namespaces: true,
-                ..base_markdown::Constructs::commonmark()
-            },
+            html_tag_namespaces: true,
+            ..base_markdown::ParseOptions::commonmark()
         },
         ..danger()
     };

@@ -47,10 +47,9 @@ pub fn written_link<'a, S: AsRef<str>>(
     after_boundary: bool,
     state: &State,
 ) -> WrittenLink<'a> {
-    let constructs = &state.parse.constructs;
     let literal = |www_start: bool| {
         link_text(document, id).filter(|text| {
-            constructs.autolink_literal
+            state.parse.autolink_literal
                 && !has_title
                 && reads_back_bare(text, destination, www_start)
                 && !state.stack.contains(&ConstructName::Label)

@@ -44,7 +44,7 @@
 //!
 //! ## Parsing options
 //!
-//! `CommonMark` is the core syntax, and each extension is a [`Constructs`] field documented once there. [`Options::default`] enables the GFM extensions (tables, task list items, footnotes, `~~` strikethrough and literal autolinks), frontmatter, inline code languages ([`Constructs::inline_code_info`], which reads ``rust:`main()` `` as code in Rust where `CommonMark` reads `rust:` as text) and robust raw HTML ([`Constructs::html_block_blank_lines`], which continues HTML blocks across blank lines before more HTML, and [`Constructs::html_tag_namespaces`], which accepts namespace-prefixed tags such as `<svg:circle/>`), [`Options::gfm`] matches GitHub more closely, with single-tilde strikethrough ([`Strikethrough::SingleOrDouble`]), and [`Options::commonmark`] enables no extensions; the [`Options`] documentation lists what each preset enables and where it differs from its namesake. HTML output escapes raw HTML by default. MDX, JSX, and JavaScript expression parsing are not supported. Angle-bracket autolinks deliberately accept only a fixed table of link schemes and email addresses (see [`Options::commonmark`]). [`Constructs::frontmatter`] accepts language-agnostic frontmatter, and [`CodeFence`] describes authored code fences.
+//! `CommonMark` is the core syntax, and each extension is a [`ParseOptions`] field documented once there. [`Options::default`] enables the GFM extensions (tables, task list items, footnotes, `~~` strikethrough and literal autolinks), frontmatter, inline code languages ([`ParseOptions::inline_code_info`], which reads ``rust:`main()` `` as code in Rust where `CommonMark` reads `rust:` as text) and robust raw HTML ([`ParseOptions::html_block_blank_lines`], which continues HTML blocks across blank lines before more HTML, and [`ParseOptions::html_tag_namespaces`], which accepts namespace-prefixed tags such as `<svg:circle/>`), [`Options::gfm`] matches GitHub more closely, with single-tilde strikethrough ([`Strikethrough::SingleOrDouble`]), and [`Options::commonmark`] enables no extensions; the [`Options`] documentation lists what each preset enables and where it differs from its namesake. HTML output escapes raw HTML by default. MDX, JSX, and JavaScript expression parsing are not supported. Angle-bracket autolinks deliberately accept only a fixed table of link schemes and email addresses (see [`Options::commonmark`]). [`ParseOptions::frontmatter`] accepts language-agnostic frontmatter, and [`CodeFence`] describes authored code fences.
 #![no_std]
 #![deny(clippy::pedantic)]
 #![allow(clippy::doc_link_with_quotes)]
@@ -88,7 +88,7 @@ pub use util::line_ending::LineEnding;
 pub use align_kind::AlignKind;
 pub use bindings::Bindings;
 pub use code_fence::CodeFence;
-pub use configuration::{CompileOptions, Constructs, Options, ParseOptions, Strikethrough};
+pub use configuration::{CompileOptions, Options, ParseOptions, Strikethrough};
 pub use document::{
     AstBuilder, BuildProgress, Children, Descendants, Document, DocumentEvents, FootnotePolicy,
     InsertOptions, Inserted, Node as DocumentNode, NodeId,

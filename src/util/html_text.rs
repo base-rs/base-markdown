@@ -60,7 +60,7 @@ impl HtmlText {
     /// empty, which writes nothing, or exactly one inline HTML construct as the inline parser
     /// reads it, an open tag, a closing tag, a comment, a processing instruction, a declaration
     /// or CDATA, with nothing after it, in the form the parser stores. Namespace prefixes in tag
-    /// names are allowed when `namespaces`, as `Constructs::html_tag_namespaces` reads them.
+    /// names are allowed when `namespaces`, as `ParseOptions::html_tag_namespaces` reads them.
     ///
     /// No angle autolink is such a value under any options: a tag name holds no `@`, which an
     /// email needs, and a namespaced one has a letter after its `:`, where a host scheme needs

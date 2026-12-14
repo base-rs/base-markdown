@@ -8,9 +8,7 @@
 // To do: clippy introduced this in 1.72 but breaks when it fixes it.
 // Remove when solved.
 mod support;
-use base_markdown::{
-    message, to_html, to_html_with_options, Constructs, Options, ParseOptions, Strikethrough,
-};
+use base_markdown::{message, to_html, to_html_with_options, Options, ParseOptions, Strikethrough};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -393,10 +391,8 @@ u ~**xxx**~ zzz
             "a ~b~ ~~c~~ d",
             &Options {
                 parse: ParseOptions {
-                    constructs: Constructs {
-                        strikethrough: Strikethrough::Double,
-                        ..Constructs::gfm()
-                    },
+                    strikethrough: Strikethrough::Double,
+                    ..ParseOptions::gfm()
                 },
                 ..Options::gfm()
             }
@@ -410,10 +406,8 @@ u ~**xxx**~ zzz
             "a ~b~ ~~c~~ d",
             &Options {
                 parse: ParseOptions {
-                    constructs: Constructs {
-                        strikethrough: Strikethrough::SingleOrDouble,
-                        ..Constructs::gfm()
-                    },
+                    strikethrough: Strikethrough::SingleOrDouble,
+                    ..ParseOptions::gfm()
                 },
                 ..Options::gfm()
             }
@@ -458,10 +452,10 @@ fn strikethrough_is_invariant_under_unrelated_options() {
     use base_markdown::{render_events, Document, EventParser};
     for strikethrough in [Strikethrough::Double, Strikethrough::SingleOrDouble] {
         let mut options = Options::gfm();
-        options.parse.constructs.strikethrough = strikethrough;
+        options.parse.strikethrough = strikethrough;
         let mut configured = Options::gfm();
-        configured.parse.constructs.strikethrough = strikethrough;
-        configured.parse.constructs.frontmatter = true;
+        configured.parse.strikethrough = strikethrough;
+        configured.parse.frontmatter = true;
         for open in ["~", "~~", "~~~", "~~~~"] {
             for close in ["~", "~~", "~~~", "~~~~"] {
                 for content in [

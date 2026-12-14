@@ -115,8 +115,10 @@ fn keeps_whitespace_after_the_task_marker_separator() {
 
 #[test]
 fn honors_independently_disabled_constructs() {
-    let mut options = ParseOptions::gfm();
-    options.constructs.strikethrough = Strikethrough::Off;
+    let options = ParseOptions {
+        strikethrough: Strikethrough::Off,
+        ..ParseOptions::gfm()
+    };
     let normalized = normalize_markdown_with_options("~~ordinary~~\n", &options).unwrap();
     assert_eq!(
         base_markdown::to_html_with_options(
@@ -191,15 +193,17 @@ fn task_item_content_aligns_with_the_list_marker() {
 fn normalize_markdown_parses_the_default_options() {
     let options = ParseOptions::default();
 
-    assert!(options.constructs.table);
-    assert!(options.constructs.frontmatter);
+    assert!(options.table);
+    assert!(options.frontmatter);
     assert_eq!(
         normalize_markdown_with_options("~a~ $x$\n", &options).unwrap(),
         normalize_markdown("~a~ $x$\n").unwrap()
     );
 
-    let mut single_tilde = ParseOptions::default();
-    single_tilde.constructs.strikethrough = Strikethrough::SingleOrDouble;
+    let single_tilde = ParseOptions {
+        strikethrough: Strikethrough::SingleOrDouble,
+        ..ParseOptions::default()
+    };
     assert_eq!(
         normalize_markdown_with_options("~a~ $x$\n", &single_tilde).unwrap(),
         "~~a~~ $x$\n"
