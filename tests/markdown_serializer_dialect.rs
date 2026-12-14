@@ -9,7 +9,7 @@ mod support;
 
 use base_markdown::{
     stream::{EventKind, Tag, Text},
-    to_markdown, to_markdown_with_options, Document, MarkdownOptions, ParseOptions,
+    to_markdown, to_markdown_with_options, Document, MarkdownOptions, ParseOptions, Strikethrough,
 };
 use pretty_assertions::assert_eq;
 use support::round_trip::{round_trip, Outcome};
@@ -30,7 +30,13 @@ fn options(changes: &[&str]) -> ParseOptions {
             "table" => constructs.table = on,
             "html_block_blank_lines" => options.html_block_blank_lines = on,
             "inline_code_info" => options.inline_code_info = on,
-            "strikethrough_single_tilde" => options.strikethrough_single_tilde = on,
+            "strikethrough_single_tilde" => {
+                constructs.strikethrough = if on {
+                    Strikethrough::SingleOrDouble
+                } else {
+                    Strikethrough::Double
+                }
+            }
             _ => panic!("unknown option {}", name),
         }
     }

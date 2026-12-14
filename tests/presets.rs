@@ -3,6 +3,7 @@
 
 use base_markdown::{
     normalize_markdown, to_html, to_html_with_options, Constructs, Options, ParseOptions,
+    Strikethrough,
 };
 
 #[test]
@@ -54,7 +55,7 @@ fn presets_enable_their_extensions() {
 #[test]
 fn commonmark_with_an_extension_matches_the_default() {
     let constructs = Constructs {
-        strikethrough: true,
+        strikethrough: Strikethrough::Double,
         ..Constructs::commonmark()
     };
     let with = |parse: ParseOptions| Options {

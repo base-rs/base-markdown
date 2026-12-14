@@ -337,13 +337,15 @@ fn extension_configuration_uses_syntax_names() {
     for key in [
         "autolinkLiteral",
         "footnote",
-        "strikethrough",
         "table",
         "taskListItem",
     ] {
         assert_eq!(wire["parse"]["constructs"][key], true, "{key}");
     }
-    assert_eq!(wire["parse"]["strikethroughSingleTilde"], true);
+    assert_eq!(
+        wire["parse"]["constructs"]["strikethrough"],
+        "singleOrDouble"
+    );
     for (key, expected) in [
         ("footnoteBackLabel", json!("Back to the note")),
         ("footnoteClobberPrefix", json!("notes-")),
@@ -400,6 +402,65 @@ fn footnote_configuration_uses_one_key() {
             ..Constructs::default()
         }
     );
+}
+
+#[test]
+fn strikethrough_configuration_is_one_construct() {
+    use base_markdown::{Constructs, ParseOptions, Strikethrough};
+    for (value, wire) in [
+        (Strikethrough::Off, json!("off")),
+        (Strikethrough::Double, json!("double")),
+        (Strikethrough::SingleOrDouble, json!("singleOrDouble")),
+    ] {
+        assert_eq!(serde_json::to_value(value).unwrap(), wire);
+        assert_eq!(
+            serde_json::from_value::<Strikethrough>(wire).unwrap(),
+            value
+        );
+    }
+    for (options, wire) in [
+        (ParseOptions::commonmark(), "off"),
+        (ParseOptions::default(), "double"),
+        (ParseOptions::gfm(), "singleOrDouble"),
+    ] {
+        let value = serde_json::to_value(&options).unwrap();
+        assert_eq!(value["constructs"]["strikethrough"], wire);
+        assert!(value.get("strikethroughSingleTilde").is_none());
+        assert_eq!(
+            serde_json::from_value::<ParseOptions>(value).unwrap(),
+            options
+        );
+    }
+    // A missing setting takes the default, two tildes.
+    let constructs: Constructs = serde_json::from_value(json!({})).unwrap();
+    assert_eq!(constructs.strikethrough, Strikethrough::Double);
+    // A boolean is not a setting, nor is an unknown name.
+    for value in [json!(true), json!(false), json!("single")] {
+        assert!(
+            serde_json::from_value::<Constructs>(json!({ "strikethrough": value })).is_err(),
+            "{}",
+            value
+        );
+    }
+    // The removed `strikethroughSingleTilde` key is ignored, as unknown keys are.
+    let options: ParseOptions =
+        serde_json::from_value(json!({ "strikethroughSingleTilde": true })).unwrap();
+    assert_eq!(options, ParseOptions::default());
+    // A stored document holds strikethrough only under options that read it.
+    let document = Document::parse("~~a~~".to_owned(), &ParseOptions::default()).unwrap();
+    let mut wire = serde_json::to_value(&document).unwrap();
+    for (value, valid) in [
+        (json!("off"), false),
+        (json!("double"), true),
+        (json!("singleOrDouble"), true),
+    ] {
+        wire["options"]["constructs"]["strikethrough"] = value.clone();
+        assert_eq!(
+            serde_json::from_value::<Document>(wire.clone()).is_ok(),
+            valid,
+            "{value}"
+        );
+    }
 }
 
 #[test]

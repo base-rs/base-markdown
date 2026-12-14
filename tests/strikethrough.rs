@@ -8,7 +8,9 @@
 // To do: clippy introduced this in 1.72 but breaks when it fixes it.
 // Remove when solved.
 mod support;
-use base_markdown::{message, to_html, to_html_with_options, Options, ParseOptions};
+use base_markdown::{
+    message, to_html, to_html_with_options, Constructs, Options, ParseOptions, Strikethrough,
+};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
@@ -391,14 +393,17 @@ u ~**xxx**~ zzz
             "a ~b~ ~~c~~ d",
             &Options {
                 parse: ParseOptions {
-                    strikethrough_single_tilde: false,
+                    constructs: Constructs {
+                        strikethrough: Strikethrough::Double,
+                        ..Constructs::gfm()
+                    },
                     ..ParseOptions::gfm()
                 },
                 ..Options::gfm()
             }
         ),
         "<p>a ~b~ <del>c</del> d</p>",
-        "should not support strikethrough w/ one tilde if `singleTilde: false`"
+        "should not support strikethrough w/ one tilde if `Double`"
     );
 
     assert_eq!(
@@ -406,14 +411,17 @@ u ~**xxx**~ zzz
             "a ~b~ ~~c~~ d",
             &Options {
                 parse: ParseOptions {
-                    strikethrough_single_tilde: true,
+                    constructs: Constructs {
+                        strikethrough: Strikethrough::SingleOrDouble,
+                        ..Constructs::gfm()
+                    },
                     ..ParseOptions::gfm()
                 },
                 ..Options::gfm()
             }
         ),
         "<p>a <del>b</del> <del>c</del> d</p>",
-        "should support strikethrough w/ one tilde if `singleTilde: true`"
+        "should support strikethrough w/ one tilde if `SingleOrDouble`"
     );
 
     assert_eq!(
@@ -450,11 +458,11 @@ u ~**xxx**~ zzz
 #[test]
 fn strikethrough_is_invariant_under_unrelated_options() {
     use base_markdown::{render_events, Document, EventParser};
-    for single in [false, true] {
+    for strikethrough in [Strikethrough::Double, Strikethrough::SingleOrDouble] {
         let mut options = Options::gfm();
-        options.parse.strikethrough_single_tilde = single;
+        options.parse.constructs.strikethrough = strikethrough;
         let mut configured = Options::gfm();
-        configured.parse.strikethrough_single_tilde = single;
+        configured.parse.constructs.strikethrough = strikethrough;
         configured.parse.constructs.frontmatter = true;
         for open in ["~", "~~", "~~~", "~~~~"] {
             for close in ["~", "~~", "~~~", "~~~~"] {
@@ -479,7 +487,7 @@ fn strikethrough_is_invariant_under_unrelated_options() {
                         assert_eq!(
                             direct,
                             to_html_with_options(&source, &configured),
-                            "{source:?}, single={single}"
+                            "{source:?}, {strikethrough:?}"
                         );
                         let mut checked = String::new();
                         render_events(
@@ -510,4 +518,19 @@ fn mixed_adjacent_delimiters_preserve_partial_match_precedence() {
     ] {
         assert_eq!(to_html_with_options(source, &Options::gfm()), expected);
     }
+}
+
+#[test]
+fn strikethrough_is_valid_unless_it_is_off() {
+    use base_markdown::{stream::StreamError, to_markdown, Document};
+    // The writer writes `~~`, which both tilde settings read.
+    let mut document = Document::parse("~a~\n", &ParseOptions::gfm()).unwrap();
+    document.set_parse_options(ParseOptions::default()).unwrap();
+    document.normalize();
+    assert_eq!(to_markdown(&document).unwrap(), "~~a~~\n");
+    assert!(matches!(
+        document.set_parse_options(ParseOptions::commonmark()),
+        Err(StreamError::InvalidValue)
+    ));
+    assert_eq!(document.parse_options(), &ParseOptions::default());
 }

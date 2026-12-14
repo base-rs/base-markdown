@@ -1029,7 +1029,7 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
             o.constructs.task_list_item = false
         }),
         ("~~a~~\n", permissive(), |o| {
-            o.constructs.strikethrough = false
+            o.constructs.strikethrough = base_markdown::Strikethrough::Off
         }),
         ("| a |\n| - |\n", permissive(), |o| {
             o.constructs.table = false

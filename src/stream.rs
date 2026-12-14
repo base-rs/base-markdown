@@ -922,7 +922,7 @@ impl<'s> EventKind<'s> {
             Self::Start(Tag::Item {
                 checked: Some(_), ..
             }) => constructs.task_list_item,
-            Self::Start(Tag::Delete) => constructs.strikethrough,
+            Self::Start(Tag::Delete) => constructs.strikethrough != crate::Strikethrough::Off,
             Self::Start(
                 Tag::Table
                 | Tag::TableHead

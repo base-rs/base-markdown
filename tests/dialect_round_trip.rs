@@ -159,17 +159,16 @@ fn describe(options: &ParseOptions) -> String {
         .trim_start_matches("Constructs { ")
         .trim_end_matches(" }")
         .split(", ")
-        .filter(|field| field.ends_with("false"))
-        .map(|field| format!("!{}", field.trim_end_matches(": false")))
+        .filter_map(|field| match field.split_once(": ") {
+            Some((name, "false" | "Off")) => Some(format!("!{name}")),
+            Some((name, "SingleOrDouble")) => Some(format!("{name}: SingleOrDouble")),
+            _ => None,
+        })
         .collect();
     for (name, on) in [
         ("inline_code_info", options.inline_code_info),
         ("html_block_blank_lines", options.html_block_blank_lines),
         ("html_tag_namespaces", options.html_tag_namespaces),
-        (
-            "strikethrough_single_tilde",
-            options.strikethrough_single_tilde,
-        ),
     ] {
         if on {
             changed.push(name.into());

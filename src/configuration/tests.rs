@@ -9,6 +9,7 @@ fn constructs_presets_enable_their_extensions() {
     let commonmark = Constructs::commonmark();
     assert!(!commonmark.autolink_literal);
     assert!(!commonmark.frontmatter);
+    assert_eq!(commonmark.strikethrough, Strikethrough::Off);
     let gfm = Constructs::gfm();
     assert!(gfm.autolink_literal);
     assert!(!gfm.frontmatter);
@@ -17,6 +18,7 @@ fn constructs_presets_enable_their_extensions() {
         default,
         Constructs {
             frontmatter: true,
+            strikethrough: Strikethrough::Double,
             ..Constructs::gfm()
         }
     );
@@ -26,7 +28,7 @@ fn constructs_presets_enable_their_extensions() {
 fn parse_presets_and_debug_retain_markdown_options() {
     let default = ParseOptions::default();
     assert_eq!(default.constructs, Constructs::default());
-    assert!(!default.strikethrough_single_tilde);
+    assert_eq!(default.constructs.strikethrough, Strikethrough::Double);
     let commonmark = ParseOptions::commonmark();
     assert_eq!(commonmark.constructs, Constructs::commonmark());
     // Only the constructs differ, so an extension turned on afterward behaves as in the default.
@@ -42,7 +44,7 @@ fn parse_presets_and_debug_retain_markdown_options() {
     );
     let gfm = ParseOptions::gfm();
     assert_eq!(gfm.constructs, Constructs::gfm());
-    assert!(gfm.strikethrough_single_tilde);
+    assert_eq!(gfm.constructs.strikethrough, Strikethrough::SingleOrDouble);
     assert!(format!("{commonmark:?}").contains("inline_code_info: false"));
 }
 

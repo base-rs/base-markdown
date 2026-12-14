@@ -1,7 +1,9 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use base_markdown::{normalize_markdown, normalize_markdown_with_options, ParseOptions};
+use base_markdown::{
+    normalize_markdown, normalize_markdown_with_options, ParseOptions, Strikethrough,
+};
 
 #[test]
 fn unwraps_soft_source_line_breaks() {
@@ -114,7 +116,7 @@ fn keeps_whitespace_after_the_task_marker_separator() {
 #[test]
 fn honors_independently_disabled_constructs() {
     let mut options = ParseOptions::gfm();
-    options.constructs.strikethrough = false;
+    options.constructs.strikethrough = Strikethrough::Off;
     let normalized = normalize_markdown_with_options("~~ordinary~~\n", &options).unwrap();
     assert_eq!(
         base_markdown::to_html_with_options(
@@ -196,10 +198,8 @@ fn normalize_markdown_parses_the_default_options() {
         normalize_markdown("~a~ $x$\n").unwrap()
     );
 
-    let single_tilde = ParseOptions {
-        strikethrough_single_tilde: true,
-        ..ParseOptions::default()
-    };
+    let mut single_tilde = ParseOptions::default();
+    single_tilde.constructs.strikethrough = Strikethrough::SingleOrDouble;
     assert_eq!(
         normalize_markdown_with_options("~a~ $x$\n", &single_tilde).unwrap(),
         "~~a~~ $x$\n"
