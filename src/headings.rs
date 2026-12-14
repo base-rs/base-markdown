@@ -70,6 +70,10 @@ pub(crate) struct AnchorGenerator {
 }
 
 impl AnchorGenerator {
+    // SECURITY: The loop tries numbered anchors in turn until one is free, so headings `a-2` to
+    // `a-n` before many headings `a` make it skip each taken one. That is not quadratic: the next
+    // suffix of each base only rises, and a taken anchor is a numbered anchor of one base at most,
+    // so it is skipped once.
     pub(crate) fn anchor_for(&mut self, text: &str) -> String {
         let base = slug(text);
         let Some(mut suffix) = self.next_suffix.get(&base).copied() else {

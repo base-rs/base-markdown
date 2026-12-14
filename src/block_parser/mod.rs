@@ -933,6 +933,10 @@ impl Builder<'_> {
     /// less starts its own block, as in `CommonMark`. The block ends before blank lines that the
     /// end of a container or of the source follows; at the end of the source, the outline is
     /// left open, as a line appended later decides.
+    // SECURITY: This looks ahead over each run of blank lines after an HTML block of kind 6 or 7.
+    // That is not quadratic: a run is scanned here, then as the block's fragments or by the block
+    // parser after the block ends, a constant number of times. Each of those lines also walks the
+    // open containers, which takes time in their depth (#319).
     fn html_continuation(&mut self, mut blank: usize) -> Option<(usize, html::Html)> {
         let bytes = self.source.as_bytes();
         loop {

@@ -204,6 +204,13 @@ pub(super) fn scan(
                     LABEL_MARKERS.find(&source.as_bytes()[cursor.at..end])
                 };
                 let width = if byte == b'\t' {
+                    // SECURITY: The column of the first tab on each line of the label is found by
+                    // scanning back to the start of that line. That is not quadratic: a
+                    // definition's label starts at the start of a line, after its containers, and
+                    // `column` is found once for each line of the label, as it is reset at each
+                    // line ending, so the scan goes back only over the part of a line, before the
+                    // tab, that the parser reads anyway. A label in the inline parser can start
+                    // anywhere on a long line, and has no such bound (#318).
                     let column = *column.get_or_insert_with(|| {
                         let bytes = source.as_bytes();
                         let start = memchr::memrchr2(b'\r', b'\n', &bytes[..cursor.at])
