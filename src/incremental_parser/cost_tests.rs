@@ -211,20 +211,42 @@ fn delivered_blocks_are_released() {
 }
 
 #[test]
-#[ignore = "#319: each blank line walks every open container, in one-shot parsing too"]
 fn deep_containers_with_blank_lines_are_linear() {
+    // A blank line continues every open list item and footnote definition, and visiting each of
+    // them for each blank line would take work in the depth of the nest for every line (#319).
     let options = linear_options();
-    let source = |depth: usize| "- ".repeat(depth) + "a\n" + &"\n".repeat(2 * depth);
-    for options in &options {
-        let small = examined(&source(200), options);
-        let large = examined(&source(400), options);
-        for (&small, &large) in small.iter().zip(large.iter()) {
-            assert!(
-                large <= 2 * small + small / 16,
-                "{} then {} for twice the depth",
-                small,
-                large
-            );
+    let shapes: [(&str, &str, &str); 10] = [
+        ("", "- ", "a\n"),
+        ("", "1. ", "a\n"),
+        ("", "[^a]: ", "a\n"),
+        ("", "- ", "a\n \t \n"),
+        ("> ", "- ", "a\n>\n"),
+        ("", "- ", "> a\n"),
+        ("", "[^a]: - ", "```\n"),
+        ("", "- ", "    x\n"),
+        ("", "- ", "<div>\n"),
+        ("", "1. ", "-\n"),
+    ];
+    for (prefix, opener, content) in shapes {
+        // The blank lines repeat the line after the content, or are empty without one.
+        let (first, blank) = content.split_at(content.find('\n').unwrap() + 1);
+        let blank = if blank.is_empty() { "\n" } else { blank };
+        let source = |depth: usize| {
+            String::from(prefix) + &opener.repeat(depth) + first + &blank.repeat(2 * depth)
+        };
+        for (index, options) in options.iter().enumerate() {
+            let small = examined(&source(200), options);
+            let large = examined(&source(400), options);
+            for (&small, &large) in small.iter().zip(large.iter()) {
+                assert!(
+                    large <= 2 * small + small / 16,
+                    "{:?} under options {}: {} then {} for twice the depth",
+                    (prefix, opener, content),
+                    index,
+                    small,
+                    large
+                );
+            }
         }
     }
 }

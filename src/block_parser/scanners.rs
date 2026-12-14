@@ -59,6 +59,7 @@ impl LineStart<'_> {
         n_space - self.scan_space_inner(n_space)
     }
 
+    // A scan that fails leaves no tab columns, which `Builder::containers` relies on.
     fn scan_space_inner(&mut self, mut n_space: usize) -> usize {
         // Consume any common prefix between the number of spaces we
         // want and the number of unscanned tab-introduced spaces.

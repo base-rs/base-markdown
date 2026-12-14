@@ -234,13 +234,35 @@ fn tabs_in_labels_on_one_line_are_linear() {
 }
 
 #[test]
-#[ignore = "#319: each blank line walks every open container"]
 fn blank_lines_in_deep_containers_are_linear() {
     for opener in ["- ", "1. ", "[^a]: "] {
         assert_linear(opener, 1 << 9, |count| {
             let source = opener.repeat(count) + "a\n" + &"\n".repeat(count);
             timed(|| {
                 black_box(to_html(&source));
+            })
+        });
+    }
+    // Blank lines of spaces and tabs, block quote lines without text, and blank lines in code
+    // and in an HTML block that continues over them.
+    let options = Options {
+        parse: ParseOptions {
+            html_block_blank_lines: true,
+            ..ParseOptions::gfm()
+        },
+        ..Options::default()
+    };
+    for (prefix, content, blank) in [
+        ("", "a\n", " \t \n"),
+        ("> ", "a\n", ">\n"),
+        ("", "```\n", "\n"),
+        ("", "    x\n", "\n"),
+        ("", "<div>\n", "\n"),
+    ] {
+        assert_linear((prefix, content, blank), 1 << 9, |count| {
+            let source = prefix.to_owned() + &"- ".repeat(count) + content + &blank.repeat(count);
+            timed(|| {
+                black_box(to_html_with_options(&source, &options));
             })
         });
     }
