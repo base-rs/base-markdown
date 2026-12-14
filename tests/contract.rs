@@ -2260,6 +2260,29 @@ fn clause_3_4_attention_changes_only_where_tags_go() {
     }
 }
 
+#[test]
+fn clause_3_4_code_left_side_by_side_is_joined() {
+    // Unwrapping emphasis in emphasis, or merging attention, can leave inline code next to inline
+    // code, which rule 5 joins when the second has no language: two `<code>` elements become one.
+    for (source, before, after) in [
+        (
+            "*_`c`_`c`*\n",
+            "<p><em><em><code>c</code></em><code>c</code></em></p>\n",
+            "<p><em><code>cc</code></em></p>\n",
+        ),
+        (
+            "**a*`c`**`c`**\n",
+            "<p><em><em>a</em><code>c</code></em><em><code>c</code></em>*</p>\n",
+            "<p><em>a<code>cc</code></em>*</p>\n",
+        ),
+    ] {
+        let mut document = parse(source);
+        assert_eq!(html(&document), before, "{:?}", source);
+        document.normalize();
+        assert_eq!(html(&document), after, "{:?}", source);
+    }
+}
+
 /// The HTML of `source` as parsed and once normalized.
 fn html_change(source: &str) -> (String, String, String) {
     let mut document = parse(source);

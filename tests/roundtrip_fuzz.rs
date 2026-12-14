@@ -115,6 +115,10 @@ fn blocky(random: &mut Random) -> Input {
     Input::Source(corpus::blocky(random))
 }
 
+fn attention(random: &mut Random) -> Input {
+    Input::Source(corpus::attention(random))
+}
+
 fn text(value: String) -> Node {
     Node::Text(Text {
         value,
@@ -254,6 +258,9 @@ struct Corpus {
     generate: fn(&mut Random) -> Input,
     /// Marker for both emphasis and strong.
     marker: char,
+    /// The corpus runs one input for every `share` inputs of the others, as its inputs take
+    /// longer.
+    share: usize,
 }
 
 const CORPORA: &[Corpus] = &[
@@ -262,36 +269,49 @@ const CORPORA: &[Corpus] = &[
         seed: 0x9E37_79B9_7F4A_7C17,
         generate: realistic,
         marker: '*',
+        share: 1,
     },
     Corpus {
         name: "soup",
         seed: 0x9E37_79B9_7F4A_7C14,
         generate: soup,
         marker: '*',
+        share: 1,
     },
     Corpus {
         name: "edge",
         seed: 0x5EED,
         generate: edge,
         marker: '*',
+        share: 1,
     },
     Corpus {
         name: "strike",
         seed: 0x9E37_79B9_7F4A_7C16,
         generate: strike,
         marker: '*',
+        share: 1,
+    },
+    Corpus {
+        name: "attention",
+        seed: 0xA77E_4710,
+        generate: attention,
+        marker: '*',
+        share: 10,
     },
     Corpus {
         name: "language",
         seed: 0x5EED_1234_ABCD_0001,
         generate: language,
         marker: '*',
+        share: 1,
     },
     Corpus {
         name: "frontmatter",
         seed: 0xF0F0_F0F0,
         generate: frontmatter,
         marker: '*',
+        share: 1,
     },
     // The seeds of the contract tests' corpora of the same generators.
     Corpus {
@@ -299,30 +319,35 @@ const CORPORA: &[Corpus] = &[
         seed: 6u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
         generate: html,
         marker: '*',
+        share: 1,
     },
     Corpus {
         name: "html-blocks",
         seed: 7u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
         generate: html_blocks,
         marker: '*',
+        share: 1,
     },
     Corpus {
         name: "blocky",
         seed: 5u64.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
         generate: blocky,
         marker: '*',
+        share: 1,
     },
     Corpus {
         name: "tree-asterisk",
         seed: 0xDEAD_BEEF,
         generate: tree,
         marker: '*',
+        share: 1,
     },
     Corpus {
         name: "tree-underscore",
         seed: 0xDEAD_BEEF,
         generate: tree,
         marker: '_',
+        share: 1,
     },
 ];
 
@@ -619,7 +644,7 @@ fn round_trip_fuzz() {
     let tallies: Vec<Tally> = std::thread::scope(|scope| {
         let handles: Vec<_> = CORPORA
             .iter()
-            .map(|corpus| scope.spawn(move || run(corpus, count, record)))
+            .map(|corpus| scope.spawn(move || run(corpus, count / corpus.share, record)))
             .collect();
         handles
             .into_iter()
@@ -645,7 +670,7 @@ fn round_trip_fuzz() {
             report,
             "{:<16} {:>9} {:>9} {:>9} {:>9} {:>9} {:>11} {:>6} {:>9}",
             corpus.name,
-            count,
+            count / corpus.share,
             tally.failures,
             kind(KINDS[0]),
             kind(KINDS[1]),

@@ -90,6 +90,8 @@ pub struct State<'a> {
     /// The runs of attention written in the scopes being written, in order, which `check_runs`
     /// checks once their scope is written.
     runs: Vec<WrittenRun>,
+    /// Where the phrasing of the scope being written starts in the output (`phrasing`).
+    phrasing_start: usize,
     pub bullet_current: Option<char>,
     pub bullet_last_used: Option<char>,
     /// The bullets that each list of a run of adjacent lists can take, worked out at the run's
@@ -1265,6 +1267,15 @@ impl<'a> State<'a> {
             .expect("an encoded character is written as a reference");
         let tail = self.output.split_off(reference);
         self.escape_tilde_end(start);
+        // So are a `*` or `_` that text writes as it is between letters, which next to the
+        // reference, punctuation, could close a run. Of a run of them, only the first can be
+        // escaped already.
+        let end = self.output.len();
+        let mut run = end - self.output[start..].trim_end_matches(['*', '_']).len() - start;
+        if run > 0 && safe::escapes_next(&self.output[..end - run]) {
+            run -= 1;
+        }
+        attention::escape_each(&mut self.output, end - run..end);
         self.output.push_str(&tail);
     }
 
@@ -1334,11 +1345,12 @@ impl<'a> State<'a> {
     /// language (#180). Escaped, the `:` is still the character before the code, but the run
     /// before it ends at the backslash, which no language holds.
     ///
-    /// The run is judged within the phrasing written at `output[start..]`: what is before it in
-    /// the output, such as a list item's marker, is separated from it by whitespace once the
-    /// output is complete.
-    fn separate_colon(&mut self, start: usize) {
-        let phrasing = &self.output.as_bytes()[start..];
+    /// The run is judged within the phrasing of the scope (`phrasing_start`), across the runs of
+    /// attention the text is in, as `_` is a language character: what is before it in the
+    /// output, such as a list item's marker, is separated from it by whitespace once the output
+    /// is complete.
+    fn separate_colon(&mut self) {
+        let phrasing = &self.output.as_bytes()[self.phrasing_start..];
         if self.parse.inline_code_info
             && crate::util::inline_code_info::before(phrasing, phrasing.len()).is_some()
         {
@@ -1367,14 +1379,7 @@ impl<'a> State<'a> {
             .bytes()
             .take_while(|&byte| byte == b'~')
             .count();
-        if run > 0 {
-            let mut escaped = String::new();
-            for _ in 0..run {
-                escaped.push_str("\\~");
-            }
-            self.output
-                .replace_range(reference..reference + run, &escaped);
-        }
+        attention::escape_each(&mut self.output, reference..reference + run);
     }
 
     /// Serialize the phrasing children of a scope, whose attention pairs within it: a paragraph,
@@ -1393,13 +1398,18 @@ impl<'a> State<'a> {
             .next_back()
             .or_else(|| lead.chars().next_back());
         let after = info.after.chars().next();
-        let planned = self.plan_attention(document, children, info, before, after)?;
-        let first = self.runs.len();
         let start = self.output.len();
-        self.phrasing_children(document, children, info, &Edge::default())?;
-        debug_assert!(!planned || self.check_runs(first, start, before, after));
+        let outer = core::mem::replace(&mut self.phrasing_start, start);
+        let planned = self.plan_attention(document, children, info, before, after);
+        let first = self.runs.len();
+        let written = planned.and_then(|planned| {
+            self.phrasing_children(document, children, info, &Edge::default())?;
+            debug_assert!(!planned || self.check_runs(first, start, before, after));
+            Ok(())
+        });
+        self.phrasing_start = outer;
         self.runs.truncate(first);
-        Ok(())
+        written
     }
 
     /// What writing on trial can change, to put back once the trial is read (`restore`).
@@ -1688,7 +1698,7 @@ impl<'a> State<'a> {
                 if let (Previous::Text(_), EventKind::Code { language: None, .. }) =
                     (&previous, kind)
                 {
-                    self.separate_colon(start);
+                    self.separate_colon();
                 }
                 match kind {
                     EventKind::Text(_) | EventKind::SoftBreak(_) | EventKind::HardBreak => {
@@ -2323,6 +2333,7 @@ impl<'a> State<'a> {
             defer_literals: false,
             attention_plan: Vec::new(),
             runs: Vec::new(),
+            phrasing_start: 0,
             bullet_current: None,
             bullet_last_used: None,
             bullet_plan: Vec::new(),

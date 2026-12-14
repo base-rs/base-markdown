@@ -360,13 +360,19 @@ fn deeply_nested_parsed_documents_are_an_error() {
             .rev()
             .map(|level| format!("z{} ", marker(level))),
     );
+    // Emphasis in emphasis is unwrapped, so emphasis 16,000 deep is written as one.
+    let mut document = Document::parse(attention.as_str(), &ParseOptions::default()).unwrap();
+    document.normalize();
+    assert!(to_markdown(&document).unwrap().starts_with("*a a a "));
+    // Images in images, which stay, 8,000 deep.
+    let images = format!("{}{}\n", "![a ".repeat(8_000), "](u)".repeat(8_000));
     let sources = [
         // 16 KB of block quote markers.
         format!("{} a\n", ">".repeat(16_000)),
         // Lists nested 8,000 deep.
         format!("{}a\n", "- ".repeat(8_000)),
         format!("{}a\n", "> 1. ".repeat(4_000)),
-        attention,
+        images,
     ];
     for source in &sources {
         // Parsing, normalizing and dropping the document do not recurse, and serializing stops at

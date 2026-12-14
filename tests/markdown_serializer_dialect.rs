@@ -251,7 +251,11 @@ fn literals_after_edits_before_a_language() {
             "a@b.c_&#x61;rust:`v`.a@b.c",
             "a\\@b.c\\_&#x61;rust:`v`<.a@b.c>\n",
         ),
-        (&[], "www.a.b_&#x61;rust:`v`", "www.a.b_&#x61;rust:`v`\n"),
+        (
+            &[],
+            "www.a.b_&#x61;rust:`v`",
+            "www\\.a.b\\_&#x61;rust:`v`\n",
+        ),
     ]);
 }
 
@@ -276,7 +280,7 @@ fn email_with_underscore_in_attention() {
         (
             &[],
             "a._b@c.d\n/a._b@c.dxmpp:a@b.c/ra._b@c.d__[",
-            "<a._b@c.d>\n/a.*<b@c.dxmpp>:<a@b.c>/ra._<b@c.d>_*\\[\n",
+            "<a._b@c.d>\n/a.*<b@c.dxmpp>:<a@b.c>/ra.<b@c.d>*\\[\n",
         ),
     ]);
     let underscore = MarkdownOptions {
@@ -293,13 +297,36 @@ fn email_with_underscore_in_attention() {
             (&[], "*x https://a.b/_c y*", "_x https://a.b/_c y_\n"),
         ],
     );
-    // The inner emphasis cannot close with `_` before the email, nor with `*` after a run of two,
-    // and the outer one cannot close with `_` before the language.
-    let mut document =
-        Document::<String>::parse(String::from("***)*_a@b.c*k:`c`"), &ParseOptions::default())
-            .unwrap();
-    document.normalize();
-    assert!(unwritable(&document));
+    // The emphasis in emphasis is unwrapped, and the emphasis, which cannot close with `_` before
+    // the language, closes with `*` after the email.
+    check_with(
+        &MarkdownOptions::default(),
+        &[(&[], "***)*_a@b.c*k:`c`", "\\**)_a@b.c*k:`c`\n")],
+    );
+    // With `_` preferred, the emphasis is not written with it, as the email's `_` is inside.
+    check_with(
+        &underscore,
+        &[(&[], "***)*_a@b.c*k:`c`", "\\**)_a@b.c*k:`c`\n")],
+    );
+}
+
+/// A literal that holds a `:` before code, which the parser read as a literal only as the `_`
+/// before it kept the language from being one, is not written bare once normalizing unwraps that
+/// emphasis, as between spaces its text would read as a language and code.
+#[test]
+fn literal_holding_a_language_is_not_written_bare() {
+    check(&[
+        (
+            &[],
+            "*a _www.k:`c` ~_*",
+            "*a [www.k:\\`c\\`](https://www.k:`c`) \\~*\n",
+        ),
+        (
+            &[],
+            "_x _WWW.k:`c`_\n._",
+            "*x [WWW.k:\\`c\\`](https://WWW.k:`c`)\n.*\n",
+        ),
+    ]);
 }
 
 /// Code whose language starts with `www.` round trips wherever an edit puts it: a literal

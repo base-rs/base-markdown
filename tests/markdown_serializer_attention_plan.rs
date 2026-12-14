@@ -7,7 +7,7 @@
 mod support;
 use base_markdown::{Document, LineWrapping, MarkdownOptions, ParseOptions};
 use support::fixture::{
-    to_markdown, Break, Emphasis, Heading, Html, InlineCode, List, ListItem, Node, Paragraph, Root,
+    Break, Delete, Emphasis, Heading, Html, InlineCode, List, ListItem, Node, Paragraph, Root,
     Strong, Text,
 };
 use support::round_trip::{round_trip, Outcome};
@@ -52,6 +52,13 @@ fn text(value: &str) -> Node {
 
 fn emphasis(children: Vec<Node>) -> Node {
     Node::Emphasis(Emphasis {
+        children,
+        position: None,
+    })
+}
+
+fn delete(children: Vec<Node>) -> Node {
+    Node::Delete(Delete {
         children,
         position: None,
     })
@@ -210,17 +217,17 @@ fn text_is_planned_as_it_is_written() {
     writes_as(
         &root(vec![
             strong(vec![hard_break()]),
-            strong(vec![strong(vec![text("\n .")]), text("c")]),
+            strong(vec![emphasis(vec![text("\n .")]), text("c")]),
         ]),
         &unwrap('_', '*'),
-        "**\\\n&#x20;__.__&#x63;**\n",
+        "**\\\n&#x20;_._&#x63;**\n",
     );
     let tree = root(vec![emphasis(vec![strong(vec![
         hard_break(),
-        emphasis(vec![text("\n "), text("`")]),
+        delete(vec![text("\n "), text("`")]),
     ])])]);
-    writes_as(&tree, &unwrap('_', '*'), "_**\\\n&#x20;*\\`***_\n");
-    writes_as(&tree, &unwrap('*', '_'), "*__\\\n&#x20;_\\`___*\n");
+    writes_as(&tree, &unwrap('_', '*'), "_**\\\n&#x20;~~\\`~~**_\n");
+    writes_as(&tree, &unwrap('*', '_'), "*__\\\n&#x20;~~\\`~~__*\n");
     let item = Node::Root(Root {
         children: vec![Node::List(List {
             ordered: true,
@@ -234,7 +241,7 @@ fn text_is_planned_as_it_is_written() {
                 children: vec![Node::Paragraph(Paragraph {
                     position: None,
                     children: vec![strong(vec![
-                        strong(vec![text(" \n"), strong(vec![text("_"), text("\n")])]),
+                        emphasis(vec![text(" \n"), delete(vec![text("_"), text("\n")])]),
                         Node::Html(Html {
                             value: "<!-- c -->".into(),
                             position: None,
@@ -248,7 +255,7 @@ fn text_is_planned_as_it_is_written() {
     writes_as(
         &item,
         &unwrap('_', '_'),
-        "1. &#x20;**____\\_____ <!-- c -->**\n",
+        "1. &#x20;__*~~\\_~~* <!-- c -->__\n",
     );
     // A space before the line ending at the end of the paragraph is written as it is, before the
     // line ending, which is encoded.
@@ -256,12 +263,12 @@ fn text_is_planned_as_it_is_written() {
         &root(vec![
             emphasis(vec![
                 hard_break(),
-                emphasis(vec![text("y"), emphasis(vec![hard_break(), text("b")])]),
+                strong(vec![text("y"), delete(vec![hard_break(), text("b")])]),
             ]),
             text(" \n"),
         ]),
         &MarkdownOptions::default(),
-        "*\\\n*&#x79;_\\\nb_** &#xA;\n",
+        "*\\\n__&#x79;~~\\\nb~~__* &#xA;\n",
     );
     // A language character before code with a language is encoded, which keeps it out of the
     // language, so it is punctuation next to the run before it.
@@ -286,10 +293,7 @@ fn text_is_planned_as_it_is_written() {
             position: None,
             children: vec![strong(vec![
                 text(" \n"),
-                strong(vec![strong(vec![strong(vec![
-                    strong(vec![text("a"), text("(")]),
-                    text(" \n"),
-                ])])]),
+                emphasis(vec![delete(vec![text("a"), text("(")]), text(" \n")]),
                 text("[."),
             ])],
         })],
@@ -298,7 +302,7 @@ fn text_is_planned_as_it_is_written() {
     writes_as(
         &heading,
         &unwrap('_', '_'),
-        "## &#x20;__**____**a(**____** \\[.__ ##\n",
+        "## &#x20;__*~~a(~~* \\[.__ ##\n",
     );
 }
 
@@ -384,54 +388,127 @@ fn unwritable_shapes() {
             strong(vec![node])
         }
     };
-    let shapes = [
-        // Emphasis four deep has only two markers for three adjacent runs on each side.
-        ("emphasis four deep", root(vec![nest(4, text("a"), &em)])),
+    // Emphasis four deep, which has only two markers for three adjacent runs on each side,
+    // emphasis three deep on punctuation, and emphasis and strong alternating six deep, have no
+    // spelling, so as an edit gives them, not normalized, they are rejected; but normalizing
+    // unwraps emphasis in emphasis and strong in strong, so they are written as one of each.
+    for (tree, expected) in [
+        (root(vec![nest(4, text("a"), &em)]), "*a*\n"),
+        (root(vec![nest(3, text("."), &em)]), "*.*\n"),
         (
-            "emphasis three deep on punctuation",
-            root(vec![nest(3, text("."), &em)]),
-        ),
-        (
-            "emphasis three deep on punctuation, then punctuation",
             root(vec![emphasis(vec![nest(2, text("|"), &em), text("(")])]),
+            "*|(*\n",
         ),
         (
-            "emphasis three deep on punctuation, then a letter",
             root(vec![emphasis(vec![nest(2, text("."), &em), text("a")])]),
+            "*.a*\n",
         ),
-        (
-            "emphasis and strong alternating six deep around emphasis, each the only child of the next",
-            root(vec![nest(6, text("a"), &alternate)]),
-        ),
-    ];
-    for (name, tree) in shapes {
-        assert_eq!(
-            to_markdown(&tree).map_err(|error| error.rule_id),
-            Err("unwritable-node"),
-            "{name} should be unwritable"
-        );
-    }
-    // Parsed documents with such shapes, which the writer rejects rather than misspell. The
-    // first reads as strong holding emphasis that holds strong, text and strong: the last strong
-    // opens between punctuation, so it can close, and with either marker it pairs with an
-    // opening run of the strong or emphasis around it. Its source writes the emphasis as two
-    // nodes, `_…_*…*`, which normalizing joins, and the writer writes each node once.
-    for (source, marker) in [
-        ("___**~~a.~~**_*&#x62;**\\|\\#***__", '*'),
-        ("___**~~a.~~**_*&#x62;**\\|\\#***__", '_'),
-        ("***|*&#x20;&#xA;*(**", '*'),
-        ("***|*&#x20;&#xA;*(**", '_'),
+        (root(vec![nest(6, text("a"), &alternate)]), "**_a_**\n"),
     ] {
-        assert!(
-            matches!(
-                check(source, &ParseOptions::default(), marker),
-                Outcome::Unwritable(_)
-            ),
-            "{:?} should be unwritable with {:?}",
-            source,
-            marker
+        assert_eq!(
+            base_markdown::to_markdown(&tree.document()).map_err(|error| error.rule_id),
+            Err("unwritable-node"),
+            "{expected:?} as given should be unwritable"
         );
+        writes_as(&tree, &MarkdownOptions::default(), expected);
     }
+    // Parsed documents that have none: emphasis whose source writes it as two nodes, `_…_*…*`,
+    // which normalizing joins, so that `x` comes before the literal, after which no `www.` literal
+    // starts; a literal after a pending `[`, which the writer escapes, which lets a `www.` literal
+    // start where the source has an email; and attention before a language that the source keeps
+    // apart from it with emphasis in emphasis, which normalizing unwraps: strong that closes after
+    // punctuation, where `**` cannot close and `__` would join the language, and emphasis around
+    // code with a language before strong around one, where `_` would join the first language, and
+    // `*` would leave the strong only `**`, which would join its closing run, or `__`, which would
+    // join the second.
+    for source in [
+        "_x_*www.a.b*k:`c`",
+        "x[**www.a@b.c**k:`c`",
+        "*__.__*k:`c`**",
+        "**_._**k:`c`****",
+        "_*k:`c`*_**k:`c`**",
+        "_*k:`c`*_**c**k:`c`",
+        // And attention side by side between languages, forced onto `*` before each language,
+        // whose sources write the closing run of one and the opening run of the next as one run,
+        // which the writer's rules do not.
+        "*k:`c`b***k:`c`**",
+        "**k:`c`b***k:`c`*",
+        "*k:`c`a***c**k:`c`",
+        "*k:`c`***(c**k:`c`",
+        "__&#x20;k:`c`__*c*k:`c`",
+    ] {
+        for marker in ['*', '_'] {
+            assert!(
+                matches!(
+                    check(source, &ParseOptions::default(), marker),
+                    Outcome::Unwritable(_)
+                ),
+                "{:?} should be unwritable with {:?}",
+                source,
+                marker
+            );
+        }
+    }
+}
+
+#[test]
+fn attention_next_to_whitespace_and_escaped_markers_reads_back() {
+    // Normalizing moves whitespace that the source encodes at the edge of attention out of it,
+    // and unwraps emphasis in emphasis, which leaves runs next to whitespace, escaped markers and
+    // line endings that these shapes found wrong or unstable before.
+    for source in [
+        "***|*~*&#x20;*",
+        "***|*&#x20;&#xA;*(**",
+        "*x **.a*&#x20;**",
+        "***|.*&#x61;*&#x20;&#x20;*~~**",
+        "_&#x9; __~_ a__",
+        "***.*&#x20;*~**",
+        "****.*b._~_** **",
+        "*(**.*b._~_** *",
+        "__.\n_*~*__",
+        "**.*b._~_**",
+        "*___._._*",
+        "**x **.a*~**.",
+        "__*~*_ (__",
+        "***|*&#xA;*(**",
+        "_ __*_~_~*_",
+        "*a  *___._._**",
+        "\\  *&#x9;**",
+        "a\u{a0}_&#x9;\u{a0}~__",
+        "**\\_*_\\_*.* . .**&#xA;~",
+        "a*~~&#xA;~~&#x20;&#x20;***|*~*&#x9;*|",
+        "_____***.**_ &#xA;b__\\_***|*~* b__",
+        "**__*_&#xA;*\\_*a\n___|_~_*",
+        "**_***_*&#xA;\\*_*__._*\\***_**a\\**___._._*__.b__",
+        "__****_&#xA;*\n*_._****",
+        "\\**___._._* \\_**|**",
+        "*\\_*___._._*___._._",
+        "****___*a_*_*\n**~*",
+        "**a_ \\_*(_*&#x20;|a*_**&#x20;*",
+        "# *~~ ___|_~_(~~*",
+        "_(*._b@c.p_*_",
+        "***|*~*&#x20;* **|** ",
+        "***|*~*&#x20;* ***|*~*&#x20;*",
+        "~~***|*~*&#x20;*~~",
+        "**.*x@y.z**.*",
+        "*;*___._._*_",
+        "**_!___.___&_**",
+        "*aa._b@c.da._b@c.d__*",
+    ] {
+        same_tree(source);
+    }
+    // Emphasis three deep around punctuation, between escaped markers, as an edit gives it, is
+    // rejected; normalized, it is one emphasis.
+    let tree = root(vec![
+        text("_"),
+        emphasis(vec![text(".\n"), emphasis(vec![emphasis(vec![text("~")])])]),
+        text("_"),
+    ]);
+    assert_eq!(
+        base_markdown::to_markdown(&tree.document()).map_err(|error| error.rule_id),
+        Err("unwritable-node")
+    );
+    writes_as(&tree, &MarkdownOptions::default(), "\\_*.\n\\~*\\_\n");
 }
 
 #[test]
@@ -560,4 +637,44 @@ fn attention_next_to_urls_in_link_text() {
     ] {
         same_tree(source);
     }
+}
+
+#[test]
+fn a_colon_before_code_is_escaped_across_runs() {
+    // With inline code languages, the language characters before a `:` and code are judged
+    // across the runs of attention written before the text, as `_` is one: unescaped, `x.__:`
+    // would read back as the language of the code.
+    let underscore = MarkdownOptions {
+        emphasis: '_',
+        strong: '_',
+        ..MarkdownOptions::default()
+    };
+    parsed_writes_as("b.**:`c`**", &underscore, "b.__\\:`c`__\n");
+    parsed_writes_as(
+        "_x.**:`c`**_",
+        &MarkdownOptions::default(),
+        "*x.__\\:`c`__*\n",
+    );
+}
+
+#[test]
+fn markers_next_to_an_encoded_edge_are_escaped() {
+    // Text writes a `_` between letters as it is, which a letter at the edge of the text that
+    // the plan encodes as a reference, punctuation, would let open or close a run: here close
+    // the emphasis that `_` opens.
+    writes_as(
+        &root(vec![emphasis(vec![
+            text("WWW.b_x"),
+            strong(vec![text(".a")]),
+        ])]),
+        &markers('_', '_', LineWrapping::Preserve),
+        "_WWW\\.b\\_&#x78;**.a**_\n",
+    );
+    // And a letter that the text encodes before a language, which the emphasis around them could
+    // otherwise close at.
+    parsed_writes_as(
+        "*``WWW.a__*k:`c`**",
+        &markers('_', '_', LineWrapping::Preserve),
+        "_\\`\\`WWW.a\\_&#x5F;k:`c`_\n",
+    );
 }
