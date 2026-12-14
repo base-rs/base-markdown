@@ -642,7 +642,6 @@ fn incremental_parsing_after_a_long_first_line_is_linear() {
 }
 
 #[test]
-#[ignore = "#322: each push prepares the block that stays open again"]
 fn incremental_parsing_of_open_blocks_is_linear() {
     type Source = fn(usize) -> String;
     let shapes: [(&str, Source); 4] = [
@@ -659,7 +658,6 @@ fn incremental_parsing_of_open_blocks_is_linear() {
 }
 
 #[test]
-#[ignore = "#322: each push that completes a line prepares the block that stays open again"]
 fn incremental_parsing_of_an_open_block_a_character_at_a_time_is_linear() {
     for (label, line) in [
         ("open fence", "a\n"),

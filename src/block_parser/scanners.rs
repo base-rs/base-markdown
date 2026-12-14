@@ -45,6 +45,12 @@ impl LineStart<'_> {
         }
     }
 
+    /// The length of the rest of the line, with its line ending.
+    #[cfg(test)]
+    pub(crate) fn line_length(&self) -> usize {
+        scan_nextline(&self.bytes[self.ix..])
+    }
+
     pub(crate) fn scan_space(&mut self, n_space: usize) -> bool {
         self.scan_space_inner(n_space) == 0
     }

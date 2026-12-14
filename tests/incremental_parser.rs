@@ -423,6 +423,16 @@ fn references_resolve_against_earlier_definitions() {
 }
 
 #[test]
+fn debug_output_summarizes_the_parser() {
+    let options = ParseOptions::default();
+    let mut parser = IncrementalParser::new(&options);
+    parser.push("# a\n\nb").count();
+    let debug = format!("{parser:?}");
+    assert!(debug.starts_with("IncrementalParser {"), "{}", debug);
+    assert!(debug.contains("stable: 4"), "{}", debug);
+}
+
+#[test]
 fn pushing_after_finish_panics() {
     let options = ParseOptions::default();
     let mut parser = IncrementalParser::new(&options);
@@ -533,6 +543,54 @@ fn random_documents_are_independent_of_division() {
         let whole = check_divisions(&source, options, &mut random);
         if !source.contains("]:") {
             assert_eq!(whole, one_shot(&source, options), "source: {source:?}");
+        }
+    }
+}
+
+/// Blocks that stay open over many lines, and runs of blocks that depend on their predecessors,
+/// each followed by a block that closes them.
+fn long_open_blocks(count: usize) -> Vec<String> {
+    let repeat = |head: &str, body: &str, tail: &str| head.to_string() + &body.repeat(count) + tail;
+    vec![
+        repeat("", "word *em\n", "\nafter\n"),
+        repeat("", "a | b\n", "|-|-|\nrow\n\nafter\n"),
+        repeat("[", "word\n", "]: /u\n\n[word]\n"),
+        repeat("> a\n", "b\n", "\nafter\n"),
+        repeat("```\n", "x\n", "```\nafter\n"),
+        repeat("````\n", "```\n", "````\nafter\n"),
+        repeat("- ```\n", "  x\n", "\nafter\n"),
+        repeat("", "    x\n\n", "after\n"),
+        repeat("<div>\n", "x\n", "\nafter\n"),
+        repeat("<div>\n", "\n", "</div>\nafter\n"),
+        repeat("<div>\n", "\n<p>\n", "\nafter\n"),
+        repeat("<!--\n", "\n", "-->\nafter\n"),
+        repeat("> <div>\n", ">\n", "after\n"),
+        repeat("- <div>\n", "\n  <p>\n", "\nafter\n"),
+        repeat("", "- a\n", "\nafter\n"),
+        repeat("", "- a\n\n", "after\n"),
+        repeat("", "1. a\n   - b\n     - c\n", "\nafter\n"),
+        repeat("", "> a\n>\n", "\nafter\n"),
+        repeat("| a |\n|-|\n", "| b |\n", "\nafter\n"),
+        repeat("[^n]: a\n", "\n    b\n", "\nafter [^n]\n"),
+        repeat("", "[a]: /u\n", "\n[a]\n"),
+        repeat("", "[a]:\n/u\n't'\n", "\n[a]\n"),
+        repeat("", "[a]: /u\n", "===\n|-|\nafter\n"),
+        repeat("---\n", "a: b\n", "---\n# after\n"),
+        repeat("---\n", "a: b\n", "\nafter\n"),
+        repeat("", "a\r\n", "\r\n# after\r\n"),
+        repeat("", "a\r", "\r# after\r"),
+    ]
+}
+
+#[test]
+fn long_open_blocks_are_independent_of_division() {
+    let mut random = Random(0x0bad_cafe_f00d_d00d);
+    for options in options() {
+        for source in long_open_blocks(24) {
+            let whole = check_divisions(&source, &options, &mut random);
+            if !source.contains("]:") {
+                assert_eq!(whole, one_shot(&source, &options), "source: {source:?}");
+            }
         }
     }
 }

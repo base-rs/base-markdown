@@ -212,27 +212,25 @@ impl<'a> Definitions<'a> {
         self.limit = limit;
     }
 
-    /// Copy the definitions of the parsed source starting before `offset` into owned storage, so they can extend the seed of a later parse of the following source.
-    pub fn before(&self, offset: usize) -> Authored {
-        let entries = self.entries.partition_point(|entry| entry.start < offset);
-        let footnotes = self
-            .footnote_starts
-            .partition_point(|&start| start < offset);
+    /// The definitions of the parsed source, in owned storage, so they can extend the seed of a
+    /// later parse that continues the source.
+    pub fn into_authored(self) -> Authored {
         Authored {
-            entries: self.entries[..entries]
-                .iter()
+            entries: self
+                .entries
+                .into_iter()
                 .map(|entry| Definition {
                     start: entry.start,
-                    label: entry.label.clone(),
-                    key: Cow::Owned(entry.key.clone().into_owned()),
-                    destination: entry.destination.clone(),
-                    title: entry.title.clone(),
+                    label: entry.label,
+                    key: Cow::Owned(entry.key.into_owned()),
+                    destination: entry.destination,
+                    title: entry.title,
                 })
                 .collect(),
-            footnotes: self.footnote_starts[..footnotes]
-                .iter()
-                .copied()
-                .zip(self.footnotes[..footnotes].iter().cloned())
+            footnotes: self
+                .footnote_starts
+                .into_iter()
+                .zip(self.footnotes)
                 .collect(),
         }
     }

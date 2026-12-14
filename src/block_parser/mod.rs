@@ -85,6 +85,7 @@ pub(super) struct Code {
     pub unclosed: bool,
 }
 
+#[derive(Default)]
 pub(super) struct Blocks {
     pub nodes: Vec<Node>,
     pub codes: Vec<Code>,
@@ -93,18 +94,131 @@ pub(super) struct Blocks {
 struct Builder<'a> {
     source: &'a str,
     options: &'a ParseOptions,
+    /// Whether the document may continue after `source`, which then ends with a complete line:
+    /// preparation suspends before the first decision that needs a line it does not have yet.
+    partial: bool,
+    /// Where the last line of a partial source starts, after which there may be lines that it
+    /// does not have yet, or past the end of a whole document.
+    last_line: usize,
+    definitions: Definitions<'a>,
+    state: State,
+}
+
+/// The state of block preparation that lasts from line to line, and, for incremental parsing,
+/// from one push to the next (`Preparation`), as a whole.
+#[derive(Default)]
+struct State {
     blocks: Blocks,
     open: Vec<usize>,
     current: usize,
     blank: bool,
     empty_item: Option<usize>,
-    definitions: Definitions<'a>,
     alignments: Vec<AlignKind>,
     /// The lines of a paragraph whose definitions are being read, reused between paragraphs.
     lines: Vec<(Range<usize>, usize)>,
     /// Whether the paragraph before this line closed because this line heads a table, which then continues that paragraph's containers.
     table_header: bool,
     recorder: Option<Recorder>,
+    /// Where preparation starts or resumes.
+    resume: Resume,
+    /// The work of preparation: the length of the lines examined, counting a line each time it
+    /// is, the containers visited for each, and the length of the lines read for definitions,
+    /// counting a line each time a definition's scan reads it.
+    #[cfg(test)]
+    examined: core::cell::Cell<usize>,
+}
+
+impl State {
+    /// The state before the first line of a document, recording an outline when `record`.
+    fn new(blocks: Blocks, record: bool) -> Self {
+        Self {
+            blocks,
+            open: vec![0],
+            // The first block is clean: no line precedes it.
+            recorder: record.then(|| Recorder {
+                clean: true,
+                ..Recorder::default()
+            }),
+            ..Self::default()
+        }
+    }
+}
+
+/// Where preparation goes after a block or line.
+#[must_use]
+enum Next {
+    /// To the line at the index.
+    Line(usize),
+    /// Nowhere yet: it suspended before a line that a partial source does not have yet, and
+    /// resumes where `State::resume` says.
+    Suspended,
+}
+
+/// Where preparation starts, or resumes after suspending, with the state that the rest of the
+/// work reads: the head of a loop over lines, before that iteration changed anything, or, for
+/// `Leaf`, partway through a line, after the changes that it and the lines before it decide on
+/// their own. No line at or after the source position it holds has been needed, and no later line
+/// can alter what was changed before it, so preparing a longer source from here makes the
+/// decisions an uninterrupted preparation of that source makes.
+#[derive(Clone, Copy, Default)]
+enum Resume {
+    /// The start of the document, where frontmatter may open.
+    #[default]
+    Start,
+    /// Frontmatter opened with `fence`, whose closing fence is sought from the line at `at`.
+    Frontmatter { fence: CodeFence, at: usize },
+    /// The line at the index, which starts no block yet.
+    Line(usize),
+    /// The line at `start`, after its containers and their markers, whose text at `at`, after
+    /// indentation from `indent`, starts a paragraph or heads a table, as the next line decides.
+    Leaf {
+        start: usize,
+        at: usize,
+        indent: usize,
+    },
+    /// The open `paragraph`, which may start with definitions (`Builder::paragraph`), before
+    /// the line at `next`.
+    Paragraph {
+        paragraph: usize,
+        definitions: Option<(usize, usize)>,
+        next: usize,
+    },
+    /// The open HTML block of `kind`, waiting for the end condition of `awaited`, before the line
+    /// at `next`, or before the blank lines from it, whose reading resumes at `blank`
+    /// (`Builder::html_lines`).
+    Html {
+        kind: html::Html,
+        awaited: html::Html,
+        next: usize,
+        blank: Option<usize>,
+    },
+    /// The open fenced code block `code`, before the line at `at`.
+    Fenced {
+        code: usize,
+        indent: usize,
+        marker: u8,
+        length: usize,
+        at: usize,
+    },
+    /// The open indented code block, before the line at `next`, whose last line that is not
+    /// blank is the fragment `last_content`, ending at `end`.
+    Indented {
+        last_content: usize,
+        end: usize,
+        next: usize,
+    },
+    /// The open table, with a body when `body`, before the row at `at`.
+    Table { body: bool, at: usize },
+}
+
+/// Whether an HTML block continues over blank lines (`Builder::html_continuation`).
+enum Continuation {
+    /// It continues to the line at the index, which starts HTML of the kind.
+    Continues(usize, html::Html),
+    /// It ends before the blank lines.
+    Ends,
+    /// A partial source ends with blank lines, before the index.
+    Waits(usize),
 }
 
 /// Outline state, maintained only when preparing for incremental parsing.
@@ -114,9 +228,12 @@ struct Recorder {
     line: usize,
     clean: bool,
     interrupted: bool,
-    /// Whether an HTML block of kind 6 or 7 ended before blank lines that end the source, which
-    /// a line appended later can continue it over (`html_continuation`), so they settle nothing.
-    pending: bool,
+}
+
+/// Block preparation of a document whose source arrives in complete lines, kept between
+/// calls so that it resumes where the previous call stopped rather than starting again.
+pub(crate) struct Preparation {
+    state: State,
 }
 
 /// A document-level block and the line where its preparation began.
@@ -126,7 +243,8 @@ pub(crate) struct TopLevel {
     pub node: usize,
     /// The start of the physical line whose preparation created the block.
     pub line: usize,
-    /// The end of the block's source extent.
+    /// The end of the block's source extent, once it has closed and is delivered
+    /// (`Preparation::delivery`).
     pub end: usize,
     /// Whether no state from earlier lines influenced the preparation of this line, and no earlier block's lookahead can reinterpret it. Every earlier block is then closed, and preparing the source from `line` with only the earlier definitions reproduces this block and everything after it.
     pub clean: bool,
@@ -138,6 +256,8 @@ pub(crate) struct Outline {
     pub blocks: Vec<TopLevel>,
     /// Whether every block closed on the prepared lines, so no later line can extend or reinterpret them: the last line was blank and closed every container, or a clean document-level ATX heading, thematic break or closed fence ended it.
     pub closed: bool,
+    /// The index of the last clean block.
+    last_clean: Option<usize>,
 }
 
 impl Blocks {
@@ -170,9 +290,7 @@ impl Blocks {
             )
     }
     pub fn parse<'a>(source: &'a str, options: &'a ParseOptions) -> (Self, Definitions<'a>) {
-        let (blocks, definitions, _) =
-            Self::prepare(source, 0, options, Definitions::default(), false);
-        (blocks, definitions)
+        Self::parse_seeded(source, options, Definitions::default())
     }
 
     /// Prepare `source` with `seed` holding the definitions of another document, which precede
@@ -182,102 +300,331 @@ impl Blocks {
         options: &'a ParseOptions,
         seed: Definitions<'a>,
     ) -> (Self, Definitions<'a>) {
-        let (blocks, definitions, _) = Self::prepare(source, 0, options, seed, false);
-        (blocks, definitions)
-    }
-
-    /// Prepare `source[start..]`, where `start` is the line of a clean document-level block, with `seed` holding the definitions authored before it. Node offsets remain relative to the whole source.
-    pub fn parse_from<'a>(
-        source: &'a str,
-        start: usize,
-        options: &'a ParseOptions,
-        seed: Definitions<'a>,
-    ) -> (Self, Definitions<'a>, Outline) {
-        let (blocks, definitions, outline) = Self::prepare(source, start, options, seed, true);
-        (
-            blocks,
-            definitions,
-            outline.expect("recorded preparation returns an outline"),
-        )
-    }
-
-    fn prepare<'a>(
-        source: &'a str,
-        start: usize,
-        options: &'a ParseOptions,
-        seed: Definitions<'a>,
-        record: bool,
-    ) -> (Self, Definitions<'a>, Option<Outline>) {
         let mut builder = Builder {
             source,
             options,
-            blocks: Self {
-                nodes: Vec::with_capacity(source.len() / 64 + 1),
-                codes: Vec::new(),
-            },
-            open: vec![0],
-            current: 0,
-            blank: false,
-            empty_item: None,
+            partial: false,
+            last_line: usize::MAX,
             definitions: seed,
-            alignments: Vec::new(),
-            lines: Vec::new(),
-            table_header: false,
-            recorder: record.then(|| Recorder {
-                line: start,
-                clean: true,
-                ..Recorder::default()
-            }),
+            state: State::new(Self::root(source.len() / 64 + 1), false),
         };
-        builder.blocks.nodes.push(Node {
-            start,
-            end: source.len(),
+        builder.run();
+        (builder.state.blocks, builder.definitions)
+    }
+
+    /// Blocks with only the document root, and room for `capacity` nodes.
+    fn root(capacity: usize) -> Self {
+        let mut nodes = Vec::with_capacity(capacity);
+        nodes.push(Node {
+            start: 0,
+            end: 0,
             child: 0,
             next: 0,
             parent: 0,
             body: Body::Root,
         });
-        let mut index = start;
-        if start == 0 {
-            index = usize::from(source.starts_with('\u{feff}')) * 3;
-            if options.frontmatter {
-                if let Some((end, next)) = frontmatter::scan(source.as_bytes(), index) {
-                    builder.append(index, end, Body::Opaque);
-                    index = next;
-                }
-            }
+        Self {
+            nodes,
+            codes: Vec::new(),
         }
-        while index < source.len() {
-            index = builder.block(index);
+    }
+}
+
+impl Preparation {
+    /// Preparation of an empty document.
+    pub fn new() -> Self {
+        Self {
+            state: State::new(Blocks::root(0), true),
         }
-        while builder.open.len() > 1 {
-            builder.pop(index);
-        }
-        builder.definitions.finish();
-        let nodes = &builder.blocks.nodes;
-        let outline = builder.recorder.map(|recorder| {
-            let mut outline = recorder.outline;
-            for block in &mut outline.blocks {
-                block.end = nodes[block.node].end;
-            }
-            outline
-        });
-        (builder.blocks, builder.definitions, outline)
     }
 
-    /// Whether the complete lines of `source` begin frontmatter that has not yet closed. Its opening fence would otherwise prepare as ordinary blocks that the closing fence later reinterprets.
-    pub fn frontmatter_pending(source: &str, options: &ParseOptions) -> bool {
-        let bytes = source.as_bytes();
-        let start = usize::from(source.starts_with('\u{feff}')) * 3;
-        options.frontmatter && frontmatter::pending(bytes, start)
+    /// Prepare `source`, which extends the source of every earlier call, from where the last call
+    /// stopped, with `definitions` holding the definitions authored before it. When `partial`,
+    /// the document may continue after `source`, which ends with a complete line, and
+    /// preparation stops before the first decision that needs a later line. Otherwise `source`
+    /// is the whole document, whose preparation completes. Returns the definitions authored in
+    /// the prepared lines after those given.
+    pub fn advance<'a>(
+        &mut self,
+        source: &'a str,
+        options: &'a ParseOptions,
+        definitions: Definitions<'a>,
+        partial: bool,
+    ) -> Definitions<'a> {
+        let mut builder = Builder {
+            source,
+            options,
+            partial,
+            last_line: if partial {
+                last_line(source.as_bytes())
+            } else {
+                usize::MAX
+            },
+            definitions,
+            state: core::mem::take(&mut self.state),
+        };
+        builder.run();
+        self.state = builder.state;
+        builder.definitions
+    }
+
+    fn recorder(&self) -> &Recorder {
+        self.state
+            .recorder
+            .as_ref()
+            .expect("incremental preparation records an outline")
+    }
+
+    /// The last document-level block that no appended line can change, if any: every block when
+    /// the prepared lines ended closed, and otherwise the block before the last clean one, which
+    /// may be the block that the line where preparation waits begins.
+    pub fn settled(&self) -> Option<usize> {
+        let recorder = self.recorder();
+        let outline = &recorder.outline;
+        if outline.closed {
+            return outline.blocks.len().checked_sub(1);
+        }
+        let clean = if matches!(self.state.resume, Resume::Leaf { .. })
+            && self.state.open.len() == 1
+            && recorder.clean
+        {
+            Some(outline.blocks.len())
+        } else {
+            outline.last_clean
+        };
+        clean?.checked_sub(1)
+    }
+
+    /// Move the prepared blocks out, to deliver their events, with the document-level blocks,
+    /// whose ends are final from `from` through `until`, or to the last block, which must have
+    /// closed.
+    pub fn delivery(&mut self, from: usize, until: Option<usize>) -> (Blocks, &[TopLevel]) {
+        let state = &mut self.state;
+        let blocks = &mut state
+            .recorder
+            .as_mut()
+            .expect("incremental preparation records an outline")
+            .outline
+            .blocks;
+        let until = until.unwrap_or(blocks.len().saturating_sub(1));
+        for block in blocks.iter_mut().take(until + 1).skip(from) {
+            block.end = state.blocks.nodes[block.node].end;
+        }
+        (core::mem::take(&mut state.blocks), blocks)
+    }
+
+    /// Drop the document-level blocks before block `keep`, which have been delivered, when they
+    /// hold at least as many nodes as the blocks from `keep` on, so that the arena holds at most
+    /// twice the nodes of those blocks. Returns how many blocks it dropped, by which the index of
+    /// each later block decreases.
+    pub fn release(&mut self, keep: usize) -> usize {
+        let state = &mut self.state;
+        let outline = &mut state
+            .recorder
+            .as_mut()
+            .expect("incremental preparation records an outline")
+            .outline;
+        // Each document-level block's nodes follow its own, before the next block's.
+        let first = outline.blocks[keep].node;
+        let nodes = &mut state.blocks.nodes;
+        if first - 1 < nodes.len() - first {
+            return 0;
+        }
+        // Codes are recorded in the order of their nodes.
+        let codes = nodes[first..]
+            .iter()
+            .find_map(|node| match node.body {
+                Body::Code(code) => Some(code),
+                _ => None,
+            })
+            .unwrap_or(state.blocks.codes.len());
+        nodes.drain(1..first);
+        state.blocks.codes.drain(..codes);
+        let node = |index: usize| {
+            debug_assert!(
+                index == 0 || index >= first,
+                "only dropped blocks refer to their nodes"
+            );
+            index.saturating_sub(first - 1)
+        };
+        nodes[0].child = 1;
+        for kept in &mut nodes[1..] {
+            kept.child = node(kept.child);
+            kept.next = node(kept.next);
+            kept.parent = node(kept.parent);
+            if let Body::Code(code) = &mut kept.body {
+                *code -= codes;
+            }
+        }
+        for open in &mut state.open {
+            *open = node(*open);
+        }
+        state.current = node(state.current);
+        match &mut state.resume {
+            Resume::Paragraph {
+                paragraph,
+                definitions,
+                ..
+            } => {
+                *paragraph = node(*paragraph);
+                if let Some((before, _)) = definitions {
+                    *before = node(*before);
+                }
+            }
+            Resume::Fenced { code, .. } => *code -= codes,
+            Resume::Indented { last_content, .. } => *last_content = node(*last_content),
+            _ => {}
+        }
+        outline.blocks.drain(..keep);
+        for block in &mut outline.blocks {
+            block.node = node(block.node);
+        }
+        outline.last_clean = outline.last_clean.and_then(|clean| clean.checked_sub(keep));
+        // Give back the room of what was dropped, which costs no more than renumbering what is
+        // left, so that the allocation follows the nodes.
+        shrink(nodes);
+        shrink(&mut state.blocks.codes);
+        shrink(&mut outline.blocks);
+        keep
+    }
+
+    /// Return the prepared blocks after delivering their events.
+    pub fn restore_blocks(&mut self, blocks: Blocks) {
+        self.state.blocks = blocks;
+    }
+
+    /// How many nodes and document-level blocks preparation retains.
+    #[cfg(test)]
+    pub fn retained(&self) -> (usize, usize) {
+        (
+            self.state.blocks.nodes.len(),
+            self.recorder().outline.blocks.len(),
+        )
+    }
+
+    /// The work of preparation so far (`State::examined`).
+    #[cfg(test)]
+    pub fn examined(&self) -> usize {
+        self.state.examined.get()
+    }
+
+    /// Count work outside preparation, such as delivering events, with that of preparation.
+    #[cfg(test)]
+    pub fn count(&self, work: usize) {
+        self.state.examined.set(self.state.examined.get() + work);
+    }
+}
+
+impl Builder<'_> {
+    /// Prepare from where preparation starts or resumes to the end of the source, unless it
+    /// suspends before a line that a partial source does not have yet.
+    fn run(&mut self) {
+        // Expect a node for every 64 bytes, as a whole document does (`Blocks::parse_seeded`).
+        let root = &mut self.state.blocks.nodes[0];
+        let added = self.source.len() - root.end;
+        root.end = self.source.len();
+        self.state.blocks.nodes.reserve(added / 64);
+        let mut next = self.resume();
+        let index = loop {
+            match next {
+                Next::Line(index) if index < self.source.len() => next = self.block(index),
+                Next::Line(index) => break index,
+                Next::Suspended => return,
+            }
+        };
+        if self.partial {
+            self.state.resume = Resume::Line(index);
+            return;
+        }
+        while self.state.open.len() > 1 {
+            self.pop(index);
+        }
+        self.definitions.finish();
+    }
+
+    /// Record where preparation resumes, and stop it.
+    fn suspend(&mut self, resume: Resume) -> Next {
+        self.state.resume = resume;
+        Next::Suspended
+    }
+
+    /// Whether preparation must wait for the line after the one at `at`, which a partial source
+    /// does not have yet.
+    fn waits(&self, at: usize) -> bool {
+        at >= self.last_line
+    }
+
+    /// Continue preparation from where it starts or resumes, returning the next line to prepare.
+    fn resume(&mut self) -> Next {
+        match self.state.resume {
+            Resume::Start => {
+                let index = usize::from(self.source.starts_with('\u{feff}')) * 3;
+                if self.options.frontmatter {
+                    if let Some((fence, first)) = frontmatter::open(self.source.as_bytes(), index) {
+                        return self.frontmatter(fence, first);
+                    }
+                }
+                Next::Line(index)
+            }
+            Resume::Frontmatter { fence, at } => self.frontmatter(fence, at),
+            Resume::Line(index) => Next::Line(index),
+            Resume::Leaf { start, at, indent } => self.leaf(start, at, indent),
+            Resume::Paragraph {
+                paragraph,
+                definitions,
+                next,
+            } => self.paragraph_lines(paragraph, definitions, next),
+            Resume::Html {
+                kind,
+                awaited,
+                next,
+                blank,
+            } => self.html_lines(kind, awaited, next, blank),
+            Resume::Fenced {
+                code,
+                indent,
+                marker,
+                length,
+                at,
+            } => self.fenced_lines(code, indent, marker, length, at),
+            Resume::Indented {
+                last_content,
+                end,
+                next,
+            } => self.indented_lines(last_content, end, next),
+            Resume::Table { body, at } => self.table_rows(body, at),
+        }
+    }
+
+    /// Read the frontmatter opened with `fence`, seeking its closing fence from the line at
+    /// `at`. Without one, the document has no frontmatter, and its first line starts a block.
+    fn frontmatter(&mut self, fence: CodeFence, at: usize) -> Next {
+        let bytes = self.source.as_bytes();
+        let start = usize::from(self.source.starts_with('\u{feff}')) * 3;
+        let close = frontmatter::close(bytes, fence, at);
+        #[cfg(test)]
+        self.state
+            .examined
+            .set(self.state.examined.get() + close.map_or(bytes.len(), |(_, next)| next) - at);
+        if let Some((end, next)) = close {
+            self.append(start, end, Body::Opaque);
+            return Next::Line(next);
+        }
+        if self.partial {
+            return self.suspend(Resume::Frontmatter {
+                fence,
+                at: bytes.len(),
+            });
+        }
+        Next::Line(start)
     }
 }
 
 impl Builder<'_> {
     fn append(&mut self, start: usize, end: usize, body: Body) -> usize {
-        let parent = *self.open.last().unwrap();
-        let index = self.blocks.nodes.len();
-        self.blocks.nodes.push(Node {
+        let parent = *self.state.open.last().unwrap();
+        let index = self.state.blocks.nodes.len();
+        self.state.blocks.nodes.push(Node {
             start,
             end,
             body,
@@ -286,7 +633,10 @@ impl Builder<'_> {
             next: 0,
         });
         if parent == 0 {
-            if let Some(recorder) = &mut self.recorder {
+            if let Some(recorder) = &mut self.state.recorder {
+                if recorder.clean {
+                    recorder.outline.last_clean = Some(recorder.outline.blocks.len());
+                }
                 recorder.outline.blocks.push(TopLevel {
                     node: index,
                     line: recorder.line,
@@ -295,34 +645,40 @@ impl Builder<'_> {
                 });
             }
         }
-        if self.current == 0 {
-            self.blocks.nodes[parent].child = index;
+        if self.state.current == 0 {
+            self.state.blocks.nodes[parent].child = index;
         } else {
-            self.blocks.nodes[self.current].next = index;
+            self.state.blocks.nodes[self.state.current].next = index;
         }
-        self.current = index;
+        self.state.current = index;
         index
     }
     fn push(&mut self) {
-        self.open.push(self.current);
-        self.current = 0;
+        self.state.open.push(self.state.current);
+        self.state.current = 0;
     }
     fn pop(&mut self, end: usize) {
-        let index = self.open.pop().unwrap();
-        self.blocks.nodes[index].end = end;
-        self.current = index;
+        let index = self.state.open.pop().unwrap();
+        self.state.blocks.nodes[index].end = end;
+        self.state.current = index;
         if matches!(
-            self.blocks.nodes[index].body,
+            self.state.blocks.nodes[index].body,
             Body::List { tight: true, .. }
         ) {
-            self.empty_item = None;
+            self.state.empty_item = None;
         }
     }
     fn containers(&self, line: &mut LineStart<'_>) -> usize {
+        #[cfg(test)]
+        self.state
+            .examined
+            .set(self.state.examined.get() + line.line_length());
         // The document root is always open and never consumes a line prefix.
         let mut count = 1;
-        for &index in &self.open[1..] {
-            let indent = match self.blocks.nodes[index].body {
+        for &index in &self.state.open[1..] {
+            #[cfg(test)]
+            self.state.examined.set(self.state.examined.get() + 1);
+            let indent = match self.state.blocks.nodes[index].body {
                 Body::Quote => {
                     let save = line.clone();
                     line.scan_space(3);
@@ -350,10 +706,10 @@ impl Builder<'_> {
         count
     }
     fn finish_empty(&mut self) {
-        if let Some(end) = self.empty_item.take() {
-            if self.blank
+        if let Some(end) = self.state.empty_item.take() {
+            if self.state.blank
                 && matches!(
-                    self.blocks.nodes[*self.open.last().unwrap()].body,
+                    self.state.blocks.nodes[*self.state.open.last().unwrap()].body,
                     Body::Item(_)
                 )
             {
@@ -364,34 +720,34 @@ impl Builder<'_> {
     fn finish_list(&mut self, end: usize) {
         self.finish_empty();
         if matches!(
-            self.blocks.nodes[*self.open.last().unwrap()].body,
+            self.state.blocks.nodes[*self.state.open.last().unwrap()].body,
             Body::List { .. }
         ) {
             self.pop(end);
         }
-        if self.blank {
-            if self.open.len() > 1 {
-                let grandparent = self.open[self.open.len() - 2];
-                if let Body::List { tight, .. } = &mut self.blocks.nodes[grandparent].body {
+        if self.state.blank {
+            if self.state.open.len() > 1 {
+                let grandparent = self.state.open[self.state.open.len() - 2];
+                if let Body::List { tight, .. } = &mut self.state.blocks.nodes[grandparent].body {
                     *tight = false;
                 }
             }
-            self.blank = false;
+            self.state.blank = false;
         }
     }
     fn list(&mut self, start: usize, marker: u8, number: u64, line_start: usize) {
         self.finish_empty();
-        let parent = *self.open.last().unwrap();
+        let parent = *self.state.open.last().unwrap();
         if let Body::List {
             marker: previous,
             tight,
             ..
-        } = &mut self.blocks.nodes[parent].body
+        } = &mut self.state.blocks.nodes[parent].body
         {
             if *previous == marker {
-                if self.blank {
+                if self.state.blank {
                     *tight = false;
-                    self.blank = false;
+                    self.state.blank = false;
                 }
                 return;
             }
@@ -407,18 +763,18 @@ impl Builder<'_> {
             },
         );
         self.push();
-        self.blank = false;
+        self.state.blank = false;
     }
     fn fragment(&mut self, start: usize, end: usize, spaces: usize) {
         if start < end || spaces > 0 {
             self.append(start, end, Body::Fragment(spaces));
         }
     }
-    fn block(&mut self, start: usize) -> usize {
+    fn block(&mut self, start: usize) -> Next {
         let bytes = self.source.as_bytes();
         let mut line = LineStart::new(&bytes[start..]);
-        let header = core::mem::take(&mut self.table_header);
-        if let Some(recorder) = &mut self.recorder {
+        let header = core::mem::take(&mut self.state.table_header);
+        if let Some(recorder) = &mut self.state.recorder {
             recorder.line = start;
             // A line that interrupted a paragraph was classified before the following line, which can still make it a table header.
             recorder.clean = !header && !core::mem::take(&mut recorder.interrupted);
@@ -427,9 +783,9 @@ impl Builder<'_> {
         let mut continued = self.containers(&mut line);
         // The paragraph before found that this line would continue it, lazily or not.
         if header {
-            continued = self.open.len();
+            continued = self.state.open.len();
         }
-        while self.open.len() > continued {
+        while self.state.open.len() > continued {
             self.pop(start);
         }
         // Where the line starts after its containers, and the columns of a tab they took only
@@ -454,7 +810,7 @@ impl Builder<'_> {
                     self.append(at, content, Body::Footnote(index));
                     self.push();
                     if let Some(length) = scan_blank_line(&bytes[content..]) {
-                        return content + length;
+                        return Next::Line(content + length);
                     }
                     continue;
                 }
@@ -471,8 +827,8 @@ impl Builder<'_> {
                 self.append(definition_start, content, Body::Item(width));
                 self.push();
                 if let Some(length) = scan_blank_line(&bytes[content..]) {
-                    self.empty_item = Some(content + length);
-                    return content + length;
+                    self.state.empty_item = Some(content + length);
+                    return Next::Line(content + length);
                 }
             } else if line.scan_blockquote_marker() {
                 self.finish_list(start);
@@ -485,19 +841,19 @@ impl Builder<'_> {
         };
         let at = start + line.bytes_scanned();
         if let Some(length) = scan_blank_line(&bytes[at..]) {
-            if let Some(recorder) = &mut self.recorder {
-                recorder.outline.closed = self.open.len() == 1 && !recorder.pending;
+            if let Some(recorder) = &mut self.state.recorder {
+                recorder.outline.closed = self.state.open.len() == 1;
             }
-            let parent = *self.open.last().unwrap();
-            match &mut self.blocks.nodes[parent].body {
+            let parent = *self.state.open.last().unwrap();
+            match &mut self.state.blocks.nodes[parent].body {
                 Body::Quote => {}
-                Body::Item(indent) if self.empty_item.is_some() => {
+                Body::Item(indent) if self.state.empty_item.is_some() => {
                     *indent = 0;
-                    self.blank = true;
+                    self.state.blank = true;
                 }
-                _ => self.blank = true,
+                _ => self.state.blank = true,
             }
-            return at + length;
+            return Next::Line(at + length);
         }
         if indent == 4 {
             self.finish_list(start);
@@ -519,7 +875,7 @@ impl Builder<'_> {
                     self.finish_list(start);
                     self.append(at, at + length, Body::Rule);
                     self.settle();
-                    return at + length;
+                    return Next::Line(at + length);
                 }
             }
             b'#' => {
@@ -527,24 +883,35 @@ impl Builder<'_> {
                     self.finish_list(start);
                     let end = self.heading(at, level);
                     self.settle();
-                    return end;
+                    return Next::Line(end);
                 }
             }
             b'`' | b'~' => {
                 if let Some((length, marker)) = scan_code_fence(&bytes[at..]) {
                     self.finish_list(start);
-                    return self.fenced_block(at, indent, marker, length);
+                    return self.fenced(at, indent, marker, length);
                 }
             }
             _ => {}
         }
+        // Closing a list first leaves the containers that the next line continues as they are
+        // for whether the line heads a table: a list continues every line, and so does an empty
+        // item after a blank line, whose indent is then zero.
+        self.finish_list(start);
+        self.leaf(start, at, definition_start)
+    }
+    /// Start the table that the line at `start` heads, or the paragraph whose text starts at
+    /// `at`, after indentation from `indent`.
+    fn leaf(&mut self, start: usize, at: usize, indent: usize) -> Next {
         if self.options.table {
-            if let Some(delimiter_end) = self.table_head(definition_start) {
-                self.finish_list(start);
-                return self.table(definition_start, delimiter_end);
+            if self.waits(start) {
+                return self.suspend(Resume::Leaf { start, at, indent });
+            }
+            if let Some(delimiter_end) = self.table_head(indent) {
+                return self.table(indent, delimiter_end);
             }
         }
-        self.paragraph(at, start, definition_start)
+        self.paragraph(at, indent)
     }
     fn interrupts(&self, bytes: &[u8], current_container: bool) -> bool {
         interrupts(self.options, bytes, current_container)
@@ -553,38 +920,64 @@ impl Builder<'_> {
     /// starts at `indent`. A paragraph that starts with `[` may start with link reference
     /// definitions, which are read from the front of its text when it closes, or when an underline
     /// would make it a heading, as in `CommonMark`: its lines are judged as paragraph lines first.
-    fn paragraph(&mut self, start: usize, line_start: usize, indent: usize) -> usize {
-        self.finish_list(line_start);
+    fn paragraph(&mut self, start: usize, indent: usize) -> Next {
         let bytes = self.source.as_bytes();
-        let mut definitions = (bytes[start] == b'[').then_some((self.current, indent));
-        let mut paragraph = self.append(start, start, Body::Paragraph);
+        let definitions = (bytes[start] == b'[').then_some((self.state.current, indent));
+        let paragraph = self.append(start, start, Body::Paragraph);
         self.push();
-        let mut at = start;
-        // The columns of a tab that a container prefix only partly consumed, before `at`.
-        let mut spaces = 0;
+        let next = start + scan_nextline(&bytes[start..]);
+        self.fragment(start, next, 0);
+        self.paragraph_lines(paragraph, definitions, next)
+    }
+    /// Continue `paragraph`, whose lines end before the line at `next`, while lines continue it.
+    /// When `definitions` holds its previous sibling and the start of its indentation, it may
+    /// start with definitions (`paragraph`).
+    fn paragraph_lines(
+        &mut self,
+        mut paragraph: usize,
+        mut definitions: Option<(usize, usize)>,
+        mut next: usize,
+    ) -> Next {
+        let bytes = self.source.as_bytes();
         loop {
-            let next = at + scan_nextline(&bytes[at..]);
-            self.fragment(at, next, spaces);
+            if self.partial && next == bytes.len() {
+                return self.suspend(Resume::Paragraph {
+                    paragraph,
+                    definitions,
+                    next,
+                });
+            }
             let mut line = LineStart::new(&bytes[next..]);
-            let continued = self.containers(&mut line) == self.open.len();
+            let continued = self.containers(&mut line) == self.state.open.len();
             let content_start = next + line.bytes_scanned();
-            spaces = line.remaining_space();
+            // The columns of a tab that a container prefix only partly consumed, before the text.
+            let spaces = line.remaining_space();
             let indented = line.scan_space(4);
             line.scan_all_space();
             if line.is_at_eol() {
                 self.close_paragraph(paragraph, definitions, next);
-                return next;
+                return Next::Line(next);
             }
             if !indented {
                 let content = next + line.bytes_scanned();
                 if matches!(bytes.get(content), Some(b'=' | b'-')) && continued {
                     if let Some((length, level)) = scan_setext_heading(&bytes[content..]) {
-                        if let Some((before, indent)) = definitions.take() {
+                        if let Some((before, indent)) = definitions {
+                            // Without text after its definitions, the line after the underline
+                            // decides whether it heads a table.
+                            if self.options.table && self.waits(next) {
+                                return self.suspend(Resume::Paragraph {
+                                    paragraph,
+                                    definitions,
+                                    next,
+                                });
+                            }
+                            definitions = None;
                             if let Some(rest) = self.definitions(paragraph, before, indent) {
                                 paragraph = rest;
                             } else {
                                 // With no text left, the underline is not one: it heads a table or starts the paragraph's text.
-                                if let Some(recorder) = &mut self.recorder {
+                                if let Some(recorder) = &mut self.state.recorder {
                                     recorder.line = next;
                                     recorder.clean = false;
                                 }
@@ -596,15 +989,15 @@ impl Builder<'_> {
                                 }
                                 paragraph = self.append(content, content, Body::Paragraph);
                                 self.push();
-                                at = content;
-                                spaces = 0;
+                                next = content + scan_nextline(&bytes[content..]);
+                                self.fragment(content, next, 0);
                                 continue;
                             }
                         }
                         self.trim_fragment();
-                        self.blocks.nodes[paragraph].body = Body::Heading(level);
+                        self.state.blocks.nodes[paragraph].body = Body::Heading(level);
                         self.pop(content + length);
-                        return content + length;
+                        return Next::Line(content + length);
                     }
                 }
                 if self.interrupts(&bytes[content..], continued)
@@ -617,20 +1010,31 @@ impl Builder<'_> {
                         )
                         .is_some()
                 {
-                    if let Some(recorder) = &mut self.recorder {
+                    if let Some(recorder) = &mut self.state.recorder {
                         recorder.interrupted = true;
                     }
                     self.close_paragraph(paragraph, definitions, next);
-                    return next;
+                    return Next::Line(next);
                 }
                 // As in cmark-gfm, a delimiter row only claims a line that would otherwise continue the paragraph.
-                if self.options.table && self.table_delimiter(content_start).is_some() {
-                    self.table_header = true;
-                    self.close_paragraph(paragraph, definitions, next);
-                    return next;
+                if self.options.table {
+                    if self.waits(next) {
+                        return self.suspend(Resume::Paragraph {
+                            paragraph,
+                            definitions,
+                            next,
+                        });
+                    }
+                    if self.table_delimiter(content_start).is_some() {
+                        self.state.table_header = true;
+                        self.close_paragraph(paragraph, definitions, next);
+                        return Next::Line(next);
+                    }
                 }
             }
-            at = content_start;
+            let end = content_start + scan_nextline(&bytes[content_start..]);
+            self.fragment(content_start, end, spaces);
+            next = end;
         }
     }
     /// Close `paragraph` before the line at `next`, after reading the definitions it starts with
@@ -658,14 +1062,18 @@ impl Builder<'_> {
     fn definitions(&mut self, paragraph: usize, before: usize, indent: usize) -> Option<usize> {
         let source = self.source;
         let bytes = source.as_bytes();
-        let mut lines = core::mem::take(&mut self.lines);
+        let mut lines = core::mem::take(&mut self.state.lines);
         lines.clear();
-        lines.extend(self.blocks.nodes[paragraph + 1..].iter().map(|node| {
+        lines.extend(self.state.blocks.nodes[paragraph + 1..].iter().map(|node| {
             let Body::Fragment(spaces) = node.body else {
                 unreachable!("a paragraph holds only fragments")
             };
             (node.start..node.end, spaces)
         }));
+        #[cfg(test)]
+        self.state.examined.set(
+            self.state.examined.get() + lines.iter().map(|(range, _)| range.len()).sum::<usize>(),
+        );
         let mut first = 0;
         let mut found = Vec::new();
         while first < lines.len() {
@@ -678,7 +1086,15 @@ impl Builder<'_> {
             if bytes.get(text) != Some(&b'[') {
                 break;
             }
-            let Some(metadata) = definition::scan(source, lines[first..].iter().cloned()) else {
+            let remaining = lines[first..].iter().cloned();
+            // Count each line that the definition's scan reads, including its lookahead.
+            #[cfg(test)]
+            let remaining = remaining.inspect(|(range, _)| {
+                self.state
+                    .examined
+                    .set(self.state.examined.get() + range.len());
+            });
+            let Some(metadata) = definition::scan(source, remaining) else {
                 break;
             };
             let start = if first == 0 {
@@ -693,15 +1109,15 @@ impl Builder<'_> {
             found.push((start, line, metadata));
         }
         if found.is_empty() {
-            self.lines = lines;
+            self.state.lines = lines;
             return Some(paragraph);
         }
         // Rebuild the blocks from the paragraph's place: its first block keeps the paragraph's outline entry.
-        self.blocks.nodes.truncate(paragraph);
-        self.open.pop();
-        self.current = before;
+        self.state.blocks.nodes.truncate(paragraph);
+        self.state.open.pop();
+        self.state.current = before;
         let mut first_line = None;
-        if let Some(recorder) = &mut self.recorder {
+        if let Some(recorder) = &mut self.state.recorder {
             if let Some(block) = recorder
                 .outline
                 .blocks
@@ -737,12 +1153,12 @@ impl Builder<'_> {
             }
             paragraph
         });
-        self.lines = lines;
+        self.state.lines = lines;
         rest
     }
     /// Set the outline line of the next document-level block that rebuilding a paragraph appends: the paragraph's own for its first block, and otherwise that of `line`, after the first, which is not clean.
     fn record(&mut self, first: bool, paragraph: Option<(usize, bool)>, line: usize) {
-        if let Some(recorder) = &mut self.recorder {
+        if let Some(recorder) = &mut self.state.recorder {
             match paragraph {
                 Some((start, clean)) if first => {
                     recorder.line = start;
@@ -756,7 +1172,7 @@ impl Builder<'_> {
         }
     }
     fn trim_fragment(&mut self) {
-        let node = &mut self.blocks.nodes[self.current];
+        let node = &mut self.state.blocks.nodes[self.state.current];
         while node.end > node.start
             && matches!(
                 self.source.as_bytes()[node.end - 1],
@@ -771,7 +1187,7 @@ impl Builder<'_> {
         let bytes = self.source.as_bytes();
         let next = start + scan_nextline(&bytes[start..]);
         let mut line = LineStart::new(&bytes[next..]);
-        if self.containers(&mut line) != self.open.len() || line.scan_space(4) {
+        if self.containers(&mut line) != self.state.open.len() || line.scan_space(4) {
             return None;
         }
         let at = next + line.bytes_scanned();
@@ -790,9 +1206,9 @@ impl Builder<'_> {
     }
     fn table_head(&mut self, start: usize) -> Option<usize> {
         let (end, delimiter) = self.table_delimiter(start)?;
-        self.alignments.clear();
+        self.state.alignments.clear();
         for (_, content) in table::Cells::new(self.source.as_bytes(), delimiter) {
-            self.alignments.push(
+            self.state.alignments.push(
                 table::alignment(&self.source.as_bytes()[content])
                     .expect("delimiter alignment was validated"),
             );
@@ -805,13 +1221,13 @@ impl Builder<'_> {
         self.append(start, next, Body::TableRow);
         self.push();
         let mut cells = table::Cells::new(bytes, start..end);
-        for index in 0..self.alignments.len() {
+        for index in 0..self.state.alignments.len() {
             let (span, content) = cells.next().unwrap_or((end..end, end..end));
             self.append(
                 span.start,
                 span.end,
                 Body::TableCell {
-                    alignment: self.alignments[index],
+                    alignment: self.state.alignments[index],
                     header,
                 },
             );
@@ -821,7 +1237,7 @@ impl Builder<'_> {
         }
         self.pop(next);
     }
-    fn table(&mut self, start: usize, delimiter_end: usize) -> usize {
+    fn table(&mut self, start: usize, delimiter_end: usize) -> Next {
         let bytes = self.source.as_bytes();
         let header_end = start + scan_nextline(&bytes[start..]);
         self.append(start, delimiter_end, Body::Table);
@@ -830,11 +1246,20 @@ impl Builder<'_> {
         self.push();
         self.table_row(start, header_end, true);
         self.pop(delimiter_end);
-        let mut at = delimiter_end;
-        let mut body = false;
-        while at < bytes.len() {
+        self.table_rows(false, delimiter_end)
+    }
+    /// Continue the open table, with a body when `body`, with the rows from `at`.
+    fn table_rows(&mut self, mut body: bool, mut at: usize) -> Next {
+        let bytes = self.source.as_bytes();
+        loop {
+            if at == bytes.len() {
+                if self.partial {
+                    return self.suspend(Resume::Table { body, at });
+                }
+                break;
+            }
             let mut line = LineStart::new(&bytes[at..]);
-            if self.containers(&mut line) != self.open.len() {
+            if self.containers(&mut line) != self.state.open.len() {
                 break;
             }
             let row = at + line.bytes_scanned();
@@ -862,87 +1287,165 @@ impl Builder<'_> {
             self.pop(at);
         }
         self.pop(at);
-        at
+        Next::Line(at)
     }
     /// Read the HTML block of `kind` whose first line starts at `start`, a tab that its
     /// containers took part of when `spaces`, the columns of that tab left for the block.
-    fn html(&mut self, start: usize, mut spaces: usize, kind: html::Html) -> usize {
+    fn html(&mut self, start: usize, spaces: usize, kind: html::Html) -> Next {
         self.append(start, start, Body::Html(start));
         self.push();
-        let bytes = self.source.as_bytes();
-        let mut at = start + usize::from(spaces > 0);
         // The kind whose end condition the block waits for: its own, or that of a block of kinds
         // 1–5 that continues a block of kind 6 or 7 over blank lines, until a line closes it.
         let mut awaited = kind;
+        match self.html_line(kind, &mut awaited, start + usize::from(spaces > 0), spaces) {
+            Ok(next) => self.html_lines(kind, awaited, next, None),
+            Err(next) => self.finish_html(next),
+        }
+    }
+    /// Take the line at `at` into the open HTML block of `kind`, which waits for the end condition
+    /// of `awaited`, with `spaces` left of a tab that its containers took part of. Returns the
+    /// end of the line, as an error when the line closes the block.
+    fn html_line(
+        &mut self,
+        kind: html::Html,
+        awaited: &mut html::Html,
+        at: usize,
+        spaces: usize,
+    ) -> Result<usize, usize> {
+        let bytes = self.source.as_bytes();
+        let next = at + scan_nextline(&bytes[at..]);
+        self.fragment(at, next, spaces);
+        if !awaited.closed(&bytes[at..next]) {
+            Ok(next)
+        } else if *awaited != kind {
+            // The block of kinds 1–5 ends, and the block of kind 6 or 7 goes on.
+            *awaited = kind;
+            Ok(next)
+        } else {
+            Err(next)
+        }
+    }
+    /// Continue the open HTML block of `kind`, which waits for the end condition of `awaited`,
+    /// with the lines from `next` that continue it. When `blank` holds where reading resumes in
+    /// a run of blank lines from `next`, which continue the block's containers, the block
+    /// continues over them only if a line after them continues it (`html_continuation`).
+    fn html_lines(
+        &mut self,
+        kind: html::Html,
+        mut awaited: html::Html,
+        mut next: usize,
+        mut blank: Option<usize>,
+    ) -> Next {
+        let bytes = self.source.as_bytes();
         loop {
-            let next = at + scan_nextline(&bytes[at..]);
-            self.fragment(at, next, spaces);
-            let mut closed = awaited.closed(&bytes[at..next]);
-            if closed && awaited != kind {
-                // The block of kinds 1–5 ends, and the block of kind 6 or 7 goes on.
-                awaited = kind;
-                closed = false;
-            }
-            let mut line = LineStart::new(&bytes[next..]);
-            let continued = self.containers(&mut line) == self.open.len();
-            let content = next + line.bytes_scanned();
-            if closed || next == bytes.len() || !continued {
-                return self.finish_html(next);
-            }
-            if awaited.blank_terminated() && scan_blank_line(&bytes[content..]).is_some() {
-                // `ParseOptions::html_block_blank_lines` continues the block over the blank
-                // lines before a line that starts HTML (`html_continuation`).
-                let Some((after, continuing)) = self
-                    .options
-                    .html_block_blank_lines
-                    .then(|| self.html_continuation(next))
-                    .flatten()
-                else {
-                    return self.finish_html(next);
-                };
-                let mut blank = next;
-                while blank < after {
-                    let mut prefix = LineStart::new(&bytes[blank..]);
-                    self.containers(&mut prefix);
-                    let begin = blank + prefix.bytes_scanned();
-                    let end = begin + scan_nextline(&bytes[begin..]);
-                    self.fragment(begin, end, prefix.remaining_space());
-                    blank = end;
-                }
-                line = LineStart::new(&bytes[after..]);
-                self.containers(&mut line);
-                // The line keeps what is left of a tab its containers took part of.
-                at = after + line.bytes_scanned();
-                spaces = line.remaining_space();
-                if !continuing.blank_terminated() {
-                    awaited = continuing;
-                }
+            let taken = if let Some(blank) = blank.take() {
+                self.html_blank_lines(kind, &mut awaited, next, blank)
             } else {
-                // The line keeps what is left of a tab its containers took part of (#274).
-                at = content;
-                spaces = line.remaining_space();
+                if next == bytes.len() {
+                    if self.partial {
+                        return self.suspend(Resume::Html {
+                            kind,
+                            awaited,
+                            next,
+                            blank: None,
+                        });
+                    }
+                    return self.finish_html(next);
+                }
+                let mut line = LineStart::new(&bytes[next..]);
+                if self.containers(&mut line) != self.state.open.len() {
+                    return self.finish_html(next);
+                }
+                let content = next + line.bytes_scanned();
+                if !awaited.blank_terminated() || scan_blank_line(&bytes[content..]).is_none() {
+                    // The line keeps what is left of a tab its containers took part of (#274).
+                    Ok((content, line.remaining_space()))
+                } else if self.options.html_block_blank_lines {
+                    self.html_blank_lines(kind, &mut awaited, next, next)
+                } else {
+                    return self.finish_html(next);
+                }
+            };
+            let (at, spaces) = match taken {
+                Ok(line) => line,
+                Err(index) => return index,
+            };
+            match self.html_line(kind, &mut awaited, at, spaces) {
+                Ok(end) => next = end,
+                Err(end) => return self.finish_html(end),
             }
         }
     }
-    /// Where the line after the blank lines that start at `blank` starts, and the kind of HTML
-    /// block it starts, when an HTML block of kind 6 or 7 before them continues over them to it,
-    /// under `ParseOptions::html_block_blank_lines`: the line continues every container and, after
-    /// all the spaces and tabs at its start, starts an HTML block of kind 6 or 7, or of kinds 1–5
-    /// when they span four columns or more from where its containers end, where it would
-    /// otherwise be indented code (`continuing_html`). A line that starts one of kinds 1–5 with
-    /// less starts its own block, as in `CommonMark`. The block ends before blank lines that the
-    /// end of a container or of the source follows; at the end of the source, the outline is
-    /// left open, as a line appended later decides.
+    /// Continue the open HTML block of `kind`, which waits for the end condition of `awaited`,
+    /// over the blank lines from `next`, reading them from `blank`, under
+    /// `ParseOptions::html_block_blank_lines`, when a line after them continues it
+    /// (`html_continuation`). Returns where that line's content starts in the block and the
+    /// columns left of a tab its containers took part of, or else the index to return from
+    /// preparing the block.
+    fn html_blank_lines(
+        &mut self,
+        kind: html::Html,
+        awaited: &mut html::Html,
+        next: usize,
+        blank: usize,
+    ) -> Result<(usize, usize), Next> {
+        let bytes = self.source.as_bytes();
+        let (after, continuing) = match self.html_continuation(blank) {
+            Continuation::Continues(after, continuing) => (after, continuing),
+            Continuation::Ends => return Err(self.finish_html(next)),
+            Continuation::Waits(blank) => {
+                return Err(self.suspend(Resume::Html {
+                    kind,
+                    awaited: *awaited,
+                    next,
+                    blank: Some(blank),
+                }));
+            }
+        };
+        let mut at = next;
+        while at < after {
+            let mut prefix = LineStart::new(&bytes[at..]);
+            self.containers(&mut prefix);
+            let begin = at + prefix.bytes_scanned();
+            let end = begin + scan_nextline(&bytes[begin..]);
+            self.fragment(begin, end, prefix.remaining_space());
+            at = end;
+        }
+        let mut line = LineStart::new(&bytes[after..]);
+        self.containers(&mut line);
+        if !continuing.blank_terminated() {
+            *awaited = continuing;
+        }
+        // The line keeps what is left of a tab its containers took part of.
+        Ok((after + line.bytes_scanned(), line.remaining_space()))
+    }
+    /// Whether an HTML block of kind 6 or 7 before blank lines continues over them, reading them
+    /// from the blank line at `blank`, under `ParseOptions::html_block_blank_lines`: it continues
+    /// to a line after them that continues every container and, after all the spaces and tabs at
+    /// its start, starts an HTML block of kind 6 or 7, or of kinds 1–5 when they span four
+    /// columns or more from where its containers end, where it would otherwise be indented code
+    /// (`continuing_html`). A line that starts one of kinds 1–5 with less starts its own block,
+    /// as in `CommonMark`. The block ends before blank lines that the end of a container or of
+    /// the document follows; a partial source that ends with them waits for a later line to
+    /// decide.
     // SECURITY: This looks ahead over each run of blank lines after an HTML block of kind 6 or 7.
     // That is not quadratic: a run is scanned here, then as the block's fragments or by the block
-    // parser after the block ends, a constant number of times. Each of those lines also walks the
-    // open containers, which takes time in their depth (#319).
-    fn html_continuation(&mut self, mut blank: usize) -> Option<(usize, html::Html)> {
+    // parser after the block ends, a constant number of times, and a partial source resumes the
+    // scan where it stopped (`Resume::Html`). Each of those lines also walks the open containers,
+    // which takes time in their depth (#319).
+    fn html_continuation(&mut self, mut blank: usize) -> Continuation {
         let bytes = self.source.as_bytes();
         loop {
+            if blank == bytes.len() {
+                return if self.partial {
+                    Continuation::Waits(blank)
+                } else {
+                    Continuation::Ends
+                };
+            }
             let mut prefix = LineStart::new(&bytes[blank..]);
-            if self.containers(&mut prefix) != self.open.len() {
-                return None;
+            if self.containers(&mut prefix) != self.state.open.len() {
+                return Continuation::Ends;
             }
             let content = blank + prefix.bytes_scanned();
             if scan_blank_line(&bytes[content..]).is_none() {
@@ -950,26 +1453,21 @@ impl Builder<'_> {
                 // what is left of a tab they took part of and tabs to their true columns.
                 let wide = prefix.scan_space(4);
                 return continuing_html(&bytes[content..], wide, self.options.html_tag_namespaces)
-                    .map(|kind| (blank, kind));
+                    .map_or(Continuation::Ends, |kind| {
+                        Continuation::Continues(blank, kind)
+                    });
             }
-            let end = content + scan_nextline(&bytes[content..]);
-            if end == bytes.len() {
-                if let Some(recorder) = &mut self.recorder {
-                    recorder.pending = true;
-                }
-                return None;
-            }
-            blank = end;
+            blank = content + scan_nextline(&bytes[content..]);
         }
     }
-    fn finish_html(&mut self, next: usize) -> usize {
-        let last = &mut self.blocks.nodes[self.current];
+    fn finish_html(&mut self, next: usize) -> Next {
+        let last = &mut self.state.blocks.nodes[self.state.current];
         let bytes = self.source.as_bytes();
         last.end = terminal_ending_start(bytes, last.end);
         let end = last.end;
         self.pop(next);
-        self.blocks.nodes[self.current].body = Body::Html(end);
-        next
+        self.state.blocks.nodes[self.state.current].body = Body::Html(end);
+        Next::Line(next)
     }
     fn heading(&mut self, start: usize, level: u8) -> usize {
         let bytes = self.source.as_bytes();
@@ -998,28 +1496,15 @@ impl Builder<'_> {
     }
     /// Record that a clean document-level block closed on its own lines. Later lines are prepared as if the document began after it.
     fn settle(&mut self) {
-        if let Some(recorder) = &mut self.recorder {
-            recorder.outline.closed = recorder.clean && self.open.len() == 1;
+        if let Some(recorder) = &mut self.state.recorder {
+            recorder.outline.closed = recorder.clean && self.state.open.len() == 1;
         }
     }
-    fn fenced_block(&mut self, start: usize, indent: usize, marker: u8, length: usize) -> usize {
-        let end = self.fenced(start, indent, marker, length);
-        if !self
-            .blocks
-            .codes
-            .last()
-            .expect("fences record code")
-            .unclosed
-        {
-            self.settle();
-        }
-        end
-    }
-    fn fenced(&mut self, start: usize, indent: usize, marker: u8, length: usize) -> usize {
+    fn fenced(&mut self, start: usize, indent: usize, marker: u8, length: usize) -> Next {
         let bytes = self.source.as_bytes();
         let mut info = start + length;
         info += scan_whitespace_no_nl(&bytes[info..]);
-        let mut at = info + scan_nextline(&bytes[info..]);
+        let at = info + scan_nextline(&bytes[info..]);
         // The info string is the rest of the line, trimmed of spaces and tabs at both edges.
         let mut info_end = info
             + bytes[info..at]
@@ -1029,8 +1514,8 @@ impl Builder<'_> {
         while info_end > info && is_ascii_whitespace_no_nl(bytes[info_end - 1]) {
             info_end -= 1;
         }
-        let code = self.blocks.codes.len();
-        self.blocks.codes.push(Code {
+        let code = self.state.blocks.codes.len();
+        self.state.blocks.codes.push(Code {
             info: info..info_end,
             fence: Some(CodeFence {
                 character: char::from(marker),
@@ -1041,15 +1526,37 @@ impl Builder<'_> {
         });
         self.append(start, start, Body::Code(code));
         self.push();
+        self.fenced_lines(code, indent, marker, length, at)
+    }
+    /// Continue the open fenced code block `code`, opened with `length` of `marker` after
+    /// `indent` columns, with the lines from `at` until its closing fence.
+    fn fenced_lines(
+        &mut self,
+        code: usize,
+        indent: usize,
+        marker: u8,
+        length: usize,
+        mut at: usize,
+    ) -> Next {
+        let bytes = self.source.as_bytes();
         loop {
             if at == bytes.len() {
+                if self.partial {
+                    return self.suspend(Resume::Fenced {
+                        code,
+                        indent,
+                        marker,
+                        length,
+                        at,
+                    });
+                }
                 self.pop(at);
-                return at;
+                return Next::Line(at);
             }
             let mut line = LineStart::new(&bytes[at..]);
-            if self.containers(&mut line) != self.open.len() {
+            if self.containers(&mut line) != self.state.open.len() {
                 self.pop(at);
-                return at;
+                return Next::Line(at);
             }
             line.scan_space(indent);
             let mut closer = line.clone();
@@ -1058,24 +1565,21 @@ impl Builder<'_> {
                 if let Some(length) = scan_closing_code_fence(&bytes[close..], marker, length) {
                     let end = close + length;
                     let next = end + scan_blank_line(&bytes[end..]).unwrap_or(0);
-                    self.blocks.codes[code].unclosed = false;
+                    self.state.blocks.codes[code].unclosed = false;
                     self.pop(next);
-                    return next;
+                    self.settle();
+                    return Next::Line(next);
                 }
             }
             let content = at + line.bytes_scanned();
             let next = content + scan_nextline(&bytes[content..]);
             self.fragment(content, next, line.remaining_space());
             at = next;
-            if at == bytes.len() {
-                self.pop(at);
-                return at;
-            }
         }
     }
-    fn indented(&mut self, start: usize, mut spaces: usize) -> usize {
-        let code = self.blocks.codes.len();
-        self.blocks.codes.push(Code {
+    fn indented(&mut self, start: usize, spaces: usize) -> Next {
+        let code = self.state.blocks.codes.len();
+        self.state.blocks.codes.push(Code {
             info: start..start,
             fence: None,
             unclosed: false,
@@ -1083,36 +1587,62 @@ impl Builder<'_> {
         self.append(start, start, Body::Code(code));
         self.push();
         let bytes = self.source.as_bytes();
-        let mut at = start;
-        let mut last_content = 0;
-        let mut end = start;
-        self.blank = false;
-        loop {
-            let next = at + scan_nextline(&bytes[at..]);
-            self.fragment(at, next, spaces);
-            if !self.blank {
-                last_content = self.current;
-                end = next;
+        self.state.blank = false;
+        let next = start + scan_nextline(&bytes[start..]);
+        // The first line is not blank, so every indented block has a content fragment.
+        self.fragment(start, next, spaces);
+        self.indented_lines(self.state.current, next, next)
+    }
+    /// Continue the open indented code block with the lines from `next` that continue it. Its
+    /// last line that is not blank is the fragment `last_content`, which ends at `end`; the blank
+    /// lines after it are left out of the block when no line follows them in it.
+    fn indented_lines(&mut self, mut last_content: usize, mut end: usize, mut next: usize) -> Next {
+        let bytes = self.source.as_bytes();
+        let at = loop {
+            if self.partial && next == bytes.len() {
+                return self.suspend(Resume::Indented {
+                    last_content,
+                    end,
+                    next,
+                });
             }
             let mut line = LineStart::new(&bytes[next..]);
-            if self.containers(&mut line) != self.open.len()
+            if self.containers(&mut line) != self.state.open.len()
                 || !(line.scan_space(4) || line.is_at_eol())
             {
-                at = next;
-                break;
+                break next;
             }
-            at = next + line.bytes_scanned();
+            let at = next + line.bytes_scanned();
             if at == bytes.len() {
-                break;
+                break at;
             }
-            spaces = line.remaining_space();
-            self.blank = scan_blank_line(&bytes[at..]).is_some();
-        }
-        // The first line is nonblank, so every indented block has a content fragment.
-        self.blocks.nodes[last_content].next = 0;
+            self.state.blank = scan_blank_line(&bytes[at..]).is_some();
+            next = at + scan_nextline(&bytes[at..]);
+            self.fragment(at, next, line.remaining_space());
+            if !self.state.blank {
+                last_content = self.state.current;
+                end = next;
+            }
+        };
+        self.state.blocks.nodes[last_content].next = 0;
         self.pop(end);
-        at
+        Next::Line(at)
     }
+}
+
+/// Shrink the capacity of `vector` to twice its length when it is more than four times that, so
+/// that releasing delivered blocks gives back their room.
+fn shrink<T>(vector: &mut Vec<T>) {
+    if vector.capacity() > 4 * vector.len() {
+        vector.shrink_to(2 * vector.len());
+    }
+}
+
+/// Where the last line of `bytes`, which ends with a line ending, starts.
+fn last_line(bytes: &[u8]) -> usize {
+    let ending = if bytes.ends_with(b"\r\n") { 2 } else { 1 };
+    memchr::memrchr2(b'\r', b'\n', &bytes[..bytes.len().saturating_sub(ending)])
+        .map_or(0, |index| index + 1)
 }
 
 /// The extent of the frontmatter that `source` starts with, after a byte order mark, from its
