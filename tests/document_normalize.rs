@@ -5299,3 +5299,72 @@ fn a_removed_copy_after_a_paragraph_leaves_the_separator_its_list_gives() {
         assert_eq!(rendered(&document), rendered(&parsed), "{source:?}");
     }
 }
+
+/// A definition whose label would read as a footnote definition's is written as a continuation
+/// line of the definition before it, so the two are one block to the writer, and a loose list
+/// whose only item holds them and nothing else is made tight, as it reads back (#281).
+#[test]
+fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
+    let options = base_markdown::MarkdownOptions::default();
+    let loosened = |source: &str, parse: &ParseOptions| {
+        let mut document = Document::parse(source.to_owned(), parse).unwrap();
+        let list = document.children(document.root()).next().unwrap();
+        let EventKind::Start(Tag::List { start, .. }) = document.node(list).unwrap().kind else {
+            unreachable!("the first block is a list")
+        };
+        document
+            .set_kind(
+                list,
+                EventKind::Start(Tag::List {
+                    start,
+                    tight: false,
+                }),
+            )
+            .unwrap();
+        document
+    };
+    for (source, tight, written) in [
+        (
+            "- [a]: /u\n      [^b]: #\n",
+            true,
+            "- [a]: /u\n      [^b]: #\n",
+        ),
+        (
+            "1. [a]: /u\n       [^b]: #\n",
+            true,
+            "1. [a]: /u\n       [^b]: #\n",
+        ),
+        (
+            "- [a]: /u\n      [^b]: #\n      [^c]: #\n",
+            true,
+            "- [a]: /u\n      [^b]: #\n      [^c]: #\n",
+        ),
+        (
+            "- [a]: /u\n      [^b]: #\n\n  p\n",
+            false,
+            "- [a]: /u\n      [^b]: #\n\n  p\n",
+        ),
+    ] {
+        let document = loosened(source, &ParseOptions::default());
+        assert_eq!(document.is_normalized(), !tight, "{:?}", source);
+        let mut normalized = document.clone();
+        normalized.normalize();
+        assert_eq!(tight_of_first_list(&normalized), tight, "{:?}", source);
+        assert_eq!(
+            reads_back_with(document, &ParseOptions::default(), &options),
+            written
+        );
+    }
+    // Without footnotes, `[^b]` is an ordinary definition, written on a line of its own, so the
+    // item holds two blocks and stays loose.
+    let parse = ParseOptions {
+        footnote: false,
+        ..ParseOptions::default()
+    };
+    let document = loosened("- [a]: /u\n  [^b]: #\n", &parse);
+    assert!(document.is_normalized());
+    assert_eq!(
+        reads_back_with(document, &parse, &options),
+        "- [a]: /u\n\n  [^b]: #\n"
+    );
+}
