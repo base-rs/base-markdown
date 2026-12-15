@@ -110,6 +110,9 @@ struct Builder<'a> {
 struct State {
     blocks: Blocks,
     open: Vec<usize>,
+    /// The positions in `open` of the open block quotes, in order: the only containers that a
+    /// line at its end can fail to continue (`Builder::containers`).
+    quotes: Vec<usize>,
     current: usize,
     blank: bool,
     empty_item: Option<usize>,
@@ -654,6 +657,9 @@ impl Builder<'_> {
         index
     }
     fn push(&mut self) {
+        if self.state.blocks.nodes[self.state.current].body == Body::Quote {
+            self.state.quotes.push(self.state.open.len());
+        }
         self.state.open.push(self.state.current);
         self.state.current = 0;
     }
@@ -661,21 +667,32 @@ impl Builder<'_> {
         let index = self.state.open.pop().unwrap();
         self.state.blocks.nodes[index].end = end;
         self.state.current = index;
-        if matches!(
-            self.state.blocks.nodes[index].body,
-            Body::List { tight: true, .. }
-        ) {
-            self.state.empty_item = None;
+        match self.state.blocks.nodes[index].body {
+            Body::List { tight: true, .. } => self.state.empty_item = None,
+            Body::Quote => {
+                let quote = self.state.quotes.pop();
+                debug_assert_eq!(
+                    quote,
+                    Some(self.state.open.len()),
+                    "`quotes` holds the open quotes"
+                );
+            }
+            _ => {}
         }
     }
+    /// Take the prefixes of the open containers that `line` continues from its start, and return
+    /// how many open blocks, counting the root, it continues.
     fn containers(&self, line: &mut LineStart<'_>) -> usize {
         #[cfg(test)]
         self.state
             .examined
             .set(self.state.examined.get() + line.line_length());
+        let open = &self.state.open;
         // The document root is always open and never consumes a line prefix.
         let mut count = 1;
-        for &index in &self.state.open[1..] {
+        // How many open block quotes the line has continued.
+        let mut quotes = 0;
+        while let Some(&index) = open.get(count) {
             #[cfg(test)]
             self.state.examined.set(self.state.examined.get() + 1);
             let indent = match self.state.blocks.nodes[index].body {
@@ -686,6 +703,7 @@ impl Builder<'_> {
                         *line = save;
                         break;
                     }
+                    quotes += 1;
                     count += 1;
                     continue;
                 }
@@ -697,9 +715,20 @@ impl Builder<'_> {
                 }
             };
             let save = line.clone();
-            if !line.scan_space(indent) && !line.is_at_eol() {
-                *line = save;
-                break;
+            if !line.scan_space(indent) {
+                if !line.is_at_eol() {
+                    *line = save;
+                    break;
+                }
+                // SECURITY: The line has ended, and its spaces, with the columns of any tab, are
+                // all taken, as `scan_space` takes them all before it fails. Every open container
+                // after this one then continues the line without taking any of it, but for a
+                // block quote, which needs its marker. So the line continues those before the next
+                // open block quote, found without visiting them, which keeps a blank line in a
+                // deep nest of list items or footnote definitions from taking time in its depth
+                // (#319).
+                debug_assert_eq!(line.remaining_space(), 0);
+                return self.state.quotes.get(quotes).copied().unwrap_or(open.len());
             }
             count += 1;
         }
@@ -1113,8 +1142,13 @@ impl Builder<'_> {
             return Some(paragraph);
         }
         // Rebuild the blocks from the paragraph's place: its first block keeps the paragraph's outline entry.
+        let popped = self.state.open.pop();
+        // `pop` would also keep `quotes`, which the paragraph is not in.
+        debug_assert!(
+            popped.is_some_and(|index| self.state.blocks.nodes[index].body != Body::Quote),
+            "the open paragraph is popped"
+        );
         self.state.blocks.nodes.truncate(paragraph);
-        self.state.open.pop();
         self.state.current = before;
         let mut first_line = None;
         if let Some(recorder) = &mut self.state.recorder {
@@ -1431,8 +1465,8 @@ impl Builder<'_> {
     // SECURITY: This looks ahead over each run of blank lines after an HTML block of kind 6 or 7.
     // That is not quadratic: a run is scanned here, then as the block's fragments or by the block
     // parser after the block ends, a constant number of times, and a partial source resumes the
-    // scan where it stopped (`Resume::Html`). Each of those lines also walks the open containers,
-    // which takes time in their depth (#319).
+    // scan where it stopped (`Resume::Html`). Taking the prefixes of the open containers on each
+    // of those lines takes time in the line's length, not in their depth (`containers`).
     fn html_continuation(&mut self, mut blank: usize) -> Continuation {
         let bytes = self.source.as_bytes();
         loop {
