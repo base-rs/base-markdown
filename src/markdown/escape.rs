@@ -2,7 +2,9 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! Fixed Markdown escaping rules. Scopes and neighbor predicates are static;
-//! matching allocates nothing and retains regex-style non-overlapping matches.
+//! matching allocates nothing and finds a rule's matches as a regular expression whose `after`
+//! is a lookahead would: matches do not overlap, but what a match looks at after its byte, which
+//! its escape leaves as it is, is still there for the next.
 use super::{construct_name::ConstructName, util::safe::EscapeInfos};
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -241,6 +243,12 @@ impl Rule {
     /// between a line ending and a candidate that must start a line; without it, as in phrasing,
     /// where the first space or tab after a line ending is written as a character reference, they
     /// cannot, as that reference keeps what follows it from starting the line (#237).
+    ///
+    /// The match ends after the candidate. What follows it is only looked at: the escape changes
+    /// the candidate alone, so a line ending after it still starts the next line, where a rule
+    /// that starts a line can match again, as `-` does in `-\n- a` (#348). What comes before it
+    /// is part of the match, which a later match cannot start in: a line ending escaped after
+    /// another no longer makes a blank line with the next.
     fn at(&self, value: Context<'_>, position: usize, indented: bool) -> Option<Range<usize>> {
         let start = match self.before {
             Before::Any => position,
@@ -281,64 +289,27 @@ impl Rule {
             }
         };
         let next = value.get(position + 1);
-        let width = match self.after {
-            After::Any => 0,
-            After::Set(set) => {
-                if next.is_some_and(|byte| set.contains(&byte)) {
-                    1
-                } else {
-                    return None;
-                }
-            }
-            After::LineEnd => match next {
-                None => 0,
-                Some(b'\r' | b'\n') => 1,
-                _ => return None,
-            },
-            After::SpaceOrEnd => match next {
-                None => 0,
-                Some(b' ' | b'\t' | b'\r' | b'\n') => 1,
-                _ => return None,
-            },
-            After::Entity => {
-                if next.is_some_and(|byte| byte == b'#' || byte.is_ascii_alphabetic()) {
-                    1
-                } else {
-                    return None;
-                }
-            }
-            After::Html => {
-                if next.is_some_and(|byte| {
-                    matches!(byte, b'!' | b'/' | b'?') || byte.is_ascii_alphabetic()
-                }) {
-                    1
-                } else {
-                    return None;
-                }
-            }
-            After::Email => {
-                if next.is_some_and(|byte| {
-                    crate::util::autolink::atext(byte)
-                        && !matches!(byte, b'/' | b'?')
-                        && !byte.is_ascii_alphabetic()
-                }) {
-                    1
-                } else {
-                    return None;
-                }
-            }
-            After::Closing => match (next, value.get(position + 2), value.get(position + 3)) {
-                (Some(b'\n' | b'\r'), None, _) | (Some(b'\r'), Some(b'\n'), None) => 0,
-                _ => return None,
-            },
-            After::End => {
-                if next.is_some() {
-                    return None;
-                }
-                0
-            }
+        let follows = match self.after {
+            After::Any => true,
+            After::Set(set) => next.is_some_and(|byte| set.contains(&byte)),
+            After::LineEnd => matches!(next, None | Some(b'\r' | b'\n')),
+            After::SpaceOrEnd => matches!(next, None | Some(b' ' | b'\t' | b'\r' | b'\n')),
+            After::Entity => next.is_some_and(|byte| byte == b'#' || byte.is_ascii_alphabetic()),
+            After::Html => next.is_some_and(|byte| {
+                matches!(byte, b'!' | b'/' | b'?') || byte.is_ascii_alphabetic()
+            }),
+            After::Email => next.is_some_and(|byte| {
+                crate::util::autolink::atext(byte)
+                    && !matches!(byte, b'/' | b'?')
+                    && !byte.is_ascii_alphabetic()
+            }),
+            After::Closing => matches!(
+                (next, value.get(position + 2), value.get(position + 3)),
+                (Some(b'\n' | b'\r'), None, _) | (Some(b'\r'), Some(b'\n'), None)
+            ),
+            After::End => next.is_none(),
         };
-        Some(start..position + 1 + width)
+        follows.then_some(start..position + 1)
     }
     #[cfg(test)]
     fn matches<'a>(
@@ -376,7 +347,7 @@ impl Rule {
     /// Where a scan can start and still accept the same matches as a scan from the start, given
     /// the first candidate's `range` at `position`. Matches only consume their neighbours through
     /// overlapping candidates, so this walks back over the overlapping cluster that reaches it.
-    /// A candidate ends at most two bytes after its position, so the walk stays within the cluster.
+    /// A match ends right after its candidate, so the walk stays within the cluster.
     fn restart(
         &self,
         value: Context<'_>,
@@ -560,6 +531,8 @@ mod tests {
             "a&#xA; \t&#xA;\t\n \t#xA; ",
             "&#xA;  # x&#xA;12. y&#xA;\t1) z",
             "&#xA;-\n- &#xA;*&#xA;-- &#xA; 3.",
+            // Line endings in a row, whose matches overlap, before and among line starts.
+            "\n\n\n\n-\n-\n\n1.\n2.",
         ] {
             let boundaries: Vec<_> = (0..=value.len())
                 .filter(|&at| value.is_char_boundary(at))
@@ -624,7 +597,7 @@ mod tests {
     }
 
     #[test]
-    fn fixed_matchers_preserve_non_overlapping_regex_rules() {
+    fn fixed_matchers_find_the_matches_of_regex_rules_with_lookahead() {
         let contexts = [
             "", "\n", "\r\n  ", "\n\t123", "x]", "\n12", "\n123 ", "é", "\n\n", "\r", "\r\n",
             "&#xA;", "#xA;", "x&#xA;", "&#xA; \t", "&#xA;12", "\n&#xA;",
@@ -662,12 +635,14 @@ mod tests {
                 After::End => "\\z".into(),
             };
             let expression = regex::Regex::new(&format!(
-                "{before}{}{after}",
+                "{before}{}",
                 regex::escape(&char::from(rule.byte).to_string())
             ))
             .unwrap();
+            // `after` is a lookahead, which `regex` lacks, so it is checked after the match.
+            let follows = regex::Regex::new(&format!("\\A(?:{after})")).unwrap();
             // A context holding the rule's byte, or the byte itself, chains candidates whose
-            // matches can consume one another, so every combination with one is checked.
+            // matches can reach one another, so every combination with one is checked.
             // Otherwise only the byte between the two candidates connects what is before the
             // first and what is after the byte, so each of those is checked against every
             // byte with the other empty, along with a diagonal sample of the rest. This
@@ -706,15 +681,22 @@ mod tests {
                                 .map(|(at, _)| (at..at + 1, at))
                                 .collect()
                         } else {
-                            expression
-                                .captures_iter(&value)
-                                .map(|capture| {
-                                    let found = capture.get(0).unwrap();
-                                    let position = found.start()
-                                        + capture.get(1).map_or(0, |group| group.len());
-                                    (found.range(), position)
-                                })
-                                .collect()
+                            // The leftmost match from where the last one ended, as a regular
+                            // expression with a lookahead finds them.
+                            let mut expected = Vec::new();
+                            let mut at = 0;
+                            while let Some(capture) = expression.captures_at(&value, at) {
+                                let found = capture.get(0).unwrap();
+                                let position =
+                                    found.start() + capture.get(1).map_or(0, |group| group.len());
+                                if follows.is_match(&value[position + 1..]) {
+                                    expected.push((found.start()..position + 1, position));
+                                    at = position + 1;
+                                } else {
+                                    at = found.start() + 1;
+                                }
+                            }
+                            expected
                         };
                         assert_eq!(actual, expected, "{value:?}");
                     }
