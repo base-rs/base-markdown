@@ -77,13 +77,15 @@ fn serializes_inline_fragments_without_a_line_ending() -> Result<(), base_markdo
         [
             "a *b* [c](/d) `e`\n",
             "a *b* [c](/d) `e`\n",
-            "a ",
+            // A fragment reads back on its own as the node in a paragraph, which would drop the
+            // space at its end.
+            "a&#x20;",
             "*b*",
             "b",
-            " ",
+            "&#x20;",
             "[c](/d)",
             "c",
-            " ",
+            "&#x20;",
             "`e`",
             "",
         ]

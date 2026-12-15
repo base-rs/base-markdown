@@ -2060,6 +2060,273 @@ fn clause_3_3_an_inline_document_is_written_as_a_paragraphs_content() {
     assert_eq!(to_markdown(&read).unwrap(), output);
 }
 
+/// An inline document's text is escaped as a paragraph's is, so a `*` in it neither joins the
+/// runs of its attention nor pairs with another (#337), and the output is stable (#223).
+/// Emphasis of `*` was written `***`, a thematic break, `a*` before emphasis `a**a*`, text, and
+/// text `*a*` as it is, emphasis; the first two tripped the debug check of the runs written.
+/// Text `[b][c]` was written `\[b][c]`, which writes `\[b]\[c]` once read back. Each tree is
+/// normalized.
+#[test]
+fn clause_3_3_an_inline_document_escapes_its_text_as_a_paragraphs() {
+    let link = EventKind::Start(Tag::Link(Target::Resource {
+        destination: Text::Literal("/l"),
+        title: None,
+    }));
+    // A child of the root, with the child of the attention it is, if any.
+    type Child = (EventKind<'static>, Option<EventKind<'static>>);
+    // The root's children and the output.
+    let cases: [(Vec<Child>, &str); 7] = [
+        (
+            vec![(EventKind::Start(Tag::Emphasis), Some(text("*")))],
+            "*\\**\n",
+        ),
+        (
+            vec![(EventKind::Start(Tag::Strong), Some(text("*")))],
+            "**\\***\n",
+        ),
+        (
+            vec![
+                (text("a*"), None),
+                (EventKind::Start(Tag::Emphasis), Some(text("a"))),
+            ],
+            "a\\**a*\n",
+        ),
+        (
+            vec![
+                (text("a*"), None),
+                (EventKind::Start(Tag::Emphasis), Some(link)),
+            ],
+            "a\\**[](/l)*\n",
+        ),
+        (vec![(text("*a*"), None)], "\\*a\\*\n"),
+        (vec![(text("[b][c]"), None)], "\\[b]\\[c]\n"),
+        (
+            vec![(EventKind::Start(Tag::Strong), Some(text("[b][c]")))],
+            "**\\[b]\\[c]**\n",
+        ),
+    ];
+    for options in [
+        ParseOptions::default(),
+        ParseOptions::gfm(),
+        ParseOptions::commonmark(),
+    ] {
+        for (children, expected) in &cases {
+            let mut document = Document::parse("", &options).unwrap();
+            let root = document.root();
+            for (kind, child) in children {
+                let id = document.append_child(root, kind.clone()).unwrap();
+                if let Some(child) = child {
+                    document.append_child(id, child.clone()).unwrap();
+                }
+            }
+            assert!(document.is_normalized(), "{:?}", expected);
+            let output = to_markdown(&document).unwrap();
+            assert_eq!(output, *expected, "{options:?}");
+            // The same children in a paragraph are written the same.
+            let mut paragraph = document.clone();
+            let moved = paragraph.extract_children(root).unwrap();
+            let parent = paragraph
+                .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+                .unwrap();
+            for id in moved {
+                paragraph.attach(parent, id, None).unwrap();
+            }
+            assert_eq!(to_markdown(&paragraph).unwrap(), output, "{options:?}");
+            // It reads back as a paragraph holding the root's content.
+            let mut read = Document::parse(output.as_str(), &options).unwrap();
+            read.normalize();
+            assert_eq!(
+                html(&read),
+                format!("<p>{}</p>\n", html(&document).trim_end()),
+                "{expected:?} {options:?}"
+            );
+            assert_eq!(to_markdown(&read).unwrap(), output, "{options:?}");
+        }
+    }
+}
+
+/// A link, image or table cell written on its own with `to_markdown_node` escapes its content as
+/// in a paragraph or table, so a `*` in it neither joins the runs of its attention nor pairs with
+/// another (#337). `[a\**a*](/l)`, parsed and normalized, wrote its link as `[a**a*](/l)`, text,
+/// which tripped the debug check of the runs written, and so did its image and a cell of it.
+/// Each output reads back as the node, and writes the same again.
+#[test]
+fn clause_3_3_a_link_image_or_cell_written_alone_escapes_its_content() {
+    let is_link = |kind: &EventKind| matches!(kind, EventKind::Start(Tag::Link(_)));
+    let is_image = |kind: &EventKind| matches!(kind, EventKind::Start(Tag::Image(_)));
+    let is_cell = |kind: &EventKind| matches!(kind, EventKind::Start(Tag::TableCell { .. }));
+    // The source, the node written, what it is written as, and the node it reads back in.
+    type Matches = fn(&EventKind) -> bool;
+    let cases: [(&str, Matches, &str, Matches); 8] = [
+        ("[a\\**a*](/l)\n", is_link, "[a\\**a*](/l)", is_link),
+        ("![a\\**a*](/l)\n", is_image, "![a\\**a*](/l)", is_image),
+        ("| a\\**a* |\n| - |\n", is_cell, "a\\**a*\n", is_paragraph),
+        ("[\\*a\\*](/u)\n", is_link, "[\\*a\\*](/u)", is_link),
+        ("![\\*a\\*](/u)\n", is_image, "![\\*a\\*](/u)", is_image),
+        ("| \\*a\\* |\n| - |\n", is_cell, "\\*a\\*\n", is_paragraph),
+        (
+            "[\\[b\\]\\[c\\]](/u)\n",
+            is_link,
+            "[\\[b\\]\\[c\\]](/u)",
+            is_link,
+        ),
+        (
+            "| \\[b\\]\\[c\\] |\n| - |\n",
+            is_cell,
+            "\\[b]\\[c]\n",
+            is_paragraph,
+        ),
+    ];
+    // The HTML of `id`, or of its content, without its own tags, for a cell, which reads back
+    // as a paragraph.
+    let content = |document: &Document<&str>, id: NodeId| {
+        let mut output = String::new();
+        document
+            .render_node(id, &CompileOptions::default(), &mut output)
+            .unwrap();
+        let output = output.trim_end();
+        match document.node(id).unwrap().kind {
+            EventKind::Start(Tag::TableCell { .. } | Tag::Paragraph { .. }) => {
+                output[output.find('>').unwrap() + 1..output.rfind("</").unwrap()].to_owned()
+            }
+            _ => output.to_owned(),
+        }
+    };
+    for (source, written, expected, read_as) in cases {
+        let document = normalized(source);
+        let id = find(&document, written);
+        let output = to_markdown_node(&document, id, &MarkdownOptions::default()).unwrap();
+        assert_eq!(output, expected, "{:?}", source);
+        let read = normalized(&output);
+        let again = find(&read, read_as);
+        assert_eq!(
+            content(&read, again),
+            content(&document, id),
+            "{:?}",
+            source
+        );
+        assert_eq!(
+            to_markdown_node(&read, again, &MarkdownOptions::default()).unwrap(),
+            output,
+            "{:?}",
+            source
+        );
+    }
+    // A cell is written as its table writes it, where a `|` would end it and the whitespace at
+    // its edges would be trimmed.
+    for (source, expected) in [
+        ("| a\\|b |\n| - |\n", "a\\|b\n"),
+        ("| &#x20;x |\n| - |\n", "&#x20;x\n"),
+        ("| x&#x20; |\n| - |\n", "x&#x20;\n"),
+        ("| &#x9;x&#x9; |\n| - |\n", "&#x9;x&#x9;\n"),
+    ] {
+        let document = normalized(source);
+        let cell = find(&document, is_cell);
+        let output = to_markdown_node(&document, cell, &MarkdownOptions::default()).unwrap();
+        assert_eq!(output, expected, "{:?}", source);
+        let table = to_markdown(&document).unwrap();
+        assert!(
+            table.starts_with(&format!("| {} |\n", output.trim_end_matches('\n'))),
+            "{:?}: {:?}",
+            source,
+            table
+        );
+    }
+}
+
+/// A phrasing node written on its own with `to_markdown_node` is written as the inline document
+/// that holds only it is, without the line ending that `to_markdown` ends it with, so it is
+/// escaped as a paragraph's content and reads back on its own as that node in a paragraph:
+/// text `*a*` was written as it is, emphasis, and text `[b][c]` as `\[b][c]`, which writes
+/// `\[b]\[c]` once read back (#337). One node of each phrasing kind, normalized; a reference
+/// reads back as its node only with its definition, and a break, which no paragraph starts or
+/// ends with, not at all (#347).
+#[test]
+fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
+    fn kind_of(kind: &EventKind) -> &'static str {
+        match kind {
+            EventKind::Text(_) => "text",
+            EventKind::Start(Tag::Emphasis) => "emphasis",
+            EventKind::Start(Tag::Strong) => "strong",
+            EventKind::Start(Tag::Delete) => "delete",
+            EventKind::Start(Tag::Link(Target::Reference(_))) => "reference",
+            EventKind::Start(Tag::Link(_)) => "link",
+            EventKind::Start(Tag::Image(_)) => "image",
+            EventKind::Code { .. } => "code",
+            EventKind::Html { block: false, .. } => "html",
+            EventKind::FootnoteReference { .. } => "footnote",
+            EventKind::HardBreak => "hard",
+            EventKind::SoftBreak(_) => "soft",
+            _ => "",
+        }
+    }
+    // The source, the kind of the first node of that kind written, and what it is written as.
+    let cases = [
+        ("\\*a\\*\n", "text", "\\*a\\*"),
+        ("\\[b\\]\\[c\\]\n", "text", "\\[b]\\[c]"),
+        ("a *b*\n", "text", "a&#x20;"),
+        ("\\# a\n", "text", "\\# a"),
+        ("1\\. a\n", "text", "1\\. a"),
+        ("[a]\\: /u\n", "text", "\\[a]: /u"),
+        ("*a\\**\n", "emphasis", "*a\\**"),
+        ("**a\\***\n", "strong", "**a\\***"),
+        ("~~a\\*~~\n", "delete", "~~a\\*~~"),
+        ("[a\\**a*](/l)\n", "link", "[a\\**a*](/l)"),
+        ("![a\\**a*](/l)\n", "image", "![a\\**a*](/l)"),
+        ("`c`\n", "code", "`c`"),
+        ("a <b> c\n", "html", "<b>"),
+        ("[a]\n\n[a]: /u\n", "reference", "[a](/u)"),
+        ("a[^1]\n\n[^1]: n\n", "footnote", "[^1]"),
+        ("a\\\nb\n", "hard", "\\\n"),
+        ("a\nb\n", "soft", "&#xA;"),
+    ];
+    for (source, kind, expected) in cases {
+        let document = normalized(source);
+        let id = find(&document, |node| kind_of(node) == kind);
+        let output = to_markdown_node(&document, id, &MarkdownOptions::default()).unwrap();
+        assert_eq!(output, expected, "{:?}", source);
+        // The inline document that holds only the node, but for a reference, which needs its
+        // definition, which the document would then not hold.
+        if !matches!(kind, "reference" | "footnote") {
+            let mut inline = document.clone();
+            let root = inline.root();
+            inline.extract_children(root).unwrap();
+            inline.attach(root, id, None).unwrap();
+            let written = to_markdown(&inline).unwrap();
+            let written = if output.ends_with('\n') {
+                written.as_str()
+            } else {
+                written.strip_suffix('\n').unwrap()
+            };
+            assert_eq!(output, written, "{:?}", source);
+        }
+        // Inline HTML that a line holds alone starts an HTML block (#193), and the breaks are
+        // the edges of a paragraph (#347).
+        if matches!(kind, "footnote" | "html" | "hard" | "soft") {
+            continue;
+        }
+        let read = normalized(&output);
+        let paragraph = find(&read, is_paragraph);
+        let mut node = String::new();
+        document
+            .render_node(id, &CompileOptions::default(), &mut node)
+            .unwrap();
+        assert_eq!(
+            html(&read).trim_end(),
+            format!("<p>{}</p>", node),
+            "{:?}",
+            source
+        );
+        let again = first(&read, paragraph);
+        assert_eq!(
+            to_markdown_node(&read, again, &MarkdownOptions::default()).unwrap(),
+            output,
+            "{:?}",
+            source
+        );
+    }
+}
+
 /// The deepest nesting of emphasis and strong in `html`.
 fn nesting(html: &str) -> usize {
     let (mut depth, mut deepest) = (0usize, 0);
@@ -3764,20 +4031,6 @@ fn gap_issue_216() {
     assert!(document
         .children(item)
         .all(|id| !matches!(document.node(id).unwrap().kind, EventKind::Separator { .. })));
-}
-
-#[test]
-#[ignore = "#223: inline-root text [b][c] writes non-idempotent output"]
-fn gap_issue_223() {
-    let mut document = parse("x\n");
-    let root = document.root();
-    document.extract_children(root).unwrap();
-    document.append_child(root, text("[b][c]")).unwrap();
-    document.normalize();
-    let output = to_markdown(&document).unwrap();
-    let mut again = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();
-    again.normalize();
-    assert_eq!(to_markdown(&again).unwrap(), output);
 }
 
 #[test]

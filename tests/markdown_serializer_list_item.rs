@@ -609,7 +609,8 @@ fn writes_task_markers_outside_the_item_being_written() {
     let parse = ParseOptions::gfm();
     let options = Options::default();
     // The marker of a task item belongs to the item, which writes it, so its paragraph written on
-    // its own leaves the marker out, whether or not the item is being written.
+    // its own leaves the marker out, and the space the parser keeps after it, which only the
+    // marker separates, is the text's: written alone, it reads back as that text.
     let document = Document::parse("- [x] a\n", &parse).unwrap();
     let paragraph = document
         .descendants(document.root())
@@ -622,7 +623,100 @@ fn writes_task_markers_outside_the_item_being_written() {
         .unwrap();
     assert_eq!(
         base_markdown::to_markdown_node(&document, paragraph, &options).unwrap(),
-        "a\n"
+        "&#x20;a\n"
+    );
+}
+
+/// The HTML of paragraph `id` in `document`, rendered on its own, without the `<p>` that a
+/// paragraph of a tight item does not have.
+fn rendered<S: AsRef<str>>(document: &Document<S>, id: base_markdown::NodeId) -> String {
+    let mut html = String::new();
+    document
+        .render_node(id, &Default::default(), &mut html)
+        .unwrap();
+    let html = html.trim_end();
+    let html = html.strip_prefix("<p>").unwrap_or(html);
+    html.strip_suffix("</p>").unwrap_or(html).to_owned()
+}
+
+/// The paragraph of the first item of `document`.
+fn first_paragraph<S: AsRef<str>>(document: &Document<S>) -> base_markdown::NodeId {
+    document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Paragraph { .. })
+            )
+        })
+        .unwrap()
+}
+
+#[test]
+fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
+    let parse = ParseOptions::gfm();
+    let options = Options::default();
+    // The item writes its marker and the space after it, so a task paragraph or its text written
+    // on its own writes all the whitespace the text starts with, which it reads back with.
+    for (source, item, paragraph, text) in [
+        (
+            "- [x]    x\n",
+            "- [x] &#x20;  x\n",
+            "&#x20;   x\n",
+            "&#x20;   x",
+        ),
+        ("- [ ] t\n", "- [ ] t\n", "&#x20;t\n", "&#x20;t"),
+    ] {
+        let document = Document::parse(source, &parse).unwrap();
+        let id = first_paragraph(&document);
+        let first = document.children(id).next().unwrap();
+        assert_eq!(
+            base_markdown::to_markdown_node(&document, id, &options).unwrap(),
+            paragraph,
+            "{source:?}"
+        );
+        assert_eq!(
+            base_markdown::to_markdown_node(&document, first, &options).unwrap(),
+            text,
+            "{source:?}"
+        );
+        let read = Document::parse(paragraph, &parse).unwrap();
+        assert_eq!(
+            rendered(&read, first_paragraph(&read)),
+            rendered(&document, id),
+            "{source:?}"
+        );
+        // The item writes the marker and the space after it.
+        assert_eq!(
+            to_markdown_with_options(&document, &options).unwrap(),
+            item,
+            "{source:?}"
+        );
+    }
+    // A task paragraph that starts with a soft break is written after the marker as it is, but on
+    // its own its line ending starts it, before inline HTML that would otherwise start a line
+    // indented four spaces, as indented code.
+    let mut document = Document::parse("- [ ] t\n", &parse).unwrap();
+    let id = first_paragraph(&document);
+    document.extract_children(id).unwrap();
+    document
+        .append_child(id, EventKind::SoftBreak(Value::Literal("\n")))
+        .unwrap();
+    document
+        .append_child(
+            id,
+            EventKind::Html {
+                value: Value::Literal("<!-- c -->"),
+                block: false,
+            },
+        )
+        .unwrap();
+    let output = base_markdown::to_markdown_node(&document, id, &options).unwrap();
+    let read = Document::parse(output.as_str(), &parse).unwrap();
+    assert_eq!(
+        rendered(&read, first_paragraph(&read)),
+        rendered(&document, id),
+        "{output:?}"
     );
 }
 
