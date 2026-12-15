@@ -672,7 +672,7 @@ H5.
 <p>[www.a.com©b</p>
 <p>H1.</p>
 <p>[]<a href="https://a.com&amp;copy;b">https://a.com&amp;copy;b</a></p>
-<p>[]<a href="https://www.a.com&amp;copy;b">www.a.com&amp;copy;b</a></p>
+<p>[]www.a.com©b</p>
 <p>H2.</p>
 <p>[] <a href="https://a.com&amp;copy;b">https://a.com&amp;copy;b</a></p>
 <p>[] <a href="https://www.a.com&amp;copy;b">www.a.com&amp;copy;b</a></p>
@@ -684,9 +684,9 @@ H5.
 <p>[[]www.a.com©b</p>
 <p>H5.</p>
 <p>[[]]<a href="https://a.com&amp;copy;b">https://a.com&amp;copy;b</a></p>
-<p>[[]]<a href="https://www.a.com&amp;copy;b">www.a.com&amp;copy;b</a></p>
+<p>[[]]www.a.com©b</p>
 "###,
-        "should match brackets like GitHub does"
+        "should match brackets like GitHub does, where a `www.` literal does not start after `]` (#298)"
     );
 
     assert_eq!(
@@ -3131,6 +3131,68 @@ fn www_needs_a_domain_after_it() {
             .count();
         assert_eq!(links, usize::from(html.contains("<a ")), "{:?}", input);
     }
+}
+
+#[test]
+fn www_does_not_start_after_a_bracket() {
+    // As in cmark-gfm and the GFM spec, a `www.` literal starts only after whitespace, `*`, `_`,
+    // `~` or `(`: not after `]`, nor after an escaped `[`, which micromark allows (#298). The HTML
+    // is cmark-gfm's, with `https://` for its `http://`.
+    let options = Options::gfm();
+    for (input, html) in [
+        ("]www.a.com\n", "<p>]www.a.com</p>\n"),
+        ("a]www.a.com\n", "<p>a]www.a.com</p>\n"),
+        ("[]www.a.com\n", "<p>[]www.a.com</p>\n"),
+        ("*]www.x\n", "<p>*]www.x</p>\n"),
+        ("\\]www.a.com\n", "<p>]www.a.com</p>\n"),
+        ("\\[www.a.com\n", "<p>[www.a.com</p>\n"),
+        ("![]www.a.com\n", "<p>![]www.a.com</p>\n"),
+        (
+            "[a](b)]www.a.com\n",
+            "<p><a href=\"b\">a</a>]www.a.com</p>\n",
+        ),
+        (
+            "[r]www.a.com\n\n[r]: /r\n",
+            "<p><a href=\"/r\">r</a>www.a.com</p>\n",
+        ),
+        // A scheme literal takes only the letters before it, so it still starts there.
+        (
+            "]http://a.com\n",
+            "<p>]<a href=\"http://a.com\">http://a.com</a></p>\n",
+        ),
+        // After whitespace or `(`, `*`, `_` or `~`, it does.
+        (
+            "] www.a.com\n",
+            "<p>] <a href=\"https://www.a.com\">www.a.com</a></p>\n",
+        ),
+        (
+            "](www.a.com\n",
+            "<p>](<a href=\"https://www.a.com\">www.a.com</a></p>\n",
+        ),
+    ] {
+        assert_eq!(to_html_with_options(input, &options), html, "{:?}", input);
+    }
+    // A literal that an edit puts after `]` is not written bare, which would read back as text.
+    let mut document =
+        base_markdown::Document::parse("[r]x www.a.com\n\n[r]: /r\n", &options.parse).unwrap();
+    let text = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                &document.node(id).unwrap().kind,
+                base_markdown::stream::EventKind::Text(text)
+                    if text.resolve(document.source()).ok() == Some("x ")
+            )
+        })
+        .unwrap();
+    document.detach(text).unwrap();
+    document.normalize();
+    let markdown = to_markdown(&document).unwrap();
+    assert_eq!(markdown, "[r][][www.a.com](https://www.a.com)\n\n[r]: /r\n");
+    assert_eq!(
+        to_html_with_options(&markdown, &options),
+        "<p><a href=\"/r\">r</a><a href=\"https://www.a.com\">www.a.com</a></p>\n"
+    );
 }
 
 #[test]

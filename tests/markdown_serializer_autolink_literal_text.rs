@@ -187,9 +187,10 @@ fn www_starts_a_literal_only_after_whitespace_or_some_punctuation() {
         ("x*www.a.b", "x\\*www\\.a.b"),
         ("x_www.a.b", "x_www\\.a.b"),
         ("x~www.a.b", "x\\~www\\.a.b"),
-        ("x]www.a.b", "x]www\\.a.b"),
-        ("x[www.a.b", "x\\[www\\.a.b"),
         ("x\twww.a.b", "x\twww\\.a.b"),
+        // Not after `]` or an escaped `[`, as in cmark-gfm (#298).
+        ("x]www.a.b", "x]www.a.b"),
+        ("x[www.a.b", "x\\[www.a.b"),
     ]);
     // After a line ending, in the same text or after a break.
     assert_round_trip(&edit("x\n", "x", "a\nwww.b.c"), "a\nwww\\.b.c\n");

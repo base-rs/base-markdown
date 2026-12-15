@@ -349,11 +349,14 @@ fn web_prefix(
     }
 }
 
-/// Whether `www` after `byte` can start a literal.
+/// Whether `www` after `byte` can start a literal: after whitespace, `*`, `_`, `~` or `(`, as in
+/// cmark-gfm and the GFM spec. Not after `[` or `]`, which micromark allows: a `[` that opens a
+/// link keeps any literal from starting while it is pending, and one that is escaped, as `\[`, or a
+/// `]`, as `]www.a.com`, lets none start after it (#298).
 pub(crate) fn www_previous(byte: u8) -> bool {
     matches!(
         byte,
-        b'\t' | b'\r' | b'\n' | b' ' | b'(' | b'*' | b'_' | b'[' | b']' | b'~'
+        b'\t' | b'\r' | b'\n' | b' ' | b'(' | b'*' | b'_' | b'~'
     )
 }
 
