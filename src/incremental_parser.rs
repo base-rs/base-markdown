@@ -2,13 +2,17 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! Emit semantic events for Markdown that arrives in pieces.
-use crate::block_parser::{Preparation, TopLevel};
+use crate::block_parser::Preparation;
 use crate::definitions::{Definitions, Seed};
-use crate::event_parser::{EventParser, Resumed};
+use crate::event_parser::{Cursor, Resumed};
 use crate::stream::{Event, EventKind, Tag, TagKind, Text};
 use crate::ParseOptions;
 use alloc::string::String;
-use alloc::vec::Vec;
+use core::panic::AssertUnwindSafe;
+
+// The documentation compares this parser with the one-shot parser.
+#[cfg(doc)]
+use crate::EventParser;
 
 /// Parse Markdown that arrives in pieces, emitting the events of each document-level block once no later text can change them.
 ///
@@ -53,10 +57,12 @@ pub struct IncrementalParser<'a> {
     preparation: Preparation,
     // How many document-level blocks have been emitted; the separators after the last of them are not.
     emitted: usize,
+    // The last block that a push emitted, whose delivery has not yet released the blocks before
+    // it: the delivery does when it is dropped, and the next call when it was leaked.
+    release: Option<usize>,
     // The end of the complete lines already prepared.
     complete: usize,
     stable: usize,
-    events: Vec<Event<'static>>,
     finished: bool,
     // Whether the accumulated source has a CR or NUL, tracked per push so that preparation does not rescan the source.
     raw: bool,
@@ -86,9 +92,9 @@ impl<'a> IncrementalParser<'a> {
             seed: Seed::default(),
             preparation: Preparation::new(),
             emitted: 0,
+            release: None,
             complete: 0,
             stable: 0,
-            events: Vec::new(),
             finished: false,
             raw: false,
             frontmatter: None,
@@ -120,7 +126,10 @@ impl<'a> IncrementalParser<'a> {
 
     /// Append text and return the events of blocks that have become stable.
     ///
-    /// The text is parsed before this returns; dropping the iterator discards the events it has not yielded.
+    /// The block structure of the complete lines is prepared before this returns, and the events
+    /// are produced as the iterator is consumed, so that the events of a long block are never
+    /// held at once. Dropping the iterator discards the events it has not yielded, and so does
+    /// leaking it, as with [`core::mem::forget`], after which the parser goes on as after a drop.
     ///
     /// Only complete lines are prepared, so text without a line ending costs no parsing. Preparation resumes where the previous one stopped, so the total work of all pushes is linear in the length of the text.
     ///
@@ -128,6 +137,11 @@ impl<'a> IncrementalParser<'a> {
     ///
     /// Panics if called after [`IncrementalParser::finish`].
     pub fn push(&mut self, text: &str) -> impl Iterator<Item = Event<'static>> + '_ {
+        Events(AssertUnwindSafe(self.deliver_push(text)))
+    }
+
+    /// The delivery of [`IncrementalParser::push`], if any block became stable.
+    fn deliver_push(&mut self, text: &str) -> Option<Delivery<'_>> {
         assert!(!self.finished, "cannot push after finishing");
         // Earlier text has no line ending after `complete`, except perhaps a final carriage return.
         let from = self.source.len().saturating_sub(1).max(self.complete);
@@ -136,68 +150,83 @@ impl<'a> IncrementalParser<'a> {
         let complete = complete_lines(&self.source, from);
         if complete > self.complete {
             self.complete = complete;
-            self.prepare();
+            self.prepare()
+        } else {
+            None
         }
-        self.events.drain(..)
     }
 
-    /// End the input and return all remaining events.
+    /// End the input and return all remaining events, produced as the iterator is consumed.
     ///
     /// # Panics
     ///
     /// Panics if called more than once.
     pub fn finish(&mut self) -> impl Iterator<Item = Event<'static>> + '_ {
+        Events(AssertUnwindSafe(Some(self.deliver_finish())))
+    }
+
+    /// The delivery of [`IncrementalParser::finish`].
+    fn deliver_finish(&mut self) -> Delivery<'_> {
         assert!(!self.finished, "cannot finish twice");
         self.finished = true;
+        release(&mut self.preparation, &mut self.emitted, &mut self.release);
         let definitions = self.preparation.advance(
             &self.source,
             self.options,
             Definitions::seeded(&self.seed),
             false,
         );
-        emit(
+        self.preparation
+            .delivery(self.emitted.saturating_sub(1), None);
+        Delivery::new(
             &mut self.preparation,
-            &self.source,
-            self.options,
-            definitions,
-            self.raw,
+            Cursor::new(&self.source, self.options, definitions, self.raw),
             self.emitted,
             None,
-            &mut self.events,
+            self.source.len(),
             &mut self.frontmatter,
-        );
-        self.stable = self.source.len();
-        self.events.drain(..)
+            &mut self.stable,
+            &mut self.emitted,
+            &mut self.release,
+        )
     }
 
-    fn prepare(&mut self) {
+    fn prepare(&mut self) -> Option<Delivery<'_>> {
+        release(&mut self.preparation, &mut self.emitted, &mut self.release);
         let source = &self.source[..self.complete];
         let definitions =
             self.preparation
                 .advance(source, self.options, Definitions::seeded(&self.seed), true);
         self.seed.append(definitions.into_authored());
-        let Some(last) = self
+        let last = self
             .preparation
             .settled()
-            .filter(|&last| last >= self.emitted)
-        else {
-            return;
-        };
+            .filter(|&last| last >= self.emitted)?;
         let mut definitions = Definitions::seeded(&self.seed);
         definitions.finish();
-        self.stable = emit(
+        let first = self.emitted;
+        self.preparation
+            .delivery(first.saturating_sub(1), Some(last));
+        let end = self.preparation.outline()[last].end;
+        Some(Delivery::new(
             &mut self.preparation,
-            source,
-            self.options,
-            definitions,
-            self.raw,
-            self.emitted,
+            Cursor::new(source, self.options, definitions, self.raw),
+            first,
             Some(last),
-            &mut self.events,
+            end,
             &mut self.frontmatter,
-        );
-        // Only the last delivered block is needed again, for the separator after it.
-        self.emitted = last + 1 - self.preparation.release(last);
+            &mut self.stable,
+            &mut self.emitted,
+            &mut self.release,
+        ))
+    }
+}
+
+/// Release the document-level blocks before `release`, the last block that a push emitted, if
+/// it is not yet done, renumbering `emitted`.
+fn release(preparation: &mut Preparation, emitted: &mut usize, release: &mut Option<usize>) {
+    if let Some(last) = release.take() {
+        *emitted -= preparation.release(last);
     }
 }
 
@@ -211,101 +240,156 @@ fn complete_lines(source: &str, from: usize) -> usize {
         .map_or(0, |index| from + index + 1)
 }
 
-/// Move the events of the document-level blocks from `first` through `until`, or to the end of the document, into `output`, and return where the last of them ends. Frontmatter is the first document-level block when there is any, and it is delivered into `frontmatter`.
-#[allow(clippy::too_many_arguments)]
-fn emit(
-    preparation: &mut Preparation,
-    source: &str,
-    options: &ParseOptions,
-    definitions: Definitions<'_>,
-    raw: bool,
-    first: usize,
-    until: Option<usize>,
-    output: &mut Vec<Event<'static>>,
-    frontmatter: &mut Option<Text<'static>>,
-) -> usize {
-    // Delivery starts after the block before `first`, which has been delivered, for the separator between them, or at the document start.
-    let previous = first.checked_sub(1);
-    let (blocks, tops) = preparation.delivery(previous.unwrap_or(0), until);
-    let mut parser = EventParser::from_blocks(source, options, blocks, definitions, raw);
-    let (from, depth) = match previous {
-        Some(previous) => match parser.resume_after(tops[previous].node) {
-            Resumed::End => (previous, 1),
-            Resumed::Again => (previous, 0),
-            Resumed::Next => (first, 0),
-        },
-        None => (0, 0),
-    };
-    let parser = deliver(parser, tops, from, depth, first, until, output, frontmatter);
-    let end = until.map_or(source.len(), |until| tops[until].end);
-    #[cfg(test)]
-    preparation.count(parser.pulled);
-    preparation.restore_blocks(parser.into_blocks());
-    end
-}
+/// The events that a push or `finish` emits. A panic while it yields them, which valid input
+/// does not cause, unwinds through `Delivery`'s drop, which leaves the parser as dropping the
+/// iterator does, so it is unwind safe; the iterator itself is not used again.
+struct Events<'p>(AssertUnwindSafe<Option<Delivery<'p>>>);
 
-/// Move events into `output` from `parser`, and return it, which yields document-level block `block` next, from `depth` within it, skipping the blocks before `skip` and stopping after block `until`. Separators between blocks are delivered only with the block that follows them, unless delivering to the end of the document. Frontmatter is the first document-level block when there is any, and it is delivered into `frontmatter`.
-#[allow(clippy::too_many_arguments)]
-fn deliver<'a>(
-    mut parser: EventParser<'a>,
-    tops: &[TopLevel],
-    mut block: usize,
-    mut depth: usize,
-    skip: usize,
-    until: Option<usize>,
-    output: &mut Vec<Event<'static>>,
-    frontmatter: &mut Option<Text<'static>>,
-) -> EventParser<'a> {
-    let mut separators = Vec::new();
-    loop {
-        if depth == 0 {
-            if until.is_some_and(|until| block > until) {
-                return parser;
-            }
-            parser.set_definition_limit(Some(tops.get(block).map_or(usize::MAX, |top| top.end)));
-        }
-        let Some(Ok(event)) = parser.next() else {
-            break;
-        };
-        match &event.kind {
-            EventKind::Start(Tag::Document {
-                frontmatter: value, ..
-            }) => {
-                if let Some(value) = value {
-                    *frontmatter = Some(value.clone());
-                    block += 1;
-                }
-                continue;
-            }
-            EventKind::End(TagKind::Document) => continue,
-            EventKind::Separator { .. } if depth == 0 => {
-                separators.push(event);
-                continue;
-            }
-            _ => {}
-        }
-        if depth == 0 {
-            if block >= skip {
-                output.append(&mut separators);
-            } else {
-                separators.clear();
-            }
-        }
-        match event.kind {
-            EventKind::Start(_) => depth += 1,
-            EventKind::End(_) => depth -= 1,
-            _ => {}
-        }
-        if block >= skip {
-            output.push(event);
-        }
-        if depth == 0 {
-            block += 1;
+impl Iterator for Events<'_> {
+    type Item = Event<'static>;
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.as_mut()?.next()
+    }
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        // A push that settles no block has no delivery. A delivery does not know how many
+        // events its blocks give, which may be none, for frontmatter alone.
+        match &*self.0 {
+            Some(_) => (0, None),
+            None => (0, Some(0)),
         }
     }
-    // Only delivery to the end of the document exhausts the parser, after every skipped block.
-    output.append(&mut separators);
-    parser
+}
+
+/// The events of the document-level blocks from `first` through `until`, or to the end of the
+/// document, pulled by a cursor from the prepared blocks as they are consumed, so that it holds
+/// no event but the one it yields, and, as a one-shot parse does, the inline state of the leaf
+/// block it is in. Dropping it releases the blocks before the last that a push emitted.
+struct Delivery<'p> {
+    cursor: Cursor<'p>,
+    preparation: &'p mut Preparation,
+    /// The block that the cursor yields next, from `depth` within it.
+    block: usize,
+    depth: usize,
+    /// The blocks before it were delivered by an earlier call, and are pulled only for the
+    /// separator after the last of them.
+    skip: usize,
+    /// The last block delivered, `usize::MAX` to the end of the document.
+    until: usize,
+    emitted: &'p mut usize,
+    release: &'p mut Option<usize>,
+}
+
+impl<'p> Delivery<'p> {
+    /// Deliver the blocks from `first` through `until` of `preparation`, whose ends
+    /// `Preparation::delivery` has fixed, with `cursor` at the document start, recording the
+    /// frontmatter in `frontmatter`, and `end`, where the last of them ends, in `stable`.
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        preparation: &'p mut Preparation,
+        mut cursor: Cursor<'p>,
+        first: usize,
+        until: Option<usize>,
+        end: usize,
+        frontmatter: &mut Option<Text<'static>>,
+        stable: &mut usize,
+        emitted: &'p mut usize,
+        release: &'p mut Option<usize>,
+    ) -> Self {
+        // Delivery starts after the block before `first`, which has been delivered, for the
+        // separator between them, or at the document start, which carries the frontmatter, so
+        // that it is recorded even if no event is pulled.
+        let (block, depth) = if let Some(previous) = first.checked_sub(1) {
+            let node = preparation.outline()[previous].node;
+            match cursor.resume_after(preparation.blocks(), node) {
+                Resumed::End => (previous, 1),
+                Resumed::Again => (previous, 0),
+                Resumed::Next => (first, 0),
+            }
+        } else if let Some(Ok(Event {
+            kind:
+                EventKind::Start(Tag::Document {
+                    frontmatter: Some(value),
+                    ..
+                }),
+            ..
+        })) = cursor.next(preparation.blocks())
+        {
+            *frontmatter = Some(value);
+            (1, 0)
+        } else {
+            (0, 0)
+        };
+        // Committed last, so that a panic above leaves the parser as if nothing were emitted.
+        *stable = end;
+        if let Some(last) = until {
+            // Only the last delivered block is needed again, for the separator after it, so the
+            // blocks before it are released once the delivery ends.
+            *emitted = last + 1;
+            *release = Some(last);
+        }
+        Self {
+            cursor,
+            preparation,
+            block,
+            depth,
+            skip: first,
+            until: until.unwrap_or(usize::MAX),
+            emitted,
+            release,
+        }
+    }
+}
+
+impl Iterator for Delivery<'_> {
+    type Item = Event<'static>;
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        loop {
+            if self.depth == 0 {
+                if self.block > self.until {
+                    return None;
+                }
+                let end = self.preparation.outline().get(self.block);
+                self.cursor
+                    .set_definition_limit(Some(end.map_or(usize::MAX, |top| top.end)));
+            }
+            let Some(Ok(event)) = self.cursor.next(self.preparation.blocks()) else {
+                return None;
+            };
+            // A separator between blocks is pulled only before a block that is delivered, or at
+            // the end of the document, so it is delivered with what follows it, unless it comes
+            // before the block that an earlier call delivered.
+            let delivered = self.block >= self.skip;
+            match event.kind {
+                EventKind::Start(_) => self.depth += 1,
+                EventKind::End(TagKind::Document) => return None,
+                EventKind::End(_) => {
+                    self.depth -= 1;
+                    if self.depth == 0 {
+                        self.block += 1;
+                    }
+                }
+                EventKind::Separator { .. } if self.depth == 0 => {}
+                _ => {
+                    if self.depth == 0 {
+                        self.block += 1;
+                    }
+                }
+            }
+            if delivered {
+                return Some(event);
+            }
+        }
+    }
+}
+
+impl Drop for Delivery<'_> {
+    fn drop(&mut self) {
+        #[cfg(test)]
+        self.preparation.count(self.cursor.pulled);
+        release(self.preparation, self.emitted, self.release);
+    }
 }
 
 #[cfg(test)]
@@ -313,7 +397,7 @@ mod cost_tests;
 
 #[cfg(test)]
 mod tests {
-    use super::{complete_lines, emit, IncrementalParser};
+    use super::{complete_lines, Cursor, Delivery, IncrementalParser};
     use crate::block_parser::Preparation;
     use crate::definitions::Definitions;
     use crate::stream::Event;
@@ -327,18 +411,20 @@ mod tests {
         let mut preparation = Preparation::new();
         let definitions = preparation.advance(source, options, Definitions::default(), false);
         let raw = crate::util::line_ending::needs_normalizing(source);
-        let mut events = Vec::new();
-        emit(
+        let (mut frontmatter, mut stable, mut emitted, mut release) = (None, 0, 0, None);
+        preparation.delivery(0, None);
+        let events = Delivery::new(
             &mut preparation,
-            source,
-            options,
-            definitions,
-            raw,
+            Cursor::new(source, options, definitions, raw),
             0,
             None,
-            &mut events,
-            &mut None,
-        );
+            source.len(),
+            &mut frontmatter,
+            &mut stable,
+            &mut emitted,
+            &mut release,
+        )
+        .collect();
         events
     }
 
