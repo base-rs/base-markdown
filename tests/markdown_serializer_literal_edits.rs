@@ -444,7 +444,7 @@ fn bare_links_in_table_cells_with_a_pipe_are_explicit() {
         .filter(|&id| {
             matches!(
                 document.node(id).unwrap().kind,
-                EventKind::Start(Tag::TableCell { .. })
+                EventKind::Start(Tag::TableCell)
             )
         })
         .last()

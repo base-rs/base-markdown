@@ -141,10 +141,13 @@ fn events_text_and_syntax_have_owned_deserialization() {
     let kinds = vec![
         EventKind::Text(Text::Literal("literal")),
         EventKind::Text(Text::Source(0..1)),
-        EventKind::Start(Tag::TableCell {
-            alignment: base_markdown::AlignKind::Center,
-            header: true,
+        EventKind::Start(Tag::Table {
+            alignments: Box::new([
+                base_markdown::AlignKind::Center,
+                base_markdown::AlignKind::None,
+            ]),
         }),
+        EventKind::Start(Tag::TableCell),
         EventKind::CodeBlock {
             value: Text::from("x".to_owned()),
             info: None,

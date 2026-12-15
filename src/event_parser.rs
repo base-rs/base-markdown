@@ -161,7 +161,7 @@ impl Cursor<'_> {
             | Body::Quote
             | Body::Footnote(_)
             | Body::List { .. }
-            | Body::Table => {
+            | Body::Table(_) => {
                 self.closing = true;
                 Resumed::End
             }
@@ -354,7 +354,7 @@ impl Cursor<'_> {
                         | Body::Rule
                         | Body::Code(_)
                         | Body::Html(_)
-                        | Body::Table
+                        | Body::Table(_)
                 );
                 let suppress_separator = match leaf.body {
                     Body::Html(end) => end == leaf.end && leaf.end == self.source.len(),
@@ -373,7 +373,7 @@ impl Cursor<'_> {
                     && (self.source.ends_with(['\r', '\n'])
                         || (matches!(
                             last.body,
-                            Body::Paragraph | Body::Heading(_) | Body::Rule | Body::Table
+                            Body::Paragraph | Body::Heading(_) | Body::Rule | Body::Table(_)
                         ) || last.body == Body::Quote && populated)
                             && self.source[..last.end]
                                 .trim_end_matches([' ', '\t'])
@@ -384,7 +384,7 @@ impl Cursor<'_> {
                         if !populated
                             || matches!(last.body, Body::List { .. })
                                 && leaf.end != self.source.len()
-                            || leaf.body == Body::Table && last.end > leaf.end
+                            || matches!(leaf.body, Body::Table(_)) && last.end > leaf.end
                         {
                             Event {
                                 kind: EventKind::Separator {
@@ -437,23 +437,23 @@ impl Cursor<'_> {
                 Body::Footnote(_) => TagKind::FootnoteDefinition,
                 Body::List { .. } => TagKind::List,
                 Body::Item(_) => TagKind::Item,
-                Body::Table => TagKind::Table,
+                Body::Table(_) => TagKind::Table,
                 Body::TableHead => TagKind::TableHead,
                 Body::TableBody => TagKind::TableBody,
                 Body::TableRow => TagKind::TableRow,
-                Body::TableCell { .. } => TagKind::TableCell,
+                Body::TableCell => TagKind::TableCell,
                 _ => unreachable!("only block containers yield closing events"),
             };
             // Definitions are invisible; a following visible block terminates the output itself.
             if !blocks.tight_paragraph(&node)
                 && !matches!(
                     node.body,
-                    Body::Item(_) | Body::Footnote(_) | Body::TableCell { .. }
+                    Body::Item(_) | Body::Footnote(_) | Body::TableCell
                 )
                 && (node.next != 0
                     || node.body == Body::TableRow
                         && blocks.nodes[node.parent].body == Body::TableHead
-                    || node.body == Body::Table
+                    || matches!(node.body, Body::Table(_))
                         && node.parent != 0
                         && blocks.nodes[node.parent].end > node.end)
                 && !(matches!(node.body, Body::List { .. })
@@ -469,7 +469,7 @@ impl Cursor<'_> {
             }));
         }
         let kind = match node.body {
-            Body::Paragraph | Body::Heading(_) | Body::TableCell { .. } => {
+            Body::Paragraph | Body::Heading(_) | Body::TableCell => {
                 let nodes = &blocks.nodes;
                 let task = self.options.task_list_item
                     && matches!(node.body, Body::Paragraph)
@@ -479,7 +479,7 @@ impl Cursor<'_> {
                         .children(node.parent)
                         .take_while(|&(before, _)| before != index)
                         .all(|(_, child)| matches!(child.body, Body::Definition(_)));
-                let table = matches!(node.body, Body::TableCell { .. });
+                let table = node.body == Body::TableCell;
                 if self.extensions {
                     self.prepare_inline::<true>(blocks, index, task, table);
                 } else {
@@ -491,9 +491,7 @@ impl Cursor<'_> {
                     Body::Paragraph => EventKind::Start(Tag::Paragraph {
                         tight: blocks.tight_paragraph(&node),
                     }),
-                    Body::TableCell { alignment, header } => {
-                        EventKind::Start(Tag::TableCell { alignment, header })
-                    }
+                    Body::TableCell => EventKind::Start(Tag::TableCell),
                     _ => unreachable!("this branch handles inline block containers"),
                 }
             }
@@ -508,7 +506,9 @@ impl Cursor<'_> {
                 })
             }
             Body::Opaque => unreachable!("frontmatter is delivered on the document start"),
-            Body::Table => EventKind::Start(Tag::Table),
+            Body::Table(delimiter) => EventKind::Start(Tag::Table {
+                alignments: crate::block_parser::table_alignments(self.source, delimiter),
+            }),
             Body::TableHead => EventKind::Start(Tag::TableHead),
             Body::TableBody => EventKind::Start(Tag::TableBody),
             Body::TableRow => EventKind::Start(Tag::TableRow),
@@ -607,7 +607,7 @@ impl Cursor<'_> {
                 | Body::Footnote(_)
                 | Body::List { .. }
                 | Body::Item(_)
-                | Body::Table
+                | Body::Table(_)
                 | Body::TableHead
                 | Body::TableBody
                 | Body::TableRow

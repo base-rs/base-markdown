@@ -208,7 +208,7 @@ fn clause_1_2_content_model_rejects_invalid_trees() {
     let root = document.root();
     let paragraph_id = first(&document, root);
     let cell = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::TableCell { header: false, .. }))
+        matches!(kind, EventKind::Start(Tag::TableCell))
     });
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
@@ -2497,6 +2497,66 @@ fn clause_3_4_parsed_html_changes_only_in_attention() {
             source
         );
     });
+}
+
+#[test]
+fn clause_3_1_rule_9_rows_keep_the_cells_written_in_them() {
+    // A parsed table is normalized with rows of any width, and normalizing a table the limit on
+    // narrow rows ended in an item of a tight list keeps its HTML and the list tight, as the
+    // writer writes the rows as they are and the table ends at the same line when read back.
+    let document = parse("| a | b |\n| - | - |\n| c |\n| d | e | f |\n|\n");
+    assert!(document.is_normalized());
+    let mut source = format!("- {}\n  {}\n", "|a".repeat(129), "|-".repeat(129));
+    source += &"  r\n".repeat(129);
+    source += "  z\n- next\n";
+    let mut document = parse(&source);
+    let before = html(&document);
+    document.normalize();
+    assert_eq!(html(&document), before);
+    assert!(before.contains("<li>next</li>"), "{}", before);
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), false),
+        Outcome::Pass
+    ));
+}
+
+#[test]
+fn clause_3_3_a_table_that_the_limit_would_cut_has_no_spelling() {
+    // A table whose rows lack more than 16,384 cells of its columns before its last row would
+    // read back cut, so the writer returns `unwritable-node` for it, which only an edit gives.
+    let mut source = format!("{}\n{}\n", "|a".repeat(129), "|-".repeat(129));
+    source += &"r\n".repeat(129);
+    source += "z\n";
+    let mut document = parse(&source);
+    let root = document.root();
+    let child = |document: &Document<&str>, parent, kind: fn(&EventKind<'_>) -> bool| {
+        document
+            .children(parent)
+            .find(|&id| kind(&document.node(id).unwrap().kind))
+            .unwrap()
+    };
+    let table = child(&document, root, |kind| {
+        matches!(kind, EventKind::Start(Tag::Table { .. }))
+    });
+    let paragraph = child(&document, root, |kind| {
+        matches!(kind, EventKind::Start(Tag::Paragraph { .. }))
+    });
+    let body = child(&document, table, |kind| {
+        matches!(kind, EventKind::Start(Tag::TableBody))
+    });
+    // The paragraph's text moves into a row after the table's last one.
+    let text = document.children(paragraph).next().unwrap();
+    let row = document
+        .append_child(body, EventKind::Start(Tag::TableRow))
+        .unwrap();
+    let cell = document
+        .append_child(row, EventKind::Start(Tag::TableCell))
+        .unwrap();
+    document.attach(cell, text, None).unwrap();
+    document.detach(paragraph).unwrap();
+    document.normalize();
+    let error = to_markdown(&document).unwrap_err();
+    assert_eq!(error.rule_id, "unwritable-node");
 }
 
 #[test]

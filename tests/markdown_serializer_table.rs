@@ -4,7 +4,7 @@
 mod support;
 use base_markdown::{
     stream::{EventKind, Tag, Text},
-    to_html_with_options, to_markdown, Document, Options, ParseOptions, ReferenceKind,
+    to_html_with_options, to_markdown, AlignKind, Document, Options, ParseOptions, ReferenceKind,
 };
 use pretty_assertions::assert_eq;
 use support::linear::{assert_linear, timed};
@@ -313,4 +313,106 @@ fn tables_parsed_as_text_stay_text() {
     assert_eq!(markdown, "| a | b |\n\\| --- | :-: |\n");
     let html = to_html_with_options(&markdown, &Options::default());
     assert!(!html.contains("<table>"), "{}", html);
+}
+
+/// A document of one table of columns aligned as `alignments`, whose head is the first of `rows`
+/// and body the others, each of cells of those texts.
+fn built_table(alignments: &[AlignKind], rows: &[&[&str]]) -> Document<String> {
+    let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let table = document
+        .append_child(
+            root,
+            EventKind::Start(Tag::Table {
+                alignments: alignments.into(),
+            }),
+        )
+        .unwrap();
+    let head = document
+        .append_child(table, EventKind::Start(Tag::TableHead))
+        .unwrap();
+    let body = document
+        .append_child(table, EventKind::Start(Tag::TableBody))
+        .unwrap();
+    for (index, cells) in rows.iter().enumerate() {
+        let part = if index == 0 { head } else { body };
+        let row = document
+            .append_child(part, EventKind::Start(Tag::TableRow))
+            .unwrap();
+        for value in *cells {
+            let cell = document
+                .append_child(row, EventKind::Start(Tag::TableCell))
+                .unwrap();
+            document
+                .append_child(cell, EventKind::Text(Text::from(value.to_string())))
+                .unwrap();
+        }
+    }
+    document
+}
+
+#[test]
+fn rows_are_written_with_the_cells_they_have() {
+    // Each row is written with its cells, and a row of none with one empty cell, and the
+    // delimiter row has a cell for each cell of the head, which defines the columns, aligned as
+    // the table aligns its column, or not where it has no alignment for it, as normalizing gives
+    // them, so that the table reads back as the normalized one.
+    for (alignments, rows, expected) in [
+        (
+            &[AlignKind::Left, AlignKind::Right][..],
+            &[&["a"][..], &[], &["b", "c", "d"]][..],
+            "| a |\n| :--- |\n|  |\n| b | c | d |\n",
+        ),
+        (
+            &[AlignKind::Center],
+            &[&["a", "b"][..], &["c"]],
+            "| a | b |\n| :---: | --- |\n| c |\n",
+        ),
+        (&[], &[&[][..], &["c"]], "|  |\n| --- |\n| c |\n"),
+    ] {
+        let document = built_table(alignments, rows);
+        let output = to_markdown(&document).unwrap();
+        assert_eq!(output, expected);
+        let mut normalized = document.clone();
+        normalized.normalize();
+        assert_eq!(to_markdown(&normalized).unwrap(), output);
+        let read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();
+        assert!(read.is_normalized());
+        assert_eq!(to_markdown(&read).unwrap(), output);
+    }
+}
+
+#[test]
+fn tables_that_the_limit_would_end_early_are_refused() {
+    // The parser ends a table once the rows before a row lack more than 16,384 cells of its
+    // columns. A built table whose rows lack that many before its last row would read back cut,
+    // so the writer refuses it; one that lacks that many only with its last row reads back whole,
+    // and the parser then ends it there.
+    let head = vec!["h"; 129];
+    let mut rows: Vec<&[&str]> = vec![&head];
+    let narrow: &[&str] = &["r"];
+    rows.extend(std::iter::repeat_n(narrow, 129));
+    let whole = built_table(&[], &rows);
+    let mut normalized = whole.clone();
+    normalized.normalize();
+    let mut output = to_markdown(&normalized).unwrap();
+    assert!(output.ends_with("| r |\n| r |\n"), "{}", output);
+    rows.push(narrow);
+    let mut cut = built_table(&[], &rows);
+    cut.normalize();
+    let error = to_markdown(&cut).unwrap_err();
+    assert_eq!(error.rule_id, "unwritable-node");
+    // A paragraph after the whole table reads back after it.
+    let root = normalized.root();
+    let paragraph = normalized
+        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+        .unwrap();
+    normalized
+        .append_child(paragraph, EventKind::Text(Text::Literal("z")))
+        .unwrap();
+    normalized.normalize();
+    output = to_markdown(&normalized).unwrap();
+    assert!(output.ends_with("| r |\n\nz\n"), "{}", output);
+    let read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();
+    assert_eq!(to_markdown(&read).unwrap(), output);
 }

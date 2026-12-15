@@ -11,7 +11,7 @@ use base_markdown::{
     message::Message,
     normalize_markdown,
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    to_markdown, to_markdown_node, AlignKind, AstBuilder, Document, NodeId, ParseOptions,
+    to_markdown, to_markdown_node, AstBuilder, Document, NodeId, ParseOptions,
 };
 
 const LIMIT: usize = 128;
@@ -116,10 +116,7 @@ fn paragraph() -> Tag<'static> {
 }
 
 fn cell() -> Tag<'static> {
-    Tag::TableCell {
-        alignment: AlignKind::None,
-        header: true,
-    }
+    Tag::TableCell
 }
 
 /// Each recursive shape, as the tags around text `depth` levels below the root.
@@ -168,7 +165,14 @@ fn shapes(depth: usize) -> Vec<(&'static str, Vec<Tag<'static>>)> {
         (
             "a table cell",
             inline(
-                &[Tag::Table, Tag::TableHead, Tag::TableRow, cell()],
+                &[
+                    Tag::Table {
+                        alignments: Box::new([base_markdown::AlignKind::None]),
+                    },
+                    Tag::TableHead,
+                    Tag::TableRow,
+                    cell(),
+                ],
                 &[Tag::Strong, link()],
             ),
         ),
@@ -239,7 +243,14 @@ fn each_part_of_a_table_counts_one_level() {
     // A table `depth` levels below the root, in block quotes, with text in its one cell.
     let table = |depth: usize| {
         let mut tags = vec![Tag::BlockQuote; depth - 1];
-        tags.extend([Tag::Table, Tag::TableHead, Tag::TableRow, cell()]);
+        tags.extend([
+            Tag::Table {
+                alignments: Box::new([base_markdown::AlignKind::None]),
+            },
+            Tag::TableHead,
+            Tag::TableRow,
+            cell(),
+        ]);
         nest(&tags)
     };
     assert!(to_markdown(&table(LIMIT - 4)).is_ok());
@@ -255,7 +266,14 @@ fn each_part_of_a_table_counts_one_level() {
     }
     // An empty cell, and a row with no cells, are each one level too deep.
     let quotes = |depth: usize| vec![Tag::BlockQuote; depth - 1];
-    let cell_parts = [Tag::Table, Tag::TableHead, Tag::TableRow, cell()];
+    let cell_parts = [
+        Tag::Table {
+            alignments: Box::new([base_markdown::AlignKind::None]),
+        },
+        Tag::TableHead,
+        Tag::TableRow,
+        cell(),
+    ];
     for (parts, label) in [
         (&cell_parts[..], "empty cell"),
         (&cell_parts[..3], "empty row in a head"),

@@ -7,8 +7,7 @@ use base_markdown::stream::Target;
 use base_markdown::{
     render_events,
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    to_markdown, to_markdown_node, AlignKind, CompileOptions, Document, NodeId, Options,
-    ParseOptions,
+    to_markdown, to_markdown_node, CompileOptions, Document, NodeId, Options, ParseOptions,
 };
 
 fn empty() -> Document {
@@ -254,10 +253,7 @@ fn table_parts_are_written_on_their_own() {
     assert_eq!(to_markdown_node(&document, cell, &options).unwrap(), "a\n");
     assert!(matches!(
         document.node(cell).unwrap().kind,
-        EventKind::Start(Tag::TableCell {
-            alignment: AlignKind::None,
-            header: true
-        })
+        EventKind::Start(Tag::TableCell)
     ));
 }
 
@@ -542,10 +538,7 @@ fn frontmatter_values_have_the_form_the_parser_stores() {
 }
 
 fn header_cell() -> EventKind<'static> {
-    EventKind::Start(Tag::TableCell {
-        alignment: AlignKind::None,
-        header: true,
-    })
+    EventKind::Start(Tag::TableCell)
 }
 
 // A table cell is one line, so it holds no soft or hard break at any depth, which the parser never
@@ -582,7 +575,9 @@ fn no_break_is_inside_a_table_cell_at_any_depth() {
         ));
         let (built, rendered) = build_and_render(&[
             document_start(None),
-            EventKind::Start(Tag::Table),
+            EventKind::Start(Tag::Table {
+                alignments: Box::new([base_markdown::AlignKind::None]),
+            }),
             EventKind::Start(Tag::TableHead),
             EventKind::Start(Tag::TableRow),
             header_cell(),

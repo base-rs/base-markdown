@@ -80,7 +80,7 @@ Definitions remain invisible to HTML, retain their authored spans excluding the 
 
 Consolidation removes configuration-dependent grammar differences. Multiline labels inside quotes resolve without treating stripped `>` prefixes as identifier text, and table recognition is independent of the header or row's opening byte. Partial underscore runs use the same CommonMark delimiter rules with extensions enabled. Markdown serialization also consistently escapes text at boundaries that formerly depended on grammar token chunking. Regression fixtures cover these corrections; the saved comparison corpus retains byte-identical output.
 
-Tables retain alignment, header flags, and authored cell spans independently of trimmed inline content. Missing cells have empty spans and surplus body cells are ignored. Escaped pipes are handled before inline resolution, including inside code spans. Retained HTML blank lines stop at their enclosing container boundary. Frontmatter requires a matching closing fence and is recognized only at the start of the document.
+Tables retain their columns' alignments, once on the table, and authored cell spans independently of trimmed inline content. A row holds the cells written in it, fewer or more than the head has; the HTML renderer adds the missing ones and leaves out the surplus. Escaped pipes are handled before inline resolution, including inside code spans. Retained HTML blank lines stop at their enclosing container boundary. Frontmatter requires a matching closing fence and is recognized only at the start of the document.
 
 ## Validation and performance acceptance
 

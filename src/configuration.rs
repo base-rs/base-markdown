@@ -301,16 +301,19 @@ pub struct ParseOptions {
     ///     ^^^^^
     /// ```
     ///
-    /// A row narrower than the head gets an empty cell for each column it lacks, until the table
-    /// has added more than 16,384 such cells: the next line then ends the table and is read as
-    /// whatever it starts, usually a paragraph, so that the cells, events and HTML stay linear
-    /// in the source. cmark-gfm has the same rule with a limit of 524,288 ([`Options::gfm`]).
+    /// A row holds the cells written in it, as many as the head has, fewer or more, in the
+    /// events and in a [`Document`](crate::Document) ([`Tag::Table`](crate::stream::Tag::Table)).
+    /// The HTML gives a row an empty cell for each column of the head it lacks and leaves out its
+    /// cells after the last column, as GFM requires. Once the rows of a table lack more than
+    /// 16,384 cells in all, the next line ends the table and is read as whatever it starts,
+    /// usually a paragraph, so that the HTML stays linear in the source. cmark-gfm has the same
+    /// rule with a limit of 524,288 ([`Options::gfm`]).
     ///
     /// ```
     /// use base_markdown::to_html;
     ///
     /// // Rows of one cell under a head of 129 columns each lack 128 cells: the 129th row crosses
-    /// // 16,384 and is still filled, and the 130th ends the table.
+    /// // 16,384 and is still padded, and the 130th ends the table.
     /// let head = "|a".repeat(129) + "\n" + &"|-".repeat(129) + "\n";
     /// let html = to_html(&(head + &"b\n".repeat(129) + "c\nd\n"));
     /// assert_eq!(html.matches("<tr>").count(), 1 + 129);
@@ -1119,10 +1122,10 @@ impl Options {
     ///   `<gopher://a>` and `Option<std::io::Error>` are not links.
     /// * A `*` or `_` run next to `~` is not flanking on that side: `a*~b~*c` has no emphasis.
     /// * HTML output uses LF line endings, whatever the source used: `a\r\nb` renders `a\nb`.
-    /// * A table ends once it has added more than 16,384 empty cells to rows narrower than its
-    ///   head, where GitHub, and cmark-gfm, end it at 524,288 (`MAX_AUTOCOMPLETED_CELLS`); the
-    ///   line after is read as whatever it starts, usually a paragraph, in both
-    ///   ([`ParseOptions::table`]).
+    /// * A table ends once its rows lack more than 16,384 cells of its head's columns in all,
+    ///   which the HTML gives them empty, where GitHub, and cmark-gfm, end it at 524,288
+    ///   (`MAX_AUTOCOMPLETED_CELLS`); the line after is read as whatever it starts, usually a
+    ///   paragraph, in both ([`ParseOptions::table`]).
     pub fn gfm() -> Self {
         Self {
             parse: ParseOptions::gfm(),

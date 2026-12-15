@@ -270,7 +270,7 @@ impl Reach {
     pub(crate) fn enter(&mut self, tag: &Tag<'_>) {
         match tag {
             Tag::Link(_) => self.links += 1,
-            Tag::TableCell { .. } => self.cells += 1,
+            Tag::TableCell => self.cells += 1,
             Tag::Heading(level) => self.heading = *level > 2,
             _ => {}
         }
@@ -401,19 +401,42 @@ pub enum Tag<'a> {
     Link(Target<'a>),
     /// An image, and where its source is.
     Image(Target<'a>),
-    /// A table.
-    Table,
-    /// A table head.
+    /// A table, and the alignment of each of its columns, which its delimiter row gives.
+    ///
+    /// Its rows hold the cells written in the source, as many as the head has, fewer or more, so
+    /// that a cell's column is its place in its row. The head row, the first row of the table's
+    /// first part, defines its columns, one for each of its cells, or one for a head row of no
+    /// cells, as GFM defines a table, and a column takes the alignment of its place in
+    /// `alignments`, or none where that is past its end; the alignments after the last column
+    /// align nothing. Only the HTML renderer pads every other row with an empty cell for each
+    /// column it lacks, aligned as its column, and leaves out each cell after the last column,
+    /// with everything in it, as GFM requires of HTML. The parser ends a table once its rows lack
+    /// more than 16,384 cells of its columns in all
+    /// ([`ParseOptions::table`][crate::ParseOptions::table]), counting a row of no cells as one, as
+    /// it is written, and the renderer applies the same bound to a table that was built or
+    /// deserialized: once the rows before a row lack more than that, it gives the row only the one
+    /// cell that a row of none is written with, so the HTML stays linear in the table.
+    ///
+    /// A parsed table has as many alignments as columns, a head of one row, rows of a cell or more,
+    /// and the parser's separators. Any other shape is valid while a tree is built, and renders by
+    /// the same rule. A table whose first part holds no first row, as when that part is empty or
+    /// the table or the part starts with a separator, declares no columns, so its rows render as
+    /// written, unpadded and uncut. [`Document::normalize`][crate::Document::normalize] gives a
+    /// table the parser's shape, which changes its HTML where its rows' parts change, and where it
+    /// declared no columns, as it lists.
+    Table {
+        /// The alignment of each column, in order.
+        alignments: Box<[crate::AlignKind]>,
+    },
+    /// A table head, whose rows hold header cells.
     TableHead,
     /// A table body.
     TableBody,
-    /// A table row.
+    /// A table row, which holds as many cells as it was written with. See [`Tag::Table`].
     TableRow,
-    /// A cell with its own resolved alignment and header status.
-    TableCell {
-        alignment: crate::AlignKind,
-        header: bool,
-    },
+    /// A table cell, a header cell in a [`Tag::TableHead`], aligned as the column of its place
+    /// in its row (see [`Tag::Table`]).
+    TableCell,
     /// A footnote definition, identified by its normalized label. See
     /// [`EventKind::FootnoteReference`] for its `label`.
     FootnoteDefinition {
@@ -613,11 +636,11 @@ impl<'s> Tag<'s> {
             Self::Delete => TagKind::Delete,
             Self::Link { .. } => TagKind::Link,
             Self::Image { .. } => TagKind::Image,
-            Self::Table => TagKind::Table,
+            Self::Table { .. } => TagKind::Table,
             Self::TableHead => TagKind::TableHead,
             Self::TableBody => TagKind::TableBody,
             Self::TableRow => TagKind::TableRow,
-            Self::TableCell { .. } => TagKind::TableCell,
+            Self::TableCell => TagKind::TableCell,
             Self::FootnoteDefinition { .. } => TagKind::FootnoteDefinition,
         }
     }
@@ -641,11 +664,11 @@ impl<'s> Tag<'s> {
             Self::Delete => Tag::Delete,
             Self::Link(target) => Tag::Link(target.map_text(map)),
             Self::Image(target) => Tag::Image(target.map_text(map)),
-            Self::Table => Tag::Table,
+            Self::Table { alignments } => Tag::Table { alignments },
             Self::TableHead => Tag::TableHead,
             Self::TableBody => Tag::TableBody,
             Self::TableRow => Tag::TableRow,
-            Self::TableCell { alignment, header } => Tag::TableCell { alignment, header },
+            Self::TableCell => Tag::TableCell,
             Self::FootnoteDefinition { identifier, label } => Tag::FootnoteDefinition {
                 identifier: map(identifier),
                 label: label.map(&mut map),
@@ -943,11 +966,11 @@ impl<'s> EventKind<'s> {
             }) => options.task_list_item,
             Self::Start(Tag::Delete) => options.strikethrough != crate::Strikethrough::Off,
             Self::Start(
-                Tag::Table
+                Tag::Table { .. }
                 | Tag::TableHead
                 | Tag::TableBody
                 | Tag::TableRow
-                | Tag::TableCell { .. },
+                | Tag::TableCell,
             ) => options.table,
             Self::Start(Tag::FootnoteDefinition { .. }) | Self::FootnoteReference { .. } => {
                 options.footnote

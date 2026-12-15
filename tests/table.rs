@@ -2242,36 +2242,28 @@ fn table_rows_wider_than_the_head_do_not_raise_the_limit() {
 
 #[test]
 fn tables_ended_by_the_limit_round_trip() {
-    // The writer writes every row as wide as the head, with its empty cells, which the parser
-    // reads rather than adds, so the table reads back whole, and a paragraph, definition or table
-    // after it, which the writer puts after a blank line, reads back as it was. Normalizing keeps
-    // the HTML, but in an item of a tight list, where that blank line would make the list loose,
-    // so rule 8 of contract 3.1 makes it loose first, which puts the paragraphs of its items in
-    // `<p>` (#342).
+    // The writer writes each row with the cells it has, so the table reads back with the same
+    // rows, which lack as many cells, and the limit ends it at the same line. A paragraph,
+    // definition or table after it is written on the next line, so an item of a tight list stays
+    // tight, normalizing keeps the HTML, and the output is about the size of the source (#342).
     let tight = |after: &str| narrow_rows("- ", "  ", 129, after) + "- next\n";
-    let next = [("<li>next</li>", "<li>\n<p>next</p>\n</li>")];
-    for (source, loosened) in [
-        (narrow_rows("", "", 129, ""), &[][..]),
-        (narrow_rows("", "", 131, "|x|y\nz"), &[][..]),
-        (narrow_rows("", "", 129, "|x|y\n|-|-\nz"), &[][..]),
-        (narrow_rows("", "", 129, "[d]: /u\nz"), &[][..]),
-        (narrow_rows("> ", "> ", 130, ""), &[][..]),
-        (narrow_rows("> ", "> ", 129, "[d]: /u\nx|y\n-|-"), &[][..]),
-        (
-            narrow_rows("- > ", "  > ", 129, "[d]: /u") + "- next\n",
-            &[][..],
-        ),
-        (
-            narrow_rows("- ", "  ", 130, "z"),
-            &[("r129\nz</li>", "<p>r129\nz</p>\n</li>")][..],
-        ),
-        (tight("z"), &[("z</li>", "<p>z</p>\n</li>"), next[0]]),
-        (tight("[d]: /u"), &next),
-        (tight("x|y\n-|-"), &next),
-        (
-            narrow_rows("", "", 130, "") + "\n" + &narrow_rows("", "", 140, ""),
-            &[][..],
-        ),
+    for source in [
+        narrow_rows("", "", 129, ""),
+        narrow_rows("", "", 131, "|x|y\nz"),
+        narrow_rows("", "", 129, "|x|y\n|-|-\nz"),
+        narrow_rows("", "", 129, "[d]: /u\nz"),
+        narrow_rows("", "", 129, "z\n==="),
+        narrow_rows("> ", "> ", 130, ""),
+        narrow_rows("> ", "> ", 129, "[d]: /u\nx|y\n-|-"),
+        narrow_rows("- > ", "  > ", 129, "[d]: /u") + "- next\n",
+        narrow_rows("- ", "  ", 130, "z"),
+        tight("z"),
+        tight("[d]: /u"),
+        tight("x|y\n-|-"),
+        tight("z\n---"),
+        narrow_rows("- - ", "    ", 129, "z") + "  - next\n- last\n",
+        narrow_rows("[^n]: ", "    ", 129, "z") + "x[^n]\n",
+        narrow_rows("", "", 130, "") + "\n" + &narrow_rows("", "", 140, ""),
     ] {
         let document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
         let mut normalized = document.clone();
@@ -2283,18 +2275,15 @@ fn tables_ended_by_the_limit_round_trip() {
                 .unwrap();
             html
         };
-        let mut expected = html(&document);
-        for (before, after) in loosened {
-            assert!(expected.contains(before), "{}", expected);
-            expected = expected.replace(before, after);
-        }
-        assert_eq!(html(&normalized), expected, "{:?}", source);
-        let output = to_markdown(&normalized).unwrap();
+        assert_eq!(html(&normalized), html(&document), "{:?}", source);
         assert!(
-            output.contains(&format!("| r128 |{}\n", "  |".repeat(128))),
-            "{}",
-            output
+            !html(&document).contains("<li>\n<p>"),
+            "{:?} has a loose item",
+            source
         );
+        let output = to_markdown(&normalized).unwrap();
+        assert!(output.contains("| r128 |\n"), "{}", output);
+        assert!(output.len() < 4 * source.len(), "{}", output);
         assert!(
             matches!(
                 round_trip(document, &MarkdownOptions::default(), false),
@@ -2303,5 +2292,358 @@ fn tables_ended_by_the_limit_round_trip() {
             "{:?}",
             source
         );
+    }
+}
+
+/// The number of cells in each row of the first table of `document`, in order.
+fn row_widths<S: AsRef<str>>(document: &Document<S>) -> Vec<usize> {
+    use base_markdown::stream::{EventKind, Tag};
+    document
+        .descendants(document.root())
+        .filter(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::TableRow)
+            )
+        })
+        .map(|row| document.children(row).count())
+        .collect()
+}
+
+#[test]
+fn rows_hold_the_cells_written_in_them() {
+    use base_markdown::stream::{EventKind, Tag};
+    use base_markdown::EventParser;
+    // A row narrower than the head holds the cells it has, one wider holds all of its own, and a
+    // row of a pipe alone holds one empty cell, in the events and the tree. Only the HTML gives a
+    // row a cell for each column it lacks, aligned as its column, and leaves out the cells after
+    // the last column.
+    let source = "| a | b |\n| :- | -: |\n| c |\n| d | e | *f* |\n|\n";
+    let options = ParseOptions::default();
+    let cells = EventParser::new(source, &options)
+        .filter(|event| {
+            matches!(
+                event.as_ref().unwrap().kind,
+                EventKind::Start(Tag::TableCell)
+            )
+        })
+        .count();
+    assert_eq!(cells, 7);
+    let document = Document::parse(source, &options).unwrap();
+    assert_eq!(row_widths(&document), [2, 1, 3, 1]);
+    let table = document.children(document.root()).next().unwrap();
+    assert_eq!(
+        document.node(table).unwrap().kind,
+        EventKind::Start(Tag::Table {
+            alignments: Box::new([AlignKind::Left, AlignKind::Right]),
+        })
+    );
+    assert_eq!(document.text_content(table), "abcdef");
+    let expected = "<table>\n<thead>\n<tr>\n<th align=\"left\">a</th>\n<th align=\"right\">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"left\">c</td>\n<td align=\"right\"></td>\n</tr>\n<tr>\n<td align=\"left\">d</td>\n<td align=\"right\">e</td>\n</tr>\n<tr>\n<td align=\"left\"></td>\n<td align=\"right\"></td>\n</tr>\n</tbody>\n</table>\n";
+    assert_eq!(to_html(source), expected);
+    let mut html = String::new();
+    document
+        .render_html(&CompileOptions::default(), &mut html)
+        .unwrap();
+    assert_eq!(html, expected);
+    // The rows are written as they are, and read back so.
+    let mut normalized = document.clone();
+    normalized.normalize();
+    assert_eq!(
+        to_markdown(&normalized).unwrap(),
+        "| a | b |\n| :--- | ---: |\n| c |\n| d | e | *f* |\n|  |\n"
+    );
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), false),
+        Outcome::Pass
+    ));
+}
+
+#[test]
+fn cells_after_the_last_column_call_no_footnote() {
+    // HTML leaves out a cell after the last column with everything in it, so a footnote call in
+    // it neither numbers nor shows its footnote, as when the parser dropped the cell.
+    let gfm = Options::gfm();
+    assert_eq!(
+        to_html_with_options("| a |\n| - |\n| b | c[^n] |\n\n[^n]: note\n", &gfm),
+        "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b</td>\n</tr>\n</tbody>\n</table>\n"
+    );
+    let source = "| a |\n| - |\n| b | c[^m] |\n\nx[^n] y[^m]\n\n[^m]: m\n[^n]: n\n";
+    let html = to_html_with_options(source, &gfm);
+    assert!(html.contains("<sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup>"), "{}", html);
+    assert!(html.contains("id=\"user-content-fnref-m\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">2</a>"), "{}", html);
+    assert!(!html.contains("fnref-m-2"), "{}", html);
+    // The tree holds the call, which a document renders as the parser does.
+    let document = Document::parse(source, &gfm.parse).unwrap();
+    let mut rendered = String::new();
+    document.render_html(&gfm.compile, &mut rendered).unwrap();
+    assert_eq!(rendered, html);
+}
+
+/// A document of one table of columns aligned as `alignments`, of `parts`, each a head or body
+/// of rows of cells of those texts, and the rows' IDs.
+fn built_table(
+    alignments: &[AlignKind],
+    parts: &[(bool, &[&[&str]])],
+) -> (Document, Vec<base_markdown::NodeId>) {
+    use base_markdown::stream::{EventKind, Tag, Text};
+    let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let table = document
+        .append_child(
+            root,
+            EventKind::Start(Tag::Table {
+                alignments: alignments.into(),
+            }),
+        )
+        .unwrap();
+    let mut rows = Vec::new();
+    for (head, part_rows) in parts {
+        let part = document
+            .append_child(
+                table,
+                EventKind::Start(if *head {
+                    Tag::TableHead
+                } else {
+                    Tag::TableBody
+                }),
+            )
+            .unwrap();
+        for cells in *part_rows {
+            let row = document
+                .append_child(part, EventKind::Start(Tag::TableRow))
+                .unwrap();
+            for value in *cells {
+                let cell = document
+                    .append_child(row, EventKind::Start(Tag::TableCell))
+                    .unwrap();
+                document
+                    .append_child(cell, EventKind::Text(Text::from(value.to_string())))
+                    .unwrap();
+            }
+            rows.push(row);
+        }
+    }
+    (document, rows)
+}
+
+/// The HTML of `id` in `document`.
+fn node_html(document: &Document, id: base_markdown::NodeId) -> String {
+    let mut html = String::new();
+    document
+        .render_node(id, &CompileOptions::default(), &mut html)
+        .unwrap();
+    html
+}
+
+#[test]
+fn built_tables_render_their_rows_by_their_columns() {
+    // The table's first row, its head row, defines its columns: every other row is padded and
+    // cut to them, and a column takes the table's alignment for it, or none.
+    let (mut document, rows) = built_table(
+        &[AlignKind::Center, AlignKind::None],
+        &[
+            (true, &[&["a", "b", "c"]]),
+            (false, &[&[], &["d", "e", "f", "g[^n]"]]),
+        ],
+    );
+    let root = document.root();
+    assert_eq!(
+        node_html(&document, root),
+        "<table>\n<thead>\n<tr>\n<th align=\"center\">a</th>\n<th>b</th>\n<th>c</th>\n</tr>\n</thead><tbody>\n<tr>\n<td align=\"center\"></td>\n<td></td>\n<td></td>\n</tr>\n<tr>\n<td align=\"center\">d</td>\n<td>e</td>\n<td>f</td>\n</tr>\n</tbody>\n</table>"
+    );
+    // A row or part rendered alone is rendered by its table's columns, and a cell alone has no
+    // column, so it is not aligned, but is a header cell in a head, and shows its content even
+    // after the last column.
+    assert_eq!(
+        node_html(&document, rows[2]),
+        "<tr>\n<td align=\"center\">d</td>\n<td>e</td>\n<td>f</td>\n</tr>"
+    );
+    assert_eq!(
+        node_html(&document, rows[0]),
+        "<tr>\n<th align=\"center\">a</th>\n<th>b</th>\n<th>c</th>\n</tr>"
+    );
+    let first = document.children(rows[0]).next().unwrap();
+    assert_eq!(node_html(&document, first), "<th>a</th>");
+    let last = document.children(rows[2]).last().unwrap();
+    assert_eq!(node_html(&document, last), "<td>g[^n]</td>");
+    let table = document.children(root).next().unwrap();
+    let body = document.children(table).last().unwrap();
+    assert_eq!(node_html(&document, body).matches("<td").count(), 6);
+    // A row outside a table has no columns, so its cells are rendered as they are.
+    let mut alone = document.clone();
+    alone.detach(rows[2]).unwrap();
+    assert_eq!(
+        node_html(&alone, rows[2]),
+        "<tr>\n<td>d</td>\n<td>e</td>\n<td>f</td>\n<td>g[^n]</td>\n</tr>"
+    );
+    // Normalizing gives the empty row a cell and the table an alignment for each column, and
+    // keeps the HTML, as the writer writes it.
+    let before = node_html(&document, root);
+    document.normalize();
+    assert_eq!(row_widths(&document), [3, 1, 4]);
+    let after = node_html(&document, root);
+    assert_eq!(after.replace('\n', ""), before.replace('\n', ""));
+    let read = Document::parse(to_markdown(&document).unwrap(), &ParseOptions::default()).unwrap();
+    assert_eq!(node_html(&read, read.root()).trim_end(), after);
+    // A table without alignments is unaligned, and is padded and cut to its head row, as is one
+    // whose first row is in a body, which normalizing makes its head; a head row of no cells has
+    // one column, as it is written with one cell; and a table whose first part has no row
+    // declares no columns, so its rows render as written, until normalizing makes its first row
+    // define them. Each is written as normalizing makes it.
+    let cells = |html: &str| {
+        html.replace('\n', "")
+            .replace("<thead>", "")
+            .replace("</thead>", "")
+            .replace("<tbody>", "")
+            .replace("</tbody>", "")
+            .replace("<th", "<td")
+            .replace("</th>", "</td>")
+    };
+    for (alignments, parts, expected, normalized) in [
+        (
+            &[][..],
+            &[(true, &[&["x"][..]][..]), (false, &[&["y", "z"]])][..],
+            "<table>\n<thead>\n<tr>\n<th>x</th>\n</tr>\n</thead><tbody>\n<tr>\n<td>y</td>\n</tr>\n</tbody>\n</table>",
+            None,
+        ),
+        (
+            &[AlignKind::Right],
+            &[(false, &[&["x", "w"][..], &["y"], &["z", "v", "u"]][..])],
+            "<table><tbody>\n<tr>\n<td align=\"right\">x</td>\n<td>w</td>\n</tr>\n<tr>\n<td align=\"right\">y</td>\n<td></td>\n</tr>\n<tr>\n<td align=\"right\">z</td>\n<td>v</td>\n</tr>\n</tbody>\n</table>",
+            None,
+        ),
+        (
+            &[AlignKind::Left],
+            &[(true, &[&[][..]][..]), (false, &[&["y", "z"]])],
+            "<table>\n<thead>\n<tr>\n<th align=\"left\"></th>\n</tr>\n</thead><tbody>\n<tr>\n<td align=\"left\">y</td>\n</tr>\n</tbody>\n</table>",
+            None,
+        ),
+        (
+            &[AlignKind::Right],
+            &[(true, &[][..]), (false, &[&["x", "w"][..], &["y", "z", "v"]][..])],
+            "<table>\n<thead>\n</thead><tbody>\n<tr>\n<td align=\"right\">x</td>\n<td>w</td>\n</tr>\n<tr>\n<td align=\"right\">y</td>\n<td>z</td>\n<td>v</td>\n</tr>\n</tbody>\n</table>",
+            Some("<table><tr><td align=\"right\">x</td><td>w</td></tr><tr><td align=\"right\">y</td><td>z</td></tr></table>"),
+        ),
+        // A table whose rows hold no cells is kept, each row given the cell it renders with.
+        (
+            &[],
+            &[(true, &[&[][..]][..]), (false, &[&[], &[]])],
+            "<table>\n<thead>\n<tr>\n<th></th>\n</tr>\n</thead><tbody>\n<tr>\n<td></td>\n</tr>\n<tr>\n<td></td>\n</tr>\n</tbody>\n</table>",
+            None,
+        ),
+    ] {
+        let (mut document, _) = built_table(alignments, parts);
+        let root = document.root();
+        assert_eq!(node_html(&document, root), expected);
+        document.normalize();
+        let after = node_html(&document, root);
+        assert_eq!(
+            cells(&after),
+            normalized.map_or_else(|| cells(expected), str::to_string),
+            "{:?}",
+            parts
+        );
+        let read =
+            Document::parse(to_markdown(&document).unwrap(), &ParseOptions::default()).unwrap();
+        assert_eq!(node_html(&read, read.root()).trim_end(), after);
+    }
+    // A separator first in a table, or in its first part, leaves it no first row, so it declares
+    // no columns, and rendering it, or any of its rows or parts alone, takes its rows as written.
+    use base_markdown::stream::{EventKind, Text};
+    let separator = || EventKind::Separator {
+        value: Text::Literal("\n"),
+        conditional: false,
+    };
+    for in_part in [false, true] {
+        let (mut document, rows) = built_table(&[], &[(false, &[&["x"][..], &["y", "z"]][..])]);
+        let root = document.root();
+        let table = document.children(root).next().unwrap();
+        let body = document.children(table).next().unwrap();
+        let (parent, before) = if in_part {
+            (body, rows[0])
+        } else {
+            (table, body)
+        };
+        let id = document.append_child(parent, separator()).unwrap();
+        document.attach(parent, id, Some(before)).unwrap();
+        let html = node_html(&document, root);
+        assert!(html.contains("<td>y</td>\n<td>z</td>"), "{}", html);
+        assert!(node_html(&document, rows[1]).contains("<td>z</td>"));
+        assert!(node_html(&document, body).contains("<td>z</td>"));
+    }
+}
+
+#[test]
+fn built_tables_get_the_separators_the_parser_gives_a_table() {
+    use base_markdown::stream::{EventKind, Tag, Text};
+    // A table built with a head as wide as its columns, but without the separators the parser
+    // puts after the head's row, between the head and the body, and between rows, is reshaped
+    // by normalizing, so it renders as it reads back.
+    let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let table = document
+        .append_child(
+            root,
+            EventKind::Start(Tag::Table {
+                alignments: Box::new([AlignKind::None]),
+            }),
+        )
+        .unwrap();
+    let head = document
+        .append_child(table, EventKind::Start(Tag::TableHead))
+        .unwrap();
+    let body = document
+        .append_child(table, EventKind::Start(Tag::TableBody))
+        .unwrap();
+    for (part, value) in [(head, "a"), (body, "b"), (body, "c")] {
+        let row = document
+            .append_child(part, EventKind::Start(Tag::TableRow))
+            .unwrap();
+        let cell = document
+            .append_child(row, EventKind::Start(Tag::TableCell))
+            .unwrap();
+        document
+            .append_child(cell, EventKind::Text(Text::from(value.to_string())))
+            .unwrap();
+    }
+    assert!(!document.is_normalized());
+    document.normalize();
+    assert!(document.is_normalized());
+    let html = |document: &Document| {
+        let mut html = String::new();
+        document
+            .render_html(&CompileOptions::default(), &mut html)
+            .unwrap();
+        // The line ending at the end, which a built tree has no source for, is not compared.
+        html.trim_end().to_string()
+    };
+    let output = to_markdown(&document).unwrap();
+    let read = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
+    assert_eq!(html(&document), html(&read));
+    assert!(html(&document).contains("</thead>\n<tbody>"));
+    // Each missing or extra separator is reshaped too.
+    for (parent, remove) in [(head, true), (table, true), (body, true), (body, false)] {
+        let mut edited = document.clone();
+        if remove {
+            let separator = edited
+                .children(parent)
+                .find(|&id| matches!(edited.node(id).unwrap().kind, EventKind::Separator { .. }))
+                .unwrap();
+            edited.detach(separator).unwrap();
+        } else {
+            edited
+                .append_child(
+                    parent,
+                    EventKind::Separator {
+                        value: Text::Literal("\n"),
+                        conditional: false,
+                    },
+                )
+                .unwrap();
+        }
+        assert!(!edited.is_normalized());
+        edited.normalize();
+        assert_eq!(html(&edited), html(&read));
     }
 }

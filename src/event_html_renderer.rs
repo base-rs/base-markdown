@@ -10,6 +10,7 @@ use crate::util::{
 };
 use crate::{CompileOptions, LineEnding};
 use alloc::{
+    borrow::Cow,
     collections::BTreeMap,
     string::{String, ToString},
     vec::Vec,
@@ -122,6 +123,25 @@ pub struct EventHtmlRenderer<'a, W> {
     ended: bool,
     heading: Option<HeadingCapture>,
     anchors: crate::headings::AnchorGenerator,
+    // The open table: the alignments of its columns, borrowed for a fragment, its columns once
+    // its first row, which defines them, has been rendered, the place of the next cell in its
+    // row, and the cells that its rows so far lack of its columns, counting a row of no cells as
+    // one, as it is written.
+    alignments: Cow<'a, [crate::AlignKind]>,
+    columns: Option<usize>,
+    column: usize,
+    padded: usize,
+    // Whether the next node of the open table is its first part, whether the next node of that
+    // part is its first row, which defines the table's columns, and whether the row being
+    // rendered is that row. A separator before either is no part or row, so the table then
+    // declares no columns.
+    first_part: bool,
+    first_row: bool,
+    defining: bool,
+    // Whether the cells being rendered are in a table head, and header cells.
+    head: bool,
+    // Whether a cell after the last column is being left out, with everything in it.
+    skipping: bool,
 }
 
 impl<'a, W: Write> EventHtmlRenderer<'a, W> {
@@ -148,6 +168,15 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             ended: false,
             heading: None,
             anchors: crate::headings::AnchorGenerator::default(),
+            alignments: Cow::Borrowed(&[]),
+            columns: None,
+            column: 0,
+            padded: 0,
+            first_part: false,
+            first_row: false,
+            defining: false,
+            head: false,
+            skipping: false,
         }
     }
 
@@ -369,33 +398,56 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                 }
                 self.images += 1;
             }
-            Tag::Table => {
+            Tag::Table { alignments } => {
                 self.ends_item(false, false);
+                match &mut self.alignments {
+                    Cow::Owned(owned) => {
+                        owned.clear();
+                        owned.extend_from_slice(alignments);
+                    }
+                    borrowed @ Cow::Borrowed(_) => *borrowed = Cow::Owned(alignments.to_vec()),
+                }
+                self.columns = None;
+                self.padded = 0;
+                self.first_part = true;
+                self.first_row = false;
                 self.terminate()?;
                 self.write("<table>")?;
             }
             Tag::TableHead => {
+                self.head = true;
+                self.first_row = core::mem::take(&mut self.first_part);
                 self.terminate()?;
                 self.write("<thead>")?;
             }
-            Tag::TableBody => self.write("<tbody>")?,
+            Tag::TableBody => {
+                self.first_row = core::mem::take(&mut self.first_part);
+                self.write("<tbody>")?;
+            }
             Tag::TableRow => {
+                self.column = 0;
+                self.defining = core::mem::take(&mut self.first_row);
                 self.terminate()?;
                 self.write("<tr>")?;
             }
-            Tag::TableCell { alignment, header } => {
-                frame.flag = *header;
-                self.terminate()?;
-                self.write(match (header, alignment) {
-                    (true, crate::AlignKind::Left) => "<th align=\"left\">",
-                    (true, crate::AlignKind::Right) => "<th align=\"right\">",
-                    (true, crate::AlignKind::Center) => "<th align=\"center\">",
-                    (true, crate::AlignKind::None) => "<th>",
-                    (false, crate::AlignKind::Left) => "<td align=\"left\">",
-                    (false, crate::AlignKind::Right) => "<td align=\"right\">",
-                    (false, crate::AlignKind::Center) => "<td align=\"center\">",
-                    (false, crate::AlignKind::None) => "<td>",
-                })?;
+            Tag::TableCell => {
+                let column = self.column;
+                self.column += 1;
+                // GFM leaves a cell after the last column out of the HTML, so everything in it
+                // is written to a capture that is dropped, and calls no footnote.
+                if self.columns.is_some_and(|columns| column >= columns) {
+                    frame.level = 1;
+                    self.skipping = true;
+                    self.captures.push(Capture {
+                        key: String::new(),
+                        output: String::new(),
+                        previous: self.last,
+                    });
+                    self.stack.push(frame);
+                    return Ok(());
+                }
+                frame.flag = self.head;
+                self.cell(self.head, self.alignment(column))?;
             }
             Tag::FootnoteDefinition { identifier, .. } => {
                 let key = identifier
@@ -494,10 +546,16 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             TagKind::Delete => self.write("</del>")?,
             TagKind::Link => self.write("</a>")?,
             TagKind::Table => {
+                self.columns = None;
+                self.first_part = false;
+                self.first_row = false;
+                // The table's start made its alignments owned, which this keeps for the next.
+                self.alignments.to_mut().clear();
                 self.terminate()?;
                 self.write("</table>")?;
             }
             TagKind::TableHead => {
+                self.head = false;
                 self.terminate()?;
                 self.write("</thead>")?;
             }
@@ -506,8 +564,44 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                 self.write("</tbody>")?;
             }
             TagKind::TableRow => {
+                // The table's first row defines its columns, at least one, as a row of no cells
+                // is written with one. GFM gives every other row an empty cell for each column it
+                // lacks, aligned as the column.
+                let cells = self.column.max(1);
+                let columns = if core::mem::take(&mut self.defining) {
+                    self.columns = Some(cells);
+                    Some(cells)
+                } else {
+                    self.columns
+                };
+                if let Some(columns) = columns {
+                    // SECURITY: A built table of `n` columns and `n` rows of no cells would give
+                    // HTML quadratic in its size, so once its rows before this one lack more
+                    // cells than the parser lets a table's rows lack, the bound that ends a parsed
+                    // table there (`MAX_PADDED_CELLS`), a row gets only the one cell that a row of
+                    // none is written with. A parsed table has no row after that, so its HTML is
+                    // the same.
+                    let end = if self.padded <= crate::block_parser::MAX_PADDED_CELLS {
+                        columns
+                    } else {
+                        1
+                    };
+                    for column in self.column..end {
+                        self.cell(self.head, self.alignment(column))?;
+                        self.write(if self.head { "</th>" } else { "</td>" })?;
+                    }
+                    self.padded += columns.saturating_sub(cells);
+                }
                 self.terminate()?;
                 self.write("</tr>")?;
+            }
+            TagKind::TableCell if frame.level != 0 => {
+                let capture = self
+                    .captures
+                    .pop()
+                    .expect("a skipped cell captures its output");
+                self.last = capture.previous;
+                self.skipping = false;
             }
             TagKind::TableCell => self.write(if frame.flag { "</th>" } else { "</td>" })?,
             TagKind::FootnoteDefinition => {
@@ -621,6 +715,10 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                         true,
                     ),
                     EventKind::Separator { value, conditional } => {
+                        // A separator first in a table or its first part leaves it no first
+                        // part or row, so the table declares no columns.
+                        self.first_part = false;
+                        self.first_row = false;
                         if *conditional {
                             self.terminate()
                         } else {
@@ -795,7 +893,35 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
         )
     }
 
+    // The alignment of the open table's column `column`, which is unaligned when the table has no
+    // alignment for it.
+    fn alignment(&self, column: usize) -> crate::AlignKind {
+        self.alignments
+            .get(column)
+            .copied()
+            .unwrap_or(crate::AlignKind::None)
+    }
+
+    // Open a table cell, a header cell when `header`.
+    fn cell(&mut self, header: bool, alignment: crate::AlignKind) -> Result<(), StreamError> {
+        self.terminate()?;
+        self.write(match (header, alignment) {
+            (true, crate::AlignKind::Left) => "<th align=\"left\">",
+            (true, crate::AlignKind::Right) => "<th align=\"right\">",
+            (true, crate::AlignKind::Center) => "<th align=\"center\">",
+            (true, crate::AlignKind::None) => "<th>",
+            (false, crate::AlignKind::Left) => "<td align=\"left\">",
+            (false, crate::AlignKind::Right) => "<td align=\"right\">",
+            (false, crate::AlignKind::Center) => "<td align=\"center\">",
+            (false, crate::AlignKind::None) => "<td>",
+        })
+    }
+
     fn footnote_call(&mut self, key: &str) -> Result<(), StreamError> {
+        // A call in a cell that HTML leaves out is not made, so it numbers no footnote.
+        if self.skipping {
+            return Ok(());
+        }
         let index = if let Some(&index) = self.call_index.get(key) {
             index
         } else {
@@ -982,14 +1108,32 @@ pub fn render_events<'a>(
 /// Render a subtree's events inside a synthetic root, which does not check that it can hold the
 /// subtree's root, as a subtree can be any node, such as a list item or a table row.
 pub(crate) fn render_fragment<'a>(
-    source: &str,
+    source: &'a str,
     events: impl IntoIterator<Item = Result<Event<'a>, StreamError>>,
-    options: &CompileOptions,
+    options: &'a CompileOptions,
     output: &mut impl fmt::Write,
+    table: FragmentTable<'a>,
 ) -> Result<(), StreamError> {
     let mut renderer = EventHtmlRenderer::new(source, options, output);
     renderer.fragment = true;
+    renderer.alignments = Cow::Borrowed(table.alignments);
+    renderer.columns = table.columns;
+    renderer.head = table.head;
+    renderer.first_part = table.first_part;
+    renderer.first_row = table.first_row;
     renderer.render(events)
+}
+
+/// What a fragment whose root is in a table renders its cells by: the alignments of the table's
+/// columns, its columns, unless the fragment holds the table's first row, which defines them,
+/// whether it is the table's first part or that row, and whether its cells are header cells.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct FragmentTable<'a> {
+    pub alignments: &'a [crate::AlignKind],
+    pub columns: Option<usize>,
+    pub head: bool,
+    pub first_part: bool,
+    pub first_row: bool,
 }
 
 #[cfg(test)]
@@ -1073,6 +1217,30 @@ mod tests {
                 .unwrap_err();
             assert_eq!(renderer.last, expected.as_bytes().last().copied());
             assert_eq!(writer.output, expected);
+        }
+    }
+
+    #[test]
+    fn padding_a_table_row_propagates_each_write_failure() {
+        // A row narrower than the head is padded at its end, with a write for each cell; a writer
+        // that fails at any write fails the render, with what it took before.
+        let source = "| a | b | c |\n| - | :- | -: |\n| d |\n";
+        let options = CompileOptions::default();
+        let html = crate::to_html(source);
+        let mut remaining = 0;
+        loop {
+            let mut writer = Writer {
+                remaining,
+                output: String::new(),
+            };
+            let result = EventHtmlRenderer::new(source, &options, &mut writer)
+                .render_markdown(&crate::ParseOptions::default());
+            assert!(html.starts_with(&writer.output));
+            if result.is_ok() {
+                assert_eq!(writer.output, html);
+                break;
+            }
+            remaining += 1;
         }
     }
 

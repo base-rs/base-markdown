@@ -159,10 +159,7 @@ fn kind(random: &mut Random) -> EventKind<'static> {
             destination: Text::Literal("/l"),
             title: None,
         })),
-        15 => EventKind::Start(Tag::TableCell {
-            alignment: crate::AlignKind::None,
-            header: random.below(2) == 0,
-        }),
+        15 => EventKind::Start(Tag::TableCell),
         _ => EventKind::Rule,
     }
 }

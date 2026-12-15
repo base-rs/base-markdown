@@ -25,25 +25,26 @@ use scanners::{
     LineStart,
 };
 
-/// The most empty cells that a table adds to rows narrower than its head before it stops taking
-/// rows: once it has added more, the next line ends the table and is read again as whatever it
-/// starts, usually a paragraph (`ParseOptions::table`).
+/// The most cells that the rows of a table can lack, of its head's columns, before it stops
+/// taking rows: once they lack more, the next line ends the table and is read again as whatever
+/// it starts, usually a paragraph (`ParseOptions::table`). A row holds the cells written in it,
+/// and the HTML renderer gives it an empty cell for each column it lacks, so this bounds the HTML.
 ///
 /// This is cmark-gfm's rule, `MAX_AUTOCOMPLETED_CELLS` in its table extension, which fixed
 /// GHSL-2023-118 (GHSA-w4qg-3vf7-m9x5, cmark-gfm 0.29.0.gfm.12): it counts the head's columns
 /// times the rows, the head included, less the cells that the rows have, at most one per column,
-/// and checks the count before each row, so the row that crosses the limit is still filled.
+/// and checks the count before each row, so the row that crosses the limit is still padded.
 /// cmark-gfm, and GitHub, allow 524,288 cells. A limit `L` lets tables of about `√(L/2)` columns,
-/// each just crossing it, add about `√L / 5.7` cells for each byte of source: 128 for cmark-gfm's,
-/// which costs over 5 µs per byte to render and 10 µs to build a `Document`, far above the cost per
-/// byte that `design/linear-time.md` asks reviewers to judge. 16,384 allows about 23, with 47
-/// events and 232 bytes of HTML, under 1 µs per byte to render and about 2 µs to build a
-/// `Document`, and ordinary tables stay far below it. Writing costs more: the writer writes every
-/// added cell, as `  |`, so `to_markdown` writes about 70 bytes for each byte of such a source, in
-/// about 0.3 µs per byte of source, and `normalize_markdown`, which parses, normalizes and writes,
-/// takes about 3 µs per byte. Writing the rows of a table that the limit ended narrow, so that it
-/// ends at the same line when read back, would bring that back to about the source's size (#342).
-const MAX_PADDED_CELLS: usize = 0x4000;
+/// each just crossing it, have about `√L / 5.7` cells added to their HTML for each byte of
+/// source: 128 for cmark-gfm's, which costs over 5 µs per byte to render, far above the cost per
+/// byte that `design/linear-time.md` asks reviewers to judge. 16,384 allows about 23, with 232
+/// bytes of HTML, about 0.2 µs per byte to render, and ordinary tables stay far below it. The
+/// events, the nodes of a `Document` and the Markdown written from it hold only the cells written,
+/// about 2 events, 1.3 nodes and 2.7 bytes for each byte of such a source; when the parser added
+/// the cells, they were 47 events, 24 nodes and 70 bytes, and `normalize_markdown` took 20 times
+/// as long (#342). The writer writes each row with its cells, so a table that the limit ended
+/// reads back ending at the same line.
+pub(crate) const MAX_PADDED_CELLS: usize = 0x4000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Body {
@@ -62,15 +63,13 @@ pub(super) enum Body {
     Code(usize),
     Definition(usize),
     Html(usize),
-    Table,
+    /// A table, whose delimiter row starts at the index, after its containers' markers.
+    Table(usize),
     TableHead,
     #[allow(clippy::enum_variant_names)] // This is the semantic HTML table body.
     TableBody,
     TableRow,
-    TableCell {
-        alignment: AlignKind,
-        header: bool,
-    },
+    TableCell,
     Rule,
     Fragment(usize),
 }
@@ -90,7 +89,7 @@ impl Node {
     pub fn span_end(&self, source: &str) -> usize {
         if matches!(
             self.body,
-            Body::Table | Body::TableHead | Body::TableBody | Body::TableRow
+            Body::Table(_) | Body::TableHead | Body::TableBody | Body::TableRow
         ) {
             terminal_ending_start(source.as_bytes(), self.end)
         } else {
@@ -136,7 +135,8 @@ struct State {
     current: usize,
     blank: bool,
     empty_item: Option<usize>,
-    alignments: Vec<AlignKind>,
+    /// The columns of the open table: the cells of its delimiter row.
+    columns: usize,
     /// The lines of a paragraph whose definitions are being read, reused between paragraphs.
     lines: Vec<(Range<usize>, usize)>,
     /// Whether the paragraph before this line closed because this line heads a table, which then continues that paragraph's containers.
@@ -964,8 +964,8 @@ impl Builder<'_> {
             if self.waits(start) {
                 return self.suspend(Resume::Leaf { start, at, indent });
             }
-            if let Some(delimiter_end) = self.table_head(indent) {
-                return self.table(indent, delimiter_end);
+            if let Some((delimiter_end, delimiter)) = self.table_head(indent) {
+                return self.table(indent, delimiter_end, delimiter);
             }
         }
         self.paragraph(at, indent)
@@ -1040,8 +1040,8 @@ impl Builder<'_> {
                                 }
                                 let header = content_start - usize::from(spaces > 0);
                                 if self.options.table {
-                                    if let Some(end) = self.table_head(header) {
-                                        return self.table(header, end);
+                                    if let Some((end, delimiter)) = self.table_head(header) {
+                                        return self.table(header, end, delimiter);
                                     }
                                 }
                                 paragraph = self.append(content, content, Body::Paragraph);
@@ -1266,60 +1266,43 @@ impl Builder<'_> {
         table_start(&bytes[start..header_end], &bytes[at..delimiter_end])
             .then_some((end, at..delimiter_end))
     }
-    fn table_head(&mut self, start: usize) -> Option<usize> {
+    fn table_head(&mut self, start: usize) -> Option<(usize, usize)> {
         let (end, delimiter) = self.table_delimiter(start)?;
-        self.state.alignments.clear();
-        for (_, content) in table::Cells::new(self.source.as_bytes(), delimiter) {
-            self.state.alignments.push(
-                table::alignment(&self.source.as_bytes()[content])
-                    .expect("delimiter alignment was validated"),
-            );
-        }
-        Some(end)
+        self.state.columns = table::Cells::new(self.source.as_bytes(), delimiter.clone()).count();
+        Some((end, delimiter.start))
     }
-    /// Read the row from `start` to `next`, with a cell for each column of the head, and return
-    /// how many of those the row lacks, which it gets empty.
-    fn table_row(&mut self, start: usize, next: usize, header: bool) -> usize {
+    /// Read the row from `start` to `next`, with the cells it has, and return how many columns of
+    /// the head it lacks, which the HTML renderer gives it empty.
+    fn table_row(&mut self, start: usize, next: usize) -> usize {
         let bytes = self.source.as_bytes();
         let end = terminal_ending_start(bytes, next);
         self.append(start, next, Body::TableRow);
         self.push();
-        let mut cells = table::Cells::new(bytes, start..end);
-        let mut padded = 0;
-        for index in 0..self.state.alignments.len() {
-            let (span, content) = cells.next().unwrap_or_else(|| {
-                padded += 1;
-                (end..end, end..end)
-            });
-            self.append(
-                span.start,
-                span.end,
-                Body::TableCell {
-                    alignment: self.state.alignments[index],
-                    header,
-                },
-            );
+        let mut cells = 0;
+        for (span, content) in table::Cells::new(bytes, start..end) {
+            cells += 1;
+            self.append(span.start, span.end, Body::TableCell);
             self.push();
             self.fragment(content.start, content.end, 0);
             self.pop(span.end);
         }
         self.pop(next);
-        padded
+        self.state.columns.saturating_sub(cells)
     }
-    fn table(&mut self, start: usize, delimiter_end: usize) -> Next {
+    fn table(&mut self, start: usize, delimiter_end: usize, delimiter: usize) -> Next {
         let bytes = self.source.as_bytes();
         let header_end = start + scan_nextline(&bytes[start..]);
-        self.append(start, delimiter_end, Body::Table);
+        self.append(start, delimiter_end, Body::Table(delimiter));
         self.push();
         self.append(start, delimiter_end, Body::TableHead);
         self.push();
-        // The head has a cell for every column, as `table_start` checked, so it adds none.
-        self.table_row(start, header_end, true);
+        // The head has a cell for every column, as `table_start` checked, so it lacks none.
+        self.table_row(start, header_end);
         self.pop(delimiter_end);
         self.table_rows(false, delimiter_end, 0)
     }
     /// Continue the open table, with a body when `body`, with the rows from `at`, after rows that
-    /// lacked `padded` cells in all.
+    /// lacked `padded` cells of the head's columns in all.
     fn table_rows(&mut self, mut body: bool, mut at: usize, mut padded: usize) -> Next {
         let bytes = self.source.as_bytes();
         loop {
@@ -1329,10 +1312,10 @@ impl Builder<'_> {
                 }
                 break;
             }
-            // SECURITY: Each row gets a cell for every column of the head, so rows narrower than
-            // it would give cells, events and nodes quadratic in the source. Once the table has
-            // added more than `MAX_PADDED_CELLS` it ends, as cmark-gfm's does, and the line is
-            // read again, as a paragraph or whatever else starts there.
+            // SECURITY: The HTML renderer gives each row a cell for every column of the head, so
+            // rows narrower than it would give HTML quadratic in the source. Once the rows lack
+            // more than `MAX_PADDED_CELLS` cells in all the table ends, as cmark-gfm's does, and
+            // the line is read again, as a paragraph or whatever else starts there.
             if padded > MAX_PADDED_CELLS {
                 break;
             }
@@ -1358,7 +1341,7 @@ impl Builder<'_> {
                 self.push();
                 body = true;
             }
-            padded += self.table_row(row, next, false);
+            padded += self.table_row(row, next);
             at = next;
         }
         if body {
@@ -1806,6 +1789,18 @@ pub(crate) fn starts_table(header: &str, delimiter: &str) -> bool {
             .scan_list_marker_with_indent(0)
             .is_none()
         && table_start(header.as_bytes(), delimiter)
+}
+
+/// The alignments of the columns of the table whose delimiter row starts at `at` in `source`,
+/// after its containers' markers, one for each of its cells.
+pub(crate) fn table_alignments(source: &str, at: usize) -> alloc::boxed::Box<[AlignKind]> {
+    let bytes = source.as_bytes();
+    let end = terminal_ending_start(bytes, at + scan_nextline(&bytes[at..]));
+    table::Cells::new(bytes, at..end)
+        .map(|(_, content)| {
+            table::alignment(&bytes[content]).expect("the delimiter row was recognized")
+        })
+        .collect()
 }
 
 /// Whether `bytes`, at the start of a block, would start an HTML block only because the rest
