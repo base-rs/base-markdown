@@ -977,7 +977,6 @@ impl<S: AsRef<str>> Document<S> {
             last = after;
         }
         self.mark_added();
-        self.refresh_context(copied_root);
         (copied_root, last)
     }
 }

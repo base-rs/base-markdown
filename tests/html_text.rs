@@ -571,7 +571,7 @@ fn namespaced_inline_tag_names() {
                 line_ending: None,
                 frontmatter: None,
             }),
-            EventKind::Start(Tag::Paragraph { tight: false }),
+            EventKind::Start(Tag::Paragraph),
             inline(value),
             EventKind::End(TagKind::Paragraph),
             EventKind::End(TagKind::Document),

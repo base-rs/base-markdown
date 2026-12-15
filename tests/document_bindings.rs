@@ -1172,7 +1172,7 @@ fn streamed_references_by_name_are_rejected() {
                 line_ending: None,
                 frontmatter: None,
             })),
-            event(EventKind::Start(Tag::Paragraph { tight: false })),
+            event(EventKind::Start(Tag::Paragraph)),
             event(EventKind::Start(start)),
             event(EventKind::Text(Text::Literal("a"))),
             event(EventKind::End(end)),
@@ -1467,7 +1467,7 @@ fn built_names_without_definitions_are_unbound() {
                 line_ending: None,
                 frontmatter: None,
             })),
-            event(EventKind::Start(Tag::Paragraph { tight: false })),
+            event(EventKind::Start(Tag::Paragraph)),
             event(name),
         ];
         if let Some(end) = end {

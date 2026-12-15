@@ -68,7 +68,7 @@ fn kind(random: &mut Random) -> EventKind<'static> {
     // A footnote identifier is the label normalized, which is in capitals.
     let identifier = random.pick(&["A", "N", "Z"]);
     match random.below(16) {
-        0 => EventKind::Start(Tag::Paragraph { tight: false }),
+        0 => EventKind::Start(Tag::Paragraph),
         1 => EventKind::Start(Tag::Heading(2)),
         2 => EventKind::Start(Tag::BlockQuote),
         3 => EventKind::Start(Tag::List {

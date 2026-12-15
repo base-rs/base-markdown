@@ -49,7 +49,7 @@ fn build_in(source: &str, phrasing: Vec<Result<Event<'static>, StreamError>>) ->
             line_ending: None,
             frontmatter: None,
         }),
-        start(Tag::Paragraph { tight: false }),
+        start(Tag::Paragraph),
     ];
     events.extend(phrasing);
     events.push(end(TagKind::Paragraph));
@@ -703,7 +703,7 @@ fn rejects_separators_in_phrasing() {
             line_ending: None,
             frontmatter: None,
         }),
-        start(Tag::Paragraph { tight: false }),
+        start(Tag::Paragraph),
         text("a"),
         separator(),
     ];
@@ -784,10 +784,10 @@ fn refreshes_the_item_it_changes() {
             tight: true,
         }),
         start(Tag::Item { checked: None }),
-        start(Tag::Paragraph { tight: true }),
+        start(Tag::Paragraph),
         text("a"),
         end(TagKind::Paragraph),
-        start(Tag::Paragraph { tight: true }),
+        start(Tag::Paragraph),
         end(TagKind::Paragraph),
         end(TagKind::Item),
         end(TagKind::List),
@@ -1163,7 +1163,7 @@ fn appending_to_an_item_is_linear() {
         let started = Instant::now();
         for _ in 0..size {
             let paragraph = document
-                .append_child(item, EventKind::Start(Tag::Paragraph { tight: true }))
+                .append_child(item, EventKind::Start(Tag::Paragraph))
                 .unwrap();
             document
                 .append_child(paragraph, EventKind::Text(Text::Literal("b")))
@@ -1205,7 +1205,7 @@ fn an_item_ends_as_its_last_block_does() {
         .unwrap();
     assert_eq!(html(&document), "<ul>\n<li>a\n<hr />\n</li>\n</ul>\n");
     let paragraph = document
-        .append_child(item, EventKind::Start(Tag::Paragraph { tight: true }))
+        .append_child(item, EventKind::Start(Tag::Paragraph))
         .unwrap();
     document
         .append_child(paragraph, EventKind::Text(Text::Literal("b")))
@@ -1381,11 +1381,7 @@ fn build_blocks(blocks: Vec<Result<Event<'static>, StreamError>>) -> Document<St
 fn paragraph(
     children: Vec<Result<Event<'static>, StreamError>>,
 ) -> Vec<Result<Event<'static>, StreamError>> {
-    attention(
-        Tag::Paragraph { tight: false },
-        TagKind::Paragraph,
-        children,
-    )
+    attention(Tag::Paragraph, TagKind::Paragraph, children)
 }
 
 fn heading(
@@ -2197,7 +2193,7 @@ fn line_endings_in_code_are_rejected() {
                 line_ending: None,
                 frontmatter: None,
             }),
-            start(Tag::Paragraph { tight: false }),
+            start(Tag::Paragraph),
             code(value, None),
             end(TagKind::Paragraph),
             end(TagKind::Document),
@@ -2305,7 +2301,7 @@ fn append_block(document: &mut Document<String>, parent: NodeId, block: &Block) 
     match block {
         Block::Paragraph(phrasing) | Block::Task(phrasing) => {
             let id = document
-                .append_child(parent, EventKind::Start(Tag::Paragraph { tight: false }))
+                .append_child(parent, EventKind::Start(Tag::Paragraph))
                 .unwrap();
             for kind in phrasing {
                 document.append_child(id, kind.clone()).unwrap();
@@ -2649,7 +2645,7 @@ fn is_normalized_finds_a_loose_list_that_reads_back_tight() {
     let mut document = build_list(&List(None, false, vec![]));
     let list = document.children(document.root()).next().unwrap();
     for kind in [
-        EventKind::Start(Tag::Paragraph { tight: false }),
+        EventKind::Start(Tag::Paragraph),
         EventKind::Separator {
             value: Text::Literal("\n"),
             conditional: false,
@@ -4091,10 +4087,7 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
         document.node(list).unwrap().kind,
         EventKind::Start(Tag::List { tight: false, .. })
     ));
-    assert!(document.descendants(list).all(|id| !matches!(
-        document.node(id).unwrap().kind,
-        EventKind::Start(Tag::Paragraph { tight: true })
-    )));
+    assert!(rendered(&document).contains("<li>\n<p>q</p>\n</li>"));
     // Shapes that can be written tight are left as they are: a paragraph after a list that does not end in a paragraph, such as one whose last item is empty, which the parser gives for `* *\n  p`, on the next line; a paragraph after a block quote that ends in a paragraph, through block quotes in it, which a line of `>` ends, or in a list in a block quote in it, which that line closes; blocks other than a paragraph after a list or block quote; and a paragraph after a block quote that ends in a list that does not end in a paragraph.
     for (block, expected) in [
         (
@@ -4641,7 +4634,7 @@ fn canonical_ignores_a_missing_final_line_ending_only_on_the_last_node() {
         document.append_child(root, code_block(value)).unwrap();
         if after {
             let paragraph = document
-                .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+                .append_child(root, EventKind::Start(Tag::Paragraph))
                 .unwrap();
             document
                 .append_child(paragraph, EventKind::Text(Text::Literal("x")))
@@ -4675,7 +4668,7 @@ fn code_block_values_get_the_line_endings_the_parser_stores() {
             let root = document.root();
             let code = document.append_child(root, code_block(value)).unwrap();
             document
-                .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+                .append_child(root, EventKind::Start(Tag::Paragraph))
                 .unwrap();
             let at_end = document.clone();
             let paragraph = document.children(root).nth(1).unwrap();
@@ -5250,4 +5243,59 @@ fn shaping_tables_is_linear() {
         let rows = (0..size).map(|index| vec!["a"; index % 3]).collect();
         shaped_table(&[Plain], vec![(TagKind::TableBody, rows)])
     });
+}
+
+/// Where `normalize` removes a copy from an item, the paragraph before it gets the separator the
+/// parser puts after it: none in an item of a tight list, where the paragraph is tight, and one in
+/// a loose list, as a paragraph's tightness follows its list.
+#[test]
+fn a_removed_copy_after_a_paragraph_leaves_the_separator_its_list_gives() {
+    for (source, separated) in [
+        ("[x]: /1\n\n- a\n  ***\n", false),
+        ("[x]: /1\n\n- a\n\n  ***\n", true),
+    ] {
+        let parsed = Document::parse(source, &ParseOptions::default()).unwrap();
+        // The parser's events with a copy of `[x]` after the item's paragraph.
+        let mut events: Vec<Event<'_>> = parsed.events().map(Result::unwrap).collect();
+        let at = events
+            .iter()
+            .position(|event| event.kind == EventKind::End(TagKind::Paragraph))
+            .unwrap();
+        let copy = Event {
+            kind: EventKind::Definition {
+                label: Text::Literal("x"),
+                destination: Text::Literal("/2"),
+                title: None,
+            },
+            span: 0..0,
+        };
+        events.insert(at + 1, copy);
+        let mut builder = AstBuilder::new();
+        builder
+            .consume(&mut events.into_iter().map(Ok), usize::MAX)
+            .unwrap();
+        let mut document = builder.finish(source).unwrap();
+        document.normalize();
+        let list = document
+            .children(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::List { .. })
+                )
+            })
+            .unwrap();
+        let item = document.children(list).next().unwrap();
+        let kinds: Vec<bool> = document
+            .children(item)
+            .map(|id| matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
+            .collect();
+        let expected = if separated {
+            vec![false, true, false]
+        } else {
+            vec![false, false]
+        };
+        assert_eq!(kinds, expected, "{source:?}");
+        assert_eq!(rendered(&document), rendered(&parsed), "{source:?}");
+    }
 }

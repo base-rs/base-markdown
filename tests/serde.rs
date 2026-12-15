@@ -35,10 +35,7 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
     let text = document.children(paragraph).next().unwrap();
     document.text_mut(text).unwrap().push_str("edited ");
     let detached = document
-        .append_child(
-            document.root(),
-            EventKind::Start(Tag::Paragraph { tight: false }),
-        )
+        .append_child(document.root(), EventKind::Start(Tag::Paragraph))
         .unwrap();
     document
         .append_child(detached, EventKind::Text(Text::from("detached".to_owned())))
@@ -93,6 +90,40 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
     let mut wire: Value = serde_json::from_str(&stored).unwrap();
     wire.as_object_mut().unwrap().remove("syntax");
     serde_json::from_value::<Document>(wire).unwrap();
+}
+
+/// A paragraph stores no tightness: it is written `{"Paragraph":{}}`, and the form earlier
+/// versions wrote, with a `tight` field, reads as it, whatever the field says, as the renderer
+/// finds a paragraph's tightness from its list.
+#[test]
+fn a_paragraph_is_written_without_tightness_and_reads_an_older_form() {
+    let tag = serde_json::to_value(Tag::Paragraph).unwrap();
+    assert_eq!(tag, json!({"Paragraph": {}}));
+    assert_eq!(
+        serde_json::from_value::<Tag<'_>>(tag).unwrap(),
+        Tag::Paragraph
+    );
+    for tight in [true, false] {
+        let older = json!({"Paragraph": {"tight": tight}});
+        assert_eq!(
+            serde_json::from_value::<Tag<'_>>(older).unwrap(),
+            Tag::Paragraph
+        );
+    }
+    let document = Document::parse(String::from("- a\n- b\n\nc\n"), &Options::gfm().parse).unwrap();
+    let mut json = serde_json::to_value(&document).unwrap();
+    // As an earlier version wrote it, with every paragraph's tightness wrong.
+    for node in json["nodes"].as_array_mut().unwrap() {
+        if node["kind"] == json!({"Start": {"Paragraph": {}}}) {
+            node["kind"] = json!({"Start": {"Paragraph": {"tight": false}}});
+        }
+    }
+    let read: Document<String> = serde_json::from_value(json).unwrap();
+    assert_eq!(html(&read), html(&document));
+    assert_eq!(
+        html(&read),
+        "<ul>\n<li>a</li>\n<li>b</li>\n</ul>\n<p>c</p>\n"
+    );
 }
 
 #[test]

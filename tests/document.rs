@@ -72,7 +72,7 @@ fn node_ids_remain_stable_when_subtrees_are_reordered_detached_and_reattached() 
     let mut document = empty();
     let root = document.root();
     let first = document
-        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
     let a = document
         .append_child(first, EventKind::Text(Text::Literal("a")))
@@ -81,7 +81,7 @@ fn node_ids_remain_stable_when_subtrees_are_reordered_detached_and_reattached() 
         .append_child(root, EventKind::Start(Tag::BlockQuote))
         .unwrap();
     let nested = document
-        .append_child(second, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(second, EventKind::Start(Tag::Paragraph))
         .unwrap();
     let b = document
         .append_child(nested, EventKind::Text(Text::Literal("b")))
@@ -616,10 +616,7 @@ fn structural_edits_refresh_list_tightness_and_item_endings() {
     let list = document.children(root).next().unwrap();
     let first = document.children(list).next().unwrap();
     let paragraph = document.children(first).next().unwrap();
-    assert!(matches!(
-        document.node(paragraph).unwrap().kind,
-        EventKind::Start(Tag::Paragraph { tight: true })
-    ));
+    assert!(html(&document).starts_with("<ul>\n<li>first</li>"));
     document.attach(root, paragraph, None).unwrap();
     assert!(html(&document).ends_with("<p>first</p>"));
     document.attach(first, paragraph, None).unwrap();
@@ -1034,7 +1031,7 @@ fn item_source_spacing_preserves_crlf_boundaries_and_detached_hints() {
         ("a\nb", 1, 2, false),
         ("a\n\nb", 2, 3, true),
     ] {
-        let paragraph = || EventKind::Start(Tag::Paragraph { tight: true });
+        let paragraph = || EventKind::Start(Tag::Paragraph);
         let end = source.len()..source.len();
         let kinds = [
             (
@@ -1120,7 +1117,7 @@ fn item_source_spacing_handles_all_line_endings_and_reordered_provenance() {
     let mut document = empty();
     let root = document.root();
     let paragraph = document
-        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
     assert!(!document
         .replace_heading_section(root, 0, &empty(), true, true)
@@ -1140,13 +1137,10 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
         .append_child(root, EventKind::Start(Tag::BlockQuote))
         .unwrap();
     replacement
-        .append_child(
-            empty_quote,
-            EventKind::Start(Tag::Paragraph { tight: false }),
-        )
+        .append_child(empty_quote, EventKind::Start(Tag::Paragraph))
         .unwrap();
     let tail = replacement
-        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
     replacement
         .append_child(tail, EventKind::Text(Text::Literal("tail")))
@@ -1209,7 +1203,7 @@ fn section_removal_splices_item_children_and_retains_detached_subtrees() {
             .append_child(list, EventKind::Start(Tag::Item { checked: None }))
             .unwrap();
         let paragraph = document
-            .append_child(item, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(item, EventKind::Start(Tag::Paragraph))
             .unwrap();
         document
             .append_child(paragraph, EventKind::Text(Text::Literal("prefix")))
@@ -1221,7 +1215,7 @@ fn section_removal_splices_item_children_and_retains_detached_subtrees() {
             .append_child(item, EventKind::Start(Tag::BlockQuote))
             .unwrap();
         let body = document
-            .append_child(quote, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(quote, EventKind::Start(Tag::Paragraph))
             .unwrap();
         document
             .append_child(body, EventKind::Text(Text::Literal("detached")))
@@ -1256,10 +1250,12 @@ fn section_removal_splices_item_children_and_retains_detached_subtrees() {
             .render_node(item, &CompileOptions::default(), &mut rendered)
             .unwrap();
         assert_eq!(rendered.ends_with("\n</li>"), keep_suffix, "{}", rendered);
-        assert!(matches!(
-            document.node(paragraph).unwrap().kind,
-            EventKind::Start(Tag::Paragraph { tight: true })
-        ));
+        // The paragraph is in an item of a tight list, alone too.
+        let mut rendered = String::new();
+        document
+            .render_node(paragraph, &CompileOptions::default(), &mut rendered)
+            .unwrap();
+        assert_eq!(rendered, "prefix");
         document.attach(item, quote, suffix).unwrap();
         assert_eq!(document.text_content(item), "prefixdetached");
         #[cfg(feature = "serde")]

@@ -126,7 +126,7 @@ fn kind(random: &mut Random) -> EventKind<'static> {
     // A footnote identifier is the label normalized, which is in capitals.
     let identifier = random.pick(&["D", "R", "A", "N"]);
     match random.below(17) {
-        0 => EventKind::Start(Tag::Paragraph { tight: false }),
+        0 => EventKind::Start(Tag::Paragraph),
         // A heading of level 3 to 6 holds no break, which one of level 1 or 2 may.
         1 => EventKind::Start(Tag::Heading(if random.below(2) == 0 { 2 } else { 4 })),
         2 => EventKind::Start(Tag::BlockQuote),

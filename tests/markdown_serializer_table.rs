@@ -256,7 +256,7 @@ fn synthetic_delimiter_rows_in_paragraphs_stay_text() {
         let mut document = Document::parse("", &ParseOptions::gfm()).unwrap();
         let root = document.root();
         let paragraph = document
-            .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
         document
             .append_child(paragraph, EventKind::Text(Text::from(value.to_string())))
@@ -405,7 +405,7 @@ fn tables_that_the_limit_would_end_early_are_refused() {
     // A paragraph after the whole table reads back after it.
     let root = normalized.root();
     let paragraph = normalized
-        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
     normalized
         .append_child(paragraph, EventKind::Text(Text::Literal("z")))

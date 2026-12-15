@@ -277,7 +277,7 @@ fn edits_and_consumers_validate_the_same_contract() {
     for (id, kind) in [
         (text, EventKind::Text(Text::Source(999..1000))),
         (paragraph, EventKind::Text(Text::Literal("hidden"))),
-        (root, EventKind::Start(Tag::Paragraph { tight: false })),
+        (root, EventKind::Start(Tag::Paragraph)),
         (
             text,
             EventKind::Start(Tag::Document {
@@ -300,7 +300,7 @@ fn edits_and_consumers_validate_the_same_contract() {
         assert!(document.set_kind(id, kind).is_err());
     }
     document
-        .set_kind(paragraph, EventKind::Start(Tag::Paragraph { tight: true }))
+        .set_kind(paragraph, EventKind::Start(Tag::Paragraph))
         .unwrap();
     document
         .set_kind(text, EventKind::Text(Text::Literal("new")))

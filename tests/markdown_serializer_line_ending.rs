@@ -630,7 +630,7 @@ fn carriage_returns_in_constructed_labels_are_rejected() {
         let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         let root = document.root();
         let paragraph = document
-            .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
         let link = document
             .append_child(
