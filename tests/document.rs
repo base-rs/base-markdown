@@ -1051,13 +1051,7 @@ fn item_source_spacing_preserves_crlf_boundaries_and_detached_hints() {
                 }),
                 0..0,
             ),
-            (
-                EventKind::Start(Tag::Item {
-                    block_end: false,
-                    checked: None,
-                }),
-                0..0,
-            ),
+            (EventKind::Start(Tag::Item { checked: None }), 0..0),
             (paragraph(), 0..previous_end),
             (EventKind::Text(Text::Literal("a")), 0..previous_end),
             (
@@ -1212,13 +1206,7 @@ fn section_removal_splices_item_children_and_retains_detached_subtrees() {
             )
             .unwrap();
         let item = document
-            .append_child(
-                list,
-                EventKind::Start(Tag::Item {
-                    block_end: false,
-                    checked: None,
-                }),
-            )
+            .append_child(list, EventKind::Start(Tag::Item { checked: None }))
             .unwrap();
         let paragraph = document
             .append_child(item, EventKind::Start(Tag::Paragraph { tight: false }))
@@ -1262,9 +1250,12 @@ fn section_removal_splices_item_children_and_retains_detached_subtrees() {
             original_subtree
         );
         assert_eq!(document.text_content(quote), "detached");
-        assert!(
-            matches!(document.node(item).unwrap().kind, EventKind::Start(Tag::Item {block_end, ..}) if block_end == keep_suffix)
-        );
+        // The item's closing tag has a line break before it when the heading ends it.
+        let mut rendered = String::new();
+        document
+            .render_node(item, &CompileOptions::default(), &mut rendered)
+            .unwrap();
+        assert_eq!(rendered.ends_with("\n</li>"), keep_suffix, "{}", rendered);
         assert!(matches!(
             document.node(paragraph).unwrap().kind,
             EventKind::Start(Tag::Paragraph { tight: true })

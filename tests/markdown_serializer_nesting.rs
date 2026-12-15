@@ -101,10 +101,7 @@ fn list(ordered: bool) -> Tag<'static> {
 }
 
 fn item() -> Tag<'static> {
-    Tag::Item {
-        block_end: false,
-        checked: None,
-    }
+    Tag::Item { checked: None }
 }
 
 fn footnote() -> Tag<'static> {

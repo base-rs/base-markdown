@@ -112,8 +112,8 @@ fn describe<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> String {
         EventKind::Start(Tag::Strong) => format!("strong({})", children()),
         EventKind::Start(Tag::Delete) => format!("delete({})", children()),
         EventKind::Start(Tag::Paragraph { .. }) => format!("paragraph({})", children()),
-        EventKind::Start(Tag::Item { block_end, checked }) => format!(
-            "item {block_end}{}({})",
+        EventKind::Start(Tag::Item { checked }) => format!(
+            "item{}({})",
             if checked.is_some() { " task" } else { "" },
             children()
         ),
@@ -783,10 +783,7 @@ fn refreshes_the_item_it_changes() {
             start: None,
             tight: true,
         }),
-        start(Tag::Item {
-            block_end: true,
-            checked: None,
-        }),
+        start(Tag::Item { checked: None }),
         start(Tag::Paragraph { tight: true }),
         text("a"),
         end(TagKind::Paragraph),
@@ -803,21 +800,18 @@ fn refreshes_the_item_it_changes() {
     let mut document = builder.finish(String::new()).unwrap();
     let list = document.children(document.root()).next().unwrap();
     let item = document.children(list).next().unwrap();
-    assert!(matches!(
-        document.node(item).unwrap().kind,
-        EventKind::Start(Tag::Item {
-            block_end: true,
-            checked: None
-        })
-    ));
+    // The item ends in its empty tight paragraph, which renders nothing, as it does once
+    // normalizing removes it and the item ends in the paragraph before it.
+    let expected = "<ul>\n<li>a</li>\n</ul>";
+    assert_eq!(rendered(&document), expected);
+    let mut item_html = String::new();
+    document
+        .render_node(item, &CompileOptions::default(), &mut item_html)
+        .unwrap();
+    assert_eq!(item_html, "<li>a</li>");
     document.normalize();
-    assert!(matches!(
-        document.node(item).unwrap().kind,
-        EventKind::Start(Tag::Item {
-            block_end: false,
-            checked: None
-        })
-    ));
+    assert_eq!(document.children(item).count(), 1);
+    assert_eq!(rendered(&document), expected);
 }
 
 #[test]
@@ -909,7 +903,6 @@ fn random_document(random: &mut Random) -> Document<String> {
                 TagKind::List,
                 attention(
                     Tag::Item {
-                        block_end: false,
                         checked: Some(false),
                     },
                     TagKind::Item,
@@ -1182,19 +1175,23 @@ fn appending_to_an_item_is_linear() {
     });
 }
 
+// An item's closing tag has a line break before it unless the last child that can end it is a
+// tight paragraph, as its children decide when it is rendered, however it was edited.
 #[test]
-fn appending_to_an_item_refreshes_how_it_ends() {
-    let block_end =
-        |document: &Document<&str>, item: NodeId| match document.node(item).unwrap().kind {
-            EventKind::Start(Tag::Item { block_end, .. }) => block_end,
-            _ => unreachable!("the node is an item"),
-        };
+fn an_item_ends_as_its_last_block_does() {
+    let html = |document: &Document<&str>| {
+        let mut output = String::new();
+        document
+            .render_html(&base_markdown::CompileOptions::default(), &mut output)
+            .unwrap();
+        output
+    };
     let mut document = Document::parse("- a\n", &ParseOptions::default()).unwrap();
     let list = document.children(document.root()).next().unwrap();
     let item = document.children(list).next().unwrap();
-    assert!(!block_end(&document, item));
-    document.append_child(item, EventKind::Rule).unwrap();
-    assert!(block_end(&document, item));
+    assert_eq!(html(&document), "<ul>\n<li>a</li>\n</ul>\n");
+    let rule = document.append_child(item, EventKind::Rule).unwrap();
+    assert_eq!(html(&document), "<ul>\n<li>a\n<hr />\n</li>\n</ul>\n");
     // A definition writes nothing after the item's last line, so the item still ends as before.
     document
         .append_child(
@@ -1206,18 +1203,19 @@ fn appending_to_an_item_refreshes_how_it_ends() {
             },
         )
         .unwrap();
-    assert!(block_end(&document, item));
+    assert_eq!(html(&document), "<ul>\n<li>a\n<hr />\n</li>\n</ul>\n");
     let paragraph = document
         .append_child(item, EventKind::Start(Tag::Paragraph { tight: true }))
         .unwrap();
-    assert!(!block_end(&document, item));
     document
         .append_child(paragraph, EventKind::Text(Text::Literal("b")))
         .unwrap();
-    assert!(!block_end(&document, item));
-    // Moving the paragraph in place refreshes the item from all of its children, with the same result.
-    document.attach(item, paragraph, None).unwrap();
-    assert!(!block_end(&document, item));
+    assert_eq!(html(&document), "<ul>\n<li>a\n<hr />b</li>\n</ul>\n");
+    // Moving the rule after the paragraph makes it the item's last block again.
+    document.attach(item, rule, None).unwrap();
+    assert_eq!(html(&document), "<ul>\n<li>ab\n<hr />\n</li>\n</ul>\n");
+    document.detach(rule).unwrap();
+    assert_eq!(html(&document), "<ul>\n<li>ab</li>\n</ul>\n");
 }
 
 #[test]
@@ -1732,7 +1730,6 @@ fn removes_task_markers_with_nothing_written_after_them() {
             TagKind::List,
             attention(
                 Tag::Item {
-                    block_end: false,
                     checked: Some(false),
                 },
                 TagKind::Item,
@@ -1741,12 +1738,10 @@ fn removes_task_markers_with_nothing_written_after_them() {
         )
     };
     let list = |inner: &str| {
-        format!(r#"Start(List {{ start: None, tight: true }})(item false(paragraph({inner})))"#)
+        format!(r#"Start(List {{ start: None, tight: true }})(item(paragraph({inner})))"#)
     };
     let task = |inner: &str| {
-        format!(
-            r#"Start(List {{ start: None, tight: true }})(item false task(paragraph({inner})))"#
-        )
+        format!(r#"Start(List {{ start: None, tight: true }})(item task(paragraph({inner})))"#)
     };
     // Breaks after text are trimmed, as after any paragraph's phrasing.
     assert_eq!(
@@ -1763,25 +1758,19 @@ fn removes_task_markers_with_nothing_written_after_them() {
     );
     // A marker followed by nothing but breaks and the one space or tab that separates it from its text, which the parser keeps in that text, cannot be written, so it is removed. Its breaks are then removed as at the edges of any paragraph, the separator stays as whitespace text, and a paragraph left empty is removed.
     for (after, expected) in [
-        (vec![], "item false()"),
-        (vec![soft()], "item false()"),
-        (vec![hard(), soft()], "item false()"),
-        (vec![text(" ")], r#"item false(paragraph(" "))"#),
-        (vec![text("\t")], r#"item false(paragraph("\t"))"#),
-        (vec![text(" "), soft()], r#"item false(paragraph(" "))"#),
-        (vec![text("\t"), hard()], r#"item false(paragraph("\t"))"#),
+        (vec![], "item()"),
+        (vec![soft()], "item()"),
+        (vec![hard(), soft()], "item()"),
+        (vec![text(" ")], r#"item(paragraph(" "))"#),
+        (vec![text("\t")], r#"item(paragraph("\t"))"#),
+        (vec![text(" "), soft()], r#"item(paragraph(" "))"#),
+        (vec![text("\t"), hard()], r#"item(paragraph("\t"))"#),
         (
             vec![text(" "), hard(), soft(), soft()],
-            r#"item false(paragraph(" "))"#,
+            r#"item(paragraph(" "))"#,
         ),
-        (
-            vec![soft(), soft(), text(" ")],
-            r#"item false(paragraph(" "))"#,
-        ),
-        (
-            vec![hard(), text(" ")],
-            r#"item false(paragraph(break " "))"#,
-        ),
+        (vec![soft(), soft(), text(" ")], r#"item(paragraph(" "))"#),
+        (vec![hard(), text(" ")], r#"item(paragraph(break " "))"#),
     ] {
         let mut children = vec![];
         children.extend(after);
@@ -1838,7 +1827,7 @@ fn removes_task_markers_with_nothing_written_after_them() {
         settled(build_blocks(item(concat(
             [vec![], emphasis(vec![hard()]),]
         )))),
-        "Start(List { start: None, tight: true })(item false())"
+        "Start(List { start: None, tight: true })(item())"
     );
     // A marker followed by anything else stays, such as code or a link.
     for after in [
@@ -1871,8 +1860,11 @@ fn serializes_stably(mut document: Document<String>, expected: &str) {
         document
             .render_html(&CompileOptions::default(), &mut html)
             .unwrap();
+        // A built paragraph in a tight list may not be tight, which renders it in `<p>`, and the
+        // item's closing tag after it on a line of its own.
         html.trim_end()
             .replace("<li>\n<p>", "<li>")
+            .replace("</p>\n</li>", "</li>")
             .replace("</p></li>", "</li>")
     };
     assert_eq!(html(&reparsed), html(&document));
@@ -1890,7 +1882,6 @@ fn trimmed_shapes_serialize_stably() {
             TagKind::List,
             attention(
                 Tag::Item {
-                    block_end: false,
                     checked: Some(false),
                 },
                 TagKind::Item,
@@ -2340,13 +2331,7 @@ fn append_block(document: &mut Document<String>, parent: NodeId, block: &Block) 
             for (spread, blocks) in items {
                 let checked = matches!(blocks.first(), Some(Block::Task(_))).then_some(false);
                 let item = document
-                    .append_child(
-                        list,
-                        EventKind::Start(Tag::Item {
-                            block_end: false,
-                            checked,
-                        }),
-                    )
+                    .append_child(list, EventKind::Start(Tag::Item { checked }))
                     .unwrap();
                 document
                     .set_syntax(item, Some(NodeSyntax::ListItem { spread: *spread }))
@@ -2728,10 +2713,7 @@ fn tightening_lone_loose_items_is_linear() {
                     start: None,
                     tight: false,
                 }),
-                start(Tag::Item {
-                    block_end: false,
-                    checked: None,
-                }),
+                start(Tag::Item { checked: None }),
             ]);
             events.extend(paragraph(vec![]));
         }

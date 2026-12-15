@@ -36,6 +36,9 @@ fn decimal(mut value: u64, buffer: &mut [u8; 20]) -> &str {
 
 struct Frame {
     kind: TagKind,
+    // What the container writes depends on: a paragraph's tightness, an ordered list, a heading
+    // cell, an image's title, or, for an item, whether its closing tag needs a line break before
+    // it, which each of its children that decides it sets as it starts, so the last decides.
     flag: bool,
     level: u8,
     end: usize,
@@ -244,6 +247,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             }
             Tag::Paragraph { tight } => {
                 frame.flag = *tight;
+                self.ends_item(true, *tight);
                 if !tight {
                     self.terminate()?;
                     self.write("<p>")?;
@@ -259,6 +263,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             }
             Tag::Heading(level) => {
                 frame.level = *level;
+                self.ends_item(false, false);
                 self.terminate()?;
                 if self.options.heading_ids {
                     self.heading = Some(HeadingCapture {
@@ -272,11 +277,13 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                 }
             }
             Tag::BlockQuote => {
+                self.ends_item(false, false);
                 self.terminate()?;
                 self.write("<blockquote>")?;
             }
             Tag::List { start, .. } => {
                 frame.flag = start.is_some();
+                self.ends_item(false, false);
                 self.terminate()?;
                 match start {
                     None => self.write("<ul>")?,
@@ -288,8 +295,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                     }
                 }
             }
-            Tag::Item { block_end, checked } => {
-                frame.flag = *block_end;
+            Tag::Item { checked } => {
                 self.terminate()?;
                 self.write("<li>")?;
                 self.task = *checked;
@@ -364,6 +370,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                 self.images += 1;
             }
             Tag::Table => {
+                self.ends_item(false, false);
                 self.terminate()?;
                 self.write("<table>")?;
             }
@@ -633,6 +640,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                         }
                     }
                     EventKind::Rule => {
+                        self.ends_item(false, false);
                         self.terminate()?;
                         self.write("<hr />")
                     }
@@ -668,6 +676,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                         unclosed,
                         ..
                     } => {
+                        self.ends_item(false, false);
                         self.terminate()?;
                         let language = info.as_ref().and_then(|info| {
                             crate::stream::code_language(
@@ -697,6 +706,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                     }
                     EventKind::Html { value, block } => {
                         if *block {
+                            self.ends_item(false, false);
                             self.terminate()?;
                         }
                         let value = value
@@ -728,6 +738,23 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                     }
                 }
             }
+        }
+    }
+
+    // Record that a block starts in the open container, when that is an item, as the item's last
+    // child so far that decides how it ends: its closing tag needs a line break before it unless
+    // that child is a `paragraph` that is `tight`, which renders without `<p>`, so the item's
+    // text ends on the line of its closing tag. Each block that an item holds calls this when it
+    // starts but separators, definitions and footnote definitions, which write nothing after the
+    // item's last line.
+    #[inline]
+    fn ends_item(&mut self, paragraph: bool, tight: bool) {
+        if let Some(frame) = self
+            .stack
+            .last_mut()
+            .filter(|frame| frame.kind == TagKind::Item)
+        {
+            frame.flag = !(paragraph && tight);
         }
     }
 

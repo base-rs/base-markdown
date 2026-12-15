@@ -453,13 +453,11 @@ fn an_item_and_its_paragraphs_follow_the_lists_tightness() {
     document.parse_children(item, "c").unwrap();
     assert_eq!(rendered(&document), "<ul>\n<li>c</li>\n<li>b</li>\n</ul>\n");
     document.parse_children(item, "c\n\n```\nd\n```").unwrap();
-    assert!(matches!(
-        document.node(item).unwrap().kind,
-        EventKind::Start(Tag::Item {
-            block_end: true,
-            ..
-        })
-    ));
+    // The item now ends in a code block, so its closing tag is on a line of its own.
+    assert_eq!(
+        rendered(&document),
+        "<ul>\n<li>c\n<pre><code>d\n</code></pre>\n</li>\n<li>b</li>\n</ul>\n"
+    );
     reads_back(document);
 }
 

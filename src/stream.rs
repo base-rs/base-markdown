@@ -380,10 +380,11 @@ pub enum Tag<'a> {
     BlockQuote,
     /// A list, its starting number (if ordered), and tightness.
     List { start: Option<u32>, tight: bool },
-    /// A list item.
+    /// A list item. Whether its closing tag needs a preceding line break is decided by its
+    /// children, as each starts: it does unless it has no child other than a definition, a
+    /// footnote definition or a separator, or the last such child is a paragraph whose `tight`
+    /// is set, which renders without `<p>`, whatever its list's `tight`.
     Item {
-        /// Whether its closing tag needs a preceding line break.
-        block_end: bool,
         /// Whether it is a task item, checked or not, or `None` for an ordinary item. The checkbox
         /// is written before the item's first paragraph, which must be its first child other than
         /// definitions and separators; [`Document::normalize`][crate::Document::normalize] clears
@@ -634,7 +635,7 @@ impl<'s> Tag<'s> {
             Self::Heading(value) => Tag::Heading(value),
             Self::BlockQuote => Tag::BlockQuote,
             Self::List { start, tight } => Tag::List { start, tight },
-            Self::Item { block_end, checked } => Tag::Item { block_end, checked },
+            Self::Item { checked } => Tag::Item { checked },
             Self::Emphasis => Tag::Emphasis,
             Self::Strong => Tag::Strong,
             Self::Delete => Tag::Delete,

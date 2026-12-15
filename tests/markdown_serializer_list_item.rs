@@ -529,7 +529,6 @@ fn task_item_after_definitions(size: usize) -> Document<String> {
         .append_child(
             list,
             EventKind::Start(Tag::Item {
-                block_end: false,
                 checked: Some(true),
             }),
         )
@@ -734,13 +733,7 @@ fn writes_the_only_item_of_a_loose_list_spread() {
         )
         .unwrap();
     let item = document
-        .append_child(
-            list,
-            EventKind::Start(Tag::Item {
-                block_end: false,
-                checked: None,
-            }),
-        )
+        .append_child(list, EventKind::Start(Tag::Item { checked: None }))
         .unwrap();
     for tag in [Tag::Paragraph { tight: false }, Tag::Heading(1)] {
         let block = document.append_child(item, EventKind::Start(tag)).unwrap();
@@ -801,13 +794,7 @@ fn assert_join(
         .append_child(root, EventKind::Start(Tag::List { start: None, tight }))
         .unwrap();
     let item = document
-        .append_child(
-            list,
-            EventKind::Start(Tag::Item {
-                block_end: false,
-                checked: None,
-            }),
-        )
+        .append_child(list, EventKind::Start(Tag::Item { checked: None }))
         .unwrap();
     let definition = |destination| EventKind::Definition {
         label: Value::Literal("c"),
@@ -836,10 +823,7 @@ fn assert_join(
                         start: None,
                         tight: true,
                     },
-                    Some(Tag::Item {
-                        block_end: false,
-                        checked: None,
-                    }),
+                    Some(Tag::Item { checked: None }),
                 ),
             };
             let mut container = document.append_child(item, EventKind::Start(tag)).unwrap();
@@ -854,13 +838,7 @@ fn assert_join(
     next(&mut document, item);
     if tight {
         let item = document
-            .append_child(
-                list,
-                EventKind::Start(Tag::Item {
-                    block_end: false,
-                    checked: None,
-                }),
-            )
+            .append_child(list, EventKind::Start(Tag::Item { checked: None }))
             .unwrap();
         let paragraph = document
             .append_child(item, EventKind::Start(Tag::Paragraph { tight: false }))
@@ -1010,13 +988,7 @@ fn indents_code_after_text_in_an_item_written_spread() {
         )
         .unwrap();
     let item = document
-        .append_child(
-            list,
-            EventKind::Start(Tag::Item {
-                block_end: false,
-                checked: None,
-            }),
-        )
+        .append_child(list, EventKind::Start(Tag::Item { checked: None }))
         .unwrap();
     let paragraph = document
         .append_child(item, EventKind::Start(Tag::Paragraph { tight: false }))

@@ -475,15 +475,14 @@ impl<S: AsRef<str>> Document<S> {
     /// with HTML staying a block or inline, and an inline root, whose children are phrasing,
     /// takes no frontmatter. So a heading can change its level, a link its
     /// destination, a code block its info and a list whether it is ordered, but a paragraph
-    /// cannot become a heading, nor text inline code. Rendering hints that depend on the tree,
-    /// such as [`Tag::Paragraph`]'s `tight` and [`Tag::Item`]'s `block_end`, are recomputed. The
-    /// root keeps its syntax, such as its frontmatter fences; any other node's syntax is reset.
-    /// Changing a node takes constant time, except that changing a paragraph or item refreshes
-    /// the item that holds it or itself from that item's children, and changing whether a list is
-    /// tight refreshes each of its items, and giving a heading of level 1 or 2 a level of 3 to 6,
-    /// whose headings cannot hold a break, scans its content for one, and moving a heading
-    /// between levels 1–2 and 3–6 either way walks its content again to keep what may go below
-    /// each node, so these take time linear in the nodes involved.
+    /// cannot become a heading, nor text inline code. A rendering hint that depends on the tree,
+    /// [`Tag::Paragraph`]'s `tight`, is recomputed. The root keeps its syntax, such as its
+    /// frontmatter fences; any other node's syntax is reset. Changing a node takes constant
+    /// time, except that changing whether a list is tight refreshes the paragraphs of each of
+    /// its items, and giving a heading of level 1 or 2 a level of 3 to 6, whose headings cannot
+    /// hold a break, scans its content for one, and moving a heading between levels 1–2 and 3–6
+    /// either way walks its content again to keep what may go below each node, so these take
+    /// time linear in the nodes involved.
     ///
     /// # Errors
     /// Rejects invalid IDs and source ranges with [`StreamError::InvalidRange`], invalid values,
@@ -569,26 +568,20 @@ impl<S: AsRef<str>> Document<S> {
             self.syntax.insert(id, None);
         }
         if block {
-            // A paragraph's tightness follows its list, and an item's ending its last block.
+            // A paragraph's tightness follows its list.
             self.refresh_paragraph(id);
-            self.refresh_item(self.nodes[id.index()].parent);
         }
-        match self.nodes[id.index()].kind {
-            EventKind::Start(Tag::Item { .. }) => self.refresh_item(Some(id)),
-            // Only a list's tightness reaches its items' paragraphs and endings.
-            EventKind::Start(Tag::List { .. }) if loosened => {
-                let mut items = self.nodes[id.index()].first_child;
-                while let Some(item) = items {
-                    let mut child = self.nodes[item.index()].first_child;
-                    while let Some(paragraph) = child {
-                        self.refresh_paragraph(paragraph);
-                        child = self.nodes[paragraph.index()].next_sibling;
-                    }
-                    self.refresh_item(Some(item));
-                    items = self.nodes[item.index()].next_sibling;
+        // Only a list's tightness reaches its items' paragraphs.
+        if loosened {
+            let mut items = self.nodes[id.index()].first_child;
+            while let Some(item) = items {
+                let mut child = self.nodes[item.index()].first_child;
+                while let Some(paragraph) = child {
+                    self.refresh_paragraph(paragraph);
+                    child = self.nodes[paragraph.index()].next_sibling;
                 }
+                items = self.nodes[item.index()].next_sibling;
             }
-            _ => {}
         }
         Ok(())
     }
@@ -1590,41 +1583,6 @@ impl<S: AsRef<str>> Document<S> {
             )
         })
     }
-    // Refresh how the item `id`, if it is one, ends, from its last child that can end it, found
-    // from its last child back, in time linear in the children after that one, which can be many
-    // definitions (#335).
-    fn refresh_item(&mut self, id: Option<NodeId>) {
-        let Some(id) = id else {
-            return;
-        };
-        if !matches!(
-            self.nodes[id.index()].kind,
-            EventKind::Start(Tag::Item { .. })
-        ) {
-            return;
-        }
-        let last =
-            core::iter::successors(self.last_child(id), |&child| self.previous_sibling(child))
-                .find(|child| ends_item(&self.nodes[child.index()].kind));
-        let block_end = last.is_some_and(|last| !self.tight_paragraph(last));
-        set_block_end(&mut self.nodes[id.index()].kind, block_end);
-    }
-    // [`Document::refresh_item`] for `normalize`, which rewires child lists without keeping the
-    // `previous` links, and makes them again once it is done, so this scans the item's children.
-    fn rescan_item(&mut self, id: NodeId) {
-        if !matches!(
-            self.nodes[id.index()].kind,
-            EventKind::Start(Tag::Item { .. })
-        ) {
-            return;
-        }
-        let last = self
-            .children(id)
-            .filter(|child| ends_item(&self.nodes[child.index()].kind))
-            .last();
-        let block_end = last.is_some_and(|last| !self.tight_paragraph(last));
-        set_block_end(&mut self.nodes[id.index()].kind, block_end);
-    }
     // The sibling before the child `id`, or `None` for a first child.
     fn previous_sibling(&self, id: NodeId) -> Option<NodeId> {
         let node = &self.nodes[id.index()];
@@ -1648,24 +1606,12 @@ impl<S: AsRef<str>> Document<S> {
             *value = tight;
         }
     }
-    // Refresh an item after `child` was appended as its last child, from that child alone.
-    fn refresh_item_after_append(&mut self, parent: NodeId, child: NodeId) {
-        if matches!(
-            self.nodes[parent.index()].kind,
-            EventKind::Start(Tag::Item { .. })
-        ) && ends_item(&self.nodes[child.index()].kind)
-        {
-            let block_end = !self.tight_paragraph(child);
-            set_block_end(&mut self.nodes[parent.index()].kind, block_end);
-        }
-    }
-    // Edits can change the context of existing paragraphs and item endings. Refresh those rendering hints without adding caches to every arena node. Paragraphs and items are only in containers of blocks, so phrasing is not walked, and moving a run of phrasing takes constant time however much it holds.
+    // Edits can change the context of existing paragraphs. Refresh their tightness without adding caches to every arena node. Paragraphs and items are only in containers of blocks, so phrasing is not walked, and moving a run of phrasing takes constant time however much it holds.
     fn refresh_context(&mut self, root: NodeId) {
         let mut current = Some(root);
         while let Some(id) = current {
             current = crate::bindings::next_block(&self.nodes, root, id);
             self.refresh_paragraph(id);
-            self.refresh_item(Some(id));
         }
     }
     // Check `kind` against the one content model as a child of `parent`, whose first child other
@@ -1768,7 +1714,6 @@ impl<S: AsRef<str>> Document<S> {
             self.index.insert(self.source.as_ref(), &self.nodes, id);
         }
         self.refresh_context(id);
-        self.refresh_item_after_append(parent, id);
         Ok(id)
     }
     // Link `id` into `parent` between `previous` and `next`, which are adjacent children of it,
@@ -1823,13 +1768,9 @@ impl<S: AsRef<str>> Document<S> {
     }
     /// Detach a subtree without moving its arena slots or invalidating IDs. This takes time
     /// linear in the subtree when it was attached, to mark its nodes detached and remove its
-    /// definitions from the document's index of them. Detaching a child of an item also refreshes
-    /// how the item ends, from its last child back, which passes the separators, definitions and
-    /// footnote definitions at the end of the item, so many edits of an item that ends in a long
-    /// run of them take quadratic time, a known gap (#335). When the subtree leaves a link, a
-    /// table cell or a heading of level 3 to 6, what may go below each of its nodes is made again
-    /// too, in time linear in the nodes whose containers that changes, whether it was attached or
-    /// not.
+    /// definitions from the document's index of them. When the subtree leaves a link, a table
+    /// cell or a heading of level 3 to 6, what may go below each of its nodes is made again too, in
+    /// time linear in the nodes whose containers that changes, whether it was attached or not.
     ///
     /// # Errors
     /// Rejects invalid IDs and detaching the document root.
@@ -1856,7 +1797,6 @@ impl<S: AsRef<str>> Document<S> {
         }
         self.refresh_reach(id);
         self.refresh_context(id);
-        self.refresh_item(Some(parent));
         Ok(())
     }
     // Unlink `id` from its parent `parent`, in constant time.
@@ -1987,10 +1927,6 @@ impl<S: AsRef<str>> Document<S> {
                 .insert_tree(self.source.as_ref(), &self.nodes, id);
         }
         self.refresh_context(id);
-        if former_parent != Some(parent) {
-            self.refresh_item(former_parent);
-        }
-        self.refresh_item(Some(parent));
         Ok(())
     }
     // Whether `node` is `root` or below it. It walks up from `node` and through the subtree under
@@ -2045,7 +1981,6 @@ impl<S: AsRef<str>> Document<S> {
             self.refresh_reach(id);
             self.refresh_context(id);
         }
-        self.refresh_item(Some(parent));
         Ok(children)
     }
     /// Replace a heading section with another document's root children, materializing their source-backed values into this document.
@@ -2185,8 +2120,6 @@ impl<S: AsRef<str>> Document<S> {
             }
         }
         self.apply(&plan, parent, previous, end, replacement);
-        // The section may have held the child that ended the item.
-        self.refresh_item(Some(parent));
         Ok(true)
     }
     /// Parse Markdown into a node's children, replacing all of them.
@@ -2415,7 +2348,6 @@ impl<S: AsRef<str>> Document<S> {
             }
             previous = Some(copy);
         }
-        self.refresh_item(Some(parent));
         // An item's spread is read from the source between its blocks, which the copies are not
         // in, so it is the fragment's, unless the item is in a tight list, whose items' blocks are
         // written without a blank line between them.
@@ -2498,8 +2430,7 @@ impl<S: AsRef<str>> Document<S> {
     }
     // Copy the subtree at `root` of `source` into `parent`, after `previous` and before `before`,
     // owning its values and syntax. Its references keep their names, which the caller has read
-    // as this document binds them. The caller refreshes the item `parent` may be once its
-    // children are complete.
+    // as this document binds them.
     fn copy_subtree<T: AsRef<str>>(
         &mut self,
         source: &Document<T>,
@@ -2592,16 +2523,6 @@ impl crate::definitions::Outside for Around<'_> {
                 .binds(footnote, key)
         }
     }
-}
-
-// Whether a child of an item decides how the item ends: other children write nothing after the item's last line.
-fn ends_item(kind: &EventKind<'_>) -> bool {
-    !matches!(
-        kind,
-        EventKind::Separator { .. }
-            | EventKind::Definition { .. }
-            | EventKind::Start(Tag::FootnoteDefinition { .. })
-    )
 }
 
 // Whether `set_kind` can replace `old` with `new` without checking the node's children, its
@@ -2789,14 +2710,6 @@ fn blocks(nodes: &[Node], first: Option<NodeId>) -> impl Iterator<Item = NodeId>
         let node = &nodes[id.index()];
         !matches!(node.kind, EventKind::Separator { .. }) && !empty_paragraph(node)
     })
-}
-
-// Set whether `item`, an item, ends in a block rather than a tight paragraph.
-fn set_block_end(item: &mut EventKind<'_>, value: bool) {
-    let EventKind::Start(Tag::Item { block_end, .. }) = item else {
-        unreachable!("only an item's ending is refreshed");
-    };
-    *block_end = value;
 }
 
 // Whether a child of a list, an item, is empty once normalizing removes its empty paragraphs.
@@ -3684,9 +3597,8 @@ fn clear_task(nodes: &mut [Node], item: NodeId) {
     *checked = None;
 }
 
-// Remove the soft breaks at either edge of the phrasing of `parent`, a paragraph, heading or table cell, and the hard breaks at its end, which the parser does not read there. `task` is whether `parent` is a task item's paragraph, whose checkbox is written before it: a soft break at its start stays, as the parser reads one there, unless nothing would be written after the checkbox, as the phrasing is only breaks and one text of the space or tab that separates the checkbox from its text, in which case the item stops being a task item first. Returns whether anything changed.
-fn trim_breaks(nodes: &mut [Node], parent: NodeId, source: &str, task: bool) -> bool {
-    let mut changed = false;
+// Remove the soft breaks at either edge of the phrasing of `parent`, a paragraph, heading or table cell, and the hard breaks at its end, which the parser does not read there. `task` is whether `parent` is a task item's paragraph, whose checkbox is written before it: a soft break at its start stays, as the parser reads one there, unless nothing would be written after the checkbox, as the phrasing is only breaks and one text of the space or tab that separates the checkbox from its text, in which case the item stops being a task item first.
+fn trim_breaks(nodes: &mut [Node], parent: NodeId, source: &str, task: bool) {
     let mut leading = true;
     if task {
         if unwritten_task(nodes, parent, source) {
@@ -3694,7 +3606,6 @@ fn trim_breaks(nodes: &mut [Node], parent: NodeId, source: &str, task: bool) -> 
                 .parent
                 .expect("a task paragraph is in its item");
             clear_task(nodes, item);
-            changed = true;
         } else {
             leading = false;
         }
@@ -3705,7 +3616,6 @@ fn trim_breaks(nodes: &mut [Node], parent: NodeId, source: &str, task: bool) -> 
         }
         nodes[parent.index()].first_child = nodes[first.index()].next_sibling.take();
         nodes[first.index()].parent = None;
-        changed = true;
     }
     let mut last = None;
     let mut child = nodes[parent.index()].first_child;
@@ -3725,9 +3635,7 @@ fn trim_breaks(nodes: &mut [Node], parent: NodeId, source: &str, task: bool) -> 
     while let Some(id) = child {
         child = nodes[id.index()].next_sibling.take();
         nodes[id.index()].parent = None;
-        changed = true;
     }
-    changed
 }
 
 impl<S: AsRef<str>> Document<S> {
@@ -4219,7 +4127,6 @@ impl<S: AsRef<str>> Document<S> {
             }
             open = Some((paragraph, last));
         }
-        self.rescan_item(item);
     }
 
     // In the item `item` of a tight list, whose empty paragraphs are removed, remove the leading empty items of each list that directly follows a paragraph, not counting separators, as each next item becomes the first. A list left with no item is removed with one separator beside it, the one after it if there is one, so a list after it follows the paragraph in turn. `kept` is scratch storage for the children of `item` kept so far.
@@ -4265,7 +4172,6 @@ impl<S: AsRef<str>> Document<S> {
             let last = *kept.last().expect("a paragraph comes before the list");
             nodes[last.index()].next_sibling = current;
         }
-        self.rescan_item(item);
     }
 
     // In the item `item` of a tight list, whose empty paragraphs and leading empty items of lists after paragraphs are removed, make each ordered list that directly follows a paragraph, not counting separators, start at 1, the only number at which it can interrupt the paragraph. Its nodes and text stay; only its numbering changes.
@@ -4340,7 +4246,6 @@ impl<S: AsRef<str>> Document<S> {
                 }
                 child = self.nodes[id.index()].next_sibling;
             }
-            self.rescan_item(item_id);
             item = self.nodes[item_id.index()].next_sibling;
         }
     }
@@ -4354,7 +4259,6 @@ impl<S: AsRef<str>> Document<S> {
     ) {
         let nodes = &mut self.nodes;
         kept.clear();
-        let mut changed = false;
         let mut current = nodes[parent.index()].first_child;
         while let Some(id) = current {
             current = nodes[id.index()].next_sibling.take();
@@ -4363,7 +4267,6 @@ impl<S: AsRef<str>> Document<S> {
                 kept.push(id);
                 continue;
             }
-            changed = true;
             nodes[id.index()].parent = None;
             let mut child = nodes[id.index()].first_child.take();
             while let Some(child_id) = child {
@@ -4389,16 +4292,12 @@ impl<S: AsRef<str>> Document<S> {
                 None => nodes[parent.index()].first_child = current,
             }
         }
-        if changed {
-            self.rescan_item(parent);
-        }
     }
 
     // Unlink each child of `parent` that is removed without joining.
     fn remove_children(&mut self, parent: NodeId) {
         let nodes = &mut self.nodes;
         let phrasing = phrasing_container(&nodes[parent.index()].kind);
-        let mut changed = false;
         let mut linked: Option<NodeId> = None;
         let mut current = nodes[parent.index()].first_child;
         while let Some(id) = current {
@@ -4407,16 +4306,12 @@ impl<S: AsRef<str>> Document<S> {
                 linked = Some(id);
                 continue;
             }
-            changed = true;
             match linked {
                 Some(linked) => nodes[linked.index()].next_sibling = current,
                 None => nodes[parent.index()].first_child = current,
             }
             nodes[id.index()].parent = None;
             nodes[id.index()].next_sibling = None;
-        }
-        if changed {
-            self.rescan_item(parent);
         }
     }
 
@@ -4742,8 +4637,7 @@ impl<S: AsRef<str>> Document<S> {
                     });
             }
             // No rendering hint changes: a paragraph's context is its parent and theirs, which
-            // stay for each node kept, and an item's ending is its last child other than a
-            // definition, a footnote definition or a separator, which are all that go or move.
+            // stay for each node kept.
             self.set_children(parent, &kept);
             tails.extend_from_slice(&kept);
         }
@@ -5300,7 +5194,6 @@ impl<S: AsRef<str>> Document<S> {
         // Attached attention has had whitespace moved out of its edges, and out of the children at its edges, by the parent that holds it.
         let covered =
             attention(&nodes[parent.index()].kind) && nodes[parent.index()].parent.is_some();
-        let mut changed = false;
         // The last kept child that is not a separator, and the last kept child.
         let mut kept: Option<NodeId> = None;
         let mut linked: Option<NodeId> = None;
@@ -5319,7 +5212,6 @@ impl<S: AsRef<str>> Document<S> {
                         if !covered
                             && move_trailing(nodes, source, previous, attention_id, scratch) =>
                     {
-                        changed = true;
                         (linked, current) = resume(nodes, parent, attention_id, previous);
                         continue;
                     }
@@ -5329,7 +5221,6 @@ impl<S: AsRef<str>> Document<S> {
             current = nodes[id.index()].next_sibling;
             if nested(&nodes[id.index()].kind, enclosing) {
                 // Link the children of the strikethrough in its place, and continue from the first of them.
-                changed = true;
                 let first = nodes[id.index()]
                     .first_child
                     .take()
@@ -5359,7 +5250,6 @@ impl<S: AsRef<str>> Document<S> {
                 // No more attention merges into the pending attention: move its trailing edge out, after it, and continue from what moved.
                 if let Some((attention_id, previous)) = pending.take() {
                     if move_trailing(nodes, source, previous, attention_id, scratch) {
-                        changed = true;
                         (linked, current) = resume(nodes, parent, attention_id, previous);
                         continue;
                     }
@@ -5372,7 +5262,6 @@ impl<S: AsRef<str>> Document<S> {
                         && move_leading(nodes, source, &mut previous, id)
                     {
                         extracted = Some(id);
-                        changed = true;
                         current = match linked {
                             Some(linked) => nodes[linked.index()].next_sibling,
                             None => nodes[parent.index()].first_child,
@@ -5389,7 +5278,6 @@ impl<S: AsRef<str>> Document<S> {
             }
             let kept = kept.expect("a joined child follows a kept child");
             let linked = linked.expect("a joined child follows a kept child");
-            changed = true;
             nodes[linked.index()].next_sibling = current;
             nodes[id.index()].parent = None;
             nodes[id.index()].next_sibling = None;
@@ -5425,10 +5313,7 @@ impl<S: AsRef<str>> Document<S> {
             nodes[id.index()].kind = removed;
         }
         if block_phrasing(&nodes[parent.index()].kind) {
-            changed |= trim_breaks(nodes, parent, source, task);
-        }
-        if changed {
-            self.rescan_item(parent);
+            trim_breaks(nodes, parent, source, task);
         }
     }
 }
