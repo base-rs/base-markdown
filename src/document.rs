@@ -410,7 +410,7 @@ impl<S: AsRef<str>> Document<S> {
     fn parse_fragment(
         source: S,
         options: &crate::ParseOptions,
-        outside: &dyn crate::definitions::Outside,
+        outside: &mut dyn crate::definitions::Outside,
     ) -> Self {
         let mut builder = AstBuilder::with_options(options.clone());
         let text = source.as_ref();
@@ -2234,15 +2234,15 @@ impl<S: AsRef<str>> Document<S> {
         }
         let attached = self.attached(parent);
         let fragment = {
-            let outside = Around {
+            let mut outside = Around {
                 cx: self.context(),
                 parent,
                 attached,
                 leaving: &leaving,
                 footnotes: !reach.link(),
-                table: core::cell::OnceCell::new(),
+                table: None,
             };
-            Document::parse_fragment(text, &options, &outside)
+            Document::parse_fragment(text, &options, &mut outside)
         };
         // A block quote, an item and a footnote definition hold the blocks and separators that a
         // document's root holds, so a flow parent holds every child of the fragment's root.
@@ -2461,26 +2461,27 @@ struct Around<'d> {
     leaving: &'d [NodeId],
     footnotes: bool,
     // The definitions of a detached tree, built at the first lookup.
-    table: core::cell::OnceCell<crate::bindings::Table>,
+    table: Option<crate::bindings::Table>,
 }
 
 impl crate::definitions::Outside for Around<'_> {
-    fn binds(&self, footnote: bool, key: &str) -> bool {
+    fn binds(&mut self, footnote: bool, key: &str) -> bool {
         if footnote && !self.footnotes {
             return false;
         }
-        let leaving = |id: NodeId| self.leaving.binary_search(&id).is_ok();
+        let (cx, parent, leaving) = (&self.cx, self.parent, self.leaving);
+        let leaving = |id: NodeId| leaving.binary_search(&id).is_ok();
         if self.attached {
-            self.cx.index.binds(footnote, key, leaving)
+            cx.index.binds(footnote, key, leaving)
         } else {
             // A detached tree has no index, so its definitions are found with one pass over it,
             // as for the lookups of #226.
             self.table
-                .get_or_init(|| {
+                .get_or_insert_with(|| {
                     crate::bindings::Table::without(
-                        self.cx.source,
-                        self.cx.nodes,
-                        tree_root(self.cx.nodes, self.parent),
+                        cx.source,
+                        cx.nodes,
+                        tree_root(cx.nodes, parent),
                         leaving,
                     )
                 })

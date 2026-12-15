@@ -656,3 +656,74 @@ fn tables_ended_by_their_cell_limit_are_independent_of_division() {
         }
     }
 }
+
+#[test]
+fn leaking_the_events_of_a_push_discards_them() {
+    // A push's events are pulled as its iterator yields them, and the iterator releases the
+    // delivered blocks when it is dropped, or the next call does when it was leaked, so leaking
+    // it discards its events as dropping it does, and the events after it are those of the push
+    // that yields them all.
+    let options = ParseOptions::default();
+    let pieces = [
+        "# a\n\nb\n",
+        "c\n\n",
+        "| x |\n| - |\n| y |\n",
+        "\nz\n",
+        "> q\n",
+    ];
+    let run = |leak: Option<bool>| {
+        let mut parser = IncrementalParser::new(&options);
+        let mut events = Vec::new();
+        for (index, piece) in pieces.iter().enumerate() {
+            let delivered = parser.push(piece);
+            match leak {
+                Some(true) if index % 2 == 0 => core::mem::forget(delivered),
+                Some(false) if index % 2 == 0 => drop(delivered),
+                _ => events.push(delivered.collect::<Vec<_>>()),
+            }
+        }
+        events.push(parser.finish().collect());
+        events
+    };
+    let all = run(None);
+    let kept = vec![all[1].clone(), all[3].clone(), all[5].clone()];
+    assert!(kept.iter().all(|events| !events.is_empty()));
+    assert_eq!(run(Some(false)), kept);
+    assert_eq!(run(Some(true)), kept);
+}
+
+#[test]
+fn events_can_be_held_across_threads_and_unwinding() {
+    // The iterators of a push and `finish` can be held across an `.await` in a task that may move
+    // between threads, and the parsers too. They stay unwind safe, as a panic while they yield
+    // events leaves the parser as dropping them does.
+    fn check<T: Send + Sync + Unpin + std::panic::UnwindSafe + std::panic::RefUnwindSafe>(_: &T) {}
+    fn threads<T: Send + Sync>(_: &T) {}
+    let options = ParseOptions::default();
+    let mut parser = IncrementalParser::new(&options);
+    check(&parser);
+    threads(&EventParser::new("a", &options));
+    let events = parser.push("a\n\nb");
+    // A push that settles a block does not know how many events it gives, and one that settles
+    // none knows that it gives none.
+    assert_eq!(events.size_hint(), (0, None));
+    check(&events);
+    drop(events);
+    let events = parser.push("c");
+    assert_eq!(events.size_hint(), (0, Some(0)));
+    drop(events);
+    let events = parser.finish();
+    assert_eq!(events.size_hint(), (0, None));
+    check(&events);
+    drop(events);
+    // Frontmatter alone is settled once the line after it arrives, and gives no event.
+    let options = ParseOptions {
+        frontmatter: true,
+        ..ParseOptions::default()
+    };
+    let mut parser = IncrementalParser::new(&options);
+    let events = parser.push("---\na: b\n---\nc\n");
+    assert_eq!(events.size_hint(), (0, None));
+    assert_eq!(events.count(), 0);
+    assert_eq!(parser.frontmatter(), Some("a: b\n"));
+}

@@ -25,14 +25,21 @@ pub(crate) enum Resumed {
 /// A pull producer of resolved semantic events. Preparation records block structure; inline syntax is scanned only when its containing block is consumed.
 pub struct EventParser<'a> {
     blocks: Blocks,
+    cursor: Cursor<'a>,
+}
+
+/// Where delivery of events from prepared blocks has reached, with what it needs but the blocks,
+/// which it only reads, so that the incremental parser can deliver from blocks that it keeps.
+pub(crate) struct Cursor<'a> {
     source: &'a str,
     options: &'a ParseOptions,
     definitions: Definitions<'a>,
     inline: InlineParser,
     /// Whether any extension is enabled; without one, inline parsing takes its `CommonMark` fast
-    /// path. See `from_blocks`.
+    /// path. See `Cursor::new`.
     extensions: bool,
-    cursor: usize,
+    /// The node that delivery is at, starting or, when `closing`, ending it.
+    node: usize,
     closing: bool,
     phase: Phase,
     // Whether the source has a CR or NUL, so that values need the form the parser stores.
@@ -58,6 +65,22 @@ impl<'a> EventParser<'a> {
         definitions: Definitions<'a>,
         raw: bool,
     ) -> Self {
+        Self {
+            blocks,
+            cursor: Cursor::new(source, options, definitions, raw),
+        }
+    }
+}
+impl<'a> Cursor<'a> {
+    /// Deliver the events of blocks prepared from `source` from the document start. `raw` must
+    /// be true if `source` has a CR or NUL; it may be true when it has none, which only costs a
+    /// check of each value.
+    pub(crate) fn new(
+        source: &'a str,
+        options: &'a ParseOptions,
+        definitions: Definitions<'a>,
+        raw: bool,
+    ) -> Self {
         // The `CommonMark` fast path is taken when no extension is enabled, which is when the
         // options equal `ParseOptions::commonmark()`, as every field selects an extension. This
         // pattern names every field, so adding one fails to compile here until it is decided
@@ -75,13 +98,12 @@ impl<'a> EventParser<'a> {
             task_list_item: _,
         } = options;
         Self {
-            blocks,
             source,
             options,
             definitions,
             inline: InlineParser::default(),
             extensions: *options != ParseOptions::commonmark(),
-            cursor: 0,
+            node: 0,
             closing: false,
             phase: Phase::Start,
             raw,
@@ -94,28 +116,44 @@ impl EventParser<'_> {
     /// Leave the labels of references and footnote calls out of events, as `None`, for a consumer
     /// that never reads them, such as the HTML renderer.
     pub(crate) fn skip_labels(mut self) -> Self {
-        self.inline.targets = crate::inline_parser::Targets::Destinations;
+        self.cursor.inline.targets = crate::inline_parser::Targets::Destinations;
         self
     }
 
     /// Give each reference as its name alone, as `Target::Reference`, for a document, which stores
     /// it so.
     pub(crate) fn names(mut self) -> Self {
-        self.inline.targets = crate::inline_parser::Targets::Names;
+        self.cursor.inline.targets = crate::inline_parser::Targets::Names;
         self
     }
 
+    /// The bytes that finding the columns of tabs in labels has read, which tests count.
+    #[cfg(test)]
+    pub(crate) fn columns_read(&self) -> usize {
+        self.cursor.inline.columns_read
+    }
+}
+impl Iterator for EventParser<'_> {
+    type Item = Result<Event<'static>, StreamError>;
+    // Paired mixed-document benchmarks justify inlining this event boundary.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.cursor.next(&self.blocks)
+    }
+}
+impl Cursor<'_> {
     /// Resolve references and footnote calls in subsequently consumed blocks only against definitions starting before `limit`.
     pub(crate) fn set_definition_limit(&mut self, limit: Option<usize>) {
         self.definitions.set_limit(limit);
     }
 
-    /// Continue delivery after the document-level block at node `index`, which has been
-    /// delivered, without starting the document, and return what comes first.
-    pub(crate) fn resume_after(&mut self, index: usize) -> Resumed {
-        let node = self.blocks.nodes[index];
+    /// Continue delivery after the document-level block at node `index` of `blocks`, which has
+    /// been delivered, without starting the document, and return what comes first.
+    pub(crate) fn resume_after(&mut self, blocks: &Blocks, index: usize) -> Resumed {
+        let node = blocks.nodes[index];
         self.phase = Phase::Body;
-        self.cursor = index;
+        self.node = index;
         self.closing = false;
         match node.body {
             Body::Paragraph
@@ -129,35 +167,23 @@ impl EventParser<'_> {
             }
             // Frontmatter is carried on the document start, with no separator after it.
             Body::Opaque => {
-                self.cursor = node.next;
+                self.node = node.next;
                 Resumed::Next
             }
             _ => Resumed::Again,
         }
     }
 
-    /// The prepared blocks, to prepare more of the same document.
-    pub(crate) fn into_blocks(self) -> Blocks {
-        self.blocks
-    }
-
-    /// The bytes that finding the columns of tabs in labels has read, which tests count.
-    #[cfg(test)]
-    pub(crate) fn columns_read(&self) -> usize {
-        self.inline.columns_read
-    }
-}
-impl Iterator for EventParser<'_> {
-    type Item = Result<Event<'static>, StreamError>;
+    /// The next event of `blocks`, which must be those the cursor has delivered from.
     // Paired mixed-document benchmarks justify inlining this event boundary.
     #[allow(clippy::inline_always)]
     #[inline(always)]
-    fn next(&mut self) -> Option<Self::Item> {
+    pub(crate) fn next(&mut self, blocks: &Blocks) -> Option<Result<Event<'static>, StreamError>> {
         #[cfg(test)]
         {
             self.pulled += 1;
         }
-        let event = self.next_event();
+        let event = self.next_event(blocks);
         if !self.raw {
             return event;
         }
@@ -182,9 +208,15 @@ enum Phase {
     DocumentEnd,
     Done,
 }
-impl EventParser<'_> {
-    fn prepare_inline<const EXTENSIONS: bool>(&mut self, index: usize, task: bool, table: bool) {
-        let fragments = self.blocks.children(index).map(|(_, node)| {
+impl Cursor<'_> {
+    fn prepare_inline<const EXTENSIONS: bool>(
+        &mut self,
+        blocks: &Blocks,
+        index: usize,
+        task: bool,
+        table: bool,
+    ) {
+        let fragments = blocks.children(index).map(|(_, node)| {
             let Body::Fragment(spaces) = node.body else {
                 unreachable!("inline block children are source fragments");
             };
@@ -210,19 +242,19 @@ impl EventParser<'_> {
             );
         }
     }
-    fn advance(&mut self) {
-        let node = self.blocks.nodes[self.cursor];
+    fn advance(&mut self, blocks: &Blocks) {
+        let node = blocks.nodes[self.node];
         if node.next != 0 {
-            self.cursor = node.next;
+            self.node = node.next;
             self.closing = false;
         } else {
-            self.cursor = node.parent;
+            self.node = node.parent;
             self.closing = true;
         }
     }
-    fn value(&self, index: usize) -> Text<'static> {
+    fn value(&self, blocks: &Blocks, index: usize) -> Text<'static> {
         let mut value = ValueBuilder::new(self.source);
-        for (_, node) in self.blocks.children(index) {
+        for (_, node) in blocks.children(index) {
             let Body::Fragment(spaces) = node.body else {
                 unreachable!("literal block children are source fragments");
             };
@@ -259,16 +291,19 @@ impl EventParser<'_> {
     }
     // Document bookends are infrequent; keep their state transitions out of the hot body loop.
     #[cold]
-    fn document_boundary(&mut self) -> Option<Result<Event<'static>, StreamError>> {
+    fn document_boundary(
+        &mut self,
+        blocks: &Blocks,
+    ) -> Option<Result<Event<'static>, StreamError>> {
         match self.phase {
             Phase::Start => {
                 self.phase = Phase::Body;
                 // Frontmatter is the first block when there is any. It is carried on the root
                 // rather than written as a child, so delivery starts after it.
-                let mut first = self.blocks.nodes[0].child;
+                let mut first = blocks.nodes[0].child;
                 let mut frontmatter = None;
-                if first != 0 && self.blocks.nodes[first].body == Body::Opaque {
-                    let node = self.blocks.nodes[first];
+                if first != 0 && blocks.nodes[first].body == Body::Opaque {
+                    let node = blocks.nodes[first];
                     let (_, _, _, body) =
                         crate::node_syntax::frontmatter(&self.source[node.start..node.end]);
                     frontmatter = Some(
@@ -277,8 +312,8 @@ impl EventParser<'_> {
                     );
                     first = node.next;
                 }
-                self.cursor = first;
-                self.closing = self.cursor == 0;
+                self.node = first;
+                self.closing = self.node == 0;
                 // Parsed values store every line ending as LF, so the output line ending is LF too, and
                 // only a document without line endings leaves it to the renderer's default. The
                 // incremental parser prepares a source that ends in a line ending on every push
@@ -299,19 +334,19 @@ impl EventParser<'_> {
             Phase::Done => None,
             Phase::Body => {
                 self.phase = Phase::DocumentEnd;
-                let last = self.blocks.children(0).last().map_or(0, |(index, _)| index);
+                let last = blocks.children(0).last().map_or(0, |(index, _)| index);
                 let mut leaf = last;
                 while matches!(
-                    self.blocks.nodes[leaf].body,
+                    blocks.nodes[leaf].body,
                     Body::Quote | Body::List { .. } | Body::Item(_)
                 ) {
-                    let Some((child, _)) = self.blocks.children(leaf).last() else {
+                    let Some((child, _)) = blocks.children(leaf).last() else {
                         break;
                     };
                     leaf = child;
                 }
-                let last = self.blocks.nodes[last];
-                let leaf = self.blocks.nodes[leaf];
+                let last = blocks.nodes[last];
+                let leaf = blocks.nodes[leaf];
                 let populated = matches!(
                     leaf.body,
                     Body::Paragraph
@@ -324,7 +359,7 @@ impl EventParser<'_> {
                 let suppress_separator = match leaf.body {
                     Body::Html(end) => end == leaf.end && leaf.end == self.source.len(),
                     Body::Code(metadata) if leaf.parent == 0 => {
-                        let code = &self.blocks.codes[metadata];
+                        let code = &blocks.codes[metadata];
                         code.unclosed && leaf.end == self.source.len()
                             || code.fence.is_none()
                                 && self.source[leaf.end..].trim().is_empty()
@@ -333,7 +368,7 @@ impl EventParser<'_> {
                     _ => false,
                 };
                 if !suppress_separator
-                    && self.blocks.nodes[0].child != 0
+                    && blocks.nodes[0].child != 0
                     && (!matches!(last.body, Body::Definition(_)) || last.end < self.source.len())
                     && (self.source.ends_with(['\r', '\n'])
                         || (matches!(
@@ -373,7 +408,7 @@ impl EventParser<'_> {
     // Paired mixed-document benchmarks justify inlining this event boundary.
     #[allow(clippy::inline_always)]
     #[inline(always)]
-    fn next_event(&mut self) -> Option<Result<Event<'static>, StreamError>> {
+    fn next_event(&mut self, blocks: &Blocks) -> Option<Result<Event<'static>, StreamError>> {
         match self.phase {
             Phase::Inline => {
                 if let Some(event) = self.inline.next(self.source, &self.definitions).map(Ok) {
@@ -387,13 +422,13 @@ impl EventParser<'_> {
                 self.phase = Phase::Body;
                 return Some(Ok(self.separator(end)));
             }
-            _ => return self.document_boundary(),
+            _ => return self.document_boundary(blocks),
         }
-        if self.cursor == 0 {
-            return self.document_boundary();
+        if self.node == 0 {
+            return self.document_boundary(blocks);
         }
-        let index = self.cursor;
-        let node = self.blocks.nodes[index];
+        let index = self.node;
+        let node = blocks.nodes[index];
         if self.closing {
             let tag = match node.body {
                 Body::Paragraph => TagKind::Paragraph,
@@ -410,23 +445,23 @@ impl EventParser<'_> {
                 _ => unreachable!("only block containers yield closing events"),
             };
             // Definitions are invisible; a following visible block terminates the output itself.
-            if !self.blocks.tight_paragraph(&node)
+            if !blocks.tight_paragraph(&node)
                 && !matches!(
                     node.body,
                     Body::Item(_) | Body::Footnote(_) | Body::TableCell { .. }
                 )
                 && (node.next != 0
                     || node.body == Body::TableRow
-                        && self.blocks.nodes[node.parent].body == Body::TableHead
+                        && blocks.nodes[node.parent].body == Body::TableHead
                     || node.body == Body::Table
                         && node.parent != 0
-                        && self.blocks.nodes[node.parent].end > node.end)
+                        && blocks.nodes[node.parent].end > node.end)
                 && !(matches!(node.body, Body::List { .. })
-                    && matches!(self.blocks.nodes[node.next].body, Body::Definition(_)))
+                    && matches!(blocks.nodes[node.next].body, Body::Definition(_)))
             {
                 self.phase = Phase::Separator(node.end);
             }
-            self.advance();
+            self.advance(blocks);
             let end = node.span_end(self.source);
             return Some(Ok(Event {
                 kind: EventKind::End(tag),
@@ -435,27 +470,26 @@ impl EventParser<'_> {
         }
         let kind = match node.body {
             Body::Paragraph | Body::Heading(_) | Body::TableCell { .. } => {
-                let nodes = &self.blocks.nodes;
+                let nodes = &blocks.nodes;
                 let task = self.options.task_list_item
                     && matches!(node.body, Body::Paragraph)
                     && matches!(nodes[node.parent].body, Body::Item(_))
                     && self.source[node.start..node.end].starts_with('[')
-                    && self
-                        .blocks
+                    && blocks
                         .children(node.parent)
                         .take_while(|&(before, _)| before != index)
                         .all(|(_, child)| matches!(child.body, Body::Definition(_)));
                 let table = matches!(node.body, Body::TableCell { .. });
                 if self.extensions {
-                    self.prepare_inline::<true>(index, task, table);
+                    self.prepare_inline::<true>(blocks, index, task, table);
                 } else {
-                    self.prepare_inline::<false>(index, task, table);
+                    self.prepare_inline::<false>(blocks, index, task, table);
                 }
                 self.phase = Phase::Inline;
                 match node.body {
                     Body::Heading(level) => EventKind::Start(Tag::Heading(level)),
                     Body::Paragraph => EventKind::Start(Tag::Paragraph {
-                        tight: self.blocks.tight_paragraph(&node),
+                        tight: blocks.tight_paragraph(&node),
                     }),
                     Body::TableCell { alignment, header } => {
                         EventKind::Start(Tag::TableCell { alignment, header })
@@ -487,20 +521,19 @@ impl EventParser<'_> {
                 start: matches!(marker, b'.' | b')').then_some(start),
             }),
             Body::Item(_) => {
-                let block_end = self
-                    .blocks
+                let block_end = blocks
                     .children(index)
                     .filter(|(_, child)| {
                         !matches!(child.body, Body::Definition(_) | Body::Footnote(_))
                     })
                     .last()
-                    .is_some_and(|(_, child)| !self.blocks.tight_paragraph(child));
+                    .is_some_and(|(_, child)| !blocks.tight_paragraph(child));
                 // A task item's checkbox starts its first paragraph, after any definitions.
                 let checked = self
                     .options
                     .task_list_item
                     .then(|| {
-                        self.blocks
+                        blocks
                             .children(index)
                             .find(|(_, child)| !matches!(child.body, Body::Definition(_)))
                     })
@@ -512,7 +545,7 @@ impl EventParser<'_> {
                     .and_then(|(paragraph, _)| {
                         crate::inline_parser::task_checked(
                             self.source,
-                            self.blocks
+                            blocks
                                 .children(paragraph)
                                 .map(|(_, node)| node.start..node.end),
                         )
@@ -523,7 +556,7 @@ impl EventParser<'_> {
                 if node.next != 0 {
                     self.phase = Phase::Separator(node.end);
                 }
-                self.advance();
+                self.advance(blocks);
                 EventKind::Rule
             }
             Body::Definition(index) => {
@@ -533,7 +566,7 @@ impl EventParser<'_> {
                     destination: definition.destination.clone(),
                     title: definition.title.clone(),
                 };
-                self.advance();
+                self.advance(blocks);
                 let end = terminal_ending_start(self.source.as_bytes(), node.end);
                 return Some(Ok(Event {
                     kind,
@@ -542,21 +575,21 @@ impl EventParser<'_> {
             }
             Body::Html(end) => {
                 let kind = EventKind::Html {
-                    value: self.value(index),
+                    value: self.value(blocks, index),
                     block: true,
                 };
                 if node.next != 0 && end < node.end {
                     self.phase = Phase::Separator(node.end);
                 }
-                self.advance();
+                self.advance(blocks);
                 return Some(Ok(Event {
                     kind,
                     span: node.start..end,
                 }));
             }
             Body::Code(metadata) => {
-                let code = &self.blocks.codes[metadata];
-                let value = self.value(index);
+                let code = &blocks.codes[metadata];
+                let value = self.value(blocks, index);
                 let kind = EventKind::CodeBlock {
                     value,
                     // A raw info string decodes to a nonempty one: escapes and references
@@ -570,7 +603,7 @@ impl EventParser<'_> {
                 if node.next != 0 && !code.unclosed {
                     self.phase = Phase::Separator(node.end);
                 }
-                self.advance();
+                self.advance(blocks);
                 kind
             }
             _ => unreachable!("root and source fragments are not semantic blocks"),
@@ -589,7 +622,7 @@ impl EventParser<'_> {
             if node.child == 0 {
                 self.closing = true;
             } else {
-                self.cursor = node.child;
+                self.node = node.child;
             }
         }
         Some(Ok(Event {

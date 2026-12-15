@@ -423,10 +423,9 @@ impl Preparation {
         clean?.checked_sub(1)
     }
 
-    /// Move the prepared blocks out, to deliver their events, with the document-level blocks,
-    /// whose ends are final from `from` through `until`, or to the last block, which must have
-    /// closed.
-    pub fn delivery(&mut self, from: usize, until: Option<usize>) -> (Blocks, &[TopLevel]) {
+    /// Fix the ends of the document-level blocks from `from` through `until`, or to the last
+    /// block, which must have closed, to deliver their events from `Preparation::blocks`.
+    pub fn delivery(&mut self, from: usize, until: Option<usize>) {
         let state = &mut self.state;
         let blocks = &mut state
             .recorder
@@ -438,7 +437,16 @@ impl Preparation {
         for block in blocks.iter_mut().take(until + 1).skip(from) {
             block.end = state.blocks.nodes[block.node].end;
         }
-        (core::mem::take(&mut state.blocks), blocks)
+    }
+
+    /// The document-level blocks, whose ends `Preparation::delivery` fixes.
+    pub fn outline(&self) -> &[TopLevel] {
+        &self.recorder().outline.blocks
+    }
+
+    /// The prepared blocks.
+    pub fn blocks(&self) -> &Blocks {
+        &self.state.blocks
     }
 
     /// Drop the document-level blocks before block `keep`, which have been delivered, when they
@@ -514,11 +522,6 @@ impl Preparation {
         shrink(&mut state.blocks.codes);
         shrink(&mut outline.blocks);
         keep
-    }
-
-    /// Return the prepared blocks after delivering their events.
-    pub fn restore_blocks(&mut self, blocks: Blocks) {
-        self.state.blocks = blocks;
     }
 
     /// How many nodes and document-level blocks preparation retains.

@@ -54,11 +54,13 @@ pub(crate) struct Authored {
 }
 
 /// The definitions of a document outside a fragment being parsed into it, which bind the
-/// fragment's references and footnote calls that the fragment's own do not.
-pub(crate) trait Outside: core::fmt::Debug {
+/// fragment's references and footnote calls that the fragment's own do not. It is asked through
+/// a unique reference, so that it can keep what it finds without interior mutability, and it is
+/// `Send` and `Sync`, so that the parsers that hold definitions are too.
+pub(crate) trait Outside: core::fmt::Debug + Send + Sync {
     /// Whether a definition outside the fragment binds `key`, a footnote identifier where
     /// `footnote`, and a reference key otherwise.
-    fn binds(&self, footnote: bool, key: &str) -> bool;
+    fn binds(&mut self, footnote: bool, key: &str) -> bool;
 }
 
 #[derive(Debug, Default)]
@@ -76,7 +78,7 @@ pub(crate) struct Definitions<'a> {
     // footnote or not, with the index of the entry or footnote it was given, if they bind it, so
     // that each key is asked once, those of references first. Those entries follow the source's
     // own.
-    outside: Option<&'a dyn Outside>,
+    outside: Option<&'a mut dyn Outside>,
     asked: [BTreeMap<String, Option<usize>>; 2],
     found: Vec<Definition<'a>>,
     found_footnotes: Vec<String>,
@@ -92,7 +94,7 @@ impl<'a> Definitions<'a> {
     }
 
     /// Create definitions of a fragment of a document whose other definitions are `outside`.
-    pub fn outside(outside: &'a dyn Outside) -> Self {
+    pub fn outside(outside: &'a mut dyn Outside) -> Self {
         Self {
             outside: Some(outside),
             ..Self::default()
@@ -109,7 +111,7 @@ impl<'a> Definitions<'a> {
     // The index that a key the source does not define has outside it, if a definition there
     // binds it, asking `outside` once for each key.
     fn find_outside(&mut self, footnote: bool, key: &str) -> Option<usize> {
-        let outside = self.outside?;
+        let outside = self.outside.as_deref_mut()?;
         if let Some(&index) = self.asked[usize::from(footnote)].get(key) {
             return index;
         }

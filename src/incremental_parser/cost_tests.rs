@@ -92,11 +92,12 @@ fn linear_options() -> [ParseOptions; 3] {
 /// the events that delivery pulled, including those of blocks delivered again.
 fn examined(source: &str, options: &ParseOptions) -> [usize; 3] {
     let run = |pieces: &mut dyn Iterator<Item = &str>| {
+        // The events are pulled, as delivery produces them only as they are.
         let mut parser = IncrementalParser::new(options);
         for piece in pieces {
-            let _ = parser.push(piece);
+            parser.push(piece).for_each(drop);
         }
-        let _ = parser.finish();
+        parser.finish().for_each(drop);
         parser.preparation.examined()
     };
     let mut state = 0x2545_f491_4f6c_dd1d_u64;
@@ -268,5 +269,44 @@ fn rows_narrower_than_their_head_are_linear() {
             small,
             large
         );
+    }
+}
+
+#[test]
+fn blocks_are_delivered_as_they_are_pulled() {
+    // A push or `finish` pulls each event of the blocks it emits from the prepared blocks as its
+    // iterator yields it, rather than collecting the events of every block it emits first, which
+    // held a whole open table until `finish` (#346): the parser is never more than a few events
+    // ahead, the document start and the end of the block delivered before, which are not yielded
+    // again.
+    let options = ParseOptions::default();
+    let ahead = |delivery: &mut super::Delivery<'_>| {
+        let mut yielded = 0;
+        let mut most = 0;
+        while delivery.next().is_some() {
+            yielded += 1;
+            most = most.max(delivery.cursor.pulled - yielded);
+        }
+        assert!(yielded > 1000);
+        // It stays at its end.
+        assert!(delivery.next().is_none());
+        most
+    };
+    for (head, row) in [
+        ("| a | b |\n| - | - |\n", "| b | c |\n"),
+        ("", "word word\n"),
+        ("", "- item\n"),
+        ("", "> *a* b\n"),
+    ] {
+        let source = String::from(head) + &row.repeat(1000);
+        // Left open, the block is delivered by `finish`.
+        let mut parser = IncrementalParser::new(&options);
+        assert!(parser.deliver_push(&source).is_none());
+        assert!(ahead(&mut parser.deliver_finish()) <= 2, "{:?}", source);
+        // Closed, by the push that settles it, after a block delivered before it.
+        let mut parser = IncrementalParser::new(&options);
+        parser.push("# h\n\n").for_each(drop);
+        let mut delivery = parser.deliver_push(&(source + "\n# end\n")).unwrap();
+        assert!(ahead(&mut delivery) <= 3);
     }
 }
