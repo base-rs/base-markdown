@@ -845,6 +845,20 @@ impl Builder<'_> {
         while self.state.open.len() > continued {
             self.pop(start);
         }
+        // A line that the paragraph before found heads a table heads it, before anything else it
+        // could start, such as an item of an ordered list that does not start at 1, which cannot
+        // interrupt a paragraph, or indented code (#343), as in cmark-gfm, whose table takes its
+        // head from the paragraph's text. The paragraph checked this line and the next from where
+        // its containers end, and the head starts there too, or at the tab they took part of,
+        // which no cell holds.
+        if header {
+            self.finish_list(start);
+            let head = start + line.bytes_scanned() - usize::from(line.remaining_space() > 0);
+            let (delimiter_end, delimiter) = self
+                .table_head(head)
+                .expect("the paragraph found that this line heads a table");
+            return self.table(head, delimiter_end, delimiter);
+        }
         // Where the line starts after its containers, and the columns of a tab they took only
         // part of, before it.
         let (definition_start, indent, spaces) = loop {
@@ -1073,20 +1087,24 @@ impl Builder<'_> {
                     self.close_paragraph(paragraph, definitions, next);
                     return Next::Line(next);
                 }
-                // As in cmark-gfm, a delimiter row only claims a line that would otherwise continue the paragraph.
-                if self.options.table {
-                    if self.waits(next) {
-                        return self.suspend(Resume::Paragraph {
-                            paragraph,
-                            definitions,
-                            next,
-                        });
-                    }
-                    if self.table_delimiter(content_start).is_some() {
-                        self.state.table_header = true;
-                        self.close_paragraph(paragraph, definitions, next);
-                        return Next::Line(next);
-                    }
+            }
+            // As in cmark-gfm, a delimiter row only claims a line that would otherwise continue
+            // the paragraph, indented or not, as the paragraph's text holds it without its
+            // indentation (#343). A lazy line indented four columns or more heads none: cmark-gfm
+            // keeps the indentation of a lazy line in the paragraph's text, so for it such a line
+            // that starts with a pipe has an empty cell before that pipe (see `Options::gfm`).
+            if self.options.table && (continued || !indented) {
+                if self.waits(next) {
+                    return self.suspend(Resume::Paragraph {
+                        paragraph,
+                        definitions,
+                        next,
+                    });
+                }
+                if self.table_delimiter(content_start).is_some() {
+                    self.state.table_header = true;
+                    self.close_paragraph(paragraph, definitions, next);
+                    return Next::Line(next);
                 }
             }
             let end = content_start + scan_nextline(&bytes[content_start..]);
@@ -1336,6 +1354,11 @@ impl Builder<'_> {
                 break;
             }
             let next = content + scan_nextline(&bytes[content..]);
+            // A line of only a pipe has no cell, so, as in cmark-gfm, it is no row: the table
+            // ends, and the line is read again, as a paragraph (#343).
+            if lone_pipe(&bytes[content..terminal_ending_start(bytes, next)]) {
+                break;
+            }
             if !body {
                 self.append(row, row, Body::TableBody);
                 self.push();
@@ -1751,9 +1774,14 @@ pub(crate) fn caret_definition_label(label: &str, options: &crate::ParseOptions)
 /// line before it, so that the two lines start a table. Neither includes its line ending.
 fn table_start(header: &[u8], delimiter: &[u8]) -> bool {
     delimiter_columns(delimiter).is_some_and(|columns| {
-        &header[table::trim(header, 0..header.len())] != b"|"
-            && table::Cells::new(header, 0..header.len()).count() == columns
+        !lone_pipe(header) && table::Cells::new(header, 0..header.len()).count() == columns
     })
+}
+
+/// Whether the row `line`, without its line ending, is only a pipe between spaces and tabs,
+/// which has no cell, so it is neither a head nor a row, as in cmark-gfm.
+fn lone_pipe(line: &[u8]) -> bool {
+    &line[table::trim(line, 0..line.len())] == b"|"
 }
 
 /// The number of columns of the table whose delimiter row `delimiter` would be, if its cells are

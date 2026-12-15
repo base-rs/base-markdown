@@ -2315,10 +2315,10 @@ fn rows_hold_the_cells_written_in_them() {
     use base_markdown::stream::{EventKind, Tag};
     use base_markdown::EventParser;
     // A row narrower than the head holds the cells it has, one wider holds all of its own, and a
-    // row of a pipe alone holds one empty cell, in the events and the tree. Only the HTML gives a
-    // row a cell for each column it lacks, aligned as its column, and leaves out the cells after
-    // the last column.
-    let source = "| a | b |\n| :- | -: |\n| c |\n| d | e | *f* |\n|\n";
+    // row of two pipes holds one empty cell, in the events and the tree. Only the HTML gives a row
+    // a cell for each column it lacks, aligned as its column, and leaves out the cells after the
+    // last column.
+    let source = "| a | b |\n| :- | -: |\n| c |\n| d | e | *f* |\n||\n";
     let options = ParseOptions::default();
     let cells = EventParser::new(source, &options)
         .filter(|event| {
@@ -2357,6 +2357,112 @@ fn rows_hold_the_cells_written_in_them() {
         round_trip(document, &MarkdownOptions::default(), false),
         Outcome::Pass
     ));
+}
+
+#[test]
+fn rows_split_as_in_cmark_gfm() {
+    // A line of only a pipe has no cell, so it is no row: the table ends and the line is read
+    // again, as a paragraph. A line that continues a paragraph heads a table however far it is
+    // indented, as the paragraph's text holds it without its indentation (#343). The HTML is
+    // cmark-gfm's.
+    let head = "<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n";
+    let xy = "<table>\n<thead>\n<tr>\n<th>x</th>\n<th>y</th>\n</tr>\n</thead>\n</table>\n";
+    let cases = [
+        ("a|b\n-|-\n|\nc\n", format!("{head}</table>\n<p>|\nc</p>\n")),
+        (
+            "a|b\n-|-\n | \t\nc\n",
+            format!("{head}</table>\n<p>|\nc</p>\n"),
+        ),
+        (
+            "a|b\n-|-\nx\n|\n",
+            format!(
+                "{head}<tbody>\n<tr>\n<td>x</td>\n<td></td>\n</tr>\n</tbody>\n</table>\n<p>|</p>\n"
+            ),
+        ),
+        // Two pipes hold an empty cell.
+        (
+            "a|b\n-|-\n||\n",
+            format!("{head}<tbody>\n<tr>\n<td></td>\n<td></td>\n</tr>\n</tbody>\n</table>\n"),
+        ),
+        ("z\n    |x|y\n|-|-\n", format!("<p>z</p>\n{xy}")),
+        ("z\n    x|y\n-|-\n", format!("<p>z</p>\n{xy}")),
+        ("z\n\t|x|y\n|-|-\n", format!("<p>z</p>\n{xy}")),
+        ("z\n        |x|y\n|-|-\n", format!("<p>z</p>\n{xy}")),
+        (
+            "> z\n>     |x|y\n> |-|-\n",
+            format!("<blockquote>\n<p>z</p>\n{xy}</blockquote>\n"),
+        ),
+        (
+            "- z\n      |x|y\n  |-|-\n",
+            format!("<ul>\n<li>z\n{xy}</li>\n</ul>\n"),
+        ),
+        // A head is read as one before anything else it could start, such as an item of an
+        // ordered list that does not start at 1, which cannot interrupt a paragraph.
+        (
+            "a\n2. x|y\n-|-\n",
+            format!("<p>a</p>\n{}", xy.replace("<th>x</th>", "<th>2. x</th>")),
+        ),
+        (
+            "a\n2.     x|y\n-|-\n",
+            format!(
+                "<p>a</p>\n{}",
+                xy.replace("<th>x</th>", "<th>2.     x</th>")
+            ),
+        ),
+        (
+            "a\n2.\t\tx|y\n-|-\n",
+            format!("<p>a</p>\n{}", xy.replace("<th>x</th>", "<th>2.\t\tx</th>")),
+        ),
+        (
+            "a\n0)     |y\n-|-\n",
+            format!("<p>a</p>\n{}", xy.replace("<th>x</th>", "<th>0)</th>")),
+        ),
+        (
+            "- a\n  2.     x|y\n  -|-\n",
+            format!(
+                "<ul>\n<li>a\n{}</li>\n</ul>\n",
+                xy.replace("<th>x</th>", "<th>2.     x</th>")
+            ),
+        ),
+        (
+            "> a\n> 0)     |y\n> -|-\n",
+            format!(
+                "<blockquote>\n<p>a</p>\n{}</blockquote>\n",
+                xy.replace("<th>x</th>", "<th>0)</th>")
+            ),
+        ),
+        // A lazy line indented four columns heads no table.
+        (
+            "> z\n    |x|y\n> |-|-\n",
+            "<blockquote>\n<p>z\n|x|y\n|-|-</p>\n</blockquote>\n".into(),
+        ),
+        // A delimiter row indented four columns is no delimiter row, and a paragraph's first line
+        // indented four columns is code.
+        ("z\n|x|y\n    |-|-\n", "<p>z\n|x|y\n|-|-</p>\n".into()),
+        (
+            "    |x|y\n|-|-\n",
+            "<pre><code>|x|y\n</code></pre>\n<p>|-|-</p>\n".into(),
+        ),
+    ];
+    for (source, expected) in &cases {
+        for options in [Options::gfm(), Options::default()] {
+            assert_eq!(
+                &to_html_with_options(source, &options),
+                expected,
+                "{:?}",
+                source
+            );
+        }
+        let document = Document::parse(*source, &ParseOptions::default()).unwrap();
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?} round trips",
+            source
+        );
+    }
 }
 
 #[test]

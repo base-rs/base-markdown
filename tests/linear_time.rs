@@ -247,6 +247,20 @@ fn tabs_in_labels_on_one_line_are_linear() {
 }
 
 #[test]
+fn indented_table_heads_and_lone_pipes_are_linear() {
+    // Each line that continues a paragraph, indented or not, is checked once as a table head
+    // with the line after it, and each row once for a lone pipe (#343).
+    for unit in [
+        "    a|b|c\n-|-\n",
+        "    a|b\n-|-\n|\n",
+        "x\n\ta|b\n-|-\nc\n|\n\n",
+    ] {
+        assert_html_linear("p\n", unit, 1 << 10);
+        assert_document_linear(unit, 1 << 9, |count| format!("p\n{}", unit.repeat(count)));
+    }
+}
+
+#[test]
 fn blank_lines_in_deep_containers_are_linear() {
     for opener in ["- ", "1. ", "[^a]: "] {
         assert_linear(opener, 1 << 9, |count| {
