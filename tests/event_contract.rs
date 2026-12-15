@@ -909,7 +909,12 @@ fn custom_phrasing_inside_images_contributes_only_alt_text() {
     assert_eq!(output, "<img src=\"x\" alt=\"&lt;&amp;code&quot;\" />");
     // Blocks inside an image are rejected, as by the builder.
     for block in [
-        vec![EventKind::Start(Tag::Table), EventKind::End(TagKind::Table)],
+        vec![
+            EventKind::Start(Tag::Table {
+                alignments: Box::new([base_markdown::AlignKind::None]),
+            }),
+            EventKind::End(TagKind::Table),
+        ],
         vec![EventKind::Rule],
     ] {
         let mut output = String::new();
@@ -988,13 +993,12 @@ fn synthetic_consumers_terminate_blocks_and_propagate_write_errors() {
         ),
         wrap(
             &[
-                Tag::Table,
+                Tag::Table {
+                    alignments: Box::new([base_markdown::AlignKind::None]),
+                },
                 Tag::TableHead,
                 Tag::TableRow,
-                Tag::TableCell {
-                    alignment: base_markdown::AlignKind::None,
-                    header: true,
-                },
+                Tag::TableCell,
             ],
             vec![text()],
         ),

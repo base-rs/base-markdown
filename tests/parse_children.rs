@@ -122,7 +122,7 @@ fn every_container_that_holds_phrasing_reads_a_paragraphs_content() {
         |kind| matches!(kind, EventKind::Start(Tag::Strong)),
         |kind| matches!(kind, EventKind::Start(Tag::Delete)),
         |kind| matches!(kind, EventKind::Start(Tag::Link { .. })),
-        |kind| matches!(kind, EventKind::Start(Tag::TableCell { .. })),
+        |kind| matches!(kind, EventKind::Start(Tag::TableCell)),
     ];
     for container in containers {
         let mut document = parse(source);
@@ -248,7 +248,7 @@ fn lists_tables_and_their_parts_and_leaves_are_rejected() {
     let before = kinds(&document, document.root());
     let containers: [fn(&EventKind<'_>) -> bool; 5] = [
         |kind| matches!(kind, EventKind::Start(Tag::List { .. })),
-        |kind| matches!(kind, EventKind::Start(Tag::Table)),
+        |kind| matches!(kind, EventKind::Start(Tag::Table { .. })),
         |kind| matches!(kind, EventKind::Start(Tag::TableHead)),
         |kind| matches!(kind, EventKind::Start(Tag::TableBody)),
         |kind| matches!(kind, EventKind::Start(Tag::TableRow)),
@@ -494,9 +494,9 @@ fn values_are_owned_and_line_endings_stored_as_line_feeds() {
 #[test]
 fn a_table_cell_rejects_a_line_ending_and_is_left_unchanged() {
     for fragment in ["a\nb", "a  \nb", "a\\\nb", "a\r\nb"] {
-        let mut document = parse("| a |\n| - |\n| b |\n");
+        let mut document = parse("| b |\n| - |\n");
         let cell = find(&document, |kind| {
-            matches!(kind, EventKind::Start(Tag::TableCell { header: false, .. }))
+            matches!(kind, EventKind::Start(Tag::TableCell))
         });
         assert!(
             matches!(
@@ -921,7 +921,7 @@ fn a_link_rejects_a_fragment_that_holds_a_link() {
 #[test]
 fn a_cell_reads_a_fragment_as_written_in_a_cell() {
     let source = "| PLACEHOLDER |\n| - |\n\n[a]: /a\n";
-    let cell = |kind: &EventKind<'_>| matches!(kind, EventKind::Start(Tag::TableCell { .. }));
+    let cell = |kind: &EventKind<'_>| matches!(kind, EventKind::Start(Tag::TableCell));
     for fragment in [
         ")a`\\|[a]`a\t",
         "a\\|b",

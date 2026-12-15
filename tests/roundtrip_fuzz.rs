@@ -187,7 +187,7 @@ fn soft_breaks(mut document: Document) -> Document {
                 soft.push(id);
             }
         }
-        if !matches!(kind, EventKind::Start(Tag::TableCell { .. })) {
+        if !matches!(kind, EventKind::Start(Tag::TableCell)) {
             pending.extend(document.children(id));
         }
     }

@@ -304,34 +304,189 @@ fn rows_narrower_than_their_head_are_linear() {
     assert!(large.2 <= 9 * small.2, "HTML: {:?} then {:?}", small, large);
 }
 
+/// Tables that each just cross the limit on the cells that the HTML renderer gives rows narrower
+/// than their head, of `width` columns and rows of one cell, four times, and a single table of
+/// rows as many as its columns: the shapes with the most such cells per byte.
+fn narrow_tables(width: usize) -> [String; 2] {
+    let rows = (1 << 14) / (width - 1) + 1;
+    let table = "|a".repeat(width) + "\n" + &"|-".repeat(width) + "\n" + &"b\n".repeat(rows);
+    [
+        (table + "\n").repeat(4),
+        "|a".repeat(width) + "\n" + &"|-".repeat(width) + "\n" + &"b\n".repeat(width),
+    ]
+}
+
 #[test]
 fn cells_added_to_narrow_rows_are_bounded_per_byte() {
-    // A table adds at most 16,384 empty cells to rows narrower than its head, and ends at the
-    // first row after it has added more. The most cells per byte come from tables that each just
-    // cross that limit, here of `width` columns and rows of one cell: about 22 cells, 47 events
-    // and 232 bytes of HTML per byte at the worst width, about 91, and no more at any width, or
-    // for any number of tables, or for a single table of rows as many as its columns.
-    let options = ParseOptions::default();
+    // The HTML renderer gives a row an empty cell for each column of the head it lacks, until the
+    // rows of a table lack more than 16,384, when the next line ends the table. The most such
+    // cells per byte come from tables that each just cross that limit: about 22 cells and 232
+    // bytes of HTML per byte at the worst width, about 91, and no more at any width, or for any
+    // number of tables, or for a single table of rows as many as its columns.
     for width in [2, 16, 64, 91, 128, 512, 4096] {
-        let rows = (1 << 14) / (width - 1) + 1;
-        let table = "|a".repeat(width) + "\n" + &"|-".repeat(width) + "\n" + &"b\n".repeat(rows);
-        for source in [
-            (table.clone() + "\n").repeat(4),
-            (table + "\n").repeat(16),
-            "|a".repeat(width) + "\n" + &"|-".repeat(width) + "\n" + &"b\n".repeat(width),
-        ] {
-            let events = EventParser::new(&source, &options).count();
+        for source in narrow_tables(width) {
             let html = to_html(&source).len();
             assert!(
-                events <= 50 * source.len() && html <= 250 * source.len(),
-                "width {}: {} bytes, {} events, {} bytes of HTML",
+                html <= 250 * source.len(),
+                "width {}: {} bytes, {} bytes of HTML",
                 width,
                 source.len(),
-                events,
                 html
             );
         }
     }
+}
+
+#[test]
+fn rows_narrower_than_their_head_hold_only_their_cells() {
+    // Rows hold the cells written in the source, and only the HTML renderer adds the cells they
+    // lack, so the events, the nodes of a document and the Markdown written from it are about
+    // the size of the source on the shapes with the most such cells. Padding them, as the parser
+    // did, gave 47 events and 24 nodes per byte at width 91, and the writer wrote 70 bytes for
+    // each byte of the source (#342).
+    let options = ParseOptions::default();
+    for width in [2, 16, 64, 91, 128, 512, 4096] {
+        for source in narrow_tables(width) {
+            let events = EventParser::new(&source, &options).count();
+            let mut document = parse(&source);
+            let nodes = document.descendants(document.root()).count();
+            document.normalize();
+            let written = to_markdown(&document).unwrap().len();
+            let normalized = normalize_markdown(&source).unwrap().len();
+            assert!(
+                events <= 4 * source.len()
+                    && nodes <= 3 * source.len()
+                    && written <= 4 * source.len()
+                    && normalized <= 4 * source.len(),
+                "width {}: {} bytes, {} events, {} nodes, {} written, {} normalized",
+                width,
+                source.len(),
+                events,
+                nodes,
+                written,
+                normalized
+            );
+        }
+    }
+}
+
+#[test]
+fn normalizing_a_built_table_of_narrow_rows_is_linear() {
+    // A table built with a head of `count` cells and `count` rows of one cell: normalizing it
+    // adds no cells, so its nodes and the Markdown written from it grow as the table does, where
+    // padding each row to the widest gave `count` squared (#340). The counts need no clock.
+    let counts = |count: usize| {
+        let mut document = parse("");
+        let table = document
+            .append_child(
+                document.root(),
+                EventKind::Start(Tag::Table {
+                    alignments: vec![base_markdown::AlignKind::None; count].into(),
+                }),
+            )
+            .unwrap();
+        let body = document
+            .append_child(table, EventKind::Start(Tag::TableBody))
+            .unwrap();
+        for index in 0..=count {
+            let row = document
+                .append_child(body, EventKind::Start(Tag::TableRow))
+                .unwrap();
+            for _ in 0..if index == 0 { count } else { 1 } {
+                let cell = document
+                    .append_child(row, EventKind::Start(Tag::TableCell))
+                    .unwrap();
+                document
+                    .append_child(
+                        cell,
+                        EventKind::Text(base_markdown::stream::Text::Literal("a")),
+                    )
+                    .unwrap();
+            }
+        }
+        document.normalize();
+        assert!(document.is_normalized());
+        (
+            document.descendants(document.root()).count(),
+            to_markdown(&document).map(|output| output.len()),
+        )
+    };
+    let (small, large) = (counts(1 << 6), counts(1 << 9));
+    assert!(
+        large.0 <= 9 * small.0,
+        "nodes: {:?} then {:?}",
+        small,
+        large
+    );
+    // The rows of the larger table lack more cells before its last row than the parser lets a
+    // table add, so it would end the table there, and the writer refuses it rather than write a
+    // table that reads back cut.
+    assert!(small.1.is_ok(), "{:?}", small);
+    assert!(
+        large
+            .1
+            .as_ref()
+            .is_err_and(|error| error.rule_id == "unwritable-node"),
+        "{:?}",
+        large
+    );
+}
+
+#[test]
+fn rendering_a_built_table_of_narrow_rows_is_linear() {
+    // A table built, or deserialized, with a head row of `count` cells, which defines its
+    // columns, and `count` rows of no cells: the renderer gives a row an empty cell for each
+    // column it lacks only until the rows before it lack more than the parser lets a table's rows
+    // lack, so the HTML, through a document and through `render_events`, grows as the table does,
+    // where padding every row gave `count` squared cells. The bytes are counted, so this needs no
+    // clock.
+    let sizes = |count: usize| {
+        let mut document = parse("");
+        let table = document
+            .append_child(
+                document.root(),
+                EventKind::Start(Tag::Table {
+                    alignments: vec![base_markdown::AlignKind::Left; count].into(),
+                }),
+            )
+            .unwrap();
+        let head = document
+            .append_child(table, EventKind::Start(Tag::TableHead))
+            .unwrap();
+        let row = document
+            .append_child(head, EventKind::Start(Tag::TableRow))
+            .unwrap();
+        for _ in 0..count {
+            document
+                .append_child(row, EventKind::Start(Tag::TableCell))
+                .unwrap();
+        }
+        let body = document
+            .append_child(table, EventKind::Start(Tag::TableBody))
+            .unwrap();
+        for _ in 0..count {
+            document
+                .append_child(body, EventKind::Start(Tag::TableRow))
+                .unwrap();
+        }
+        let mut html = String::new();
+        document
+            .render_html(&CompileOptions::default(), &mut html)
+            .unwrap();
+        let events: Vec<_> = document.events().collect();
+        let mut rendered = String::new();
+        render_events(
+            document.source(),
+            events,
+            &CompileOptions::default(),
+            &mut rendered,
+        )
+        .unwrap();
+        assert_eq!(rendered, html);
+        html.len()
+    };
+    let (small, large) = (sizes(1 << 6), sizes(1 << 9));
+    assert!(large <= 9 * small, "HTML: {} then {}", small, large);
 }
 
 // HTML rendering.

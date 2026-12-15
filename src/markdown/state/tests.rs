@@ -230,7 +230,13 @@ fn inline_code_is_padded_where_the_parser_strips_spaces() {
 fn serializes_table_cells_with_escaped_pipes() {
     let mut document = empty();
     let mut row = document.root();
-    for tag in [Tag::Table, Tag::TableHead, Tag::TableRow] {
+    for tag in [
+        Tag::Table {
+            alignments: alloc::boxed::Box::new([]),
+        },
+        Tag::TableHead,
+        Tag::TableRow,
+    ] {
         row = document.append_child(row, EventKind::Start(tag)).unwrap();
     }
     for kind in [
@@ -247,13 +253,7 @@ fn serializes_table_cells_with_escaped_pipes() {
         EventKind::Text(Text::Literal("")),
     ] {
         let cell = document
-            .append_child(
-                row,
-                EventKind::Start(Tag::TableCell {
-                    alignment: crate::AlignKind::None,
-                    header: false,
-                }),
-            )
+            .append_child(row, EventKind::Start(Tag::TableCell))
             .unwrap();
         document.append_child(cell, kind).unwrap();
     }

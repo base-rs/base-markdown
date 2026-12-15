@@ -281,7 +281,7 @@ impl Node {
                 } else {
                     root
                 };
-                append(&mut document, parent, child, false, false, &[]);
+                append(&mut document, parent, child, false);
             }
         } else if let Self::ListItem(n) = self {
             // An item is only ever in a list, so a lone item is the only item of one, which is
@@ -295,12 +295,17 @@ impl Node {
                     }),
                 )
                 .unwrap();
-            append(&mut document, list, self, !n.spread, false, &[]);
+            append(&mut document, list, self, !n.spread);
         } else if matches!(self, Self::TableRow(_) | Self::TableCell(_)) {
             // A row is only ever in a table, so a lone row is a table's head row, and a lone cell
             // its only cell.
             let mut parent = root;
-            for tag in [Tag::Table, Tag::TableHead] {
+            for tag in [
+                Tag::Table {
+                    alignments: Box::new([]),
+                },
+                Tag::TableHead,
+            ] {
                 parent = document
                     .append_child(parent, EventKind::Start(tag))
                     .unwrap();
@@ -310,9 +315,9 @@ impl Node {
                     .append_child(parent, EventKind::Start(Tag::TableRow))
                     .unwrap();
             }
-            append(&mut document, parent, self, false, true, &[]);
+            append(&mut document, parent, self, false);
         } else {
-            append(&mut document, root, self, false, false, &[]);
+            append(&mut document, root, self, false);
         }
         document
     }
@@ -425,14 +430,7 @@ fn phrasing(node: &Node) -> bool {
     )
 }
 
-fn append(
-    document: &mut Document,
-    parent: NodeId,
-    node: &Node,
-    tight: bool,
-    header: bool,
-    align: &[AlignKind],
-) -> NodeId {
+fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> NodeId {
     let mut syntax = None;
     let kind = match node {
         Node::Root(_) | Node::Fragment(_) => unreachable!("only the fixture root is transparent"),
@@ -464,7 +462,7 @@ fn append(
                         | Tag::Delete
                         | Tag::Link { .. }
                         | Tag::Image { .. }
-                        | Tag::TableCell { .. }
+                        | Tag::TableCell
                 )
             ),
         },
@@ -521,12 +519,11 @@ fn append(
             identifier: value(&normalize(&n.identifier)),
             label: Some(value(n.label.as_deref().unwrap_or(&n.identifier))),
         },
-        Node::Table(_) => EventKind::Start(Tag::Table),
-        Node::TableRow(_) => EventKind::Start(Tag::TableRow),
-        Node::TableCell(_) => EventKind::Start(Tag::TableCell {
-            alignment: align.first().copied().unwrap_or(AlignKind::None),
-            header,
+        Node::Table(n) => EventKind::Start(Tag::Table {
+            alignments: n.align.clone().into(),
         }),
+        Node::TableRow(_) => EventKind::Start(Tag::TableRow),
+        Node::TableCell(_) => EventKind::Start(Tag::TableCell),
         Node::Frontmatter(n) => {
             let root = document.root();
             let line_ending = match &document.node(root).unwrap().kind {
@@ -585,14 +582,14 @@ fn append(
             .append_child(id, EventKind::Start(Tag::TableHead))
             .unwrap();
         if let Some(row) = n.children.first() {
-            append(document, head, row, false, true, &n.align);
+            append(document, head, row, false);
         }
         if n.children.len() > 1 {
             let body = document
                 .append_child(id, EventKind::Start(Tag::TableBody))
                 .unwrap();
             for row in &n.children[1..] {
-                append(document, body, row, false, false, &n.align);
+                append(document, body, row, false);
             }
         }
     } else if let Some(children) = node.children() {
@@ -616,18 +613,7 @@ fn append(
             } else {
                 id
             };
-            let child_id = append(
-                document,
-                parent,
-                child,
-                child_tight,
-                header,
-                if matches!(node, Node::TableRow(_)) {
-                    align.get(index..).unwrap_or(&[])
-                } else {
-                    align
-                },
-            );
+            let child_id = append(document, parent, child, child_tight);
             if index == 0 {
                 if let Node::ListItem(n) = node {
                     if n.checked.is_some() && matches!(child, Node::Paragraph(_)) {
@@ -723,8 +709,7 @@ pub fn parse_fixture(
 impl PartialEq<Node> for ParsedDocument {
     fn eq(&self, other: &Node) -> bool {
         let actual = fixture_canonical(&self.0);
-        let mut fixture = other.document();
-        normalize_table_fixture(&mut fixture);
+        let fixture = other.document();
         let expected = fixture_canonical(&fixture);
         if actual != expected {
             eprintln!("actual semantics: {actual:#?}\nexpected semantics: {expected:#?}");
@@ -735,58 +720,6 @@ impl PartialEq<Node> for ParsedDocument {
 impl PartialEq<ParsedDocument> for Node {
     fn eq(&self, other: &ParsedDocument) -> bool {
         other == self
-    }
-}
-
-// The semantic event contract normalizes body rows to the header width;
-// original table spelling remains accessible through source spans.
-fn normalize_table_fixture(document: &mut Document) {
-    let tables: Vec<_> = document
-        .descendants(document.root())
-        .filter(|id| {
-            matches!(
-                document.node(*id).unwrap().kind,
-                EventKind::Start(Tag::Table)
-            )
-        })
-        .collect();
-    for table in tables {
-        let rows: Vec<_> = document
-            .descendants(table)
-            .filter(|id| {
-                matches!(
-                    document.node(*id).unwrap().kind,
-                    EventKind::Start(Tag::TableRow)
-                )
-            })
-            .collect();
-        let Some(first) = rows.first() else {
-            continue;
-        };
-        let align: Vec<_> = document
-            .children(*first)
-            .map(|id| match document.node(id).unwrap().kind {
-                EventKind::Start(Tag::TableCell { alignment, .. }) => alignment,
-                _ => AlignKind::None,
-            })
-            .collect();
-        for row in rows.into_iter().skip(1) {
-            let cells: Vec<_> = document.children(row).collect();
-            for extra in cells.iter().skip(align.len()) {
-                document.detach(*extra).unwrap();
-            }
-            for alignment in align.iter().skip(cells.len()) {
-                document
-                    .append_child(
-                        row,
-                        EventKind::Start(Tag::TableCell {
-                            alignment: *alignment,
-                            header: false,
-                        }),
-                    )
-                    .unwrap();
-            }
-        }
     }
 }
 

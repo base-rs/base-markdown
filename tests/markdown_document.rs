@@ -570,10 +570,28 @@ fn block_leaves_inside_a_heading_are_rejected() {
 #[test]
 fn table_parts_hold_only_their_own_parts() {
     for chain in [
-        &[Tag::Table][..],
-        &[Tag::Table, Tag::TableHead],
-        &[Tag::Table, Tag::TableBody],
-        &[Tag::Table, Tag::TableBody, Tag::TableRow],
+        &[Tag::Table {
+            alignments: Box::new([base_markdown::AlignKind::None]),
+        }][..],
+        &[
+            Tag::Table {
+                alignments: Box::new([base_markdown::AlignKind::None]),
+            },
+            Tag::TableHead,
+        ],
+        &[
+            Tag::Table {
+                alignments: Box::new([base_markdown::AlignKind::None]),
+            },
+            Tag::TableBody,
+        ],
+        &[
+            Tag::Table {
+                alignments: Box::new([base_markdown::AlignKind::None]),
+            },
+            Tag::TableBody,
+            Tag::TableRow,
+        ],
     ] {
         let mut document = empty();
         let mut container = document.root();
@@ -589,7 +607,12 @@ fn table_parts_hold_only_their_own_parts() {
     }
     let mut document = empty();
     let table = document
-        .append_child(document.root(), EventKind::Start(Tag::Table))
+        .append_child(
+            document.root(),
+            EventKind::Start(Tag::Table {
+                alignments: Box::new([base_markdown::AlignKind::None]),
+            }),
+        )
         .unwrap();
     let group = document
         .append_child(table, EventKind::Start(Tag::TableBody))
@@ -610,7 +633,12 @@ fn table_separator_metadata_does_not_add_empty_rows_or_cells() {
     use base_markdown::AlignKind;
     let mut document = empty();
     let table = document
-        .append_child(document.root(), EventKind::Start(Tag::Table))
+        .append_child(
+            document.root(),
+            EventKind::Start(Tag::Table {
+                alignments: Box::new([AlignKind::Left]),
+            }),
+        )
         .unwrap();
     let group = document
         .append_child(table, EventKind::Start(Tag::TableHead))
@@ -619,13 +647,7 @@ fn table_separator_metadata_does_not_add_empty_rows_or_cells() {
         .append_child(group, EventKind::Start(Tag::TableRow))
         .unwrap();
     let cell = document
-        .append_child(
-            row,
-            EventKind::Start(Tag::TableCell {
-                alignment: AlignKind::Left,
-                header: true,
-            }),
-        )
+        .append_child(row, EventKind::Start(Tag::TableCell))
         .unwrap();
     document
         .append_child(cell, EventKind::Text(Text::Literal("value")))

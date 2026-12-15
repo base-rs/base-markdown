@@ -623,7 +623,7 @@ impl<'a> State<'a> {
         let kind = &document.node(parent).unwrap().kind;
         if matches!(
             kind,
-            EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::TableCell { .. })
+            EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::TableCell)
         ) {
             self.line_start = start;
         }
@@ -1957,12 +1957,12 @@ impl<'a> State<'a> {
                     };
                     self.resource(document, id, destination, title, image)
                 }
-                Tag::Table => self.render_table(document, id),
+                Tag::Table { .. } => self.render_table(document, id),
                 Tag::TableRow => self.render_table_row(document, id),
-                Tag::TableCell { .. } => self.container_phrasing(document, id, info),
+                Tag::TableCell => self.container_phrasing(document, id, info),
                 Tag::TableHead | Tag::TableBody => {
                     let rows = flow_children(document, id).map(|row| (row, false));
-                    self.render_table_rows(document, rows, false)
+                    self.render_table_rows(document, rows, None)
                 }
                 Tag::FootnoteDefinition { identifier, label } => {
                     let label = label
@@ -2092,15 +2092,23 @@ impl<'a> State<'a> {
         // Each row, in a head or body, a level between it and the table.
         let rows = flow_children(document, id)
             .flat_map(|group| flow_children(document, group).map(|row| (row, true)));
-        self.render_table_rows(document, rows, true)
+        self.render_table_rows(document, rows, Some(id))
     }
 
+    /// Write `rows`, each with the cells it has, or one empty cell for a row of none, and, for the
+    /// rows of `table`, the first as its head, which defines its columns, and the table's
+    /// delimiter row after it, with a cell for each column, aligned as the table aligns it, or
+    /// not where it has no alignment for it, as normalizing gives it.
     fn render_table_rows<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
         rows: impl Iterator<Item = (NodeId, bool)>,
-        header: bool,
+        table: Option<NodeId>,
     ) -> Result<(), Message> {
+        let alignments = table.map(|table| table_alignments(document, table));
+        let mut columns = 1;
+        // The cells that the rows written lack, which a limit caps (`table_full`).
+        let mut padded = 0;
         for (index, (row, grouped)) in rows.enumerate() {
             if index > 0 {
                 self.output.push('\n');
@@ -2110,9 +2118,21 @@ impl<'a> State<'a> {
                 return Err(nesting_too_deep());
             }
             let start = self.output.len();
+            let cells = flow_children(document, row).count().max(1);
+            let head = index == 0 && alignments.is_some();
+            if head {
+                columns = cells;
+            } else if let Some(table) = table {
+                // The parser ends the table before this row once the rows before it lack too
+                // many cells, so the row has no spelling in it.
+                if padded > crate::block_parser::MAX_PADDED_CELLS {
+                    self.no_spelling_of(table);
+                }
+                padded += columns.saturating_sub(cells);
+            }
             self.render_table_row(document, row)?;
             self.depth -= 1 + usize::from(grouped);
-            if header && index == 0 {
+            if let (true, Some(alignments)) = (head, alignments) {
                 // A head row shaped like a delimiter row would read back as the delimiter row of
                 // a table headed by the line before it, which a paragraph or definition can
                 // continue to, so its first cell starts with an escape. Every cell of such a row
@@ -2121,21 +2141,18 @@ impl<'a> State<'a> {
                     self.escape_at(start + 2);
                 }
                 self.output.push_str("\n| ");
-                for (index, cell) in flow_children(document, row).enumerate() {
+                for index in 0..columns {
                     if index > 0 {
                         self.output.push_str(" | ");
                     }
-                    let EventKind::Start(Tag::TableCell { alignment, .. }) =
-                        document.node(cell).unwrap().kind
-                    else {
-                        unreachable!("rendered table rows contain only cells")
-                    };
-                    self.output.push_str(match alignment {
-                        AlignKind::Left => ":---",
-                        AlignKind::Right => "---:",
-                        AlignKind::Center => ":---:",
-                        AlignKind::None => "---",
-                    });
+                    self.output.push_str(
+                        match alignments.get(index).copied().unwrap_or(AlignKind::None) {
+                            AlignKind::Left => ":---",
+                            AlignKind::Right => "---:",
+                            AlignKind::Center => ":---:",
+                            AlignKind::None => "---",
+                        },
+                    );
                 }
                 self.output.push_str(" |");
             }
@@ -2143,12 +2160,14 @@ impl<'a> State<'a> {
         Ok(())
     }
 
+    /// Write `row` with its cells, or one empty cell for a row of none, which cannot be written.
     fn render_table_row<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
         row: NodeId,
     ) -> Result<(), Message> {
         self.output.push_str("| ");
+        // A row of no cells is written as one empty cell, `|  |`.
         for (index, cell) in flow_children(document, row).enumerate() {
             if index > 0 {
                 self.output.push_str(" | ");
@@ -2278,7 +2297,7 @@ impl<'a> State<'a> {
             // follows.
             let continues = || {
                 continues_text(document, right, setext)
-                    || matches!(right_kind, EventKind::Start(Tag::Table))
+                    || matches!(right_kind, EventKind::Start(Tag::Table { .. }))
             };
             match left_kind {
                 EventKind::Start(Tag::List { .. })
@@ -3033,8 +3052,12 @@ fn ends_in_list_or_footnote_definition<S: AsRef<str>>(
 /// - A paragraph, link reference definition, setext heading or HTML block of kind 7 cannot
 ///   interrupt a paragraph: after one, it would continue it, as text, a title, the heading's
 ///   content or inline HTML (#232). After a table, each line of the first three would be a row,
-///   but an HTML block can start there. The parser gives none of these after a table, but
-///   normalizing can, when it hoists a definition out of a footnote definition that is a copy.
+///   but an HTML block can start there, unless the parser ends the table after its last row, as
+///   it does once the rows lack more cells of its columns than it lets a table add
+///   (`table_full`). That is the only way the parser gives one after a table, so a table that it
+///   ends needs no blank line after it, and an item of a tight list that holds one stays tight
+///   (#342); normalizing can give one after any table, when it hoists a definition out of a
+///   footnote definition that is a copy.
 /// - A link reference definition is read from the front of a paragraph when the paragraph
 ///   closes, so the line after it continues that paragraph unless it interrupts one (#249). A
 ///   paragraph, definition or setext heading after it is read as before, but an HTML block of
@@ -3060,7 +3083,7 @@ pub(crate) fn needs_blank_line<S: AsRef<str>>(
     let right_kind = &document.node(right).unwrap().kind;
     let lazy = || {
         (continues_text(document, right, &setext)
-            || matches!(right_kind, EventKind::Start(Tag::Table)))
+            || matches!(right_kind, EventKind::Start(Tag::Table { .. })))
             && ends_in_paragraph(document, left)
     };
     match &document.node(left).unwrap().kind {
@@ -3081,9 +3104,12 @@ pub(crate) fn needs_blank_line<S: AsRef<str>>(
                     .trim_start_matches([' ', '\t']).as_bytes(),
             ))
         }
-        EventKind::Start(Tag::Table) => {
-            continues_text(document, right, &setext)
-                || matches!(right_kind, EventKind::Start(Tag::Table))
+        // Unless the parser ends the table after its last row, which it then does whatever the
+        // line after it starts.
+        EventKind::Start(Tag::Table { .. }) => {
+            (continues_text(document, right, &setext)
+                || matches!(right_kind, EventKind::Start(Tag::Table { .. })))
+                && !table_full(document, left)
         }
         EventKind::Html { value, block: true } => !HtmlBlockShape::of(
             value.resolve(document.source()).unwrap(),
@@ -3097,6 +3123,30 @@ pub(crate) fn needs_blank_line<S: AsRef<str>>(
         EventKind::Start(Tag::List { .. } | Tag::FootnoteDefinition { .. }) => lazy(),
         _ => false,
     }
+}
+
+/// The alignments of the columns of `table`.
+pub(super) fn table_alignments<S: AsRef<str>>(
+    document: &Document<S>,
+    table: NodeId,
+) -> &[AlignKind] {
+    let EventKind::Start(Tag::Table { alignments }) = &document.node(table).unwrap().kind else {
+        unreachable!("only a table has columns");
+    };
+    alignments
+}
+
+/// Whether the parser ends `table`, written as the writer writes it, after its last row, so that
+/// it reads no line after it as a row: its rows after the head lack more cells of its columns
+/// than the limit lets a table add (`block_parser::MAX_PADDED_CELLS`). Each row is written with
+/// the cells it has, or one, and the first, its head, defines its columns.
+pub(crate) fn table_full<S: AsRef<str>>(document: &Document<S>, table: NodeId) -> bool {
+    let mut rows = flow_children(document, table).flat_map(|group| flow_children(document, group));
+    let cells = |row: NodeId| flow_children(document, row).count().max(1);
+    let columns = rows.next().map_or(0, cells);
+    rows.map(|row| columns.saturating_sub(cells(row)))
+        .sum::<usize>()
+        > crate::block_parser::MAX_PADDED_CELLS
 }
 
 /// The content columns an HTML block can start at where it is written: those its shape fits,

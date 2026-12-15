@@ -241,7 +241,12 @@ fn in_cell(mut document: Document<String>) -> Document<String> {
     let paragraph = document.children(document.root()).next().unwrap();
     let children: Vec<_> = document.children(paragraph).collect();
     let table = document
-        .append_child(document.root(), EventKind::Start(Tag::Table))
+        .append_child(
+            document.root(),
+            EventKind::Start(Tag::Table {
+                alignments: Box::new([base_markdown::AlignKind::None]),
+            }),
+        )
         .unwrap();
     let head = document
         .append_child(table, EventKind::Start(Tag::TableHead))
@@ -250,13 +255,7 @@ fn in_cell(mut document: Document<String>) -> Document<String> {
         .append_child(head, EventKind::Start(Tag::TableRow))
         .unwrap();
     let cell = document
-        .append_child(
-            row,
-            EventKind::Start(Tag::TableCell {
-                alignment: base_markdown::AlignKind::None,
-                header: true,
-            }),
-        )
+        .append_child(row, EventKind::Start(Tag::TableCell))
         .unwrap();
     for child in children {
         document.attach(cell, child, None).unwrap();

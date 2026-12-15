@@ -119,7 +119,7 @@ fn describe<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> String {
         ),
         EventKind::Start(Tag::Document { .. }) => children(),
         EventKind::Start(Tag::Heading(_)) => format!("heading({})", children()),
-        EventKind::Start(Tag::TableCell { .. }) => format!("cell({})", children()),
+        EventKind::Start(Tag::TableCell) => format!("cell({})", children()),
         EventKind::SoftBreak(_) => "soft".into(),
         EventKind::Code { value, language } => format!(
             "code {:?}{}",
@@ -1413,28 +1413,22 @@ fn without_breaks(
         .collect()
 }
 
+/// A table of one cell holding `children`, with the separator the parser puts after its row.
 fn table(
     children: Vec<Result<Event<'static>, StreamError>>,
 ) -> Vec<Result<Event<'static>, StreamError>> {
+    let mut row = attention(
+        Tag::TableRow,
+        TagKind::TableRow,
+        attention(Tag::TableCell, TagKind::TableCell, children),
+    );
+    row.push(separator());
     attention(
-        Tag::Table,
+        Tag::Table {
+            alignments: Box::new([base_markdown::AlignKind::None]),
+        },
         TagKind::Table,
-        attention(
-            Tag::TableHead,
-            TagKind::TableHead,
-            attention(
-                Tag::TableRow,
-                TagKind::TableRow,
-                attention(
-                    Tag::TableCell {
-                        alignment: base_markdown::AlignKind::None,
-                        header: true,
-                    },
-                    TagKind::TableCell,
-                    children,
-                ),
-            ),
-        ),
+        attention(Tag::TableHead, TagKind::TableHead, row),
     )
 }
 
@@ -1593,7 +1587,7 @@ fn keeps_whitespace_at_the_edges_of_blocks() {
             emphasis(vec![text(" a")]),
             strong(vec![text("b ")]),
         ])))),
-        r#"Start(Table)(Start(TableHead)(Start(TableRow)(cell(" " emphasis("a") strong("b") " "))))"#
+        r#"Start(Table { alignments: [None] })(Start(TableHead)(Start(TableRow)(cell(" " emphasis("a") strong("b") " ")) separator))"#
     );
     assert_eq!(
         settled(build(concat([
@@ -2271,9 +2265,8 @@ fn code_reads_back_and_is_stable() {
         reparsed.normalize();
         let reparsed_block = reparsed.children(reparsed.root()).next().unwrap();
         let normal_block = normal.children(normal.root()).next().unwrap();
-        // The parser keeps a separator after a table row, which the hand-built table has none of.
         assert_eq!(
-            describe(&reparsed, reparsed_block).replace(" separator", ""),
+            describe(&reparsed, reparsed_block),
             describe(&normal, normal_block),
             "{markdown:?}"
         );
@@ -2382,18 +2375,29 @@ fn append_block(document: &mut Document<String>, parent: NodeId, block: &Block) 
         Block::Table => {
             let mut id = parent;
             for tag in [
-                Tag::Table,
+                Tag::Table {
+                    alignments: Box::new([base_markdown::AlignKind::None]),
+                },
                 Tag::TableHead,
                 Tag::TableRow,
-                Tag::TableCell {
-                    alignment: base_markdown::AlignKind::None,
-                    header: true,
-                },
+                Tag::TableCell,
             ] {
                 id = document.append_child(id, EventKind::Start(tag)).unwrap();
             }
             document
                 .append_child(id, EventKind::Text(Text::from("x".to_owned())))
+                .unwrap();
+            // The separator the parser puts after the head's row.
+            let head = document.node(id).unwrap().parent().unwrap();
+            let head = document.node(head).unwrap().parent().unwrap();
+            document
+                .append_child(
+                    head,
+                    EventKind::Separator {
+                        value: Text::Literal("\n"),
+                        conditional: false,
+                    },
+                )
                 .unwrap();
         }
         Block::Leaf(kind) => {
@@ -5088,11 +5092,15 @@ fn removing_unwritable_html_and_lists_is_linear() {
     });
 }
 
-/// The cells of a row, each with its alignment, whether it is a header cell, and its text.
-type Row = Vec<(base_markdown::AlignKind, bool, &'static str)>;
+/// The cells of a row, each with its text.
+type Row = Vec<&'static str>;
 
-/// A table of `groups`, each a head or body of rows of cells, each with its alignment, whether it is a header cell, and its text.
-fn shaped_table(groups: Vec<(TagKind, Vec<Row>)>) -> Document<String> {
+/// A table of columns aligned as `alignments`, and of `groups`, each a head or body of rows of
+/// cells, each with its text.
+fn shaped_table(
+    alignments: &[base_markdown::AlignKind],
+    groups: Vec<(TagKind, Vec<Row>)>,
+) -> Document<String> {
     let mut events = Vec::new();
     for (kind, rows) in groups {
         let tag = match kind {
@@ -5102,17 +5110,13 @@ fn shaped_table(groups: Vec<(TagKind, Vec<Row>)>) -> Document<String> {
         let mut group = Vec::new();
         for row in rows {
             let mut cells = Vec::new();
-            for (alignment, header, value) in row {
+            for value in row {
                 let children = if value.is_empty() {
                     vec![]
                 } else {
                     vec![text(value)]
                 };
-                cells.extend(attention(
-                    Tag::TableCell { alignment, header },
-                    TagKind::TableCell,
-                    children,
-                ));
+                cells.extend(attention(Tag::TableCell, TagKind::TableCell, children));
             }
             group.extend(attention(Tag::TableRow, TagKind::TableRow, cells));
             group.push(separator());
@@ -5120,107 +5124,117 @@ fn shaped_table(groups: Vec<(TagKind, Vec<Row>)>) -> Document<String> {
         events.extend(attention(tag, kind, group));
         events.push(separator());
     }
-    build_blocks(attention(Tag::Table, TagKind::Table, events))
+    build_blocks(attention(
+        Tag::Table {
+            alignments: alignments.into(),
+        },
+        TagKind::Table,
+        events,
+    ))
 }
 
 #[test]
 fn shapes_tables_as_the_parser_does() {
     use base_markdown::AlignKind::{Center, Left, None as Plain, Right};
     use TagKind::{TableBody as Body, TableHead as Head};
-    // A parsed table is shaped already.
+    // A parsed table is shaped already, with its rows as written.
     let parsed = Document::parse(
-        "| a | b |\n| :- | -: |\n| c |\n| d | e | f |\n",
+        "| a | b |\n| :- | -: |\n| c |\n| d | e | f |\n|\n",
         &ParseOptions::gfm(),
     )
     .unwrap();
     assert!(parsed.is_normalized());
-    for (table, expected) in [
-        // Rows get empty cells up to the widest row, which an empty head cell is added for, unaligned.
+    for (alignments, table, expected) in [
+        // Rows keep the cells they have, and one without a cell gets an empty one, which renders
+        // as it did.
         (
+            &[Left][..],
             vec![
-                (Head, vec![vec![(Left, true, "a")]]),
-                (
-                    Body,
-                    vec![vec![(Left, false, "b"), (Right, false, "c")], vec![]],
-                ),
+                (Head, vec![vec!["a"]]),
+                (Body, vec![vec!["b", "c"], vec![]]),
             ],
-            "| a |  |\n| :--- | --- |\n| b | c |\n|  |  |\n",
+            "| a |\n| :--- |\n| b | c |\n|  |\n",
         ),
-        // Header flags and alignments follow the head.
+        // The head defines the columns: alignments after its last cell go, and its cells after
+        // the last alignment get none.
         (
-            vec![
-                (Head, vec![vec![(Center, false, "a"), (Plain, true, "b")]]),
-                (Body, vec![vec![(Right, true, "c"), (Left, false, "d")]]),
-            ],
-            "| a | b |\n| :---: | --- |\n| c | d |\n",
+            &[Center, Plain, Right],
+            vec![(Head, vec![vec!["a"]]), (Body, vec![vec!["c", "d"]])],
+            "| a |\n| :---: |\n| c | d |\n",
+        ),
+        (
+            &[Left],
+            vec![(Head, vec![vec!["a", "b"]])],
+            "| a | b |\n| :--- | --- |\n",
+        ),
+        (&[], vec![(Head, vec![vec!["a"]])], "| a |\n| --- |\n"),
+        (
+            &[],
+            vec![(Head, vec![vec![]]), (Body, vec![vec!["a"]])],
+            "|  |\n| --- |\n| a |\n",
         ),
         // A head of two rows keeps the first, and the second starts the body.
         (
-            vec![
-                (
-                    Head,
-                    vec![vec![(Plain, true, "a")], vec![(Plain, true, "b")]],
-                ),
-                (Body, vec![vec![(Plain, false, "c")]]),
-            ],
+            &[Plain],
+            vec![(Head, vec![vec!["a"], vec!["b"]]), (Body, vec![vec!["c"]])],
             "| a |\n| --- |\n| b |\n| c |\n",
         ),
         // A body before the head, several bodies and empty parts: rows are taken in order.
         (
+            &[Plain],
             vec![
-                (Body, vec![vec![(Plain, false, "a")]]),
+                (Body, vec![vec!["a"]]),
                 (Head, vec![]),
-                (Head, vec![vec![(Right, true, "b")]]),
+                (Head, vec![vec!["b"]]),
                 (Body, vec![]),
-                (Body, vec![vec![(Plain, false, "c")]]),
+                (Body, vec![vec!["c"]]),
             ],
             "| a |\n| --- |\n| b |\n| c |\n",
         ),
         // A head of two rows without a body, and two heads: a body is made for the rest.
         (
-            vec![(
-                Head,
-                vec![vec![(Plain, true, "a")], vec![(Plain, true, "b")]],
-            )],
+            &[Plain],
+            vec![(Head, vec![vec!["a"], vec!["b"]])],
             "| a |\n| --- |\n| b |\n",
         ),
         (
-            vec![
-                (Head, vec![vec![(Plain, true, "a")]]),
-                (Head, vec![vec![(Plain, true, "b")]]),
-            ],
+            &[Plain],
+            vec![(Head, vec![vec!["a"]]), (Head, vec![vec!["b"]])],
             "| a |\n| --- |\n| b |\n",
         ),
         // A body alone becomes the head.
-        (
-            vec![(Body, vec![vec![(Plain, false, "a")]])],
-            "| a |\n| --- |\n",
-        ),
+        (&[Plain], vec![(Body, vec![vec!["a"]])], "| a |\n| --- |\n"),
         // A head without a body loses an empty body.
         (
-            vec![(Head, vec![vec![(Plain, true, "a")]]), (Body, vec![])],
+            &[Plain],
+            vec![(Head, vec![vec!["a"]]), (Body, vec![])],
             "| a |\n| --- |\n",
         ),
-        // A table without a cell cannot be written, so it is removed.
-        (vec![], ""),
-        (vec![(Head, vec![vec![]]), (Body, vec![vec![], vec![]])], ""),
+        // A table without a row cannot be written, so it is removed, and one whose rows hold no
+        // cells gets a cell in each, which it renders with.
+        (&[Plain], vec![], ""),
+        (
+            &[Plain],
+            vec![(Head, vec![vec![]]), (Body, vec![vec![], vec![]])],
+            "|  |\n| --- |\n|  |\n|  |\n",
+        ),
     ] {
-        let document = shaped_table(table);
+        let document = shaped_table(alignments, table);
         assert!(!document.is_normalized(), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
-    // A detached table is shaped too, and one without a cell is left as it is.
+    // A detached table is shaped too, and one without a row is left as it is.
     for (table, expected) in [
         (
-            vec![(Body, vec![vec![(Plain, false, "a")]])],
-            r#"Start(Table)(Start(TableHead)(Start(TableRow)(cell("a")) separator))"#,
+            vec![(Body, vec![vec!["a"]])],
+            r#"Start(Table { alignments: [None] })(Start(TableHead)(Start(TableRow)(cell("a")) separator))"#,
         ),
         (
             vec![(Head, vec![])],
-            r#"Start(Table)(Start(TableHead)() separator)"#,
+            r#"Start(Table { alignments: [None] })(Start(TableHead)() separator)"#,
         ),
     ] {
-        let mut document = shaped_table(table);
+        let mut document = shaped_table(&[Plain], table);
         let table = document.children(document.root()).next().unwrap();
         document.detach(table).unwrap();
         document.normalize();
@@ -5233,9 +5247,7 @@ fn shapes_tables_as_the_parser_does() {
 fn shaping_tables_is_linear() {
     use base_markdown::AlignKind::None as Plain;
     assert_normalize_linear("unshaped tables", 1 << 10, |size| {
-        let rows = (0..size)
-            .map(|index| vec![(Plain, true, "a"); index % 3])
-            .collect();
-        shaped_table(vec![(TagKind::TableBody, rows)])
+        let rows = (0..size).map(|index| vec!["a"; index % 3]).collect();
+        shaped_table(&[Plain], vec![(TagKind::TableBody, rows)])
     });
 }

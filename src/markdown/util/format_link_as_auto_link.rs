@@ -146,9 +146,9 @@ fn boundary_after<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
         None => node
             .parent()
             .is_some_and(|parent| match document.node(parent).unwrap().kind {
-                EventKind::Start(
-                    Tag::Paragraph { .. } | Tag::Heading(_) | Tag::TableCell { .. },
-                ) => !spaces,
+                EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::TableCell) => {
+                    !spaces
+                }
                 _ => false,
             }),
     }
