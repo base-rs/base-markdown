@@ -386,7 +386,11 @@ impl<'a> State<'a> {
 
     /// Whether `id` is a definition whose label starts with `^`, and holds no whitespace, which
     /// reads back as a footnote definition where the options read those.
-    fn caret_definition<S: AsRef<str>>(&self, document: &Document<S>, id: NodeId) -> bool {
+    pub(super) fn caret_definition<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeId,
+    ) -> bool {
         matches!(
             &document.node(id).unwrap().kind,
             EventKind::Definition { label, .. }

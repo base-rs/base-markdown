@@ -700,6 +700,68 @@ fn caret_definitions() {
     assert_eq!(to_markdown(&document).unwrap(), "[a]: /u\n    [^b]: #\n");
 }
 
+/// A definition whose label starts with `^`, written alone with `to_markdown_node`, follows no
+/// definition, so it has no spelling where it would read as a footnote definition's, and the
+/// definition before it, or the container of both, is written as in the document (#351).
+#[test]
+fn caret_definitions_alone() {
+    for (source, footnote) in [
+        ("[a]: /u\n    [^b]: #\n", true),
+        ("> [a]: /u\n>     [^b]: #\n", true),
+        ("[a]: /u\n[^b]: #\n", false),
+        ("[a]: /u\n    [^b c]: #\n", true),
+    ] {
+        let options = if footnote {
+            ParseOptions::default()
+        } else {
+            options(&["!footnote"])
+        };
+        let document = Document::parse(source, &options).unwrap();
+        let caret = |id| {
+            matches!(&document.node(id).unwrap().kind, EventKind::Definition { label, .. }
+                if label.resolve(document.source()).unwrap().starts_with('^'))
+        };
+        for id in document.descendants(document.root()) {
+            let written = base_markdown::markdown::to_markdown_node(
+                &document,
+                id,
+                &MarkdownOptions::default(),
+            );
+            let label = match &document.node(id).unwrap().kind {
+                EventKind::Definition { label, .. } => label.resolve(document.source()).unwrap(),
+                // The definitions' container writes them both, as `caret_definitions` checks.
+                _ => {
+                    assert!(written.is_ok(), "{:?}", source);
+                    continue;
+                }
+            };
+            match written {
+                Ok(output) => {
+                    // Only a label that holds whitespace, or one read without footnotes, has a
+                    // spelling alone.
+                    assert!(
+                        !caret(id) || !footnote || label.contains(' '),
+                        "{:?}",
+                        source
+                    );
+                    assert_eq!(
+                        output,
+                        format!("[{}]: {}\n", label, if caret(id) { "#" } else { "/u" })
+                    );
+                }
+                Err(error) => {
+                    assert!(
+                        caret(id) && footnote && !label.contains(' '),
+                        "{:?}",
+                        source
+                    );
+                    assert_eq!(error.rule_id, "unwritable-node");
+                }
+            }
+        }
+    }
+}
+
 /// `normalize` keeps a copy of a definition that a definition whose label starts with `^`
 /// follows, its only carrier, so the normalized document is still written (#208), and drops one
 /// whose `^` definition is a copy that goes too.

@@ -105,7 +105,7 @@ pub fn to_markdown_with_options<S: AsRef<str>>(
 ///
 /// The output always uses LF line endings. Non-empty block subtrees end with a line ending; inline (phrasing) subtrees, such as text, emphasis, or a link, are returned without an added line ending.
 ///
-/// A phrasing subtree is written as [`to_markdown`] writes the inline document that holds only it, without the line ending that [`to_markdown`] ends the output with, so it is escaped as a paragraph's content and reads back on its own as that node in a paragraph: text `a ` is written `a&#x20;`, as a paragraph would drop its space. A reference or footnote call reads back so only beside its definition, and a break, which no paragraph starts or ends with, and inline HTML that a line holds alone, which starts an HTML block, do not, as [the contract](crate::contract), section 3.3, states. A table cell is written as its content is in a table.
+/// A phrasing subtree is written as [`to_markdown`] writes the inline document that holds only it, without the line ending that [`to_markdown`] ends the output with, so it is escaped as a paragraph's content and reads back on its own as that node in a paragraph: text `a ` is written `a&#x20;`, as a paragraph would drop its space. A reference or footnote call reads back so only beside its definition, and a break, which no paragraph starts or ends with, and inline HTML that a line holds alone, which starts an HTML block, do not, as [the contract](crate::contract), section 3.3, states. Neither does a definition whose label starts with `^` and would read as a footnote definition's, which is written only as a continuation line of the definition before it, so one written alone is refused with `unwritable-node`. A table cell is written as its content is in a table.
 ///
 /// Call [`Document::normalize`] on a parsed or edited tree first: a normalized tree serializes correctly and stably, and other trees are written without panicking, but possibly incorrectly or unstably, as [the contract](crate::contract), section 5, states.
 ///
@@ -131,6 +131,12 @@ pub fn to_markdown_node<S: AsRef<str>>(
     if cell {
         state.enter(ConstructName::TableCell);
         state.enter(ConstructName::Phrasing);
+    }
+    // A definition whose label starts with `^`, which reads back as a footnote definition at the
+    // start of a line, is written only as a continuation line of the definition before it, so it
+    // has no spelling alone (#208, #351).
+    if state.caret_definition(document, node) {
+        state.no_spelling_of(node);
     }
     let info = if cell {
         Info::new("", "")
