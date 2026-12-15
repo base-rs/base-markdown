@@ -2,7 +2,8 @@
 // Copyright, 2026, by Samuel Williams.
 
 // Random sequences of edits keep each node's `previous` link what the other links make it, as a
-// naive recomputation from the parent and sibling links finds it.
+// naive recomputation from the parent and sibling links finds it, and the footnote calls counted
+// and each node's reach what walks of the document find.
 
 use super::{Document, NodeId};
 use crate::stream::{EventKind, Tag, Target, Text};
@@ -85,23 +86,49 @@ fn recomputed(document: &Document) -> Vec<Option<NodeId>> {
     previous
 }
 
-// The `previous` links agree with the other links, and the count of footnote calls, which the same
-// walks keep, with a walk of the attached document.
+// Each node's reach as a walk of its ancestors finds it: the containers that restrict what is
+// below them among it and its ancestors, up to and including the first that is not phrasing.
+fn walked_reach(document: &Document, id: NodeId) -> crate::stream::Reach {
+    let mut reach = crate::stream::Reach::default();
+    for id in core::iter::successors(Some(id), |id| document.nodes[id.index()].parent) {
+        let kind = &document.nodes[id.index()].kind;
+        if let EventKind::Start(tag) = kind {
+            reach.enter(tag);
+        }
+        if kind.class() != crate::stream::Class::Phrasing {
+            break;
+        }
+    }
+    reach
+}
+
+// The `previous` links agree with the other links, and the count of footnote calls and the reach
+// of each node, which the same edits keep, with walks of the document.
 fn assert_linked(document: &Document, context: &str) {
     let stored: Vec<Option<NodeId>> = document.nodes.iter().map(|node| node.previous).collect();
     assert_eq!(stored, recomputed(document), "{context}");
     let walked =
         crate::bindings::Calls::of_tree(document.source(), &document.nodes, document.root());
     assert_eq!(document.calls.counts(), walked.counts(), "{context}");
+    let reach = |reach: crate::stream::Reach| (reach.link(), reach.cell(), reach.heading());
+    for index in 0..document.nodes.len() {
+        let id = NodeId::new(index);
+        assert_eq!(
+            reach(document.reach(id)),
+            reach(walked_reach(document, id)),
+            "{context}, reach of {id:?}"
+        );
+    }
 }
 
 fn kind(random: &mut Random) -> EventKind<'static> {
     let label = random.pick(&["d", "r", "a", "n"]);
     // A footnote identifier is the label normalized, which is in capitals.
     let identifier = random.pick(&["D", "R", "A", "N"]);
-    match random.below(16) {
+    match random.below(17) {
         0 => EventKind::Start(Tag::Paragraph { tight: false }),
-        1 => EventKind::Start(Tag::Heading(2)),
+        // A heading of level 3 to 6 holds no break, which one of level 1 or 2 may.
+        1 => EventKind::Start(Tag::Heading(if random.below(2) == 0 { 2 } else { 4 })),
         2 => EventKind::Start(Tag::BlockQuote),
         3 => EventKind::Start(Tag::List {
             start: None,
@@ -135,6 +162,10 @@ fn kind(random: &mut Random) -> EventKind<'static> {
             destination: Text::Literal("/l"),
             title: None,
         })),
+        15 => EventKind::Start(Tag::TableCell {
+            alignment: crate::AlignKind::None,
+            header: random.below(2) == 0,
+        }),
         _ => EventKind::Rule,
     }
 }

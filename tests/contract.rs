@@ -3914,8 +3914,7 @@ fn clause_7_2_issue_226_detached_lookups() {
 }
 
 #[test]
-#[ignore = "#233: edits deep in a phrasing nest walk every ancestor"]
-fn clause_7_2_issue_233_phrasing_depth() {
+fn clause_7_1_edits_deep_in_phrasing_are_linear() {
     assert_linear("append_child deep in phrasing", 200, |size| {
         let mut document = parse("a\n");
         let mut parent = first(&document, document.root());

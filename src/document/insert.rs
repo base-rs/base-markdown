@@ -246,8 +246,6 @@ impl<S: AsRef<str>> Document<S> {
     /// lookups of #226, when it may have a call that nothing binds: when the document was edited,
     /// other than by this, since it was parsed, built with every reference bound, or normalized.
     /// So many inserts of footnotes into one detached subtree so edited take quadratic time.
-    /// Inserting into phrasing walks the parent's phrasing ancestors, in time linear in the depth
-    /// of the phrasing nest (#233).
     ///
     /// To insert another document's content under a heading, after the heading's section:
     ///
@@ -982,7 +980,14 @@ impl<S: AsRef<str>> Document<S> {
                 self.calls
                     .remove(&self.nodes[id.index()].kind, self.source.as_ref());
             }
+            // A reference becomes text, and its children move up to its parent, out of it if it
+            // was a link.
+            let children: Vec<NodeId> = self.children(id).collect();
             self.unbind_node(id);
+            self.refresh_reach(id);
+            for child in children {
+                self.refresh_reach(child);
+            }
         }
         let mut last = copied_root;
         while let Some(after) = self.nodes[last.index()].next_sibling {

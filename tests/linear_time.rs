@@ -770,6 +770,102 @@ fn detaching_and_attaching_among_many_siblings_is_linear() {
     });
 }
 
+/// A paragraph of `depth` links that nothing binds, each holding emphasis that holds the next,
+/// under a heading, built through the API as a parse would bind or drop such references.
+fn nested_unbound_links(depth: usize) -> (Document, NodeId) {
+    use base_markdown::stream::{Reference, Target, Text};
+    let mut document = parse("# r\n\np\n");
+    let paragraph = children(&document, document.root(), paragraph)[0];
+    let mut at = paragraph;
+    for _ in 0..depth {
+        let link = document
+            .append_child(
+                at,
+                EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                    kind: base_markdown::ReferenceKind::Shortcut,
+                    label: Text::Literal("zz"),
+                })))),
+            )
+            .unwrap();
+        at = document
+            .append_child(link, EventKind::Start(Tag::Emphasis))
+            .unwrap();
+    }
+    document
+        .append_child(at, EventKind::Text(Text::Literal("x")))
+        .unwrap();
+    (document, paragraph)
+}
+
+#[test]
+fn copying_nested_unbound_links_is_linear() {
+    // Copying a reference that nothing binds makes it text, and its children move out of it, so
+    // the emphasis below each link leaves it, which must not walk what is below each again.
+    assert_linear("insert_from", 1 << 9, |depth| {
+        let (source, paragraph) = nested_unbound_links(depth);
+        let mut document = parse("a\n");
+        let root = document.root();
+        timed(|| {
+            document
+                .insert_from(
+                    root,
+                    None,
+                    &source,
+                    [paragraph],
+                    &base_markdown::InsertOptions::default(),
+                )
+                .unwrap();
+        })
+    });
+    assert_linear("replace_heading_section", 1 << 9, |depth| {
+        let (replacement, _) = nested_unbound_links(depth);
+        let mut document = parse("# a\n\nb\n");
+        let root = document.root();
+        timed(|| {
+            document
+                .replace_heading_section(root, 0, &replacement, true, false)
+                .unwrap();
+        })
+    });
+}
+
+#[test]
+fn editing_deep_in_phrasing_is_linear() {
+    // The innermost emphasis of a nest of `depth`, with the paragraph's text and nest.
+    let nest = |depth: usize| {
+        let document = parse(&("*a ".repeat(depth) + "x" + &" a*".repeat(depth)));
+        let mut innermost = document.root();
+        while let Some(&emphasis) = children(&document, innermost, |kind| {
+            matches!(
+                kind,
+                EventKind::Start(Tag::Emphasis | Tag::Paragraph { .. })
+            )
+        })
+        .first()
+        {
+            innermost = emphasis;
+        }
+        (document, innermost)
+    };
+    assert_linear("parse_children deep in phrasing", 1 << 9, |depth| {
+        let (mut document, innermost) = nest(depth);
+        timed(|| {
+            for _ in 0..depth {
+                document.parse_children(innermost, "[r]").unwrap();
+            }
+        })
+    });
+    assert_linear("attach deep in phrasing", 1 << 9, |depth| {
+        let (mut document, innermost) = nest(depth);
+        let text = document.children(innermost).next().unwrap();
+        timed(|| {
+            for _ in 0..depth {
+                document.attach(innermost, text, None).unwrap();
+            }
+        })
+    });
+}
+
 #[test]
 #[ignore = "#335: refreshing an item walks back past the definitions at its end"]
 fn editing_an_item_that_ends_in_many_definitions_is_linear() {
