@@ -9,7 +9,7 @@ use crate::util::{
     scheme::{pack, packed_full, packed_scheme, phone, SchemeKind},
 };
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Autolink {
     state: State,
     /// Whether an address scheme such as `mailto:` precedes the email, so the text is already the destination.
@@ -18,7 +18,7 @@ pub(crate) struct Autolink {
     resource: bool,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 enum State {
     #[default]
     Open,

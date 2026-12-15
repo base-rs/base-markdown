@@ -27,6 +27,33 @@ pub enum Outcome {
     Fail(Failure),
 }
 
+/// Whether `error` is the writer refusing a shortcut or collapsed reference whose text has no
+/// spelling that normalizes as its label, which only an edit of its text or label gives: `[]` is
+/// no link, and `[b]` binds as `b` (#211). The reason names the node as `NodeId(n)`, which counts
+/// from 1.
+pub fn refuses_reference_text<S: AsRef<str>>(
+    document: &Document<S>,
+    error: &base_markdown::message::Message,
+) -> bool {
+    let index = error
+        .reason
+        .strip_prefix("NodeId(")
+        .and_then(|rest| rest.split(')').next())
+        .and_then(|number| number.parse::<usize>().ok());
+    error.rule_id == "unwritable-node"
+        && index.is_some_and(|index| {
+            matches!(
+                &document.nodes()[index - 1].kind,
+                EventKind::Start(
+                    base_markdown::stream::Tag::Link(target)
+                        | base_markdown::stream::Tag::Image(target)
+                ) if target.reference().is_some_and(|reference| {
+                    reference.kind != base_markdown::ReferenceKind::Full
+                })
+            )
+        })
+}
+
 /// The HTML of `document`, without what depends only on where line endings were in the source: the line ending at the end of the document, which a hand-built tree has no source for, and the soft break directly after a hard break, which is the line ending the parser keeps as part of the break (contract 3.3). A hand-built tree may have that soft break or not, and both are written as one break, so it is left out of either rendering, as `canonical` leaves it out of the tree. A text that starts with a line ending after a hard break is no soft break and stays.
 pub fn html<S: AsRef<str>>(document: &Document<S>) -> String {
     let mut after_hard_break = false;

@@ -604,10 +604,14 @@ impl<'s> Target<'s> {
 /// reference's label is also at most 999 characters, counting a tab as the columns it spans, but
 /// not line endings and the spaces and tabs after them; the parser reads a shortcut or collapsed
 /// one at any size. A label that is not is rejected with [`StreamError::InvalidValue`] wherever
-/// an event enters a document or renderer. A shortcut or collapsed reference whose text no
-/// longer matches its label is written as a full reference, `[text][label]`, normalized or not,
-/// which reads back as a full reference rather than the kind it was, or as a resource when its
-/// label is longer than a full reference's can be.
+/// an event enters a document or renderer. A shortcut or collapsed reference takes its label from
+/// its text as written, so the serializer writes its text with a spelling that reads back as the
+/// text and is the label once normalized, with whitespace collapsed and case folded: its own
+/// spelling of the text where that is one, and otherwise the label as authored where it reads
+/// back as the text, as the label of a parsed reference does. One whose text an edit changed so
+/// that no spelling of it is its label, as `[b]` for the label `a`, or `[]`, which is no link, is
+/// refused with `unwritable-node`, rather than written full, which would read back as another
+/// kind of reference.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Reference<'a> {

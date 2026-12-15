@@ -308,16 +308,10 @@ impl State<'_> {
             self.output.push_str(language);
             self.output.push(':');
         }
-        let size = super::util::scan::delimiter_size(content, b'`');
+        // After a label that may leave a backtick run open, no delimiter has its size (`OpenLabel`).
+        let size = self.code_delimiter(content);
         self.output.extend(core::iter::repeat_n('`', size));
-        // The parser strips one space from each side when the content starts and ends with one and is not only spaces, so a tab is not a space here. Other content with whitespace at both edges is padded too, which reads back the same. The content holds no line ending, which the parser would read as a space ([`EventKind::Code`][crate::stream::EventKind::Code]).
-        let pad = !content.chars().all(|character| character == ' ')
-            && (content.starts_with(' ') && content.ends_with(' ')
-                || !content.chars().all(char::is_whitespace)
-                    && content.starts_with(char::is_whitespace)
-                    && content.ends_with(char::is_whitespace)
-                || content.starts_with('`')
-                || content.ends_with('`'));
+        let pad = super::util::scan::code_padded(content);
         if pad {
             self.output.push(' ');
         }
@@ -406,6 +400,23 @@ impl State<'_> {
         Ok(())
     }
 
+    /// Write reference link or image `node` of `kind` and `label`, which a definition binds where
+    /// `bound` is set, or return `false`, having written nothing, where it is to be written as a
+    /// resource.
+    ///
+    /// A shortcut or collapsed reference reads back bound by its text as written, normalized as
+    /// a label, so its text is written with a spelling that reads back as the text and
+    /// normalizes as its label does (#211, #210). The writer's own spelling of the text is one
+    /// where it is the label. Otherwise the label as it is, as authored, is one where it reads
+    /// back as the text there, as the label of a parsed reference whose text is as parsed does,
+    /// as its source shows, which `label_text` checks by parsing it; then the writer's own
+    /// spelling where it normalizes as the label does, as where they differ only in whitespace
+    /// and case; and then the label where it leaves a code span, autolink or HTML open, which
+    /// the rest of the block is written to keep open (`OpenLabel`). So the label is kept as
+    /// authored where it can be. Where none is, as for a reference whose text an edit changed,
+    /// the text has no such spelling, and a bound reference is unwritable; it is written as a
+    /// full reference, which an unbound one reads back as the text of anyway.
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn reference<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
@@ -414,26 +425,82 @@ impl State<'_> {
         label: &str,
         image: bool,
         after: &str,
+        bound: bool,
     ) -> Result<bool, Message> {
         let start = self.output.len();
         let unwritable = self.unwritable;
-        let text = self.link_label(document, node, image, "]")?;
+        let mut text = self.link_label(document, node, image, "]")?;
         self.output.push_str("][");
-        let reference_start = self.output.len();
+        let mut reference_start = self.output.len();
         self.write_label(label);
-        if self.stack.contains(&ConstructName::TableCell) {
+        let cell = self.stack.contains(&ConstructName::TableCell);
+        if cell {
             escape_table_pipes(&mut self.output, reference_start);
         }
-        if matches!(kind, ReferenceKind::Full)
-            || text.is_empty()
-            || self.output[text] != self.output[reference_start..]
-        {
+        // The spelling of the text: `None` for none, `Some(None)` for the writer's own, which is
+        // written, and `Some(Some((label, open)))` for the label as authored.
+        let mut spelling = None;
+        if !matches!(kind, ReferenceKind::Full) && !text.is_empty() {
+            let own = &self.output[text.clone()];
+            let written = &self.output[reference_start..];
+            if own == written {
+                spelling = Some(None);
+            } else {
+                let same = same_label(own, written);
+                let unwrap = self.options.line_wrapping == crate::markdown::LineWrapping::Unwrap;
+                spelling =
+                    match self.label_spelling(document, node, (reference_start, cell), unwrap) {
+                        Some((label, false)) => Some(Some((label, false))),
+                        _ if same => Some(None),
+                        label => label.map(Some),
+                    };
+            }
+        }
+        let spelled = spelling.is_some();
+        let mut open = false;
+        if let Some(Some((label, leaves_open))) = spelling {
+            open = leaves_open;
+            // What the writer's own spelling recorded as unwritable is not written.
+            self.unwritable = unwritable;
+            self.output.truncate(text.start);
+            self.output.push_str(&label);
+            text = text.start..self.output.len();
+            self.output.push_str("][");
+            reference_start = self.output.len();
+        }
+        if !spelled {
             // The parser reads a shortcut or collapsed reference's label at any size, but a full
             // reference's only as long as `label_fits` allows: one that is longer is not written.
-            if !matches!(kind, ReferenceKind::Full) && !crate::node_syntax::label_fits(label) {
+            let fits = matches!(kind, ReferenceKind::Full) || crate::node_syntax::label_fits(label);
+            // Unwrapping may change the text so that no spelling of it is one of its label, as
+            // where an encoded line ending in it becomes a space, and the reference is then
+            // written full, as the round trip under `LineWrapping::Unwrap` allows (contract 3.3):
+            // only where unwrapping is what took the spelling, as the label as authored spells the
+            // text as it is.
+            let unwrapped_away = fits
+                && self.options.line_wrapping == crate::markdown::LineWrapping::Unwrap
+                && super::util::label_text::unwrapping_changes(document, node)
+                && self
+                    .label_spelling(document, node, (reference_start, cell), false)
+                    .is_some();
+            if !fits {
                 self.output.truncate(start);
                 self.unwritable = unwritable;
+            }
+            if bound && !matches!(kind, ReferenceKind::Full) && !unwrapped_away {
+                self.no_spelling_of(node);
+            }
+            if !fits {
                 return Ok(false);
+            }
+            // An ATX heading is one line, where a line ending in a label written as a full
+            // reference's, which only falls back to one, is written as a space, which it
+            // normalizes as; a full reference's own label makes the heading setext.
+            if self.stack.contains(&ConstructName::HeadingAtx)
+                && self.output[reference_start..].contains('\n')
+            {
+                let label = self.output.split_off(reference_start).replace('\n', " ");
+                self.output.push_str(&label);
             }
             self.output.push(']');
         } else {
@@ -443,13 +510,144 @@ impl State<'_> {
             if matches!(kind, ReferenceKind::Shortcut) && !after.starts_with('[') {
                 self.output.pop();
                 if !image {
-                    self.label_end = Some((self.output.len(), false));
+                    // Written `[^…]`, it reads as a footnote definition's label before a `:` at
+                    // the start of a line too, as a footnote call does.
+                    let caret = self.parse.footnote && self.output[text.clone()].starts_with('^');
+                    self.label_end = Some((self.output.len(), caret));
                 }
             } else {
                 self.output.push(']');
             }
+            if open {
+                let spelling = &self.output[text.clone()];
+                let ticks = super::util::label_text::open_ticks(
+                    document,
+                    node,
+                    spelling,
+                    &self.parse,
+                    self.stack.contains(&ConstructName::TableCell),
+                );
+                let label = super::state::OpenLabel {
+                    node,
+                    start: text.start,
+                    text_end: text.end,
+                    end: self.output.len(),
+                    ticks,
+                    angle: spelling.contains('<'),
+                };
+                self.open_label(label);
+            }
         }
         Ok(true)
+    }
+
+    /// A spelling of the text of shortcut or collapsed reference `node` that its label, written
+    /// at `output[label..]` with a cell's pipes escaped where `cell` is set, gives, if one reads
+    /// back as the text there (`reference`), and whether it may leave something open
+    /// (`OpenLabel`). The label is tried as it is, then with each line ending in it a space,
+    /// which it normalizes as, as an ATX heading, which is one line, needs, and as a code span
+    /// reads its line endings. Under `LineWrapping::Unwrap`, which writes the text's line endings
+    /// as spaces, it is tried first with those that are no hard breaks written as spaces with the
+    /// spaces and tabs around them, as the text's are, then so with the line after each hard break
+    /// indented, which what unwrapping joins on it could otherwise start a block, then with each a
+    /// space, then as it is.
+    /// Then each is tried with its code spans written from the code of the text
+    /// (`code_rewritten`). Written first in a link's text, `^` would read back as a footnote call
+    /// where a footnote definition that is written binds what follows it. Without `unwrap`, the
+    /// spelling reads back as the text as it is, as where `LineWrapping::Preserve` writes it.
+    fn label_spelling<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        node: NodeId,
+        (label, cell): (usize, bool),
+        unwrap: bool,
+    ) -> Option<(String, bool)> {
+        let image = matches!(
+            document.node(node).unwrap().kind,
+            EventKind::Start(Tag::Image(_))
+        );
+        let written = String::from(&self.output[label..]);
+        if !image && self.parse.footnote {
+            if let Some(identifier) = written.strip_prefix('^') {
+                if self.calls_footnote(document, identifier) {
+                    return None;
+                }
+            }
+        }
+        let one_line = written.contains('\n').then(|| written.replace('\n', " "));
+        let mut candidates: Vec<Cow<'_, str>> = Vec::new();
+        if unwrap {
+            candidates.push(super::util::label_text::unwrapped_label(&written, false));
+            candidates.push(super::util::label_text::unwrapped_label(&written, true));
+            candidates.extend(one_line.as_deref().map(Cow::Borrowed));
+            candidates.push(Cow::Borrowed(&written));
+        } else {
+            candidates.push(Cow::Borrowed(&written));
+            candidates.extend(one_line.as_deref().map(Cow::Borrowed));
+        }
+        let mut tried = Vec::new();
+        for spelling in candidates {
+            if let Some(found) =
+                self.reads_back(document, node, &spelling, (cell, unwrap), &mut tried)
+            {
+                return Some(found);
+            }
+        }
+        // Then each with its code spans written from the code of the text (`code_rewritten`).
+        if written.contains('`') {
+            for index in 0..tried.len() {
+                // An edit can make a code value that the label does not hold.
+                let Some(spelling) = super::util::label_text::code_rewritten(
+                    document,
+                    node,
+                    &tried[index],
+                    &self.parse,
+                    cell,
+                )
+                .filter(|spelling| same_label(spelling, &written)) else {
+                    continue;
+                };
+                if let Some(found) =
+                    self.reads_back(document, node, &spelling, (cell, unwrap), &mut tried)
+                {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
+    /// `spelling` and whether it may leave something open, if it is no spelling in `tried` and
+    /// reads back as the text of reference `node` (`label_spelling`), which it is added to.
+    fn reads_back<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        node: NodeId,
+        spelling: &str,
+        (cell, unwrap): (bool, bool),
+        tried: &mut Vec<String>,
+    ) -> Option<(String, bool)> {
+        // An ATX heading is one line, but for the text as it is under `LineWrapping::Unwrap`, as
+        // `LineWrapping::Preserve` writes a heading that holds a line ending setext.
+        let one_line =
+            unwrap || self.options.line_wrapping != crate::markdown::LineWrapping::Unwrap;
+        if tried.iter().any(|tried| tried == spelling)
+            || one_line
+                && spelling.contains('\n')
+                && self.stack.contains(&ConstructName::HeadingAtx)
+        {
+            return None;
+        }
+        tried.push(String::from(spelling));
+        let open = super::util::label_text::reads_back_as_text(
+            document,
+            node,
+            spelling,
+            &self.parse,
+            cell,
+            unwrap,
+        )?;
+        Some((String::from(spelling), open))
     }
 
     fn link_label<S: AsRef<str>>(
@@ -1101,7 +1299,7 @@ fn item_task<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> Option<(Nod
 }
 
 // Line endings in values are LF, and a CR is a character reference, so it is kept.
-fn unwrap_soft_line_breaks(value: &str) -> Cow<'_, str> {
+pub(crate) fn unwrap_soft_line_breaks(value: &str) -> Cow<'_, str> {
     if !value.contains('\n') {
         return Cow::Borrowed(value);
     }
@@ -1129,6 +1327,16 @@ fn unwrap_soft_line_breaks(value: &str) -> Cow<'_, str> {
     }
 
     Cow::Owned(result)
+}
+
+/// Whether link text written as `text` reads back bound to what label `label` is bound to: the
+/// parser matches labels normalized, with whitespace collapsed and case folded.
+fn same_label(text: &str, label: &str) -> bool {
+    let mut text_key = String::new();
+    let mut label_key = String::new();
+    crate::util::normalize_identifier::normalize_reference_identifier_into(text, &mut text_key);
+    crate::util::normalize_identifier::normalize_reference_identifier_into(label, &mut label_key);
+    text_key == label_key
 }
 
 /// Escape each pipe after `start` that an even run of backslashes leaves splitting a table cell.

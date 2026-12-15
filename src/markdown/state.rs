@@ -58,6 +58,7 @@ struct Trial {
     stack: usize,
     index_stack: (usize, Option<usize>),
     runs: usize,
+    open_labels: usize,
 }
 
 /// The bindings of the tree that holds what is being written, the document when it is
@@ -174,6 +175,43 @@ pub struct State<'a> {
     /// as a blank line, and whether one that would be is not, as an HTML block of kinds 1–5 that
     /// no line closes before it would take it.
     pub(super) looseness: Vec<(bool, bool)>,
+    /// The labels written as the text of shortcut and collapsed references in the phrasing of
+    /// the block being written that may leave a code span, autolink or HTML open, which what is
+    /// written after them in the block could close (`OpenLabel`), in order.
+    pub(super) open_labels: Vec<OpenLabel>,
+    /// What the rest of the block is written to keep from closing what `open_labels` leave open:
+    /// the sizes of the backtick runs of their labels, each with the number of labels that hold
+    /// one, which no code span is delimited with and no text writes, as text writes each backtick
+    /// as a character reference, and the number of labels that hold a `<`, after which text writes
+    /// each `>` as a character reference. Each label is counted in once and out once, so keeping
+    /// them takes time linear in the labels.
+    guard_ticks: alloc::collections::BTreeMap<usize, usize>,
+    guard_angle: usize,
+    /// The smallest size that is no key of `guard_ticks`, which only grows as labels are counted
+    /// in, until one is counted out.
+    guard_free: usize,
+}
+
+/// A label written as the text of a shortcut or collapsed reference that may leave open a code
+/// span, an autolink or HTML, as `[a`b]` leaves a backtick run, which a run of its size after it
+/// in its block would close, taking the `]` and the link with it. The label reads back as the
+/// text alone (`label_text`), as the source of a parsed reference shows, whose block wrote
+/// nothing after it that closes one. So the rest of the block is written so that it closes none
+/// (`State::guard_ticks`), and then checked for what still would (`State::close_labels`). A
+/// backtick run that the label closes itself, as the code in ``[<b c="`a`]`` does, is left out,
+/// as nothing after it closes it.
+pub(super) struct OpenLabel {
+    /// The reference.
+    pub(super) node: NodeId,
+    /// Where the label starts and ends in the output, and where the reference ends, after its
+    /// `]` or `][]`.
+    pub(super) start: usize,
+    pub(super) text_end: usize,
+    pub(super) end: usize,
+    /// The sizes of the backtick runs that it leaves open, sorted (`label_text::open_ticks`),
+    /// and whether it holds a `<`.
+    pub(super) ticks: Vec<usize>,
+    pub(super) angle: bool,
 }
 
 /// Where a flow child starts: the absolute columns of its content on its first line and on its
@@ -682,7 +720,18 @@ impl<'a> State<'a> {
         if block {
             self.definition_colon = None;
         }
-        self.phrasing(document, children, info)?;
+        let open_labels = self.open_labels.len();
+        let written = self.phrasing(document, children, info);
+        // The phrasing of a block ends here, and with it what a label it holds left open could
+        // take, but for link text, which its block goes on after.
+        if !self
+            .stack
+            .iter()
+            .any(|name| matches!(name, ConstructName::Label | ConstructName::ImageLabel))
+        {
+            self.close_labels(open_labels);
+        }
+        written?;
         if block {
             if let Some(colon) = self.definition_colon.take() {
                 if crate::block_parser::starts_definition(&self.output[start..]) {
@@ -1465,6 +1514,7 @@ impl<'a> State<'a> {
             stack: self.stack.len(),
             index_stack: (self.index_stack.len(), self.index_stack.last().copied()),
             runs: self.runs.len(),
+            open_labels: self.open_labels.len(),
         }
     }
 
@@ -1484,6 +1534,9 @@ impl<'a> State<'a> {
             *slot = last;
         }
         self.runs.truncate(trial.runs);
+        // No link is written on trial, as its ends stand for it (`link_ends`), so a trial records
+        // no label, and the guards stay those of the labels before it.
+        self.drop_labels(trial.open_labels);
         written
     }
 
@@ -1951,7 +2004,15 @@ impl<'a> State<'a> {
                                 } else {
                                     reference.kind
                                 };
-                            if self.reference(document, id, kind, label, image, info.after)? {
+                            if self.reference(
+                                document,
+                                id,
+                                kind,
+                                label,
+                                image,
+                                info.after,
+                                definition.is_some(),
+                            )? {
                                 self.depth -= 1;
                                 return Ok(());
                             }
@@ -2438,7 +2499,97 @@ impl<'a> State<'a> {
             shapes: core::cell::RefCell::new(Vec::new()),
             loose_spreads: core::cell::RefCell::new(Vec::new()),
             looseness: Vec::new(),
+            open_labels: Vec::new(),
+            guard_ticks: alloc::collections::BTreeMap::new(),
+            guard_angle: 0,
+            guard_free: 1,
         }
+    }
+
+    /// Record `label`, written as the text of a reference, which may leave something open, and
+    /// guard the rest of its block.
+    pub(super) fn open_label(&mut self, label: OpenLabel) {
+        for &size in &label.ticks {
+            *self.guard_ticks.entry(size).or_default() += 1;
+        }
+        while self.guard_ticks.contains_key(&self.guard_free) {
+            self.guard_free += 1;
+        }
+        self.guard_angle += usize::from(label.angle);
+        self.open_labels.push(label);
+    }
+
+    /// Drop the labels in `open_labels[first..]`, and count them out of the guards.
+    fn drop_labels(&mut self, first: usize) {
+        for label in self.open_labels.drain(first..) {
+            for size in &label.ticks {
+                let count = self
+                    .guard_ticks
+                    .get_mut(size)
+                    .expect("labels are counted in");
+                *count -= 1;
+                if *count == 0 {
+                    self.guard_ticks.remove(size);
+                    self.guard_free = self.guard_free.min(*size);
+                }
+            }
+            self.guard_angle -= usize::from(label.angle);
+        }
+    }
+
+    /// The size of the delimiter of a code span of `content`, which no backtick run in it has. After
+    /// labels that the rest of the block keeps open (`OpenLabel`), no run of theirs has it either:
+    /// it is the smallest size that neither the code nor a label holds a run of. Every size below
+    /// `guard_free` is a label's, so it is looked for from there, a step for each size that one of
+    /// them holds a run of, which takes time linear in the delimiter it finds. That is no longer
+    /// than the delimiter of the code in a source whose labels read as they are written, as that
+    /// has a size that neither holds a run of, so writing a parsed document does not grow its code.
+    pub(super) fn code_delimiter(&self, content: &str) -> usize {
+        if self.guard_ticks.is_empty() {
+            return super::util::scan::delimiter_size(content, b'`');
+        }
+        let mut runs: Vec<usize> = super::util::scan::marker_runs(content.as_bytes(), b'`')
+            .map(|run| run.len())
+            .collect();
+        runs.sort_unstable();
+        runs.dedup();
+        let mut size = self.guard_free;
+        while runs.binary_search(&size).is_ok() || self.guard_ticks.contains_key(&size) {
+            size += 1;
+        }
+        size
+    }
+
+    /// Check the labels in `open_labels[first..]` against the rest of their block, which is
+    /// written, and drop them: a backtick run after a label of a size that the label leaves a run
+    /// of open, or a `<` in the label that the output from it to the end of the block completes
+    /// as an autolink or HTML after the label ends, would close what the label leaves open, and
+    /// the reference has no spelling there. The check is conservative, as it asks of every `<`,
+    /// though one that the label closes itself closes nothing after it. It reads the block once
+    /// for all of its labels, so that it takes time linear in the block.
+    fn close_labels(&mut self, first: usize) {
+        if self.open_labels.len() == first {
+            return;
+        }
+        let labels = &self.open_labels[first..];
+        let output = self.output.as_bytes();
+        let start = labels[0].start;
+        // Where the last backtick run of each size starts.
+        let mut last = alloc::collections::BTreeMap::new();
+        for run in super::util::scan::marker_runs(&output[start..], b'`') {
+            last.insert(run.len(), start + run.start);
+        }
+        let ticks = labels.iter().find(|label| {
+            label
+                .ticks
+                .iter()
+                .any(|size| last.get(size).is_some_and(|&at| at >= label.end))
+        });
+        let angle = closes_after(output, labels, self.parse.html_tag_namespaces);
+        if let Some(node) = ticks.map(|label| label.node).or(angle) {
+            self.no_spelling_of(node);
+        }
+        self.drop_labels(first);
     }
 
     /// The definition the reference `id` is bound to, and whether it is the one the reference
@@ -2468,6 +2619,27 @@ impl<'a> State<'a> {
         };
         let first = written.definition_of(cx, kind, &mut self.key);
         Some((definition, first == Some(definition)))
+    }
+
+    /// Whether a footnote call labelled `label`, as written, would read back calling a footnote
+    /// definition: one that what is written binds it to.
+    pub(super) fn calls_footnote<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        label: &str,
+    ) -> bool {
+        let cx = document.context();
+        let identifier = crate::util::normalize_identifier::normalize_identifier(label);
+        let bindings = self
+            .bindings
+            .as_mut()
+            .expect("a reference is looked up before it is written");
+        bindings
+            .written
+            .as_mut()
+            .unwrap_or(&mut bindings.tree)
+            .footnote_definition(cx, &identifier, &mut self.key)
+            .is_some()
     }
 
     /// The destination and title of definition `id`.
@@ -2698,7 +2870,19 @@ impl<'a> State<'a> {
                 self.applied.push(position);
             }
         }
-        if self.applied.len() > applied {
+        // After a label that may leave something open, text writes no backtick and no `>`, which
+        // could close it (`OpenLabel`), as each is written as a character reference.
+        let (ticks, angle) = (!self.guard_ticks.is_empty(), self.guard_angle > 0);
+        let guarded = |character: u8| character == b'`' && ticks || character == b'>' && angle;
+        if ticks || angle {
+            for (offset, &byte) in input.as_bytes().iter().enumerate() {
+                if guarded(byte) {
+                    self.applied.push(start + offset);
+                }
+            }
+            self.applied.sort_unstable();
+            self.applied.dedup();
+        } else if self.applied.len() > applied {
             self.applied.sort_unstable();
         }
         let written = self.output.len();
@@ -2715,7 +2899,10 @@ impl<'a> State<'a> {
                 .chars()
                 .next()
                 .expect("escape positions are character boundaries");
-            if character.is_ascii_punctuation() && encode != Some(character) {
+            if character.is_ascii_punctuation()
+                && encode != Some(character)
+                && !(character.is_ascii() && guarded(character as u8))
+            {
                 if self.email_candidates.binary_search(&position).is_ok() {
                     self.email_escapes.push(self.output.len() - written);
                 }
@@ -2823,6 +3010,65 @@ fn starts_email(rest: &str, position: usize, applied: &[usize]) -> bool {
         }
     }
     false
+}
+
+/// The first of `labels` that holds a `<` that `output`, from it to the end, completes as an
+/// autolink or HTML that ends after the label does, if any. Each `<` starts a scan of both, and
+/// scans that reach the same state go on alike, so they are kept once, with the label that ends
+/// first, which bounds them by the scanners' states and keeps this linear in the output.
+fn closes_after(output: &[u8], labels: &[OpenLabel], namespaces: bool) -> Option<NodeId> {
+    #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+    enum Scan {
+        Html(crate::util::html_text::HtmlText),
+        Link(crate::util::autolink::Autolink),
+    }
+    let labels: Vec<&OpenLabel> = labels.iter().filter(|label| label.angle).collect();
+    let first = labels.first()?;
+    // Only a `>` completes either.
+    memchr::memchr(b'>', &output[first.end..])?;
+    // The scans, by state, and where the label each started in ends, and its reference.
+    let mut scans: Vec<(Scan, usize, NodeId)> = Vec::new();
+    let mut next = 0;
+    for (offset, &byte) in output.iter().enumerate().skip(first.start) {
+        let mut closed = None;
+        scans.retain_mut(|(scan, end, node)| {
+            let advanced = match scan {
+                Scan::Html(html) => html.advance(byte, namespaces),
+                Scan::Link(link) => link.advance(byte),
+            };
+            if advanced == Some(true) && offset >= *end {
+                closed = closed.or(Some(*node));
+            }
+            advanced == Some(false)
+        });
+        if closed.is_some() {
+            return closed;
+        }
+        while labels
+            .get(next)
+            .is_some_and(|label| offset >= label.text_end)
+        {
+            next += 1;
+        }
+        match labels.get(next) {
+            Some(label) if offset >= label.start => {
+                if byte == b'<' {
+                    for scan in [
+                        Scan::Html(crate::util::html_text::HtmlText::default()),
+                        Scan::Link(crate::util::autolink::Autolink::default()),
+                    ] {
+                        scans.push((scan, label.text_end, label.node));
+                    }
+                }
+            }
+            Some(_) => {}
+            None if scans.is_empty() => return None,
+            None => {}
+        }
+        scans.sort_unstable_by_key(|&(scan, end, _)| (scan, end));
+        scans.dedup_by_key(|&mut (scan, _, _)| scan);
+    }
+    None
 }
 
 /// What a phrasing child was written after.
