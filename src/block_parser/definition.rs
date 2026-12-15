@@ -210,7 +210,8 @@ pub(super) fn scan(
                     // `column` is found once for each line of the label, as it is reset at each
                     // line ending, so the scan goes back only over the part of a line, before the
                     // tab, that the parser reads anyway. A label in the inline parser can start
-                    // anywhere on a long line, and has no such bound (#318).
+                    // anywhere on a long line, so `InlineParser::column` counts on from the last
+                    // column it found instead (#318).
                     let column = *column.get_or_insert_with(|| {
                         let bytes = source.as_bytes();
                         let start = memchr::memrchr2(b'\r', b'\n', &bytes[..cursor.at])

@@ -140,6 +140,12 @@ impl EventParser<'_> {
     pub(crate) fn into_blocks(self) -> Blocks {
         self.blocks
     }
+
+    /// The bytes that finding the columns of tabs in labels has read, which tests count.
+    #[cfg(test)]
+    pub(crate) fn columns_read(&self) -> usize {
+        self.inline.columns_read
+    }
 }
 impl Iterator for EventParser<'_> {
     type Item = Result<Event<'static>, StreamError>;
