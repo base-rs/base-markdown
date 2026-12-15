@@ -5,12 +5,14 @@
 
 mod support;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
+    message, to_html, to_html_with_options, to_markdown, CompileOptions, Document, MarkdownOptions,
+    Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{AlignKind, InlineCode, Node, Root, Table, TableCell, TableRow, Text};
+use support::round_trip::{round_trip, Outcome};
 
 #[test]
 fn table() -> Result<(), message::Message> {
@@ -2135,6 +2137,169 @@ fn delimiter_rows_only_claim_paragraph_continuation_lines() {
         assert_eq!(
             to_html_with_options(source, &Options::gfm()),
             expected,
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// A head of 129 columns, then rows of one cell, `r0`, `r1` and so on, after `prefix` on the first
+/// line and `indent` on the others, then the lines of `after`. Each row lacks 128 cells, so the
+/// first 128 rows lack 16,384, the most that a table adds, and the 129th, which crosses that, is
+/// still filled: the 130th ends the table.
+fn narrow_rows(prefix: &str, indent: &str, rows: usize, after: &str) -> String {
+    let mut source = format!(
+        "{prefix}{}\n{indent}{}\n",
+        "|a".repeat(129),
+        "|-".repeat(129)
+    );
+    for row in 0..rows {
+        source += &format!("{indent}r{row}\n");
+    }
+    for line in after.lines() {
+        source += &format!("{indent}{line}\n");
+    }
+    source
+}
+
+/// The table of `narrow_rows` that holds `rows` rows, each `r` and its number with 128 empty
+/// cells, without the line ending after it.
+fn narrow_table(rows: usize) -> String {
+    let mut html = format!(
+        "<table>\n<thead>\n<tr>\n{}</tr>\n</thead>\n<tbody>\n",
+        "<th>a</th>\n".repeat(129)
+    );
+    for row in 0..rows {
+        html += &format!(
+            "<tr>\n<td>r{row}</td>\n{}</tr>\n",
+            "<td></td>\n".repeat(128)
+        );
+    }
+    html + "</tbody>\n</table>"
+}
+
+#[test]
+fn table_cells_added_to_narrow_rows_are_limited() {
+    for (source, expected) in [
+        // The 129th row crosses the limit and is still filled.
+        (narrow_rows("", "", 129, ""), narrow_table(129)),
+        // The next row ends the table, as in cmark-gfm, and starts a paragraph that takes the
+        // lines after it, which the table would have taken as rows.
+        (
+            narrow_rows("", "", 131, "|x|y\nz"),
+            narrow_table(129) + "\n<p>r129\nr130\n|x|y\nz</p>",
+        ),
+        // The line that ends the table can head another, which counts its own cells.
+        (
+            narrow_rows("", "", 129, "|x|y\n|-|-\nz"),
+            narrow_table(129)
+                + "\n<table>\n<thead>\n<tr>\n<th>x</th>\n<th>y</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>z</td>\n<td></td>\n</tr>\n</tbody>\n</table>",
+        ),
+        // Or anything else that starts there.
+        (
+            narrow_rows("", "", 129, "# h\nz"),
+            narrow_table(129) + "\n<h1>h</h1>\n<p>z</p>",
+        ),
+        // In containers, the paragraph stays in them.
+        (
+            narrow_rows("> ", "> ", 130, ""),
+            format!(
+                "<blockquote>\n{}\n<p>r129</p>\n</blockquote>",
+                narrow_table(129)
+            ),
+        ),
+        (
+            narrow_rows("- ", "  ", 130, "z"),
+            format!("<ul>\n<li>\n{}\nr129\nz</li>\n</ul>", narrow_table(129)),
+        ),
+    ] {
+        let expected = expected + "\n";
+        assert_eq!(to_html(&source), expected, "{source:?}");
+        let document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+        let mut html = String::new();
+        document
+            .render_html(&CompileOptions::default(), &mut html)
+            .unwrap();
+        assert_eq!(html, expected, "{source:?}");
+    }
+}
+
+#[test]
+fn table_rows_wider_than_the_head_do_not_raise_the_limit() {
+    // cmark-gfm counts at most one cell per column of a row, so rows wider than the head do not
+    // make up for narrow ones: 64 narrow rows, 4 rows of 300 cells and 65 narrow rows fill the
+    // table, and the next row ends it.
+    let wide = "|w".repeat(300);
+    let mut source = format!("{}\n{}\n", "|a".repeat(129), "|-".repeat(129));
+    source += &"n\n".repeat(64);
+    source += &format!("{wide}\n").repeat(4);
+    source += &"n\n".repeat(65);
+    source += "end\n";
+    let html = to_html(&source);
+    assert_eq!(html.matches("<tr>").count(), 1 + 64 + 4 + 65, "{}", html);
+    assert!(html.ends_with("</table>\n<p>end</p>\n"), "{}", html);
+}
+
+#[test]
+fn tables_ended_by_the_limit_round_trip() {
+    // The writer writes every row as wide as the head, with its empty cells, which the parser
+    // reads rather than adds, so the table reads back whole, and a paragraph, definition or table
+    // after it, which the writer puts after a blank line, reads back as it was. Normalizing keeps
+    // the HTML, but in an item of a tight list, where that blank line would make the list loose,
+    // so rule 8 of contract 3.1 makes it loose first, which puts the paragraphs of its items in
+    // `<p>` (#342).
+    let tight = |after: &str| narrow_rows("- ", "  ", 129, after) + "- next\n";
+    let next = [("<li>next</li>", "<li>\n<p>next</p>\n</li>")];
+    for (source, loosened) in [
+        (narrow_rows("", "", 129, ""), &[][..]),
+        (narrow_rows("", "", 131, "|x|y\nz"), &[][..]),
+        (narrow_rows("", "", 129, "|x|y\n|-|-\nz"), &[][..]),
+        (narrow_rows("", "", 129, "[d]: /u\nz"), &[][..]),
+        (narrow_rows("> ", "> ", 130, ""), &[][..]),
+        (narrow_rows("> ", "> ", 129, "[d]: /u\nx|y\n-|-"), &[][..]),
+        (
+            narrow_rows("- > ", "  > ", 129, "[d]: /u") + "- next\n",
+            &[][..],
+        ),
+        (
+            narrow_rows("- ", "  ", 130, "z"),
+            &[("r129\nz</li>", "<p>r129\nz</p>\n</li>")][..],
+        ),
+        (tight("z"), &[("z</li>", "<p>z</p>\n</li>"), next[0]]),
+        (tight("[d]: /u"), &next),
+        (tight("x|y\n-|-"), &next),
+        (
+            narrow_rows("", "", 130, "") + "\n" + &narrow_rows("", "", 140, ""),
+            &[][..],
+        ),
+    ] {
+        let document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+        let mut normalized = document.clone();
+        normalized.normalize();
+        let html = |document: &Document<&str>| {
+            let mut html = String::new();
+            document
+                .render_html(&CompileOptions::default(), &mut html)
+                .unwrap();
+            html
+        };
+        let mut expected = html(&document);
+        for (before, after) in loosened {
+            assert!(expected.contains(before), "{}", expected);
+            expected = expected.replace(before, after);
+        }
+        assert_eq!(html(&normalized), expected, "{:?}", source);
+        let output = to_markdown(&normalized).unwrap();
+        assert!(
+            output.contains(&format!("| r128 |{}\n", "  |".repeat(128))),
+            "{}",
+            output
+        );
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
             "{:?}",
             source
         );

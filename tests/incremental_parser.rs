@@ -594,3 +594,65 @@ fn long_open_blocks_are_independent_of_division() {
         }
     }
 }
+
+#[test]
+fn tables_ended_by_their_cell_limit_are_independent_of_division() {
+    // A head of 129 columns, then rows of one cell, which lack 128 each: the 129th row crosses
+    // the 16,384 cells that a table adds to narrow rows, and the next line ends the table, so the
+    // count must carry over from one push to the next.
+    let options = ParseOptions::default();
+    let mut random = Random(0x7ab1_e5ca_1ab1_e000);
+    for (prefix, indent) in [("", ""), ("> ", "> "), ("- ", "  ")] {
+        for (rows, after) in [(129, ""), (130, "z\n"), (129, "|x|y\n|-|-\n|z\n")] {
+            let mut source = format!(
+                "{prefix}{}\n{indent}{}\n",
+                "|a".repeat(129),
+                "|-".repeat(129)
+            );
+            let around = source.len() + (indent.len() + 2) * 126;
+            source += &format!("{indent}r\n").repeat(rows);
+            for line in after.lines() {
+                source += &format!("{indent}{line}\n");
+            }
+            let whole = one_shot(&source, &options);
+            assert_eq!(incremental([source.as_str()], &options), whole);
+            // Every split from three rows before the limit to the end.
+            for point in around..=source.len() {
+                assert_eq!(
+                    incremental([&source[..point], &source[point..]], &options),
+                    whole,
+                    "split at {point}: {source:?}"
+                );
+            }
+            assert_eq!(
+                incremental(source.split_inclusive('\n'), &options),
+                whole,
+                "lines: {source:?}"
+            );
+            let bytes = boundaries(&source);
+            assert_eq!(
+                incremental(
+                    bytes.windows(2).map(|pair| &source[pair[0]..pair[1]]),
+                    &options
+                ),
+                whole,
+                "characters: {source:?}"
+            );
+            let mut cuts: Vec<usize> = bytes
+                .iter()
+                .copied()
+                .filter(|_| random.next().is_multiple_of(16))
+                .collect();
+            cuts.insert(0, 0);
+            cuts.push(source.len());
+            assert_eq!(
+                incremental(
+                    cuts.windows(2).map(|pair| &source[pair[0]..pair[1]]),
+                    &options
+                ),
+                whole,
+                "cuts {cuts:?}: {source:?}"
+            );
+        }
+    }
+}

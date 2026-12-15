@@ -250,3 +250,23 @@ fn deep_containers_with_blank_lines_are_linear() {
         }
     }
 }
+
+#[test]
+fn rows_narrower_than_their_head_are_linear() {
+    // A head of `n` columns and `n` rows of one cell, each pushed in pieces: a cell for every
+    // column in every row would make the work quadratic, but the table ends once it has added
+    // 16,384 cells (#320), and the lines after it are a paragraph, so a table of twice the width
+    // takes about the same work for its rows, and its paragraph twice the work.
+    let options = ParseOptions::default();
+    let source = |n: usize| "|a".repeat(n) + "\n" + &"|-".repeat(n) + "\n" + &"b\n".repeat(n);
+    let small = examined(&source(400), &options);
+    let large = examined(&source(800), &options);
+    for (&small, &large) in small.iter().zip(large.iter()) {
+        assert!(
+            large <= 2 * small + small / 16,
+            "{} then {} units of work for twice the width",
+            small,
+            large
+        );
+    }
+}
