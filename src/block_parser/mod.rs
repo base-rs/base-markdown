@@ -25,6 +25,26 @@ use scanners::{
     LineStart,
 };
 
+/// The most empty cells that a table adds to rows narrower than its head before it stops taking
+/// rows: once it has added more, the next line ends the table and is read again as whatever it
+/// starts, usually a paragraph (`ParseOptions::table`).
+///
+/// This is cmark-gfm's rule, `MAX_AUTOCOMPLETED_CELLS` in its table extension, which fixed
+/// GHSL-2023-118 (GHSA-w4qg-3vf7-m9x5, cmark-gfm 0.29.0.gfm.12): it counts the head's columns
+/// times the rows, the head included, less the cells that the rows have, at most one per column,
+/// and checks the count before each row, so the row that crosses the limit is still filled.
+/// cmark-gfm, and GitHub, allow 524,288 cells. A limit `L` lets tables of about `√(L/2)` columns,
+/// each just crossing it, add about `√L / 5.7` cells for each byte of source: 128 for cmark-gfm's,
+/// which costs over 5 µs per byte to render and 10 µs to build a `Document`, far above the cost per
+/// byte that `design/linear-time.md` asks reviewers to judge. 16,384 allows about 23, with 47
+/// events and 232 bytes of HTML, under 1 µs per byte to render and about 2 µs to build a
+/// `Document`, and ordinary tables stay far below it. Writing costs more: the writer writes every
+/// added cell, as `  |`, so `to_markdown` writes about 70 bytes for each byte of such a source, in
+/// about 0.3 µs per byte of source, and `normalize_markdown`, which parses, normalizes and writes,
+/// takes about 3 µs per byte. Writing the rows of a table that the limit ended narrow, so that it
+/// ends at the same line when read back, would bring that back to about the source's size (#342).
+const MAX_PADDED_CELLS: usize = 0x4000;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Body {
     Root,
@@ -210,8 +230,13 @@ enum Resume {
         end: usize,
         next: usize,
     },
-    /// The open table, with a body when `body`, before the row at `at`.
-    Table { body: bool, at: usize },
+    /// The open table, with a body when `body`, before the row at `at`, after rows that lacked
+    /// `padded` cells in all (`MAX_PADDED_CELLS`).
+    Table {
+        body: bool,
+        at: usize,
+        padded: usize,
+    },
 }
 
 /// Whether an HTML block continues over blank lines (`Builder::html_continuation`).
@@ -595,7 +620,7 @@ impl Builder<'_> {
                 end,
                 next,
             } => self.indented_lines(last_content, end, next),
-            Resume::Table { body, at } => self.table_rows(body, at),
+            Resume::Table { body, at, padded } => self.table_rows(body, at, padded),
         }
     }
 
@@ -1249,14 +1274,20 @@ impl Builder<'_> {
         }
         Some(end)
     }
-    fn table_row(&mut self, start: usize, next: usize, header: bool) {
+    /// Read the row from `start` to `next`, with a cell for each column of the head, and return
+    /// how many of those the row lacks, which it gets empty.
+    fn table_row(&mut self, start: usize, next: usize, header: bool) -> usize {
         let bytes = self.source.as_bytes();
         let end = terminal_ending_start(bytes, next);
         self.append(start, next, Body::TableRow);
         self.push();
         let mut cells = table::Cells::new(bytes, start..end);
+        let mut padded = 0;
         for index in 0..self.state.alignments.len() {
-            let (span, content) = cells.next().unwrap_or((end..end, end..end));
+            let (span, content) = cells.next().unwrap_or_else(|| {
+                padded += 1;
+                (end..end, end..end)
+            });
             self.append(
                 span.start,
                 span.end,
@@ -1270,6 +1301,7 @@ impl Builder<'_> {
             self.pop(span.end);
         }
         self.pop(next);
+        padded
     }
     fn table(&mut self, start: usize, delimiter_end: usize) -> Next {
         let bytes = self.source.as_bytes();
@@ -1278,18 +1310,27 @@ impl Builder<'_> {
         self.push();
         self.append(start, delimiter_end, Body::TableHead);
         self.push();
+        // The head has a cell for every column, as `table_start` checked, so it adds none.
         self.table_row(start, header_end, true);
         self.pop(delimiter_end);
-        self.table_rows(false, delimiter_end)
+        self.table_rows(false, delimiter_end, 0)
     }
-    /// Continue the open table, with a body when `body`, with the rows from `at`.
-    fn table_rows(&mut self, mut body: bool, mut at: usize) -> Next {
+    /// Continue the open table, with a body when `body`, with the rows from `at`, after rows that
+    /// lacked `padded` cells in all.
+    fn table_rows(&mut self, mut body: bool, mut at: usize, mut padded: usize) -> Next {
         let bytes = self.source.as_bytes();
         loop {
             if at == bytes.len() {
                 if self.partial {
-                    return self.suspend(Resume::Table { body, at });
+                    return self.suspend(Resume::Table { body, at, padded });
                 }
+                break;
+            }
+            // SECURITY: Each row gets a cell for every column of the head, so rows narrower than
+            // it would give cells, events and nodes quadratic in the source. Once the table has
+            // added more than `MAX_PADDED_CELLS` it ends, as cmark-gfm's does, and the line is
+            // read again, as a paragraph or whatever else starts there.
+            if padded > MAX_PADDED_CELLS {
                 break;
             }
             let mut line = LineStart::new(&bytes[at..]);
@@ -1314,7 +1355,7 @@ impl Builder<'_> {
                 self.push();
                 body = true;
             }
-            self.table_row(row, next, false);
+            padded += self.table_row(row, next, false);
             at = next;
         }
         if body {

@@ -281,7 +281,6 @@ fn blank_lines_in_deep_containers_are_linear() {
 }
 
 #[test]
-#[ignore = "#320: each row gets a cell for every column of the head"]
 fn rows_narrower_than_their_head_are_linear() {
     // The events, and the bytes of HTML, are counted, so this needs no clock: a cell for every
     // column in every row gives 64 times as many for eight times the source.
@@ -303,6 +302,36 @@ fn rows_narrower_than_their_head_are_linear() {
         large
     );
     assert!(large.2 <= 9 * small.2, "HTML: {:?} then {:?}", small, large);
+}
+
+#[test]
+fn cells_added_to_narrow_rows_are_bounded_per_byte() {
+    // A table adds at most 16,384 empty cells to rows narrower than its head, and ends at the
+    // first row after it has added more. The most cells per byte come from tables that each just
+    // cross that limit, here of `width` columns and rows of one cell: about 22 cells, 47 events
+    // and 232 bytes of HTML per byte at the worst width, about 91, and no more at any width, or
+    // for any number of tables, or for a single table of rows as many as its columns.
+    let options = ParseOptions::default();
+    for width in [2, 16, 64, 91, 128, 512, 4096] {
+        let rows = (1 << 14) / (width - 1) + 1;
+        let table = "|a".repeat(width) + "\n" + &"|-".repeat(width) + "\n" + &"b\n".repeat(rows);
+        for source in [
+            (table.clone() + "\n").repeat(4),
+            (table + "\n").repeat(16),
+            "|a".repeat(width) + "\n" + &"|-".repeat(width) + "\n" + &"b\n".repeat(width),
+        ] {
+            let events = EventParser::new(&source, &options).count();
+            let html = to_html(&source).len();
+            assert!(
+                events <= 50 * source.len() && html <= 250 * source.len(),
+                "width {}: {} bytes, {} events, {} bytes of HTML",
+                width,
+                source.len(),
+                events,
+                html
+            );
+        }
+    }
 }
 
 // HTML rendering.
