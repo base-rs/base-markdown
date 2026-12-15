@@ -397,16 +397,24 @@ fn a_fragment_that_would_add_a_copy_of_a_binding_is_rejected_and_changes_nothing
         assert!(document.is_normalized());
         assert_eq!(document.definition("old"), children.last().copied());
     }
-    // The replaced children's own labels can be defined again, and a detached tree takes copies.
+    // The replaced children's own labels can be defined again, and a detached tree takes no
+    // copy either, of its own definitions or of a fragment's, but one of the attached document.
     let mut document = parse(source);
     let quote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
     document.parse_children(quote, "[old]: /again\n").unwrap();
     document.detach(quote).unwrap();
-    document
-        .parse_children(quote, "[old]: /one\n\n[old]: /two\n")
+    let inner = document
+        .append_child(quote, EventKind::Start(Tag::BlockQuote))
         .unwrap();
+    for fragment in ["[old]: /one\n\n[old]: /two\n", "[old]: /three\n"] {
+        assert!(matches!(
+            document.parse_children(inner, fragment),
+            Err(StreamError::InvalidValue)
+        ));
+    }
+    document.parse_children(inner, "[r]: /mine\n").unwrap();
 }
 
 #[test]

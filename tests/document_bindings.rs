@@ -1587,14 +1587,37 @@ fn edits_add_no_copy_of_a_binding() {
         document.attach(root, detached, None)
     });
     document.set_kind(inner, link_definition("c")).unwrap();
-    document
-        .append_child(detached, link_definition("C"))
-        .unwrap();
+    // A detached tree takes no copy either.
     adds_a_copy(&mut document, |document| {
-        document.attach(root, detached, None)
+        document.append_child(detached, link_definition("C"))
     });
-    adds_a_copy(&mut document, |document| {
-        document.attach(quote, detached, None)
+    // A subtree that held two of one label is detached as a tree that holds them, which cannot
+    // be attached.
+    let mut twice = parse(
+        "> q
+
+- [z]: /1
+
+  [z]: /2
+",
+    );
+    let list = twice
+        .children(twice.root())
+        .find(|&id| {
+            matches!(
+                twice.node(id).unwrap().kind,
+                EventKind::Start(Tag::List { .. })
+            )
+        })
+        .unwrap();
+    let quote_in_twice = twice.children(twice.root()).next().unwrap();
+    twice.detach(list).unwrap();
+    let twice_root = twice.root();
+    adds_a_copy(&mut twice, |document| {
+        document.attach(twice_root, list, None)
+    });
+    adds_a_copy(&mut twice, |document| {
+        document.attach(quote_in_twice, list, None)
     });
     // A detached subtree is a tree of its own, which binds its own references.
     document.extract_children(detached).unwrap();

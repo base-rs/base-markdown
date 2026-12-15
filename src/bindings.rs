@@ -140,6 +140,7 @@ fn low_bits(hash: u64) -> u32 {
 }
 
 // Where a key is filed: its slot in a group, or the overflow.
+#[derive(Clone, Copy)]
 enum Place {
     Slot(usize),
     Overflow,
@@ -263,6 +264,11 @@ impl<V> KeyMap<V> {
         }
     }
 
+    // Whether the map, empty, is small enough to keep for reuse.
+    fn small(&self) -> bool {
+        self.slots.len() <= 4 * GROUP
+    }
+
     // Keep only the names of the entries.
     fn compact(&mut self) {
         let mut names = String::with_capacity(self.live);
@@ -281,6 +287,11 @@ impl<V> KeyMap<V> {
     // [`KeyMap::remove`] of a key whose hash is `hash`.
     fn remove_hashed(&mut self, hash: u64, key: &str) {
         let (place, at) = self.find(hash, key).expect("only a filed key is removed");
+        self.remove_found(hash, key, place, at);
+    }
+
+    // [`KeyMap::remove`] of a key whose hash is `hash`, found filed at `place`, its entry at `at`.
+    fn remove_found(&mut self, hash: u64, key: &str, place: Place, at: usize) {
         match place {
             Place::Slot(slot) => {
                 // The last filled slot of the group takes the place of the removed one, so the
@@ -492,6 +503,23 @@ impl Keys {
         self.map(footnote).get(key)
     }
 
+    // Make `id`, which is in the entry of its key, its first, the others keeping their order, in
+    // time linear in those before it.
+    fn make_first(&mut self, footnote: bool, key: &str, id: NodeId) {
+        let entry = self.map_mut(footnote).entry_mut(key);
+        if entry.first == id {
+            return;
+        }
+        let at = entry
+            .more
+            .iter()
+            .position(|&other| other == id)
+            .expect("an indexed node is in the entry of its key");
+        entry.more.remove(at);
+        let first = core::mem::replace(&mut entry.first, id);
+        entry.more.push_front(first);
+    }
+
     // Remove `id` from the entry of its key, making the next node of the entry its first when
     // `id` was, and removing the entry once it is empty. Whether `id` was or left a copy.
     fn remove(&mut self, footnote: bool, key: &str, id: NodeId) -> bool {
@@ -524,16 +552,16 @@ fn lookup_key<'v>(label: &'v str, footnote: bool, scratch: &'v mut String) -> &'
     }
 }
 
-// The first definition of each reference key and footnote identifier of a tree, which owns
-// nothing of the document, so a pass that edits the document can keep it.
+// The first definition of each reference key and footnote identifier of a tree or subtree, built
+// in one pass over it, which owns nothing of the document.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Table {
     keys: Keys,
 }
 
 impl Table {
-    // The table of the tree under `root`, which should be the root of a tree, attached or
-    // detached, or a subtree whose own bindings are wanted.
+    // The table of the tree under `root`: the attached document, for `Bindings`, or a subtree
+    // whose own bindings are wanted.
     pub(crate) fn new(source: &str, nodes: &[Node], root: NodeId) -> Self {
         let mut keys = Keys::default();
         let mut scratch = Scratch::default();
@@ -543,49 +571,6 @@ impl Table {
         Self { keys }
     }
 
-    // The definitions and footnote definitions of the tree under `root` that are copies, each
-    // after the first of its key there, in document order.
-    pub(crate) fn copies(source: &str, nodes: &[Node], root: NodeId) -> Vec<NodeId> {
-        // A tree of one definition has no copy, and is found so without filing it.
-        let mut count = 0;
-        each_definition(nodes, root, |_| count += 1);
-        if count < 2 {
-            return Vec::new();
-        }
-        let mut keys = Keys::default();
-        let mut scratch = Scratch::default();
-        let mut copies = Vec::new();
-        each_definition(nodes, root, |id| {
-            if !keys.insert(source, nodes, id, false, &mut scratch) {
-                copies.push(id);
-            }
-        });
-        copies
-    }
-
-    // The table of the tree under `root`, but for the definitions and footnote definitions for
-    // which `skip` holds.
-    pub(crate) fn without(
-        source: &str,
-        nodes: &[Node],
-        root: NodeId,
-        skip: impl Fn(NodeId) -> bool,
-    ) -> Self {
-        let mut keys = Keys::default();
-        let mut scratch = Scratch::default();
-        each_definition(nodes, root, |id| {
-            if !skip(id) {
-                keys.insert(source, nodes, id, false, &mut scratch);
-            }
-        });
-        Self { keys }
-    }
-
-    // Whether a definition, or footnote definition, of `key` is in the table.
-    pub(crate) fn binds(&self, footnote: bool, key: &str) -> bool {
-        self.keys.entry(footnote, key).is_some()
-    }
-
     // The definition, or footnote definition, that a label or identifier names.
     fn get(&self, label: &str, footnote: bool, scratch: &mut Scratch) -> Option<NodeId> {
         let key = lookup_key(label, footnote, &mut scratch.key);
@@ -593,11 +578,11 @@ impl Table {
     }
 }
 
-// Every definition and footnote definition of the attached document, by key, which a document
+// Every definition and footnote definition of one tree of a document, by key, which a document
 // keeps as it is edited. A key's first definition in document order is its binding, and any
-// others are copies of it, which only a parsed, built or loaded document has, in document order:
-// an edit adds no copy, so removing the binding makes the next copy the binding without
-// comparing where they are.
+// others are copies of it, in document order, which only a parsed, built or loaded document has,
+// or a tree that a subtree holding copies was detached as: an edit adds no copy to a tree, so
+// removing the binding makes the next copy the binding without comparing where they are.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Index {
     keys: Keys,
@@ -632,10 +617,32 @@ impl Index {
         index
     }
 
-    // The index of the attached document, whose root is `root`.
-    #[cfg(feature = "serde")]
+    // The index of the tree whose root is `root`.
+    #[cfg(any(test, feature = "serde"))]
     pub(crate) fn of_tree(source: &str, nodes: &[Node], root: NodeId) -> Self {
         Self::new(source, nodes, &definitions(nodes, root))
+    }
+
+    // Whether the tree has no definition.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.keys.definitions.entries.is_empty() && self.keys.footnotes.entries.is_empty()
+    }
+
+    // Each key with its definitions, binding first, and how many copies there are, for tests to
+    // compare.
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> (BTreeMap<(bool, String), Vec<NodeId>>, usize) {
+        let mut entries = BTreeMap::new();
+        for (footnote, map) in [
+            (false, &self.keys.definitions),
+            (true, &self.keys.footnotes),
+        ] {
+            for filed in &map.entries {
+                let key = (footnote, String::from(map.name(filed)));
+                entries.insert(key, filed.entry.nodes().collect());
+            }
+        }
+        (entries, self.copies)
     }
 
     // Whether any key has a copy.
@@ -666,14 +673,19 @@ impl Index {
         }
     }
 
-    // Add the definitions of the subtree under `root`, which has just been attached, and whose
-    // keys `admits` accepted.
+    // Add the definitions of the subtree under `root`, which has just joined the tree: one whose
+    // keys `admits` accepted, or one detached as a tree of its own, which may hold copies, in
+    // document order.
     pub(crate) fn insert_tree(&mut self, source: &str, nodes: &[Node], root: NodeId) {
         let mut scratch = Scratch::default();
-        each_definition(nodes, root, |id| {
-            let first = self.keys.insert(source, nodes, id, true, &mut scratch);
-            debug_assert!(first, "an edit adds no copy");
-        });
+        each_definition(nodes, root, |id| self.add(source, nodes, id, &mut scratch));
+    }
+
+    // Add definition `id`, which may be a copy of one already here, after those of its key.
+    fn add(&mut self, source: &str, nodes: &[Node], id: NodeId, scratch: &mut Scratch) {
+        if !self.keys.insert(source, nodes, id, true, scratch) {
+            self.copies += 1;
+        }
     }
 
     // Add definition `id`, which has just been attached or changed its key to one that `admits`
@@ -685,12 +697,13 @@ impl Index {
         debug_assert!(first, "an edit adds no copy");
     }
 
-    // Remove the definitions of the subtree under `root`, which is about to be detached.
-    pub(crate) fn remove_tree(&mut self, source: &str, nodes: &[Node], root: NodeId) {
+    // Make footnote definition `id`, which has just become the root of the tree, the binding of
+    // its identifier, as the root of a tree comes first: the others of its identifier, all in
+    // the tree it roots, ended before it while it was not the root.
+    fn root_first(&mut self, source: &str, nodes: &[Node], id: NodeId) {
         let mut scratch = String::new();
-        each_definition(nodes, root, |id| {
-            self.remove_key(source, nodes, id, &mut scratch);
-        });
+        let (footnote, key) = indexed_key(source, nodes, id, &mut scratch);
+        self.keys.make_first(footnote, key, id);
     }
 
     // Remove definition `id`, which is about to be detached or change its key.
@@ -706,10 +719,13 @@ impl Index {
         }
     }
 
-    // Whether each definition and footnote definition of the subtree under `root`, which is
-    // attached, is the only one of its key, so that moving it within the document moves no
-    // binding.
+    // Whether each definition and footnote definition of the subtree under `root`, which is in
+    // the tree, is the only one of its key, so that moving it within the tree moves no binding:
+    // at once when the tree has no copy, and otherwise in time linear in the subtree.
     pub(crate) fn movable(&self, source: &str, nodes: &[Node], root: NodeId) -> bool {
+        if !self.has_copies() {
+            return true;
+        }
         let mut scratch = Scratch::default();
         let mut movable = true;
         each_definition(nodes, root, |id| {
@@ -722,16 +738,31 @@ impl Index {
         movable
     }
 
-    // Whether the attached document can take definitions of `keys`, each of which a tree
-    // defines once, when the definitions for which `leaving` holds leave it: whether no other
-    // definition of the document has any of them, as an edit adds no copy.
+    // Whether the tree can take the definitions that `other`, the index of a whole tree without
+    // copies, holds: whether it has none of their keys, in time linear in those keys.
+    pub(crate) fn admits_index(&self, other: &Index) -> bool {
+        [
+            (false, &other.keys.definitions),
+            (true, &other.keys.footnotes),
+        ]
+        .iter()
+        .all(|&(footnote, map)| {
+            map.entries
+                .iter()
+                .all(|filed| self.keys.entry(footnote, map.name(filed)).is_none())
+        })
+    }
+
+    // Whether the tree can take definitions of `keys`, each of which a subtree defines once, when
+    // the definitions for which `leaving` holds leave it: whether no other definition of the tree
+    // has any of them, as an edit adds no copy.
     pub(crate) fn admits(&self, keys: &[(bool, String)], leaving: impl Fn(NodeId) -> bool) -> bool {
         keys.iter()
             .all(|(footnote, key)| !self.binds(*footnote, key, &leaving))
     }
 
-    // Whether the attached document has a definition, or footnote definition, of `key` other
-    // than those for which `leaving` holds, in time linear in those of `key` it passes first.
+    // Whether the tree has a definition, or footnote definition, of `key` other than those for
+    // which `leaving` holds, in time linear in those of `key` it passes first.
     pub(crate) fn binds(
         &self,
         footnote: bool,
@@ -750,13 +781,21 @@ impl Index {
     }
 }
 
-// The footnote calls of the attached document, counted by identifier, which a document keeps as
-// it is edited, beside its index of definitions, so that finding whether a call names an
-// identifier takes the time of a lookup there, not a walk of the document. Each key is filed as
-// a key of footnote definitions is.
+// How many calls a tree keeps by node before it files them by identifier.
+const FEW: usize = 8;
+
+// The footnote calls of one tree of a document, counted by identifier, which a document keeps as
+// it is edited, beside the tree's index of definitions, so that finding whether a call names an
+// identifier takes the time of a lookup there, not a walk of the tree. Each key is filed as a key
+// of footnote definitions is. A tree with few calls keeps the calls themselves instead, as most
+// subtrees that edits detach have few, so that moving one between trees files no key.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Calls {
+    // The calls by identifier, once the tree has had more than `FEW` since it last had none.
     counts: KeyMap<usize>,
+    // The calls of a tree that has had at most `FEW` since it last had none, when `counts` is
+    // empty.
+    few: Vec<NodeId>,
 }
 
 // The identifier that `kind` calls, if it is a footnote call.
@@ -769,62 +808,700 @@ pub(crate) fn call_key<'v>(kind: &'v EventKind<'_>, source: &'v str) -> Option<&
 }
 
 impl Calls {
-    // The calls of the tree under `root`, the attached document, found by a walk of it.
-    #[cfg(test)]
-    pub(crate) fn of_tree(source: &str, nodes: &[Node], root: NodeId) -> Self {
-        let mut calls = Self::default();
-        let mut current = Some(root);
-        while let Some(id) = current {
-            calls.insert(&nodes[id.index()].kind, source);
-            current = next_descendant(nodes, root, id);
-        }
-        calls
-    }
-
-    // Count `kind`, which has just been attached, if it is a call. Most nodes are not, so this
-    // is inlined into the walks that pass every node.
+    // Count node `id`, which has just joined the tree, if it is a call. Most nodes are not, so
+    // this is inlined into the walks that pass every node.
     #[inline]
-    pub(crate) fn insert(&mut self, kind: &EventKind<'_>, source: &str) {
-        if let Some(key) = call_key(kind, source) {
-            self.add(key);
+    pub(crate) fn insert(&mut self, nodes: &[Node], id: NodeId, source: &str) {
+        if matches!(nodes[id.index()].kind, EventKind::FootnoteReference { .. }) {
+            self.add(nodes, id, source);
         }
     }
 
-    // Count `kind` no more, which is about to be detached or changed, if it is a call.
+    // Count node `id` no more, which is about to leave the tree or change, if it is a call.
     #[inline]
-    pub(crate) fn remove(&mut self, kind: &EventKind<'_>, source: &str) {
-        if let Some(key) = call_key(kind, source) {
-            self.take(key);
+    pub(crate) fn remove(&mut self, nodes: &[Node], id: NodeId, source: &str) {
+        if matches!(nodes[id.index()].kind, EventKind::FootnoteReference { .. }) {
+            self.take(nodes, id, source);
         }
     }
 
-    fn add(&mut self, key: &str) {
-        if let Some(count) = self.counts.get_or_file(key, 1) {
+    fn add(&mut self, nodes: &[Node], id: NodeId, source: &str) {
+        if self.counts.entries.is_empty() {
+            if self.few.len() < FEW {
+                self.few.push(id);
+                return;
+            }
+            for call in core::mem::take(&mut self.few) {
+                let key = call_key(&nodes[call.index()].kind, source).expect("a call");
+                self.add_hashed(hash_key(key), key);
+            }
+        }
+        let key = call_key(&nodes[id.index()].kind, source).expect("a call");
+        self.add_hashed(hash_key(key), key);
+    }
+
+    fn take(&mut self, nodes: &[Node], id: NodeId, source: &str) {
+        if self.counts.entries.is_empty() {
+            let at = self
+                .few
+                .iter()
+                .position(|&call| call == id)
+                .expect("a counted call is kept");
+            self.few.swap_remove(at);
+            return;
+        }
+        let key = call_key(&nodes[id.index()].kind, source).expect("a call");
+        self.take_hashed(hash_key(key), key);
+    }
+
+    // Count a call of `key`, whose hash is `hash`.
+    fn add_hashed(&mut self, hash: u64, key: &str) {
+        if let Some(count) = self.counts.get_or_file_hashed(hash, key, 1) {
             *count += 1;
         }
     }
 
-    fn take(&mut self, key: &str) {
-        let count = self.counts.entry_mut(key);
+    // Count a call of `key`, whose hash is `hash`, no more, finding it once.
+    fn take_hashed(&mut self, hash: u64, key: &str) {
+        let (place, at) = self
+            .counts
+            .find(hash, key)
+            .expect("a counted call is filed");
+        let count = &mut self.counts.entries[at].entry;
         *count -= 1;
         if *count == 0 {
-            self.counts.remove(key);
+            self.counts.remove_found(hash, key, place, at);
         }
     }
 
-    // How many calls of identifier `key` the attached document has.
-    pub(crate) fn count(&self, key: &str) -> usize {
+    // How many calls of identifier `key` the tree has.
+    pub(crate) fn count(&self, key: &str, nodes: &[Node], source: &str) -> usize {
+        if self.counts.entries.is_empty() {
+            return self
+                .few
+                .iter()
+                .filter(|call| call_key(&nodes[call.index()].kind, source) == Some(key))
+                .count();
+        }
         self.counts.get(key).copied().unwrap_or(0)
+    }
+
+    // Whether the tree has no call.
+    fn is_empty(&self) -> bool {
+        self.counts.entries.is_empty() && self.few.is_empty()
     }
 
     // Each identifier with its count, in order, for tests to compare.
     #[cfg(test)]
-    pub(crate) fn counts(&self) -> BTreeMap<String, usize> {
-        self.counts
+    pub(crate) fn counts(&self, nodes: &[Node], source: &str) -> BTreeMap<String, usize> {
+        let mut counts: BTreeMap<String, usize> = self
+            .counts
             .entries
             .iter()
             .map(|filed| (String::from(self.counts.name(filed)), filed.entry))
-            .collect()
+            .collect();
+        for call in &self.few {
+            let key = call_key(&nodes[call.index()].kind, source).expect("a call");
+            *counts.entry(String::from(key)).or_insert(0) += 1;
+        }
+        counts
+    }
+}
+
+// What a document keeps of the names of one of its trees, as it is edited: its definitions by
+// key and its footnote calls by identifier.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Tree {
+    pub(crate) index: Index,
+    pub(crate) calls: Calls,
+}
+
+impl Tree {
+    fn is_empty(&self) -> bool {
+        self.index.is_empty() && self.calls.is_empty()
+    }
+
+    // Whether the names, empty, are small enough to keep for another tree: an empty map is ready
+    // for keys as it is, its slots emptied as its keys left.
+    fn reusable(&self) -> bool {
+        self.index.keys.definitions.small()
+            && self.index.keys.footnotes.small()
+            && self.calls.counts.small()
+    }
+}
+
+// How many emptied names a document keeps for reuse.
+pub(crate) const POOLED: usize = 16;
+
+// The number of a tree of one node without names, which has no record: its root is the node.
+const ALONE: u32 = u32::MAX;
+
+// What a document keeps of one tree, by its number: its root, how many nodes it has, and its
+// names, for a detached tree that has any; the attached document's are kept apart.
+#[derive(Clone, Debug)]
+struct Record {
+    root: u32,
+    size: u32,
+    names: Option<Box<Tree>>,
+}
+
+// Which tree each node of a document's arena is in, and the names of each tree, so that finding a
+// node's tree and a lookup in it take constant time, in any tree, attached or detached.
+//
+// Each node has the number of its tree, which leads to the tree's record. The attached document
+// is tree 0. A tree of one node without names, as normalizing leaves of each node it removes, has
+// the number `ALONE` and no record. A move renumbers the nodes of whichever side of it is smaller,
+// so that it takes time linear in the smaller: a detach the subtree or the rest of its tree, and
+// an attach the subtree, or the tree it joins with the rest of the tree it leaves, found by
+// walking both in turns until one ends. Only moves into or out of the attached document renumber
+// the subtree whatever its size, as the attached document keeps its number. So the numbering
+// costs constant time a move for detaching a nest from the outside in or wrapping a tree in one
+// new container after another, and time `n log n` for taking a tree apart in any order, as each
+// node is renumbered only when its side is at most half its tree.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Trees {
+    // The number of the tree that holds each node of the arena, by the node's index.
+    numbers: Vec<u32>,
+    // The record of each tree by its number, the attached document's first, and the numbers of
+    // the records that no tree has.
+    records: Vec<Record>,
+    free: Vec<u32>,
+    // The names of the attached document.
+    attached: Tree,
+    // Names that detached trees emptied, kept for the next detached tree that needs some, so that
+    // moving a subtree with a call out of a tree and back allocates nothing. Boxed, as a record
+    // takes them as they are.
+    #[allow(clippy::vec_box)]
+    pub(crate) pool: Vec<Box<Tree>>,
+    // How many nodes moves have walked and renumbered, which tests bound.
+    #[cfg(test)]
+    pub(crate) work: usize,
+}
+
+// Keep `names`, emptied, in `pool` for reuse, when there is room and they are small.
+#[allow(clippy::vec_box)]
+fn recycle(pool: &mut Vec<Box<Tree>>, names: Option<Box<Tree>>) {
+    if let Some(mut names) = names {
+        if pool.len() < POOLED && names.reusable() {
+            names.calls.counts.names.clear();
+            names.index.keys.definitions.names.clear();
+            names.index.keys.footnotes.names.clear();
+            pool.push(names);
+        }
+    }
+}
+
+fn index_u32(index: usize) -> u32 {
+    core::convert::TryFrom::try_from(index).expect("fewer nodes than u32::MAX")
+}
+
+// Whether the subtree under `id` is a tree of one node without names, which needs no record.
+fn lone(nodes: &[Node], id: NodeId) -> bool {
+    let node = &nodes[id.index()];
+    node.first_child().is_none()
+        && !matches!(
+            node.kind,
+            EventKind::Definition { .. }
+                | EventKind::Start(Tag::FootnoteDefinition { .. })
+                | EventKind::FootnoteReference { .. }
+        )
+}
+
+// Whether the nodes under the roots `left` are no more than those under the roots `right`,
+// walking both in turns, in time linear in the fewer, and how many steps that took.
+fn no_larger(nodes: &[Node], left: &[NodeId], right: &[NodeId]) -> (bool, usize) {
+    // A walk through the subtrees under `roots`, one after another.
+    struct Walk<'r> {
+        roots: &'r [NodeId],
+        current: Option<NodeId>,
+    }
+    impl Walk<'_> {
+        fn step(&mut self, nodes: &[Node]) -> bool {
+            let Some((&root, rest)) = self.roots.split_first() else {
+                return false;
+            };
+            self.current = match self.current {
+                None => Some(root),
+                Some(id) => next_descendant(nodes, root, id),
+            };
+            if self.current.is_none() {
+                self.roots = rest;
+                return self.step(nodes);
+            }
+            true
+        }
+    }
+    let mut left = Walk {
+        roots: left,
+        current: None,
+    };
+    let mut right = Walk {
+        roots: right,
+        current: None,
+    };
+    let mut steps = 0;
+    loop {
+        steps += 1;
+        if !left.step(nodes) {
+            return (true, steps);
+        }
+        if !right.step(nodes) {
+            return (false, steps);
+        }
+    }
+}
+
+impl Trees {
+    // The trees of an arena of `len` nodes, all in the attached document, whose names are
+    // `attached`.
+    pub(crate) fn attached(len: usize, attached: Tree) -> Self {
+        Self {
+            numbers: vec![0; len],
+            records: vec![Record {
+                root: 0,
+                size: index_u32(len),
+                names: None,
+            }],
+            free: Vec::new(),
+            attached,
+            pool: Vec::new(),
+            #[cfg(test)]
+            work: 0,
+        }
+    }
+
+    // The trees of `nodes`, found by a walk of each, with the names of each, visiting each node
+    // after its parent.
+    #[cfg(any(test, feature = "serde"))]
+    pub(crate) fn of_arena(source: &str, nodes: &[Node], visit: impl FnMut(NodeId)) -> Self {
+        let mut trees = Self::default();
+        trees.number(source, nodes, visit, |_, root| Tree {
+            index: Index::of_tree(source, nodes, root),
+            calls: Calls::default(),
+        });
+        trees
+    }
+
+    // Keep the definitions of each tree, but find which tree each node is in, and the calls of
+    // each tree, again with a walk of each tree, which normalizing, which moves and removes
+    // calls and makes trees of what it removes, but moves no definition between trees, needs,
+    // visiting each node after its parent.
+    pub(crate) fn retree(&mut self, source: &str, nodes: &[Node], visit: impl FnMut(NodeId)) {
+        let mut kept = BTreeMap::new();
+        for record in core::mem::take(&mut self.records) {
+            if let Some(names) = record.names {
+                kept.insert(record.root, names);
+            }
+        }
+        let mut attached = Some(core::mem::take(&mut self.attached));
+        self.free.clear();
+        self.number(source, nodes, visit, |at, _| {
+            let mut tree = if at == 0 {
+                attached.take().unwrap_or_default()
+            } else {
+                kept.remove(&index_u32(at))
+                    .map(|tree| *tree)
+                    .unwrap_or_default()
+            };
+            tree.calls = Calls::default();
+            tree
+        });
+    }
+
+    // Number each tree of `nodes` in arena order of its root, with the names `names` gives it
+    // from the index of its root and the root, to which the calls of a walk of it are added,
+    // visiting each node after its parent.
+    fn number(
+        &mut self,
+        source: &str,
+        nodes: &[Node],
+        mut visit: impl FnMut(NodeId),
+        mut names: impl FnMut(usize, NodeId) -> Tree,
+    ) {
+        self.numbers.clear();
+        self.numbers.resize(nodes.len(), ALONE);
+        self.records.clear();
+        self.records.push(Record {
+            root: 0,
+            size: 0,
+            names: None,
+        });
+        for at in 0..nodes.len() {
+            if nodes[at].parent().is_some() {
+                continue;
+            }
+            let root = NodeId::new(at);
+            let mut tree = names(at, root);
+            if at != 0 && lone(nodes, root) && tree.is_empty() {
+                visit(root);
+                continue;
+            }
+            let number = if at == 0 { 0 } else { self.allocate(root) };
+            let mut size = 0;
+            let mut current = Some(root);
+            while let Some(id) = current {
+                self.numbers[id.index()] = number;
+                size += 1;
+                tree.calls.insert(nodes, id, source);
+                visit(id);
+                current = next_descendant(nodes, root, id);
+            }
+            self.records[number as usize].size = size;
+            self.put_names(number, tree);
+        }
+    }
+
+    // A new record, of a tree of one node whose root is `root` and which has no names yet.
+    fn allocate(&mut self, root: NodeId) -> u32 {
+        let record = Record {
+            root: index_u32(root.index()),
+            size: 1,
+            names: None,
+        };
+        if let Some(number) = self.free.pop() {
+            self.records[number as usize] = record;
+            number
+        } else {
+            self.records.push(record);
+            index_u32(self.records.len() - 1)
+        }
+    }
+
+    // Give `id`, the root of a tree of one node without a record, a record, as it is about to
+    // hold names or another node.
+    fn promote(&mut self, id: NodeId) -> u32 {
+        let number = self.numbers[id.index()];
+        if number != ALONE {
+            return number;
+        }
+        let number = self.allocate(id);
+        self.numbers[id.index()] = number;
+        number
+    }
+
+    fn release(&mut self, number: u32) {
+        let names = self.records[number as usize].names.take();
+        recycle(&mut self.pool, names);
+        self.free.push(number);
+    }
+
+    // Make `tree` the names of tree `number`, which has a record or is the attached document.
+    fn put_names(&mut self, number: u32, tree: Tree) {
+        if number == 0 {
+            self.attached = tree;
+        } else {
+            self.records[number as usize].names = (!tree.is_empty()).then(|| Box::new(tree));
+        }
+    }
+
+    // How many nodes have a tree.
+    pub(crate) fn len(&self) -> usize {
+        self.numbers.len()
+    }
+
+    // Give the next node of the arena, `id`, which an edit has just added under a parent, the
+    // tree of its parent, and count its footnote call there.
+    pub(crate) fn add(&mut self, source: &str, nodes: &[Node], id: NodeId) {
+        debug_assert_eq!(id.index(), self.numbers.len());
+        let node = &nodes[id.index()];
+        let number = self.promote(node.parent().expect("an edit adds a node under a parent"));
+        self.numbers.push(number);
+        self.records[number as usize].size += 1;
+        if matches!(node.kind, EventKind::FootnoteReference { .. }) {
+            self.names_mut(number).calls.insert(nodes, id, source);
+        }
+    }
+
+    // The root of the tree that holds `id`.
+    #[inline]
+    pub(crate) fn root(&self, id: NodeId) -> NodeId {
+        match self.numbers[id.index()] {
+            ALONE => id,
+            number => NodeId::new(self.records[number as usize].root as usize),
+        }
+    }
+
+    // Whether `id` is the root of a tree whose names are kept: as normalizing removes nodes,
+    // making each a tree of its own, it finds their trees only once it is done, and a subtree
+    // that is no tree is looked up on its own.
+    pub(crate) fn is_root(&self, id: NodeId) -> bool {
+        match self.numbers[id.index()] {
+            ALONE => true,
+            number => self.records[number as usize].root as usize == id.index(),
+        }
+    }
+
+    // Whether `id` is in the attached document.
+    #[inline]
+    pub(crate) fn is_attached(&self, id: NodeId) -> bool {
+        self.numbers[id.index()] == 0
+    }
+
+    // The names of the tree whose root is `root`, if it has any.
+    pub(crate) fn get(&self, root: NodeId) -> Option<&Tree> {
+        if !self.is_root(root) {
+            return None;
+        }
+        match self.numbers[root.index()] {
+            0 => Some(&self.attached),
+            ALONE => None,
+            number => self.records[number as usize].names.as_deref(),
+        }
+    }
+
+    // The definitions of the tree whose root is `root`, if it has any.
+    pub(crate) fn index(&self, root: NodeId) -> Option<&Index> {
+        self.get(root).map(|tree| &tree.index)
+    }
+
+    // Change the names of the tree whose root is `root` with `change`.
+    pub(crate) fn edit<R>(&mut self, root: NodeId, change: impl FnOnce(&mut Tree) -> R) -> R {
+        debug_assert!(self.is_root(root), "only a tree has names");
+        let number = self.numbers[root.index()];
+        if number == 0 {
+            return change(&mut self.attached);
+        }
+        let number = self.promote(root);
+        let result = change(self.names_mut(number));
+        self.prune(number);
+        result
+    }
+
+    // The names of tree `number`, which has a record or is the attached document, made empty
+    // when it has none, to be pruned with `prune`.
+    fn names_mut(&mut self, number: u32) -> &mut Tree {
+        if number == 0 {
+            &mut self.attached
+        } else {
+            let pool = &mut self.pool;
+            self.records[number as usize]
+                .names
+                .get_or_insert_with(|| pool.pop().unwrap_or_default())
+        }
+    }
+
+    // Keep no names for tree `number` when it has none.
+    fn prune(&mut self, number: u32) {
+        if number != 0 && number != ALONE {
+            let names = &mut self.records[number as usize].names;
+            if names.as_ref().is_some_and(|names| names.is_empty()) {
+                recycle(&mut self.pool, names.take());
+            }
+        }
+    }
+
+    // Give each node of the subtree under `root`, which is not linked to the rest of tree `from`,
+    // the number `to`, and move its names there, in one walk of it and, when it holds a
+    // definition, one of its containers of blocks; how many nodes it has.
+    fn renumber(&mut self, source: &str, nodes: &[Node], root: NodeId, from: u32, to: u32) -> u32 {
+        let mut size = 0;
+        let mut defines = false;
+        let mut current = Some(root);
+        while let Some(id) = current {
+            self.numbers[id.index()] = to;
+            size += 1;
+            let kind = &nodes[id.index()].kind;
+            match kind {
+                EventKind::FootnoteReference { .. } => {
+                    self.names_mut(from).calls.remove(nodes, id, source);
+                    self.names_mut(to).calls.insert(nodes, id, source);
+                }
+                EventKind::Definition { .. } | EventKind::Start(Tag::FootnoteDefinition { .. }) => {
+                    defines = true;
+                }
+                _ => {}
+            }
+            current = next_descendant(nodes, root, id);
+        }
+        if defines {
+            // In the order the definitions end, which keeps the copies of a key in order.
+            let mut scratch = Scratch::default();
+            each_definition(nodes, root, |id| {
+                self.names_mut(from)
+                    .index
+                    .remove_key(source, nodes, id, &mut scratch.key);
+                self.names_mut(to)
+                    .index
+                    .add(source, nodes, id, &mut scratch);
+            });
+        }
+        self.prune(from);
+        self.prune(to);
+        self.count(size as usize);
+        size
+    }
+
+    // Whether the subtree under `left` is no larger than the subtrees under `right`, counting the
+    // steps for tests.
+    fn no_larger(&mut self, nodes: &[Node], left: NodeId, right: &[NodeId]) -> bool {
+        let (smaller, steps) = no_larger(nodes, &[left], right);
+        self.count(steps);
+        smaller
+    }
+
+    // Count `steps` nodes walked or renumbered, for tests to bound.
+    #[cfg(test)]
+    fn count(&mut self, steps: usize) {
+        self.work += steps;
+    }
+
+    #[cfg(not(test))]
+    #[allow(clippy::unused_self)]
+    fn count(&mut self, _: usize) {}
+
+    // Make the subtree under `root`, which has just left tree `from`, a tree of its own.
+    fn split_off(&mut self, source: &str, nodes: &[Node], root: NodeId, from: u32) {
+        let to = if lone(nodes, root) {
+            ALONE
+        } else {
+            self.allocate(root)
+        };
+        let size = self.renumber(source, nodes, root, from, to);
+        if to != ALONE {
+            self.records[to as usize].size = size;
+        }
+        self.records[from as usize].size -= size;
+    }
+
+    // Make the subtree under `id`, which has just been detached, a tree of its own, renumbering
+    // it or the rest of the tree it was in, whichever is smaller, unless it was attached.
+    pub(crate) fn detached(&mut self, source: &str, nodes: &[Node], id: NodeId) {
+        let from = self.numbers[id.index()];
+        if from != 0 {
+            let rest = NodeId::new(self.records[from as usize].root as usize);
+            if !self.no_larger(nodes, id, &[rest]) {
+                self.split_off(source, nodes, rest, from);
+                self.records[from as usize].root = index_u32(id.index());
+                // The subtree keeps its index, in which a footnote definition at its root, now
+                // the root of the tree, binds its identifier.
+                if matches!(
+                    nodes[id.index()].kind,
+                    EventKind::Start(Tag::FootnoteDefinition { .. })
+                ) {
+                    self.names_mut(from).index.root_first(source, nodes, id);
+                }
+                return;
+            }
+        }
+        self.split_off(source, nodes, id, from);
+    }
+
+    // Put the subtree under `id`, which has just been unlinked from its parent, if it had one,
+    // in the tree of `parent`, under which it is about to be linked, renumbering it, or the tree
+    // of `parent` with the rest of the tree it leaves, whichever is smaller, unless either is the
+    // attached document.
+    pub(crate) fn attaching(&mut self, source: &str, nodes: &[Node], id: NodeId, parent: NodeId) {
+        let from = self.numbers[id.index()];
+        if from != ALONE && from == self.numbers[parent.index()] {
+            return;
+        }
+        let to = self.promote(parent);
+        if from != 0 && to != 0 && from != ALONE {
+            let root = NodeId::new(self.records[from as usize].root as usize);
+            let target = NodeId::new(self.records[to as usize].root as usize);
+            let rest = (root != id).then_some(root);
+            // A whole tree's size is kept, and only a part of one needs walking.
+            let larger = match rest {
+                None => self.records[from as usize].size > self.records[to as usize].size,
+                Some(rest) => !self.no_larger(nodes, id, &[target, rest]),
+            };
+            if larger {
+                // The subtree keeps its number, which the tree it joins takes.
+                if let Some(rest) = rest {
+                    self.split_off(source, nodes, rest, from);
+                }
+                let size = self.renumber(source, nodes, target, to, from);
+                let record = &mut self.records[from as usize];
+                record.root = index_u32(target.index());
+                record.size += size;
+                self.release(to);
+                return;
+            }
+        }
+        let size = self.renumber(source, nodes, id, from, to);
+        self.records[to as usize].size += size;
+        if from != ALONE {
+            self.records[from as usize].size -= size;
+            if self.records[from as usize].size == 0 {
+                self.release(from);
+            }
+        }
+    }
+
+    // Each node's tree, each tree's size and names, and the records no tree has, against those
+    // found again, for tests.
+    #[cfg(test)]
+    pub(crate) fn assert_matches(&self, source: &str, nodes: &[Node], context: &str) {
+        let found = Self::of_arena(source, nodes, |_| {});
+        let roots = |trees: &Self| -> Vec<NodeId> {
+            (0..nodes.len())
+                .map(|at| trees.root(NodeId::new(at)))
+                .collect()
+        };
+        assert_eq!(roots(self), roots(&found), "{context}: roots");
+        let names = |trees: &Self| {
+            let mut names = BTreeMap::new();
+            for (at, node) in nodes.iter().enumerate() {
+                let root = NodeId::new(at);
+                if node.parent().is_none() {
+                    if let Some(tree) = trees.get(root) {
+                        names.insert(at, (tree.index.entries(), tree.calls.counts(nodes, source)));
+                    }
+                }
+            }
+            names
+        };
+        assert_eq!(names(self), names(&found), "{context}: names");
+        let free: alloc::collections::BTreeSet<u32> = self.free.iter().copied().collect();
+        assert_eq!(free.len(), self.free.len(), "{context}: free once");
+        for (number, record) in self.records.iter().enumerate() {
+            let number = index_u32(number);
+            if free.contains(&number) {
+                assert!(
+                    record.names.is_none(),
+                    "{}: a free record has no names",
+                    context
+                );
+                continue;
+            }
+            let root = record.root as usize;
+            assert_eq!(
+                self.numbers[root], number,
+                "{context}: record {number}'s root"
+            );
+            assert!(
+                nodes[root].parent().is_none(),
+                "{}: record {}'s root",
+                context,
+                number
+            );
+            let mut size = 0;
+            let mut current = Some(NodeId::new(root));
+            while let Some(id) = current {
+                size += 1;
+                current = next_descendant(nodes, NodeId::new(root), id);
+            }
+            assert_eq!(
+                record.size as usize, size,
+                "{context}: record {number}'s size"
+            );
+        }
+        for (at, &number) in self.numbers.iter().enumerate() {
+            if number == ALONE {
+                assert!(
+                    lone(nodes, NodeId::new(at)),
+                    "{}: node {} alone",
+                    context,
+                    at
+                );
+                assert!(
+                    nodes[at].parent().is_none(),
+                    "{}: node {} alone",
+                    context,
+                    at
+                );
+            }
+        }
     }
 }
 
@@ -860,32 +1537,33 @@ pub(crate) fn kind_key(kind: &EventKind<'_>, source: &str) -> (bool, String) {
     (footnote, String::from(key))
 }
 
-// The document a lookup reads: its source, nodes, the index of its attached definitions and its
-// root.
+// The document a lookup reads: its source, nodes, the names of each of its trees and its root.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Context<'d> {
     pub(crate) source: &'d str,
     pub(crate) nodes: &'d [Node],
-    pub(crate) index: &'d Index,
+    pub(crate) trees: &'d Trees,
     pub(crate) root: NodeId,
 }
 
-// Where the references of one tree look their bindings up, which owns nothing of the document.
+// Where the references of one tree, or of a subtree on its own, look their bindings up, which
+// owns nothing of the document.
 #[derive(Clone, Debug)]
 pub(crate) enum Lookup {
-    // The attached document, through its index.
-    Attached,
-    // A detached tree, or a subtree, through a table of it.
-    Tree(Box<Table>),
+    // A tree, attached or detached, by its root, through the index the document keeps of it.
+    Tree(NodeId),
+    // A subtree whose own bindings are wanted, through a table of it.
+    Subtree(Box<Table>),
 }
 
 impl Lookup {
-    // The lookup of the tree whose root is `tree`.
-    pub(crate) fn new(cx: Context<'_>, tree: NodeId) -> Self {
-        if tree == cx.root {
-            Self::Attached
+    // The lookup of the tree whose root is `root`, at once, or of the subtree under `root` when
+    // it is not the root of a tree, in time linear in the subtree.
+    pub(crate) fn new(cx: Context<'_>, root: NodeId) -> Self {
+        if cx.trees.is_root(root) {
+            Self::Tree(root)
         } else {
-            Self::Tree(Box::new(Table::new(cx.source, cx.nodes, tree)))
+            Self::Subtree(Box::new(Table::new(cx.source, cx.nodes, root)))
         }
     }
 
@@ -897,8 +1575,8 @@ impl Lookup {
         scratch: &mut Scratch,
     ) -> Option<NodeId> {
         match self {
-            Self::Tree(table) => table.get(label, footnote, scratch),
-            Self::Attached => cx.index.get(label, footnote, scratch),
+            Self::Tree(root) => cx.trees.index(*root)?.get(label, footnote, scratch),
+            Self::Subtree(table) => table.get(label, footnote, scratch),
         }
     }
 

@@ -17,6 +17,7 @@ use base_markdown::{
     ParseOptions,
 };
 use std::hint::black_box;
+use std::time::Duration;
 use support::linear::{assert_against_control, assert_linear, timed};
 
 fn parse(source: &str) -> Document {
@@ -945,25 +946,51 @@ fn detaching_a_nest_of_block_quotes_outside_in_is_linear() {
     });
 }
 
-/// Moving a subtree within the attached document checks its definitions for copies by a walk of
-/// the containers of blocks in it, so wrapping an attached nest of block quotes in one new block
-/// quote after another walks the whole nest each time.
+/// Wrap the nest of `count` block quotes of `document`, attached, in one new block quote after
+/// another, timed.
+fn wrap_attached_quotes(mut document: Document, quotes: &[NodeId], count: usize) -> Duration {
+    let root = document.root();
+    let mut tree = quotes[0];
+    timed(|| {
+        for _ in 0..count {
+            let wrapper = document
+                .append_child(root, EventKind::Start(Tag::BlockQuote))
+                .unwrap();
+            document.attach(wrapper, tree, None).unwrap();
+            tree = wrapper;
+        }
+    })
+}
+
+/// Moving a subtree within a tree that holds no copy of a definition checks nothing below it,
+/// as its index says it has none (#357).
 #[test]
-#[ignore = "#357: moving a subtree within the attached document walks its blocks for copies"]
 fn wrapping_an_attached_nest_of_block_quotes_is_linear() {
     assert_linear("wrap an attached nest of block quotes", 1 << 7, |count| {
-        let (mut document, quotes) = quote_nest(count);
-        let root = document.root();
-        let mut tree = quotes[0];
-        timed(|| {
-            for _ in 0..count {
-                let wrapper = document
-                    .append_child(root, EventKind::Start(Tag::BlockQuote))
-                    .unwrap();
-                document.attach(wrapper, tree, None).unwrap();
-                tree = wrapper;
-            }
-        })
+        let (document, quotes) = quote_nest(count);
+        wrap_attached_quotes(document, &quotes, count)
+    });
+}
+
+/// In a tree that holds a copy, each definition moved is checked for one, by a walk of the
+/// containers of blocks moved, so wrapping a nest again and again walks it each time.
+#[test]
+#[ignore = "#357: moving a subtree within a tree that holds copies walks its blocks for them"]
+fn wrapping_an_attached_nest_of_block_quotes_beside_a_copy_is_linear() {
+    assert_linear("wrap an attached nest beside a copy", 1 << 7, |count| {
+        let (nest, _) = quote_nest(count);
+        let source = String::from("[c]: /1\n\n[c]: /2\n\n") + nest.source();
+        let document = parse(&source);
+        let quotes: Vec<NodeId> = document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::BlockQuote)
+                )
+            })
+            .collect();
+        wrap_attached_quotes(document, &quotes, count)
     });
 }
 
@@ -1099,6 +1126,112 @@ fn editing_deep_in_phrasing_is_linear() {
             }
         })
     });
+}
+
+/// A detached nest of `depth` emphasis nodes, each holding text, a footnote call and the next, in
+/// a paragraph, so that each tree a move makes has names to move too; and the emphasis nodes,
+/// outermost first. Phrasing, as detaching a container of blocks refreshes the paragraphs in it
+/// (`refresh_context`), which a nest of block quotes would time instead.
+fn detached_nest(depth: usize) -> (Document, Vec<NodeId>) {
+    use base_markdown::stream::Text;
+    let mut document = parse("p\n\n[^N]: n\n");
+    let paragraph = document.children(document.root()).next().unwrap();
+    let mut parent = paragraph;
+    let mut nest = Vec::new();
+    for _ in 0..depth {
+        let emphasis = document
+            .append_child(parent, EventKind::Start(Tag::Emphasis))
+            .unwrap();
+        document
+            .append_child(emphasis, EventKind::Text(Text::Literal("a ")))
+            .unwrap();
+        document
+            .append_child(
+                emphasis,
+                EventKind::FootnoteReference {
+                    identifier: Text::Literal("N"),
+                    label: None,
+                },
+            )
+            .unwrap();
+        nest.push(emphasis);
+        parent = emphasis;
+    }
+    document.detach(nest[0]).unwrap();
+    (document, nest)
+}
+
+// Moves between detached trees renumber the smaller side of each move.
+#[test]
+fn detaching_a_detached_nest_outside_in_is_linear() {
+    // Each detach leaves one emphasis's own nodes behind, which are renumbered, not the nest
+    // below.
+    assert_linear("detach a detached nest outside in", 1 << 8, |depth| {
+        let (mut document, nest) = detached_nest(depth);
+        timed(|| {
+            for &emphasis in &nest[1..] {
+                document.detach(emphasis).unwrap();
+            }
+        })
+    });
+}
+
+#[test]
+fn extracting_children_down_a_detached_nest_is_linear() {
+    assert_linear("extract_children down a detached nest", 1 << 8, |depth| {
+        let (mut document, nest) = detached_nest(depth);
+        timed(|| {
+            for &emphasis in &nest {
+                document.extract_children(emphasis).unwrap();
+            }
+        })
+    });
+}
+
+#[test]
+fn wrapping_a_detached_tree_again_and_again_is_linear() {
+    // Each new container joins the tree it wraps, which keeps its number.
+    assert_linear("wrap a detached tree again and again", 1 << 8, |count| {
+        let (mut document, nest) = detached_nest(count);
+        let paragraph = document.children(document.root()).next().unwrap();
+        let mut tree = nest[0];
+        timed(|| {
+            for _ in 0..count {
+                let wrapper = document
+                    .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+                    .unwrap();
+                document.detach(wrapper).unwrap();
+                document.attach(wrapper, tree, None).unwrap();
+                tree = wrapper;
+            }
+        })
+    });
+}
+
+#[test]
+fn taking_a_detached_tree_apart_in_a_random_order_takes_n_log_n() {
+    // Each node is renumbered only when it ends in a tree at most half as large, so taking a
+    // tree apart in any order takes time `n log n`, which grows at most about 11 times here.
+    assert_linear(
+        "take a detached tree apart in a random order",
+        1 << 8,
+        |depth| {
+            let (mut document, nest) = detached_nest(depth);
+            let mut ids: Vec<NodeId> = document.descendants(nest[0]).skip(1).collect();
+            let mut state = 0x9E37_79B9_u64;
+            for at in (1..ids.len()).rev() {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                ids.swap(at, (state % (at as u64 + 1)) as usize);
+            }
+            timed(|| {
+                for &id in &ids {
+                    document.detach(id).unwrap();
+                }
+            })
+        },
+    );
 }
 
 #[test]
