@@ -786,7 +786,6 @@ fn attaching_deep_in_block_containers_is_linear() {
 }
 
 #[test]
-#[ignore = "#326: an unsettled document is walked for unbound calls on each copy of a footnote definition"]
 fn replacing_sections_with_footnotes_is_linear() {
     let replacement = parse("# r\n\nc[^z]\n\n[^z]: w\n");
     assert_linear("replace", 1 << 7, |count| {
@@ -796,6 +795,69 @@ fn replacing_sections_with_footnotes_is_linear() {
             for _ in 0..count {
                 document
                     .replace_heading_section(root, 0, &replacement, true, false)
+                    .unwrap();
+            }
+        })
+    });
+    // Whether the document is settled does not matter: after an edit that changes no binding,
+    // and after a replacement that leaves a call outside the section without its definition,
+    // each copied definition is looked up among the calls by identifier, not walked for.
+    assert_linear("replace after an unrelated edit", 1 << 7, |count| {
+        let mut document = parse(&"# a\n\nb\n\n".repeat(count));
+        let root = document.root();
+        let paragraph = children(&document, root, paragraph)[0];
+        document.detach(paragraph).unwrap();
+        timed(|| {
+            for _ in 0..count {
+                document
+                    .replace_heading_section(root, 0, &replacement, true, false)
+                    .unwrap();
+            }
+        })
+    });
+    assert_linear("replace after a call loses its binding", 1 << 7, |count| {
+        let mut document = parse(
+            &("x[^gone]\n\n# a\n\nb\n\n[^gone]: g\n\n".to_owned() + &"# a\n\nb\n\n".repeat(count)),
+        );
+        let root = document.root();
+        let heading = document
+            .children(root)
+            .position(|id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Heading(_))
+                )
+            })
+            .unwrap();
+        timed(|| {
+            for _ in 0..count {
+                document
+                    .replace_heading_section(root, heading, &replacement, true, false)
+                    .unwrap();
+            }
+        })
+    });
+}
+
+#[cfg(feature = "serde")]
+#[test]
+fn inserting_footnotes_into_a_deserialized_document_is_linear() {
+    let source = parse("c[^z]\n\n[^z]: w\n");
+    assert_linear("insert", 1 << 7, |count| {
+        let json = serde_json::to_string(&parse(&"# a\n\nb\n\n".repeat(count))).unwrap();
+        // A deserialized document is not settled.
+        let mut document: Document = serde_json::from_str(&json).unwrap();
+        let root = document.root();
+        timed(|| {
+            for _ in 0..count {
+                document
+                    .insert_from(
+                        root,
+                        None,
+                        &source,
+                        source.children(source.root()),
+                        &base_markdown::InsertOptions::default(),
+                    )
                     .unwrap();
             }
         })

@@ -7,8 +7,8 @@ mod support;
 
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    to_markdown, CompileOptions, Document, FootnotePolicy, HeadingOptions, InsertOptions, NodeId,
-    ParseOptions,
+    to_markdown, to_markdown_node, CompileOptions, Document, FootnotePolicy, HeadingOptions,
+    InsertOptions, NodeId, ParseOptions,
 };
 use support::fixture::canonical;
 use support::linear::timed;
@@ -510,6 +510,64 @@ fn replacing_a_section_relabels_and_drops_definitions() {
         "# A\n\nNew.[^n] [^m-2]\n\n[^n]: New.\n\n[^m-2]: Clash.\n\n# B\n\n[^m]\n\n[^m]: Keep.\n"
     );
     check(&document, "replace");
+}
+
+// Replacing a section leaves the references outside it bound when what it defined is still
+// bound, and makes text, on normalizing, of those whose definition left with it, a link reference
+// definition, which is never copied, or a footnote definition that no copy replaces, and of those
+// in the replaced section that its own definitions bound.
+#[test]
+fn replacing_a_section_unbinds_what_its_definitions_bound() {
+    // The text of the document once its first section is replaced, and its Markdown once
+    // normalized, after which the replaced section's call is text.
+    let replaced = |source: &str, replacement: &str| {
+        let mut document = parse(source);
+        let root = document.root();
+        let heading = document
+            .children(root)
+            .position(|id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Heading(1))
+                )
+            })
+            .unwrap();
+        let old = document.children(root).nth(heading + 2).unwrap();
+        assert!(document
+            .replace_heading_section(root, heading, &parse(replacement), true, false)
+            .unwrap());
+        let text = document.text_content(root);
+        document.normalize();
+        // The section's call is in a detached tree of its own, without its definition.
+        assert!(document.descendants(old).all(|id| !matches!(
+            document.node(id).unwrap().kind,
+            EventKind::FootnoteReference { .. }
+        )));
+        (text, to_markdown(&document).unwrap())
+    };
+    let replacement = "# A\n\nNew.[^n]\n\n[^n]: New.\n";
+    // The copy takes `n`, but `r` and `f` are bound no more.
+    assert_eq!(
+        replaced(
+            "[r] [^n] [^f]\n\n# A\n\nOld.[^n]\n\n[r]: /a\n\n[^n]: Old.\n\n[^f]: F.\n\n# B\n\nb [^f]\n",
+            replacement
+        ),
+        (
+            "[r]  [^f]ANew.New.Bb [^f]".to_owned(),
+            "\\[r] [^n] \\[^f]\n\n# A\n\nNew.[^n]\n\n[^n]: New.\n\n# B\n\nb \\[^f]\n".to_owned()
+        )
+    );
+    // The copy takes `n`, so every reference outside the section stays bound.
+    assert_eq!(
+        replaced(
+            "[^n]\n\n# A\n\nOld.[^n]\n\n[^n]: Old.\n\n# B\n\nb\n",
+            replacement
+        ),
+        (
+            "ANew.New.Bb".to_owned(),
+            "[^n]\n\n# A\n\nNew.[^n]\n\n[^n]: New.\n\n# B\n\nb\n".to_owned()
+        )
+    );
 }
 
 /// Many inserts of a document with footnotes into one document, each after the last, take time
@@ -1176,6 +1234,60 @@ fn copied_definitions_capture_no_unbound_call() {
     assert_eq!(
         to_markdown(&document).unwrap(),
         "# s\n\nTheirs[^y]\n\n[^y]: Theirs.\n\n# t\n\nAfter[^y]\n"
+    );
+    // A call after the section bound by a copy of the definition the section held stays bound
+    // to it, so the copied definition is relabelled.
+    let mut document = parse("# s\n\nMine[^y]\n\n[^y]: Mine.\n\n# t\n\nAfter[^y]\n\n[^y]: Copy.\n");
+    let root = document.root();
+    assert!(document
+        .replace_heading_section(root, 0, &replacement, true, false)
+        .unwrap());
+    assert_eq!(
+        to_markdown(&document).unwrap(),
+        "# s\n\nTheirs[^y-2]\n\n[^y-2]: Theirs.\n\n# t\n\nAfter[^y]\n\n[^y]: Copy.\n"
+    );
+    // A call that nothing binds is counted out of the section as well as in it, so the one after
+    // the section still clashes.
+    let mut document = target("# s\n\nMine[^y]\n\n# t\n\nAfter[^y]\n\n[^y]: Gone.\n", "Y");
+    let root = document.root();
+    assert!(document
+        .replace_heading_section(root, 0, &replacement, true, false)
+        .unwrap());
+    assert_eq!(
+        to_markdown(&document).unwrap(),
+        "# s\n\nTheirs[^y-2]\n\n[^y-2]: Theirs.\n\n# t\n\nAfter[^y]\n"
+    );
+    // A reference to a link reference definition of the same name is not a footnote call.
+    let mut document = parse("# s\n\nMine\n\n# t\n\nAfter [y]\n");
+    let root = document.root();
+    assert!(document
+        .replace_heading_section(root, 0, &replacement, true, false)
+        .unwrap());
+    assert_eq!(
+        to_markdown(&document).unwrap(),
+        "# s\n\nTheirs[^y]\n\n[^y]: Theirs.\n\n# t\n\nAfter \\[y]\n"
+    );
+    // A detached tree, which the document does not count the calls of, is walked for those that
+    // nothing binds there, such as a call whose definition stayed attached.
+    let mut document = parse("> Mine[^y]\n\n[^y]: Mine.\n");
+    let quote = find(&document, |kind| {
+        matches!(kind, EventKind::Start(Tag::BlockQuote))
+    });
+    document.detach(quote).unwrap();
+    let last = document.children(quote).last();
+    let source = parse("Theirs[^y]\n\n[^y]: Theirs.\n");
+    document
+        .insert_from(
+            quote,
+            last,
+            &source,
+            source.children(source.root()),
+            &InsertOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(
+        to_markdown_node(&document, quote, &base_markdown::MarkdownOptions::default()).unwrap(),
+        "> Mine[^y]\n>\n> Theirs[^y-2]\n>\n> [^y-2]: Theirs.\n"
     );
 }
 

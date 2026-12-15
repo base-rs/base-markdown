@@ -68,9 +68,10 @@ impl Entry {
 // so that no set of keys, such as one whose hashes collide, makes a lookup or an insertion take
 // more than time logarithmic in the keys: the hash has no seed, which this crate has no source
 // of, so the bound rests on the overflow alone. The keys are kept in one string, so filing one
-// allocates nothing, but now and then to grow.
-#[derive(Clone, Debug, Default)]
-struct KeyMap {
+// allocates nothing, but now and then to grow. Each key has a value, an entry of definitions or a
+// count of calls.
+#[derive(Clone, Debug)]
+struct KeyMap<V = Entry> {
     // `GROUP` slots a group, a power of two of groups, or none, each slot the index of an entry
     // in `entries` or `EMPTY`, with the low bits of its key's hash, so that a lookup reads only
     // the entries whose bits match.
@@ -78,7 +79,7 @@ struct KeyMap {
     // Whether each group has had a key go to the overflow since the slots were last made, so
     // that a lookup in any other reads the overflow only when the group is full.
     overflowed: Vec<bool>,
-    entries: Vec<Filed>,
+    entries: Vec<Filed<V>>,
     // The entries of keys whose group was full when they were filed, by key.
     overflow: BTreeMap<String, u32>,
     // The keys of `entries`, one after another, with those of removed entries until compacted.
@@ -87,12 +88,25 @@ struct KeyMap {
     live: usize,
 }
 
+impl<V> Default for KeyMap<V> {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            overflowed: Vec::new(),
+            entries: Vec::new(),
+            overflow: BTreeMap::new(),
+            names: String::new(),
+            live: 0,
+        }
+    }
+}
+
 // An entry with its key's hash and where its key is in the names.
 #[derive(Clone, Debug)]
-struct Filed {
+struct Filed<V> {
     hash: u64,
     name: core::ops::Range<usize>,
-    entry: Entry,
+    entry: V,
 }
 
 // How many slots a group has.
@@ -131,7 +145,7 @@ enum Place {
     Overflow,
 }
 
-impl KeyMap {
+impl<V> KeyMap<V> {
     // The index of the group of `hash`, picked by its high bits, which every bit of the key
     // reaches.
     fn group_index(&self, hash: u64) -> usize {
@@ -151,7 +165,7 @@ impl KeyMap {
         group * GROUP..(group + 1) * GROUP
     }
 
-    fn name(&self, filed: &Filed) -> &str {
+    fn name(&self, filed: &Filed<V>) -> &str {
         &self.names[filed.name.clone()]
     }
 
@@ -180,26 +194,26 @@ impl KeyMap {
             .map(|&at| (Place::Overflow, at as usize))
     }
 
-    fn get(&self, key: &str) -> Option<&Entry> {
+    fn get(&self, key: &str) -> Option<&V> {
         let (_, at) = self.find(hash_key(key), key)?;
         Some(&self.entries[at].entry)
     }
 
     // The entry of `key`, which is filed.
-    fn entry_mut(&mut self, key: &str) -> &mut Entry {
+    fn entry_mut(&mut self, key: &str) -> &mut V {
         let (_, at) = self
             .find(hash_key(key), key)
             .expect("an indexed node is in the entry of its key");
         &mut self.entries[at].entry
     }
 
-    // The entry of `key`, or `None` once a new entry of `id` alone is filed under it.
-    fn get_or_file(&mut self, key: &str, id: NodeId) -> Option<&mut Entry> {
-        self.get_or_file_hashed(hash_key(key), key, id)
+    // The entry of `key`, or `None` once `entry` is filed under it.
+    fn get_or_file(&mut self, key: &str, entry: V) -> Option<&mut V> {
+        self.get_or_file_hashed(hash_key(key), key, entry)
     }
 
     // [`KeyMap::get_or_file`] of a key whose hash is `hash`.
-    fn get_or_file_hashed(&mut self, hash: u64, key: &str, id: NodeId) -> Option<&mut Entry> {
+    fn get_or_file_hashed(&mut self, hash: u64, key: &str, entry: V) -> Option<&mut V> {
         if let Some((_, at)) = self.find(hash, key) {
             return Some(&mut self.entries[at].entry);
         }
@@ -213,10 +227,7 @@ impl KeyMap {
         self.entries.push(Filed {
             hash,
             name: start..self.names.len(),
-            entry: Entry {
-                first: id,
-                more: VecDeque::new(),
-            },
+            entry,
         });
         self.place(at);
         None
@@ -312,11 +323,11 @@ impl KeyMap {
         }
     }
 
-    fn values(&self) -> impl Iterator<Item = &Entry> {
+    fn values(&self) -> impl Iterator<Item = &V> {
         self.entries.iter().map(|filed| &filed.entry)
     }
 
-    fn values_mut(&mut self) -> impl Iterator<Item = &mut Entry> {
+    fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
         self.entries.iter_mut().map(|filed| &mut filed.entry)
     }
 }
@@ -445,7 +456,11 @@ impl Keys {
         scratch: &mut Scratch,
     ) -> bool {
         let (footnote, key) = indexed_key(source, nodes, id, &mut scratch.key);
-        match self.map_mut(footnote).get_or_file(key, id) {
+        let entry = Entry {
+            first: id,
+            more: VecDeque::new(),
+        };
+        match self.map_mut(footnote).get_or_file(key, entry) {
             Some(entry) => {
                 if all {
                     entry.more.push_back(id);
@@ -735,6 +750,84 @@ impl Index {
     }
 }
 
+// The footnote calls of the attached document, counted by identifier, which a document keeps as
+// it is edited, beside its index of definitions, so that finding whether a call names an
+// identifier takes the time of a lookup there, not a walk of the document. Each key is filed as
+// a key of footnote definitions is.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Calls {
+    counts: KeyMap<usize>,
+}
+
+// The identifier that `kind` calls, if it is a footnote call.
+#[inline]
+pub(crate) fn call_key<'v>(kind: &'v EventKind<'_>, source: &'v str) -> Option<&'v str> {
+    match kind {
+        EventKind::FootnoteReference { identifier, .. } => Some(text(identifier, source)),
+        _ => None,
+    }
+}
+
+impl Calls {
+    // The calls of the tree under `root`, the attached document, found by a walk of it.
+    #[cfg(test)]
+    pub(crate) fn of_tree(source: &str, nodes: &[Node], root: NodeId) -> Self {
+        let mut calls = Self::default();
+        let mut current = Some(root);
+        while let Some(id) = current {
+            calls.insert(&nodes[id.index()].kind, source);
+            current = next_descendant(nodes, root, id);
+        }
+        calls
+    }
+
+    // Count `kind`, which has just been attached, if it is a call. Most nodes are not, so this
+    // is inlined into the walks that pass every node.
+    #[inline]
+    pub(crate) fn insert(&mut self, kind: &EventKind<'_>, source: &str) {
+        if let Some(key) = call_key(kind, source) {
+            self.add(key);
+        }
+    }
+
+    // Count `kind` no more, which is about to be detached or changed, if it is a call.
+    #[inline]
+    pub(crate) fn remove(&mut self, kind: &EventKind<'_>, source: &str) {
+        if let Some(key) = call_key(kind, source) {
+            self.take(key);
+        }
+    }
+
+    fn add(&mut self, key: &str) {
+        if let Some(count) = self.counts.get_or_file(key, 1) {
+            *count += 1;
+        }
+    }
+
+    fn take(&mut self, key: &str) {
+        let count = self.counts.entry_mut(key);
+        *count -= 1;
+        if *count == 0 {
+            self.counts.remove(key);
+        }
+    }
+
+    // How many calls of identifier `key` the attached document has.
+    pub(crate) fn count(&self, key: &str) -> usize {
+        self.counts.get(key).copied().unwrap_or(0)
+    }
+
+    // Each identifier with its count, in order, for tests to compare.
+    #[cfg(test)]
+    pub(crate) fn counts(&self) -> BTreeMap<String, usize> {
+        self.counts
+            .entries
+            .iter()
+            .map(|filed| (String::from(self.counts.name(filed)), filed.entry))
+            .collect()
+    }
+}
+
 // The definitions and footnote definitions of the tree under `root`, in document order.
 pub(crate) fn definitions(nodes: &[Node], root: NodeId) -> Vec<NodeId> {
     let mut ids = Vec::new();
@@ -1005,8 +1098,16 @@ fn push_label(output: &mut String, label: &str) {
 #[cfg(test)]
 mod tests {
     extern crate std;
-    use super::{hash_key, KeyMap, NodeId, GROUP};
-    use alloc::{format, string::String, vec::Vec};
+    use super::{hash_key, Entry, KeyMap, NodeId, GROUP};
+    use alloc::{collections::VecDeque, format, string::String, vec::Vec};
+
+    // An entry of `id` alone.
+    fn entry(id: NodeId) -> Entry {
+        Entry {
+            first: id,
+            more: VecDeque::new(),
+        }
+    }
 
     // Filing `count` keys, each with the hash `hash` gives it, and finding each.
     fn file_and_find(count: usize, hash: impl Fn(&str) -> u64) -> KeyMap {
@@ -1014,12 +1115,12 @@ mod tests {
         let keys: Vec<String> = (0..count).map(|index| format!("k{index}")).collect();
         for (index, key) in keys.iter().enumerate() {
             assert!(map
-                .get_or_file_hashed(hash(key), key, NodeId::new(index))
+                .get_or_file_hashed(hash(key), key, entry(NodeId::new(index)))
                 .is_none());
         }
         for (index, key) in keys.iter().enumerate() {
-            let entry = map.get_or_file_hashed(hash(key), key, NodeId::new(0));
-            assert_eq!(entry.map(|entry| entry.first), Some(NodeId::new(index)));
+            let found = map.get_or_file_hashed(hash(key), key, entry(NodeId::new(0)));
+            assert_eq!(found.map(|found| found.first), Some(NodeId::new(index)));
         }
         map
     }
@@ -1061,7 +1162,7 @@ mod tests {
         for index in [16, 18] {
             let key = format!("k{index}");
             assert!(map
-                .get_or_file_hashed(hash(&key), &key, NodeId::new(index))
+                .get_or_file_hashed(hash(&key), &key, entry(NodeId::new(index)))
                 .is_none());
         }
         assert!(map.overflowed[0]);
@@ -1074,10 +1175,10 @@ mod tests {
     #[test]
     fn removed_names_are_compacted() {
         let mut map = KeyMap::default();
-        assert!(map.get_or_file("kept", NodeId::new(0)).is_none());
+        assert!(map.get_or_file("kept", entry(NodeId::new(0))).is_none());
         for index in 0..10_000 {
             let key = format!("k{index}");
-            assert!(map.get_or_file(&key, NodeId::new(index)).is_none());
+            assert!(map.get_or_file(&key, entry(NodeId::new(index))).is_none());
             map.remove(&key);
             assert!(map.names.len() <= 2 * map.live + 64 + key.len());
         }

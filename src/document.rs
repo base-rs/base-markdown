@@ -18,6 +18,8 @@ use alloc::{
 };
 use core::{num::NonZeroUsize, ops::Range};
 
+#[cfg(test)]
+mod call_tests;
 mod insert;
 pub use insert::{FootnotePolicy, InsertOptions, Inserted};
 
@@ -247,6 +249,7 @@ impl AstBuilder {
             syntax: BTreeMap::new(),
             append_hint: None,
             index: crate::bindings::Index::default(),
+            calls: crate::bindings::Calls::default(),
             settled: false,
             attached: Vec::new(),
             options: self.options,
@@ -279,6 +282,10 @@ impl AstBuilder {
         }
         document.index = crate::bindings::Index::new(source, &document.nodes, &self.definitions);
         document.attached = attached_nodes(&document.nodes, document.root());
+        // A built document is one tree, all attached, whose calls are among its names.
+        for &index in &names {
+            document.calls.insert(&document.nodes[index].kind, source);
+        }
         document.store_resolved(&resolved);
         // The parser gives a name only when a definition binds it.
         document.settled = parsed || document.bound(&names);
@@ -311,6 +318,11 @@ pub struct Document<S = String> {
     // document is edited, so that a lookup does not walk the document.
     #[cfg_attr(feature = "serde", serde(skip))]
     index: crate::bindings::Index,
+    // Every footnote call of the attached document, counted by identifier, kept as the document
+    // is edited, wherever a node is attached, detached or changed, and made again by normalizing,
+    // so that finding whether a call names an identifier does not walk the document.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    calls: crate::bindings::Calls,
     // Whether every reference and footnote call, in every tree, is known to be bound: set for a
     // built document whose references all came resolved and bound, and by normalizing, and
     // cleared by any edit of the tree, so that normalizing an unedited document looks up none.
@@ -505,7 +517,17 @@ impl<S: AsRef<str>> Document<S> {
         if rekeyed {
             self.index.remove(self.source.as_ref(), &self.nodes, id);
         }
+        // A call keeps its variant, but may change its identifier.
+        let counted = self.attached(id);
+        if counted {
+            self.calls
+                .remove(&self.nodes[id.index()].kind, self.source.as_ref());
+        }
         self.nodes[id.index()].kind = kind;
+        if counted {
+            self.calls
+                .insert(&self.nodes[id.index()].kind, self.source.as_ref());
+        }
         if rekeyed {
             self.index.insert(self.source.as_ref(), &self.nodes, id);
         }
@@ -660,23 +682,38 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Mark each node of the subtree under `id` attached, or not.
+    // Mark each node of the subtree under `id` attached, or not, and count its footnote calls
+    // among the attached document's, or no more.
     fn mark_attached(&mut self, id: NodeId, attached: bool) {
-        let nodes = &self.nodes;
+        let (nodes, source) = (&self.nodes, self.source.as_ref());
+        let calls = &mut self.calls;
         let mut current = Some(id);
-        while let Some(node) = current {
-            self.attached[node.index()] = attached;
-            current = next_descendant(nodes, id, node);
+        if attached {
+            while let Some(node) = current {
+                self.attached[node.index()] = true;
+                calls.insert(&nodes[node.index()].kind, source);
+                current = next_descendant(nodes, id, node);
+            }
+        } else {
+            while let Some(node) = current {
+                self.attached[node.index()] = false;
+                calls.remove(&nodes[node.index()].kind, source);
+                current = next_descendant(nodes, id, node);
+            }
         }
     }
 
     // Mark each node added to the arena since the last mark attached when its parent is, in
-    // arena order, as a node is added after its parent.
+    // arena order, as a node is added after its parent, and count the footnote calls attached.
     fn mark_added(&mut self) {
         for index in self.attached.len()..self.nodes.len() {
-            let attached = self.nodes[index]
+            let node = &self.nodes[index];
+            let attached = node
                 .parent
                 .is_some_and(|parent| self.attached[parent.index()]);
+            if attached {
+                self.calls.insert(&node.kind, self.source.as_ref());
+            }
             self.attached.push(attached);
         }
     }
@@ -784,6 +821,23 @@ fn attached_nodes(nodes: &[Node], root: NodeId) -> Vec<bool> {
         current = next_descendant(nodes, root, id);
     }
     attached
+}
+
+// [`attached_nodes`], with the footnote calls of the tree under `root`, counted as it is walked.
+fn attached_nodes_and_calls(
+    nodes: &[Node],
+    root: NodeId,
+    source: &str,
+) -> (Vec<bool>, crate::bindings::Calls) {
+    let mut attached = vec![false; nodes.len()];
+    let mut calls = crate::bindings::Calls::default();
+    let mut current = Some(root);
+    while let Some(id) = current {
+        attached[id.index()] = true;
+        calls.insert(&nodes[id.index()].kind, source);
+        current = next_descendant(nodes, root, id);
+    }
+    (attached, calls)
 }
 
 // The root of the tree that holds `id`: the document's root when it is attached, or the root of
@@ -1833,7 +1887,7 @@ impl<S: AsRef<str>> Document<S> {
         remove_subsections: bool,
     ) -> Result<bool, StreamError> {
         let settled = self.settled;
-        self.edit(|document| {
+        let replaced = self.edit(|document| {
             document.replace_heading_section_unsettled(
                 parent,
                 heading_index,
@@ -1841,7 +1895,12 @@ impl<S: AsRef<str>> Document<S> {
                 (replace_heading, remove_subsections),
                 settled,
             )
-        })
+        })?;
+        // A child that is not a heading is not replaced, which changes nothing.
+        if !replaced {
+            self.settled = settled;
+        }
+        Ok(replaced)
     }
 
     // [`Document::replace_heading_section`], which `edit` marks unsettled. `settled` is whether
@@ -3493,7 +3552,8 @@ impl<S: AsRef<str>> Document<S> {
             self.normalize_tree(NodeId::new(index), !self.settled, &mut scratch);
         }
         self.write_values();
-        self.attached = attached_nodes(&self.nodes, self.root());
+        (self.attached, self.calls) =
+            attached_nodes_and_calls(&self.nodes, self.root(), self.source.as_ref());
         // What normalizing leaves of a tree binds its references, and what it removes holds none.
         self.settled = true;
     }
@@ -5177,6 +5237,7 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
             syntax: stored.syntax,
             append_hint: None,
             index: crate::bindings::Index::default(),
+            calls: crate::bindings::Calls::default(),
             settled: false,
             attached: Vec::new(),
             options: stored.options,
@@ -5184,7 +5245,8 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
         document
             .validate_storage()
             .map_err(serde::de::Error::custom)?;
-        document.attached = attached_nodes(&document.nodes, document.root());
+        (document.attached, document.calls) =
+            attached_nodes_and_calls(&document.nodes, document.root(), &document.source);
         document.index =
             crate::bindings::Index::of_tree(&document.source, &document.nodes, document.root());
         Ok(document)

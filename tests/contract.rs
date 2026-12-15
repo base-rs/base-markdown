@@ -3063,6 +3063,12 @@ fn clause_4_2_what_keeps_and_clears_settled() {
         )
         .unwrap();
     assert!(settled(&document));
+    // Selecting a child that is not a heading replaces nothing.
+    let unchanged = fresh();
+    assert!(!document
+        .replace_heading_section(root, 0, &unchanged, true, false)
+        .unwrap());
+    assert!(settled(&document));
     let _ = document.append_child(root, text("x"));
     assert!(settled(&document));
     let text_id = find(&document, |kind| matches!(kind, EventKind::Text(_)));
