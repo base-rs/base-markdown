@@ -893,9 +893,9 @@ Autolink literal after link.
 <p>[www.a.com</p>
 <p>[<a href="mailto:a@b.c">a@b.c</a></p>
 <p>Label end.</p>
-<p><a href="https://a.com">https://a.com</a>]</p>
-<p><a href="http://a.com">http://a.com</a>]</p>
-<p><a href="https://www.a.com">www.a.com</a>]</p>
+<p><a href="https://a.com%5D">https://a.com]</a></p>
+<p><a href="http://a.com%5D">http://a.com]</a></p>
+<p><a href="https://www.a.com%5D">www.a.com]</a></p>
 <p><a href="mailto:a@b.c">a@b.c</a>]</p>
 <p>Link start and label end.</p>
 <p>[https://a.com]</p>
@@ -943,7 +943,7 @@ Autolink literal after link.
 <p><a href="">a</a> <a href="https://www.a.com">www.a.com</a></p>
 <p><a href="">a</a> <a href="mailto:a@b.c">a@b.c</a></p>
 "###,
-        "should match autolink literals combined w/ links like GitHub does (except for the bracket bug)"
+        "should match autolink literals combined w/ links like GitHub does, where a `]` after a literal is part of it (#300)"
     );
 
     // Deliberate divergence from GitHub: a backslash is never part of a host or URI, so it ends a literal autolink.
@@ -1049,7 +1049,7 @@ www.a&b~
 <p><a href="https://www.a&amp;b@">www.a&amp;b@</a></p>
 <p><a href="https://www.a&amp;b%5B">www.a&amp;b[</a></p>
 <p><a href="https://www.a&amp;b">www.a&amp;b</a>\</p>
-<p><a href="https://www.a&amp;b">www.a&amp;b</a>]</p>
+<p><a href="https://www.a&amp;b%5D">www.a&amp;b]</a></p>
 <p><a href="https://www.a&amp;b%5E">www.a&amp;b^</a></p>
 <p><a href="https://www.a&amp;b">www.a&amp;b</a>_</p>
 <p><a href="https://www.a&amp;b%60">www.a&amp;b`</a></p>
@@ -1058,13 +1058,14 @@ www.a&b~
 <p><a href="https://www.a&amp;b%7D">www.a&amp;b}</a></p>
 <p><a href="https://www.a&amp;b">www.a&amp;b</a>~</p>
 "###,
-        "should match “character references (named)” like GitHub does (except for the bracket bug)"
+        "should match “character references (named)” like GitHub does"
     );
 
     // Deliberate divergence from GitHub: a backslash is never part of a host or URI, so it ends a literal autolink.
     // GitHub expects `<p><a href="https://www.a&amp;#35%5C">www.a&amp;#35\</a></p>`.
     assert_eq!(
-        to_html_with_options(r###"# “character reference”
+        to_html_with_options(
+            r###"# “character reference”
 
 www.a&#35 (space)
 
@@ -1133,7 +1134,9 @@ www.a&#35|
 www.a&#35}
 
 www.a&#35~
-"###, &Options::gfm()),
+"###,
+            &Options::gfm()
+        ),
         r###"<h1>“character reference”</h1>
 <p><a href="https://www.a&amp;#35">www.a&amp;#35</a> (space)</p>
 <p><a href="https://www.a&amp;#35">www.a&amp;#35</a>!</p>
@@ -1161,7 +1164,7 @@ www.a&#35~
 <p><a href="https://www.a&amp;#35@">www.a&amp;#35@</a></p>
 <p><a href="https://www.a&amp;#35%5B">www.a&amp;#35[</a></p>
 <p><a href="https://www.a&amp;#35">www.a&amp;#35</a>\</p>
-<p><a href="https://www.a&amp;#35">www.a&amp;#35</a>]</p>
+<p><a href="https://www.a&amp;#35%5D">www.a&amp;#35]</a></p>
 <p><a href="https://www.a&amp;#35%5E">www.a&amp;#35^</a></p>
 <p><a href="https://www.a&amp;#35">www.a&amp;#35</a>_</p>
 <p><a href="https://www.a&amp;#35%60">www.a&amp;#35`</a></p>
@@ -1170,7 +1173,7 @@ www.a&#35~
 <p><a href="https://www.a&amp;#35%7D">www.a&amp;#35}</a></p>
 <p><a href="https://www.a&amp;#35">www.a&amp;#35</a>~</p>
 "###,
-        "should match “character references (numeric)” like GitHub does (except for the bracket bug)"
+        "should match “character references (numeric)” like GitHub does"
     );
 
     assert_eq!(
@@ -1329,7 +1332,7 @@ http://a~
 <p><a href="http://a@">http://a@</a></p>
 <p><a href="http://a%5B">http://a[</a></p>
 <p><a href="http://a">http://a</a>\</p>
-<p><a href="http://a">http://a</a>]</p>
+<p><a href="http://a%5D">http://a]</a></p>
 <p><a href="http://a%5E">http://a^</a></p>
 <p><a href="http://a">http://a</a>_</p>
 <p><a href="http://a%60">http://a`</a></p>
@@ -1557,7 +1560,7 @@ http://a/b~
 <p><a href="http://a/b@">http://a/b@</a></p>
 <p><a href="http://a/b%5B">http://a/b[</a></p>
 <p><a href="http://a/b">http://a/b</a>\</p>
-<p><a href="http://a/b">http://a/b</a>]</p>
+<p><a href="http://a/b%5D">http://a/b]</a></p>
 <p><a href="http://a/b%5E">http://a/b^</a></p>
 <p><a href="http://a/b">http://a/b</a>_</p>
 <p><a href="http://a/b%60">http://a/b`</a></p>
@@ -1672,7 +1675,7 @@ http://a/~
 <p><a href="http://a/@">http://a/@</a></p>
 <p><a href="http://a/%5B">http://a/[</a></p>
 <p><a href="http://a/">http://a/</a>\</p>
-<p><a href="http://a/">http://a/</a>]</p>
+<p><a href="http://a/%5D">http://a/]</a></p>
 <p><a href="http://a/%5E">http://a/^</a></p>
 <p><a href="http://a/">http://a/</a>_</p>
 <p><a href="http://a/%60">http://a/`</a></p>
@@ -1815,7 +1818,7 @@ www.a/b&c~
 <p><a href="https://www.a/b&amp;c@">www.a/b&amp;c@</a></p>
 <p><a href="https://www.a/b&amp;c%5B">www.a/b&amp;c[</a></p>
 <p><a href="https://www.a/b&amp;c">www.a/b&amp;c</a>\</p>
-<p><a href="https://www.a/b&amp;c">www.a/b&amp;c</a>]</p>
+<p><a href="https://www.a/b&amp;c%5D">www.a/b&amp;c]</a></p>
 <p><a href="https://www.a/b&amp;c%5E">www.a/b&amp;c^</a></p>
 <p><a href="https://www.a/b&amp;c">www.a/b&amp;c</a>_</p>
 <p><a href="https://www.a/b&amp;c%60">www.a/b&amp;c`</a></p>
@@ -1930,7 +1933,7 @@ www.a/b&#35~
 <p><a href="https://www.a/b&amp;#35@">www.a/b&amp;#35@</a></p>
 <p><a href="https://www.a/b&amp;#35%5B">www.a/b&amp;#35[</a></p>
 <p><a href="https://www.a/b&amp;#35">www.a/b&amp;#35</a>\</p>
-<p><a href="https://www.a/b&amp;#35">www.a/b&amp;#35</a>]</p>
+<p><a href="https://www.a/b&amp;#35%5D">www.a/b&amp;#35]</a></p>
 <p><a href="https://www.a/b&amp;#35%5E">www.a/b&amp;#35^</a></p>
 <p><a href="https://www.a/b&amp;#35">www.a/b&amp;#35</a>_</p>
 <p><a href="https://www.a/b&amp;#35%60">www.a/b&amp;#35`</a></p>
@@ -1992,25 +1995,25 @@ www.a.com#d]()
 <p><a href="">https://a.com/d</a></p>
 <p><a href="">http://a.com/d</a></p>
 <p><a href="">www.a.com/d</a></p>
-<p><a href="https://a.com/d">https://a.com/d</a>]()</p>
-<p><a href="http://a.com/d">http://a.com/d</a>]()</p>
-<p><a href="https://www.a.com/d">www.a.com/d</a>]()</p>
+<p><a href="https://a.com/d%5D()">https://a.com/d]()</a></p>
+<p><a href="http://a.com/d%5D()">http://a.com/d]()</a></p>
+<p><a href="https://www.a.com/d%5D()">www.a.com/d]()</a></p>
 <p>In autolink literal search or link end?</p>
 <p><a href="">https://a.com?d</a></p>
 <p><a href="">http://a.com?d</a></p>
 <p><a href="">www.a.com?d</a></p>
-<p><a href="https://a.com?d">https://a.com?d</a>]()</p>
-<p><a href="http://a.com?d">http://a.com?d</a>]()</p>
-<p><a href="https://www.a.com?d">www.a.com?d</a>]()</p>
+<p><a href="https://a.com?d%5D()">https://a.com?d]()</a></p>
+<p><a href="http://a.com?d%5D()">http://a.com?d]()</a></p>
+<p><a href="https://www.a.com?d%5D()">www.a.com?d]()</a></p>
 <p>In autolink literal hash or link end?</p>
 <p><a href="">https://a.com#d</a></p>
 <p><a href="">http://a.com#d</a></p>
 <p><a href="">www.a.com#d</a></p>
-<p><a href="https://a.com#d">https://a.com#d</a>]()</p>
-<p><a href="http://a.com#d">http://a.com#d</a>]()</p>
-<p><a href="https://www.a.com#d">www.a.com#d</a>]()</p>
+<p><a href="https://a.com#d%5D()">https://a.com#d]()</a></p>
+<p><a href="http://a.com#d%5D()">http://a.com#d]()</a></p>
+<p><a href="https://www.a.com#d%5D()">www.a.com#d]()</a></p>
 "###,
-        "should match path or link end like GitHub does (except for the bracket bug)"
+        "should match path or link end like GitHub does"
     );
 
     // Deliberate divergence from GitHub: browsers read a backslash as `/`, so it blocks an email literal as `/` does.
@@ -2321,7 +2324,7 @@ www.a~
 <p><a href="https://www.a@">www.a@</a></p>
 <p><a href="https://www.a%5B">www.a[</a></p>
 <p><a href="https://www.a">www.a</a>\</p>
-<p><a href="https://www.a">www.a</a>]</p>
+<p><a href="https://www.a%5D">www.a]</a></p>
 <p><a href="https://www.a%5E">www.a^</a></p>
 <p><a href="https://www.a">www.a</a>_</p>
 <p><a href="https://www.a%60">www.a`</a></p>
@@ -2330,7 +2333,7 @@ www.a~
 <p><a href="https://www.a%7D">www.a}</a></p>
 <p><a href="https://www.a">www.a</a>~</p>
 "###,
-        "should match www (domain continue) like GitHub does (except for the bracket bug and a domain that ends in `-`)"
+        "should match www (domain continue) like GitHub does (except for a domain that ends in `-`)"
     );
 
     // Deliberate divergence from GitHub: a backslash is never part of a host or URI, so it ends a literal autolink.
@@ -2436,7 +2439,7 @@ www.a.~
 <p>www.a.@</p>
 <p>www.a.[</p>
 <p><a href="https://www.a">www.a</a>.\</p>
-<p><a href="https://www.a">www.a</a>.]</p>
+<p>www.a.]</p>
 <p>www.a.^</p>
 <p><a href="https://www.a">www.a</a>._</p>
 <p>www.a.`</p>
@@ -2445,7 +2448,7 @@ www.a.~
 <p>www.a.}</p>
 <p><a href="https://www.a">www.a</a>.~</p>
 "###,
-        "should match www (domain dot) like GitHub does (except for the bracket bug and a domain that ends in an empty label)"
+        "should match www (domain dot) like GitHub does (except for a domain that ends in an empty label, as `a.` of `www.a.]` does, where the `.` is not trailing, as the `]` after it is in the literal (#300))"
     );
 
     // Deliberate divergence from GitHub: `www.` needs a domain after it, so none of these link.
@@ -2667,7 +2670,7 @@ www.a/b~
 <p><a href="https://www.a/b@">www.a/b@</a></p>
 <p><a href="https://www.a/b%5B">www.a/b[</a></p>
 <p><a href="https://www.a/b">www.a/b</a>\</p>
-<p><a href="https://www.a/b">www.a/b</a>]</p>
+<p><a href="https://www.a/b%5D">www.a/b]</a></p>
 <p><a href="https://www.a/b%5E">www.a/b^</a></p>
 <p><a href="https://www.a/b">www.a/b</a>_</p>
 <p><a href="https://www.a/b%60">www.a/b`</a></p>
@@ -2676,7 +2679,7 @@ www.a/b~
 <p><a href="https://www.a/b%7D">www.a/b}</a></p>
 <p><a href="https://www.a/b">www.a/b</a>~</p>
 "###,
-        "should match www (path continue) like GitHub does (except for the bracket bug)"
+        "should match www (path continue) like GitHub does"
     );
 
     // Deliberate divergence from GitHub: a backslash is never part of a host or URI, so it ends a literal autolink.
@@ -2782,7 +2785,7 @@ www.a/~
 <p><a href="https://www.a/@">www.a/@</a></p>
 <p><a href="https://www.a/%5B">www.a/[</a></p>
 <p><a href="https://www.a/">www.a/</a>\</p>
-<p><a href="https://www.a/">www.a/</a>]</p>
+<p><a href="https://www.a/%5D">www.a/]</a></p>
 <p><a href="https://www.a/%5E">www.a/^</a></p>
 <p><a href="https://www.a/">www.a/</a>_</p>
 <p><a href="https://www.a/%60">www.a/`</a></p>
@@ -2791,7 +2794,7 @@ www.a/~
 <p><a href="https://www.a/%7D">www.a/}</a></p>
 <p><a href="https://www.a/">www.a/</a>~</p>
 "###,
-        "should match www (path start) like GitHub does (except for the bracket bug)"
+        "should match www (path start) like GitHub does"
     );
 
     assert_eq!(
@@ -3196,6 +3199,77 @@ fn www_does_not_start_after_a_bracket() {
 }
 
 #[test]
+fn literals_run_on_through_brackets() {
+    // As in cmark-gfm, a `]` is neither trailing punctuation nor an end of a literal, so a literal
+    // takes a reference or link after it, and a `]` at its end (#300). No `[` before the literal
+    // is pending, or it would not start. The HTML is cmark-gfm's, with `https://` for its
+    // `http://`; comrak 0.57.0 gives `www.c&amp;<a href="/r">r</a>` for the first.
+    let options = Options::gfm();
+    for (input, html) in [
+        (
+            "www.c&amp;[r][]\n\n[r]: /r\n",
+            "<p><a href=\"https://www.c&amp;amp;%5Br%5D%5B%5D\">www.c&amp;amp;[r][]</a></p>\n",
+        ),
+        (
+            "www.c[r]\n\n[r]: /r\n",
+            "<p><a href=\"https://www.c%5Br%5D\">www.c[r]</a></p>\n",
+        ),
+        (
+            "www.c][r]\n\n[r]: /r\n",
+            "<p><a href=\"https://www.c%5D%5Br%5D\">www.c][r]</a></p>\n",
+        ),
+        (
+            "www.c[a](/u)\n",
+            "<p><a href=\"https://www.c%5Ba%5D(/u)\">www.c[a](/u)</a></p>\n",
+        ),
+        (
+            "http://a.com](x)\n",
+            "<p><a href=\"http://a.com%5D(x)\">http://a.com](x)</a></p>\n",
+        ),
+        (
+            "www.a.com]].\n",
+            "<p><a href=\"https://www.a.com%5D%5D\">www.a.com]]</a>.</p>\n",
+        ),
+        (
+            "(www.a.com])\n",
+            "<p>(<a href=\"https://www.a.com%5D\">www.a.com]</a>)</p>\n",
+        ),
+        // A space ends it before the reference.
+        (
+            "www.c [r][]\n\n[r]: /r\n",
+            "<p><a href=\"https://www.c\">www.c</a> <a href=\"/r\">r</a></p>\n",
+        ),
+        // A deliberate divergence from cmark-gfm, which links `www.a.]`: the `.` before the `]`
+        // is not trailing, so the domain is `a.`, which ends in an empty label and is no host name.
+        ("www.a.]\n", "<p>www.a.]</p>\n"),
+        ("see http://a.b.c.]\n", "<p>see http://a.b.c.]</p>\n"),
+    ] {
+        assert_eq!(to_html_with_options(input, &options), html, "{:?}", input);
+    }
+    // A literal that an edit puts before a reference is written so that it does not take it.
+    let mut document =
+        base_markdown::Document::parse("www.a.com x[r]\n\n[r]: /r\n", &options.parse).unwrap();
+    let text = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                &document.node(id).unwrap().kind,
+                base_markdown::stream::EventKind::Text(text)
+                    if text.resolve(document.source()).ok() == Some(" x")
+            )
+        })
+        .unwrap();
+    document.detach(text).unwrap();
+    document.normalize();
+    let markdown = to_markdown(&document).unwrap();
+    assert_eq!(markdown, "[www.a.com](https://www.a.com)[r]\n\n[r]: /r\n");
+    assert_eq!(
+        to_html_with_options(&markdown, &options),
+        "<p><a href=\"https://www.a.com\">www.a.com</a><a href=\"/r\">r</a></p>\n"
+    );
+}
+
+#[test]
 fn literal_domains_are_host_names() {
     let options = Options::gfm();
     for (input, html) in [
@@ -3294,6 +3368,11 @@ fn literal_autolinks_are_linear() {
         "xmpp:a@b/c_",
         "a_b@c_",
         "https://a.b/(",
+        // Brackets, which a literal runs on through, as `]` neither ends it nor trails (#300),
+        // with domains that an `_` makes invalid and literals that end at a space.
+        "www.a_b][",
+        "www.a]http://b[",
+        "a www.a][ ",
     ] {
         assert_linear(unit, 1 << 8, |size| {
             let source = unit.repeat(size) + "\n";

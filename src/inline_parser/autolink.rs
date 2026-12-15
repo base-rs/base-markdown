@@ -378,11 +378,6 @@ fn terminal_suffix(source: &str, start: usize, limit: usize) -> (usize, usize) {
         match bytes[at] {
             // A backslash is never part of a host or URI, and browsers read it as `/`, so it ends the literal like the end of the text would.
             b'<' | b'\\' => break,
-            b']' if at + 1 == limit
-                || matches!(bytes[at + 1], b'\t' | b'\r' | b'\n' | b' ' | b'(' | b'[') =>
-            {
-                break
-            }
             b'&' => {
                 let mut end = at + 1;
                 while end < limit && bytes[end].is_ascii_alphabetic() {
@@ -430,22 +425,15 @@ fn ascii_whitespace(byte: u8) -> bool {
     matches!(byte, b'\t'..=b'\r' | b' ')
 }
 
+/// Punctuation that a literal does not end in, as GFM and cmark-gfm's `autolink_delim` trim it:
+/// `?`, `!`, `.`, `,`, `:`, `*`, `_`, `~`, `'` and `"`, a `)` that closes no `(` in the literal, and
+/// `;` and `&` of what looks like a character reference. Not `]`, which cmark-gfm keeps, so a
+/// literal runs on through a reference after it, as `www.c[r][]` is one link (#300); no `[`
+/// before the literal is pending, or the literal would not start.
 fn is_trailing(byte: u8) -> bool {
     matches!(
         byte,
-        b'!' | b'"'
-            | b'\''
-            | b')'
-            | b'*'
-            | b','
-            | b'.'
-            | b':'
-            | b';'
-            | b'?'
-            | b'_'
-            | b'~'
-            | b']'
-            | b'&'
+        b'!' | b'"' | b'\'' | b')' | b'*' | b',' | b'.' | b':' | b';' | b'?' | b'_' | b'~' | b'&'
     )
 }
 
@@ -545,7 +533,14 @@ mod tests {
                 "www.example.com/?q=(business))+ok",
                 "https://",
             ),
-            ("www.example.com](target)", "www.example.com", "https://"),
+            // As in cmark-gfm, `]` is neither trailing punctuation nor an end (#300).
+            (
+                "www.example.com](target)",
+                "www.example.com](target)",
+                "https://",
+            ),
+            ("www.example.com]] ", "www.example.com]]", "https://"),
+            ("www.example.com]. ", "www.example.com]", "https://"),
             ("www.example.com]x", "www.example.com]x", "https://"),
             ("www.example.com<after", "www.example.com", "https://"),
             (
