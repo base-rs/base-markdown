@@ -227,10 +227,22 @@ fn unclosed_inline_html_is_linear() {
 }
 
 #[test]
-#[ignore = "#318: a tab in a label scans back to the start of its line"]
 fn tabs_in_labels_on_one_line_are_linear() {
+    // `src/inline_parser/tests.rs` counts the bytes read to find the columns of these tabs.
     assert_html_linear("", "[^\t]", 1 << 10);
     assert_html_linear("[a]: /u\n\n", "[x][\ta] ", 1 << 10);
+    // A row as wide as its head, whose cells the parser scans one after another.
+    assert_linear("table row", 1 << 10, |count| {
+        let source = format!(
+            "[a]: /u\n\n{}|\n{}|\n{}|\n",
+            "|a".repeat(count),
+            "|-".repeat(count),
+            "|[x][\ta]".repeat(count)
+        );
+        timed(|| {
+            black_box(to_html(&source));
+        })
+    });
 }
 
 #[test]
