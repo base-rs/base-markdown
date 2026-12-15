@@ -1587,3 +1587,107 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
         "| h |\n| --- |\n| ![a\\|b] |\n\n[a|b]: /u\n\n[a\\|b]: /v\n"
     );
 }
+
+/// A shortcut or collapsed reference whose text holds a hard break, which the writer writes with a
+/// backslash, keeps its kind: its label spells the break as authored, with two spaces or more or
+/// a backslash before the line ending, and normalizes as the label does, and where an edit gave
+/// the text the break, the writer's own spelling with the break as two spaces does (#210).
+#[test]
+fn reference_text_with_a_hard_break_is_written_as_its_label() {
+    for (source, expected) in [
+        (
+            "[bB  \nc][]\n\n[bb\nc]: /u\n",
+            "[bB  \nc][]\n\n[bb\nc]: /u\n",
+        ),
+        (
+            "[bB\\\nc][]\n\n[bb\\\nc]: /u\n",
+            "[bB\\\nc][]\n\n[bb\\\nc]: /u\n",
+        ),
+        ("[a*   \nb]\n\n[a* b]: /u\n", "[a*   \nb]\n\n[a* b]: /u\n"),
+        (
+            "![a*  \nb][]\n\n[a* b]: /u\n",
+            "![a*  \nb][]\n\n[a* b]: /u\n",
+        ),
+        (
+            "*[a*  \nb][]*\n\n[a* b]: /u\n",
+            "*[a*  \nb][]*\n\n[a* b]: /u\n",
+        ),
+        (
+            "> [a*  \n> b][]\n\n[a* b]: /u\n",
+            "> [a*  \n> b][]\n\n[a* b]: /u\n",
+        ),
+        (
+            "- [a*  \n  b][] x\n\n[a* b]: /u\n",
+            "- [a*  \n  b][] x\n\n[a* b]: /u\n",
+        ),
+        // A heading that holds a break is setext.
+        (
+            "[a  \nb][]\n===\n\n[a b]: /u\n",
+            "[a  \nb][]\n====\n\n[a b]: /u\n",
+        ),
+    ] {
+        assert_eq!(
+            written(
+                source,
+                &ParseOptions::default(),
+                &MarkdownOptions::default()
+            ),
+            expected
+        );
+        for options in [ParseOptions::gfm(), ParseOptions::commonmark()] {
+            written(source, &options, &MarkdownOptions::default());
+        }
+        let unwrap = MarkdownOptions {
+            line_wrapping: LineWrapping::Unwrap,
+            ..MarkdownOptions::default()
+        };
+        assert_eq!(written(source, &ParseOptions::default(), &unwrap), expected);
+    }
+    // An edit gives the text of `[a b]` a break, which the label does not spell, but the
+    // writer's own spelling of it with two spaces is `a b` once normalized, and one with a
+    // backslash, `a\\ b`, is not.
+    for (source, edited, expected) in [
+        ("[a b]\n\n[a b]: /u\n", "a\\\nb", "[a  \nb]\n\n[a b]: /u\n"),
+        (
+            "> [a b][]\n>\n> [a b]: /u\n",
+            "a  \nb",
+            "> [a  \n> b][]\n>\n> [a b]: /u\n",
+        ),
+        // The label spells it with a backslash.
+        (
+            "[a\\\nb]\n\n[a\\ b]: /u\n",
+            "a  \nb",
+            "[a\\\nb]\n\n[a\\ b]: /u\n",
+        ),
+    ] {
+        let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+        let link = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Link(_))
+                )
+            })
+            .unwrap();
+        let children: Vec<_> = document.children(link).collect();
+        for child in children {
+            document.detach(child).unwrap();
+        }
+        document.parse_children(link, edited).unwrap();
+        document.normalize();
+        for options in [
+            MarkdownOptions::default(),
+            MarkdownOptions {
+                line_wrapping: LineWrapping::Unwrap,
+                ..MarkdownOptions::default()
+            },
+        ] {
+            let output = to_markdown_with_options(&document, &options).unwrap();
+            assert_eq!(output, expected);
+            let mut reparsed = Document::parse(output, &ParseOptions::default()).unwrap();
+            reparsed.normalize();
+            assert_eq!(canonical(&reparsed), canonical(&document));
+        }
+    }
+}

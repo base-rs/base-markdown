@@ -411,8 +411,9 @@ impl State<'_> {
     /// back as the text there, as the label of a parsed reference whose text is as parsed does,
     /// as its source shows, which `label_text` checks by parsing it; then the writer's own
     /// spelling where it normalizes as the label does, as where they differ only in whitespace
-    /// and case; and then the label where it leaves a code span, autolink or HTML open, which
-    /// the rest of the block is written to keep open (`OpenLabel`). So the label is kept as
+    /// and case; then the label where it leaves a code span, autolink or HTML open, which
+    /// the rest of the block is written to keep open (`OpenLabel`); and last the writer's own
+    /// spelling with its breaks written as two spaces (`spaced_breaks`). So the label is kept as
     /// authored where it can be. Where none is, as for a reference whose text an edit changed,
     /// the text has no such spelling, and a bound reference is unwritable; it is written as a
     /// full reference, which an unbound one reads back as the text of anyway.
@@ -461,6 +462,13 @@ impl State<'_> {
                     _ if same => Some(None),
                     label => label.map(Some),
                 };
+                // Then its own spelling with each break written as two spaces, which is the
+                // label once normalized where the label spells it so (#210).
+                if spelling.is_none() {
+                    spelling = self
+                        .spaced_breaks(document, node, (text.clone(), reference_start, label), cell)
+                        .map(Some);
+                }
             }
         }
         let spelled = spelling.is_some();
@@ -642,6 +650,47 @@ impl State<'_> {
             }
         }
         None
+    }
+
+    /// The writer's own spelling of the text of reference `node`, written at `output[text]`, with
+    /// each break written as two spaces and a line ending instead of a backslash and one, if it
+    /// holds a break and is then `label`, written at `output[at..]`, once normalized, and reads
+    /// back as the text (`reads_back`), and whether it may leave something open. An odd run of
+    /// backslashes before a line ending in it is a break, as text writes a backslash as `\\`.
+    fn spaced_breaks<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        node: NodeId,
+        (text, at, label): (core::ops::Range<usize>, usize, &str),
+        cell: bool,
+    ) -> Option<(String, bool)> {
+        let own = &self.output[text];
+        if !own.contains("\\\n") {
+            return None;
+        }
+        let mut spaced = String::with_capacity(own.len() + 8);
+        for line in own.split_inclusive('\n') {
+            let content = line.strip_suffix('\n').unwrap_or(line);
+            let backslashes = content.len() - content.trim_end_matches('\\').len();
+            if line.ends_with('\n') && backslashes % 2 == 1 {
+                spaced.push_str(&content[..content.len() - 1]);
+                spaced.push_str("  \n");
+            } else {
+                spaced.push_str(line);
+            }
+        }
+        let unwrap = self.options.line_wrapping == crate::markdown::LineWrapping::Unwrap;
+        same_label(&spaced, &self.output[at..])
+            .then(|| {
+                self.reads_back(
+                    document,
+                    node,
+                    (&spaced, label),
+                    (cell, unwrap),
+                    &mut Vec::new(),
+                )
+            })
+            .flatten()
     }
 
     /// `spelling` and whether it may leave something open, if it is no spelling in `tried` and
