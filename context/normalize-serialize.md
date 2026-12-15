@@ -84,9 +84,9 @@ An inline document (1.2) is written as a paragraph's content, so it reads back a
 
 ## 4. Settled
 
-**4.1 Meaning.** A document is *settled* when every reference and footnote call in every tree is known to be bound. Settled is not normalized: a parsed document is settled and usually not normalized, as its text is split at escapes, and a normalized document is always settled. It is private, and changes only how much work is done: while it holds, `normalize` and `is_normalized` look nothing up for references, and `insert_from` does not walk the tree for unbound footnote calls.
+**4.1 Meaning.** A document is *settled* when every reference and footnote call in every tree is known to be bound. Settled is not normalized: a parsed document is settled and usually not normalized, as its text is split at escapes, and a normalized document is always settled. It is private, and changes only how much work is done: while it holds, `normalize` and `is_normalized` look nothing up for references, and `insert_from` and `replace_heading_section` do not walk a detached tree for unbound footnote calls. They never walk the attached document for them, settled or not, as it counts its footnote calls by identifier (#326).
 
-**4.2 What keeps it.** `Document::parse` sets it, `AstBuilder::finish` sets it when its stream gave every reference resolved and bound and every footnote call its definition, and `normalize` sets it. `insert_from` keeps it, as what it copies is bound or text and its copied definitions take no identifier a call names; an edit that fails keeps it, as it changes nothing; `text_mut`, `set_syntax` and cloning keep it, as they change no name. Every other successful edit clears it: `set_kind`, `append_child`, `detach`, `attach`, `extract_children`, `parse_children` and `replace_heading_section`. A deserialized document is not settled.
+**4.2 What keeps it.** `Document::parse` sets it, `AstBuilder::finish` sets it when its stream gave every reference resolved and bound and every footnote call its definition, and `normalize` sets it. `insert_from` keeps it, as what it copies is bound or text and its copied definitions take no identifier a call names; an edit that fails keeps it, as it changes nothing, and so does `replace_heading_section` when the selected child is not a heading; `text_mut`, `set_syntax` and cloning keep it, as they change no name. Every other successful edit clears it: `set_kind`, `append_child`, `detach`, `attach`, `extract_children`, `parse_children` and `replace_heading_section` that replaces a section. A deserialized document is not settled.
 
 ## 5. Output
 
@@ -129,11 +129,10 @@ Same-document moves keep references as names, which bind as the document now doe
 
 **7.1 Linear.** Parsing, building, `normalize`, `is_normalized`, writing and rendering take time linear in their input, as do `parse_children`, `insert_from` and `replace_heading_section` in what they parse, copy and replace. Appending in document order takes amortized constant time per node. A name lookup in the attached document takes constant time usually, and at most logarithmic time in the number of labels.
 
-**7.2 Known quadratic cases.** `design/linear-time.md` requires every operation to take time linear in its input, or per call in what it touches, so these are gaps to close, not accepted costs: the first is tracked in #226, the second in #233 and the third in #326. Other gaps of that requirement are tracked in issues of their own.
+**7.2 Known quadratic cases.** `design/linear-time.md` requires every operation to take time linear in its input, or per call in what it touches, so these are gaps to close, not accepted costs: the first is tracked in #226 and the second in #233. Other gaps of that requirement are tracked in issues of their own.
 
 - Lookups in a detached tree build a table of that tree each time, so a per-node call on each node of a large detached tree, `text_content`, `render_node` or `to_markdown_node`, and many `parse_children` or `insert_from` with footnotes into one detached tree, take quadratic time (#226).
 - An edit that has to know whether a link or table cell is above its parent walks up through every phrasing ancestor, so many edits deep in one phrasing nest take quadratic time: `append_child` of a footnote call or break, `attach` and `parse_children` (#233).
-- `insert_from` of a footnote definition into a document that is not settled walks the tree once for unbound calls, so many such inserts into a document edited since it was parsed or normalized take quadratic time.
 
 ## 8. Known gaps
 
