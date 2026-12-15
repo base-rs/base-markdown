@@ -2056,11 +2056,19 @@ impl<'a> State<'a> {
                 label,
                 destination,
                 title,
-            } => self.definition(
-                label.resolve(source).unwrap(),
-                destination.resolve(source).unwrap(),
-                title.as_ref().map(|value| value.resolve(source).unwrap()),
-            ),
+            } => {
+                let start = self.output.len();
+                self.definition(
+                    label.resolve(source).unwrap(),
+                    destination.resolve(source).unwrap(),
+                    title.as_ref().map(|value| value.resolve(source).unwrap()),
+                )?;
+                // A line of its title that would read back as a delimiter row under the line
+                // before it would make the definition a table, so it is escaped, as in a
+                // paragraph (#264). Its first line, which starts with `[`, is no delimiter row.
+                self.escape_delimiter_rows(start, false);
+                Ok(())
+            }
             EventKind::FootnoteReference { identifier, label } => {
                 let label = label
                     .as_ref()

@@ -346,3 +346,83 @@ fn defintion() {
         "should escape a quote in `title` in a title when `quote: \"\'\"`"
     );
 }
+
+#[test]
+fn title_lines_shaped_like_delimiter_rows_are_escaped() {
+    use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    use support::round_trip::{round_trip, Outcome};
+    // A line of a title that would be a delimiter row under the line before it would read back
+    // as a table, whose head is that line, so its first character is escaped (#264).
+    for (source, expected) in [
+        (
+            "[d]: /d \"|\n\\| - |\n|\"\n\n[d]\n",
+            "[d]: /d \"|\n\\| - |\n|\"\n\n[d]\n",
+        ),
+        // An escaped line is the head the next line is judged under.
+        (
+            "[d]: /d \"|\n\\| - |\n\\| - |\n\\:-\n\"\n\n[d]\n",
+            "[d]: /d \"|\n\\| - |\n\\| - |\n\\:-\n\"\n\n[d]\n",
+        ),
+        (
+            "[d]: /d '&#xA;\\|-|\n'\n\n[d]\n",
+            "[d]: /d \"\n\\|-|\n\"\n\n[d]\n",
+        ),
+        // In an item and in a block quote.
+        (
+            "- [d]: /d '|\n  | \\- |\n  |'\n- z\n",
+            "- [d]: /d \"|\n  \\| - |\n  |\"\n- z\n",
+        ),
+        (
+            "> [d]: /d \"|\n> \\| - |\n> |\"\n>\n> [d]\n",
+            "> [d]: /d \"|\n> \\| - |\n> |\"\n>\n> [d]\n",
+        ),
+        // A line with another count of cells than the one before it, or no `-`, starts no table.
+        (
+            "[d]: /d \"a|b\n| - |\n|\"\n\n[d]\n",
+            "[d]: /d \"a|b\n| - |\n|\"\n\n[d]\n",
+        ),
+        (
+            "[d]: /d \"|\n| a |\n|\"\n\n[d]\n",
+            "[d]: /d \"|\n| a |\n|\"\n\n[d]\n",
+        ),
+    ] {
+        for options in [ParseOptions::default(), ParseOptions::gfm()] {
+            let mut document = Document::parse(source, &options).unwrap();
+            document.normalize();
+            assert_eq!(
+                base_markdown::to_markdown(&document).unwrap(),
+                expected,
+                "{:?}",
+                source
+            );
+            assert!(
+                matches!(
+                    round_trip(document, &MarkdownOptions::default(), false),
+                    Outcome::Pass
+                ),
+                "{:?}",
+                source
+            );
+        }
+    }
+    // Without tables, no line is.
+    let source = "[d]: /d \"|\n| - |\n|\"\n\n[d]\n";
+    let mut document = Document::parse(source, &ParseOptions::commonmark()).unwrap();
+    document.normalize();
+    assert_eq!(base_markdown::to_markdown(&document).unwrap(), source);
+}
+
+#[test]
+fn escaping_title_lines_shaped_like_delimiter_rows_is_linear() {
+    use base_markdown::{Document, ParseOptions};
+    use support::linear::{assert_linear, timed};
+    // Each line of the title is judged once, under the line before it, as written (#264).
+    assert_linear("title lines shaped like delimiter rows", 1 << 7, |count| {
+        let source = format!("[d]: /d \"|{}\n\"\n\n[d]\n", "\n\\| - |".repeat(count));
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        document.normalize();
+        timed(|| {
+            base_markdown::to_markdown(&document).unwrap();
+        })
+    });
+}
