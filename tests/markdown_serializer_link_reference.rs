@@ -1346,12 +1346,13 @@ fn shortcut_whose_text_an_edit_respelled_keeps_its_kind() {
             "[`` `a  ``]\n\n[`` `a ``]: /u\n",
         ),
         (
-            "| h |\n| - |\n| [`a\\|b c`] |\n\n[`a\\|b c`]: /u\n",
+            // In a cell, `\|` is a pipe in the label too (#209).
+            "| h |\n| - |\n| [`a\\|b c`] |\n\n[`a|b c`]: /u\n",
             EventKind::Code {
                 value: Value::Literal("a|b  c"),
                 language: None,
             },
-            "| h |\n| --- |\n| [`a\\|b  c`] |\n\n[`a\\|b c`]: /u\n",
+            "| h |\n| --- |\n| [`a\\|b  c`] |\n\n[`a|b c`]: /u\n",
         ),
     ] {
         let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
@@ -1438,10 +1439,9 @@ fn shortcut_text_that_starts_with_a_caret_keeps_its_kind() {
 }
 
 /// A label in a table cell is written with each `|` escaped, as one would split the cell, so it
-/// binds there only as the dialect reads an escaped pipe in a cell: the parser here keeps the
-/// escape in a label, as written, where cmark-gfm takes it out of the cell first. The writer asks
-/// the parser which, and refuses a label that no cell spells rather than write one that reads
-/// back as another, or as text (#209).
+/// binds there only as the dialect reads an escaped pipe in a cell: the parser here, as cmark-gfm,
+/// takes the escape out of the cell first. The writer asks the parser which, and refuses a label
+/// that no cell spells rather than write one that reads back as another, or as text (#209).
 #[test]
 fn labels_with_pipes_in_cells_bind_or_are_refused() {
     use base_markdown::stream::{EventKind, Reference, Tag, Text as Value};
@@ -1452,6 +1452,12 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
         &base_markdown::Options::gfm(),
     )
     .contains("<a href");
+    // Whether `\\|` ends a cell, as an escaped backslash before a pipe that ends it.
+    let splits = base_markdown::to_html_with_options(
+        "| h | i |\n| - | - |\n| a\\\\|b |\n",
+        &base_markdown::Options::gfm(),
+    )
+    .contains("<td>b</td>");
     for (label, footnote) in [
         ("a|b", false),
         ("a|b", true),
@@ -1489,9 +1495,10 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
         // A label that holds an escaped pipe keeps it where the parser keeps the escape, and is
         // written with another before it where it does not; one that holds a pipe alone is
         // written escaped where the parser takes the escape out, and has no spelling otherwise.
+        // A backslash before the escape, as `a\\|b`, is one only where `\\|` does not end the cell.
         let written = match (label, decodes) {
             ("a|b", true) | ("a\\|b", false) => Some("a\\|b"),
-            ("a\\|b", true) => Some("a\\\\|b"),
+            ("a\\|b", true) if !splits => Some("a\\\\|b"),
             _ => None,
         };
         match (to_markdown(&document), written) {
@@ -1566,20 +1573,20 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
             "| h |\n| --- |\n| [a\\|b] |\n\n[a\\|b]: /u\n"
         );
     }
-    // A footnote call whose label holds whitespace, which a footnote definition's may not, binds
-    // by its identifier, where the parser reads one in a cell; it reads back as the same tree
-    // either way.
+    // A cell reads its `\|` as a pipe, so `[^\ta\|b]` there is no call to the footnote `a\|b`,
+    // whose definition is outside the table, and reads back as text (#209).
     let source = "| h |\n| - |\n| [^\ta\\|b] |\n\n[^a\\|b]: n\n";
-    let output = written(source, &options, &MarkdownOptions::default());
     let parsed = Document::parse(source, &options).unwrap();
-    if parsed.descendants(parsed.root()).any(|id| {
+    assert!(!parsed.descendants(parsed.root()).any(|id| {
         matches!(
             parsed.node(id).unwrap().kind,
             EventKind::FootnoteReference { .. }
         )
-    }) {
-        assert_eq!(output, "| h |\n| --- |\n| [^\ta\\|b] |\n\n[^a\\|b]: n\n");
-    }
+    }));
+    assert_eq!(
+        written(source, &options, &MarkdownOptions::default()),
+        "| h |\n| --- |\n| \\[^\ta\\|b] |\n\n[^a\\|b]: n\n"
+    );
     // An image's text in a cell, which binds whichever way the parser reads its escaped pipe.
     let source = "| h |\n| - |\n| ![a\\|b] |\n\n[a|b]: /u\n[a\\|b]: /v\n";
     assert_eq!(

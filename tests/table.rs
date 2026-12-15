@@ -2753,3 +2753,120 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
         assert_eq!(html(&edited), html(&read));
     }
 }
+
+#[test]
+fn labels_in_cells_read_escaped_pipes_as_pipes() {
+    use base_markdown::stream::{EventKind, Reference, Tag, Target};
+    // cmark-gfm takes the backslash before each pipe out of a cell before reading it, so in a
+    // cell `\|` is a pipe in the label of a reference or footnote call too, which binds the
+    // definition whose label has it bare, as the code span's value has it (#209). The HTML is
+    // cmark-gfm's.
+    let row = |cell: &str| {
+        format!("<table>\n<thead>\n<tr>\n<th>h</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>{cell}</td>\n</tr>\n</tbody>\n</table>\n")
+    };
+    for (cell, definition, html) in [
+        ("[x][a\\|b]", "[a|b]: /u", row("<a href=\"/u\">x</a>")),
+        ("[x][A\\|B]", "[a|b]: /u", row("<a href=\"/u\">x</a>")),
+        ("[x][a\\|b]", "[a\\|b]: /u", row("[x][a|b]")),
+        ("[a\\|b]", "[a|b]: /u", row("<a href=\"/u\">a|b</a>")),
+        ("[a\\|b][]", "[a|b]: /u", row("<a href=\"/u\">a|b</a>")),
+        (
+            "![x][a\\|b]",
+            "[a|b]: /u",
+            row("<img src=\"/u\" alt=\"x\" />"),
+        ),
+        (
+            "`a\\|b` [x][a\\|b]",
+            "[a|b]: /u",
+            row("<code>a|b</code> <a href=\"/u\">x</a>"),
+        ),
+        // Three backslashes are an escaped backslash and an escaped pipe.
+        (
+            "[x][a\\\\\\|b]",
+            "[a\\\\|b]: /u",
+            row("<a href=\"/u\">x</a>"),
+        ),
+    ] {
+        let source = format!("| h |\n| - |\n| {cell} |\n\n{definition}\n");
+        assert_eq!(
+            to_html_with_options(&source, &Options::gfm()),
+            html,
+            "{:?}",
+            source
+        );
+    }
+    // The label holds the pipe bare, and so does a footnote call's.
+    let document = Document::parse(
+        "| h |\n| - |\n| [x][a\\|b] [^c\\|d] |\n\n[a|b]: /u\n\n[^c|d]: n\n",
+        &ParseOptions::gfm(),
+    )
+    .unwrap();
+    let mut labels = Vec::new();
+    for id in document.descendants(document.root()) {
+        match &document.node(id).unwrap().kind {
+            EventKind::Start(Tag::Link(Target::Reference(reference))) => {
+                let Reference { label, .. } = reference.as_ref();
+                labels.push(label.resolve(document.source()).unwrap().to_string());
+            }
+            EventKind::FootnoteReference { identifier, label } => {
+                labels.push(identifier.resolve(document.source()).unwrap().to_string());
+                labels.push(
+                    label
+                        .as_ref()
+                        .unwrap()
+                        .resolve(document.source())
+                        .unwrap()
+                        .to_string(),
+                );
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(labels, ["a|b", "C|D", "c|d"]);
+    // Outside a table, the escape stays in the label.
+    assert_eq!(
+        to_html_with_options("[x][a\\|b]\n\n[a|b]: /u\n", &Options::gfm()),
+        "<p>[x][a|b]</p>\n"
+    );
+}
+
+#[test]
+fn cell_shortcuts_whose_label_holds_an_escaped_pipe_are_refused() {
+    use base_markdown::stream::{EventKind, Reference, Tag, Target, Text as Value};
+    // A cell's `\|` is a pipe in a label, so a shortcut reference whose label holds `\|`, which
+    // only an edit gives, has no text that is its label in a cell: `a\\\|b` reads `a\\|b`, and
+    // `a\\|b` ends the cell. The writer refuses it (#209).
+    let mut document = Document::parse(
+        "| h |\n| - |\n| [a] |\n\n[a]: /u\n[a\\|b]: /v\n",
+        &ParseOptions::gfm(),
+    )
+    .unwrap();
+    let link = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Link(_))
+            )
+        })
+        .unwrap();
+    document
+        .set_kind(
+            link,
+            EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                kind: base_markdown::ReferenceKind::Shortcut,
+                label: Value::Literal("a\\|b"),
+            })))),
+        )
+        .unwrap();
+    let text = document.children(link).next().unwrap();
+    document
+        .set_kind(text, EventKind::Text(Value::Literal("a\\|b")))
+        .unwrap();
+    document.normalize();
+    let error = to_markdown(&document).unwrap_err();
+    assert_eq!(error.rule_id, "unwritable-node");
+    assert!(support::round_trip::refuses_reference_text(
+        &document, &error
+    ));
+}

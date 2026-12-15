@@ -84,21 +84,28 @@ fn table_cells_encode_whitespace_at_their_edges() {
 
 #[test]
 fn table_cells_escape_pipes_in_reference_labels() {
-    // Labels match by their raw text, so they are written as they are and stay linked.
+    // In a cell, `\|` is a pipe in a label too, as cmark-gfm takes the backslash before each
+    // pipe out of a cell before reading it (#209), so a label is written with its pipes escaped
+    // and binds the definition whose label has them bare.
     for (source, expected, linked) in [
         (
+            "| [x][a\\|b] |\n| - |\n\n[a|b]: c\n",
+            "| [x][a\\|b] |\n| --- |\n\n[a|b]: c\n",
+            true,
+        ),
+        (
             "| [x][a\\|b] |\n| - |\n\n[a\\|b]: c\n",
-            "| [x][a\\|b] |\n| --- |\n\n[a\\|b]: c\n",
+            "| \\[x]\\[a\\|b] |\n| --- |\n\n[a\\|b]: c\n",
+            false,
+        ),
+        (
+            "| [x][a\\\\\\|b] |\n| - |\n\n[a\\\\|b]: c\n",
+            "| [x][a\\\\\\|b] |\n| --- |\n\n[a\\\\|b]: c\n",
             true,
         ),
         (
-            "| [x][a\\\\\\|b] |\n| - |\n\n[a\\\\\\|b]: c\n",
-            "| [x][a\\\\\\|b] |\n| --- |\n\n[a\\\\\\|b]: c\n",
-            true,
-        ),
-        (
-            "| [a\\\\\\|b] |\n| - |\n\n[a\\\\\\|b]: c\n",
-            "| [a\\\\\\|b] |\n| --- |\n\n[a\\\\\\|b]: c\n",
+            "| [a\\\\\\|b] |\n| - |\n\n[a\\\\|b]: c\n",
+            "| [a\\\\\\|b] |\n| --- |\n\n[a\\\\|b]: c\n",
             true,
         ),
     ] {
@@ -166,7 +173,7 @@ fn table_cells_escape_bare_pipes_in_edited_reference_labels() {
             assert!(decodes, "{:?}", markdown);
             assert_eq!(markdown, "| [x][a\\|b] |\n| --- |\n\n[a|b]: c\n");
             let html = to_html_with_options(&markdown, &Options::gfm());
-            assert!(html.contains("<td><a href=\"c\">x</a></td>"), "{:?}", html);
+            assert!(html.contains("<th><a href=\"c\">x</a></th>"), "{:?}", html);
         }
         Err(error) => {
             assert!(!decodes);

@@ -14,6 +14,7 @@ use crate::util::normalize_identifier::{
 use crate::value_builder::{decode_string, decode_unpadded};
 use crate::{ReferenceKind, Strikethrough};
 use alloc::{
+    borrow::Cow,
     string::{String, ToString},
     vec::Vec,
 };
@@ -739,7 +740,7 @@ impl InlineParser {
                         if footnote {
                             if let Ok((end, label)) = label(bytes, footnote_start + 1, range.end) {
                                 normalize_identifier_into(
-                                    &source[label.clone()],
+                                    &cell_label(self.table, &source[label.clone()]),
                                     &mut self.reference_key,
                                 );
                                 if let Some(index) = definitions.find_footnote(&self.reference_key)
@@ -848,7 +849,7 @@ impl InlineParser {
                                     return false;
                                 }
                                 normalize_reference_identifier_into(
-                                    &source[label.clone()],
+                                    &cell_label(self.table, &source[label.clone()]),
                                     &mut self.reference_key,
                                 );
                                 resolved = definitions
@@ -1304,6 +1305,9 @@ impl InlineParser {
     // that a container prefix only partly consumed are written into it as spaces, as the line
     // means them: `> [x][a` and `>\t  b]` hold the label `a`, a line ending and four spaces.
     fn label_text(&self, source: &str, range: Range<usize>) -> Text<'static> {
+        if let Cow::Owned(value) = cell_label(self.table, &source[range.clone()]) {
+            return Text::from(value);
+        }
         if self.normalized {
             let first = self
                 .segments
@@ -1328,6 +1332,18 @@ impl InlineParser {
             }
         }
         self.text(source, range)
+    }
+}
+
+/// A label as the parser reads it, in a table cell when `table`: there `\|` is a pipe, as
+/// cmark-gfm takes the backslash before each pipe out of a cell before it reads the cell, so
+/// `[x][a\|b]` in a cell refers to the definition `[a|b]`, and its label is `a|b` (#209). A label
+/// in a cell is on one line, so this needs none of `label_text`'s work for continuation lines.
+fn cell_label(table: bool, label: &str) -> Cow<'_, str> {
+    if table && label.contains("\\|") {
+        Cow::Owned(label.replace("\\|", "|"))
+    } else {
+        Cow::Borrowed(label)
     }
 }
 
