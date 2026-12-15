@@ -259,7 +259,6 @@ impl AstBuilder {
             source,
             nodes: self.nodes,
             syntax: BTreeMap::new(),
-            append_hint: None,
             index: crate::bindings::Index::default(),
             calls: crate::bindings::Calls::default(),
             settled: false,
@@ -323,9 +322,6 @@ pub struct Document<S = String> {
     source: S,
     nodes: Vec<Node>,
     syntax: BTreeMap<NodeId, Option<NodeSyntax<'static>>>,
-    // The child that `append_child` last appended. It is still its parent's last child while it has that parent and no next sibling, so a run of appends to one parent does not scan the parent's children each time.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    append_hint: Option<NodeId>,
     // Every definition and footnote definition of the attached document, by key, kept as the
     // document is edited, so that a lookup does not walk the document.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -1554,25 +1550,6 @@ impl<S: AsRef<str>> Document<S> {
             *value = tight;
         }
     }
-    // The last child of `parent`, if the last node appended shows it: when appending in document order, `parent` is that node or one of its ancestors, and the nodes passed on the way up hold complete subtrees, which are not passed again.
-    #[allow(clippy::option_option)]
-    fn appended_last_child(&self, parent: NodeId) -> Option<Option<NodeId>> {
-        let hint = self.append_hint?;
-        if hint == parent {
-            return self.nodes[parent.index()]
-                .first_child
-                .is_none()
-                .then_some(None);
-        }
-        let mut current = hint;
-        loop {
-            let node = &self.nodes[current.index()];
-            if node.parent == Some(parent) {
-                return node.next_sibling.is_none().then_some(Some(current));
-            }
-            current = node.parent?;
-        }
-    }
     // Refresh an item after `child` was appended as its last child, from that child alone.
     fn refresh_item_after_append(&mut self, parent: NodeId, child: NodeId) {
         if matches!(
@@ -1638,7 +1615,7 @@ impl<S: AsRef<str>> Document<S> {
     }
     /// Append a new semantic node. Its source provenance is empty; values may still reference the source buffer.
     ///
-    /// Appending in document order, each node after the subtree before it is complete, takes amortized constant time per node, except that a footnote reference or a break also walks up through the phrasing that holds it, to check that no link encloses the reference and no table cell the break, in time linear in the depth of the phrasing nest, so appending many of them deep in one nest takes quadratic time (#233). Appending to another parent scans its children.
+    /// Appending to any parent, in any order, finds the parent's last child without scanning its children, as its first child leads to it, so it takes constant time per node, besides one lookup in the document's index of definitions for a definition or footnote definition, except that a footnote reference or a break also walks up through the phrasing that holds it, to check that no link encloses the reference and no table cell the break, in time linear in the depth of the phrasing nest, so appending many of them deep in one nest takes quadratic time (#233).
     ///
     /// # Errors
     /// Rejects a parent that is not in the arena, and invalid source ranges, with
@@ -1690,15 +1667,10 @@ impl<S: AsRef<str>> Document<S> {
         {
             return Err(StreamError::InvalidValue);
         }
-        let previous = match self.appended_last_child(parent) {
-            Some(previous) => previous,
-            None => self.children(parent).last(),
-        };
-        let id = self.insert_child(parent, kind, previous, None);
+        let id = self.insert_child(parent, kind, self.last_child(parent), None);
         if indexed {
             self.index.insert(self.source.as_ref(), &self.nodes, id);
         }
-        self.append_hint = Some(id);
         self.refresh_context(id);
         self.refresh_item_after_append(parent, id);
         Ok(id)
@@ -5357,7 +5329,6 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
             source: stored.source,
             nodes: stored.nodes,
             syntax: stored.syntax,
-            append_hint: None,
             index: crate::bindings::Index::default(),
             calls: crate::bindings::Calls::default(),
             settled: false,
