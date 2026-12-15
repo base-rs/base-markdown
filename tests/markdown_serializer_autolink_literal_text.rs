@@ -97,6 +97,10 @@ fn email_literals_escape_the_at_sign() {
         ("xmpp:a@b.co/r", "xmpp:a\\@b.co/r"),
         // Each `@` that would form an email once the one before it is escaped is escaped too.
         ("a@b.c.d@e.f", "a\\@b.c.d\\@e.f"),
+        // The escape of a later `@` ends the domain of the address before it, which running into
+        // that `@` would be none (#301).
+        ("a@b.c@d.ef", "a\\@b.c\\@d.ef"),
+        ("a@b@c.d", "a@b\\@c.d"),
         // After `/`, and a backslash before a letter, which escapes nothing (#302).
         ("/a@b.co", "/a\\@b.co"),
         ("x\\a@b.co", "x\\a\\@b.co"),
@@ -136,6 +140,7 @@ fn text_that_forms_no_literal_is_unchanged() {
         "a@b",
         "a@b.",
         "@b.co",
+        "a@b.c@d",
         "mailto:a",
         "x.org",
         "a: b. c",

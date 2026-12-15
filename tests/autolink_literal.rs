@@ -3321,6 +3321,53 @@ fn emails_start_after_a_slash_or_backslash() {
 }
 
 #[test]
+fn emails_whose_domain_runs_into_another_at() {
+    // A domain that runs into another `@` is no domain: the address is the one at that `@`,
+    // whose local part is what comes between, as in cmark-gfm and comrak (#301). It is judged on
+    // its own, as comrak judges it, where cmark-gfm counts the dots of the domain before it and
+    // keeps its address scheme. The HTML is comrak's, and cmark-gfm's but where noted.
+    let options = Options::gfm();
+    let link = |before: &str, address: &str, after: &str| {
+        format!("<p>{before}<a href=\"mailto:{address}\">{address}</a>{after}</p>\n")
+    };
+    for (input, html) in [
+        ("a@b.ca@b.ca.b", link("a@", "b.ca@b.ca.b", "")),
+        ("a@b.c@d.e", link("a@", "b.c@d.e", "")),
+        ("a@b@c.d", link("a@", "b@c.d", "")),
+        ("a@b.c@d@e.f", link("a@b.c@", "d@e.f", "")),
+        ("a@b-c@d.e", link("a@", "b-c@d.e", "")),
+        ("\\x@y.zx@y.z", link("\\x@", "y.zx@y.z", "")),
+        // A `.` that no letter or digit follows ends the domain before the `@`.
+        (
+            "a@b.c.@d.e",
+            "<p><a href=\"mailto:a@b.c\">a@b.c</a><a href=\"mailto:.@d.e\">.@d.e</a></p>\n".into(),
+        ),
+        ("a@@b.c", "<p>a@@b.c</p>\n".into()),
+        ("a@b@c", "<p>a@b@c</p>\n".into()),
+        // cmark-gfm links `b.c@d`, `b.cd@e` and `b.c-@d`, counting the dot before.
+        ("a@b.c@d", "<p>a@b.c@d</p>\n".into()),
+        ("a@b.cd@e", "<p>a@b.cd@e</p>\n".into()),
+        ("a@b.c-@d", "<p>a@b.c-@d</p>\n".into()),
+        // cmark-gfm links these without a scheme, to `b.c@d.e` and `c@d.e`.
+        ("mailto:a@b.c@d.e", link("mailto:a@", "b.c@d.e", "")),
+        ("xmpp:a@b/c@d.e", link("xmpp:a@b/", "c@d.e", "")),
+    ] {
+        let input = format!("{input}\n");
+        assert_eq!(to_html_with_options(&input, &options), html, "{:?}", input);
+        let document =
+            base_markdown::Document::parse(input.as_str(), &ParseOptions::default()).unwrap();
+        let markdown = to_markdown(&document).unwrap();
+        assert_eq!(
+            to_html_with_options(&markdown, &options),
+            html,
+            "{:?} reads back from {:?}",
+            input,
+            markdown
+        );
+    }
+}
+
+#[test]
 fn literal_domains_are_host_names() {
     let options = Options::gfm();
     for (input, html) in [
@@ -3424,6 +3471,11 @@ fn literal_autolinks_are_linear() {
         "www.a_b][",
         "www.a]http://b[",
         "a www.a][ ",
+        // Emails whose domains run into the next `@`, whose local part is then scanned back to it
+        // (#301).
+        "a@",
+        "a.b@",
+        "a@b.c@d.e ",
     ] {
         assert_linear(unit, 1 << 8, |size| {
             let source = unit.repeat(size) + "\n";
