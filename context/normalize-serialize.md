@@ -127,12 +127,11 @@ Same-document moves keep references as names, which bind as the document now doe
 
 ## 7. Costs
 
-**7.1 Linear.** Parsing, building, `normalize`, `is_normalized`, writing and rendering take time linear in their input, as do `parse_children`, `insert_from` and `replace_heading_section` in what they parse, copy and replace. Appending in document order takes amortized constant time per node. A name lookup in the attached document takes constant time usually, and at most logarithmic time in the number of labels.
+**7.1 Linear.** Parsing, building, `normalize`, `is_normalized`, writing and rendering take time linear in their input, as do `parse_children`, `insert_from` and `replace_heading_section` in what they parse, copy and replace. Appending in document order takes amortized constant time per node, and an edit finds what the containers above its parent rule out in constant time, however deep in phrasing it is (#233). A name lookup in the attached document takes constant time usually, and at most logarithmic time in the number of labels.
 
-**7.2 Known quadratic cases.** `design/linear-time.md` requires every operation to take time linear in its input, or per call in what it touches, so these are gaps to close, not accepted costs: the first is tracked in #226 and the second in #233. Other gaps of that requirement are tracked in issues of their own.
+**7.2 Known quadratic case.** `design/linear-time.md` requires every operation to take time linear in its input, or per call in what it touches, so this is a gap to close, not an accepted cost: it is tracked in #226. Other gaps of that requirement are tracked in issues of their own.
 
 - Lookups in a detached tree build a table of that tree each time, so a per-node call on each node of a large detached tree, `text_content`, `render_node` or `to_markdown_node`, and many `parse_children` or `insert_from` with footnotes into one detached tree, take quadratic time (#226).
-- An edit that has to know whether a link or table cell is above its parent walks up through every phrasing ancestor, so many edits deep in one phrasing nest take quadratic time: `append_child` of a footnote call or break, `attach` and `parse_children` (#233).
 
 ## 8. Known gaps
 
@@ -168,7 +167,6 @@ Every open issue, classified: those where the implementation breaks a clause, wi
 | #227 | 3.3 | Narrowed: a list whose bullet and the one that alternates are both ruled out takes the third, so `- a\n+ ***\n` is written `- a\n\n+ ***\n` and, with `rule: '-'`, `- a\n+ b\n- ***\n` is written `- a\n\n* b\n\n+ ---\n`. Left: a list where all three are ruled out (§3.3), and the contract tests' `* ***` forgiveness, which may now be removable. |
 | #228 | parser, 3.3 | A paragraph after a quote ending in an empty item leaves the outer list, unlike comrak and markdown-rs, and the writer's output for it does not read back. |
 | #231 | 1.2, 3.1 | `attach` puts phrasing directly under an emptied root, and a leading root separator survives normalizing. `insert_from` into an inline document adds a separator before what it inserts, so detaching the phrasing before it leaves a root that starts with a block and takes blocks after its phrasing. |
-| #233 | 7.2 | Edits deep in a phrasing nest walk every ancestor. |
 | #257 | 1.2, 3.3 | Valid inline HTML that does not read back as itself: `\|` or a line ending in a table cell. The writer follows the document's options (5.2), and returns `unwritable-node` for the shapes that have no spelling under them (3.3). `text_mut` can write NUL into text, which the HTML renderer writes as U+FFFD. |
 | #347 | 3.1, 3.3 | An inline document keeps the breaks at its edges and empty inline code through normalizing, which the writer writes as text: a hard break that ends it as `\`, a soft break that starts or ends it as `&#xA;` and empty code as ` `` `. |
 | #348 | 3.3 | A line ending in text written as `&#xA;` before a list or heading marker is escaped on one line only: `-&#xA;- a`, a paragraph, is written `\-\n- a`, which reads back as a paragraph and a list, `-&#xA;---` and `-&#xA;-` read back as a heading, and `1.&#xA;2. a` writes unstably. Parsed documents. |

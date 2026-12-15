@@ -88,6 +88,10 @@ pub struct AstBuilder {
     open: Vec<NodeId>,
     // The open containers that restrict what is below them at any depth.
     reach: crate::stream::Reach,
+    // The reach of each node built, as the document keeps it, and the bits of `reach`, made again
+    // only when a container that counts in it opens or closes.
+    reaches: Vec<u8>,
+    bits: u8,
     // Only the active container needs a tail. Opening a child resets it; closing that child makes the child the parent's new tail.
     last_child: Option<NodeId>,
     // The definitions and footnote definitions built, in the order they end, which the document
@@ -121,6 +125,7 @@ impl AstBuilder {
     pub fn with_capacity(nodes: usize, depth: usize) -> Self {
         Self {
             nodes: Vec::with_capacity(nodes),
+            reaches: Vec::with_capacity(nodes),
             open: Vec::with_capacity(depth),
             ..Self::default()
         }
@@ -179,6 +184,9 @@ impl AstBuilder {
                 return Err(StreamError::Unbalanced);
             }
             self.reach.leave(kind);
+            if matches!(kind, TagKind::Link | TagKind::TableCell | TagKind::Heading) {
+                self.bits = reach_bits(self.reach);
+            }
             if event.span.end < node.span.end {
                 return Err(StreamError::InvalidRange);
             }
@@ -236,8 +244,13 @@ impl AstBuilder {
         }
         if let EventKind::Start(tag) = &self.nodes[id.index()].kind {
             self.reach.enter(tag);
+            if matches!(tag, Tag::Link(_) | Tag::TableCell { .. } | Tag::Heading(_)) {
+                self.bits = reach_bits(self.reach);
+            }
             self.open.push(id);
         }
+        // The open containers are the node and its ancestors.
+        self.reaches.push(self.bits);
         Ok(())
     }
 
@@ -263,6 +276,7 @@ impl AstBuilder {
             calls: crate::bindings::Calls::default(),
             settled: false,
             attached: Vec::new(),
+            reaches: Vec::new(),
             options: self.options,
         };
         // Public producers can supply arbitrary offsets. Validate their contract once before
@@ -293,6 +307,7 @@ impl AstBuilder {
         }
         document.index = crate::bindings::Index::new(source, &document.nodes, &self.definitions);
         document.attached = attached_nodes(&document.nodes, document.root());
+        document.reaches = self.reaches;
         // A built document is one tree, all attached, whose calls are among its names.
         for &index in &names {
             document.calls.insert(&document.nodes[index].kind, source);
@@ -342,6 +357,13 @@ pub struct Document<S = String> {
     // normalizing.
     #[cfg_attr(feature = "serde", serde(skip))]
     attached: Vec<bool>,
+    // For each node of the arena, which of the containers that restrict what is below them are
+    // it or above it: a link, a table cell, a heading of level 3 to 6, as the bits of `reach`,
+    // so that what may go below a node takes constant time to find, not a walk of its
+    // ancestors (#233). Kept by each edit that adds, moves or changes a node, for the nodes
+    // whose containers change, and made again by building, deserializing and normalizing.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    reaches: Vec<u8>,
     // The options the document is valid under: what some parse with them could produce.
     options: crate::ParseOptions,
 }
@@ -458,8 +480,10 @@ impl<S: AsRef<str>> Document<S> {
     /// root keeps its syntax, such as its frontmatter fences; any other node's syntax is reset.
     /// Changing a node takes constant time, except that changing a paragraph or item refreshes
     /// the item that holds it or itself from that item's children, and changing whether a list is
-    /// tight refreshes each of its items, and giving a heading a level whose headings cannot hold
-    /// a break scans its content, so these take time linear in the nodes involved.
+    /// tight refreshes each of its items, and giving a heading of level 1 or 2 a level of 3 to 6,
+    /// whose headings cannot hold a break, scans its content for one, and moving a heading
+    /// between levels 1–2 and 3–6 either way walks its content again to keep what may go below
+    /// each node, so these take time linear in the nodes involved.
     ///
     /// # Errors
     /// Rejects invalid IDs and source ranges with [`StreamError::InvalidRange`], invalid values,
@@ -536,6 +560,8 @@ impl<S: AsRef<str>> Document<S> {
             self.calls
                 .insert(&self.nodes[id.index()].kind, self.source.as_ref());
         }
+        // A heading may change whether its level holds a break, and so what is below it.
+        self.refresh_reach(id);
         if rekeyed {
             self.index.insert(self.source.as_ref(), &self.nodes, id);
         }
@@ -723,6 +749,39 @@ impl<S: AsRef<str>> Document<S> {
                 self.calls.insert(&node.kind, self.source.as_ref());
             }
             self.attached.push(attached);
+            let above = node.parent.map_or(0, |parent| self.reaches[parent.index()]);
+            self.reaches.push(reach_of(&node.kind) | above);
+        }
+    }
+
+    // Make the reach of the subtree under `id` again, after `id` was moved, detached or
+    // changed. A node's reach is its own with its parent's, so where a node's is unchanged, so is
+    // that of each node below it, which is passed over: this takes time linear in the nodes
+    // whose reach changes, so that unbinding nested links one by one makes each node lose a
+    // link once, not once for each link above it.
+    fn refresh_reach(&mut self, id: NodeId) {
+        let nodes = &self.nodes;
+        let reach_at = |at: NodeId, reaches: &[u8]| {
+            let above = nodes[at.index()]
+                .parent
+                .map_or(0, |parent| reaches[parent.index()]);
+            reach_of(&nodes[at.index()].kind) | above
+        };
+        // Most edits leave the subtree's own reach as it was.
+        let reach = reach_at(id, &self.reaches);
+        if self.reaches[id.index()] == reach {
+            return;
+        }
+        self.reaches[id.index()] = reach;
+        let mut current = nodes[id.index()].first_child;
+        while let Some(at) = current {
+            let reach = reach_at(at, &self.reaches);
+            current = if self.reaches[at.index()] == reach {
+                crate::bindings::next_after(nodes, id, at)
+            } else {
+                self.reaches[at.index()] = reach;
+                next_descendant(nodes, id, at)
+            };
         }
     }
 
@@ -820,6 +879,31 @@ fn storable(kind: &EventKind<'_>) -> Result<(), StreamError> {
     }
 }
 
+// The bits of a node's reach: whether a link, a table cell, or a heading of level 3 to 6, which
+// cannot hold a footnote call, a break, or a break, is the node or above it. No container that
+// restricts what is below it holds anything but phrasing, so these are all the node's ancestors
+// up to and including the first that is not phrasing.
+const LINK_REACH: u8 = 1;
+const CELL_REACH: u8 = 2;
+const HEADING_REACH: u8 = 4;
+
+// The bits of `reach`.
+fn reach_bits(reach: crate::stream::Reach) -> u8 {
+    (u8::from(reach.link()) * LINK_REACH)
+        | (u8::from(reach.cell()) * CELL_REACH)
+        | (u8::from(reach.heading()) * HEADING_REACH)
+}
+
+// What a node of `kind` adds to the reach of the nodes below it, and its own.
+fn reach_of(kind: &EventKind<'_>) -> u8 {
+    match kind {
+        EventKind::Start(Tag::Link(_)) => LINK_REACH,
+        EventKind::Start(Tag::TableCell { .. }) => CELL_REACH,
+        EventKind::Start(Tag::Heading(level)) if *level > 2 => HEADING_REACH,
+        _ => 0,
+    }
+}
+
 // Whether each node of `nodes` is in the tree under `root`.
 fn attached_nodes(nodes: &[Node], root: NodeId) -> Vec<bool> {
     let mut attached = vec![false; nodes.len()];
@@ -831,21 +915,35 @@ fn attached_nodes(nodes: &[Node], root: NodeId) -> Vec<bool> {
     attached
 }
 
-// [`attached_nodes`], with the footnote calls of the tree under `root`, counted as it is walked.
-fn attached_nodes_and_calls(
+// What a document keeps of each node that its tree decides, made in one walk of each tree, as a
+// parent may come after its children in an edited arena: whether the node is in the tree under
+// `root`, the attached document, with the footnote calls there, and the reach of every node.
+fn tree_marks(
     nodes: &[Node],
     root: NodeId,
     source: &str,
-) -> (Vec<bool>, crate::bindings::Calls) {
+) -> (Vec<bool>, crate::bindings::Calls, Vec<u8>) {
     let mut attached = vec![false; nodes.len()];
     let mut calls = crate::bindings::Calls::default();
-    let mut current = Some(root);
-    while let Some(id) = current {
-        attached[id.index()] = true;
-        calls.insert(&nodes[id.index()].kind, source);
-        current = next_descendant(nodes, root, id);
+    let mut reaches = vec![0; nodes.len()];
+    for index in 0..nodes.len() {
+        if nodes[index].parent.is_some() {
+            continue;
+        }
+        let tree = NodeId::new(index);
+        let mut current = Some(tree);
+        while let Some(id) = current {
+            let node = &nodes[id.index()];
+            if tree == root {
+                attached[id.index()] = true;
+                calls.insert(&node.kind, source);
+            }
+            let above = node.parent.map_or(0, |parent| reaches[parent.index()]);
+            reaches[id.index()] = reach_of(&node.kind) | above;
+            current = next_descendant(nodes, tree, id);
+        }
     }
-    (attached, calls)
+    (attached, calls, reaches)
 }
 
 // Make the `previous` link of every node from the other links, in time linear in the arena.
@@ -1588,34 +1686,32 @@ impl<S: AsRef<str>> Document<S> {
         Ok(())
     }
     // The containers that restrict what can be below them at any depth among `id`, a container,
-    // and its ancestors. Links hold phrasing and table cells hold phrasing and are held by rows,
-    // so the search stops at the first that is not phrasing.
+    // and its ancestors, which the document keeps for each node.
     fn reach(&self, id: NodeId) -> crate::stream::Reach {
-        let mut reach = crate::stream::Reach::default();
-        for id in core::iter::successors(Some(id), |id| self.nodes[id.index()].parent) {
-            let kind = &self.nodes[id.index()].kind;
-            let EventKind::Start(tag) = kind else {
-                unreachable!("a parent is a container");
-            };
-            reach.enter(tag);
-            if kind.class() != crate::stream::Class::Phrasing {
-                break;
-            }
-        }
-        reach
+        let reach = self.reaches[id.index()];
+        crate::stream::Reach::of(
+            reach & LINK_REACH != 0,
+            reach & CELL_REACH != 0,
+            reach & HEADING_REACH != 0,
+        )
     }
-    // Whether a node below `id` is one that `id` cannot hold at any depth if it were `tag`, in
-    // time linear in the subtree.
+    // Whether a node below `id` is one that `id` cannot hold at any depth if it were `tag`: at
+    // once when `tag` restricts nothing, such as a heading of level 1 or 2, or when what is below
+    // `id` is already kept from it, as under a heading of level 3 to 6, and otherwise in time
+    // linear in the subtree.
     fn holds_disallowed(&self, id: NodeId, tag: &Tag<'_>) -> bool {
         let mut reach = crate::stream::Reach::default();
         reach.enter(tag);
+        if reach.is_empty() || self.reaches[id.index()] & reach_bits(reach) == reach_bits(reach) {
+            return false;
+        }
         self.descendants(id)
             .skip(1)
             .any(|id| !reach.allows(&self.nodes[id.index()].kind))
     }
     /// Append a new semantic node. Its source provenance is empty; values may still reference the source buffer.
     ///
-    /// Appending to any parent, in any order, finds the parent's last child without scanning its children, as its first child leads to it, so it takes constant time per node, besides one lookup in the document's index of definitions for a definition or footnote definition, except that a footnote reference or a break also walks up through the phrasing that holds it, to check that no link encloses the reference and no table cell the break, in time linear in the depth of the phrasing nest, so appending many of them deep in one nest takes quadratic time (#233).
+    /// Appending to any parent, in any order, finds the parent's last child without scanning its children, as its first child leads to it, so it takes constant time per node, besides one lookup in the document's index of definitions for a definition or footnote definition. Whether a link encloses a footnote reference, or a table cell or heading a break, is kept for each node, so it takes constant time to check however deep the parent is in phrasing.
     ///
     /// # Errors
     /// Rejects a parent that is not in the arena, and invalid source ranges, with
@@ -1730,7 +1826,10 @@ impl<S: AsRef<str>> Document<S> {
     /// definitions from the document's index of them. Detaching a child of an item also refreshes
     /// how the item ends, from its last child back, which passes the separators, definitions and
     /// footnote definitions at the end of the item, so many edits of an item that ends in a long
-    /// run of them take quadratic time, a known gap (#335).
+    /// run of them take quadratic time, a known gap (#335). When the subtree leaves a link, a
+    /// table cell or a heading of level 3 to 6, what may go below each of its nodes is made again
+    /// too, in time linear in the nodes whose containers that changes, whether it was attached or
+    /// not.
     ///
     /// # Errors
     /// Rejects invalid IDs and detaching the document root.
@@ -1755,6 +1854,7 @@ impl<S: AsRef<str>> Document<S> {
         if self.attached(id) {
             self.mark_attached(id, false);
         }
+        self.refresh_reach(id);
         self.refresh_context(id);
         self.refresh_item(Some(parent));
         Ok(())
@@ -1784,7 +1884,7 @@ impl<S: AsRef<str>> Document<S> {
         node.next_sibling = None;
         node.previous = None;
     }
-    /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Ruling out a cycle walks up from the new parent and through the subtree in turns, in time linear in the smaller of the parent's depth and the subtree's size, so attaching many nodes deep in a nest does not walk the nest each time. Moving a subtree into or out of the attached document takes time linear in the subtree too, to mark its nodes and to add its definitions to the document's index of them or remove them. Every move also walks up through the phrasing that holds the new parent, to find whether a link or table cell is above it, in time linear in the depth of the phrasing nest, so many moves deep in one nest take quadratic time (#233), and when one is, scans the subtree.
+    /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Ruling out a cycle walks up from the new parent and through the subtree in turns, in time linear in the smaller of the parent's depth and the subtree's size, so attaching many nodes deep in a nest does not walk the nest each time. Moving a subtree into or out of the attached document takes time linear in the subtree too, to mark its nodes and to add its definitions to the document's index of them or remove them. Whether a link, a table cell or a heading of level 3 to 6 is above the new parent is kept for each node, so it takes constant time to find however deep the parent is in phrasing; when one is, the move scans the subtree, and where the containers above the subtree's nodes change, what may go below them is made again, in time linear in those nodes.
     ///
     /// # Errors
     /// Rejects IDs that are not in the arena and positions that are not children of `parent`
@@ -1878,6 +1978,7 @@ impl<S: AsRef<str>> Document<S> {
             None => self.last_child(parent),
         };
         self.link_child(parent, id, previous, before);
+        self.refresh_reach(id);
         if attached != was_attached {
             self.mark_attached(id, attached);
         }
@@ -1914,7 +2015,9 @@ impl<S: AsRef<str>> Document<S> {
     }
     /// Detach all direct children, returning their stable IDs in order, in time linear in their
     /// subtrees when `parent` is attached, to mark their nodes detached and remove their
-    /// definitions from the document's index of them.
+    /// definitions from the document's index of them, and, when `parent` is or is in a link, a
+    /// table cell or a heading of level 3 to 6, which the children leave, in time linear in the
+    /// nodes below them whose containers that changes, attached or not.
     ///
     /// # Errors
     /// Rejects invalid node IDs.
@@ -1939,6 +2042,7 @@ impl<S: AsRef<str>> Document<S> {
             node.parent = None;
             node.next_sibling = None;
             node.previous = None;
+            self.refresh_reach(id);
             self.refresh_context(id);
         }
         self.refresh_item(Some(parent));
@@ -2076,6 +2180,7 @@ impl<S: AsRef<str>> Document<S> {
                 node.parent = None;
                 node.next_sibling = None;
                 node.previous = None;
+                self.refresh_reach(id);
                 self.refresh_context(id);
             }
         }
@@ -2129,10 +2234,9 @@ impl<S: AsRef<str>> Document<S> {
     /// children's definitions of that label. In a detached subtree there is no index, so the
     /// first such label costs one pass over the whole detached tree, and editing each node of a
     /// large detached tree this way takes quadratic time, the known gap of #226. Into a phrasing
-    /// parent, finding whether a link or table cell is above, which decides how the fragment is
-    /// read, walks the parent's phrasing ancestors, in time linear in the depth of the phrasing
-    /// nest, so many edits deep in one nest take quadratic time, as for
-    /// [`Document::append_child`] and [`Document::attach`] (#233).
+    /// parent, whether a link, a table cell or a heading of level 3 to 6 is above, which decides
+    /// how the fragment is read, is kept for each node, so it takes constant time to find however
+    /// deep the parent is.
     ///
     /// ```
     /// use base_markdown::{stream::{EventKind, Tag, Target}, to_markdown, Document, ParseOptions};
@@ -3652,8 +3756,8 @@ impl<S: AsRef<str>> Document<S> {
         }
         self.write_values();
         relink(&mut self.nodes);
-        (self.attached, self.calls) =
-            attached_nodes_and_calls(&self.nodes, self.root(), self.source.as_ref());
+        (self.attached, self.calls, self.reaches) =
+            tree_marks(&self.nodes, self.root(), self.source.as_ref());
         // What normalizing leaves of a tree binds its references, and what it removes holds none.
         self.settled = true;
     }
@@ -5350,14 +5454,15 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
             calls: crate::bindings::Calls::default(),
             settled: false,
             attached: Vec::new(),
+            reaches: Vec::new(),
             options: stored.options,
         };
         document
             .validate_storage()
             .map_err(serde::de::Error::custom)?;
         relink(&mut document.nodes);
-        (document.attached, document.calls) =
-            attached_nodes_and_calls(&document.nodes, document.root(), &document.source);
+        (document.attached, document.calls, document.reaches) =
+            tree_marks(&document.nodes, document.root(), &document.source);
         document.index =
             crate::bindings::Index::of_tree(&document.source, &document.nodes, document.root());
         Ok(document)

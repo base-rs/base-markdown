@@ -286,6 +286,16 @@ impl Reach {
         }
     }
 
+    /// The reach of containers of which some are links when `link` holds, some table cells when
+    /// `cell` holds, and one a heading of level 3 to 6 when `heading` holds.
+    pub(crate) fn of(link: bool, cell: bool, heading: bool) -> Self {
+        Self {
+            links: usize::from(link),
+            cells: usize::from(cell),
+            heading,
+        }
+    }
+
     /// Whether none of the containers counted restricts anything.
     pub(crate) fn is_empty(self) -> bool {
         self.links == 0 && self.cells == 0 && !self.heading
@@ -299,6 +309,11 @@ impl Reach {
     /// Whether a table cell is counted.
     pub(crate) fn cell(self) -> bool {
         self.cells != 0
+    }
+
+    /// Whether a heading of level 3 to 6 is counted.
+    pub(crate) fn heading(self) -> bool {
+        self.heading
     }
 
     /// Whether some container cannot have `kind` below it, so that adding it checks the
