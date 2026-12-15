@@ -10,10 +10,12 @@ use crate::util::{
 };
 use crate::{CompileOptions, LineEnding};
 use alloc::{
+    collections::BTreeMap,
     string::{String, ToString},
     vec::Vec,
 };
 use core::{
+    borrow::Borrow,
     convert::TryFrom,
     fmt::{self, Write},
 };
@@ -45,11 +47,38 @@ struct HeadingCapture {
     text: String,
 }
 struct FootnoteCall {
-    key: String,
     id: String,
     count: usize,
     definition: Option<usize>,
 }
+
+/// The identifier of a called footnote, as the key of the index of calls.
+///
+/// A lookup by `&str` compares the key it looks for with the keys stored in the index through
+/// [`Borrow`], so tests count those comparisons there (`COMPARED`).
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+struct CallKey(String);
+
+impl Borrow<str> for CallKey {
+    fn borrow(&self) -> &str {
+        #[cfg(test)]
+        {
+            let mut counting = COMPARED.lock().unwrap();
+            counting.1 += usize::from(counting.0 == Some(std::thread::current().id()));
+        }
+        &self.0
+    }
+}
+
+#[cfg(test)]
+extern crate std;
+
+/// The thread that a test counts on, while it counts, and the comparisons with stored keys that
+/// lookups in indexes of footnote calls have made on that thread, which other tests running at
+/// the same time do not change.
+#[cfg(test)]
+static COMPARED: std::sync::Mutex<(Option<std::thread::ThreadId>, usize)> =
+    std::sync::Mutex::new((None, 0));
 
 struct Capture {
     key: String,
@@ -82,7 +111,10 @@ pub struct EventHtmlRenderer<'a, W> {
     image_titles: Vec<Text<'static>>,
     captures: Vec<Capture>,
     notes: Vec<(String, String)>,
+    // The footnotes called, in the order of their first calls, which numbers them.
     calls: Vec<FootnoteCall>,
+    // The position in `calls` of each identifier called.
+    call_index: BTreeMap<CallKey, usize>,
     started: bool,
     ended: bool,
     heading: Option<HeadingCapture>,
@@ -108,6 +140,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             captures: Vec::new(),
             notes: Vec::new(),
             calls: Vec::new(),
+            call_index: BTreeMap::new(),
             started: false,
             ended: false,
             heading: None,
@@ -736,19 +769,18 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
     }
 
     fn footnote_call(&mut self, key: &str) -> Result<(), StreamError> {
-        let index = self
-            .calls
-            .iter()
-            .position(|call| call.key == key)
-            .unwrap_or_else(|| {
-                self.calls.push(FootnoteCall {
-                    key: key.into(),
-                    id: sanitize(&key.to_lowercase()),
-                    count: 0,
-                    definition: None,
-                });
-                self.calls.len() - 1
+        let index = if let Some(&index) = self.call_index.get(key) {
+            index
+        } else {
+            let index = self.calls.len();
+            self.calls.push(FootnoteCall {
+                id: sanitize(&key.to_lowercase()),
+                count: 0,
+                definition: None,
             });
+            self.call_index.insert(CallKey(key.into()), index);
+            index
+        };
         let call = &mut self.calls[index];
         call.count += 1;
         let count = call.count;
@@ -851,14 +883,10 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
         self.write(">")?;
         self.newline()?;
         self.write("<ol>")?;
-        // Index called labels, then match definitions in completion order. Unused labels need no index storage, and the first matching body wins.
-        let mut order = Vec::new();
-        crate::definitions::build_index(&mut order, &self.calls, |call| call.key.as_str());
+        // Match definitions to called labels in completion order. Unused labels need no index storage, and the first matching body wins.
         let mut remaining = self.calls.len();
         for (index, (key, _)) in self.notes.iter().enumerate() {
-            if let Some(call) =
-                crate::definitions::find_index(&order, &self.calls, key, |call| call.key.as_str())
-            {
+            if let Some(&call) = self.call_index.get(key.as_str()) {
                 if self.calls[call].definition.is_none() {
                     self.calls[call].definition = Some(index);
                     remaining -= 1;
@@ -939,6 +967,7 @@ pub(crate) fn render_fragment<'a>(
 
 #[cfg(test)]
 mod tests {
+    use super::std::thread;
     use super::EventHtmlRenderer;
     use crate::stream::{Event, EventKind, Tag, Text};
     use crate::CompileOptions;
@@ -1048,5 +1077,45 @@ mod tests {
             complete,
             "backreferences should finish within the write budget"
         );
+    }
+
+    // Rendering `count` distinct footnotes compares keys a number of times that grows as
+    // `count log count`: 8 times the footnotes takes about 11 times the comparisons at these
+    // sizes, where a search of every footnote called before each call takes 64 times.
+    #[test]
+    fn rendering_many_footnotes_compares_keys_logarithmically() {
+        // Each shape writes the source for one index; a source is the shape for each index.
+        let shapes: [fn(&mut String, usize) -> fmt::Result; 3] = [
+            // A footnote called and then defined.
+            |source, index| write!(source, "[^{index}]\n\n[^{index}]: x\n\n"),
+            // A footnote called twice in a list item, and then defined.
+            |source, index| write!(source, "- [^{index}] [^{index}]\n\n[^{index}]: x\n\n"),
+            // A footnote defined twice, and then called.
+            |source, index| write!(source, "[^{index}]: x\n\n[^{index}]: y\n\n[^{index}]\n\n"),
+        ];
+        for (shape, write) in shapes.iter().enumerate() {
+            let compared = |count: usize| {
+                let mut source = String::new();
+                for index in 0..count {
+                    write(&mut source, index).unwrap();
+                }
+                *super::COMPARED.lock().unwrap() = (Some(thread::current().id()), 0);
+                let html = crate::to_html(&source);
+                let (_, compared) = core::mem::take(&mut *super::COMPARED.lock().unwrap());
+                let last = alloc::format!("<li id=\"user-content-fn-{}\">", count - 1);
+                assert!(html.contains(&last), "shape {}", shape);
+                compared
+            };
+            let small = compared(512);
+            let large = compared(8 * 512);
+            assert!(small > 0, "shape {}", shape);
+            assert!(
+                large < 16 * small,
+                "shape {}: 8 times the footnotes took {} comparisons against {}",
+                shape,
+                large,
+                small
+            );
+        }
     }
 }

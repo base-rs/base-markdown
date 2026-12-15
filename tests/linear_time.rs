@@ -336,8 +336,9 @@ fn rendering_events_directly_is_linear() {
     });
 }
 
+// The renderer's own test, `rendering_many_footnotes_compares_keys_logarithmically`, counts the
+// comparisons that its lookups of footnote calls make.
 #[test]
-#[ignore = "#321: each footnote call searches every footnote called before it"]
 fn rendering_many_footnotes_is_linear() {
     assert_linear("distinct footnotes", 1 << 11, |count| {
         let source: String = (0..count)
