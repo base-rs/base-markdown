@@ -548,7 +548,7 @@ fn task_item_after_definitions(size: usize) -> Document<String> {
     }
     for _ in 0..4 * size {
         let paragraph = document
-            .append_child(item, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(item, EventKind::Start(Tag::Paragraph))
             .unwrap();
         document
             .append_child(paragraph, EventKind::Text(Value::Literal(" a")))
@@ -735,7 +735,7 @@ fn writes_the_only_item_of_a_loose_list_spread() {
     let item = document
         .append_child(list, EventKind::Start(Tag::Item { checked: None }))
         .unwrap();
-    for tag in [Tag::Paragraph { tight: false }, Tag::Heading(1)] {
+    for tag in [Tag::Paragraph, Tag::Heading(1)] {
         let block = document.append_child(item, EventKind::Start(tag)).unwrap();
         document
             .append_child(block, EventKind::Text(Value::Literal("a")))
@@ -809,7 +809,7 @@ fn assert_join(
         }
         Before::Paragraph => {
             let paragraph = document
-                .append_child(item, EventKind::Start(Tag::Paragraph { tight: false }))
+                .append_child(item, EventKind::Start(Tag::Paragraph))
                 .unwrap();
             document
                 .append_child(paragraph, EventKind::Text(Value::Literal("a")))
@@ -841,7 +841,7 @@ fn assert_join(
             .append_child(list, EventKind::Start(Tag::Item { checked: None }))
             .unwrap();
         let paragraph = document
-            .append_child(item, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(item, EventKind::Start(Tag::Paragraph))
             .unwrap();
         document
             .append_child(paragraph, EventKind::Text(Value::Literal("q")))
@@ -879,7 +879,7 @@ fn escapes_a_title_after_an_untitled_definition_in_a_tight_item() {
     // starting with `"`, `'` or `(` would read back as its title (#173). A blank line would make
     // the list loose, so the character is escaped. Text that would not read as a title is not. A
     // heading with a line ending in its text is written setext there.
-    let paragraph = Tag::Paragraph { tight: false };
+    let paragraph = Tag::Paragraph;
     let tight_definitions = Options {
         tight_definitions: true,
         ..Options::default()
@@ -991,7 +991,7 @@ fn indents_code_after_text_in_an_item_written_spread() {
         .append_child(list, EventKind::Start(Tag::Item { checked: None }))
         .unwrap();
     let paragraph = document
-        .append_child(item, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(item, EventKind::Start(Tag::Paragraph))
         .unwrap();
     document
         .append_child(paragraph, EventKind::Text(Value::Literal("a")))

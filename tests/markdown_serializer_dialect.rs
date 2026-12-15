@@ -344,7 +344,7 @@ fn www_language_in_edited_trees() {
         let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         let root = document.root();
         let paragraph = document
-            .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
         if let Some(text) = before {
             document
@@ -844,7 +844,7 @@ fn unclosed_html_blocks() {
                 .unwrap();
         }
         let paragraph = document
-            .append_child(parent, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(parent, EventKind::Start(Tag::Paragraph))
             .unwrap();
         document
             .append_child(paragraph, EventKind::Text(Text::Literal("a")))

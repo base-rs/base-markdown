@@ -112,7 +112,7 @@ fn footnote() -> Tag<'static> {
 }
 
 fn paragraph() -> Tag<'static> {
-    Tag::Paragraph { tight: false }
+    Tag::Paragraph
 }
 
 fn cell() -> Tag<'static> {

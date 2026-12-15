@@ -887,6 +887,86 @@ fn html_continued_over_blank_lines_is_linear() {
     );
 }
 
+/// A nest of `depth` block quotes, each holding a paragraph and the next, and the quotes,
+/// outermost first.
+fn quote_nest(depth: usize) -> (Document, Vec<NodeId>) {
+    let source = (0..depth)
+        .map(|level| ">".repeat(level + 1) + " a\n" + &">".repeat(level + 1) + "\n")
+        .collect::<String>();
+    let document = parse(&source);
+    let quotes = document
+        .descendants(document.root())
+        .filter(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::BlockQuote)
+            )
+        })
+        .collect();
+    (document, quotes)
+}
+
+/// Moving a container of blocks walks none of the blocks below it: a paragraph stores no
+/// tightness to refresh, as the renderer finds it from the item and list around it (#353).
+#[test]
+fn detaching_a_nest_of_block_quotes_outside_in_is_linear() {
+    assert_linear("detach block quotes outside in", 1 << 7, |depth| {
+        let (mut document, quotes) = quote_nest(depth);
+        timed(|| {
+            for &quote in &quotes {
+                document.detach(quote).unwrap();
+            }
+        })
+    });
+    assert_linear("extract_children down block quotes", 1 << 7, |depth| {
+        let (mut document, quotes) = quote_nest(depth);
+        timed(|| {
+            for &quote in &quotes {
+                document.extract_children(quote).unwrap();
+            }
+        })
+    });
+    // Each new block quote is attached around the nest, detached, as the next wraps it.
+    assert_linear("wrap block quotes in a block quote", 1 << 7, |count| {
+        let (mut document, quotes) = quote_nest(count);
+        let root = document.root();
+        document.detach(quotes[0]).unwrap();
+        let mut tree = quotes[0];
+        timed(|| {
+            for _ in 0..count {
+                let wrapper = document
+                    .append_child(root, EventKind::Start(Tag::BlockQuote))
+                    .unwrap();
+                document.detach(wrapper).unwrap();
+                document.attach(wrapper, tree, None).unwrap();
+                tree = wrapper;
+            }
+        })
+    });
+}
+
+/// Moving a subtree within the attached document checks its definitions for copies by a walk of
+/// the containers of blocks in it, so wrapping an attached nest of block quotes in one new block
+/// quote after another walks the whole nest each time.
+#[test]
+#[ignore = "#357: moving a subtree within the attached document walks its blocks for copies"]
+fn wrapping_an_attached_nest_of_block_quotes_is_linear() {
+    assert_linear("wrap an attached nest of block quotes", 1 << 7, |count| {
+        let (mut document, quotes) = quote_nest(count);
+        let root = document.root();
+        let mut tree = quotes[0];
+        timed(|| {
+            for _ in 0..count {
+                let wrapper = document
+                    .append_child(root, EventKind::Start(Tag::BlockQuote))
+                    .unwrap();
+                document.attach(wrapper, tree, None).unwrap();
+                tree = wrapper;
+            }
+        })
+    });
+}
+
 #[test]
 fn detaching_and_attaching_among_many_siblings_is_linear() {
     assert_linear("detach last first", 1 << 9, |count| {
@@ -1048,7 +1128,7 @@ fn editing_an_item_that_ends_in_many_definitions_is_linear() {
         timed(|| {
             for _ in 0..count {
                 document
-                    .set_kind(paragraph, EventKind::Start(Tag::Paragraph { tight: true }))
+                    .set_kind(paragraph, EventKind::Start(Tag::Paragraph))
                     .unwrap();
             }
         })
@@ -1064,10 +1144,10 @@ fn appending_to_two_wide_parents_is_linear() {
         timed(|| {
             for _ in 0..count {
                 document
-                    .append_child(quote, EventKind::Start(Tag::Paragraph { tight: false }))
+                    .append_child(quote, EventKind::Start(Tag::Paragraph))
                     .unwrap();
                 document
-                    .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+                    .append_child(root, EventKind::Start(Tag::Paragraph))
                     .unwrap();
             }
         })

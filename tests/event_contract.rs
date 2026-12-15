@@ -31,7 +31,7 @@ fn footnotes_keep_call_order_and_the_first_completed_definition() {
     };
     let end = || EventKind::End(TagKind::FootnoteDefinition);
     let paragraph = |inner: Vec<EventKind<'static>>| {
-        let mut events = vec![EventKind::Start(Tag::Paragraph { tight: false })];
+        let mut events = vec![EventKind::Start(Tag::Paragraph)];
         events.extend(inner);
         events.push(EventKind::End(TagKind::Paragraph));
         events
@@ -111,7 +111,7 @@ fn footnote_ids_survive_a_call_writer_failure() {
             line_ending: None,
             frontmatter: None,
         }),
-        EventKind::Start(Tag::Paragraph { tight: false }),
+        EventKind::Start(Tag::Paragraph),
     ];
     // The calls the start makes, and the calls up to the end of the reference.
     let calls = |reference: bool| {
@@ -169,7 +169,7 @@ fn footnote_ids_survive_a_call_writer_failure() {
                 identifier: Text::Literal("É"),
                 label: None,
             }),
-            EventKind::Start(Tag::Paragraph { tight: false }),
+            EventKind::Start(Tag::Paragraph),
             EventKind::Text(Text::Literal("body")),
             EventKind::End(TagKind::Paragraph),
             EventKind::End(TagKind::FootnoteDefinition),
@@ -291,7 +291,7 @@ fn code(language: &'static str) -> EventKind<'static> {
 
 fn paragraph(kind: EventKind<'static>) -> Vec<Result<Event<'static>, StreamError>> {
     document(vec![
-        EventKind::Start(Tag::Paragraph { tight: false }),
+        EventKind::Start(Tag::Paragraph),
         kind,
         EventKind::End(TagKind::Paragraph),
     ])
@@ -530,18 +530,18 @@ fn builder_failures_are_permanent_and_completion_does_not_pull_again() {
 fn builder_links_siblings_across_nested_and_empty_containers() {
     let input = document(vec![
         EventKind::Start(Tag::BlockQuote),
-        EventKind::Start(Tag::Paragraph { tight: false }),
+        EventKind::Start(Tag::Paragraph),
         EventKind::Text(Text::Literal("a")),
         EventKind::Start(Tag::Strong),
         EventKind::Text(Text::Literal("b")),
         EventKind::End(TagKind::Strong),
         EventKind::Text(Text::Literal("c")),
         EventKind::End(TagKind::Paragraph),
-        EventKind::Start(Tag::Paragraph { tight: false }),
+        EventKind::Start(Tag::Paragraph),
         EventKind::End(TagKind::Paragraph),
         EventKind::End(TagKind::BlockQuote),
         EventKind::Rule,
-        EventKind::Start(Tag::Paragraph { tight: false }),
+        EventKind::Start(Tag::Paragraph),
         EventKind::Text(Text::Literal("tail")),
         EventKind::End(TagKind::Paragraph),
     ]);
@@ -779,25 +779,52 @@ fn document_completion_yields_one_terminal_separator_and_end() {
     }
 }
 
+/// A paragraph is tight, without `<p>`, exactly when its parent is an item of a tight list, so
+/// a paragraph in a block quote or nested list in a tight item has its own list's tightness, as
+/// the parser's events render, the document's and each paragraph alone.
 #[test]
 fn paragraph_tightness_follows_its_own_list() {
     let options = Options::default();
     for (source, expected) in [
-        ("text", vec![false]),
-        ("- a\n  > b\n  - c\n- d", vec![true, false, true, true]),
+        ("text", "<p>text</p>"),
+        (
+            "- a\n  > b\n  - c\n- d",
+            "<ul>\n<li>a\n<blockquote>\n<p>b</p>\n</blockquote>\n<ul>\n<li>c</li>\n</ul>\n</li>\n<li>d</li>\n</ul>",
+        ),
         (
             "- a\n\n  > b\n\n  - c\n- d",
-            vec![false, false, true, false],
+            "<ul>\n<li>\n<p>a</p>\n<blockquote>\n<p>b</p>\n</blockquote>\n<ul>\n<li>c</li>\n</ul>\n</li>\n<li>\n<p>d</p>\n</li>\n</ul>",
         ),
-        ("- a\n\n  b\n- c", vec![false, false, false]),
+        (
+            "- a\n\n  b\n- c",
+            "<ul>\n<li>\n<p>a</p>\n<p>b</p>\n</li>\n<li>\n<p>c</p>\n</li>\n</ul>",
+        ),
     ] {
-        let actual: Vec<_> = base_markdown::EventParser::new(source, &options.parse)
-            .filter_map(|event| match event.unwrap().kind {
-                EventKind::Start(Tag::Paragraph { tight }) => Some(tight),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(actual, expected, "{source:?}");
+        assert_eq!(base_markdown::to_html(source), expected, "{source:?}");
+        let document = base_markdown::Document::parse(source, &options.parse).unwrap();
+        let mut html = String::new();
+        document.render_html(&options.compile, &mut html).unwrap();
+        assert_eq!(html, expected, "{source:?}");
+        for id in document.descendants(document.root()) {
+            if matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Paragraph)
+            ) {
+                let mut alone = String::new();
+                document
+                    .render_node(id, &options.compile, &mut alone)
+                    .unwrap();
+                let text = document.text_content(id);
+                let wrapped = format!("<p>{text}</p>");
+                assert!(
+                    alone == text || alone == wrapped,
+                    "{:?}: {:?}",
+                    source,
+                    alone
+                );
+                assert!(expected.contains(&alone), "{:?}: {:?}", source, alone);
+            }
+        }
     }
 }
 
@@ -975,7 +1002,7 @@ fn synthetic_consumers_terminate_blocks_and_propagate_write_errors() {
         events.extend(tags.iter().rev().map(|tag| EventKind::End(tag.kind())));
         events
     };
-    let paragraph = || Tag::Paragraph { tight: false };
+    let paragraph = || Tag::Paragraph;
     let body = [
         wrap(&[paragraph()], vec![text()]),
         wrap(&[Tag::Heading(2)], vec![text()]),
@@ -1111,7 +1138,7 @@ fn synthetic_consumers_terminate_blocks_and_propagate_write_errors() {
     assert_eq!(output, "<img src=\"x\" alt=\"xxxxm\" />");
     assert!(render_events(
         "",
-        vec![event(EventKind::Start(Tag::Paragraph { tight: false }))],
+        vec![event(EventKind::Start(Tag::Paragraph))],
         &options.compile,
         &mut String::new()
     )

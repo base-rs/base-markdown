@@ -133,7 +133,7 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
         let mut document = empty();
         let root = document.root();
         let paragraph = document
-            .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
         let link = document
             .append_child(
@@ -192,7 +192,7 @@ fn labels_the_parser_cannot_read_are_rejected() {
     let mut document = empty();
     let root = document.root();
     let paragraph = document
-        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
     let link = document
         .append_child(
@@ -618,7 +618,7 @@ fn table_parts_hold_only_their_own_parts() {
         .append_child(table, EventKind::Start(Tag::TableBody))
         .unwrap();
     assert!(matches!(
-        document.append_child(group, EventKind::Start(Tag::Paragraph { tight: false })),
+        document.append_child(group, EventKind::Start(Tag::Paragraph)),
         Err(StreamError::InvalidNesting)
     ));
     // A row directly in a table is rejected too: it is in a head or body.
@@ -686,7 +686,7 @@ fn empty_item_paragraphs_and_code_without_info_serialize() {
         .append_child(list, EventKind::Start(Tag::Item { checked: None }))
         .unwrap();
     document
-        .append_child(item, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(item, EventKind::Start(Tag::Paragraph))
         .unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "-\n");
     let mut document = empty();

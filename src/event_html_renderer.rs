@@ -112,6 +112,10 @@ pub struct EventHtmlRenderer<'a, W> {
     task: Option<bool>,
     // Whether the root is synthetic, around a subtree whose root it cannot hold.
     fragment: bool,
+    // What the frames around a subtree rendered alone would have told of it, as its events start
+    // below the synthetic root: for a subtree whose root is a paragraph, whether its parent is an
+    // item of a tight list, and for one whose root is an item, whether its list is tight.
+    fragment_tight: bool,
     image_titles: Vec<Text<'static>>,
     captures: Vec<Capture>,
     notes: Vec<(String, String)>,
@@ -159,6 +163,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             images: 0,
             task: None,
             fragment: false,
+            fragment_tight: false,
             image_titles: Vec::new(),
             captures: Vec::new(),
             notes: Vec::new(),
@@ -274,9 +279,10 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                 // Frontmatter is a block before the root's first child. See `Tag::first_class`.
                 frame.first = tag.first_class(None);
             }
-            Tag::Paragraph { tight } => {
-                frame.flag = *tight;
-                self.ends_item(true, *tight);
+            Tag::Paragraph => {
+                let tight = self.tight();
+                frame.flag = tight;
+                self.ends_item(true, tight);
                 if !tight {
                     self.terminate()?;
                     self.write("<p>")?;
@@ -310,8 +316,9 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                 self.terminate()?;
                 self.write("<blockquote>")?;
             }
-            Tag::List { start, .. } => {
+            Tag::List { start, tight } => {
                 frame.flag = start.is_some();
+                frame.level = u8::from(*tight);
                 self.ends_item(false, false);
                 self.terminate()?;
                 match start {
@@ -325,6 +332,11 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                 }
             }
             Tag::Item { checked } => {
+                // Whether the item's list is tight, which makes its paragraphs tight.
+                frame.level = match self.stack.last() {
+                    Some(list) if list.kind == TagKind::List => list.level,
+                    _ => u8::from(self.fragment_tight && self.stack.len() == 1),
+                };
                 self.terminate()?;
                 self.write("<li>")?;
                 self.task = *checked;
@@ -839,12 +851,21 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
         }
     }
 
+    // Whether a paragraph that starts in the open container is tight: when that is an item of a
+    // tight list, or, for the root of a subtree rendered alone, when its parent is.
+    fn tight(&self) -> bool {
+        match self.stack.last() {
+            Some(item) if item.kind == TagKind::Item => item.level != 0,
+            _ => self.fragment_tight && self.stack.len() == 1,
+        }
+    }
+
     // Record that a block starts in the open container, when that is an item, as the item's last
     // child so far that decides how it ends: its closing tag needs a line break before it unless
-    // that child is a `paragraph` that is `tight`, which renders without `<p>`, so the item's
-    // text ends on the line of its closing tag. Each block that an item holds calls this when it
-    // starts but separators, definitions and footnote definitions, which write nothing after the
-    // item's last line.
+    // that child is a `paragraph` that is `tight`, as an item of a tight list makes it, which
+    // renders without `<p>`, so the item's text ends on the line of its closing tag. Each block
+    // that an item holds calls this when it starts but separators, definitions and footnote
+    // definitions, which write nothing after the item's last line.
     #[inline]
     fn ends_item(&mut self, paragraph: bool, tight: bool) {
         if let Some(frame) = self
@@ -1106,16 +1127,21 @@ pub fn render_events<'a>(
 }
 
 /// Render a subtree's events inside a synthetic root, which does not check that it can hold the
-/// subtree's root, as a subtree can be any node, such as a list item or a table row.
+/// subtree's root, as a subtree can be any node, such as a list item or a table row. `table` is
+/// what the table around a subtree in one renders its cells by, and `tight` whether the
+/// subtree's root, a paragraph, is in an item of a tight list, or, an item, is in a tight list,
+/// as the events around it would have told.
 pub(crate) fn render_fragment<'a>(
     source: &'a str,
     events: impl IntoIterator<Item = Result<Event<'a>, StreamError>>,
     options: &'a CompileOptions,
     output: &mut impl fmt::Write,
     table: FragmentTable<'a>,
+    tight: bool,
 ) -> Result<(), StreamError> {
     let mut renderer = EventHtmlRenderer::new(source, options, output);
     renderer.fragment = true;
+    renderer.fragment_tight = tight;
     renderer.alignments = Cow::Borrowed(table.alignments);
     renderer.columns = table.columns;
     renderer.head = table.head;

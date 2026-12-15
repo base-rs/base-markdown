@@ -46,7 +46,7 @@ fn a_root_that_holds_blocks_holds_no_phrasing() {
     let root = document.root();
     for _ in 0..2 {
         document
-            .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
     }
     // Nor can an empty one hold an item.
@@ -67,7 +67,7 @@ fn no_footnote_reference_is_inside_a_link_at_any_depth() {
     let mut document = empty();
     let root = document.root();
     let paragraph = document
-        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
     let outer = document.append_child(paragraph, link()).unwrap();
     let emphasis = document
@@ -93,7 +93,7 @@ fn no_footnote_reference_is_inside_a_link_at_any_depth() {
             line_ending: None,
             frontmatter: None,
         }),
-        EventKind::Start(Tag::Paragraph { tight: false }),
+        EventKind::Start(Tag::Paragraph),
         link(),
         EventKind::Start(Tag::Emphasis),
         note(),
@@ -265,7 +265,7 @@ fn frontmatter_without_recorded_fences_is_written_with_dashes() {
             line_ending: None,
             frontmatter: Some(Text::Literal("a: 1\n")),
         }),
-        EventKind::Start(Tag::Paragraph { tight: false }),
+        EventKind::Start(Tag::Paragraph),
         EventKind::Text(Text::Literal("b")),
         EventKind::End(TagKind::Paragraph),
         EventKind::End(TagKind::Document),
@@ -287,7 +287,7 @@ fn frontmatter_without_recorded_fences_is_written_with_dashes() {
 fn built_spans_outside_the_source_are_rejected() {
     let events = vec![
         (document_start(None), 0..0),
-        (EventKind::Start(Tag::Paragraph { tight: false }), 0..4),
+        (EventKind::Start(Tag::Paragraph), 0..4),
         (EventKind::Text(Text::Literal("b")), 0..4),
         (EventKind::End(TagKind::Paragraph), 4..4),
         (EventKind::End(TagKind::Document), 4..4),
@@ -355,7 +355,7 @@ fn deserialize_fails_nesting(nodes: serde_json::Value) {
 fn no_footnote_reference_is_built_inside_emphasis_in_a_link() {
     let (built, rendered) = build_and_render(&[
         document_start(None),
-        EventKind::Start(Tag::Paragraph { tight: false }),
+        EventKind::Start(Tag::Paragraph),
         link(),
         EventKind::Start(Tag::Emphasis),
         note(),
@@ -373,7 +373,7 @@ fn an_inline_root_holds_no_block() {
     let (built, rendered) = build_and_render(&[
         document_start(None),
         EventKind::Text(Text::Literal("a")),
-        EventKind::Start(Tag::Paragraph { tight: false }),
+        EventKind::Start(Tag::Paragraph),
         EventKind::End(TagKind::Paragraph),
         EventKind::End(TagKind::Document),
     ]);
@@ -385,14 +385,14 @@ fn an_inline_root_holds_no_block() {
         .append_child(root, EventKind::Text(Text::Literal("a")))
         .unwrap();
     assert!(matches!(
-        document.append_child(root, EventKind::Start(Tag::Paragraph { tight: false })),
+        document.append_child(root, EventKind::Start(Tag::Paragraph)),
         Err(StreamError::InvalidNesting)
     ));
     // Nor can a detached block be attached to it.
     let mut document = empty();
     let root = document.root();
     let paragraph = document
-        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
     document.detach(paragraph).unwrap();
     document
@@ -445,7 +445,7 @@ fn an_inline_root_takes_no_frontmatter() {
         Err(StreamError::InvalidNesting)
     ));
     document
-        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
 }
 
@@ -511,7 +511,7 @@ fn frontmatter_values_have_the_form_the_parser_stores() {
         let root = document.root();
         document.set_kind(root, document_start(Some(body))).unwrap();
         let paragraph = document
-            .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
         document
             .append_child(paragraph, EventKind::Text(Text::Literal("b")))
@@ -563,7 +563,7 @@ fn no_break_is_inside_a_table_cell_at_any_depth() {
         // Nor can a subtree that holds one be attached there.
         let root = document.root();
         let paragraph = document
-            .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
         let strong = document
             .append_child(paragraph, EventKind::Start(Tag::Strong))

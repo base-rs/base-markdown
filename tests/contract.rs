@@ -127,7 +127,7 @@ fn definition(label: &'static str, destination: &'static str) -> EventKind<'stat
 }
 
 fn paragraph() -> EventKind<'static> {
-    EventKind::Start(Tag::Paragraph { tight: false })
+    EventKind::Start(Tag::Paragraph)
 }
 
 /// The tags of attention, which merging, unwrapping and moving whitespace out of attention move (3.4).
@@ -260,7 +260,7 @@ fn paragraph_of(kind: EventKind<'static>) -> Vec<Event<'static>> {
             line_ending: None,
             frontmatter: None,
         }),
-        EventKind::Start(Tag::Paragraph { tight: false }),
+        EventKind::Start(Tag::Paragraph),
         kind,
         EventKind::End(TagKind::Paragraph),
         EventKind::End(TagKind::Document),
@@ -1734,7 +1734,7 @@ fn built_paragraph(kinds: Vec<EventKind<'static>>) -> Document<&'static str> {
             line_ending: None,
             frontmatter: None,
         }),
-        EventKind::Start(Tag::Paragraph { tight: false }),
+        EventKind::Start(Tag::Paragraph),
     ];
     events.extend(kinds);
     events.extend([
@@ -2120,7 +2120,7 @@ fn clause_3_3_an_inline_document_escapes_its_text_as_a_paragraphs() {
             let mut paragraph = document.clone();
             let moved = paragraph.extract_children(root).unwrap();
             let parent = paragraph
-                .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+                .append_child(root, EventKind::Start(Tag::Paragraph))
                 .unwrap();
             for id in moved {
                 paragraph.attach(parent, id, None).unwrap();
@@ -3546,7 +3546,7 @@ fn clause_5_4_render_events_rejects_references() {
             span: 0..0,
         },
         Event {
-            kind: EventKind::Start(Tag::Paragraph { tight: false }),
+            kind: EventKind::Start(Tag::Paragraph),
             span: 0..0,
         },
         Event {

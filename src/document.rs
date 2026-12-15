@@ -475,14 +475,13 @@ impl<S: AsRef<str>> Document<S> {
     /// with HTML staying a block or inline, and an inline root, whose children are phrasing,
     /// takes no frontmatter. So a heading can change its level, a link its
     /// destination, a code block its info and a list whether it is ordered, but a paragraph
-    /// cannot become a heading, nor text inline code. A rendering hint that depends on the tree,
-    /// [`Tag::Paragraph`]'s `tight`, is recomputed. The root keeps its syntax, such as its
+    /// cannot become a heading, nor text inline code. Making a list tight or loose changes how its
+    /// items' paragraphs render, which no node stores. The root keeps its syntax, such as its
     /// frontmatter fences; any other node's syntax is reset. Changing a node takes constant
-    /// time, except that changing whether a list is tight refreshes the paragraphs of each of
-    /// its items, and giving a heading of level 1 or 2 a level of 3 to 6, whose headings cannot
-    /// hold a break, scans its content for one, and moving a heading between levels 1–2 and 3–6
-    /// either way walks its content again to keep what may go below each node, so these take
-    /// time linear in the nodes involved.
+    /// time, except that giving a heading of level 1 or 2 a level of 3 to 6, whose headings
+    /// cannot hold a break, scans its content for one, and moving a heading between levels 1–2
+    /// and 3–6 either way walks its content again to keep what may go below each node, so these
+    /// take time linear in the nodes involved.
     ///
     /// # Errors
     /// Rejects invalid IDs and source ranges with [`StreamError::InvalidRange`], invalid values,
@@ -524,14 +523,6 @@ impl<S: AsRef<str>> Document<S> {
                 return Err(StreamError::InvalidNesting);
             }
         }
-        let block = matches!(kind, EventKind::Start(Tag::Paragraph { .. }));
-        let loosened = match (&node.kind, &kind) {
-            (
-                EventKind::Start(Tag::List { tight: old, .. }),
-                EventKind::Start(Tag::List { tight: new, .. }),
-            ) => old != new,
-            _ => false,
-        };
         // A definition's key is indexed while it is attached, and an edit adds no copy of a
         // key. A definition stays one, as only interchangeable kinds replace each other.
         let rekeyed = defines(&kind) && self.attached(id) && {
@@ -566,22 +557,6 @@ impl<S: AsRef<str>> Document<S> {
         }
         if id != self.root() {
             self.syntax.insert(id, None);
-        }
-        if block {
-            // A paragraph's tightness follows its list.
-            self.refresh_paragraph(id);
-        }
-        // Only a list's tightness reaches its items' paragraphs.
-        if loosened {
-            let mut items = self.nodes[id.index()].first_child;
-            while let Some(item) = items {
-                let mut child = self.nodes[item.index()].first_child;
-                while let Some(paragraph) = child {
-                    self.refresh_paragraph(paragraph);
-                    child = self.nodes[paragraph.index()].next_sibling;
-                }
-                items = self.nodes[item.index()].next_sibling;
-            }
         }
         Ok(())
     }
@@ -1548,6 +1523,12 @@ impl<S: AsRef<str>> Document<S> {
             kind: EventKind::End(TagKind::Document),
             span: self.source().len()..self.source().len(),
         };
+        // Whether the subtree's root renders tight, as the events around it in the document would
+        // tell the renderer: a paragraph in an item of a tight list, or an item of a tight list.
+        let tight = match self.nodes[id.index()].kind {
+            EventKind::Start(Tag::Item { .. }) => self.tight_item(id),
+            _ => tight_paragraph(&self.nodes, id),
+        };
         crate::event_html_renderer::render_fragment(
             self.source(),
             core::iter::once(Ok(start))
@@ -1556,6 +1537,7 @@ impl<S: AsRef<str>> Document<S> {
             options,
             output,
             self.fragment_table(id),
+            tight,
         )
     }
     // What a subtree whose root is `id` renders its cells by, when `id` is in a table: the table's
@@ -1629,29 +1611,6 @@ impl<S: AsRef<str>> Document<S> {
         }
         result
     }
-    fn tight_paragraph(&self, id: NodeId) -> bool {
-        if !matches!(
-            self.nodes[id.index()].kind,
-            EventKind::Start(Tag::Paragraph { .. })
-        ) {
-            return false;
-        }
-        let Some(parent) = self.nodes[id.index()].parent else {
-            return false;
-        };
-        if !matches!(
-            self.nodes[parent.index()].kind,
-            EventKind::Start(Tag::Item { .. })
-        ) {
-            return false;
-        }
-        self.nodes[parent.index()].parent.is_some_and(|list| {
-            matches!(
-                self.nodes[list.index()].kind,
-                EventKind::Start(Tag::List { tight: true, .. })
-            )
-        })
-    }
     // The sibling before the child `id`, or `None` for a first child.
     fn previous_sibling(&self, id: NodeId) -> Option<NodeId> {
         let node = &self.nodes[id.index()];
@@ -1667,21 +1626,6 @@ impl<S: AsRef<str>> Document<S> {
         self.nodes[parent.index()]
             .first_child
             .and_then(|first| self.nodes[first.index()].previous)
-    }
-    fn refresh_paragraph(&mut self, id: NodeId) {
-        let tight = self.tight_paragraph(id);
-        if let EventKind::Start(Tag::Paragraph { tight: value }) = &mut self.nodes[id.index()].kind
-        {
-            *value = tight;
-        }
-    }
-    // Edits can change the context of existing paragraphs. Refresh their tightness without adding caches to every arena node. Paragraphs and items are only in containers of blocks, so phrasing is not walked, and moving a run of phrasing takes constant time however much it holds.
-    fn refresh_context(&mut self, root: NodeId) {
-        let mut current = Some(root);
-        while let Some(id) = current {
-            current = crate::bindings::next_block(&self.nodes, root, id);
-            self.refresh_paragraph(id);
-        }
     }
     // Check `kind` against the one content model as a child of `parent`, whose first child other
     // than the node being placed is `first`. See `TagKind::holds`; callers check the ancestors'
@@ -1782,12 +1726,11 @@ impl<S: AsRef<str>> Document<S> {
         if indexed {
             self.index.insert(self.source.as_ref(), &self.nodes, id);
         }
-        self.refresh_context(id);
         Ok(id)
     }
     // Link `id` into `parent` between `previous` and `next`, which are adjacent children of it,
     // or the ends of its list. Callers validate the semantic content and insertion position
-    // before changing links, then refresh context once the operation is complete.
+    // before changing links.
     fn link_child(
         &mut self,
         parent: NodeId,
@@ -1865,7 +1808,6 @@ impl<S: AsRef<str>> Document<S> {
             self.mark_attached(id, false);
         }
         self.refresh_reach(id);
-        self.refresh_context(id);
         Ok(())
     }
     // Unlink `id` from its parent `parent`, in constant time.
@@ -1893,7 +1835,7 @@ impl<S: AsRef<str>> Document<S> {
         node.next_sibling = None;
         node.previous = None;
     }
-    /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Ruling out a cycle walks up from the new parent and through the subtree in turns, in time linear in the smaller of the parent's depth and the subtree's size, so attaching many nodes deep in a nest does not walk the nest each time. Moving a subtree into or out of the attached document takes time linear in the subtree too, to mark its nodes and to add its definitions to the document's index of them or remove them. Whether a link, a table cell or a heading of level 3 to 6 is above the new parent is kept for each node, so it takes constant time to find however deep the parent is in phrasing; when one is, the move scans the subtree, and where the containers above the subtree's nodes change, what may go below them is made again, in time linear in those nodes.
+    /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Ruling out a cycle walks up from the new parent and through the subtree in turns, in time linear in the smaller of the parent's depth and the subtree's size, so attaching many nodes deep in a nest does not walk the nest each time. Moving a subtree into or out of the attached document takes time linear in the subtree too, to mark its nodes and to add its definitions to the document's index of them or remove them. Moving a subtree within the attached document checks that none of its definitions has a copy, which would reorder, by a walk of the containers of blocks in the subtree, so re-wrapping a nest of block quotes in the document in one new container after another takes quadratic time, a known gap (#357). Whether a link, a table cell or a heading of level 3 to 6 is above the new parent is kept for each node, so it takes constant time to find however deep the parent is in phrasing; when one is, the move scans the subtree, and where the containers above the subtree's nodes change, what may go below them is made again, in time linear in those nodes.
     ///
     /// # Errors
     /// Rejects IDs that are not in the arena and positions that are not children of `parent`
@@ -1995,7 +1937,6 @@ impl<S: AsRef<str>> Document<S> {
             self.index
                 .insert_tree(self.source.as_ref(), &self.nodes, id);
         }
-        self.refresh_context(id);
         Ok(())
     }
     // Whether `node` is `root` or below it. It walks up from `node` and through the subtree under
@@ -2048,7 +1989,6 @@ impl<S: AsRef<str>> Document<S> {
             node.next_sibling = None;
             node.previous = None;
             self.refresh_reach(id);
-            self.refresh_context(id);
         }
         Ok(children)
     }
@@ -2185,7 +2125,6 @@ impl<S: AsRef<str>> Document<S> {
                 node.next_sibling = None;
                 node.previous = None;
                 self.refresh_reach(id);
-                self.refresh_context(id);
             }
         }
         self.apply(&plan, parent, previous, end, replacement);
@@ -2547,7 +2486,6 @@ impl<S: AsRef<str>> Document<S> {
             }
         }
         self.mark_added();
-        self.refresh_context(copied_root);
         copied_root
     }
 }
@@ -2792,6 +2730,22 @@ fn blocks(nodes: &[Node], first: Option<NodeId>) -> impl Iterator<Item = NodeId>
 // Whether a child of a list, an item, is empty once normalizing removes its empty paragraphs.
 fn empty_item(nodes: &[Node], node: &Node) -> bool {
     blocks(nodes, node.first_child).next().is_none()
+}
+
+// Whether `id` is a paragraph that renders without `<p>`, as its parent is an item of a tight
+// list, which the renderer finds the same way.
+pub(crate) fn tight_paragraph(nodes: &[Node], id: NodeId) -> bool {
+    let node = &nodes[id.index()];
+    matches!(node.kind, EventKind::Start(Tag::Paragraph))
+        && node.parent.is_some_and(|item| {
+            matches!(nodes[item.index()].kind, EventKind::Start(Tag::Item { .. }))
+                && nodes[item.index()].parent.is_some_and(|list| {
+                    matches!(
+                        nodes[list.index()].kind,
+                        EventKind::Start(Tag::List { tight: true, .. })
+                    )
+                })
+        })
 }
 
 // Whether a node is an item of a tight list, whose blocks are written without a blank line between them.
@@ -4269,7 +4223,7 @@ impl<S: AsRef<str>> Document<S> {
         nodes[list.index()].first_child = current;
     }
 
-    // Make `list` tight or loose, with the paragraphs of its items, which are its only paragraphs that render differently, and push it to `lists`. A separator after a paragraph made tight is removed, as the parser puts none there, and one is added after a paragraph made loose that a block follows, as the parser puts one there.
+    // Make `list` tight or loose, which changes how the paragraphs of its items render, its only paragraphs that render differently, and push it to `lists`. A separator after a paragraph made tight is removed, as the parser puts none there, and one is added after a paragraph made loose that a block follows, as the parser puts one there.
     fn set_tight(&mut self, list: NodeId, tight: bool, lists: &mut Vec<NodeId>) {
         let EventKind::Start(Tag::List { start, .. }) = self.nodes[list.index()].kind else {
             unreachable!("only a list is made tight or loose");
@@ -4284,7 +4238,6 @@ impl<S: AsRef<str>> Document<S> {
                     self.nodes[id.index()].kind,
                     EventKind::Start(Tag::Paragraph { .. })
                 ) {
-                    self.nodes[id.index()].kind = EventKind::Start(Tag::Paragraph { tight });
                     // The parser puts no separator after a tight paragraph, so one after a
                     // paragraph made tight goes, as it would render a line ending of its own, and
                     // one after a loose paragraph that a block follows.
@@ -4982,9 +4935,8 @@ impl<S: AsRef<str>> Document<S> {
     fn parted(&self, previous: NodeId, next: NodeId) -> bool {
         match self.nodes[previous.index()].kind {
             EventKind::Definition { .. }
-            | EventKind::Start(
-                Tag::FootnoteDefinition { .. } | Tag::Item { .. } | Tag::Paragraph { tight: true },
-            ) => false,
+            | EventKind::Start(Tag::FootnoteDefinition { .. } | Tag::Item { .. }) => false,
+            EventKind::Start(Tag::Paragraph) if tight_paragraph(&self.nodes, previous) => false,
             EventKind::Start(Tag::List { .. }) => {
                 !matches!(self.nodes[next.index()].kind, EventKind::Definition { .. })
             }
@@ -5534,7 +5486,7 @@ mod tests {
             assert!(document.settled);
         }
         document
-            .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
         assert!(!document.settled);
     }

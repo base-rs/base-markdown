@@ -172,7 +172,7 @@ fn constructed_links_are_explicit() {
         let mut document = parse("www.a.b\n");
         let root = document.root();
         let paragraph = document
-            .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
         let link = document
             .append_child(
@@ -277,7 +277,7 @@ fn constructed(
     let paragraph = paragraphs(&document)[0];
     document.detach(paragraph).unwrap();
     let paragraph = document
-        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
     for (value, link) in [(before, false), ("", true), (after, false)] {
         if link {

@@ -488,9 +488,7 @@ impl Cursor<'_> {
                 self.phase = Phase::Inline;
                 match node.body {
                     Body::Heading(level) => EventKind::Start(Tag::Heading(level)),
-                    Body::Paragraph => EventKind::Start(Tag::Paragraph {
-                        tight: blocks.tight_paragraph(&node),
-                    }),
+                    Body::Paragraph => EventKind::Start(Tag::Paragraph),
                     Body::TableCell => EventKind::Start(Tag::TableCell),
                     _ => unreachable!("this branch handles inline block containers"),
                 }

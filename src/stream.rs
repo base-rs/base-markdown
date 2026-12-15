@@ -354,6 +354,24 @@ pub(crate) enum Content {
     Cells,
 }
 
+// The fields of [`Tag::Paragraph`] as serialized: none, as an empty map, which reads the
+// `tight` field that earlier versions wrote, ignoring it.
+#[cfg(feature = "serde")]
+mod paragraph_fields {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Paragraph {}
+
+    pub(super) fn serialize<S: serde::Serializer>(serializer: S) -> Result<S::Ok, S::Error> {
+        serde::Serialize::serialize(&Paragraph {}, serializer)
+    }
+
+    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<(), D::Error> {
+        <Paragraph as serde::Deserialize>::deserialize(deserializer).map(|Paragraph {}| ())
+    }
+}
+
 /// A container whose metadata is resolved before its start is yielded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
@@ -369,8 +387,13 @@ pub enum Tag<'a> {
         /// with frontmatter holds blocks, so an inline root has none. It is omitted from HTML. See [`ParseOptions::frontmatter`][crate::ParseOptions::frontmatter].
         frontmatter: Option<Text<'a>>,
     },
-    /// Whether the containing list suppresses paragraph tags.
-    Paragraph { tight: bool },
+    /// A paragraph. Events do not say whether it is tight: it is exactly when its parent is an
+    /// item of a tight list, so take it from the enclosing [`Tag::List`]'s `tight`. The renderer
+    /// applies that rule, writing such a paragraph without `<p>`, whatever produced the events.
+    /// Serialized, it is `{"Paragraph":{}}`, and the older form with a `tight` field reads as
+    /// it, the field ignored.
+    #[cfg_attr(feature = "serde", serde(with = "paragraph_fields"))]
+    Paragraph,
     /// A heading level from one through six. Any other level is rejected with
     /// [`StreamError::InvalidValue`] wherever an event enters a document or renderer. Only a
     /// setext heading, of level 1 or 2, spans lines, so a heading of level 3 to 6 holds no soft or hard
@@ -378,7 +401,8 @@ pub enum Tag<'a> {
     Heading(u8),
     /// A block quote.
     BlockQuote,
-    /// A list, its starting number (if ordered), and tightness.
+    /// A list, its starting number (if ordered), and tightness, which the paragraphs directly in
+    /// its items follow: they render without `<p>` when it is tight.
     List { start: Option<u32>, tight: bool },
     /// A list item. Whether its closing tag needs a preceding line break is decided by its
     /// children, as each starts: it does unless it has no child other than a definition, a
@@ -654,7 +678,7 @@ impl<'s> Tag<'s> {
                 line_ending,
                 frontmatter: frontmatter.map(&mut map),
             },
-            Self::Paragraph { tight } => Tag::Paragraph { tight },
+            Self::Paragraph => Tag::Paragraph,
             Self::Heading(value) => Tag::Heading(value),
             Self::BlockQuote => Tag::BlockQuote,
             Self::List { start, tight } => Tag::List { start, tight },

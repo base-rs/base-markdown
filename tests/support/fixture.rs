@@ -276,7 +276,7 @@ impl Node {
             for child in children {
                 let parent = if blocks && phrasing(child) {
                     document
-                        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+                        .append_child(root, EventKind::Start(Tag::Paragraph))
                         .unwrap()
                 } else {
                     root
@@ -396,7 +396,7 @@ pub fn rejected(kind: EventKind<'static>, phrasing: bool) -> bool {
     let mut parent = document.root();
     if phrasing {
         parent = document
-            .append_child(parent, EventKind::Start(Tag::Paragraph { tight: false }))
+            .append_child(parent, EventKind::Start(Tag::Paragraph))
             .unwrap();
     }
     matches!(
@@ -434,7 +434,7 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
     let mut syntax = None;
     let kind = match node {
         Node::Root(_) | Node::Fragment(_) => unreachable!("only the fixture root is transparent"),
-        Node::Paragraph(_) => EventKind::Start(Tag::Paragraph { tight }),
+        Node::Paragraph(_) => EventKind::Start(Tag::Paragraph),
         Node::Heading(n) => EventKind::Start(Tag::Heading(n.depth)),
         Node::ThematicBreak(_) => EventKind::Rule,
         Node::Blockquote(_) => EventKind::Start(Tag::BlockQuote),
@@ -608,7 +608,7 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
         for (index, child) in children.iter().enumerate() {
             let parent = if blocks && phrasing(child) {
                 document
-                    .append_child(id, EventKind::Start(Tag::Paragraph { tight: child_tight }))
+                    .append_child(id, EventKind::Start(Tag::Paragraph))
                     .unwrap()
             } else {
                 id

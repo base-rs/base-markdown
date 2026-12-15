@@ -142,13 +142,13 @@ fn renders_constructed_nodes_and_subtrees() {
         .append_child(root, EventKind::Start(Tag::BlockQuote))
         .unwrap();
     let paragraph = document
-        .append_child(quote, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(quote, EventKind::Start(Tag::Paragraph))
         .unwrap();
     let text = document
         .append_child(paragraph, EventKind::Text("quoted".to_string().into()))
         .unwrap();
     let images = document
-        .append_child(root, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
     let image = document
         .append_child(

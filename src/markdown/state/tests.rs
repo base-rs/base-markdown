@@ -14,7 +14,7 @@ fn empty() -> Document<String> {
 }
 fn paragraph(document: &mut Document<String>, parent: NodeId, value: &str) -> NodeId {
     let node = document
-        .append_child(parent, EventKind::Start(Tag::Paragraph { tight: false }))
+        .append_child(parent, EventKind::Start(Tag::Paragraph))
         .unwrap();
     document
         .append_child(node, EventKind::Text(Text::from(String::from(value))))
