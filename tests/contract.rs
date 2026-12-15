@@ -2412,6 +2412,49 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
     }
 }
 
+/// Attention that writes no character, as with no children, would be written as nothing, which
+/// reads back as no attention. Normalizing removes it from a child list but never removes the
+/// root of a detached tree, so written on its own it has no spelling (#351).
+#[test]
+fn clause_3_3_empty_attention_written_alone_has_no_spelling() {
+    for (source, tag) in [
+        ("a *b* c\n", Tag::Emphasis),
+        ("a **b** c\n", Tag::Strong),
+        ("a ~~b~~ c\n", Tag::Delete),
+    ] {
+        let mut document = parse(source);
+        let attention = find(&document, |kind| *kind == EventKind::Start(tag.clone()));
+        document.detach(attention).unwrap();
+        assert_eq!(
+            to_markdown_node(&document, attention, &MarkdownOptions::default()).unwrap(),
+            source[2..source.len() - 3]
+        );
+        let child = first(&document, attention);
+        document.set_kind(child, text("")).unwrap();
+        // Text written as nothing is no character either.
+        let error =
+            to_markdown_node(&document, attention, &MarkdownOptions::default()).unwrap_err();
+        assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
+        document.normalize();
+        assert!(document.node(attention).is_some());
+        assert!(
+            document.children(attention).next().is_none(),
+            "{:?}",
+            source
+        );
+        let error =
+            to_markdown_node(&document, attention, &MarkdownOptions::default()).unwrap_err();
+        assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
+        assert!(
+            error.reason.contains(&format!("{:?}", attention)),
+            "{}",
+            error.reason
+        );
+        // The document it was detached from is written as before.
+        assert_eq!(to_markdown(&document).unwrap(), "a  c\n");
+    }
+}
+
 /// The deepest nesting of emphasis and strong in `html`.
 fn nesting(html: &str) -> usize {
     let (mut depth, mut deepest) = (0usize, 0);
