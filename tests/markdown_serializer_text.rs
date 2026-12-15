@@ -288,7 +288,6 @@ fn literal_autolinks_between_boundaries_are_written_as_authored() {
         "xmpp:a@b.c/x\n",
         "ssh://a.b\n",
         "\\\\<1@a.b>\n",
-        "\\x@y.z\n",
         "[www.a.b](https://www.a.b) <https://a.b> <a@b.c>\n",
     ] {
         let (first, second) = two_passes(source);
@@ -386,8 +385,9 @@ fn escapes_that_keep_text_from_linking_are_kept() {
         ("www\\.example.com\n", "www\\.example.com\n"),
         ("http\\://example.com\n", "http\\://example.com\n"),
         ("x\\@example.com\n", "x\\@example.com\n"),
-        // After a backslash, the email has no local part.
-        ("\\\\x&#64;y.z\n", "\\x@y.z\n"),
+        // After a backslash before a letter, which escapes nothing, the email forms, as after `/`
+        // (#302).
+        ("\\\\x&#64;y.z\n", "\\x\\@y.z\n"),
         // An email domain with `_` is no host name, so it does not link and needs no escape.
         ("x\\@a_b.com\n", "x@a_b.com\n"),
         ("x&#64;a_b.com\n", "x@a_b.com\n"),
@@ -405,7 +405,8 @@ fn escapes_that_keep_text_from_linking_are_kept() {
 fn text_that_would_become_a_literal_autolink_stays_text() {
     // Text that GFM would link is escaped, so it reads back as text on the first pass.
     for (source, expected) in [
-        ("x\\\\x\\@y.z\n", "x\\x@y.z\n"),
+        // An email starts after a backslash before a letter, which escapes nothing (#302).
+        ("x\\\\x\\@y.z\n", "x\\x\\@y.z\n"),
         (
             "mailto:<a@b.c>\\\\www&#64;\\.0\\_a.b\n",
             "mailto:<a@b.c>\\www@.0_a.b\n",

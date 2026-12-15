@@ -2016,8 +2016,7 @@ www.a.com#d]()
         "should match path or link end like GitHub does"
     );
 
-    // Deliberate divergence from GitHub: browsers read a backslash as `/`, so it blocks an email literal as `/` does.
-    // GitHub links the address after the backslash: `\<a href="mailto:noreply@example.com">noreply@example.com</a>`.
+    // An email literal starts after `/` and `\`, as on GitHub (#302).
     assert_eq!(
         to_html_with_options(
             r###"Last non-markdown ASCII whitespace (FF): noreply@example.com, http://example.com, https://example.com, www.example.com
@@ -2069,12 +2068,12 @@ Some more non-ascii: 🤷‍noreply@example.com, 🤷‍http://example.com, 🤷
         r###"<p>Last non-markdown ASCII whitespace (FF): <a href="mailto:noreply@example.com">noreply@example.com</a>, <a href="http://example.com">http://example.com</a>, <a href="https://example.com">https://example.com</a>, www.example.com</p>
 <p>Last non-whitespace ASCII control (US): <a href="mailto:noreply@example.com">noreply@example.com</a>, <a href="http://example.com">http://example.com</a>, <a href="https://example.com">https://example.com</a>, www.example.com</p>
 <p>First punctuation after controls: !<a href="mailto:noreply@example.com">noreply@example.com</a>, !<a href="http://example.com">http://example.com</a>, !<a href="https://example.com">https://example.com</a>, !www.example.com</p>
-<p>Last punctuation before digits: /noreply@example.com, /<a href="http://example.com">http://example.com</a>, /<a href="https://example.com">https://example.com</a>, /www.example.com</p>
+<p>Last punctuation before digits: /<a href="mailto:noreply@example.com">noreply@example.com</a>, /<a href="http://example.com">http://example.com</a>, /<a href="https://example.com">https://example.com</a>, /www.example.com</p>
 <p>First digit: <a href="mailto:0noreply@example.com">0noreply@example.com</a>, 0<a href="http://example.com">http://example.com</a>, 0<a href="https://example.com">https://example.com</a>, 0www.example.com</p>
 <p>First punctuation after digits: :<a href="mailto:noreply@example.com">noreply@example.com</a>, :<a href="http://example.com">http://example.com</a>, :<a href="https://example.com">https://example.com</a>, :www.example.com</p>
 <p>Last punctuation before caps: @<a href="mailto:noreply@example.com">noreply@example.com</a>, @<a href="http://example.com">http://example.com</a>, @<a href="https://example.com">https://example.com</a>, @www.example.com</p>
 <p>First uppercase: <a href="mailto:Anoreply@example.com">Anoreply@example.com</a>, Ahttp://example.com, Ahttps://example.com, Awww.example.com</p>
-<p>Punctuation after uppercase: \noreply@example.com, \<a href="http://example.com">http://example.com</a>, \<a href="https://example.com">https://example.com</a>, \www.example.com</p>
+<p>Punctuation after uppercase: \<a href="mailto:noreply@example.com">noreply@example.com</a>, \<a href="http://example.com">http://example.com</a>, \<a href="https://example.com">https://example.com</a>, \www.example.com</p>
 <p>Last punctuation before lowercase (1): `<a href="mailto:noreply@example.com">noreply@example.com</a>;</p>
 <p>(2) `<a href="http://example.com">http://example.com</a>;</p>
 <p>(3) `<a href="https://example.com">https://example.com</a>;</p>
@@ -2092,8 +2091,7 @@ Some more non-ascii: 🤷‍noreply@example.com, 🤷‍http://example.com, 🤷
         "should match previous (complex) like GitHub does"
     );
 
-    // Deliberate divergence from GitHub: browsers read a backslash as `/`, so it blocks an email literal as `/` does.
-    // GitHub links the address after the backslash: `\<a href="mailto:a@b.c">a@b.c</a>`.
+    // An email literal starts after `/` and `\`, as on GitHub (#302).
     assert_eq!(
         to_html_with_options(
             r###"# HTTP
@@ -2210,8 +2208,8 @@ is part of the email, so it’s in fact part of the link: <a href="mailto:_a@b.c
 <h2>Others characters before</h2>
 <p>While other characters before the email aren’t allowed by GFM, they work on
 github.com: !<a href="mailto:a@b.c">a@b.c</a>, &quot;<a href="mailto:a@b.c">a@b.c</a>, #<a href="mailto:a@b.c">a@b.c</a>, $<a href="mailto:a@b.c">a@b.c</a>, &amp;<a href="mailto:a@b.c">a@b.c</a>, '<a href="mailto:a@b.c">a@b.c</a>, )<a href="mailto:a@b.c">a@b.c</a>, <a href="mailto:+a@b.c">+a@b.c</a>,
-,<a href="mailto:a@b.c">a@b.c</a>, <a href="mailto:-a@b.c">-a@b.c</a>, <a href="mailto:.a@b.c">.a@b.c</a>, /a@b.c, :<a href="mailto:a@b.c">a@b.c</a>, ;<a href="mailto:a@b.c">a@b.c</a>, &lt;<a href="mailto:a@b.c">a@b.c</a>, =<a href="mailto:a@b.c">a@b.c</a>, &gt;<a href="mailto:a@b.c">a@b.c</a>, ?<a href="mailto:a@b.c">a@b.c</a>,
-@<a href="mailto:a@b.c">a@b.c</a>, \a@b.c, ]<a href="mailto:a@b.c">a@b.c</a>, ^<a href="mailto:a@b.c">a@b.c</a>, `<a href="mailto:a@b.c">a@b.c</a>, {<a href="mailto:a@b.c">a@b.c</a>, }<a href="mailto:a@b.c">a@b.c</a>.</p>
+,<a href="mailto:a@b.c">a@b.c</a>, <a href="mailto:-a@b.c">-a@b.c</a>, <a href="mailto:.a@b.c">.a@b.c</a>, /<a href="mailto:a@b.c">a@b.c</a>, :<a href="mailto:a@b.c">a@b.c</a>, ;<a href="mailto:a@b.c">a@b.c</a>, &lt;<a href="mailto:a@b.c">a@b.c</a>, =<a href="mailto:a@b.c">a@b.c</a>, &gt;<a href="mailto:a@b.c">a@b.c</a>, ?<a href="mailto:a@b.c">a@b.c</a>,
+@<a href="mailto:a@b.c">a@b.c</a>, \<a href="mailto:a@b.c">a@b.c</a>, ]<a href="mailto:a@b.c">a@b.c</a>, ^<a href="mailto:a@b.c">a@b.c</a>, `<a href="mailto:a@b.c">a@b.c</a>, {<a href="mailto:a@b.c">a@b.c</a>, }<a href="mailto:a@b.c">a@b.c</a>.</p>
 <h2>Commas</h2>
 <p>See <code>https://github.com/remarkjs/remark/discussions/678</code>.</p>
 <p>,<a href="https://github.com">https://github.com</a></p>
@@ -3036,13 +3034,17 @@ fn backslashes_end_literal_autolinks() {
             "<p><a href=\"mailto:a@b.c\">a@b.c</a>\\d</p>\n",
             "<a@b.c>\\d\n",
         ),
-        // A backslash before the local part blocks an email literal, as `/` does.
+        // An email literal starts after the backslash, as after `/`, as on GitHub (#302).
         (
             "http://x\\a@b.c\n",
-            "<p><a href=\"http://x\">http://x</a>\\a@b.c</p>\n",
-            "<http://x>\\a@b.c\n",
+            "<p><a href=\"http://x\">http://x</a>\\<a href=\"mailto:a@b.c\">a@b.c</a></p>\n",
+            "<http://x>\\\\<a@b.c>\n",
         ),
-        ("x\\a@b.c\n", "<p>x\\a@b.c</p>\n", "x\\a@b.c\n"),
+        (
+            "x\\a@b.c\n",
+            "<p>x\\<a href=\"mailto:a@b.c\">a@b.c</a></p>\n",
+            "x\\\\<a@b.c>\n",
+        ),
         (
             "(see https://a.b/c\\)\n",
             "<p>(see <a href=\"https://a.b/c\">https://a.b/c</a>)</p>\n",
@@ -3267,6 +3269,55 @@ fn literals_run_on_through_brackets() {
         to_html_with_options(&markdown, &options),
         "<p><a href=\"https://www.a.com\">www.a.com</a><a href=\"/r\">r</a></p>\n"
     );
+}
+
+#[test]
+fn emails_start_after_a_slash_or_backslash() {
+    // As on GitHub and in cmark-gfm, an email literal starts after `/` and `\`, as after any byte
+    // that its local part cannot hold (#302). The HTML is cmark-gfm's.
+    let options = Options::gfm();
+    for (input, html) in [
+        ("\\a@b.c\n", "<p>\\<a href=\"mailto:a@b.c\">a@b.c</a></p>\n"),
+        ("x/a@b.c\n", "<p>x/<a href=\"mailto:a@b.c\">a@b.c</a></p>\n"),
+        ("//a@b.c\n", "<p>//<a href=\"mailto:a@b.c\">a@b.c</a></p>\n"),
+        (
+            "a/b/c@d.e\n",
+            "<p>a/b/<a href=\"mailto:c@d.e\">c@d.e</a></p>\n",
+        ),
+        (
+            "/.a@b.c\n",
+            "<p>/<a href=\"mailto:.a@b.c\">.a@b.c</a></p>\n",
+        ),
+        (
+            "mailto:/a@b.c\n",
+            "<p>mailto:/<a href=\"mailto:a@b.c\">a@b.c</a></p>\n",
+        ),
+        // An escaped backslash ends the run before it, as any escape does.
+        (
+            "\\\\a@b.c\n",
+            "<p>\\<a href=\"mailto:a@b.c\">a@b.c</a></p>\n",
+        ),
+        (
+            "\\\\\\a@b.c\n",
+            "<p>\\\\<a href=\"mailto:a@b.c\">a@b.c</a></p>\n",
+        ),
+        // A path that a URL literal takes in stays in it.
+        (
+            "http://x/a@b.c\n",
+            "<p><a href=\"http://x/a@b.c\">http://x/a@b.c</a></p>\n",
+        ),
+    ] {
+        assert_eq!(to_html_with_options(input, &options), html, "{:?}", input);
+        let document = base_markdown::Document::parse(input, &options.parse).unwrap();
+        let markdown = to_markdown(&document).unwrap();
+        assert_eq!(
+            to_html_with_options(&markdown, &options),
+            html,
+            "{:?} reads back from {:?}",
+            input,
+            markdown
+        );
+    }
 }
 
 #[test]

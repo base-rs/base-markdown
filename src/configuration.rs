@@ -1120,8 +1120,7 @@ impl Options {
     ///   `]` is in a literal, not trailing punctuation, so a `.` before it is not trailing either:
     ///   `www.a.]` and `http://a.b.c.]` are text, as their domains end in an empty label, where
     ///   GitHub links them.
-    /// * A backslash ends a literal: `www.a.b\x` links `www.a.b`, not `http://www.a.b%5Cx`, and
-    ///   one directly before an email address blocks it: `x\a@b.c` is text.
+    /// * A backslash ends a literal: `www.a.b\x` links `www.a.b`, not `http://www.a.b%5Cx`.
     /// * Literals also link `ftp://`, `sftp://`, `ssh://`, `irc://` and `ircs://`: `ssh://a.b`.
     /// * Angle-bracket autolinks need a scheme from the link-scheme table, or an email address:
     ///   `<gopher://a>` and `Option<std::io::Error>` are not links.
