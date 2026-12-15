@@ -261,6 +261,18 @@ fn indented_table_heads_and_lone_pipes_are_linear() {
 }
 
 #[test]
+fn shortcut_references_before_brackets_that_start_no_label_are_linear() {
+    // Each `[` after a reference's `]` is read as a label up to the next bracket, and, when it
+    // starts none, leaves the shortcut reference before it (#299), so the reads do not overlap.
+    for unit in ["[r][x", "[r][x[", "[a[r]][x", "![r][\n"] {
+        assert_html_linear("[r]: /r\n\n", unit, 1 << 10);
+        assert_document_linear(unit, 1 << 9, |count| {
+            format!("[r]: /r\n\n{}", unit.repeat(count))
+        });
+    }
+}
+
+#[test]
 fn blank_lines_in_deep_containers_are_linear() {
     for opener in ["- ", "1. ", "[^a]: "] {
         assert_linear(opener, 1 << 9, |count| {

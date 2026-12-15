@@ -707,7 +707,7 @@ impl InlineParser {
                             && options.footnote
                             && bytes.get(footnote_start..footnote_start + 2) == Some(b"[^");
                         if footnote {
-                            if let Some((end, label)) =
+                            if let Ok((end, label)) =
                                 label(bytes, footnote_start + 1, range.end, |at| {
                                     self.column(original_source, at)
                                 })
@@ -796,12 +796,26 @@ impl InlineParser {
                                         ReferenceKind::Collapsed,
                                     ));
                                 } else {
-                                    reference = label(bytes, at, range.end, |at| {
+                                    match label(bytes, at, range.end, |at| {
                                         self.column(original_source, at)
-                                    })
-                                    .map(|(end, label)| (end, label, ReferenceKind::Full));
-                                    if reference.is_none() && fragments.peek().is_some() {
-                                        return false;
+                                    }) {
+                                        Ok((end, label)) => {
+                                            reference = Some((end, label, ReferenceKind::Full));
+                                        }
+                                        Err(_) if fragments.peek().is_some() => return false,
+                                        // Brackets of only whitespace are read as `[]`, as
+                                        // in cmark-gfm, which trims a label before it finds it
+                                        // empty: `[r][ ]` is a collapsed reference.
+                                        Err(NoLabel::Blank(end)) => {
+                                            reference = bracket.label.then_some((
+                                                end,
+                                                label_start..start,
+                                                ReferenceKind::Collapsed,
+                                            ));
+                                        }
+                                        // A `[` that starts no label leaves the shortcut
+                                        // reference before it, as in cmark-gfm (#299).
+                                        Err(NoLabel::Other) => {}
                                     }
                                 }
                             }
@@ -1457,13 +1471,21 @@ fn task_marker(bytes: &[u8], start: usize, end: usize) -> Option<(usize, bool)> 
     Some((close + 1, matches!(value, b'x' | b'X')))
 }
 
+/// Why [`label`] read no label.
+enum NoLabel {
+    /// Brackets that hold only spaces, tabs and line endings, which end before this offset.
+    Blank(usize),
+    /// No `]` before a `[`, a blank line or the end, or too much before it.
+    Other,
+}
+
 /// Labels count authored data, but not line endings or continuation padding.
 fn label(
     bytes: &[u8],
     start: usize,
     end: usize,
     mut column_at: impl FnMut(usize) -> usize,
-) -> Option<(usize, Range<usize>)> {
+) -> Result<(usize, Range<usize>), NoLabel> {
     let begin = start + 1;
     let mut at = begin;
     let mut length = 0;
@@ -1471,8 +1493,12 @@ fn label(
     let mut previous_tab = None;
     while at < end && length <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT {
         match bytes[at] {
-            b']' => return content.then_some((at + 1, begin..at)),
-            b'[' => return None,
+            b']' => {
+                return content
+                    .then_some((at + 1, begin..at))
+                    .ok_or(NoLabel::Blank(at + 1))
+            }
+            b'[' => return Err(NoLabel::Other),
             b'\r' | b'\n' => {
                 at += 1 + usize::from(bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n'));
                 while at < end && matches!(bytes[at], b' ' | b'\t') {
@@ -1480,7 +1506,7 @@ fn label(
                 }
                 // Block regions never contain blank lines.
                 if at == end {
-                    return None;
+                    return Err(NoLabel::Other);
                 }
                 previous_tab = None;
                 continue;
@@ -1507,7 +1533,7 @@ fn label(
         length += 1;
         at += 1;
     }
-    None
+    Err(NoLabel::Other)
 }
 
 #[cfg(test)]

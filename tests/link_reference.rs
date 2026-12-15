@@ -105,6 +105,60 @@ fn compact_references_preserve_resolution_and_event_roundtrips() {
 }
 
 #[test]
+fn shortcut_reference_before_a_bracket_that_starts_no_label() {
+    // A `[` after a reference's `]` that starts no label, as it has no `]`, holds a `[` or a blank
+    // line or is too long, leaves the shortcut reference before it, as in cmark-gfm, comrak and
+    // the spec (#299). The HTML is cmark-gfm's, but for the label of 1,000 characters, which
+    // cmark-gfm reads as a label, as it allows 1,000, but the spec, and this parser, 999.
+    let long = format!("[r][{}]", "x".repeat(1000));
+    let long_html = format!("<p><a href=\"/r\">r</a>[{}]</p>\n", "x".repeat(1000));
+    for (input, html) in [
+        ("[r][x", "<p><a href=\"/r\">r</a>[x</p>\n"),
+        ("[r][", "<p><a href=\"/r\">r</a>[</p>\n"),
+        ("![r][x", "<p><img src=\"/r\" alt=\"r\" />[x</p>\n"),
+        ("[r][x[y]", "<p><a href=\"/r\">r</a>[x[y]</p>\n"),
+        ("[r][\\\\[x]", "<p><a href=\"/r\">r</a>[\\[x]</p>\n"),
+        ("[r][^x", "<p><a href=\"/r\">r</a>[^x</p>\n"),
+        (
+            "[(**)[r][~(**~",
+            "<p>[(<strong>)<a href=\"/r\">r</a>[~(</strong>~</p>\n",
+        ),
+        (
+            "[.>>http://http://[r][c.a.b(__(",
+            "<p>[.&gt;&gt;http://http://<a href=\"/r\">r</a>[c.a.b(__(</p>\n",
+        ),
+        // A label that reads but matches no definition makes no reference.
+        ("[r][x]", "<p>[r][x]</p>\n"),
+        ("[r][x\ny]", "<p>[r][x\ny]</p>\n"),
+        // A bracket in the link text keeps it from being a shortcut label.
+        ("[a[r]][x", "<p>[a<a href=\"/r\">r</a>][x</p>\n"),
+        // Brackets of only whitespace are read as `[]`, a collapsed reference, as in cmark-gfm.
+        ("[r][ ]", "<p><a href=\"/r\">r</a></p>\n"),
+        ("[r][  \n ]", "<p><a href=\"/r\">r</a></p>\n"),
+        ("[r][\t]", "<p><a href=\"/r\">r</a></p>\n"),
+        ("![r][ ]", "<p><img src=\"/r\" alt=\"r\" /></p>\n"),
+        ("[x][ ]", "<p>[x][ ]</p>\n"),
+        ("[a[r]][ ]", "<p>[a<a href=\"/r\">r</a>][ ]</p>\n"),
+        (long.as_str(), long_html.as_str()),
+    ] {
+        let source = format!("{input}\n\n[r]: /r\n");
+        for options in [Options::commonmark(), Options::gfm()] {
+            assert_eq!(to_html_with_options(&source, &options), html, "{:?}", input);
+        }
+        let document =
+            base_markdown::Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+        let markdown = base_markdown::to_markdown(&document).unwrap();
+        assert_eq!(
+            to_html(&markdown),
+            html,
+            "{:?} reads back from {:?}",
+            input,
+            markdown
+        );
+    }
+}
+
+#[test]
 fn link_reference() -> Result<(), message::Message> {
     let danger = Options {
         compile: CompileOptions {
@@ -392,12 +446,13 @@ fn link_reference() -> Result<(), message::Message> {
     );
 
     // Extra
-    // This matches most implimentations, but is not strictly according to spec.
-    // See: <https://github.com/commonmark/commonmark-spec/issues/653>
+    // As in cmark and cmark-gfm, which trim a label before they find it empty, brackets of only
+    // whitespace are read as `[]`, a collapsed reference, though the spec gives a label no such
+    // content. See: <https://github.com/commonmark/commonmark-spec/issues/653>
     assert_eq!(
         to_html("[x]: /url\n\n[x][ ], [x][\t], [x][\n], [x][]"),
-        "<p>[x][ ], [x][\t], [x][\n], <a href=\"/url\">x</a></p>",
-        "should not support whitespace-only full references"
+        "<p><a href=\"/url\">x</a>, <a href=\"/url\">x</a>, <a href=\"/url\">x</a>, <a href=\"/url\">x</a></p>",
+        "should read whitespace-only brackets as a collapsed reference"
     );
 
     // See also: <https://github.com/commonmark/commonmark-spec/issues/616>
