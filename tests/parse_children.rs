@@ -853,7 +853,7 @@ fn a_chain_of_references_resolves_in_one_parse() {
 /// A fragment read in an item gains no separator that the parser writes only at the root: not
 /// after its last block, and not after a paragraph that the item's tight list makes tight. A
 /// separator between two paragraphs stays, as only one makes them two, though a tight list cannot
-/// write them apart, which normalizing does not yet fix (#216).
+/// write them apart, so normalizing joins them.
 #[test]
 fn a_fragment_read_in_an_item_adds_no_separator_the_parser_would_not() {
     let item = |kind: &EventKind<'_>| matches!(kind, EventKind::Start(Tag::Item { .. }));
