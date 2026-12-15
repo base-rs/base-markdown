@@ -20,6 +20,8 @@ use core::{num::NonZeroUsize, ops::Range};
 
 #[cfg(test)]
 mod call_tests;
+#[cfg(test)]
+mod edit_tests;
 mod insert;
 pub use insert::{FootnotePolicy, InsertOptions, Inserted};
 
@@ -48,6 +50,11 @@ pub struct Node {
     parent: Option<NodeId>,
     first_child: Option<NodeId>,
     next_sibling: Option<NodeId>,
+    // The previous sibling, or, for a first child, its parent's last child, so that finding the
+    // sibling before a node or the last child of a parent takes constant time. `None` for a node
+    // without a parent. It is derived from the other links, so it is not serialized.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    previous: Option<NodeId>,
 }
 
 impl Node {
@@ -181,6 +188,10 @@ impl AstBuilder {
             if matches!(node.kind, EventKind::Start(Tag::FootnoteDefinition { .. })) {
                 self.definitions.push(id);
             }
+            // The first child leads to the last, which is only known once the container closes.
+            if let (Some(first), Some(last)) = (node.first_child, self.last_child) {
+                self.nodes[first.index()].previous = Some(last);
+            }
             self.last_child = Some(id);
             return Ok(());
         }
@@ -210,6 +221,7 @@ impl AstBuilder {
             parent,
             first_child: None,
             next_sibling: None,
+            previous: self.last_child,
         });
         if let Some(parent) = parent {
             if let Some(previous) = self.last_child {
@@ -840,6 +852,24 @@ fn attached_nodes_and_calls(
     (attached, calls)
 }
 
+// Make the `previous` link of every node from the other links, in time linear in the arena.
+fn relink(nodes: &mut [Node]) {
+    for index in 0..nodes.len() {
+        let id = Some(NodeId::new(index));
+        match (nodes[index].parent, nodes[index].next_sibling) {
+            (None, _) => nodes[index].previous = None,
+            (Some(_), Some(next)) => nodes[next.index()].previous = id,
+            // The last child is the one that its parent's first child leads to.
+            (Some(parent), None) => {
+                let first = nodes[parent.index()]
+                    .first_child
+                    .expect("a child is in its parent's list");
+                nodes[first.index()].previous = id;
+            }
+        }
+    }
+}
+
 // The root of the tree that holds `id`: the document's root when it is attached, or the root of
 // its detached subtree.
 pub(crate) fn tree_root(nodes: &[Node], mut id: NodeId) -> NodeId {
@@ -1466,10 +1496,28 @@ impl<S: AsRef<str>> Document<S> {
             )
         })
     }
+    // Refresh how the item `id`, if it is one, ends, from its last child that can end it, found
+    // from its last child back, in time linear in the children after that one, which can be many
+    // definitions (#335).
     fn refresh_item(&mut self, id: Option<NodeId>) {
         let Some(id) = id else {
             return;
         };
+        if !matches!(
+            self.nodes[id.index()].kind,
+            EventKind::Start(Tag::Item { .. })
+        ) {
+            return;
+        }
+        let last =
+            core::iter::successors(self.last_child(id), |&child| self.previous_sibling(child))
+                .find(|child| ends_item(&self.nodes[child.index()].kind));
+        let block_end = last.is_some_and(|last| !self.tight_paragraph(last));
+        set_block_end(&mut self.nodes[id.index()].kind, block_end);
+    }
+    // [`Document::refresh_item`] for `normalize`, which rewires child lists without keeping the
+    // `previous` links, and makes them again once it is done, so this scans the item's children.
+    fn rescan_item(&mut self, id: NodeId) {
         if !matches!(
             self.nodes[id.index()].kind,
             EventKind::Start(Tag::Item { .. })
@@ -1482,6 +1530,22 @@ impl<S: AsRef<str>> Document<S> {
             .last();
         let block_end = last.is_some_and(|last| !self.tight_paragraph(last));
         set_block_end(&mut self.nodes[id.index()].kind, block_end);
+    }
+    // The sibling before the child `id`, or `None` for a first child.
+    fn previous_sibling(&self, id: NodeId) -> Option<NodeId> {
+        let node = &self.nodes[id.index()];
+        let parent = node.parent.expect("only a child has siblings");
+        if self.nodes[parent.index()].first_child == Some(id) {
+            None
+        } else {
+            node.previous
+        }
+    }
+    // The last child of `parent`, which its first child's `previous` link leads to.
+    fn last_child(&self, parent: NodeId) -> Option<NodeId> {
+        self.nodes[parent.index()]
+            .first_child
+            .and_then(|first| self.nodes[first.index()].previous)
     }
     fn refresh_paragraph(&mut self, id: NodeId) {
         let tight = self.tight_paragraph(id);
@@ -1520,7 +1584,7 @@ impl<S: AsRef<str>> Document<S> {
             set_block_end(&mut self.nodes[parent.index()].kind, block_end);
         }
     }
-    // Edits can change the context of existing paragraphs and item endings. Refresh those rendering hints without adding caches or links to every arena node. Paragraphs and items are only in containers of blocks, so phrasing is not walked, and moving a run of phrasing takes constant time however much it holds.
+    // Edits can change the context of existing paragraphs and item endings. Refresh those rendering hints without adding caches to every arena node. Paragraphs and items are only in containers of blocks, so phrasing is not walked, and moving a run of phrasing takes constant time however much it holds.
     fn refresh_context(&mut self, root: NodeId) {
         let mut current = Some(root);
         while let Some(id) = current {
@@ -1639,7 +1703,9 @@ impl<S: AsRef<str>> Document<S> {
         self.refresh_item_after_append(parent, id);
         Ok(id)
     }
-    // Callers validate the semantic content and insertion position before changing links, then refresh context once the operation is complete.
+    // Link `id` into `parent` between `previous` and `next`, which are adjacent children of it,
+    // or the ends of its list. Callers validate the semantic content and insertion position
+    // before changing links, then refresh context once the operation is complete.
     fn link_child(
         &mut self,
         parent: NodeId,
@@ -1647,12 +1713,24 @@ impl<S: AsRef<str>> Document<S> {
         previous: Option<NodeId>,
         next: Option<NodeId>,
     ) {
-        self.nodes[id.index()].parent = Some(parent);
-        self.nodes[id.index()].next_sibling = next;
+        let nodes = &mut self.nodes;
+        nodes[id.index()].parent = Some(parent);
+        nodes[id.index()].next_sibling = next;
         if let Some(previous) = previous {
-            self.nodes[previous.index()].next_sibling = Some(id);
+            nodes[previous.index()].next_sibling = Some(id);
+            nodes[id.index()].previous = Some(previous);
         } else {
-            self.nodes[parent.index()].first_child = Some(id);
+            // A first child leads to the last, which the old first child led to, or is itself.
+            nodes[id.index()].previous = next.map_or(Some(id), |next| nodes[next.index()].previous);
+            nodes[parent.index()].first_child = Some(id);
+        }
+        if let Some(next) = next {
+            nodes[next.index()].previous = Some(id);
+        } else {
+            let first = nodes[parent.index()]
+                .first_child
+                .expect("the parent holds the linked child");
+            nodes[first.index()].previous = Some(id);
         }
     }
     fn insert_child(
@@ -1669,6 +1747,7 @@ impl<S: AsRef<str>> Document<S> {
             parent: None,
             first_child: None,
             next_sibling: None,
+            previous: None,
         });
         self.link_child(parent, id, previous, next);
         self.mark_added();
@@ -1676,7 +1755,10 @@ impl<S: AsRef<str>> Document<S> {
     }
     /// Detach a subtree without moving its arena slots or invalidating IDs. This takes time
     /// linear in the subtree when it was attached, to mark its nodes detached and remove its
-    /// definitions from the document's index of them, besides its parent's children before it.
+    /// definitions from the document's index of them. Detaching a child of an item also refreshes
+    /// how the item ends, from its last child back, which passes the separators, definitions and
+    /// footnote definitions at the end of the item, so many edits of an item that ends in a long
+    /// run of them take quadratic time, a known gap (#335).
     ///
     /// # Errors
     /// Rejects invalid IDs and detaching the document root.
@@ -1705,19 +1787,30 @@ impl<S: AsRef<str>> Document<S> {
         self.refresh_item(Some(parent));
         Ok(())
     }
+    // Unlink `id` from its parent `parent`, in constant time.
     fn unlink_child(&mut self, id: NodeId, parent: NodeId) {
-        let next = self.nodes[id.index()].next_sibling;
-        if self.nodes[parent.index()].first_child == Some(id) {
-            self.nodes[parent.index()].first_child = next;
+        let nodes = &mut self.nodes;
+        let next = nodes[id.index()].next_sibling;
+        let first = nodes[parent.index()]
+            .first_child
+            .expect("a child occurs in its parent's child list");
+        if first == id {
+            nodes[parent.index()].first_child = next;
+            // The next child becomes the first, which leads to the last.
+            if let Some(next) = next {
+                nodes[next.index()].previous = nodes[id.index()].previous;
+            }
         } else {
-            let previous = self
-                .children(parent)
-                .find(|child| self.nodes[child.index()].next_sibling == Some(id))
-                .expect("an attached node occurs in its parent's child chain");
-            self.nodes[previous.index()].next_sibling = next;
+            let previous = nodes[id.index()]
+                .previous
+                .expect("a child has a previous link");
+            nodes[previous.index()].next_sibling = next;
+            nodes[next.unwrap_or(first).index()].previous = Some(previous);
         }
-        self.nodes[id.index()].parent = None;
-        self.nodes[id.index()].next_sibling = None;
+        let node = &mut nodes[id.index()];
+        node.parent = None;
+        node.next_sibling = None;
+        node.previous = None;
     }
     /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Moving a subtree into or out of the attached document takes time linear in the subtree too, to mark its nodes and to add its definitions to the document's index of them or remove them. Every move also walks up through the phrasing that holds the new parent, to find whether a link or table cell is above it, in time linear in the depth of the phrasing nest, so many moves deep in one nest take quadratic time (#233), and when one is, scans the subtree.
     ///
@@ -1812,10 +1905,10 @@ impl<S: AsRef<str>> Document<S> {
         if let Some(parent) = former_parent {
             self.unlink_child(id, parent);
         }
-        let previous = self
-            .children(parent)
-            .take_while(|child| Some(*child) != before)
-            .last();
+        let previous = match before {
+            Some(before) => self.previous_sibling(before),
+            None => self.last_child(parent),
+        };
         self.link_child(parent, id, previous, before);
         if attached != was_attached {
             self.mark_attached(id, attached);
@@ -1854,8 +1947,10 @@ impl<S: AsRef<str>> Document<S> {
         }
         self.nodes[parent.index()].first_child = None;
         for &id in &children {
-            self.nodes[id.index()].parent = None;
-            self.nodes[id.index()].next_sibling = None;
+            let node = &mut self.nodes[id.index()];
+            node.parent = None;
+            node.next_sibling = None;
+            node.previous = None;
             self.refresh_context(id);
         }
         self.refresh_item(Some(parent));
@@ -1963,10 +2058,22 @@ impl<S: AsRef<str>> Document<S> {
         )?;
         // A section is one contiguous sibling range: splice it out once, retaining stable IDs and independent detached subtrees.
         if first != end {
+            let nodes = &mut self.nodes;
+            let head = nodes[parent.index()]
+                .first_child
+                .expect("the section is in the parent's child list");
+            let last = nodes[head.index()].previous;
             if let Some(previous) = previous {
-                self.nodes[previous.index()].next_sibling = end;
+                nodes[previous.index()].next_sibling = end;
             } else {
-                self.nodes[parent.index()].first_child = end;
+                nodes[parent.index()].first_child = end;
+            }
+            // The child after the section follows the one before it, or is first and leads to the
+            // last; with none, the one before it is last.
+            match (previous, end) {
+                (_, Some(end)) => nodes[end.index()].previous = previous.or(last),
+                (Some(previous), None) => nodes[head.index()].previous = Some(previous),
+                (None, None) => {}
             }
             let mut at = first;
             while at != end {
@@ -1977,8 +2084,10 @@ impl<S: AsRef<str>> Document<S> {
                         .remove_tree(self.source.as_ref(), &self.nodes, id);
                     self.mark_attached(id, false);
                 }
-                self.nodes[id.index()].parent = None;
-                self.nodes[id.index()].next_sibling = None;
+                let node = &mut self.nodes[id.index()];
+                node.parent = None;
+                node.next_sibling = None;
+                node.previous = None;
                 self.refresh_context(id);
             }
         }
@@ -3055,6 +3164,7 @@ fn push_node(nodes: &mut Vec<Node>, kind: EventKind<'static>, parent: NodeId) ->
         parent: Some(parent),
         first_child: None,
         next_sibling: None,
+        previous: None,
     });
     id
 }
@@ -3552,6 +3662,7 @@ impl<S: AsRef<str>> Document<S> {
             self.normalize_tree(NodeId::new(index), !self.settled, &mut scratch);
         }
         self.write_values();
+        relink(&mut self.nodes);
         (self.attached, self.calls) =
             attached_nodes_and_calls(&self.nodes, self.root(), self.source.as_ref());
         // What normalizing leaves of a tree binds its references, and what it removes holds none.
@@ -4015,7 +4126,7 @@ impl<S: AsRef<str>> Document<S> {
             }
             open = Some((paragraph, last));
         }
-        self.refresh_item(Some(item));
+        self.rescan_item(item);
     }
 
     // In the item `item` of a tight list, whose empty paragraphs are removed, remove the leading empty items of each list that directly follows a paragraph, not counting separators, as each next item becomes the first. A list left with no item is removed with one separator beside it, the one after it if there is one, so a list after it follows the paragraph in turn. `kept` is scratch storage for the children of `item` kept so far.
@@ -4061,7 +4172,7 @@ impl<S: AsRef<str>> Document<S> {
             let last = *kept.last().expect("a paragraph comes before the list");
             nodes[last.index()].next_sibling = current;
         }
-        self.refresh_item(Some(item));
+        self.rescan_item(item);
     }
 
     // In the item `item` of a tight list, whose empty paragraphs and leading empty items of lists after paragraphs are removed, make each ordered list that directly follows a paragraph, not counting separators, start at 1, the only number at which it can interrupt the paragraph. Its nodes and text stay; only its numbering changes.
@@ -4136,7 +4247,7 @@ impl<S: AsRef<str>> Document<S> {
                 }
                 child = self.nodes[id.index()].next_sibling;
             }
-            self.refresh_item(Some(item_id));
+            self.rescan_item(item_id);
             item = self.nodes[item_id.index()].next_sibling;
         }
     }
@@ -4186,7 +4297,7 @@ impl<S: AsRef<str>> Document<S> {
             }
         }
         if changed {
-            self.refresh_item(Some(parent));
+            self.rescan_item(parent);
         }
     }
 
@@ -4212,7 +4323,7 @@ impl<S: AsRef<str>> Document<S> {
             nodes[id.index()].next_sibling = None;
         }
         if changed {
-            self.refresh_item(Some(parent));
+            self.rescan_item(parent);
         }
     }
 
@@ -5034,17 +5145,28 @@ impl<S: AsRef<str>> Document<S> {
                     .parent
                     .expect("only the root has no parent");
                 let close = push_node(nodes, EventKind::Text(Text::from(close)), parent);
-                nodes[close.index()].next_sibling = nodes[id.index()].next_sibling;
+                let after = nodes[id.index()].next_sibling;
+                nodes[close.index()].next_sibling = after;
                 // Its children follow its opening bracket, and what follows them, them.
                 let mut last = id;
                 let mut child = nodes[id.index()].first_child.take();
                 nodes[id.index()].next_sibling = child;
+                if let Some(first) = child {
+                    nodes[first.index()].previous = Some(id);
+                }
                 while let Some(node) = child {
                     nodes[node.index()].parent = Some(parent);
                     last = node;
                     child = nodes[node.index()].next_sibling;
                 }
                 nodes[last.index()].next_sibling = Some(close);
+                // `normalize` makes the `previous` links again once it is done, but an insert
+                // keeps them.
+                nodes[close.index()].previous = Some(last);
+                let head = nodes[parent.index()]
+                    .first_child
+                    .expect("the parent holds the reference");
+                nodes[after.unwrap_or(head).index()].previous = Some(close);
                 nodes[id.index()].kind = EventKind::Text(Text::Literal(open));
                 self.syntax.remove(&id);
             }
@@ -5213,7 +5335,7 @@ impl<S: AsRef<str>> Document<S> {
             changed |= trim_breaks(nodes, parent, source, task);
         }
         if changed {
-            self.refresh_item(Some(parent));
+            self.rescan_item(parent);
         }
     }
 }
@@ -5245,6 +5367,7 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
         document
             .validate_storage()
             .map_err(serde::de::Error::custom)?;
+        relink(&mut document.nodes);
         (document.attached, document.calls) =
             attached_nodes_and_calls(&document.nodes, document.root(), &document.source);
         document.index =

@@ -704,7 +704,6 @@ fn html_continued_over_blank_lines_is_linear() {
 }
 
 #[test]
-#[ignore = "#323: detaching or attaching before a child walks the siblings before it"]
 fn detaching_and_attaching_among_many_siblings_is_linear() {
     assert_linear("detach last first", 1 << 9, |count| {
         let mut document = parse(&"a\n\n".repeat(count));
@@ -737,6 +736,41 @@ fn detaching_and_attaching_among_many_siblings_is_linear() {
         timed(|| {
             for &id in &nodes {
                 document.detach(id).unwrap();
+            }
+        })
+    });
+}
+
+#[test]
+#[ignore = "#335: refreshing an item walks back past the definitions at its end"]
+fn editing_an_item_that_ends_in_many_definitions_is_linear() {
+    let item = |count: usize| {
+        let definitions: String = (0..count).map(|i| format!("  [d{}]: /u\n", i)).collect();
+        parse(&("- a\n\n".to_owned() + &definitions))
+    };
+    assert_linear("detach each definition", 1 << 9, |count| {
+        let mut document = item(count);
+        let list = document.children(document.root()).next().unwrap();
+        let item = document.children(list).next().unwrap();
+        let definitions = children(&document, item, |kind| {
+            matches!(kind, EventKind::Definition { .. })
+        });
+        timed(|| {
+            for &id in &definitions {
+                document.detach(id).unwrap();
+            }
+        })
+    });
+    assert_linear("set the kind of its paragraph", 1 << 9, |count| {
+        let mut document = item(count);
+        let list = document.children(document.root()).next().unwrap();
+        let item = document.children(list).next().unwrap();
+        let paragraph = children(&document, item, paragraph)[0];
+        timed(|| {
+            for _ in 0..count {
+                document
+                    .set_kind(paragraph, EventKind::Start(Tag::Paragraph { tight: true }))
+                    .unwrap();
             }
         })
     });
