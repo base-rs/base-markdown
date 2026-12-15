@@ -1399,8 +1399,9 @@ fn copies<S: AsRef<str> + Clone>(document: &Document<S>) -> usize {
 
 #[test]
 fn clause_2_4_no_edit_adds_a_copy_to_the_attached_document() {
-    let mut document =
-        parse("[a]: /1\n\n[b]: /3\n\n[^n]: one\n\n[^m]: two\n\nx [^n] [^m]\n\n> q\n");
+    let mut document = parse(
+        "[a]: /1\n\n[b]: /3\n\n[^n]: one\n\n[^m]: two\n\nx [^n] [^m]\n\n> q\n\n- [z]: /1\n\n  [z]: /2\n",
+    );
     let root = document.root();
     let quote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
@@ -1431,18 +1432,25 @@ fn clause_2_4_no_edit_adds_a_copy_to_the_attached_document() {
             document.parse_children(quote, fragment)
         });
     }
-    // attach, of a detached tree that defines what the document defines, or holds a copy.
-    for fragment in ["[a]: /2\n", "[^n]: two\n", "[z]: /1\n\n[z]: /2\n"] {
+    // attach, of a detached tree that defines what the document defines, or holds a copy, which
+    // a subtree that held one detaches as.
+    for fragment in ["[a]: /2\n", "[^n]: two\n"] {
         let tree = document
             .append_child(root, EventKind::Start(Tag::BlockQuote))
             .unwrap();
         document.detach(tree).unwrap();
-        // A detached tree has no index, so edits in it are not checked (#226).
         document.parse_children(tree, fragment).unwrap();
         assert_rejected(&mut document, StreamError::InvalidValue, |document| {
             document.attach(root, tree, None)
         });
     }
+    let list = find(&document, |kind| {
+        matches!(kind, EventKind::Start(Tag::List { .. }))
+    });
+    document.detach(list).unwrap();
+    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+        document.attach(root, list, None)
+    });
     // insert_from and replace_heading_section copy no link reference definition, and relabel a
     // footnote definition or, under Reject, reject it.
     let source = parse("s [r][a] [^n]\n\n[a]: /9\n\n[^n]: other\n");
@@ -1484,6 +1492,89 @@ fn clause_2_4_no_edit_adds_a_copy_to_the_attached_document() {
         .replace_heading_section(root, heading, &replacement, true, true)
         .unwrap());
     assert_eq!(copies(&sectioned), 0);
+}
+
+#[test]
+fn clause_2_4_no_edit_adds_a_copy_to_a_detached_tree() {
+    let mut document = parse("> [a]: /1\n>\n> [^n]: one\n>\n> x [^n]\n>\n> > q\n\n[b]: /2\n");
+    let root = document.root();
+    let tree = first(&document, root);
+    document.detach(tree).unwrap();
+    let quote = document
+        .descendants(tree)
+        .skip(1)
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::BlockQuote)
+            )
+        })
+        .unwrap();
+    let definitions: Vec<NodeId> = document
+        .descendants(tree)
+        .filter(|&id| is_definition(&document.node(id).unwrap().kind))
+        .collect();
+    // append_child, set_kind and parse_children, as into the attached document.
+    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+        document.append_child(tree, definition("A", "/2"))
+    });
+    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+        document.append_child(quote, note("N", "n"))
+    });
+    let other = document.append_child(quote, definition("C", "/3")).unwrap();
+    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+        document.set_kind(other, definition("A", "/3"))
+    });
+    for fragment in ["[a]: /2\n", "[^n]: two\n", "[c]: /1\n\n[c]: /2\n"] {
+        assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+            document.parse_children(quote, fragment)
+        });
+    }
+    // attach, from another tree, of what the tree defines, which the attached document's own
+    // definition of a label does not stop.
+    let b = find(&document, is_definition);
+    let one = document.append_child(root, definition("A", "/4")).unwrap();
+    document.detach(one).unwrap();
+    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+        document.attach(quote, one, None)
+    });
+    document.attach(quote, b, None).unwrap();
+    assert_eq!(document.destination(definitions[0]), None);
+    // A tree that a subtree holding a copy was detached as keeps the copy, which binds nothing,
+    // and its binding cannot move within it, as for the attached document.
+    let mut document = parse("> [a]: /1\n>\n> > q\n>\n> [a]: /2\n>\n> [a]\n");
+    let tree = first(&document, document.root());
+    document.detach(tree).unwrap();
+    let inner = document
+        .descendants(tree)
+        .skip(1)
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::BlockQuote)
+            )
+        })
+        .unwrap();
+    let binding = document
+        .descendants(tree)
+        .find(|&id| is_definition(&document.node(id).unwrap().kind))
+        .unwrap();
+    let link = document
+        .descendants(tree)
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Link(_))
+            )
+        })
+        .unwrap();
+    assert_eq!(document.destination(link).unwrap().0, "/1");
+    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+        document.attach(inner, binding, None)
+    });
+    // Detached on its own, it unbinds, and the copy binds.
+    document.detach(binding).unwrap();
+    assert_eq!(document.destination(link).unwrap().0, "/2");
 }
 
 #[test]
@@ -3951,7 +4042,6 @@ fn clause_7_1_write_and_render_are_linear() {
 }
 
 #[test]
-#[ignore = "#226: lookups in a detached tree build a table each time"]
 fn clause_7_2_issue_226_detached_lookups() {
     assert_linear("text_content in a detached tree", 500, |size| {
         let source = "> [a]\n>\n".repeat(size) + "\n[a]: /u\n";

@@ -23,6 +23,9 @@ const SOURCES: &[&str] = &[
     "",
     "[r] [^n] [^f]\n\n# A\n\nOld.[^n]\n\n[r]: /a\n\n[^n]: Old.\n\n[^f]: F.\n\n# B\n\nb [^f]\n",
     "# A\n\nNew.[^n] [^f]\n\n[^n]: New.\n\n[^f]: G.\n",
+    // Nested footnote definitions of one identifier, the outer one binding it.
+    "> x [^n]\n>\n> [^n]: outer [^n]\n>\n>     [^n]: inner [^n]\n>\n>     more [^n]\n\n[^n]: top\n",
+    "[^n]: a [^n]\n\n    > [^n]: b [^n]\n    >\n    > [^m]: c [^m]\n\n    [^m]: d\n\nq [^n] [^m]\n",
 ];
 
 const FRAGMENTS: &[&str] = &[
@@ -56,11 +59,12 @@ fn parse(source: &str) -> Document {
     Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap()
 }
 
-// Whether the document's count of its attached footnote calls is what a walk finds.
+// Whether the document's count of each tree's footnote calls, with the tree of each node and the
+// index of each tree's definitions, is what a walk of each tree finds.
 fn assert_counted(document: &Document, context: &str) {
-    let walked =
-        crate::bindings::Calls::of_tree(document.source(), &document.nodes, document.root());
-    assert_eq!(document.calls.counts(), walked.counts(), "{context}");
+    document
+        .trees
+        .assert_matches(document.source(), &document.nodes, context);
 }
 
 fn kind(random: &mut Random) -> EventKind<'static> {

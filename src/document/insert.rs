@@ -2,8 +2,8 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! Copying content from one document into another.
-use super::{borrow_kind, defines, next_descendant, tree_root, Document, NodeId};
-use crate::bindings::{Lookup, Scratch, Table};
+use super::{borrow_kind, defines, next_descendant, Document, NodeId};
+use crate::bindings::{Lookup, Scratch};
 use crate::stream::{EventKind, StreamError, Tag, Target, Text};
 use crate::NodeSyntax;
 use alloc::{
@@ -239,13 +239,9 @@ impl<S: AsRef<str>> Document<S> {
     /// Frontmatter is never copied. This takes time linear in the copied content, plus one
     /// lookup in each document's index for each reference and footnote call, and, for each
     /// relabelled definition, lookups logarithmic in the number of its identifier's relabelled
-    /// copies already here. Into the attached document, which counts its footnote calls by
-    /// identifier, finding whether a call that nothing binds names a copied definition's
-    /// identifier takes one lookup there, however the document was edited. Copying a footnote
-    /// definition into a detached subtree, which has no index, costs one pass over it, as for the
-    /// lookups of #226, when it may have a call that nothing binds: when the document was edited,
-    /// other than by this, since it was parsed, built with every reference bound, or normalized.
-    /// So many inserts of footnotes into one detached subtree so edited take quadratic time.
+    /// copies already here. Each tree, attached or detached, counts its footnote calls by
+    /// identifier, so finding whether a call that nothing binds names a copied definition's
+    /// identifier takes one lookup there, however the document was edited.
     ///
     /// To insert another document's content under a heading, after the heading's section:
     ///
@@ -317,15 +313,7 @@ impl<S: AsRef<str>> Document<S> {
                 },
                 None => return Err(StreamError::InvalidRange),
             };
-            let plan = document.plan(
-                parent,
-                (after, next),
-                source,
-                nodes,
-                options,
-                (&[], &[]),
-                settled,
-            )?;
+            let plan = document.plan(parent, (after, next), source, nodes, options, (&[], &[]))?;
             Ok(document.apply(&plan, parent, after, next, source))
         })?;
         // The copies' references and calls are bound or text, and the copied definitions bind no
@@ -357,8 +345,7 @@ impl<S: AsRef<str>> Document<S> {
 
     // Plan copying `nodes` of `source` into `parent` after `after` and before `next`, checking
     // everything that can fail. `replacing` holds the sorted children of `parent` that the insert
-    // replaces, and `leaving` the sorted definitions in them, which no longer bind. `settled` is
-    // whether every reference and footnote call of this document was bound before the edit.
+    // replaces, and `leaving` the sorted definitions in them, which no longer bind.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn plan<T: AsRef<str>>(
         &self,
@@ -368,7 +355,6 @@ impl<S: AsRef<str>> Document<S> {
         nodes: impl IntoIterator<Item = NodeId>,
         options: &InsertOptions,
         (replacing, leaving): (&[NodeId], &[NodeId]),
-        settled: bool,
     ) -> Result<Plan, StreamError> {
         // Callers check that the parent is a node of this document.
         let EventKind::Start(tag) = &self.nodes[parent.index()].kind else {
@@ -558,21 +544,14 @@ impl<S: AsRef<str>> Document<S> {
                 &source.nodes[definitions[0].0.index()].kind,
             )?)
         };
-        // Identifiers: those this document binds, other than `leaving`, clash.
-        let attached = self.attached(parent);
-        let table = (!attached && !definitions.is_empty()).then(|| {
-            Table::without(
-                self.source(),
-                &self.nodes,
-                tree_root(&self.nodes, parent),
-                |id| leaving.binary_search(&id).is_ok(),
-            )
-        });
-        let binds = |key: &str| match &table {
-            Some(table) => table.binds(true, key),
-            None => self
-                .index
-                .binds(true, key, |id| leaving.binary_search(&id).is_ok()),
+        // Identifiers: those the tree that holds the parent binds, other than `leaving`, clash.
+        let names = self.trees.get(self.tree_of(parent));
+        let binds = |key: &str| {
+            names.is_some_and(|names| {
+                names
+                    .index
+                    .binds(true, key, |id| leaving.binary_search(&id).is_ok())
+            })
         };
         let identifier = |id: NodeId| {
             let EventKind::Start(Tag::FootnoteDefinition { identifier, .. }) =
@@ -582,15 +561,13 @@ impl<S: AsRef<str>> Document<S> {
             };
             identifier.resolve(source.source()).expect("validated")
         };
-        // The identifiers that a call of this document's tree names but nothing binds, other than
-        // in the replaced children, which a copied definition would make it call. A call bound
-        // only by a definition that leaves is bound, and calls the copy that takes its
-        // identifier, as the replaced children's definitions did. The attached document counts
-        // its calls by identifier, so only the replaced children are walked, to take theirs off;
-        // a detached tree is walked, unless it is settled, when it has none.
+        // The identifiers that a call of the tree that holds the parent names but nothing binds,
+        // other than in the replaced children, which a copied definition would make it call. A
+        // call bound only by a definition that leaves is bound, and calls the copy that takes its
+        // identifier, as the replaced children's definitions did. Each tree counts its calls by
+        // identifier, so only the replaced children are walked, to take theirs off.
         let mut left = BTreeSet::new();
         let mut replaced = BTreeMap::new();
-        let mut unbound = BTreeSet::new();
         if !definitions.is_empty() {
             for &id in leaving {
                 let (footnote, key) =
@@ -599,49 +576,28 @@ impl<S: AsRef<str>> Document<S> {
                     left.insert(key);
                 }
             }
-            if attached {
-                for &child in replacing {
-                    // This skips each replaced child itself, and counts only the calls below it,
-                    // which is sound only because a replaced child is a sibling of a heading, so
-                    // a block, never a footnote call.
-                    let mut current = next_descendant(&self.nodes, child, child);
-                    while let Some(id) = current {
-                        if let Some(key) =
-                            crate::bindings::call_key(&self.nodes[id.index()].kind, self.source())
-                        {
-                            *replaced.entry(String::from(key)).or_insert(0) += 1;
-                        }
-                        current = next_descendant(&self.nodes, child, id);
-                    }
-                }
-            } else if !settled {
-                let tree = tree_root(&self.nodes, parent);
-                let mut current = Some(tree);
+            for &child in replacing {
+                // This skips each replaced child itself, and counts only the calls below it,
+                // which is sound only because a replaced child is a sibling of a heading, so a
+                // block, never a footnote call.
+                let mut current = next_descendant(&self.nodes, child, child);
                 while let Some(id) = current {
-                    let node = &self.nodes[id.index()];
-                    if let EventKind::FootnoteReference { identifier, .. } = &node.kind {
-                        let key = identifier
-                            .resolve(self.source())
-                            .expect("document text is validated");
-                        if !binds(key) && !left.contains(key) {
-                            unbound.insert(String::from(key));
-                        }
+                    if let Some(key) =
+                        crate::bindings::call_key(&self.nodes[id.index()].kind, self.source())
+                    {
+                        *replaced.entry(String::from(key)).or_insert(0) += 1;
                     }
-                    current = match node.first_child {
-                        Some(child) if replacing.binary_search(&id).is_err() => Some(child),
-                        _ => crate::bindings::next_after(&self.nodes, tree, id),
-                    };
+                    current = next_descendant(&self.nodes, child, id);
                 }
             }
         }
         let unbound = |key: &str| {
-            if attached {
-                !binds(key)
-                    && !left.contains(key)
-                    && self.calls.count(key) > replaced.get(key).copied().unwrap_or(0)
-            } else {
-                unbound.contains(key)
-            }
+            !binds(key)
+                && !left.contains(key)
+                && names.is_some_and(|names| {
+                    names.calls.count(key, &self.nodes, self.source())
+                        > replaced.get(key).copied().unwrap_or(0)
+                })
         };
         let taken = |key: &str| binds(key) || unbound(key);
         let mut clashes = Vec::new();
@@ -804,7 +760,7 @@ impl<S: AsRef<str>> Document<S> {
         next: Option<NodeId>,
         source: &Document<T>,
     ) -> Inserted {
-        let attached = self.attached(parent);
+        let tree = self.tree_of(parent);
         let mut inserted = Inserted::default();
         let mut previous = after;
         let separator = |document: &mut Self, previous: Option<NodeId>| {
@@ -822,7 +778,7 @@ impl<S: AsRef<str>> Document<S> {
                 continue;
             };
             let (first, last) = self.copy_kept(source, plan, id, parent, previous, next);
-            self.inserted_run(attached, first, last, &mut inserted.nodes);
+            self.inserted_run(tree, first, last, &mut inserted.nodes);
             previous = Some(last);
         }
         // A footnote definition ends no item, so its container's ending stays as it was.
@@ -833,7 +789,7 @@ impl<S: AsRef<str>> Document<S> {
             });
             for &(id, _) in &plan.definitions {
                 let (first, last) = self.copy_kept(source, plan, id, container, previous, next);
-                self.inserted_run(attached, first, last, &mut inserted.footnote_definitions);
+                self.inserted_run(tree, first, last, &mut inserted.footnote_definitions);
                 previous = Some(last);
             }
         }
@@ -844,14 +800,14 @@ impl<S: AsRef<str>> Document<S> {
         inserted
     }
 
-    // Index and list the siblings from `first` to `last` that copying one node made.
-    fn inserted_run(&mut self, attached: bool, first: NodeId, last: NodeId, ids: &mut Vec<NodeId>) {
+    // Index in the tree whose root is `tree` and list the siblings from `first` to `last` that
+    // copying one node made.
+    fn inserted_run(&mut self, tree: NodeId, first: NodeId, last: NodeId, ids: &mut Vec<NodeId>) {
         let mut at = first;
         loop {
-            if attached {
-                self.index
-                    .insert_tree(self.source.as_ref(), &self.nodes, at);
-            }
+            let (source, nodes) = (self.source.as_ref(), &self.nodes);
+            self.trees
+                .edit(tree, |names| names.index.insert_tree(source, nodes, at));
             ids.push(at);
             if at == last {
                 break;
@@ -955,10 +911,12 @@ impl<S: AsRef<str>> Document<S> {
             }
         }
         for id in unbound {
-            // A call that nothing binds becomes text, which the attached document does not count.
-            if self.attached(id) {
-                self.calls
-                    .remove(&self.nodes[id.index()].kind, self.source.as_ref());
+            // A call that nothing binds becomes text, which its tree does not count.
+            let (source, nodes) = (self.source.as_ref(), &self.nodes);
+            if super::calls(&nodes[id.index()].kind) {
+                self.trees.edit(self.trees.root(id), |names| {
+                    names.calls.remove(nodes, id, source);
+                });
             }
             // A reference becomes text, and its children move up to its parent, out of it if it
             // was a link.
