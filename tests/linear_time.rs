@@ -777,7 +777,6 @@ fn editing_an_item_that_ends_in_many_definitions_is_linear() {
 }
 
 #[test]
-#[ignore = "#324: appending to a parent other than the last one appended to scans its children"]
 fn appending_to_two_wide_parents_is_linear() {
     assert_linear("append", 1 << 9, |count| {
         let mut document = parse(&("> a\n".repeat(count) + "\n" + &"b\n\n".repeat(count)));
