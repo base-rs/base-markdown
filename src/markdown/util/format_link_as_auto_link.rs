@@ -71,6 +71,8 @@ pub fn written_link<'a, S: AsRef<str>>(
                         document,
                         id,
                         state.options.line_wrapping == LineWrapping::Unwrap,
+                        !is_email(destination, text),
+                        crate::markdown::escape::line_endings_encoded(&state.stack),
                     )
                     && !(is_email(destination, text) && underscores(text, Kind::Whitespace).0)
                     && !(state.parse.inline_code_info && text.contains(":`"))
@@ -132,10 +134,37 @@ pub fn ends_at_boundary<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> 
 /// and neither does a node whose first character is only known once written. Unwrapped
 /// (`unwrap`), a soft break is written as a space, and so is each run of line endings, spaces and
 /// tabs in text that holds a line ending, so they count as spaces, as the text that a soft break
-/// reads back as does (#207, #245).
-fn boundary_after<S: AsRef<str>>(document: &Document<S>, id: NodeId, unwrap: bool) -> bool {
+/// reads back as does (#207, #245). A line ending written as `&#xA;` is taken by a `www.` or
+/// scheme literal before it (`references`), though not by an email, so it does not count before
+/// one: every line ending where they are all written so (`encoded`), as in a table cell or an ATX
+/// heading, and one that ends a paragraph, heading or inline document, as a soft break at the end
+/// of an inline document, which normalizing keeps, or text that ends in one, which only an edit
+/// gives (#347).
+fn boundary_after<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeId,
+    unwrap: bool,
+    references: bool,
+    encoded: bool,
+) -> bool {
     let node = document.node(id).expect("link exists");
     let kind = |sibling: NodeId| &document.node(sibling).unwrap().kind;
+    // Whether the line ending that starts `sibling`, which it ends with when `last`, is written
+    // as a reference that the link takes.
+    let taken = |sibling: NodeId, last: bool| {
+        references
+            && (encoded
+                || last
+                    && document.node(sibling).unwrap().next_sibling().is_none()
+                    && node.parent().is_some_and(|parent| {
+                        matches!(
+                            document.node(parent).unwrap().kind,
+                            EventKind::Start(
+                                Tag::Paragraph { .. } | Tag::Heading(_) | Tag::Document { .. }
+                            )
+                        )
+                    }))
+    };
     let whitespace: &[char] = if unwrap {
         &[' ', '\t', '\n']
     } else {
@@ -154,13 +183,13 @@ fn boundary_after<S: AsRef<str>>(document: &Document<S>, id: NodeId, unwrap: boo
                 let rest = value.trim_start_matches(whitespace);
                 spaces |= rest.len() < value.len();
                 match rest.chars().next() {
-                    Some('\n') => return !spaces,
+                    Some('\n') => return !spaces && !taken(next.unwrap(), rest == "\n"),
                     Some(_) => return spaces,
                     None => {}
                 }
             }
             Some(EventKind::SoftBreak(_)) if unwrap => spaces = true,
-            Some(EventKind::SoftBreak(_)) => return !spaces,
+            Some(EventKind::SoftBreak(_)) => return !spaces && !taken(next.unwrap(), true),
             Some(EventKind::HardBreak) => return false,
             Some(_) => return spaces,
             None => {

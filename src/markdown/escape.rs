@@ -436,6 +436,18 @@ pub(super) fn strikethrough(stack: &[ConstructName]) -> bool {
     scopes & PHRASING != 0 && scopes & FULL_SPANS == 0
 }
 
+/// Whether every line ending in text in `stack` is written as a character reference, as in a
+/// table cell, whose row is one line, or an ATX heading.
+pub(super) fn line_endings_encoded(stack: &[ConstructName]) -> bool {
+    let scopes = scopes(stack);
+    RULES.iter().any(|rule| {
+        rule.byte == b'\n'
+            && matches!(rule.before, Before::Any)
+            && matches!(rule.after, After::Any)
+            && rule.active(scopes)
+    })
+}
+
 /// Whether text in `stack` can form GFM literal autolinks: parsed phrasing outside link and image
 /// text. No literal starts while a link or image opener is pending, at any depth.
 pub(super) fn autolink_literals(stack: &[ConstructName]) -> bool {

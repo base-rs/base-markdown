@@ -1995,6 +1995,91 @@ fn clause_3_3_unwrapped_literals_before_breaks_are_written_stably() {
     }
 }
 
+/// A soft break that ends an inline document, which normalizing keeps, is written `&#xA;`,
+/// which a `www.` or scheme literal before it would take, so such a literal is not written bare
+/// there, nor before text that ends a paragraph in a line ending, which an edit gives; an email,
+/// which ends before `&`, is (#347).
+#[test]
+fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
+    let read_back = |document: &Document<&str>, inline: bool| {
+        let output = to_markdown(document).unwrap();
+        let read = normalized(&output);
+        let mut expected = canonical(document);
+        if inline {
+            expected.insert(1, "Paragraph".into());
+            expected.insert(expected.len() - 1, "End(Paragraph)".into());
+        }
+        assert_eq!(canonical(&read), expected, "{:?}", output);
+        assert_eq!(to_markdown(&read).unwrap(), output);
+        output
+    };
+    for (source, written) in [
+        ("www.a.b c", "[www.a.b](https://www.a.b)&#xA;\n"),
+        ("https://a.b c", "<https://a.b>&#xA;\n"),
+        ("x@y.z c", "x@y.z&#xA;\n"),
+    ] {
+        // A soft break that ends an inline document.
+        let parsed = parse(source);
+        let paragraph = first(&parsed, parsed.root());
+        let link = first(&parsed, paragraph);
+        let mut document = parsed.clone();
+        let root = document.root();
+        document.detach(paragraph).unwrap();
+        document.attach(root, link, None).unwrap();
+        document
+            .append_child(root, EventKind::SoftBreak(Text::Literal("\n")))
+            .unwrap();
+        document.normalize();
+        assert_eq!(read_back(&document, true), written);
+        // Text that ends a paragraph in a line ending.
+        let mut document = parse(source);
+        let paragraph = first(&document, document.root());
+        let text = document.children(paragraph).nth(1).unwrap();
+        document
+            .set_kind(text, EventKind::Text(Text::Literal("\n")))
+            .unwrap();
+        document.normalize();
+        assert_eq!(read_back(&document, false), written);
+    }
+    // In a table cell and an ATX heading every line ending is written `&#xA;`, wherever it is.
+    for (source, written) in [
+        (
+            "| h |\n| - |\n| www.a.b c |\n",
+            "| h |\n| --- |\n| [www.a.b](https://www.a.b)&#xA;b |\n",
+        ),
+        (
+            "| h |\n| - |\n| https://a.b c |\n",
+            "| h |\n| --- |\n| <https://a.b>&#xA;b |\n",
+        ),
+        (
+            "| h |\n| - |\n| x@y.z c |\n",
+            "| h |\n| --- |\n| x@y.z&#xA;b |\n",
+        ),
+        ("### www.a.b c\n", "### [www.a.b](https://www.a.b)&#xA;b\n"),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        let link = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Link(_))
+                )
+            })
+            .unwrap();
+        let text = document.node(link).unwrap().next_sibling().unwrap();
+        document
+            .set_kind(text, EventKind::Text(Text::Literal("\nb")))
+            .unwrap();
+        document.normalize();
+        let output = to_markdown(&document).unwrap();
+        assert_eq!(output, written);
+        let mut read = Document::parse(output.as_str(), &ParseOptions::gfm()).unwrap();
+        read.normalize();
+        assert_eq!(canonical(&read), canonical(&document), "{:?}", output);
+    }
+}
+
 #[test]
 fn clause_3_3_unwrap_writes_soft_breaks_and_line_endings_in_text_as_spaces() {
     let options = MarkdownOptions {
