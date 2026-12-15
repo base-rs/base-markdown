@@ -155,7 +155,6 @@ Every open issue, classified: those where the implementation breaks a clause, wi
 | #193 | 3.1, 3.3 | Normalizing removes a copy that a paragraph whose first line would start an HTML block continued, which leaves it without a spelling (3.3): `[x]: /1\n\n- [x]: /2\n      <div>\n`, or `> [x]: /1\n\n> [x]: /2\n> <b>\n`, where the parser reads `<b>` as text after a definition (#249). Keeping such a copy as a carrier (3.1, rule 1) would keep it writable. `<b>` before a soft break in that shape, `[x]: /1\n\n- [x]: /2\n      <b>\n      c\n`, is written `- <b>&#xA;c`, which keeps it inline but makes the soft break text. |
 | #196 | 3.3 | Inline HTML with a line ending in a setext heading can start a line with a block marker. |
 | #199 | 3.3, 3.4 | A task item whose text starts with a hard break: normalizing adds a space before the break, which changes the parsed HTML, and the output reads back differently. One that starts with a line ending is written as it is since #257. |
-| #207 | 3.3 | With `LineWrapping::Unwrap`, a literal before a soft and a hard break writes unstably. |
 | #209 | 3.3 | Labels holding `\|` in table cells do not read back. |
 | #210 | 3.3 | A collapsed reference with a hard break is written full. |
 | #216 | 3.1, 3.3 | A hand-appended separator at the end of an item survives normalizing. |

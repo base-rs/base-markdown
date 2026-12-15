@@ -1962,6 +1962,39 @@ fn without_reference_forms<S: AsRef<str>>(document: &Document<S>) -> Vec<String>
         .collect()
 }
 
+/// Unwrapped, a soft break after a literal autolink is written as a space, which reads back as
+/// text, so the literal is written as it is before that text: bare before a space and more
+/// content, and not before a space that a hard break follows, which `<…>` or a resource then
+/// writes, or one that ends the block, which is a reference that a literal would take. A soft
+/// break and a hard break after `x@y.z` wrote it bare, and it read back with `<…>` (#207), and so
+/// did a soft break and a space that ends the paragraph (#245).
+#[test]
+fn clause_3_3_unwrapped_literals_before_breaks_are_written_stably() {
+    let options = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for (source, written) in [
+        ("x@y.z\n\\\nb", "<x@y.z> \\\nb\n"),
+        ("www.a.b\n\\\nb", "[www.a.b](https://www.a.b) \\\nb\n"),
+        ("www.a.b\n&#x20; ", "[www.a.b](https://www.a.b) &#x20;\n"),
+        ("x@y.z\n&#x20; ", "<x@y.z> &#x20;\n"),
+        ("x@y.z\n&#x20;b", "x@y.z  b\n"),
+        ("www.a.b\n&#x20;b", "www.a.b  b\n"),
+        ("x@y.z \n*", "x@y.z \\*\n"),
+        ("x@y.z&#xA;\n", "<x@y.z>&#x20;\n"),
+        ("x@y.z\nb", "x@y.z b\n"),
+    ] {
+        assert_eq!(
+            to_markdown_with_options(&normalized(source), &options).unwrap(),
+            written,
+            "{:?}",
+            source
+        );
+        assert_round_trips_with(source, &options);
+    }
+}
+
 #[test]
 fn clause_3_3_unwrap_writes_soft_breaks_and_line_endings_in_text_as_spaces() {
     let options = MarkdownOptions {
