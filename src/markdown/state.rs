@@ -1884,6 +1884,8 @@ impl<'a> State<'a> {
                             self.output.push_str("\n\n");
                         }
                     }
+                    let start = self.output.len();
+                    let first = flow_children(document, id).next();
                     if flow_children(document, id)
                         .all(|child| is_phrasing(&document.node(child).unwrap().kind))
                     {
@@ -1893,23 +1895,27 @@ impl<'a> State<'a> {
                         self.enter(ConstructName::Phrasing);
                         let written = self.container_phrasing(document, id, info);
                         self.exit();
-                        written
+                        written?;
                     } else {
-                        let start = self.output.len();
                         self.container_flow(document, id)?;
-                        // A `---` rule starting the document opens frontmatter if a later line,
-                        // such as another rule or a line of code, closes it, so it is written
-                        // with `*` then (#236).
-                        let first = flow_children(document, id).next().unwrap();
-                        if frontmatter.is_none()
-                            && matches!(document.node(first).unwrap().kind, EventKind::Rule)
-                            && crate::block_parser::frontmatter::scan(self.output.as_bytes(), start)
-                                .is_some()
-                        {
-                            self.output.replace_range(start..start + 3, "***");
-                        }
-                        Ok(())
                     }
+                    // A first line of `---` or `+++` opens frontmatter if a later line, such as
+                    // another rule, a line of text or a line of code, closes it. A `---` rule is
+                    // written with `*` then (#236), and text, whose `-` is escaped already where
+                    // it would start a rule or underline, gets its first `+` escaped (#244).
+                    if frontmatter.is_none()
+                        && crate::block_parser::frontmatter::scan(self.output.as_bytes(), start)
+                            .is_some()
+                    {
+                        if first.is_some_and(|first| {
+                            matches!(document.node(first).unwrap().kind, EventKind::Rule)
+                        }) {
+                            self.output.replace_range(start..start + 3, "***");
+                        } else if self.parse.frontmatter {
+                            self.output.insert(start, '\\');
+                        }
+                    }
+                    Ok(())
                 }
                 Tag::Paragraph { .. } => self.paragraph(document, id, info),
                 Tag::Heading(level) => self.heading(document, id, *level),
