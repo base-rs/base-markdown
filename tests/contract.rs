@@ -2263,6 +2263,92 @@ fn clause_3_3_an_inline_document_is_written_as_a_paragraphs_content() {
     assert_eq!(to_markdown(&read).unwrap(), output);
 }
 
+/// An inline document is written as a paragraph's content, and a paragraph ends in no hard break
+/// and holds no inline code without a value, which normalizing removes from a paragraph but keeps
+/// in an inline document, so the writer has no spelling for either there: `a\` would read back as
+/// text, and so would the backticks of empty code. A soft break at either edge is written
+/// `&#xA;`, or a space when unwrapped, which reads back as text that holds it, and a hard break
+/// that starts it reads back as it is (#347). The text before a soft break that ends it is
+/// written as it is before that break's line ending once read back: `-` before it was escaped as
+/// before a line ending written as it is, and a backslash before it, unwrapped, was not.
+#[test]
+fn clause_3_3_an_inline_document_refuses_what_no_paragraph_holds() {
+    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
+    let code = || EventKind::Code {
+        value: Text::Literal(""),
+        language: None,
+    };
+    let inline = |kinds: Vec<EventKind<'static>>| {
+        let mut document = parse("");
+        let root = document.root();
+        let ids: Vec<NodeId> = kinds
+            .into_iter()
+            .map(|kind| document.append_child(root, kind).unwrap())
+            .collect();
+        document.normalize();
+        (document, ids)
+    };
+    // The node that has no spelling, by its index.
+    for (kinds, unwritable) in [
+        (vec![text("a"), EventKind::HardBreak], 1),
+        (vec![text("a"), EventKind::HardBreak, soft()], 1),
+        (vec![EventKind::HardBreak], 0),
+        (vec![text("a"), code(), text("b")], 1),
+        (vec![code()], 0),
+    ] {
+        let (document, ids) = inline(kinds);
+        let error = to_markdown(&document).unwrap_err();
+        assert_eq!(error.rule_id, "unwritable-node");
+        assert!(
+            error.reason.contains(&format!("{:?}", ids[unwritable])),
+            "{}",
+            error.reason
+        );
+    }
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for (kinds, written, unwrapped) in [
+        (vec![soft(), text("a")], "&#xA;a\n", "&#x20;a\n"),
+        (vec![text("a"), soft()], "a&#xA;\n", "a&#x20;\n"),
+        (vec![soft()], "&#xA;\n", "&#x20;\n"),
+        (vec![text("-"), soft()], "-&#xA;\n", "\\-&#x20;\n"),
+        (vec![text("1."), soft()], "1.&#xA;\n", "1\\.&#x20;\n"),
+        (vec![text("a "), soft()], "a &#xA;\n", "a &#x20;\n"),
+        (vec![text("\\"), soft()], "\\\\&#xA;\n", "\\\\&#x20;\n"),
+        (vec![EventKind::HardBreak, text("a")], "\\\na\n", "\\\na\n"),
+        (
+            vec![text("a"), EventKind::HardBreak, text("b")],
+            "a\\\nb\n",
+            "a\\\nb\n",
+        ),
+        (vec![], "", ""),
+    ] {
+        let (document, _) = inline(kinds);
+        for (options, written) in [
+            (MarkdownOptions::default(), written),
+            (unwrap.clone(), unwrapped),
+        ] {
+            let output = to_markdown_with_options(&document, &options).unwrap();
+            assert_eq!(output, written);
+            let read = normalized(&output);
+            // The root's phrasing reads back as a paragraph's, compared as 3.3 compares them.
+            let mut expected = canonical(&if options.line_wrapping == LineWrapping::Unwrap {
+                round_trip::unwrapped(&document)
+            } else {
+                document.clone()
+            });
+            if expected.len() > 2 {
+                expected.insert(1, "Paragraph".into());
+                expected.insert(expected.len() - 1, "End(Paragraph)".into());
+            }
+            assert_eq!(canonical(&read), expected, "{:?}", output);
+            assert_eq!(to_markdown_with_options(&read, &options).unwrap(), output);
+        }
+    }
+}
+
 /// An inline document's text is escaped as a paragraph's is, so a `*` in it neither joins the
 /// runs of its attention nor pairs with another (#337), and the output is stable (#223).
 /// Emphasis of `*` was written `***`, a thematic break, `a*` before emphasis `a**a*`, text, and
@@ -2442,8 +2528,9 @@ fn clause_3_3_a_link_image_or_cell_written_alone_escapes_its_content() {
 /// escaped as a paragraph's content and reads back on its own as that node in a paragraph:
 /// text `*a*` was written as it is, emphasis, and text `[b][c]` as `\[b][c]`, which writes
 /// `\[b]\[c]` once read back (#337). One node of each phrasing kind, normalized; a reference
-/// reads back as its node only with its definition, and a break, which no paragraph starts or
-/// ends with, not at all (#347).
+/// reads back as its node only with its definition, and a soft break, which no paragraph starts
+/// or ends with, as text that holds its line ending. A hard break, which no paragraph ends with,
+/// has no spelling on its own, nor has inline code without a value (#347).
 #[test]
 fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
     fn kind_of(kind: &EventKind) -> &'static str {
@@ -2479,7 +2566,6 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
         ("`c`\n", "code", "`c`"),
         ("[a]\n\n[a]: /u\n", "reference", "[a](/u)"),
         ("a[^1]\n\n[^1]: n\n", "footnote", "[^1]"),
-        ("a\\\nb\n", "hard", "\\\n"),
         ("a\nb\n", "soft", "&#xA;"),
     ];
     // Inline HTML that a line holds alone starts an HTML block, of kind 7 for a tag, so it has no
@@ -2512,8 +2598,8 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
             };
             assert_eq!(output, written, "{:?}", source);
         }
-        // The breaks are the edges of a paragraph (#347).
-        if matches!(kind, "footnote" | "hard" | "soft") {
+        // A soft break is an edge of a paragraph (#347).
+        if matches!(kind, "footnote" | "soft") {
             continue;
         }
         let read = normalized(&output);
@@ -2536,6 +2622,10 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
             source
         );
     }
+    let document = normalized("a\\\nb\n");
+    let hard = find(&document, |node| kind_of(node) == "hard");
+    let error = to_markdown_node(&document, hard, &MarkdownOptions::default()).unwrap_err();
+    assert_eq!(error.rule_id, "unwritable-node");
 }
 
 /// Attention that writes no character, as with no children, would be written as nothing, which

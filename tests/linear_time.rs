@@ -780,6 +780,49 @@ fn writing_with_other_options_and_normalizing_markdown_is_linear() {
     });
 }
 
+/// A backslash that ends the output before an escape or character reference is escaped after
+/// a look back over the backslashes that end it, which text written for what follows it has
+/// already escaped but for an unwrapped soft break that ends an inline document (#347), and a
+/// document not normalized, whose text is split at escapes and character references.
+#[test]
+fn escaping_a_backslash_before_an_escape_is_linear() {
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    assert_linear(
+        "backslashes before an unwrapped soft break",
+        1 << 9,
+        |count| {
+            let mut document = parse("");
+            let root = document.root();
+            document
+                .append_child(
+                    root,
+                    EventKind::Text(base_markdown::stream::Text::Value(
+                        "\\".repeat(count).into(),
+                    )),
+                )
+                .unwrap();
+            document
+                .append_child(
+                    root,
+                    EventKind::SoftBreak(base_markdown::stream::Text::Literal("\n")),
+                )
+                .unwrap();
+            timed(|| {
+                black_box(to_markdown_with_options(&document, &unwrap).unwrap());
+            })
+        },
+    );
+    assert_linear("escapes after backslashes", 1 << 9, |count| {
+        let document = parse(&"\\\\&amp;#x".repeat(count));
+        timed(|| {
+            black_box(to_markdown(&document).unwrap());
+        })
+    });
+}
+
 // Writing attention and literals, the writer's later paths: each shape is repeated in one
 // paragraph, block, list or quote, which the writer plans or searches as a whole.
 

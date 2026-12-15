@@ -697,7 +697,39 @@ impl<'a> State<'a> {
         self.enter(ConstructName::Phrasing);
         let written = self.phrasing_in(document, &[id], true, info);
         self.exit();
+        self.inline_document_end(document, [id]);
         written
+    }
+
+    /// Record as having no spelling a hard break that ends the phrasing `children` of an inline
+    /// document, before at most the soft break that holds its line ending. The document is written
+    /// as a paragraph's content, and a paragraph ends in no hard break, so it would read back as
+    /// text `\`. Normalizing removes one at the end of a paragraph, but not yet at the end of an
+    /// inline document (#347). A soft break at its edges is written `&#xA;`, or a space under
+    /// `LineWrapping::Unwrap`, which reads back as text that holds it, which contract 3.3 compares
+    /// as the break, and a hard break that starts it reads back as it is.
+    fn inline_document_end<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        children: impl IntoIterator<Item = NodeId>,
+    ) {
+        let (mut before, mut last) = (None, None);
+        for child in children {
+            before = last;
+            last = Some(child);
+        }
+        let kind = |id: NodeId| &document.node(id).unwrap().kind;
+        let Some(last) = last else {
+            return;
+        };
+        let end = if matches!(kind(last), EventKind::SoftBreak(_)) {
+            before
+        } else {
+            Some(last)
+        };
+        if let Some(end) = end.filter(|&end| matches!(kind(end), EventKind::HardBreak)) {
+            self.no_spelling_of(end);
+        }
     }
 
     /// Write phrasing `children`, as the content of a block if `block`.
@@ -1579,9 +1611,18 @@ impl<'a> State<'a> {
                 Before::Literal(value) => Before::Output(value, start..end),
                 Before::Output(lead, range) => Before::Output(lead, range.start..end),
             };
+            // A soft break that ends the children is written here as after them: one that ends an
+            // inline document is written `&#xA;`, before which no marker starts a line and no
+            // space ends one, as before the line ending of the text it reads back as, which is
+            // escaped whatever is before it (#347). Unwrapped, it is a space, which the text before
+            // it is judged before as written raw, as in the text it reads back as, though it ends
+            // the document as `&#x20;`, which `write_safe` keeps a backslash from escaping.
+            let closing = position + 2 == children.len()
+                && self.options.line_wrapping == LineWrapping::Preserve
+                && matches!(document.node(next).unwrap().kind, EventKind::SoftBreak(_));
             let info = Info {
                 before,
-                after: "",
+                after: if closing { context.after } else { "" },
                 text_run: None,
             };
             self.write_node(document, next, &info).map(|()| end)
@@ -1962,6 +2003,7 @@ impl<'a> State<'a> {
                         let written = self.container_phrasing(document, id, info);
                         self.exit();
                         written?;
+                        self.inline_document_end(document, flow_children(document, id));
                     } else {
                         self.container_flow(document, id)?;
                     }
@@ -2111,12 +2153,21 @@ impl<'a> State<'a> {
                 Ok(())
             }
             EventKind::Rule => self.thematic_break(),
-            EventKind::Code { value, language } => self.inline_code(
-                value.resolve(source).unwrap(),
-                language
-                    .as_ref()
-                    .map(|language| language.resolve(source).unwrap()),
-            ),
+            EventKind::Code { value, language } => {
+                let value = value.resolve(source).unwrap();
+                // Code without a value has no spelling, as a run of backticks with nothing
+                // between reads back as text. Normalizing removes it, but not yet directly in an
+                // inline document (#347).
+                if value.is_empty() {
+                    self.no_spelling_of(id);
+                }
+                self.inline_code(
+                    value,
+                    language
+                        .as_ref()
+                        .map(|language| language.resolve(source).unwrap()),
+                )
+            }
             EventKind::CodeBlock { value, info, .. } => {
                 let value = value.resolve(source).unwrap();
                 let info = info.as_ref().map(|info| info.resolve(source).unwrap());
@@ -2911,6 +2962,13 @@ impl<'a> State<'a> {
             self.applied.dedup();
         } else if self.applied.len() > applied {
             self.applied.sort_unstable();
+        }
+        // An escape or character reference that starts the input starts with punctuation, which a
+        // backslash that ends the output before it would escape. Text doubles such a backslash
+        // for what it is written before, which is this, but for an unwrapped soft break that
+        // ends an inline document, which it is written before as a space (#347).
+        if self.applied.first() == Some(&start) && safe::escapes_next(&self.output) {
+            self.output.push('\\');
         }
         let written = self.output.len();
         self.email_escapes.clear();
