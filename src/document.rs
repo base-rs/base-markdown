@@ -1784,7 +1784,7 @@ impl<S: AsRef<str>> Document<S> {
         node.next_sibling = None;
         node.previous = None;
     }
-    /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Moving a subtree into or out of the attached document takes time linear in the subtree too, to mark its nodes and to add its definitions to the document's index of them or remove them. Every move also walks up through the phrasing that holds the new parent, to find whether a link or table cell is above it, in time linear in the depth of the phrasing nest, so many moves deep in one nest take quadratic time (#233), and when one is, scans the subtree.
+    /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Ruling out a cycle walks up from the new parent and through the subtree in turns, in time linear in the smaller of the parent's depth and the subtree's size, so attaching many nodes deep in a nest does not walk the nest each time. Moving a subtree into or out of the attached document takes time linear in the subtree too, to mark its nodes and to add its definitions to the document's index of them or remove them. Every move also walks up through the phrasing that holds the new parent, to find whether a link or table cell is above it, in time linear in the depth of the phrasing nest, so many moves deep in one nest take quadratic time (#233), and when one is, scans the subtree.
     ///
     /// # Errors
     /// Rejects IDs that are not in the arena and positions that are not children of `parent`
@@ -1831,12 +1831,8 @@ impl<S: AsRef<str>> Document<S> {
         }) {
             return Err(StreamError::InvalidRange);
         }
-        let mut ancestor = Some(parent);
-        while let Some(current) = ancestor {
-            if current == id {
-                return Err(StreamError::Unbalanced);
-            }
-            ancestor = self.nodes[current.index()].parent;
+        if self.within(parent, id) {
+            return Err(StreamError::Unbalanced);
         }
         let first = match self.nodes[parent.index()].first_child {
             Some(first) if first == id => self.nodes[id.index()].next_sibling,
@@ -1895,6 +1891,26 @@ impl<S: AsRef<str>> Document<S> {
         }
         self.refresh_item(Some(parent));
         Ok(())
+    }
+    // Whether `node` is `root` or below it. It walks up from `node` and through the subtree under
+    // `root` in turns, and stops when either ends, so it takes time linear in the smaller of the
+    // depth of `node` and the size of the subtree: the subtree holds the path from `root` down to
+    // `node`, if there is one, so the walk up meets `root` before the walk through the subtree
+    // ends.
+    fn within(&self, node: NodeId, root: NodeId) -> bool {
+        let mut up = Some(node);
+        let mut down = root;
+        while let Some(id) = up {
+            if id == root {
+                return true;
+            }
+            match next_descendant(&self.nodes, root, down) {
+                Some(next) => down = next,
+                None => return false,
+            }
+            up = self.nodes[id.index()].parent;
+        }
+        false
     }
     /// Detach all direct children, returning their stable IDs in order, in time linear in their
     /// subtrees when `parent` is attached, to mark their nodes detached and remove their

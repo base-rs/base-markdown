@@ -190,6 +190,86 @@ fn rejected_structural_edits_preserve_the_tree() {
         .is_err());
 }
 
+// Attaching a node below itself is rejected whichever is deeper, the new parent or the subtree
+// being moved, and anything else in the nest moves.
+#[test]
+fn attaching_a_node_below_itself_is_rejected_at_any_depth() {
+    let quotes = |document: &Document| -> Vec<_> {
+        let mut quotes = Vec::new();
+        let mut at = document.root();
+        while let Some(quote) = document.children(at).find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::BlockQuote)
+            )
+        }) {
+            quotes.push(quote);
+            at = quote;
+        }
+        quotes
+    };
+    let mut document = Document::parse(
+        "> a\n> > b\n> > > c\n> > > > d\n> > > > > e\n".to_owned(),
+        &ParseOptions::default(),
+    )
+    .unwrap();
+    let nest = quotes(&document);
+    assert_eq!(nest.len(), 5);
+    let original = html(&document);
+    for (outer, &quote) in nest.iter().enumerate() {
+        for &inner in &nest[outer..] {
+            assert!(matches!(
+                document.attach(inner, quote, None),
+                Err(base_markdown::stream::StreamError::Unbalanced)
+            ));
+        }
+    }
+    assert_eq!(html(&document), original);
+    // The paragraph of the deepest quote moves to the top of the nest and back, and the deepest
+    // quote moves up to the end of the second, after the quote that held it.
+    let deepest = nest[4];
+    let paragraph = document.children(deepest).next().unwrap();
+    document.attach(nest[0], paragraph, None).unwrap();
+    assert_eq!(document.children(nest[0]).last(), Some(paragraph));
+    document.attach(deepest, paragraph, None).unwrap();
+    document.attach(nest[1], deepest, None).unwrap();
+    assert_eq!(document.children(nest[1]).last(), Some(deepest));
+    assert_eq!(quotes(&document), nest[..4]);
+
+    // In a chain of quotes that each hold only the next, down to an empty list, the list is as
+    // deep below each quote as the quote's subtree is large, so finding the cycle is as late as
+    // it can be. A list holds no quote, so a check that let the cycle through would give
+    // `InvalidNesting`, not hang.
+    let mut document = empty();
+    let mut chain = vec![document.root()];
+    for _ in 0..5 {
+        let parent = *chain.last().unwrap();
+        chain.push(
+            document
+                .append_child(parent, EventKind::Start(Tag::BlockQuote))
+                .unwrap(),
+        );
+    }
+    let parent = *chain.last().unwrap();
+    let list = document
+        .append_child(
+            parent,
+            EventKind::Start(Tag::List {
+                start: None,
+                tight: true,
+            }),
+        )
+        .unwrap();
+    let original = html(&document);
+    for &quote in &chain[1..] {
+        assert!(matches!(
+            document.attach(list, quote, None),
+            Err(base_markdown::stream::StreamError::Unbalanced)
+        ));
+    }
+    assert_eq!(html(&document), original);
+}
+
 /// The form and label of the reference that link or image `id` was written as.
 fn reference<S: AsRef<str>>(
     document: &Document<S>,

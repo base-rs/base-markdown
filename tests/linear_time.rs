@@ -796,7 +796,6 @@ fn appending_to_two_wide_parents_is_linear() {
 }
 
 #[test]
-#[ignore = "#325: attaching walks every ancestor of the parent"]
 fn attaching_deep_in_block_containers_is_linear() {
     assert_linear("attach deep", 1 << 8, |count| {
         let mut document = parse(&("> ".repeat(count) + "a\n" + &"\nx\n".repeat(count)));
