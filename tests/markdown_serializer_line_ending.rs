@@ -368,10 +368,7 @@ fn line_starts_after_an_encoded_soft_break_are_escaped() {
         start: None,
         tight: true,
     };
-    let item = Tag::Item {
-        block_end: false,
-        checked: None,
-    };
+    let item = Tag::Item { checked: None };
     let blocks: [(&[Tag<'static>], &str, &str); 4] = [
         (&[], "", ""),
         (&[Tag::Heading(1)], "# ", ""),

@@ -2,7 +2,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! Copying content from one document into another.
-use super::{borrow_kind, defines, ends_item, next_descendant, tree_root, Document, NodeId};
+use super::{borrow_kind, defines, next_descendant, tree_root, Document, NodeId};
 use crate::bindings::{Lookup, Scratch, Table};
 use crate::stream::{EventKind, StreamError, Tag, Target, Text};
 use crate::NodeSyntax;
@@ -840,26 +840,6 @@ impl<S: AsRef<str>> Document<S> {
         if let Some(spread) = plan.spread {
             self.syntax
                 .insert(parent, Some(NodeSyntax::ListItem { spread }));
-        }
-        // An item ends as its last child that can end it does: in a loose list, any such child
-        // ends it as a block, and in a tight list, the last such copy, unless a child after it can,
-        // which is found without passing those before. A tight item holds no copied footnote
-        // definition, so only the separators and definitions it had can come between.
-        if matches!(
-            self.nodes[parent.index()].kind,
-            EventKind::Start(Tag::Item { .. })
-        ) {
-            let ending = |document: &Self, id: NodeId| ends_item(&document.nodes[id.index()].kind);
-            if let Some(&last) = inserted.nodes.iter().rev().find(|&&id| ending(self, id)) {
-                let later = self.tight_item(parent)
-                    && core::iter::successors(self.nodes[last.index()].next_sibling, |id| {
-                        self.nodes[id.index()].next_sibling
-                    })
-                    .any(|id| ending(self, id));
-                if !later {
-                    self.refresh_item_after_append(parent, last);
-                }
-            }
         }
         inserted
     }

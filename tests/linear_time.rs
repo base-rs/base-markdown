@@ -867,7 +867,6 @@ fn editing_deep_in_phrasing_is_linear() {
 }
 
 #[test]
-#[ignore = "#335: refreshing an item walks back past the definitions at its end"]
 fn editing_an_item_that_ends_in_many_definitions_is_linear() {
     let item = |count: usize| {
         let definitions: String = (0..count).map(|i| format!("  [d{}]: /u\n", i)).collect();

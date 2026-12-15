@@ -164,13 +164,7 @@ fn joins_code_and_spread_items_consistently() {
         )
         .unwrap();
     let item = document
-        .append_child(
-            list,
-            EventKind::Start(Tag::Item {
-                block_end: false,
-                checked: None,
-            }),
-        )
+        .append_child(list, EventKind::Start(Tag::Item { checked: None }))
         .unwrap();
     let left = paragraph(&mut document, item, "one");
     let right = document.append_child(item, EventKind::Rule).unwrap();

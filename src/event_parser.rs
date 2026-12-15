@@ -521,13 +521,6 @@ impl Cursor<'_> {
                 start: matches!(marker, b'.' | b')').then_some(start),
             }),
             Body::Item(_) => {
-                let block_end = blocks
-                    .children(index)
-                    .filter(|(_, child)| {
-                        !matches!(child.body, Body::Definition(_) | Body::Footnote(_))
-                    })
-                    .last()
-                    .is_some_and(|(_, child)| !blocks.tight_paragraph(child));
                 // A task item's checkbox starts its first paragraph, after any definitions.
                 let checked = self
                     .options
@@ -550,7 +543,7 @@ impl Cursor<'_> {
                                 .map(|(_, node)| node.start..node.end),
                         )
                     });
-                EventKind::Start(Tag::Item { block_end, checked })
+                EventKind::Start(Tag::Item { checked })
             }
             Body::Rule => {
                 if node.next != 0 {

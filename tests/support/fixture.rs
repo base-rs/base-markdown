@@ -447,7 +447,6 @@ fn append(
         Node::ListItem(n) => {
             syntax = Some(NodeSyntax::ListItem { spread: n.spread });
             EventKind::Start(Tag::Item {
-                block_end: !tight && matches!(n.children.last(), Some(Node::Paragraph(_))),
                 checked: n
                     .checked
                     .filter(|_| matches!(n.children.first(), Some(Node::Paragraph(_)))),

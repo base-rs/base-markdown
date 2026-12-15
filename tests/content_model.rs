@@ -54,13 +54,7 @@ fn a_root_that_holds_blocks_holds_no_phrasing() {
     let mut other = empty();
     let other_root = other.root();
     assert!(matches!(
-        other.append_child(
-            other_root,
-            EventKind::Start(Tag::Item {
-                block_end: false,
-                checked: None,
-            }),
-        ),
+        other.append_child(other_root, EventKind::Start(Tag::Item { checked: None }),),
         Err(StreamError::InvalidNesting)
     ));
     assert!(matches!(
@@ -164,7 +158,6 @@ fn kinds_change_only_within_their_class() {
         .set_kind(
             item,
             EventKind::Start(Tag::Item {
-                block_end: false,
                 checked: Some(true),
             }),
         )
@@ -216,7 +209,6 @@ fn a_task_item_without_a_first_paragraph_has_no_checkbox() {
         )
         .unwrap();
     let task = EventKind::Start(Tag::Item {
-        block_end: false,
         checked: Some(true),
     });
     let item = document.append_child(list, task.clone()).unwrap();

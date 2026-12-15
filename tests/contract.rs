@@ -222,13 +222,7 @@ fn clause_1_2_content_model_rejects_invalid_trees() {
     });
     // An item outside a list.
     assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.append_child(
-            root,
-            EventKind::Start(Tag::Item {
-                block_end: false,
-                checked: None,
-            }),
-        )
+        document.append_child(root, EventKind::Start(Tag::Item { checked: None }))
     });
     // Reach: no break in a table cell, no footnote call in a link.
     assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
