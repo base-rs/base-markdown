@@ -1436,3 +1436,154 @@ fn shortcut_text_that_starts_with_a_caret_keeps_its_kind() {
         }
     }
 }
+
+/// A label in a table cell is written with each `|` escaped, as one would split the cell, so it
+/// binds there only as the dialect reads an escaped pipe in a cell: the parser here keeps the
+/// escape in a label, as written, where cmark-gfm takes it out of the cell first. The writer asks
+/// the parser which, and refuses a label that no cell spells rather than write one that reads
+/// back as another, or as text (#209).
+#[test]
+fn labels_with_pipes_in_cells_bind_or_are_refused() {
+    use base_markdown::stream::{EventKind, Reference, Tag, Text as Value};
+    let options = ParseOptions::gfm();
+    // Whether the parser takes the escape out of a cell before reading a label in it.
+    let decodes = base_markdown::to_html_with_options(
+        "| h |\n| - |\n| [x][a\\|b] |\n\n[a|b]: /u\n",
+        &base_markdown::Options::gfm(),
+    )
+    .contains("<a href");
+    for (label, footnote) in [
+        ("a|b", false),
+        ("a|b", true),
+        ("a\\|b", false),
+        ("a\\|b", true),
+    ] {
+        let source = if footnote {
+            format!("| h |\n| - |\n| x [^q] |\n\n[^{label}]: n\n[^q]: q\n")
+        } else {
+            format!("| h |\n| - |\n| [x][q] |\n\n[{label}]: /u\n[q]: /q\n")
+        };
+        let mut document = Document::parse(source, &options).unwrap();
+        let id = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Link(_)) | EventKind::FootnoteReference { .. }
+                )
+            })
+            .unwrap();
+        let kind = if footnote {
+            EventKind::FootnoteReference {
+                identifier: Value::from(label.to_uppercase()),
+                label: Some(Value::from(String::from(label))),
+            }
+        } else {
+            EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                kind: base_markdown::ReferenceKind::Full,
+                label: Value::from(String::from(label)),
+            }))))
+        };
+        document.set_kind(id, kind).unwrap();
+        document.normalize();
+        // A label that holds an escaped pipe keeps it where the parser keeps the escape, and is
+        // written with another before it where it does not; one that holds a pipe alone is
+        // written escaped where the parser takes the escape out, and has no spelling otherwise.
+        let written = match (label, decodes) {
+            ("a|b", true) | ("a\\|b", false) => Some("a\\|b"),
+            ("a\\|b", true) => Some("a\\\\|b"),
+            _ => None,
+        };
+        match (to_markdown(&document), written) {
+            (Ok(output), Some(written)) => {
+                let call = if footnote {
+                    format!("[^{written}]")
+                } else {
+                    format!("[x][{written}]")
+                };
+                assert!(output.contains(&call), "{:?}: {:?}", label, output);
+                let mut reparsed = Document::parse(output.clone(), &options).unwrap();
+                reparsed.normalize();
+                assert_eq!(canonical(&reparsed), canonical(&document), "{output:?}");
+            }
+            (Err(error), None) => assert_eq!(error.rule_id, "unwritable-node"),
+            (result, _) => panic!("{:?} {}: {:?}", label, footnote, result),
+        }
+    }
+    // A shortcut reference whose label holds a pipe alone, as only an edit gives one in a cell
+    // here, is refused where no cell spells it, and one parsed in a cell keeps its kind.
+    let mut document = Document::parse(
+        "| h |\n| - |\n| [a] |\n\n[a]: /u\n[a|b]: /v\n".to_string(),
+        &options,
+    )
+    .unwrap();
+    let link = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Link(_))
+            )
+        })
+        .unwrap();
+    document
+        .set_kind(
+            link,
+            EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                kind: base_markdown::ReferenceKind::Shortcut,
+                label: Value::Literal("a|b"),
+            })))),
+        )
+        .unwrap();
+    let text = document.children(link).next().unwrap();
+    document
+        .set_kind(text, EventKind::Text(Value::Literal("a|b")))
+        .unwrap();
+    document.normalize();
+    match to_markdown(&document) {
+        Ok(output) => {
+            assert!(decodes, "{:?}", output);
+            assert!(
+                output.starts_with("| h |\n| --- |\n| [a\\|b] |\n"),
+                "{:?}",
+                output
+            );
+        }
+        Err(error) => {
+            assert!(!decodes);
+            assert!(support::round_trip::refuses_reference_text(
+                &document, &error
+            ));
+        }
+    }
+    if !decodes {
+        assert_eq!(
+            written(
+                "| h |\n| - |\n| [a\\|b] |\n\n[a\\|b]: /u\n",
+                &options,
+                &MarkdownOptions::default()
+            ),
+            "| h |\n| --- |\n| [a\\|b] |\n\n[a\\|b]: /u\n"
+        );
+    }
+    // A footnote call whose label holds whitespace, which a footnote definition's may not, binds
+    // by its identifier, where the parser reads one in a cell; it reads back as the same tree
+    // either way.
+    let source = "| h |\n| - |\n| [^\ta\\|b] |\n\n[^a\\|b]: n\n";
+    let output = written(source, &options, &MarkdownOptions::default());
+    let parsed = Document::parse(source, &options).unwrap();
+    if parsed.descendants(parsed.root()).any(|id| {
+        matches!(
+            parsed.node(id).unwrap().kind,
+            EventKind::FootnoteReference { .. }
+        )
+    }) {
+        assert_eq!(output, "| h |\n| --- |\n| [^\ta\\|b] |\n\n[^a\\|b]: n\n");
+    }
+    // An image's text in a cell, which binds whichever way the parser reads its escaped pipe.
+    let source = "| h |\n| - |\n| ![a\\|b] |\n\n[a|b]: /u\n[a\\|b]: /v\n";
+    assert_eq!(
+        written(source, &options, &MarkdownOptions::default()),
+        "| h |\n| --- |\n| ![a\\|b] |\n\n[a|b]: /u\n\n[a\\|b]: /v\n"
+    );
+}
