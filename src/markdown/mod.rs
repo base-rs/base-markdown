@@ -11,7 +11,9 @@
 #![allow(clippy::pedantic)]
 
 pub use self::configure::{IndentOptions, LineWrapping, Options};
+use self::construct_name::ConstructName;
 use self::state::{Info, State};
+use crate::stream::{EventKind, Tag};
 use crate::{message::Message, Document, NodeId, ParseOptions};
 use alloc::string::String;
 
@@ -103,6 +105,8 @@ pub fn to_markdown_with_options<S: AsRef<str>>(
 ///
 /// The output always uses LF line endings. Non-empty block subtrees end with a line ending; inline (phrasing) subtrees, such as text, emphasis, or a link, are returned without an added line ending.
 ///
+/// A phrasing subtree is written as [`to_markdown`] writes the inline document that holds only it, without the line ending that [`to_markdown`] ends the output with, so it is escaped as a paragraph's content and reads back on its own as that node in a paragraph: text `a ` is written `a&#x20;`, as a paragraph would drop its space. A reference or footnote call reads back so only beside its definition, and a break, which no paragraph starts or ends with, and inline HTML that a line holds alone, which starts an HTML block, do not, as [the contract](crate::contract), section 3.3, states. A table cell is written as its content is in a table.
+///
 /// Call [`Document::normalize`] on a parsed or edited tree first: a normalized tree serializes correctly and stably, and other trees are written without panicking, but possibly incorrectly or unstably, as [the contract](crate::contract), section 5, states.
 ///
 /// # Errors
@@ -120,7 +124,24 @@ pub fn to_markdown_node<S: AsRef<str>>(
     let mut state = State::new(options);
     state.parse = document.parse_options().clone();
     state.serialization_root = Some(node);
-    let mut result = state.handle(document, node, &Info::new("\n", "\n"))?;
+    // A table cell written on its own is written as in a table, between nothing, as a row writes
+    // it, so its content is escaped as there, the whitespace at its edges with it, and the runs
+    // of its attention are planned and checked for that.
+    let cell = matches!(kind, EventKind::Start(Tag::TableCell { .. }));
+    if cell {
+        state.enter(ConstructName::TableCell);
+        state.enter(ConstructName::Phrasing);
+    }
+    let info = if cell {
+        Info::new("", "")
+    } else {
+        Info::new("\n", "\n")
+    };
+    let mut result = if inline {
+        state.phrasing_root(document, node, &info)?
+    } else {
+        state.handle(document, node, &info)?
+    };
     // Only block output is line-terminated, matching cmark's renderer. An HTML block whose last
     // line is empty ends with that line's line ending, which is not the final one.
     if !inline

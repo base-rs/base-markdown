@@ -632,6 +632,48 @@ impl<'a> State<'a> {
             kind,
             EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::Document { .. })
         );
+        let children: Vec<NodeId> = flow_children(document, parent).collect();
+        self.phrasing_in(document, &children, block, info)
+    }
+
+    /// Write phrasing node `id` on its own (`to_markdown_node`), as the content of an inline
+    /// document that holds only it, so that it is escaped as a paragraph's content is.
+    /// Attention is written by `write_node`, which writes it so too.
+    pub fn phrasing_root<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        id: NodeId,
+        info: &Info,
+    ) -> Result<String, Message> {
+        if is_attention(document, id) {
+            return self.handle(document, id, info);
+        }
+        self.inline_content(document, id, info)?;
+        Ok(core::mem::take(&mut self.output))
+    }
+
+    /// Write phrasing node `id` as the content of an inline document that holds only it.
+    fn inline_content<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        id: NodeId,
+        info: &Info,
+    ) -> Result<(), Message> {
+        self.enter(ConstructName::Phrasing);
+        let written = self.phrasing_in(document, &[id], true, info);
+        self.exit();
+        written
+    }
+
+    /// Write phrasing `children`, as the content of a block if `block`.
+    fn phrasing_in<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        children: &[NodeId],
+        block: bool,
+        info: &Info,
+    ) -> Result<(), Message> {
+        let start = self.output.len();
         let joined_definition = if block {
             self.joined_definition.take()
         } else {
@@ -640,8 +682,7 @@ impl<'a> State<'a> {
         if block {
             self.definition_colon = None;
         }
-        let children: Vec<NodeId> = flow_children(document, parent).collect();
-        self.phrasing(document, &children, info)?;
+        self.phrasing(document, children, info)?;
         if block {
             if let Some(colon) = self.definition_colon.take() {
                 if crate::block_parser::starts_definition(&self.output[start..]) {
@@ -660,7 +701,7 @@ impl<'a> State<'a> {
                 if joined_definition.is_some()
                     && starts_with_block_html(
                         document,
-                        parent,
+                        children.iter().copied(),
                         self.options.line_wrapping == LineWrapping::Unwrap,
                     )
                 {
@@ -1846,7 +1887,13 @@ impl<'a> State<'a> {
                     if flow_children(document, id)
                         .all(|child| is_phrasing(&document.node(child).unwrap().kind))
                     {
-                        self.container_phrasing(document, id, info)
+                        // An inline document is written as a paragraph's content, so its text
+                        // is escaped as a paragraph's is, every `*` and `_` with it, which the
+                        // runs of its attention are planned and checked for.
+                        self.enter(ConstructName::Phrasing);
+                        let written = self.container_phrasing(document, id, info);
+                        self.exit();
+                        written
                     } else {
                         let start = self.output.len();
                         self.container_flow(document, id)?;
@@ -1870,14 +1917,16 @@ impl<'a> State<'a> {
                 Tag::List { start, .. } => self.list(document, id, start.is_some()),
                 Tag::Item { .. } => self.list_item(document, id),
                 Tag::Emphasis | Tag::Strong | Tag::Delete => {
-                    // Attention outside a phrasing container is written on its own, and opened by
-                    // `attention`, so it is not counted twice.
+                    // Attention written on its own (`to_markdown_node`) is written as the inline
+                    // document that holds only it is, and opened by `attention`, so it is not
+                    // counted twice. So is attention among blocks, which an edit can still give
+                    // (#231): `insert_from` into an inline document adds a separator before
+                    // what it inserts, and once the attention before it is detached, the root
+                    // starts with a block and takes a rule after the attention.
                     self.depth -= 1;
-                    self.enter(ConstructName::Phrasing);
-                    self.phrasing(document, &[id], info)?;
-                    self.exit();
+                    let written = self.inline_content(document, id, info);
                     self.depth += 1;
-                    Ok(())
+                    written
                 }
                 Tag::Link(target) | Tag::Image(target) => {
                     let image = matches!(tag, Tag::Image(_));
@@ -2207,7 +2256,7 @@ impl<'a> State<'a> {
             }
             && starts_with_block_html(
                 document,
-                right,
+                flow_children(document, right),
                 self.options.line_wrapping == LineWrapping::Unwrap,
             )
         {
@@ -2871,13 +2920,16 @@ pub(super) fn in_list<S: AsRef<str>>(document: &Document<S>, parent: NodeId) -> 
     )
 }
 
-/// Whether paragraph or heading `id` would start an HTML block if written at the start of a line:
-/// its first child is inline HTML of kinds 1–6, or a complete tag with nothing after it on its
-/// line but whitespace, which starts one of kind 7. With `unwrap`, a soft break or a line ending
-/// in text is written as a space, which does not end the line.
-fn starts_with_block_html<S: AsRef<str>>(document: &Document<S>, id: NodeId, unwrap: bool) -> bool {
+/// Whether phrasing `children`, of a paragraph or heading, would start an HTML block if written at
+/// the start of a line: the first is inline HTML of kinds 1–6, or a complete tag with nothing
+/// after it on its line but whitespace, which starts one of kind 7. With `unwrap`, a soft break or
+/// a line ending in text is written as a space, which does not end the line.
+fn starts_with_block_html<S: AsRef<str>>(
+    document: &Document<S>,
+    mut children: impl Iterator<Item = NodeId>,
+    unwrap: bool,
+) -> bool {
     let source = document.source();
-    let mut children = flow_children(document, id);
     let Some(EventKind::Html { value, .. }) = children
         .next()
         .map(|first| &document.node(first).unwrap().kind)

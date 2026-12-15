@@ -938,22 +938,19 @@ impl State<'_> {
         result
     }
 
-    /// Whether `node` is the paragraph that a task item's checkbox is written before. Finding an
-    /// item's task paragraph reads past the definitions that start the item, so the paragraph of
-    /// the item being written is found once, rather than for each node that asks (#161).
+    /// Whether `node` is the paragraph that a task item's checkbox is written before, in the item
+    /// being written, which writes the checkbox: a paragraph or its text written on its own has
+    /// none before it. Finding an item's task paragraph reads past the definitions that start
+    /// the item, so the paragraph of the item being written is found once, as it is written,
+    /// rather than for each node that asks (#161).
     pub(super) fn is_task_paragraph<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         node: NodeId,
     ) -> bool {
-        let Some(item) = document.node(node).unwrap().parent() else {
-            return false;
-        };
-        let paragraph = match self.task_item {
-            Some((written, paragraph)) if written == item => paragraph,
-            _ => item_task(document, item).map(|(paragraph, _)| paragraph),
-        };
-        paragraph == Some(node)
+        let item = document.node(node).unwrap().parent();
+        matches!(self.task_item, Some((written, paragraph))
+            if Some(written) == item && paragraph == Some(node))
     }
 
     pub(super) fn item_spread<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {
