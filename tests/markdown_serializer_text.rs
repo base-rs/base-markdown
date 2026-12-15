@@ -141,7 +141,8 @@ fn intraword_underscores() {
         ("*io_uring* [io_uring](x)\n", "*io_uring* [io_uring](x)\n"),
         ("a\\_\n", "a\\_\n"),
         ("\\_a\n", "\\_a\n"),
-        ("a \\_ b\n", "a \\_ b\n"),
+        // A run between spaces can neither open nor close (#293).
+        ("a \\_ b\n", "a _ b\n"),
         ("**a**\\_b\n", "**a**\\_b\n"),
         ("a\\_**b**\n", "a\\_**b**\n"),
         ("a\\*_b\n", "a\\*\\_b\n"),
@@ -922,4 +923,129 @@ fn starts_no_line_after_a_carriage_return_written_as_a_reference() {
         read.normalize();
         assert_eq!(canonical(&read), canonical(&document), "{:?}", value);
     }
+}
+
+#[test]
+fn markers_that_cannot_open_or_close_are_written_as_they_are() {
+    use base_markdown::{MarkdownOptions, ParseOptions};
+    use support::round_trip::{round_trip, Outcome};
+    // Each source, and what it is written as by default, where `~~` forms strikethrough, with
+    // GFM, where `~` does too, and with `CommonMark`, where neither does (#293).
+    for (source, written) in [
+        // A run between whitespace is neither left- nor right-flanking.
+        ("a \\* b\n", ["a * b\n"; 3]),
+        ("a \\*\\* b \\_\\_\\_ c\n", ["a ** b ___ c\n"; 3]),
+        ("a\t\\_\tb\n", ["a\t_\tb\n"; 3]),
+        ("a \\*\n", ["a *\n"; 3]),
+        ("a\n\\_ b\n", ["a\n\\_ b\n"; 3]),
+        ("a \\*\nb\n", ["a *\nb\n"; 3]),
+        // A run next to anything else, or whose whitespace is written as a reference, can.
+        ("a \\*b c\\*\\*\n", ["a \\*b c\\*\\*\n"; 3]),
+        ("a\\* b\n", ["a\\* b\n"; 3]),
+        ("a \\*&#x20;\n", ["a \\*&#x20;\n"; 3]),
+        ("a \\* *b*\n", ["a * *b*\n"; 3]),
+        // A space before a line ending that ends the block is written as it is when the line
+        // ending is a reference, so it counts as whitespace, though an escape was recorded for it.
+        ("b _ &#xA;\n", ["b _ &#xA;\n"; 3]),
+        ("*a* \\* b\n", ["*a* * b\n"; 3]),
+        // A run that starts a line would start an item or a rule.
+        ("\\* a\n", ["\\* a\n"; 3]),
+        ("a\n\\*\\*\\* b\n", ["a\n\\*\\*\\* b\n"; 3]),
+        // A single `~` in a word pairs only where one forms strikethrough.
+        ("a\\~b\n", ["a~b\n", "a\\~b\n", "a~b\n"]),
+        (
+            "1\\~2 and a\\~b\\~c\n",
+            [
+                "1~2 and a~b~c\n",
+                "1\\~2 and a\\~b\\~c\n",
+                "1~2 and a~b~c\n",
+            ],
+        ),
+        ("a\\~\\~b\n", ["a\\~\\~b\n"; 3]),
+        ("a\\~.\n", ["a\\~.\n"; 3]),
+    ] {
+        for (options, written) in IntoIterator::into_iter([
+            ParseOptions::default(),
+            ParseOptions::gfm(),
+            ParseOptions::commonmark(),
+        ])
+        .zip(written)
+        {
+            let mut document = Document::parse(source, &options).unwrap();
+            document.normalize();
+            assert_eq!(
+                base_markdown::to_markdown(&document).unwrap(),
+                written,
+                "{:?} {:?}",
+                source,
+                options.strikethrough
+            );
+            assert!(
+                matches!(
+                    round_trip(document, &MarkdownOptions::default(), false),
+                    Outcome::Pass
+                ),
+                "{:?} {:?}",
+                source,
+                options.strikethrough
+            );
+        }
+    }
+    // A soft break that ends an inline document is written as a reference, after which a run
+    // can open, so it keeps its escapes, under either line wrapping.
+    for (value, written, unwrapped) in [
+        ("a *", "a \\*&#xA;\n", "a \\*&#x20;\n"),
+        ("< **", "< \\*\\*&#xA;\n", "< \\*\\*&#x20;\n"),
+        ("b _", "b \\_&#xA;\n", "b \\_&#x20;\n"),
+        ("a * b", "a * b&#xA;\n", "a * b&#x20;\n"),
+    ] {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        document
+            .append_child(
+                root,
+                base_markdown::stream::EventKind::Text(base_markdown::stream::Text::Value(
+                    value.to_owned().into(),
+                )),
+            )
+            .unwrap();
+        document
+            .append_child(
+                root,
+                base_markdown::stream::EventKind::SoftBreak(base_markdown::stream::Text::Literal(
+                    "\n",
+                )),
+            )
+            .unwrap();
+        document.normalize();
+        for (options, written) in [
+            (MarkdownOptions::default(), written),
+            (
+                MarkdownOptions {
+                    line_wrapping: LineWrapping::Unwrap,
+                    ..MarkdownOptions::default()
+                },
+                unwrapped,
+            ),
+        ] {
+            let output = base_markdown::to_markdown_with_options(&document, &options).unwrap();
+            assert_eq!(output, written, "{:?}", value);
+            let mut read = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
+            read.normalize();
+            assert_eq!(
+                base_markdown::to_markdown_with_options(&read, &options).unwrap(),
+                output,
+                "{:?}",
+                value
+            );
+        }
+    }
+    // In a table cell.
+    let mut document =
+        Document::parse("| h |\n| - |\n| a \\* b |\n", &ParseOptions::gfm()).unwrap();
+    document.normalize();
+    assert_eq!(
+        base_markdown::to_markdown(&document).unwrap(),
+        "| h |\n| --- |\n| a * b |\n"
+    );
 }

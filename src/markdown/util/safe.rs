@@ -36,6 +36,9 @@ pub fn escapes_next(text: &str) -> bool {
 pub struct EscapeInfos {
     pub after: bool,
     pub before: bool,
+    /// Only the rule that keeps a `*` or `_` from taking part in attention asks for it, which a
+    /// run that can neither open nor close attention does not need (#293).
+    pub attention: bool,
     /// Apply only if the escaped `<` would otherwise start an email autolink in the written text.
     pub email: bool,
 }

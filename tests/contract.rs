@@ -1982,7 +1982,8 @@ fn clause_3_3_unwrapped_literals_before_breaks_are_written_stably() {
         ("x@y.z\n&#x20; ", "<x@y.z> &#x20;\n"),
         ("x@y.z\n&#x20;b", "x@y.z  b\n"),
         ("www.a.b\n&#x20;b", "www.a.b  b\n"),
-        ("x@y.z \n*", "x@y.z \\*\n"),
+        // A `*` between whitespace and the end can neither open nor close (#293).
+        ("x@y.z \n*", "x@y.z *\n"),
         ("x@y.z&#xA;\n", "<x@y.z>&#x20;\n"),
         ("x@y.z\nb", "x@y.z b\n"),
     ] {

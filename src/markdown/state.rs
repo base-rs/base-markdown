@@ -37,6 +37,11 @@ pub struct Info<'a> {
     before: Before<'a>,
     /// Where the text siblings written directly before this text start in the output.
     text_run: Option<usize>,
+    /// Whether what follows is a soft break that ends a block, written as a character reference,
+    /// `&#xA;`, or `&#x20;` when unwrapped, though `after` holds the line ending or space that it
+    /// reads back as in the text before it, which the rules judge that text by. A `*` or `_`
+    /// before it can open (#293).
+    closing_break: bool,
 }
 
 #[derive(Clone)]
@@ -278,6 +283,7 @@ impl<'a> Info<'a> {
             before: Before::Literal(before),
             after,
             text_run: None,
+            closing_break: false,
         }
     }
     pub fn at(start: usize, end: usize, after: &'a str) -> Self {
@@ -285,6 +291,7 @@ impl<'a> Info<'a> {
             before: Before::Output("", start..end),
             after,
             text_run: None,
+            closing_break: false,
         }
     }
     /// The text before, in two parts that are read as one.
@@ -1262,11 +1269,13 @@ impl<'a> State<'a> {
             }
             // The child as the writer writes it, before `after`: text and breaks with the edits
             // the sibling after them makes, and other nodes as they are.
+            let closing_break = closing_break(document, children, position, info);
             let write = |state: &mut Self, before: Before, after: &str| {
                 let info = Info {
                     before,
                     after,
                     text_run: None,
+                    closing_break,
                 };
                 if leaf {
                     state.write_leaf(document, child, &info, &Edge::default(), 0, next)
@@ -1290,6 +1299,7 @@ impl<'a> State<'a> {
                         before: before.clone(),
                         after: info.after,
                         text_run: None,
+                        closing_break: false,
                     },
                     &mut buffer,
                     |state| write(state, before.clone(), "\0"),
@@ -1499,9 +1509,10 @@ impl<'a> State<'a> {
             };
             let next = self.output[end..].chars().next().or(after);
             let (opens, closes) = attention_sides(byte, before, next);
-            // Text escapes every `*` and `_`, so one next to a run is another node's, as the `_`
-            // an email written bare starts with, which would join it. A `~` that cannot pair is
-            // text, which a tree that is not normalized can write next to a run.
+            // Text escapes every `*` and `_` that a run could touch, so one next to a run is
+            // another node's, as the `_` an email written bare starts with, which would join it.
+            // A `~` that cannot pair is text, which a tree that is not normalized can write next
+            // to a run.
             let marker = (byte != b'~').then_some(char::from(byte));
             let joins = previous_end == Some((run.start, byte))
                 || marker.is_some()
@@ -1803,6 +1814,7 @@ impl<'a> State<'a> {
                 before,
                 after: if closing { context.after } else { "" },
                 text_run: None,
+                closing_break: false,
             };
             self.write_node(document, next, &info)
                 .map(|()| self.output[end..].chars().next().unwrap_or_default())
@@ -2012,6 +2024,7 @@ impl<'a> State<'a> {
                     before: before.clone(),
                     after: info.after,
                     text_run: None,
+                    closing_break: false,
                 },
                 &mut buffer,
                 |state| {
@@ -2019,6 +2032,7 @@ impl<'a> State<'a> {
                         before: before.clone(),
                         after: "\0",
                         text_run: run.filter(|_| text),
+                        closing_break: false,
                     };
                     match sequences {
                         // Attention that is not the last child writes its own closing run last.
@@ -2047,6 +2061,7 @@ impl<'a> State<'a> {
                 before,
                 after,
                 text_run: run.filter(|_| text),
+                closing_break: closing_break(document, children, position, info),
             };
             if let Some(sequences) = sequences {
                 pending = self.attention(document, child, sequences, &previous)?;
@@ -2206,8 +2221,9 @@ impl<'a> State<'a> {
                         .all(|child| is_phrasing(&document.node(child).unwrap().kind))
                     {
                         // An inline document is written as a paragraph's content, so its text
-                        // is escaped as a paragraph's is, every `*` and `_` with it, which the
-                        // runs of its attention are planned and checked for.
+                        // is escaped as a paragraph's is, every `*` and `_` that a run could
+                        // touch with it, which the runs of its attention are planned and checked
+                        // for.
                         self.enter(ConstructName::Phrasing);
                         let written = self.container_phrasing(document, id, info);
                         self.exit();
@@ -3089,6 +3105,7 @@ impl<'a> State<'a> {
                 left.1.before &= right.1.before;
                 left.1.after &= right.1.after;
                 left.1.email &= right.1.email;
+                left.1.attention &= right.1.attention;
                 true
             } else {
                 false
@@ -3137,12 +3154,27 @@ impl<'a> State<'a> {
             }
             self.applied.push(position);
         }
-        // Whether a `~` pairs depends on its neighbours as written, so decide them afterwards.
+        // Whether a run of `*` or `_` can open or close, and whether a `~` pairs, depend on their
+        // neighbours as written, so decide them afterwards. A soft break that ends a block is
+        // written as a reference, which starts with `&`.
+        let after_written = if info.closing_break {
+            Some('&')
+        } else {
+            info.after.chars().next()
+        };
+        inert_runs(
+            &self.escapes,
+            &mut self.applied,
+            start,
+            input,
+            [before_last, after_written],
+        );
         if super::escape::strikethrough(&self.stack) {
             super::escape::tildes(
                 input,
                 start,
-                [before_last, info.after.chars().next()],
+                [before_last, after_written],
+                self.parse.strikethrough == crate::Strikethrough::SingleOrDouble,
                 &mut self.applied,
             );
         }
@@ -3401,6 +3433,23 @@ impl State<'_> {
         !is_empty_text(document, id)
             && !(is_attention(document, id) && self.planned(id) == attention::EMPTY)
     }
+}
+
+/// Whether the child after `children[position]` is a soft break that ends a block, the last of
+/// `children` written in a paragraph, heading or inline document, which `info` is written before:
+/// it is written as a character reference, before which no line ending or space is (#293).
+fn closing_break<S: AsRef<str>>(
+    document: &Document<S>,
+    children: &[NodeId],
+    position: usize,
+    info: &Info,
+) -> bool {
+    position + 2 == children.len()
+        && info.after.starts_with('\n')
+        && matches!(
+            document.node(children[position + 1]).unwrap().kind,
+            EventKind::SoftBreak(_)
+        )
 }
 
 /// Whether `id` is text with an empty value, which writes nothing.
@@ -3889,6 +3938,66 @@ fn intraword_underscores(
         && classify(next) == Kind::Other
         && !escaped(run_end))
     .then_some(run_end)
+}
+
+/// Remove from `applied` the escapes of each run of `*` or `_` in `input`, written at output
+/// position `start`, that is neither left- nor right-flanking as written, so that it can neither
+/// open nor close attention, and whose markers are escaped only for attention, which they then
+/// need no escape for (#293): whitespace written as it is comes before and after it, as `a * b`
+/// writes it. Neighbours are judged as written, against the escapes that apply, an escaped or
+/// encoded one as punctuation, and `before` and `after` are the characters written before and
+/// after `input`, or `None` where nothing or a reference is, or what is is not known. The start
+/// and end of a line are whitespace, but nothing, at an edge of what is written, is not judged,
+/// and a marker that another rule escapes, as at the start of a line, keeps its escape.
+fn inert_runs(
+    escapes: &[(usize, EscapeInfos)],
+    applied: &mut Vec<usize>,
+    start: usize,
+    input: &str,
+    [before, after]: [Option<char>; 2],
+) {
+    use crate::util::char::{classify, Kind};
+    let is_applied = |applied: &[usize], at: usize| applied.binary_search(&at).is_ok();
+    let attention = |at: usize| {
+        escapes
+            .binary_search_by_key(&at, |entry| entry.0)
+            .is_ok_and(|index| escapes[index].1.attention)
+    };
+    let mut inert = Vec::new();
+    for &marker in b"*_" {
+        for run in super::util::scan::marker_runs(input.as_bytes(), marker) {
+            let previous = match input[..run.start].chars().next_back() {
+                Some(character) => (!is_applied(applied, start + run.start - character.len_utf8()))
+                    .then_some(character),
+                None => before,
+            };
+            let next = match input[run.end..].chars().next() {
+                Some(character) => (!is_applied(applied, start + run.end)).then_some(character),
+                None => after,
+            };
+            let whitespace = |character: Option<char>| {
+                character.is_some_and(|c| classify(c) == Kind::Whitespace)
+            };
+            if whitespace(previous)
+                && whitespace(next)
+                && run
+                    .clone()
+                    .all(|at| is_applied(applied, start + at) && attention(start + at))
+            {
+                inert.extend(run.map(|at| start + at));
+            }
+        }
+    }
+    if !inert.is_empty() {
+        inert.sort_unstable();
+        let mut cursor = 0;
+        applied.retain(|&at| {
+            while cursor < inert.len() && inert[cursor] < at {
+                cursor += 1;
+            }
+            !(cursor < inert.len() && inert[cursor] == at)
+        });
+    }
 }
 
 impl State<'_> {
