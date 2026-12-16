@@ -587,6 +587,81 @@ fn serialization_protects_edited_frontmatter_bodies() {
 }
 
 #[test]
+fn serialization_escapes_text_that_would_open_frontmatter() {
+    // Each source is read with frontmatter, and then without it, as `CommonMark` reads it.
+    for (source, expected, without) in [
+        // A later line would close the first as frontmatter (#244).
+        (
+            "\\+++\n\nb\n\n\\+++\n",
+            "\\+++\n\nb\n\n+++\n",
+            "+++\n\nb\n\n+++\n",
+        ),
+        (
+            "\\+++ a\n\nb\n\n+++\n",
+            "\\+++ a\n\nb\n\n+++\n",
+            "+++ a\n\nb\n\n+++\n",
+        ),
+        ("\\+++toml\n+++\n", "\\+++toml\n+++\n", "+++toml\n+++\n"),
+        (
+            "\\+++\n\n```\n+++\n```\n",
+            "\\+++\n\n```\n+++\n```\n",
+            "+++\n\n```\n+++\n```\n",
+        ),
+        // `---` text is escaped as it would underline or start a rule.
+        (
+            "\\---\n\nb\n\n\\---\n",
+            "\\---\n\nb\n\n\\---\n",
+            "\\---\n\nb\n\n\\---\n",
+        ),
+        // Nothing closes it, or it does not start the document.
+        ("\\+++\n\nb\n", "+++\n\nb\n", "+++\n\nb\n"),
+        (
+            "b\n\n+++\n\n+++\n",
+            "b\n\n+++\n\n+++\n",
+            "b\n\n+++\n\n+++\n",
+        ),
+    ] {
+        for (options, expected) in [
+            (ParseOptions::default(), expected),
+            (ParseOptions::commonmark(), without),
+        ] {
+            let mut document = Document::parse(source, &options).unwrap();
+            document.normalize();
+            let output = base_markdown::to_markdown(&document).unwrap();
+            assert_eq!(output, expected, "{:?}", source);
+            assert!(
+                matches!(
+                    support::round_trip::round_trip(
+                        document,
+                        &base_markdown::MarkdownOptions::default(),
+                        false
+                    ),
+                    support::round_trip::Outcome::Pass
+                ),
+                "{:?}",
+                source
+            );
+        }
+    }
+    // An inline document is written as a paragraph's content.
+    let mut document = Document::parse("", &ParseOptions::default()).unwrap();
+    let root = document.root();
+    document
+        .append_child(
+            root,
+            base_markdown::stream::EventKind::Text(base_markdown::stream::Text::Literal(
+                "+++\n+++",
+            )),
+        )
+        .unwrap();
+    document.normalize();
+    assert_eq!(
+        base_markdown::to_markdown(&document).unwrap(),
+        "\\+++\n+++\n"
+    );
+}
+
+#[test]
 fn code_fence_frontmatter_syntax_is_written_with_delimiters() {
     // A hand-built node with a code-fence character, which no parsed node has any more, keeps its info as the format hint.
     for (fence, info, body, expected, language) in [
