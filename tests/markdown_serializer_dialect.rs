@@ -684,8 +684,12 @@ fn caret_definitions() {
     let mut document =
         Document::parse(String::from("[^b]: /u\n"), &options(&["!footnote"])).unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "[^b]: /u\n");
-    document.set_parse_options(ParseOptions::default()).unwrap();
-    assert!(unwritable(&document));
+    // Footnotes would make it unwritable, so they are not turned on (#281).
+    assert!(matches!(
+        document.set_parse_options(ParseOptions::default()),
+        Err(base_markdown::stream::StreamError::InvalidValue)
+    ));
+    assert_eq!(to_markdown(&document).unwrap(), "[^b]: /u\n");
     let mut document =
         Document::parse(String::from("[a]: /u\n[^b]: #\n"), &options(&["!footnote"])).unwrap();
     document.set_parse_options(ParseOptions::default()).unwrap();
@@ -1052,4 +1056,145 @@ fn text_an_email_would_take_before_a_language_is_refused() {
             ),
         }
     }
+}
+
+/// With footnotes, a link reference definition whose label reads as a footnote definition's, as
+/// `[^n]`, has no spelling but as the continuation line of the link reference definition before
+/// it, so an edit that adds or relabels one elsewhere is rejected, and so are options that turn
+/// footnotes on where one is elsewhere (#281). `[^]` and `[^ x]` are no footnote identifiers, so
+/// they go anywhere; a move that leaves one elsewhere is the shape that has no spelling, which
+/// still serializes and rebuilds.
+#[test]
+fn a_caret_definition_goes_only_after_a_definition() {
+    let definition = |label: &'static str| EventKind::Definition {
+        label: Text::Literal(label),
+        destination: Text::Literal("#"),
+        title: None,
+    };
+    fn rejected<T>(result: Result<T, base_markdown::stream::StreamError>) -> bool {
+        matches!(
+            result,
+            Err(base_markdown::stream::StreamError::InvalidNesting)
+        )
+    }
+    // Appended after a paragraph, or first: rejected, but after a definition, accepted.
+    let mut document = Document::parse("p\n".to_owned(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    assert!(rejected(document.append_child(root, definition("^n"))));
+    for label in ["^", "^ x"] {
+        let mut copy = document.clone();
+        copy.append_child(root, definition(label)).unwrap();
+    }
+    let mut empty = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+    let empty_root = empty.root();
+    assert!(rejected(empty.append_child(empty_root, definition("^n"))));
+    let carrier = document.append_child(root, definition("a")).unwrap();
+    let caret = document.append_child(root, definition("^n")).unwrap();
+    assert_eq!(
+        to_markdown(&document).unwrap(),
+        "p\n\n[a]: #\n    [^n]: #\n"
+    );
+    // Without footnotes, it is an ordinary definition, anywhere.
+    let mut plain = Document::parse("p\n".to_owned(), &options(&["!footnote"])).unwrap();
+    let plain_root = plain.root();
+    plain.append_child(plain_root, definition("^n")).unwrap();
+    // Relabelling one after a paragraph is rejected; after a definition, accepted.
+    let mut relabelled =
+        Document::parse("p\n\n[a]: #\n".to_owned(), &ParseOptions::default()).unwrap();
+    let first = relabelled
+        .children(relabelled.root())
+        .find(|&id| {
+            matches!(
+                relabelled.node(id).unwrap().kind,
+                EventKind::Definition { .. }
+            )
+        })
+        .unwrap();
+    assert!(rejected(relabelled.set_kind(first, definition("^n"))));
+    document.set_kind(caret, definition("^m")).unwrap();
+    // A move that strips the definition before it is the shape that has no spelling; it keeps
+    // its label through other edits, and its document still serializes and rebuilds.
+    document.detach(carrier).unwrap();
+    document
+        .set_kind(
+            caret,
+            EventKind::Definition {
+                label: Text::Literal("^m"),
+                destination: Text::Literal("/other"),
+                title: None,
+            },
+        )
+        .unwrap();
+    assert!(to_markdown(&document).is_err());
+    let mut builder = base_markdown::AstBuilder::new();
+    builder.consume(&mut document.events(), usize::MAX).unwrap();
+    builder.finish(document.source().to_owned()).unwrap();
+    #[cfg(feature = "serde")]
+    {
+        let json = serde_json::to_string(&document).unwrap();
+        let _: Document = serde_json::from_str(&json).unwrap();
+    }
+    // Turning footnotes on is rejected where such a definition does not follow another, and
+    // accepted where it does.
+    let mut off = Document::parse("x\n\n[^n]: #\n".to_owned(), &options(&["!footnote"])).unwrap();
+    assert!(matches!(
+        off.set_parse_options(ParseOptions::default()),
+        Err(base_markdown::stream::StreamError::InvalidValue)
+    ));
+    assert_eq!(off.parse_options(), &options(&["!footnote"]));
+    let mut carried =
+        Document::parse("[a]: /u\n[^n]: #\n".to_owned(), &options(&["!footnote"])).unwrap();
+    carried.set_parse_options(ParseOptions::default()).unwrap();
+    assert_eq!(to_markdown(&carried).unwrap(), "[a]: /u\n    [^n]: #\n");
+    // A detached definition has nothing before it.
+    let mut detached = Document::parse("[a]: /u\n".to_owned(), &ParseOptions::default()).unwrap();
+    let root_definition = detached.children(detached.root()).next().unwrap();
+    detached.detach(root_definition).unwrap();
+    assert!(rejected(
+        detached.set_kind(root_definition, definition("^b"))
+    ));
+    // A first child has no block before it, whatever its container's last child is.
+    let mut first = Document::parse("[a]: /u\n".to_owned(), &ParseOptions::default()).unwrap();
+    let only = first.children(first.root()).next().unwrap();
+    assert!(rejected(first.set_kind(only, definition("^b"))));
+    for source in [
+        "[^b]: /u\n",
+        "[^b]: /u\n\n[c]: /v\n",
+        "- [^b]: /u\n  [c]: /v\n",
+    ] {
+        let mut off = Document::parse(source.to_owned(), &options(&["!footnote"])).unwrap();
+        assert!(
+            matches!(
+                off.set_parse_options(ParseOptions::default()),
+                Err(base_markdown::stream::StreamError::InvalidValue)
+            ),
+            "{:?}",
+            source
+        );
+    }
+    let mut item = Document::parse("- [c]: /v\n".to_owned(), &ParseOptions::default()).unwrap();
+    let definition_in_item = item
+        .descendants(item.root())
+        .find(|&id| matches!(item.node(id).unwrap().kind, EventKind::Definition { .. }))
+        .unwrap();
+    assert!(rejected(
+        item.set_kind(definition_in_item, definition("^b"))
+    ));
+    // Separators between the definitions, which only an edit gives and the writer writes nothing
+    // for there, are looked through.
+    let separator = || EventKind::Separator {
+        value: Text::Literal("\n"),
+        conditional: false,
+    };
+    let mut apart = Document::parse("[a]: /u\n".to_owned(), &options(&["!footnote"])).unwrap();
+    let apart_root = apart.root();
+    apart.append_child(apart_root, separator()).unwrap();
+    apart.append_child(apart_root, separator()).unwrap();
+    let caret_apart = apart.append_child(apart_root, definition("^b")).unwrap();
+    let mut on = apart.clone();
+    on.set_parse_options(ParseOptions::default()).unwrap();
+    assert_eq!(to_markdown(&on).unwrap(), "[a]: /u\n    [^b]: #\n");
+    apart.detach(caret_apart).unwrap();
+    apart.set_parse_options(ParseOptions::default()).unwrap();
+    apart.append_child(apart_root, definition("^b")).unwrap();
 }

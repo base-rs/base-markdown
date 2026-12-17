@@ -422,13 +422,37 @@ impl<S: AsRef<str>> Document<S> {
     /// ```
     ///
     /// # Errors
-    /// Returns [`StreamError::InvalidValue`] for a node that the options do not read.
+    /// Returns [`StreamError::InvalidValue`] for a node that the options do not read, and, for
+    /// options that turn footnotes on, for a link reference definition whose label would then
+    /// read as a footnote definition's, as `[^n]` does, with no link reference definition right
+    /// before it, not counting separators, as it has no spelling but as the continuation line
+    /// of one (#281).
     /// Nothing is changed when an error is returned.
     pub fn set_parse_options(&mut self, options: crate::ParseOptions) -> Result<(), StreamError> {
         let source = self.source.as_ref();
-        // Options affect values, not nesting. Check every slot, including detached trees.
-        for node in &self.nodes {
+        // Options affect values, and where a definition with a caret label can go. Check every
+        // slot, including detached trees.
+        let footnotes_on = options.footnote && !self.options.footnote;
+        for (index, node) in self.nodes.iter().enumerate() {
             node.kind.validate(Some(source), Some(&options))?;
+            // Turning footnotes on makes such a definition one that only the continuation line of
+            // the definition before it writes. With footnotes on already, one that an edit left
+            // elsewhere stays, as it does under any options (#281). Each run of separators is
+            // passed once, by the node after it.
+            if footnotes_on
+                && node.parent.is_some()
+                && !caret_placed(
+                    &node.kind,
+                    || {
+                        block_before(&self.nodes, NodeId::new(index))
+                            .map(|id| &self.nodes[id.index()].kind)
+                    },
+                    source,
+                    &options,
+                )
+            {
+                return Err(StreamError::InvalidValue);
+            }
         }
         self.options = options;
         Ok(())
@@ -498,7 +522,12 @@ impl<S: AsRef<str>> Document<S> {
     /// [`StreamError::InvalidNesting`]. Giving a definition or footnote definition a label or
     /// identifier that another definition of its kind in its tree, the attached document or a
     /// detached tree, already has is rejected with [`StreamError::InvalidValue`] too, as an edit
-    /// adds no copy of a binding to a tree.
+    /// adds no copy of a binding to a tree. With footnotes, relabelling a link reference
+    /// definition to a label that would read as a footnote definition's, as `[^n]` does, is
+    /// rejected with [`StreamError::InvalidNesting`] unless a link reference definition is right
+    /// before it, not counting separators, as it has no spelling but as the continuation line
+    /// of one (#281); one that has such a label already keeps it wherever another edit left
+    /// it, and the writer refuses it there.
     /// Nothing is changed when an error is returned.
     pub fn set_kind(&mut self, id: NodeId, kind: EventKind<'static>) -> Result<(), StreamError> {
         self.edit(|document| document.set_kind_unsettled(id, kind))
@@ -539,6 +568,20 @@ impl<S: AsRef<str>> Document<S> {
             if !self.nodes[first.index()].kind.nests_in(tag, None) {
                 return Err(StreamError::InvalidNesting);
             }
+        }
+        // Relabelling a definition to a label that would read as a footnote definition's needs a
+        // definition before it, of whose line it is written as the continuation (#281). One
+        // that has such a label already keeps it wherever another edit left it.
+        let source = self.source.as_ref();
+        if caret_placed(&node.kind, || None, source, &self.options)
+            && !caret_placed(
+                &kind,
+                || block_before(&self.nodes, id).map(|id| &self.nodes[id.index()].kind),
+                source,
+                &self.options,
+            )
+        {
+            return Err(StreamError::InvalidNesting);
         }
         // A definition's key is indexed in its tree, and an edit adds no copy of a key to a tree.
         // A definition stays one, as only interchangeable kinds replace each other.
@@ -1796,7 +1839,7 @@ impl<S: AsRef<str>> Document<S> {
     }
     /// Append a new semantic node. Its source provenance is empty; values may still reference the source buffer.
     ///
-    /// Appending to any parent, in any order, finds the parent's last child without scanning its children, as its first child leads to it, so it takes constant time per node, besides one lookup in the document's index of definitions for a definition or footnote definition. Whether a link encloses a footnote reference, or a table cell or heading a break, is kept for each node, so it takes constant time to check however deep the parent is in phrasing.
+    /// Appending to any parent, in any order, finds the parent's last child without scanning its children, as its first child leads to it, so it takes constant time per node, besides one lookup in the document's index of definitions for a definition or footnote definition, and, for a link reference definition whose label reads as a footnote definition's, a walk back through the separators right before it (#281). Whether a link encloses a footnote reference, or a table cell or heading a break, is kept for each node, so it takes constant time to check however deep the parent is in phrasing.
     ///
     /// # Errors
     /// Rejects a parent that is not in the arena, and invalid source ranges, with
@@ -1809,8 +1852,12 @@ impl<S: AsRef<str>> Document<S> {
     /// [`Tag::Heading`]), with [`StreamError::InvalidNesting`]. Appending a
     /// definition or footnote definition to a tree, the attached document or a detached tree,
     /// whose label or identifier another definition of its kind there already has is rejected
-    /// with [`StreamError::InvalidValue`], as an edit adds no copy of a binding to a tree.
-    /// Nothing is changed when an error is returned.
+    /// with [`StreamError::InvalidValue`], as an edit adds no copy of a binding to a tree. With
+    /// footnotes, a link reference definition whose label would read as a footnote
+    /// definition's, as `[^n]` does, is rejected with [`StreamError::InvalidNesting`] unless the
+    /// parent's last child, not counting separators, is a link reference definition, as it has
+    /// no spelling but as the continuation line of one (#281). Nothing is changed when an error
+    /// is returned.
     pub fn append_child(
         &mut self,
         parent: NodeId,
@@ -1853,7 +1900,19 @@ impl<S: AsRef<str>> Document<S> {
         {
             return Err(StreamError::InvalidValue);
         }
-        let id = self.insert_child(parent, kind, self.last_child(parent), None);
+        let last = self.last_child(parent);
+        if !caret_placed(
+            &kind,
+            || {
+                last.and_then(|last| block_at_or_before(&self.nodes, last))
+                    .map(|id| &self.nodes[id.index()].kind)
+            },
+            self.source.as_ref(),
+            &self.options,
+        ) {
+            return Err(StreamError::InvalidNesting);
+        }
+        let id = self.insert_child(parent, kind, last, None);
         if indexed {
             let (source, nodes) = (self.source.as_ref(), &self.nodes);
             self.trees
@@ -2838,6 +2897,59 @@ fn empty_item(nodes: &[Node], node: &Node) -> bool {
 
 // Whether `id` is a paragraph that renders without `<p>`, as its parent is an item of a tight
 // list, which the renderer finds the same way.
+// Whether `kind` may follow the block before it, if any, which `previous` finds, under `options`: a link
+// reference definition whose label would read as a footnote definition's, as `[^n]` does with
+// footnotes, has no spelling but as the continuation line of the link reference definition
+// before it, so it may follow only one (#281). Any other node may follow anything.
+// The block right before the child `id`, through the separators before it, which the writer
+// writes nothing for between definitions, or `None` when nothing but separators is before it:
+// a first child's `previous` link leads to its parent's last child, not to a sibling before it.
+// This takes time linear in the separators passed.
+fn block_before(nodes: &[Node], id: NodeId) -> Option<NodeId> {
+    let parent = nodes[id.index()].parent?;
+    let first = nodes[parent.index()].first_child;
+    let mut at = id;
+    loop {
+        if first == Some(at) {
+            return None;
+        }
+        at = nodes[at.index()]
+            .previous
+            .expect("a child after the first has a sibling before it");
+        if !matches!(nodes[at.index()].kind, EventKind::Separator { .. }) {
+            return Some(at);
+        }
+    }
+}
+
+// `id`, a child, if it is not a separator, or else the block before it, as `block_before` finds.
+fn block_at_or_before(nodes: &[Node], id: NodeId) -> Option<NodeId> {
+    if matches!(nodes[id.index()].kind, EventKind::Separator { .. }) {
+        block_before(nodes, id)
+    } else {
+        Some(id)
+    }
+}
+
+fn caret_placed<'k>(
+    kind: &EventKind<'_>,
+    previous: impl FnOnce() -> Option<&'k EventKind<'k>>,
+    source: &str,
+    options: &crate::ParseOptions,
+) -> bool {
+    match kind {
+        EventKind::Definition { label, .. } if options.footnote => {
+            // The block before is looked for only for such a label, so that other nodes, as
+            // separators appended one after another, cost nothing more.
+            !crate::block_parser::caret_definition_label(
+                label.resolve(source).expect("document text is validated"),
+                options,
+            ) || matches!(previous(), Some(EventKind::Definition { .. }))
+        }
+        _ => true,
+    }
+}
+
 pub(crate) fn tight_paragraph(nodes: &[Node], id: NodeId) -> bool {
     let node = &nodes[id.index()];
     matches!(node.kind, EventKind::Start(Tag::Paragraph))
