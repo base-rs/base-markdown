@@ -1109,19 +1109,26 @@ impl Options {
     ///
     /// # Differences from GitHub
     ///
-    /// These are deliberate:
+    /// GitHub reads Markdown with cmark-gfm. Elsewhere, the parser follows cmark-gfm; these
+    /// differences are deliberate, and each names its kind, as `design/github-compatibility.md`
+    /// defines them: an artifact of how cmark-gfm is implemented, a *shortcut* for speed, *state*
+    /// that it does not reset, *characters* that it drops or mangles, an *inconsistency* in how it
+    /// treats equivalent input, or behaviour *against the spec* that only cmark-gfm has; a
+    /// *requirement* of another design document; or a difference that *predates the policy*.
     ///
-    /// * A `www.` literal links to `https://`, not `http://`: `www.a.com` links to
-    ///   `https://www.a.com`.
-    /// * A `www.` literal needs a domain after the dot: `www. a` and `www.#a` are text.
-    /// * Literal domains must be RFC 952 and RFC 1123 host names, with no `_`, no empty label and
-    ///   no `-` at either end of a label, though letters of internationalized names are allowed:
-    ///   `www.a_b.com` and `a@-b.com` are text, with no shorter link, and `www.例.jp` links. A
-    ///   `]` is in a literal, not trailing punctuation, so a `.` before it is not trailing either:
-    ///   `www.a.]` and `http://a.b.c.]` are text, as their domains end in an empty label, where
-    ///   GitHub links them.
-    /// * A backslash ends a URL or `www.` literal: `www.a.b\x` links `www.a.b`, not
-    ///   `http://www.a.b%5Cx`.
+    /// * *Predates the policy:* a `www.` literal links to `https://`, not `http://`: `www.a.com`
+    ///   links to `https://www.a.com`.
+    /// * *Predates the policy:* a `www.` literal needs a domain after the dot: `www. a` and
+    ///   `www.#a` are text, where GitHub links `www`.
+    /// * *Predates the policy:* literal domains must be RFC 952 and RFC 1123 host names, with no
+    ///   `_`, no empty label and no `-` at either end of a label, though letters of
+    ///   internationalized names are allowed: `www.a_b.com`, `a@-b.com` and `www.a.b./c`, whose
+    ///   last label is empty, are text, with no shorter link, and `www.例.jp` links. A `]` is in a
+    ///   literal, not trailing punctuation, so a `.` before it is not trailing either: `www.a.]`
+    ///   and `http://a.b.c.]` are text, as their domains end in an empty label, where GitHub
+    ///   links them.
+    /// * *Predates the policy:* a backslash ends a URL or `www.` literal: `www.a.b\x` links
+    ///   `www.a.b`, not `http://www.a.b%5Cx`.
     /// * *Requirement, `design/markdown-round-trip.md`:* an email is read through escapes and
     ///   character references, as on GitHub, but none is found at an escaped `@`, so that an
     ///   address can be written as text: `a\@b.c` and `a@b.c\@d.ef` are text, where GitHub links
@@ -1130,28 +1137,76 @@ impl Options {
     ///   is judged on its own, as comrak judges it: `a@b.c@d` is text, where GitHub counts the dot
     ///   of `b.c` for `d` and links `b.c@d`, and `mailto:a@b.c@d.ef` links `b.c@d.ef` to
     ///   `mailto:b.c@d.ef`, where GitHub's link has no scheme.
-    /// * Literals also link `ftp://`, `sftp://`, `ssh://`, `irc://` and `ircs://`: `ssh://a.b`.
-    /// * Angle-bracket autolinks need a scheme from the link-scheme table, or an email address:
-    ///   `<gopher://a>` and `Option<std::io::Error>` are not links.
-    /// * A `*` or `_` run next to `~` is not flanking on that side: `a*~b~*c` has no emphasis.
-    /// * HTML output uses LF line endings, whatever the source used: `a\r\nb` renders `a\nb`.
-    /// * A table ends once its rows lack more than 16,384 cells of its head's columns in all,
-    ///   which the HTML gives them empty, where GitHub, and cmark-gfm, end it at 524,288
-    ///   (`MAX_AUTOCOMPLETED_CELLS`); the line after is read as whatever it starts, usually a
-    ///   paragraph, in both ([`ParseOptions::table`]).
-    /// * In a table row, `\\|` is an escaped backslash and a pipe that ends the cell, as `\\` is
-    ///   elsewhere: `x\\|y` is the cells `x\` and `y`, where GitHub reads one cell, `x|y`.
-    /// * A paragraph whose line failed to head a table can have a later line head one:
+    /// * *Predates the policy:* literals also link `ftp://`, `sftp://`, `ssh://`, `irc://` and
+    ///   `ircs://`: `ssh://a.b`.
+    /// * *Predates the policy:* angle-bracket autolinks need a scheme from the link-scheme table,
+    ///   or an email address: `<gopher://a>` and `Option<std::io::Error>` are not links.
+    /// * *Predates the policy:* a `*` or `_` run next to `~` is not flanking on that side:
+    ///   `a*~b~*c` has no emphasis.
+    /// * *Predates the policy:* HTML output uses LF line endings, whatever the source used:
+    ///   `a\r\nb` renders `a\nb`.
+    /// * *Requirement, `design/linear-time.md`:* a table ends once its rows lack more than 16,384
+    ///   cells of its head's columns in all, which the HTML gives them empty, where GitHub, and
+    ///   cmark-gfm, end it at 524,288 (`MAX_AUTOCOMPLETED_CELLS`); the line after is read as
+    ///   whatever it starts, usually a paragraph, in both ([`ParseOptions::table`]).
+    /// * *Characters:* in a table row, `\\|` is an escaped backslash and a pipe that ends the
+    ///   cell, as `\\` is elsewhere: `x\\|y` is the cells `x\` and `y`, where GitHub reads one
+    ///   cell, `x|y`.
+    /// * *Shortcut:* a paragraph whose line failed to head a table can have a later line head one:
     ///   `b\n|-|-\n|-|-` is a paragraph `b` and a table, where GitHub, as cmark-gfm since it fixed
     ///   quadratic time in table heads (`TABLE_VISITED`), keeps the paragraph.
-    /// * A lazy continuation line indented less than four columns heads a table as if it were not
-    ///   indented, and one indented more heads none: `> z\n  |x|y\n> |-|-` is a table of the
-    ///   columns `x` and `y`, where GitHub keeps the indentation, reads an empty cell before them
-    ///   and so makes no table, and `> z\n    x|y\n> -|-` is a paragraph, where GitHub makes a
-    ///   table.
-    /// * A list whose item holds a table of only a head row, with more after it, is tight when
-    ///   no blank line makes it loose: `- a|b\n  -|-\n- c` writes `c` without `<p>`, where GitHub
-    ///   makes the list loose, as it does for `- a|b\n  -|-\n  |`.
+    /// * *Inconsistency:* a lazy continuation line indented less than four columns heads a table
+    ///   as if it were not indented, and one indented more heads none: `> z\n  |x|y\n> |-|-` is a
+    ///   table of the columns `x` and `y`, where GitHub keeps the indentation, reads an empty cell
+    ///   before them and so makes no table, and `> z\n    x|y\n> -|-` is a paragraph, where GitHub
+    ///   makes a table.
+    /// * *Inconsistency:* a list whose item holds a table of only a head row, with more after it,
+    ///   is tight when no blank line makes it loose: `- a|b\n  -|-\n- c` writes `c` without
+    ///   `<p>`, where GitHub, which reads the line of the delimiter row as blank, as it consumes the
+    ///   row whole, makes the list loose, as it does for `- a|b\n  -|-\n  |`, but not for a table
+    ///   with a row after its head.
+    /// * *Inconsistency:* link reference definitions at the start of a paragraph whose last line
+    ///   heads a table are definitions: `[d]: /d\nx|y\n-|-` is a definition and a table, where
+    ///   GitHub keeps `[d]: /d` as the text of a paragraph before the table, as it reads no
+    ///   definitions in the paragraph that it splits off before a table head (#377).
+    /// * *Requirement, `design/footnote-calls-in-links.md`:* a link holds no footnote call, as its
+    ///   HTML would nest an `<a>` in an `<a>`, so the brackets before a call start no link:
+    ///   `[x [^n] y][ab]` is text holding a call, then a link `ab`, and `[a [^n]](u)` is text
+    ///   holding a call, where GitHub links `x [^n] y` and `a [^n]` (#386).
+    /// * *Against the spec:* a destination without angle brackets holds only balanced parentheses,
+    ///   as `CommonMark` requires: `[a](x(u "t")` is text, where GitHub links `x(u` with the title
+    ///   `t`, as cmark-gfm lacks the check that cmark has (#387).
+    /// * *Against the spec:* a task marker is read at the start of an item's first block, a
+    ///   paragraph, before whitespace, wherever the item's first line is: `-\n  [ ] a`,
+    ///   `- [ ]\n  a`, `> - [ ] a` and `- - [ ] a` are tasks, where GitHub, which looks for the
+    ///   marker only on a line that starts with the item's list marker, before a space or tab on
+    ///   that line, reads text.
+    /// * *Against the spec:* a marker followed only by spaces is text, as a paragraph's final
+    ///   spaces are no part of it: `- [ ] ` is text, as `- [ ]` is, where GitHub reads a task with
+    ///   no text.
+    /// * *Against the spec:* the marker alone checks the box: `- [ ] [x] a` is unchecked, where
+    ///   GitHub checks it, as it looks for `[x]` anywhere on the line.
+    /// * *Against the spec:* a marker on the first line of a setext heading is text in the heading,
+    ///   as a task's first block is a paragraph: `- [ ] a\n  ===` holds the heading `[ ] a`, where
+    ///   GitHub, which reads the marker before it knows the line's block, gives a checkbox before
+    ///   the heading `a`.
+    /// * *Against the spec:* a definition in an item counts as a block in judging whether its list
+    ///   is loose, as in the spec's example 317: `* a\n\n  [b]: /u` is loose, where GitHub, which
+    ///   removes the definition before it judges, makes it tight.
+    /// * *Inconsistency:* a footnote definition's label is at most 1,000 bytes, as a footnote
+    ///   call's is: `[^a…]: note` with a longer label is a paragraph, where GitHub reads a
+    ///   definition, which no call can reach, and drops it, as cmark-gfm bounds a call's label
+    ///   (`src/inlines.c`, line 1046) but not a definition's (`src/scanners.re`, line 362).
+    /// * *State:* a definition whose title is followed on its line by more than whitespace ends
+    ///   before the title and has none: `[a]: /u\n"t"x` is a definition of `/u` and a paragraph
+    ///   `"t"x`, where GitHub, which goes back to before the title but keeps it, gives the
+    ///   definition the title `t`.
+    /// * *Characters:* the brackets of a footnote call that no definition binds are text, and what
+    ///   is between them is read as it is elsewhere, where GitHub writes back the source between
+    ///   them as it is written, dropping what it read there, and nothing of a label across lines:
+    ///   `[^a\*b]` is `[^a*b]`, where GitHub keeps `[^a\*b]`; `[^a[^n]]` holds a call to `n`, and
+    ///   `[^a ![b](u)]` an image, where GitHub keeps them as text; `*[^a*]` holds emphasis, where
+    ///   GitHub has none; and `[^a\nb]` keeps its text, where GitHub writes `[^]`.
     pub fn gfm() -> Self {
         Self {
             parse: ParseOptions::gfm(),
