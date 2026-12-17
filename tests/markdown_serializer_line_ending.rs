@@ -742,3 +742,42 @@ fn html_line_endings_are_line_feeds_whichever_the_source_used() {
         }
     }
 }
+
+#[test]
+fn encodes_a_line_ending_in_text_after_a_soft_break_that_starts_a_task_paragraph() {
+    use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    use support::round_trip::{round_trip, Outcome};
+    // A soft break first in a task item's paragraph ends the line that holds the checkbox, which
+    // is not blank, so a line ending in text after it would make a blank line (#369).
+    for (source, written) in [
+        ("- [ ]\n&#xA;> a\n", "- [ ] \n  &#xA;\\> a\n"),
+        ("- [ ]\n&#xA;a\n", "- [ ] \n  &#xA;a\n"),
+        ("- [x]\n&#10;- b\n", "- [x] \n  &#xA;\\- b\n"),
+        (
+            "> 1. [ ]\n>    &#xA;&#xA;a\n",
+            "> 1. [ ] \n>    &#xA;\n>    a\n",
+        ),
+        // A line that is not the checkbox's is judged as any other.
+        ("- [ ]\n  1\\. a\n", "- [ ] \n  1\\. a\n"),
+    ] {
+        for parse in [ParseOptions::default(), ParseOptions::gfm()] {
+            let document = Document::parse(source, &parse).unwrap();
+            let mut normalized = document.clone();
+            normalized.normalize();
+            assert_eq!(
+                base_markdown::to_markdown(&normalized).unwrap(),
+                written,
+                "{:?}",
+                source
+            );
+            assert!(
+                matches!(
+                    round_trip(document, &MarkdownOptions::default(), false),
+                    Outcome::Pass
+                ),
+                "{:?}",
+                source
+            );
+        }
+    }
+}
