@@ -1016,3 +1016,48 @@ fn indents_code_after_text_in_an_item_written_spread() {
         source
     );
 }
+
+#[test]
+fn indented_code_that_starts_an_item_follows_its_marker_by_one_space() {
+    use base_markdown::MarkdownOptions;
+    use support::round_trip::{round_trip, Outcome};
+    // Indented code that starts an item puts the item's content one column after its marker,
+    // whatever the padding, so the padding before the code is one space under any indent
+    // option, and the code's four columns follow it (#277). Fenced code keeps the padding.
+    let options = |list_item_indent, fences| MarkdownOptions {
+        list_item_indent,
+        fences,
+        ..MarkdownOptions::default()
+    };
+    for (source, indent, fences, written) in [
+        ("-     a\n", IndentOptions::Tab, false, "-     a\n"),
+        ("1.     code\n", IndentOptions::Tab, false, "1.     code\n"),
+        (
+            "- a\n\n-     b\n\n  c\n",
+            IndentOptions::Mixed,
+            false,
+            "-   a\n\n-     b\n\n  c\n",
+        ),
+        (
+            "-     a\n",
+            IndentOptions::Tab,
+            true,
+            "-   ```\n    a\n    ```\n",
+        ),
+    ] {
+        let options = options(indent, fences);
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        document.normalize();
+        assert_eq!(
+            to_markdown_with_options(&document, &options).unwrap(),
+            written,
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(round_trip(document, &options, false), Outcome::Pass),
+            "{:?}",
+            source
+        );
+    }
+}
