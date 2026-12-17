@@ -113,22 +113,27 @@ fn check(document: &Document, context: &str) {
     let mut normalized = document.clone();
     normalized.normalize();
     assert!(normalized.is_normalized(), "{}", context);
-    let written = to_markdown(&normalized).unwrap();
+    // A shortcut or collapsed reference whose text an edit changed has no spelling that binds as
+    // its label, and is refused (#211).
+    let written = match to_markdown(&normalized) {
+        Ok(written) => written,
+        Err(error) => {
+            assert!(
+                support::round_trip::refuses_reference_text(&normalized, &error),
+                "{}: {}",
+                context,
+                error
+            );
+            return;
+        }
+    };
     let mut again = normalized.clone();
     again.normalize();
     assert_eq!(to_markdown(&again).unwrap(), written, "{}", context);
     let read = parse(&written);
-    // A shortcut or collapsed reference whose text an edit changed is written full, as any edit
-    // of its text leaves it, so whether a reference is full is not compared.
-    let signature = |document: &Document| -> Vec<String> {
-        canonical(document)
-            .into_iter()
-            .map(|line| line.replace(":Some((true, ", ":Some((false, "))
-            .collect()
-    };
     assert_eq!(
-        signature(&read),
-        signature(&normalized),
+        canonical(&read),
+        canonical(&normalized),
         "{}: {:?}",
         context,
         written
@@ -827,8 +832,8 @@ fn random_inserts_render_as_their_sources() {
                     let context = format!(
                         "{}: {:?} from {:?}",
                         context,
-                        to_markdown(&document).unwrap(),
-                        to_markdown(source).unwrap()
+                        to_markdown(&document),
+                        to_markdown(source)
                     );
                     check(&document, &context);
                     if options.heading_shift != 0 {

@@ -1500,12 +1500,20 @@ fn labels_with_runs_of_spaces_bind_by_their_key() {
     assert_eq!(html(&document), "<p><a href=\"/u\">x</a></p>\n");
 }
 
-/// What a test compares to check that a document is unchanged.
+/// What a test compares to check that a document is unchanged. Its Markdown is an error where
+/// an edit left a shortcut or collapsed reference's text without a spelling of its label.
 fn state(document: &Document) -> (String, String, String, usize) {
     (
         format!("{:?}", canonical(document)),
         html(document),
-        to_markdown(document).unwrap(),
+        to_markdown(document).unwrap_or_else(|error| {
+            assert!(
+                support::round_trip::refuses_reference_text(document, &error),
+                "{}",
+                error
+            );
+            error.to_string()
+        }),
         document.nodes().len(),
     )
 }

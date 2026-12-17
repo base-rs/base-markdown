@@ -31,6 +31,21 @@ pub fn longest_run(value: &str, marker: u8) -> usize {
         .unwrap_or(0)
 }
 
+/// Whether inline code with `content` is written with a space inside each delimiter. The parser
+/// strips one space from each side when the content starts and ends with one and is not only
+/// spaces, so a tab is not a space here. Other content with whitespace at both edges is padded
+/// too, which reads back the same. The content holds no line ending, which the parser would read
+/// as a space ([`EventKind::Code`][crate::stream::EventKind::Code]).
+pub fn code_padded(content: &str) -> bool {
+    !content.chars().all(|character| character == ' ')
+        && (content.starts_with(' ') && content.ends_with(' ')
+            || !content.chars().all(char::is_whitespace)
+                && content.starts_with(char::is_whitespace)
+                && content.ends_with(char::is_whitespace)
+            || content.starts_with('`')
+            || content.ends_with('`'))
+}
+
 // A delimiter must have a length absent from the content's complete marker runs.
 pub fn delimiter_size(value: &str, marker: u8) -> usize {
     let mut used = 0_usize;

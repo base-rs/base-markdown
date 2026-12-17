@@ -1,0 +1,440 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
+//! Whether a label, written as the text of a shortcut or collapsed reference, reads back as that
+//! reference's text.
+//!
+//! A shortcut reference, `[text]`, and a collapsed one, `[text][]`, take their label from their
+//! text as written, which the parser matches to a definition after normalizing it, as
+//! `normalize_reference_identifier_into` does: whitespace collapsed and case folded, but escapes
+//! and character references kept. So the text must be written with a spelling that both reads
+//! back as the reference's text and normalizes to its label. The writer's own spelling of the
+//! text does where it escapes nothing that the label does not, which `State::reference` checks
+//! first. Otherwise the label itself, which is how the source spelled the text of a parsed
+//! reference, is the spelling, where it reads back as the text: this module checks that by
+//! parsing it.
+use crate::{
+    stream::{EventKind, Tag, Text},
+    Document, NodeId, ParseOptions,
+};
+use alloc::{borrow::Cow, string::String, vec::Vec};
+
+/// Whether `spelling`, written as the text of reference link or image `id`, reads back as the
+/// text the document holds, or, with `unwrap`, the text `LineWrapping::Unwrap` writes it as, each
+/// text value unwrapped on its own, as the writer writes it, and each soft break a space: `None`
+/// where it does not, and otherwise whether it may leave a code span, autolink or HTML open,
+/// which what is written after it could close (`OpenLabel`). `spelling` is written in a table
+/// cell when `cell` is set, with the cell's pipes escaped.
+///
+/// The spelling is parsed as the text of a full reference, which a shortcut or collapsed one
+/// reads its text as, in the attention that holds `id`, as normalizing unwraps emphasis in
+/// emphasis through a link, and compared with the text as parsed and as normalized, as the
+/// document may be either. Code spans, autolinks and HTML bind more tightly than brackets, so one
+/// that the spelling opens and does not close could take what is written after it, which this
+/// does not see: where the spelling holds a backtick or `<`, it is parsed again with what closes
+/// each of them after it (`PROBE`), and one that then reads back otherwise leaves one open. This
+/// takes time linear in the spelling and the text.
+pub(crate) fn reads_back_as_text<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeId,
+    spelling: &str,
+    options: &ParseOptions,
+    cell: bool,
+    unwrap: bool,
+) -> Option<bool> {
+    let mut expected = Vec::new();
+    tokens(document, id, unwrap, &mut expected);
+    if !parses_as(document, id, spelling, options, cell, false, &expected) {
+        return None;
+    }
+    Some(
+        spelling.contains(['`', '<'])
+            && !parses_as(document, id, spelling, options, cell, true, &expected),
+    )
+}
+
+/// Whether `spelling`, followed by `PROBE` where `probe` is set, parses as the text of `id` that
+/// `expected` holds the pieces of (`reads_back_as_text`).
+fn parses_as<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeId,
+    spelling: &str,
+    options: &ParseOptions,
+    cell: bool,
+    probe: bool,
+    expected: &[Token],
+) -> bool {
+    let Some(Parsed {
+        document: mut parsed,
+        block,
+        link,
+        ..
+    }) = parse(document, id, spelling, options, cell, probe)
+    else {
+        return false;
+    };
+    let mut actual = Vec::new();
+    tokens(&parsed, link, false, &mut actual);
+    if actual == expected {
+        return true;
+    }
+    // The attention that holds `id`, outermost last.
+    let mut holders = Vec::new();
+    let mut ancestor = document.node(id).unwrap().parent();
+    while let Some(node) = ancestor {
+        match &document.node(node).unwrap().kind {
+            kind @ EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => {
+                holders.push(kind.clone());
+            }
+            EventKind::Start(Tag::Link(_) | Tag::Image(_)) => {}
+            _ => break,
+        }
+        ancestor = document.node(node).unwrap().parent();
+    }
+    // Attention holds phrasing wherever it is, and the options are those it was valid under.
+    let mut parent = block;
+    for kind in holders.into_iter().rev() {
+        parent = parsed
+            .append_child(parent, kind)
+            .expect("attention holds attention and links");
+    }
+    if parent != block {
+        parsed.detach(link).expect("the link is in its block");
+        parsed
+            .attach(parent, link, None)
+            .expect("attention holds links");
+    }
+    parsed.normalize();
+    actual.clear();
+    tokens(&parsed, link, false, &mut actual);
+    actual == expected
+}
+
+/// `spelling` parsed as the text of a full reference like `id`, and where it is in the source.
+struct Parsed {
+    document: Document<String>,
+    /// The paragraph or cell, and the reference first in it.
+    block: NodeId,
+    link: NodeId,
+    /// Where `spelling` starts in the source.
+    offset: usize,
+}
+
+/// Parse `spelling` as the text of a full reference, a link or an image as `id` is, alone in a
+/// paragraph, or in a table cell where `cell` is set, followed by `PROBE` where `probe` is set.
+fn parse<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeId,
+    spelling: &str,
+    options: &ParseOptions,
+    cell: bool,
+    probe: bool,
+) -> Option<Parsed> {
+    let image = matches!(
+        document.node(id).unwrap().kind,
+        EventKind::Start(Tag::Image(_))
+    );
+    let mut source = String::with_capacity(spelling.len() * 2 + 64);
+    if cell {
+        source.push_str("| ");
+    }
+    source.push_str(if image { "![" } else { "[" });
+    let offset = source.len();
+    source.push_str(spelling);
+    source.push_str("][x]");
+    if probe {
+        source.push_str(PROBE);
+        // A backtick run that the spelling leaves open is closed by the next run of its size.
+        for size in tick_sizes(spelling) {
+            source.push('a');
+            source.extend(core::iter::repeat_n('`', size));
+        }
+    }
+    if cell {
+        source.push_str(" |\n| - |");
+    }
+    source.push_str("\n\n[x]: #\n");
+    let parsed = Document::parse(source, options)
+        .expect("the built-in Markdown producer yields a valid document");
+    // The reference first in the paragraph, or in the first cell of the table's head.
+    let mut first = Some(parsed.root());
+    for _ in 0..if cell { 5 } else { 2 } {
+        first = first.and_then(|node| parsed.children(node).next());
+    }
+    let link = first.filter(|&node| {
+        matches!(
+            parsed.node(node).unwrap().kind,
+            EventKind::Start(Tag::Link(_) | Tag::Image(_))
+        )
+    })?;
+    let block = parsed.node(link).unwrap().parent().unwrap();
+    Some(Parsed {
+        document: parsed,
+        block,
+        link,
+        offset,
+    })
+}
+
+/// `spelling` with each code span in it written with the value of the code of the text of `id`
+/// in its place, between the spelling's own delimiters, or `None` where the spelling does not
+/// read as the text of a link that holds as many code spans as the text, or where a value holds
+/// a run of its delimiter's size. Where an edit changed a value, the result is not the label once
+/// normalized, which the caller checks.
+/// The line endings and whitespace in a code span are its content, which a label that
+/// normalizing gave a shape that reads back wherever it is written may no longer hold, as where
+/// a continuation line's tab becomes four spaces, while what the label normalizes as, with its
+/// whitespace collapsed, is the same with the value in it.
+pub(crate) fn code_rewritten<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeId,
+    spelling: &str,
+    options: &ParseOptions,
+    cell: bool,
+) -> Option<String> {
+    let ours = code_nodes(document, id);
+    let parsed = parse(document, id, spelling, options, cell, false)
+        .filter(|parsed| code_nodes(&parsed.document, parsed.link).len() == ours.len())?;
+    let theirs = code_nodes(&parsed.document, parsed.link);
+    let mut result = String::with_capacity(spelling.len());
+    let mut cursor = 0;
+    for (&our, &their) in ours.iter().zip(&theirs) {
+        let EventKind::Code { value, .. } = &document.node(our).unwrap().kind else {
+            unreachable!("only code is collected")
+        };
+        let value = value.resolve(document.source()).unwrap();
+        // The code is the spelling's, between its brackets.
+        let span = parsed.document.node(their).unwrap().span.clone();
+        let (start, end) = (span.start - parsed.offset, span.end - parsed.offset);
+        let written = &spelling[start..end];
+        // A language is written before the delimiter.
+        let ticks = written.find('`').expect("code is delimited with backticks");
+        let size = written[ticks..]
+            .bytes()
+            .take_while(|&byte| byte == b'`')
+            .count();
+        if super::scan::marker_runs(value.as_bytes(), b'`').any(|run| run.len() == size) {
+            return None;
+        }
+        result.push_str(&spelling[cursor..start + ticks]);
+        let pad = if super::scan::code_padded(value) {
+            " "
+        } else {
+            ""
+        };
+        result.extend(core::iter::repeat_n('`', size));
+        result.push_str(pad);
+        if cell {
+            result.push_str(&value.replace('|', "\\|"));
+        } else {
+            result.push_str(value);
+        }
+        result.push_str(pad);
+        result.extend(core::iter::repeat_n('`', size));
+        cursor = end;
+    }
+    result.push_str(&spelling[cursor..]);
+    Some(result)
+}
+
+/// The sizes of the backtick runs that `spelling`, written as the text of `id`, which reads
+/// back as it (`reads_back_as_text`), leaves open, sorted: those that its parse leaves in text,
+/// each one less where a backslash escapes its first backtick, and not those in code, HTML or an
+/// autolink, which a run after the spelling cannot close. Each is a size that a run written after
+/// the spelling in its block would close (`OpenLabel`).
+pub(crate) fn open_ticks<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeId,
+    spelling: &str,
+    options: &ParseOptions,
+    cell: bool,
+) -> Vec<usize> {
+    let parsed = parse(document, id, spelling, options, cell, false)
+        .expect("the spelling reads back as the text of the reference");
+    // Where code, HTML and autolinks are in the spelling, in order.
+    let mut inert: Vec<core::ops::Range<usize>> = Vec::new();
+    for node in parsed.document.descendants(parsed.link).skip(1) {
+        let closed = match &parsed.document.node(node).unwrap().kind {
+            EventKind::Code { .. } | EventKind::Html { .. } => true,
+            EventKind::Start(Tag::Link(_)) => matches!(
+                parsed.document.syntax(node),
+                Some(crate::NodeSyntax::Link {
+                    form: crate::LinkForm::Angle
+                })
+            ),
+            _ => false,
+        };
+        // None holds another, as an autolink holds only text.
+        if closed {
+            let span = parsed.document.node(node).unwrap().span.clone();
+            inert.push(span.start - parsed.offset..span.end - parsed.offset);
+        }
+    }
+    let bytes = spelling.as_bytes();
+    let mut sizes = Vec::new();
+    let mut next = 0;
+    for run in super::scan::marker_runs(bytes, b'`') {
+        let escaped = bytes[..run.start]
+            .iter()
+            .rev()
+            .take_while(|&&byte| byte == b'\\')
+            .count()
+            % 2;
+        let start = run.start + escaped;
+        while inert.get(next).is_some_and(|span| span.end <= start) {
+            next += 1;
+        }
+        if run.len() > escaped && !inert.get(next).is_some_and(|span| span.start <= start) {
+            sizes.push(run.len() - escaped);
+        }
+    }
+    sizes.sort_unstable();
+    sizes.dedup();
+    sizes
+}
+
+/// The code under `root`, in document order.
+fn code_nodes<S: AsRef<str>>(document: &Document<S>, root: NodeId) -> Vec<NodeId> {
+    document
+        .descendants(root)
+        .filter(|&node| matches!(document.node(node).unwrap().kind, EventKind::Code { .. }))
+        .collect()
+}
+
+/// Whether `LineWrapping::Unwrap` writes the text of link or image `id` otherwise than it is: as
+/// where it holds a soft break, or text with a line ending.
+pub(crate) fn unwrapping_changes<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
+    document
+        .descendants(id)
+        .any(|node| match &document.node(node).unwrap().kind {
+            EventKind::SoftBreak(_) => true,
+            EventKind::Text(value) => value.resolve(document.source()).unwrap().contains('\n'),
+            _ => false,
+        })
+}
+
+/// The sizes of the backtick runs that `spelling` may leave open, sorted: of each run, its size,
+/// and one less, as a backslash before it escapes its first backtick.
+pub(crate) fn tick_sizes(spelling: &str) -> Vec<usize> {
+    let mut sizes = Vec::new();
+    for run in super::scan::marker_runs(spelling.as_bytes(), b'`') {
+        sizes.push(run.len());
+        if run.len() > 1 {
+            sizes.push(run.len() - 1);
+        }
+    }
+    sizes.sort_unstable();
+    sizes.dedup();
+    sizes
+}
+
+/// What closes each construct that binds more tightly than brackets and that can run on past a
+/// `]`: an autolink, an unquoted, double-quoted or single-quoted attribute value, a declaration, a
+/// comment, a processing instruction and CDATA. Each takes the characters of the closers before
+/// its own, so the first `>` closes what it can, and none starts with whitespace, which would end
+/// an autolink or an unquoted value first.
+const PROBE: &str = ">\">'>-->?>]]>";
+
+/// One piece of the text of a link or image, as the round trip compares it: text and soft breaks
+/// joined, as `support::fixture::canonical` joins them, and other nodes by their resolved kind.
+#[derive(Debug, PartialEq)]
+enum Token {
+    Text(String),
+    Node(EventKind<'static>),
+    End,
+}
+
+/// The pieces of the children of `id`, in document order, or, with `unwrap`, of the text that
+/// `LineWrapping::Unwrap` writes them as. A soft break directly after a hard break is the line
+/// ending the parser keeps with it, and is left out.
+fn tokens<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeId,
+    unwrap: bool,
+    output: &mut Vec<Token>,
+) {
+    let source = document.source();
+    let mut text = String::new();
+    let mut after_hard_break = false;
+    let mut open = Vec::new();
+    let mut next = document.node(id).unwrap().first_child();
+    loop {
+        let Some(node) = next else {
+            flush(&mut text, output);
+            let Some(parent) = open.pop() else {
+                break;
+            };
+            output.push(Token::End);
+            after_hard_break = false;
+            next = document.node(parent).unwrap().next_sibling();
+            continue;
+        };
+        let kind = &document.node(node).unwrap().kind;
+        let hard_break = matches!(kind, EventKind::HardBreak);
+        match kind {
+            // Unwrapped, as `LineWrapping::Unwrap` writes them: each text value on its own, and
+            // each soft break as a space.
+            EventKind::Text(value) if unwrap => text.push_str(
+                &crate::markdown::handle::unwrap_soft_line_breaks(value.resolve(source).unwrap()),
+            ),
+            EventKind::Text(value) => text.push_str(value.resolve(source).unwrap()),
+            EventKind::SoftBreak(_) if after_hard_break => {}
+            EventKind::SoftBreak(_) => text.push(if unwrap { ' ' } else { '\n' }),
+            _ => {
+                flush(&mut text, output);
+                output.push(Token::Node(kind.clone().map_text(|value| {
+                    Text::Value(Cow::Owned(String::from(value.resolve(source).unwrap())))
+                })));
+                if let EventKind::Start(_) = kind {
+                    after_hard_break = false;
+                    open.push(node);
+                    next = document.node(node).unwrap().first_child();
+                    continue;
+                }
+            }
+        }
+        after_hard_break = hard_break;
+        next = document.node(node).unwrap().next_sibling();
+    }
+}
+
+/// End the run of text in `text`, if any, as a piece.
+fn flush(text: &mut String, output: &mut Vec<Token>) {
+    if !text.is_empty() {
+        output.push(Token::Text(core::mem::take(text)));
+    }
+}
+
+/// `label` as `LineWrapping::Unwrap` writes text: each line ending that is no hard break, with the
+/// spaces and tabs around it, one space. A hard break, a line ending after two spaces or more,
+/// not after a tab, or after a backslash that is not escaped, stays, and with `indent`, the line
+/// after it starts with four spaces, so that what unwrapping joins on it, such as `+ a`, starts
+/// no block there.
+pub(crate) fn unwrapped_label(label: &str, indent: bool) -> Cow<'_, str> {
+    if !label.contains('\n') {
+        return Cow::Borrowed(label);
+    }
+    let mut result = String::with_capacity(label.len());
+    let mut rest = label;
+    while let Some(line_ending) = rest.find('\n') {
+        let line = &rest[..line_ending];
+        // Two spaces or more make a break, as the inline parser reads one, but not after a tab.
+        let before_spaces = line.trim_end_matches(' ');
+        let spaces = line.len() - before_spaces.len() >= 2 && !before_spaces.ends_with('\t');
+        let backslashes = line.len() - line.trim_end_matches('\\').len();
+        if spaces || backslashes % 2 == 1 {
+            result.push_str(&rest[..=line_ending]);
+            rest = &rest[line_ending + 1..];
+            if indent {
+                result.push_str("    ");
+                rest = rest.trim_start_matches([' ', '\t']);
+            }
+        } else {
+            result.push_str(line.trim_end_matches([' ', '\t']));
+            result.push(' ');
+            rest = rest[line_ending + 1..].trim_start_matches([' ', '\t']);
+        }
+    }
+    result.push_str(rest);
+    Cow::Owned(result)
+}

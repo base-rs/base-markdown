@@ -809,7 +809,26 @@ fn writing_attention_is_linear() {
     });
 }
 
-/// Assert that writing the run of `marker` in `shape`, next to a letter that the plan encodes, is
+/// A shortcut reference whose text the writer spells otherwise is written as its label, which it
+/// parses to check (#211), and one that leaves a comment or backtick open is checked against the
+/// rest of its block, which a block of many reads once for all of them.
+#[test]
+fn writing_references_as_their_labels_is_linear() {
+    assert_repeated_writes_linear("labels", 1 << 7, "[a*b]: /u\n\n", "[a*b] ");
+    assert_writes_linear(
+        "open labels",
+        1 << 7,
+        &MarkdownOptions::default(),
+        |count| "[<!--]: /u\n\n".to_owned() + &"[<!--] ".repeat(count) + "<b>",
+    );
+    assert_writes_linear(
+        "open backticks",
+        1 << 7,
+        &MarkdownOptions::default(),
+        |count| "[a\\\\`b]: /u\n\n[a\\\\`b] ".to_owned() + &"``c`` ".repeat(count),
+    );
+}
+
 /// escaped in linear time: one paragraph with a run of `size` markers grows as the same markers
 /// do split into paragraphs of 64, so that work repeated per marker over the run shows. A
 /// backslash inserted before each marker moves the rest of the run with `memmove`, which only an

@@ -29,8 +29,10 @@ pub fn format_heading_as_setext<S: AsRef<str>>(
 /// whether a line ending in text, at any depth, is written in an ATX heading as `&#xA;`,
 /// which reads back as the same text, rather than making the heading setext. Only a heading that
 /// a setext heading cannot be written for without a blank line does that (#168), so that other
-/// headings are written as before. A reference's or footnote call's label is written as it is, so
-/// one that holds a line ending always makes the heading setext.
+/// headings are written as before. A full reference's or footnote call's label is written as it
+/// is, so one that holds a line ending always makes the heading setext. A shortcut or collapsed
+/// reference is written with a spelling of its text, which an ATX heading writes on one line
+/// (`State::reference`), so its text decides, as any text does.
 pub(crate) fn heading_as_setext<S: AsRef<str>>(
     document: &Document<S>,
     id: NodeId,
@@ -51,12 +53,13 @@ pub(crate) fn heading_as_setext<S: AsRef<str>>(
     while let Some(child) = current {
         let node = document.node(child).unwrap();
         let kind = &node.kind;
-        // A label is written as it is, so one that holds a line ending needs a setext heading
-        // wherever it is, and a link or footnote call is never empty.
+        // A full reference's label is written as it is, so one that holds a line ending needs a
+        // setext heading wherever it is, and a link or footnote call is never empty.
         let label = match kind {
-            EventKind::Start(Tag::Link(target) | Tag::Image(target)) => {
-                target.reference().map(|reference| &reference.label)
-            }
+            EventKind::Start(Tag::Link(target) | Tag::Image(target)) => target
+                .reference()
+                .filter(|reference| reference.kind == crate::ReferenceKind::Full)
+                .map(|reference| &reference.label),
             EventKind::FootnoteReference { identifier, label } => {
                 Some(label.as_ref().unwrap_or(identifier))
             }

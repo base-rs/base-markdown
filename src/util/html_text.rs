@@ -6,7 +6,7 @@
 //! compact callers stop at physical line boundaries and retain source ranges.
 use core::ops::Range;
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) enum HtmlText {
     #[default]
     Open,

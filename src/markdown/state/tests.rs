@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use super::{Info, State};
+use super::{Info, OpenLabel, State};
 use crate::{
     markdown::Options,
     stream::{EventKind, Tag, Text},
@@ -315,4 +315,72 @@ fn html_block_shapes_record_the_columns_their_other_lines_start_at() {
             value
         );
     }
+}
+
+// Each label that a block keeps open is counted into the guards of the rest of the block once,
+// and out once, so opening labels takes time linear in them: a block of 8 times as many grows
+// the time as much as 8 times as many blocks of 64 do. Rebuilding the guards from every open
+// label at each, as the writer once did, grows it 8 times more, which dominates at these sizes
+// in a debug build too, as the work of writing the labels does not count here (#211).
+#[test]
+fn opening_labels_takes_linear_time() {
+    extern crate std;
+    let options = Options::default();
+    let node = empty().root();
+    let time = |blocks: usize, labels: usize| {
+        (0..5)
+            .map(|_| {
+                let mut state = State::new(&options);
+                let start = std::time::Instant::now();
+                for _ in 0..blocks {
+                    for index in 0..labels {
+                        state.open_label(OpenLabel {
+                            node,
+                            start: 0,
+                            text_end: 0,
+                            end: 0,
+                            ticks: alloc::vec![1 + index % 3, 4],
+                            angle: index % 2 == 0,
+                        });
+                    }
+                    assert_eq!(state.code_delimiter("`````"), 6);
+                    state.drop_labels(0);
+                }
+                let elapsed = start.elapsed().as_secs_f64();
+                assert!(state.guard_ticks.is_empty() && state.guard_angle == 0);
+                assert_eq!((state.guard_free, state.code_delimiter("`")), (1, 2));
+                elapsed
+            })
+            .fold(f64::MAX, f64::min)
+    };
+    let ratio = || (time(1, 1 << 13) / time(1, 1 << 10)) / (time(1 << 7, 64) / time(1 << 4, 64));
+    assert!((0..3).any(|_| ratio() < 2.5));
+}
+
+// After open labels, a code span is delimited by the smallest size that neither it nor a label
+// holds a run of, not one above every label's, which would grow the code by the longest of them.
+#[test]
+fn code_after_open_labels_is_delimited_apart_from_them() {
+    let options = Options::default();
+    let node = empty().root();
+    let mut state = State::new(&options);
+    for ticks in [alloc::vec![1, 2], alloc::vec![2, 5]] {
+        state.open_label(OpenLabel {
+            node,
+            start: 0,
+            text_end: 0,
+            end: 0,
+            ticks,
+            angle: false,
+        });
+    }
+    assert_eq!(state.guard_free, 3);
+    assert_eq!(state.code_delimiter("a"), 3);
+    assert_eq!(state.code_delimiter("```"), 4);
+    assert_eq!(state.code_delimiter("``` ````"), 6);
+    assert_eq!(state.code_delimiter("``` ```` `````` ```````"), 8);
+    // Counting out the label that holds the only run of 1 frees it.
+    state.drop_labels(1);
+    state.drop_labels(0);
+    assert_eq!(state.guard_free, 1);
 }

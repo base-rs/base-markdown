@@ -4149,11 +4149,25 @@ fn gap_issue_208() {
     assert_round_trips("[a]: /u\n    [^b]: #\n");
 }
 
+/// A shortcut or collapsed reference reads back as one, whatever its text holds that the writer
+/// would escape or spell otherwise, and whitespace its label differs in (#211).
 #[test]
-#[ignore = "#211: a shortcut reference whose text needs escaping is written full"]
-fn gap_issue_211() {
+fn clause_3_3_shortcut_and_collapsed_references_keep_their_kind() {
+    for source in [
+        "[a*b]\n\n[a*b]: /u\n",
+        "[a_b]\n\n[a_b]: /u\n",
+        "[a<b]\n\n[a<b]: /u\n",
+        "[a&b]\n\n[a&b]: /u\n",
+        "[a\n  b]\n\n[a b]: /u\n",
+        "> [a\n>\tb]\n\n[a b]: /u\n",
+        "[PR \\#51] x\n\n[PR \\#51]: /u\n",
+        "[a*b][]\n\n[a*b]: /u\n",
+        "u\n    [^b]:\n\n[a]: u\n    [^b]: #\n",
+    ] {
+        assert_round_trips(source);
+    }
     let document = normalized("[a*b]\n\n[a*b]: /u\n");
-    assert!(to_markdown(&document).unwrap().starts_with("[a\\*b]\n"));
+    assert_eq!(to_markdown(&document).unwrap(), "[a*b]\n\n[a*b]: /u\n");
 }
 
 #[test]

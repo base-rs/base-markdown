@@ -7,7 +7,9 @@ mod support;
 use base_markdown::markdown::to_markdown;
 use base_markdown::stream::Target;
 use base_markdown::stream::{EventKind, Reference, Tag, Text as EventText};
-use base_markdown::{Document, ParseOptions};
+use base_markdown::{
+    to_markdown_with_options, Document, LineWrapping, MarkdownOptions, ParseOptions,
+};
 use pretty_assertions::assert_eq;
 use support::fixture::rejected;
 use support::fixture::to_markdown as to;
@@ -719,8 +721,9 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
             &ParseOptions::default(),
             &format!("[a{tabs}b](/u) x\n\n[a b]: /u\n"),
         );
-        // Once its text no longer matches its label, it cannot be written full, so the
-        // serializer writes it as a resource too, normalized or not.
+        // Once its text no longer spells its label, it has no spelling as a shortcut or
+        // collapsed reference, and cannot be written full either, so the serializer refuses it
+        // (#211), and normalizing makes it a resource.
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         let text = document
             .descendants(document.root())
@@ -729,7 +732,10 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
         document
             .set_kind(text, EventKind::Text(Value::Literal("c")))
             .unwrap();
-        assert_eq!(to_markdown(&document).unwrap(), "[c](/u) x\n\n[a b]: /u\n");
+        assert_eq!(
+            to_markdown(&document).unwrap_err().rule_id,
+            "unwritable-node"
+        );
         assert_round_trip(
             document,
             &ParseOptions::default(),
@@ -745,4 +751,611 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
         &ParseOptions::default(),
         &format!("![a{tabs}b](/u) x\n\n[a b]: /u\n"),
     );
+}
+
+/// `source` parsed with `options`, normalized and written with `markdown`, after checking that the
+/// output reads back as the same tree, references of the same kinds, unwrapped under
+/// `LineWrapping::Unwrap`, and is written again as it is.
+fn written(source: &str, options: &ParseOptions, markdown: &MarkdownOptions) -> String {
+    let mut document = Document::parse(source.to_string(), options).unwrap();
+    document.normalize();
+    let output = to_markdown_with_options(&document, markdown).unwrap();
+    let mut reparsed = Document::parse(output.clone(), options).unwrap();
+    reparsed.normalize();
+    let expected = if markdown.line_wrapping == LineWrapping::Unwrap {
+        support::round_trip::unwrapped(&document)
+    } else {
+        document
+    };
+    assert_eq!(
+        canonical(&reparsed),
+        canonical(&expected),
+        "{source:?}: {output:?}"
+    );
+    assert_eq!(
+        to_markdown_with_options(&reparsed, markdown).unwrap(),
+        output,
+        "{source:?}"
+    );
+    output
+}
+
+/// A shortcut or collapsed reference takes its label from its text as written, so the writer
+/// writes its text so that it reads back as the text and is the label once normalized, with
+/// whitespace collapsed and case folded (#211). Where its own spelling of the text escapes what
+/// the label does not, spells a character as a reference or a marker otherwise, it writes the
+/// label as authored, which reads back as the text, as the source of a parsed reference shows.
+#[test]
+fn shortcut_text_is_written_as_its_label() {
+    for (source, expected) in [
+        ("[a*b]\n\n[a*b]: /u\n", "[a*b]\n\n[a*b]: /u\n"),
+        ("[a<b]\n\n[a<b]: /u\n", "[a<b]\n\n[a<b]: /u\n"),
+        ("[a&b]\n\n[a&b]: /u\n", "[a&b]\n\n[a&b]: /u\n"),
+        (
+            "[PR \\#51] x\n\n[PR \\#51]: /u\n",
+            "[PR \\#51] x\n\n[PR \\#51]: /u\n",
+        ),
+        ("[_a_]\n\n[_a_]: /u\n", "[_a_]\n\n[_a_]: /u\n"),
+        (
+            "[RFC&nbsp;9111][]\n\n[RFC&nbsp;9111]: /u\n",
+            "[RFC&nbsp;9111][]\n\n[RFC&nbsp;9111]: /u\n",
+        ),
+        ("![a*b] x\n\n[a*b]: /u\n", "![a*b] x\n\n[a*b]: /u\n"),
+        ("[a*b][] x\n\n[a*b]: /u\n", "[a*b][] x\n\n[a*b]: /u\n"),
+        // Whitespace that the writer's spelling would change is kept.
+        ("[a\n  b]\n\n[a b]: /u\n", "[a\n  b]\n\n[a b]: /u\n"),
+        // The tab that the quote takes part of is written as the spaces the label keeps.
+        ("> [a\n>\tb]\n\n[a b]: /u\n", "> [a\n>   b]\n\n[a b]: /u\n"),
+        // Normalizing unwraps the emphasis in the link's text, as it is in emphasis, which the
+        // label still reads back as, through the image it is in too.
+        ("*[*a*]*\n\n[*a*]: /u\n", "*[*a*]*\n\n[*a*]: /u\n"),
+        (
+            "*![x [*a*]](u)*\n\n[*a*]: /u\n",
+            "*![x [*a*]](u)*\n\n[*a*]: /u\n",
+        ),
+        (
+            "| h |\n| - |\n| [a*b] |\n\n[a*b]: /u\n",
+            "| h |\n| --- |\n| [a*b] |\n\n[a*b]: /u\n",
+        ),
+        // In an ATX heading, which is one line, the code's line ending is written as a space.
+        (
+            "[a*`b\nc`]\n===\n\n[a*`b c`]: /u\n",
+            "# [a*`b c`]\n\n[a*`b c`]: /u\n",
+        ),
+        // Written `[^b]`, the text reads as a footnote call's label before a `:` that starts a
+        // line, as a footnote definition, so the `:` is escaped (#280).
+        (
+            "u\n    [^b]:\n\n[a]: u\n    [^b]: #\n",
+            "u\n[^b]\\:\n\n[a]: u\n    [^b]: #\n",
+        ),
+    ] {
+        let markdown = MarkdownOptions::default();
+        assert_eq!(
+            written(source, &ParseOptions::default(), &markdown),
+            expected
+        );
+        for options in [ParseOptions::gfm(), ParseOptions::commonmark()] {
+            written(source, &options, &markdown);
+        }
+        let unwrap = MarkdownOptions {
+            line_wrapping: LineWrapping::Unwrap,
+            ..MarkdownOptions::default()
+        };
+        written(source, &ParseOptions::default(), &unwrap);
+    }
+}
+
+/// A label holds a code span, an autolink or HTML that it does not close where what follows
+/// it in its source closes none: code after it is delimited with a run of another size, and
+/// text writes its backticks and `>` as character references, so that the rest of the block
+/// closes none either (#211).
+#[test]
+fn shortcut_text_that_leaves_code_or_html_open() {
+    for (source, expected) in [
+        (
+            "[a\\\\`b] ``c`` &#96; d\n\n[a\\\\`b]: /u\n",
+            "[a\\\\`b] ``c`` &#x60; d\n\n[a\\\\`b]: /u\n",
+        ),
+        // Of the sizes the code holds and those it may not take, the first free one.
+        (
+            "[a\\\\`b] ```c``d```\n\n[a\\\\`b]: /u\n",
+            "[a\\\\`b] ```c``d```\n\n[a\\\\`b]: /u\n",
+        ),
+        (
+            "[<!--] -\\-> b\n\n[<!--]: /u\n",
+            "[<!--] --&#x3E; b\n\n[<!--]: /u\n",
+        ),
+        (
+            "[<http://a] b\\>\n\n[<http://a]: /u\n",
+            "[<http://a] b&#x3E;\n\n[<http://a]: /u\n",
+        ),
+        // An autolink or HTML that the label closes, or that a scan of its text ends, leaves
+        // nothing open.
+        (
+            "[<b> *] `c` >\n\n[<b> *]: /u\n",
+            "[<b> *] `c` >\n\n[<b> *]: /u\n",
+        ),
+        // HTML after it that is written as it is closes no comment, and no autolink that a
+        // space ends.
+        ("[<!--] <b>\n\n[<!--]: /u\n", "[<!--] <b>\n\n[<!--]: /u\n"),
+        (
+            "[<!--] x [<!--] <b>\n\n[<!--]: /u\n",
+            "[<!--] x [<!--] <b>\n\n[<!--]: /u\n",
+        ),
+        (
+            "[<http://a] <b>\n\n[<http://a]: /u\n",
+            "[<http://a] <b>\n\n[<http://a]: /u\n",
+        ),
+    ] {
+        assert_eq!(
+            written(
+                source,
+                &ParseOptions::default(),
+                &MarkdownOptions::default()
+            ),
+            expected
+        );
+    }
+}
+
+/// What the writer writes as it is after a label that leaves something open, as another label,
+/// can still close it, and the reference then has no spelling (#211).
+#[test]
+fn shortcut_text_closed_by_a_later_label_is_unwritable() {
+    use base_markdown::stream::{EventKind, Reference, Tag, Text as Value};
+    for (source, label) in [
+        ("[a\\\\`b] [c][d]\n\n[a\\\\`b]: /u\n[d]: /d\n", "d`e"),
+        ("[<http://a][][c][d]\n\n[<http://a]: /u\n[d]: /d\n", "e>"),
+    ] {
+        let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+        let link = document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Link(_))
+                )
+            })
+            .nth(1)
+            .unwrap();
+        document
+            .set_kind(
+                link,
+                EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                    kind: base_markdown::ReferenceKind::Full,
+                    label: Value::from(String::from(label)),
+                })))),
+            )
+            .unwrap();
+        let root = document.root();
+        document
+            .append_child(
+                root,
+                EventKind::Definition {
+                    label: Value::from(String::from(label)),
+                    destination: Value::Literal("/e"),
+                    title: None,
+                },
+            )
+            .unwrap();
+        document.normalize();
+        let error = to_markdown(&document).unwrap_err();
+        assert!(
+            support::round_trip::refuses_reference_text(&document, &error),
+            "{:?}: {}",
+            source,
+            error
+        );
+    }
+}
+
+/// An edit can leave a shortcut or collapsed reference's text without a spelling that is its
+/// label, as `[b]` binds as `b` and `[]` is no link, and the writer then refuses it rather than
+/// write a full reference, which reads back as another tree (#211). An unbound one reads back as
+/// text whatever it is written as, and is written full.
+#[test]
+fn shortcut_whose_text_an_edit_changed_is_unwritable() {
+    use base_markdown::stream::{EventKind, Tag, Text as Value};
+    // The first link, or the first text in one.
+    let first = |document: &Document<String>, text: bool| {
+        let link = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Link(_))
+                )
+            })
+            .unwrap();
+        if text {
+            document.children(link).next().unwrap()
+        } else {
+            link
+        }
+    };
+    for (source, child) in [
+        ("[A]\n\n[A]: /q\n", EventKind::Text(Value::Literal("B"))),
+        ("[X][]\n\n[X]: /r\n", EventKind::Text(Value::Literal("B"))),
+        (
+            "| h |\n| - |\n| [A] |\n\n[A]: /q\n",
+            EventKind::Text(Value::Literal("B")),
+        ),
+        // A label with a backtick and no code, and one whose code an edit gave a run of its
+        // delimiter's size.
+        ("[a`b]\n\n[a`b]: /q\n", EventKind::Text(Value::Literal("B"))),
+        (
+            "[`a`]\n\n[`a`]: /q\n",
+            EventKind::Code {
+                value: Value::Literal("x`y"),
+                language: None,
+            },
+        ),
+        // Written with the code's value, `[`b`]`, it would read back as `b`.
+        (
+            "[`a`]\n\n[`a`]: /q\n",
+            EventKind::Code {
+                value: Value::Literal("b"),
+                language: None,
+            },
+        ),
+    ] {
+        let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+        let text = first(&document, true);
+        document.set_kind(text, child).unwrap();
+        document.normalize();
+        let error = to_markdown(&document).unwrap_err();
+        assert!(support::round_trip::refuses_reference_text(
+            &document, &error
+        ));
+    }
+    // A label with a backtick and no code, after whose text an edit put code.
+    let mut document =
+        Document::parse("[a`b]\n\n[a`b]: /q\n".to_string(), &ParseOptions::default()).unwrap();
+    let link = first(&document, false);
+    document
+        .append_child(
+            link,
+            EventKind::Code {
+                value: Value::Literal("c"),
+                language: None,
+            },
+        )
+        .unwrap();
+    let error = to_markdown(&document).unwrap_err();
+    assert!(support::round_trip::refuses_reference_text(
+        &document, &error
+    ));
+    // A label with code that an edit followed with other text.
+    let mut document = Document::parse(
+        "[`a` x]\n\n[`a` x]: /q\n".to_string(),
+        &ParseOptions::default(),
+    )
+    .unwrap();
+    let link = first(&document, false);
+    let text = document.children(link).nth(1).unwrap();
+    document
+        .set_kind(text, EventKind::Text(Value::Literal(" y")))
+        .unwrap();
+    let error = to_markdown(&document).unwrap_err();
+    assert!(support::round_trip::refuses_reference_text(
+        &document, &error
+    ));
+    // A shortcut reference with no text.
+    let mut document =
+        Document::parse("[a] b\n\n[a]: /u\n".to_string(), &ParseOptions::default()).unwrap();
+    let text = first(&document, true);
+    document.detach(text).unwrap();
+    document.normalize();
+    let error = to_markdown(&document).unwrap_err();
+    assert!(support::round_trip::refuses_reference_text(
+        &document, &error
+    ));
+    // A footnote definition that binds what follows `^` would make `[^b]` a call.
+    let mut document = Document::parse(
+        "[^b] x\n\n[a]: u\n    [^b]: #\n".to_string(),
+        &ParseOptions::default(),
+    )
+    .unwrap();
+    let root = document.root();
+    let footnote = document
+        .append_child(
+            root,
+            EventKind::Start(Tag::FootnoteDefinition {
+                identifier: Value::Literal("B"),
+                label: None,
+            }),
+        )
+        .unwrap();
+    document
+        .append_child(footnote, EventKind::Start(Tag::Paragraph))
+        .unwrap();
+    let error = to_markdown(&document).unwrap_err();
+    assert!(support::round_trip::refuses_reference_text(
+        &document, &error
+    ));
+    // Unbound, it reads back as text.
+    let mut document =
+        Document::parse("[a] b\n\n[a]: /u\n".to_string(), &ParseOptions::default()).unwrap();
+    let definition = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Definition { .. }
+            )
+        })
+        .unwrap();
+    document.detach(definition).unwrap();
+    let text = first(&document, true);
+    document
+        .set_kind(text, EventKind::Text(Value::Literal("c")))
+        .unwrap();
+    assert_eq!(to_markdown(&document).unwrap(), "[c][a] b\n");
+    let link = first(&document, false);
+    assert!(document.destination(link).is_none());
+}
+
+/// Under `LineWrapping::Unwrap`, the label's line endings are written as spaces, as the text's
+/// are, and a reference whose unwrapped text has no spelling that is its label, as where an
+/// encoded line ending becomes a space, is written full, as contract 3.3 allows.
+#[test]
+fn shortcut_text_under_unwrap() {
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    assert_eq!(
+        written(
+            "[a*b\nc]\n\n[a*b c]: /u\n",
+            &ParseOptions::default(),
+            &unwrap
+        ),
+        "[a*b c]\n\n[a*b c]: /u\n"
+    );
+    // A line ending in code is part of it.
+    assert_eq!(
+        written(
+            "[`a\nb` *]\n\n[`a b` *]: /u\n",
+            &ParseOptions::default(),
+            &unwrap
+        ),
+        "[`a b` *]\n\n[`a b` *]: /u\n"
+    );
+    // A hard break stays.
+    assert_eq!(
+        written(
+            "[a*  \nb][]\n\n[a* b]: /u\n",
+            &ParseOptions::default(),
+            &unwrap
+        ),
+        "[a*  \nb][]\n\n[a* b]: /u\n"
+    );
+    for (source, expected) in [
+        (
+            "[a&#xA;b]\n\n[a&#xA;b]: /u\n",
+            "[a b][a&#xA;b]\n\n[a&#xA;b]: /u\n",
+        ),
+        // In an ATX heading, the label's line ending is written as a space.
+        (
+            "[a\nb&#xA;]\n===\n\n[a\nb&#xA;]: /u\n",
+            "# [a b ][a b&#xA;]\n\n[a\nb&#xA;]: /u\n",
+        ),
+    ] {
+        let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+        document.normalize();
+        assert_eq!(
+            to_markdown_with_options(&document, &unwrap).unwrap(),
+            expected
+        );
+    }
+}
+
+/// Under `LineWrapping::Unwrap`, a spelling reads back as the text as the writer writes it: each
+/// text value unwrapped on its own, and each soft break a space, so spaces before a soft break
+/// stay. And a reference is written full only where unwrapping is what took its spelling, as the
+/// label spells the text as it is; one whose text an edit left without a spelling either way is
+/// refused, as under `LineWrapping::Preserve` (#211).
+#[test]
+fn shortcut_text_under_unwrap_is_the_text_as_written() {
+    use base_markdown::stream::{EventKind, Tag};
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    let options = ParseOptions::default();
+    // The text `a ` before the soft break is `a  b` unwrapped, which the label reads back as.
+    assert_eq!(
+        written("[a&#x20;\nb]\n\n[a&#x20; b]: /u\n", &options, &unwrap),
+        "[a&#x20; b]\n\n[a&#x20; b]: /u\n"
+    );
+    // What unwrapping joins on the line after a hard break, `+ b`, would start a list there, so
+    // that line is indented.
+    assert_eq!(
+        written("[a\\\n+\nb]\n\n[a\\\n+\nb]: /u\n", &options, &unwrap),
+        "[a\\\n    + b]\n\n[a\\\n    +\nb]: /u\n"
+    );
+    // A line ending after a tab and spaces is a soft break, which an ATX heading writes as a space.
+    assert_eq!(
+        written("[x\t  \n][]\n===\n\n[x\t  \n]: /u\n", &options, &unwrap),
+        "# [x ][]\n\n[x\t  \n]: /u\n"
+    );
+    // The first link's first text, edited to `value`, or its children, to `markdown`.
+    let edited = |source: &str, value: Option<&str>, markdown: &str| {
+        let mut document = Document::parse(source.to_string(), &options).unwrap();
+        let link = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Link(_))
+                )
+            })
+            .unwrap();
+        if let Some(value) = value {
+            let text = document.children(link).next().unwrap();
+            *document.text_mut(text).unwrap() = value.to_string();
+        } else {
+            let children: Vec<_> = document.children(link).collect();
+            for child in children {
+                document.detach(child).unwrap();
+            }
+            document.parse_children(link, markdown).unwrap();
+        }
+        document.normalize();
+        document
+    };
+    // `x  `, a soft break and `a` are `x   a` unwrapped, which its own spelling is a spelling of
+    // `x a`, while the label reads back as `x a`.
+    let document = edited("[x\na]\n\n[x a]: /u\n", Some("x  "), "");
+    let output = to_markdown_with_options(&document, &unwrap).unwrap();
+    assert_eq!(output, "[x   a]\n\n[x a]: /u\n");
+    let mut reparsed = Document::parse(output, &options).unwrap();
+    reparsed.normalize();
+    assert_eq!(
+        canonical(&reparsed),
+        canonical(&support::round_trip::unwrapped(&document))
+    );
+    let error = to_markdown(&document).unwrap_err();
+    assert!(support::round_trip::refuses_reference_text(
+        &document, &error
+    ));
+    // No spelling with or without unwrapping.
+    for (source, markdown) in [
+        ("[a]\n\n[a]: /x\n", "a\n \t b"),
+        ("[a b]\n\n[a b]: /u\n", "a\nc"),
+    ] {
+        let document = edited(source, None, markdown);
+        for options in [&unwrap, &MarkdownOptions::default()] {
+            let error = to_markdown_with_options(&document, options).unwrap_err();
+            assert!(
+                support::round_trip::refuses_reference_text(&document, &error),
+                "{:?}",
+                markdown
+            );
+        }
+    }
+}
+
+/// Code after a label that leaves a long backtick run open is delimited by the smallest size that
+/// neither it nor the label holds a run of, which is no longer than the delimiter it has in its
+/// source, so writing it does not grow it by the label's run, as taking a size above every
+/// label's would, here about 180 times (#211).
+#[test]
+fn code_after_a_long_open_run_keeps_its_size() {
+    let label = format!("a*`x{}b", "`".repeat(990));
+    let source = format!(
+        "[{label}] {}\n\n[{label}]: /u\n",
+        " ```a``b```".repeat(200),
+        label = label
+    );
+    let output = written(
+        &source,
+        &ParseOptions::default(),
+        &MarkdownOptions::default(),
+    );
+    assert!(output.contains(" ```a``b```"), "{:?}", &output[..1100]);
+    assert!(
+        output.len() <= source.len() + 16,
+        "{} {}",
+        output.len(),
+        source.len()
+    );
+}
+
+/// A label that leaves HTML or an autolink open is checked against the rest of its block only
+/// for the backtick runs that it leaves open too, not those it closes itself as code, so a code
+/// span after it may hold one of their size (#211).
+#[test]
+fn shortcut_text_that_closes_its_own_code() {
+    for source in [
+        "[<x y=\" `a`] `` b`c ``\n\n[<x y=\" `a`]: /u\n",
+        "> *a [|` `Σ_<!--] b*?> [\t\\]`` a`b ``]\n\n[|` `Σ_<!--]: /u\n",
+        "![l [\\#<x y=\"<b>``x`` ][] m](/i) <http://q.r> [k:`v`&#96;`` a`b ``]\n\n[\\#<x y=\"<b>``x`` ]: /u\n[w]: /w\n",
+        // A run in HTML in the label is no code delimiter, so the one after it is left open.
+        "[<b title=\"`\">x`y] z\n\n[<b title=\"`\">x`y]: /u\n",
+        // Nor is one in an autolink.
+        "[<http://a.b/`> c`d] z\n\n[<http://a.b/`> c`d]: /u\n",
+    ] {
+        for options in [ParseOptions::default(), ParseOptions::gfm()] {
+            written(source, &options, &MarkdownOptions::default());
+        }
+    }
+    // That run is left open, so a code span after it is delimited apart from it.
+    assert_eq!(
+        written(
+            "[<b title=\"`\">x`y] `` z ``\n\n[<b title=\"`\">x`y]: /u\n",
+            &ParseOptions::default(),
+            &MarkdownOptions::default()
+        ),
+        "[<b title=\"`\">x`y] ``z``\n\n[<b title=\"`\">x`y]: /u\n"
+    );
+    // Code that an edit gives a run of its size has no delimiter that keeps the run open.
+    let mut document = Document::parse(
+        "[<b title=\"`\">x`y] ``z``\n\n[<b title=\"`\">x`y]: /u\n",
+        &ParseOptions::default(),
+    )
+    .unwrap();
+    let code = document
+        .descendants(document.root())
+        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Code { .. }))
+        .unwrap();
+    document
+        .set_kind(
+            code,
+            EventKind::Code {
+                value: EventText::Literal("a`b"),
+                language: None,
+            },
+        )
+        .unwrap();
+    document.normalize();
+    let error = to_markdown(&document).unwrap_err();
+    assert!(support::round_trip::refuses_reference_text(
+        &document, &error
+    ));
+}
+
+/// An edit that leaves the text a spelling of the label once normalized keeps the reference
+/// writable: the writer's own spelling where only case or whitespace differs, and the label with
+/// its code written from the text's where only the code's whitespace differs (#211).
+#[test]
+fn shortcut_whose_text_an_edit_respelled_keeps_its_kind() {
+    use base_markdown::stream::{EventKind, Tag, Text as Value};
+    for (source, value, expected) in [
+        (
+            "[a]\n\n[a]: /u\n",
+            EventKind::Text(Value::Literal("A")),
+            "[A]\n\n[a]: /u\n",
+        ),
+        (
+            "[`` `a ``]\n\n[`` `a ``]: /u\n",
+            EventKind::Code {
+                value: Value::Literal("`a "),
+                language: None,
+            },
+            "[`` `a  ``]\n\n[`` `a ``]: /u\n",
+        ),
+        (
+            "| h |\n| - |\n| [`a\\|b c`] |\n\n[`a\\|b c`]: /u\n",
+            EventKind::Code {
+                value: Value::Literal("a|b  c"),
+                language: None,
+            },
+            "| h |\n| --- |\n| [`a\\|b  c`] |\n\n[`a\\|b c`]: /u\n",
+        ),
+    ] {
+        let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+        let link = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Link(_))
+                )
+            })
+            .unwrap();
+        let child = document.children(link).next().unwrap();
+        document.set_kind(child, value).unwrap();
+        assert_round_trip(document, &ParseOptions::default(), expected);
+    }
 }
