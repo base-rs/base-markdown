@@ -4,11 +4,14 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{message, to_html_with_options, CompileOptions, Options, ParseOptions};
+use base_markdown::{
+    message, to_html_with_options, CompileOptions, Document, MarkdownOptions, Options, ParseOptions,
+};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{Link, Node, Paragraph, Root, Text};
+use support::round_trip::{round_trip, Outcome};
 
 #[test]
 fn autolink() -> Result<(), message::Message> {
@@ -402,4 +405,65 @@ fn autolink() -> Result<(), message::Message> {
     );
 
     Ok(())
+}
+
+/// NUL is read as U+FFFD (`CommonMark` §2.3), which a URL may hold, so an angle autolink with NUL
+/// is the autolink it would be with U+FFFD, as in cmark-gfm, and does not fall back to a literal
+/// that takes in the `>` (#261). The expected HTML is cmark-gfm's without extensions, but for the
+/// phone scheme, whose targets deliberately hold only `+`, digits, `-`, `.`, `(` and `)`; with GFM,
+/// each input reads as it would with U+FFFD.
+#[test]
+fn autolink_nul() {
+    let cases = [
+        (
+            "<http://a\0b>",
+            "<p><a href=\"http://a%EF%BF%BDb\">http://a\u{fffd}b</a></p>",
+        ),
+        (
+            "<http://\0>",
+            "<p><a href=\"http://%EF%BF%BD\">http://\u{fffd}</a></p>",
+        ),
+        (
+            "<http://a\0>x",
+            "<p><a href=\"http://a%EF%BF%BD\">http://a\u{fffd}</a>x</p>",
+        ),
+        (
+            "<mailto:a@b.c?\0>",
+            "<p><a href=\"mailto:a@b.c?%EF%BF%BD\">mailto:a@b.c?\u{fffd}</a></p>",
+        ),
+        (
+            "x <http://a\0b> y",
+            "<p>x <a href=\"http://a%EF%BF%BDb\">http://a\u{fffd}b</a> y</p>",
+        ),
+        // Where U+FFFD is not allowed, neither is NUL.
+        ("<a\0@b.c>", "<p>&lt;a\u{fffd}@b.c&gt;</p>"),
+        ("<a@b.c\0>", "<p>&lt;a@b.c\u{fffd}&gt;</p>"),
+        ("<tel:+1\0>", "<p>&lt;tel:+1\u{fffd}&gt;</p>"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(
+            to_html_with_options(input, &Options::commonmark()),
+            expected,
+            "{input:?} reads as with U+FFFD"
+        );
+        assert_eq!(
+            to_html_with_options(input, &Options::gfm()),
+            to_html_with_options(&input.replace('\0', "\u{fffd}"), &Options::gfm()),
+            "{input:?} reads as with U+FFFD"
+        );
+        assert_eq!(
+            to_html_with_options(input, &Options::default()),
+            to_html_with_options(input, &Options::gfm()),
+            "{input:?} reads the same by default"
+        );
+        let document = Document::parse(input, &ParseOptions::default()).unwrap();
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?} round trips",
+            input
+        );
+    }
 }

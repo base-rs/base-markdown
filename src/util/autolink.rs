@@ -94,7 +94,11 @@ impl Autolink {
             Slashes(0) if byte == b'/' => Slashes(1),
             Slashes(_) if byte == b'/' => Target,
             Open | Local | Domain(..) | Slashes(_) | Phone(_) => return None,
-            Target | Url if byte <= b' ' || matches!(byte, b'<' | 0x7f) => return None,
+            // NUL is U+FFFD by the time the link is read (`CommonMark` §2.3), so it counts as
+            // that character, which a URL may hold, and not as a control.
+            Target | Url if (byte != 0 && byte <= b' ') || matches!(byte, b'<' | 0x7f) => {
+                return None
+            }
             Target if matches!(byte, b'/' | b'?' | b'#' | b'>') => return None,
             Target | Url => Url,
         };
