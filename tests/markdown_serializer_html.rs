@@ -1060,15 +1060,21 @@ fn a_block_whose_first_line_starts_an_html_block_is_written_only_after_a_definit
     ]))
     .unwrap();
     assert_eq!(written, "<b>x\n");
-    // A copy that normalizing removes leaves such a paragraph first in its container, where it
-    // has no spelling.
-    for source in [
-        "[x]: /1\n\n- [x]: /2\n      <div>\n",
-        "> [x]: /1\n\n> [x]: /2\n> <b>\n",
+    // Normalizing keeps a copy that such a paragraph continues, a carrier, which removed would
+    // leave it first in its container, where it has no spelling, so it is written after the copy.
+    for (source, written) in [
+        (
+            "[x]: /1\n\n- [x]: /2\n      <div>\n",
+            "[x]: /1\n\n- [x]: /2\n      <div>\n",
+        ),
+        (
+            "> [x]: /1\n\n> [x]: /2\n> <b>\n",
+            "> [x]: /1\n\n> [x]: /2\n>     <b>\n",
+        ),
     ] {
         let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
         document.normalize();
-        assert!(unwritable(&document), "{:?}", source);
+        assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
     }
     // After a definition, it continues the definition's paragraph, indented.
     for (source, written) in [

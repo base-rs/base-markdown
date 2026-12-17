@@ -4288,9 +4288,299 @@ fn gap_issue_157() {
 }
 
 #[test]
-#[ignore = "#193: normalizing removes the copy that a paragraph starting with block HTML continues"]
 fn gap_issue_193() {
     assert_round_trips("[x]: /1\n\n- [x]: /2\n      <div>\n");
+}
+
+/// A copy that a paragraph or heading continues whose first line would start an HTML block is a
+/// carrier, as that block can be written only as the copy's continuation line, indented, so
+/// parsed documents of that shape round trip, with their HTML (3.1, rule 1; #193). A complete tag
+/// with more after it on its line starts no HTML block, nor one that a soft break follows, which
+/// the writer writes `&#xA;` whatever its options, so its copy goes.
+#[test]
+fn clause_3_1_a_copy_continued_by_a_line_that_would_start_html_is_a_carrier() {
+    // Each source, and the definitions left once it is normalized: the binding, and the carrier
+    // where there is one.
+    for (source, left) in [
+        ("[x]: /1\n\n- [x]: /2\n      <div>\n", 2),
+        ("> [x]: /1\n\n> [x]: /2\n> <b>\n", 2),
+        ("[x]: /1\n\n- [x]: /2\n      <!-- c -->\n", 2),
+        ("> [x]: /1\n\n> [x]: /2\n> <b>\n> c\n", 1),
+        ("[x]: /1\n\n- [x]: /2\n      <b>\n      c\n", 1),
+        ("[x]: /1\n\n[x]: /2\n<b>\nc\n", 1),
+        ("> [x]: /1\n\n> [x]: /2\n> <b>\n> c\n> ===\n", 1),
+        // Only the copy right before the paragraph carries it.
+        ("> [x]: /1\n\n> [x]: /2\n> [x]: /3\n> <b>\n", 2),
+        ("> [x]: /1\n\n> [x]: /2\n> <b>c</b> d\n", 1),
+        ("> [x]: /1\n\n> [x]: /2\n> c <b>\n", 1),
+    ] {
+        let parsed = parse(source);
+        let mut document = parsed.clone();
+        document.normalize();
+        assert!(document.is_normalized(), "{:?}", source);
+        assert_eq!(all(&document, is_definition).len(), left, "{:?}", source);
+        assert_eq!(html(&document), html(&parsed), "{:?}", source);
+        assert_round_trips(source);
+        // Which copies stay does not depend on the writer's options, so unwrapping lines, which
+        // writes a soft break as a space, reads back as the same normalized document.
+        assert_round_trips_with(
+            source,
+            &MarkdownOptions {
+                line_wrapping: LineWrapping::Unwrap,
+                ..MarkdownOptions::default()
+            },
+        );
+    }
+}
+
+/// Whether a copy carries a block is decided on the block's normalized shape: what `normalize`
+/// joins and removes before or after inline HTML at its start, or whitespace that keeps a tag
+/// from being alone on its line, decides it as in the parsed shape it gives (#193).
+#[test]
+fn clause_3_1_a_carrier_is_decided_on_the_normalized_shape() {
+    use base_markdown::stream::Text as Value;
+    let html = |value: &'static str| EventKind::Html {
+        value: Value::Literal(value),
+        block: false,
+    };
+    let text = |value: &'static str| EventKind::Text(Value::Literal(value));
+    let code = || EventKind::Code {
+        value: Value::Literal(""),
+        language: None,
+    };
+    for (children, kept) in [
+        (vec![html("<b>"), text(" "), text("x")], false),
+        (vec![html("<b>"), text(" "), EventKind::HardBreak], false),
+        (
+            vec![EventKind::SoftBreak(Value::Literal("\n")), html("<div>")],
+            true,
+        ),
+        (vec![code(), html("<div>")], true),
+        (vec![html(""), html("<div>")], true),
+        (vec![EventKind::Start(Tag::Emphasis), html("<div>")], true),
+        (vec![html("<b>"), code()], true),
+        (vec![html("<b>"), EventKind::Start(Tag::Emphasis)], true),
+    ] {
+        for source in ["[x]: /1\n\n[x]: /2\nq\n", "> [x]: /1\n\n> [x]: /2\n> q\n"] {
+            let mut document =
+                Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+            let paragraph = all(&document, |kind| {
+                matches!(kind, EventKind::Start(Tag::Paragraph))
+            })
+            .pop()
+            .unwrap();
+            let q = document.children(paragraph).next().unwrap();
+            for child in &children {
+                let id = document.append_child(paragraph, child.clone()).unwrap();
+                document.attach(paragraph, id, Some(q)).unwrap();
+            }
+            document.detach(q).unwrap();
+            document.normalize();
+            let context = format!("{:?} {:?}", children, source);
+            assert!(document.is_normalized(), "{}", context);
+            assert_eq!(
+                all(&document, is_definition).len(),
+                if kept { 2 } else { 1 },
+                "{}",
+                context
+            );
+            let mut again = document.clone();
+            again.normalize();
+            assert_eq!(
+                to_markdown(&again).unwrap(),
+                to_markdown(&document).unwrap(),
+                "{}",
+                context
+            );
+            assert!(
+                matches!(
+                    round_trip(document, &MarkdownOptions::default(), false),
+                    Outcome::Pass
+                ),
+                "{}",
+                context
+            );
+        }
+    }
+    // A copy is kept only for a block that still starts an HTML block once the rules for tight
+    // items have run without it: after a paragraph, the block is joined to it, so the copy goes
+    // and the list stays tight, as where no copy might carry anything; after a list, the block
+    // stays a paragraph that starts an HTML block, so the copy stays.
+    for (source, carried, list) in [
+        ("[x]: /1\n\n- [x]: /2\n  q\n", false, false),
+        ("[x]: /1\n\n- [x]: /2\n  <b> x\n", false, false),
+        ("[x]: /1\n\n- [x]: /2\n      <div>\n", false, false),
+        ("[x]: /1\n\n- [x]: /2\n      <div>\n", true, true),
+        ("[x]: /1\n\n- [x]: /2\n      <!-- c -->\n", true, true),
+    ] {
+        let mut document = parse(source);
+        let item = all(&document, is_item)[0];
+        let copy = document.children(item).next().unwrap();
+        let before = if list {
+            let list = document
+                .append_child(
+                    item,
+                    EventKind::Start(Tag::List {
+                        start: None,
+                        tight: true,
+                    }),
+                )
+                .unwrap();
+            let inner = document
+                .append_child(list, EventKind::Start(Tag::Item { checked: None }))
+                .unwrap();
+            let p = document
+                .append_child(inner, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            document
+                .append_child(p, EventKind::Text(Text::Literal("i")))
+                .unwrap();
+            list
+        } else {
+            let p = document
+                .append_child(item, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            document
+                .append_child(p, EventKind::Text(Text::Literal("p")))
+                .unwrap();
+            p
+        };
+        document.attach(item, before, Some(copy)).unwrap();
+        document.normalize();
+        assert!(document.is_normalized(), "{:?}", source);
+        let list = all(&document, is_list)[0];
+        assert!(
+            carried
+                || matches!(
+                    document.node(list).unwrap().kind,
+                    EventKind::Start(Tag::List { tight: true, .. })
+                ),
+            "{:?}",
+            source
+        );
+        assert_eq!(
+            all(&document, is_definition).len(),
+            if carried { 2 } else { 1 },
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
+    // A heading written ATX needs no carrier.
+    let mut document = parse("[x]: /1\n\n[x]: /2\n<b>\n===\n");
+    document.normalize();
+    assert_eq!(all(&document, is_definition).len(), 1);
+    // An empty paragraph carries nothing, so its copy makes the tree not normalized.
+    let mut document = parse("[x]: /1\n\n[x]: /2\nq\n");
+    let q = all(&document, |kind| matches!(kind, EventKind::Text(_)))
+        .pop()
+        .unwrap();
+    document.detach(q).unwrap();
+    assert!(!document.is_normalized());
+}
+
+/// A heading has no carrier: one that has to be written setext and whose first line would start
+/// an HTML block, which only an edit gives, is written ATX under `LineWrapping::Unwrap`, which
+/// needs none, so its copy goes whatever the writer's options. The default writer then writes it
+/// as the continuation line of the binding where it follows one, and otherwise refuses it (3.3;
+/// #193).
+#[test]
+fn clause_3_1_a_heading_has_no_carrier() {
+    for (source, writable) in [
+        ("[x]: /1\n\n[x]: /2\nq\nx\n===\n", true),
+        ("[x]: /1\n\n- [x]: /2\n  q\n  x\n  ---\n", false),
+    ] {
+        let mut document = parse(source);
+        let heading = find(&document, |kind| {
+            matches!(kind, EventKind::Start(Tag::Heading(_)))
+        });
+        let q = document.children(heading).next().unwrap();
+        let html = document
+            .append_child(
+                heading,
+                EventKind::Html {
+                    value: Text::Literal("<div>"),
+                    block: false,
+                },
+            )
+            .unwrap();
+        document.attach(heading, html, Some(q)).unwrap();
+        document.detach(q).unwrap();
+        document.normalize();
+        assert!(document.is_normalized(), "{:?}", source);
+        assert_eq!(all(&document, is_definition).len(), 1, "{:?}", source);
+        let unwrap = MarkdownOptions {
+            line_wrapping: LineWrapping::Unwrap,
+            ..MarkdownOptions::default()
+        };
+        assert!(
+            matches!(round_trip(document.clone(), &unwrap, false), Outcome::Pass),
+            "{:?}",
+            source
+        );
+        let outcome = round_trip(document, &MarkdownOptions::default(), false);
+        assert!(
+            if writable {
+                matches!(outcome, Outcome::Pass)
+            } else {
+                matches!(outcome, Outcome::Unwritable(_))
+            },
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// Every parsed document of a copy continued by a line that could start an HTML block round
+/// trips once normalized, in any container, after one or two copies, indented or not, before a
+/// line, a setext underline or nothing (#193).
+#[test]
+fn clause_3_3_copies_continued_by_html_round_trip() {
+    let lines = [
+        "<div>",
+        "<!-- c -->",
+        "<?p?>",
+        "<!X y>",
+        "<![CDATA[x]]>",
+        "<script>",
+        "<pre>",
+        "<b>",
+        "</b>",
+        "<b a=\"1\">",
+        "<x:y>",
+        "<div>x",
+        "<b>x",
+        "<b>\\",
+        "<b>  ",
+        "<b> c",
+        "<span>x</span> y",
+    ];
+    for (first, rest) in [("", ""), ("> ", "> "), ("- ", "  "), ("> - ", ">   ")] {
+        for copies in [1, 2] {
+            for indent in ["", "    "] {
+                for line in lines {
+                    for after in ["", "c\n", "===\n", "---\n"] {
+                        let mut source = format!("[x]: /1\n\n{}[x]: /2\n", first);
+                        if copies == 2 {
+                            source += &format!("{}[x]: /3\n", rest);
+                        }
+                        source += &format!("{}{}{}\n", rest, indent, line);
+                        if !after.is_empty() {
+                            source += &format!("{}{}{}", rest, indent, after);
+                        }
+                        assert_round_trips(&source);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]

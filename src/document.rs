@@ -2935,6 +2935,18 @@ fn empty_item(nodes: &[Node], node: &Node) -> bool {
     blocks(nodes, node.first_child).next().is_none()
 }
 
+// How `normalize` decides whether a copy carries a block whose first line would start an HTML
+// block, which is known only once that block has its final shape (#193).
+#[derive(Clone, Copy)]
+enum Carry<'a> {
+    // Each that a paragraph follows might, before the trial decides.
+    Might,
+    // From the block's shape, which is final in a normalized tree.
+    Exact,
+    // Those that the trial found, or none in the trial.
+    Decided(&'a BTreeSet<NodeId>),
+}
+
 // Whether `id` is a paragraph that renders without `<p>`, as its parent is an item of a tight
 // list, which the renderer finds the same way.
 // Whether `kind` may follow the block before it, if any, which `previous` finds, under `options`: a link
@@ -3882,18 +3894,79 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// Children that meet where a node was removed, moved, unwrapped or merged are normalized in turn, so text, code or attention on either side is joined or merged too. A separator sits between blocks, where it stays and is skipped when looking for an adjacent child. A paragraph with no children left, such as one of breaks alone, cannot be written, so it is removed with one separator beside it, the one after it if there is one, as the blocks around it render the same without it. Inline HTML without a value writes nothing, and inline code without one could be written only as a run of backticks, which is not code, so each is removed, before anything above, and what was on either side meets: text joins, attention merges, and attention or a paragraph it leaves empty is removed, so a link reference after it starts its paragraph and is escaped as such, `[r]\: /u` rather than `[r]: /u`, which reads back as a definition. An HTML block is never empty or blank, as its value is one block construct ([`EventKind::Html`]). A list without items, not counting separators, is written as nothing, or as a lone `-` where it is the only block of an item, so it is removed with one separator beside it, like an empty paragraph, and also before anything above, so the rules below see the items they leave empty: an item of `p` and a list whose only item holds a list without items is written `- p`, where `- p\n  -` read back as a heading. The parser produces none of these. A loose list whose only item is left with fewer than two blocks, not counting separators, nor a definition whose label would read as a footnote definition's after another definition, which is written as that one's continuation line (#281), cannot be written loose, as no blank line can be written between its items or its item's blocks, so it is made tight, which changes only how that item's paragraph renders; a lone item with two blocks or more is written with a blank line between them instead, and a list with other items is written with blank lines between them. An empty item cannot interrupt a paragraph, and a `-` alone under one is a setext underline, so in an item of a tight list, where no blank line can come between them, a list directly after a paragraph or a link reference definition, which is read from the front of a paragraph, not counting separators, cannot start with an empty item, one with no blocks once its empty paragraphs are removed: such a list's leading empty items are removed, as each next one becomes the first, so items of `p` and a list of an empty item and `a` are written `- p\n  - a`, where `- p\n  -` read back as a heading. Later empty items stay. A list left with no item is removed with one separator beside it, the one after it if there is one, and a list after it then follows the paragraph in turn. Only an ordered list that starts at 1 can interrupt a paragraph, so in an item of a tight list, an ordered list directly after a paragraph or link reference definition, not counting separators, that starts at another number, including one whose leading empty items were removed, is made to start at 1: `- p\n  3. a` reads back as text, so it is written `- p\n  1. a`. Its items and text stay; only its numbering changes. In an item of a tight list, two paragraphs in a row, not counting separators, cannot be written either, as the blank line between them would make the list loose, so once the rules above have run, each run of them is joined into its first paragraph, with a soft break between each, and the separators between them are removed: a tight list has no `<p>`, so this renders almost the same, and items of `a` and `b` are written `- a\n  b`. Some blocks in a row in an item of a tight list can be written apart only with a blank line between them, which makes the list loose, and the serializer decides which with the same rule: two block quotes or two tables, which would otherwise read back as one; a link reference definition, a heading that only a setext heading can write, as it holds a soft or hard break, or an HTML block of kind 7, after a paragraph, which none of them can interrupt, and an HTML block of kind 7 after a link reference definition, for the same reason, and a paragraph, link reference definition or such a heading after a table, whose rows it would be read as, unless the parser ends the table after its last row, as it does once its rows lack more than 16,384 cells of its columns, which is how the parser gives one there, and a definition hoisted out of a copy can be one anywhere; any block after an HTML block of kind 6 or 7, which ends only at a blank line, as it would take the block as more of its lines, so `- <div>\n  a` reads back as one HTML block; and a paragraph, table, link reference definition or such a heading after a list or footnote definition that ends in a paragraph or link reference definition, through the last blocks of any containers in it, which would otherwise continue it lazily, or after a block quote whose last block is such a list or definition, where the line of `>` that would end the quote's paragraph is a blank line in that list or definition. Such a list is made loose, with the paragraphs of all its items, and its paragraphs in a row are then left apart. Any other heading there is written as an ATX heading, which interrupts a paragraph and ends the containers around it, with a line ending in its text written as `&#xA;`, so it leaves the list tight, as a parsed heading there always does; the serializer's options are not known here, so a heading with a soft break makes the list loose even when unwrapping would write it as a space. A block after a list that does not end in a paragraph or definition, such as one whose last item is empty or a heading, is written on the next line, a table after a paragraph or link reference definition is written on the next line, its head row escaped where it would read as a delimiter row, and a block after a block quote that ends in a paragraph in any other way is written after a line of `>`, so these stay in a tight list. A task item's checkbox is written before its first block other than separators, which the parser reads only as a paragraph, as the GFM spec does, with the spaces and tabs after it, which are the marker's syntax, not text of the paragraph: the parser keeps none of them, and the serializer writes one space, so a built text that starts with a space or tab after it is written encoded. A checkbox with nothing after it is an empty task, which the parser reads where the marker ends its paragraph, so when that paragraph is only breaks, the breaks are removed as above and the paragraph is kept, the only empty paragraph that is: an item of a checkbox alone, or of a checkbox and a hard break, is written `- [ ]`. Attention holding only whitespace and breaks has none left by then, as they move out of it. Anything else after the checkbox keeps it, whitespace text too, which the serializer encodes, so a checkbox and text ` ` is written `- [ ] &#x20;`, and only trailing breaks are removed. Once the rules above have run, a task item whose first block other than separators is not a paragraph, such as one that starts with a definition, stops being a task item. No value is rewritten but as follows, as each already has the form the parser stores, so no character of one changes ([`EventKind`]). The parser stores the last line of a closed fence with its line ending, so a code block value that is not empty and has no final line ending gets LF added: `a` becomes `a\n`. An empty value stays, as `` ```\n``` `` reads back as one. An HTML block of kinds 1–5 whose last line does not hold its end condition takes every line after it in its container, blank or not, until one does, so one that a block follows in its container, not counting separators, which only an edit gives, gets a line of its end condition added, before the rules for tight items run, so that it ends where it did: `<pre>` becomes `<pre>\n</pre>`, with the name of the tag that opens it, and a comment, processing instruction, declaration or CDATA section gets `-->`, `?>`, `>` or `]]>` (#191). So does an HTML block of kind 6 or 7 that ends in a block of kinds 1–5 that continues it under [`ParseOptions::html_block_blank_lines`](crate::ParseOptions::html_block_blank_lines) and that its last line does not close, with the end condition of that block. The last node of the document, attached, keeps a value without a final line ending, as the parser stores one for an unclosed fence or indented code that ends the source without a line ending, such as `` ```\na ``, so normalizing a parsed document leaves it as it is. A label of a link, image, definition or footnote call is written as it is, so it is given the shape that reads back wherever it is written with the default parse options: a line of it after the first that would start a block there, such as `# b`, `> b`, a fence, a list item or an HTML block, which an edit can put in the label, or whose leading tabs would start one at some columns and not at others, or that could be a table's delimiter row under whatever line is written before it, has its leading whitespace written as four spaces, which starts none. An ATX heading or table cell cannot hold a line ending, so in a label there each run of whitespace that holds one becomes one space. A link or image whose label is longer than a full reference's can be, 1,000 bytes as the parser counts them, cannot be written as a reference, so it becomes a resource, with the destination and title of the definition it is bound to, which renders the same: only a shortcut or collapsed reference's can be, as a label is no longer on one line. Other lines are left as they are, so a parsed label changes only where one of these holds, such as a line `|-|` under a head of another number of cells, which a head of the right number, written before the label, would make a table. Nothing else changes: text keeps its value, as whitespace that moves out of attention is split off whole and keeps its characters, and the serializer encodes whitespace at the edges of a block, which the parser would otherwise trim. Detached subtrees are normalized too, though the root of a detached subtree is never removed or unwrapped, and a detached root that is attention keeps whitespace at its own edges.
     ///
-    /// A reference is a name, and leads where the first definition of its label in document order does, so being normalized is a property of the whole document, not of each node: removing or relabelling a definition anywhere can leave references elsewhere unbound. A reference that no link reference definition in its tree binds, the document for an attached node and its own detached subtree for a detached one, reads back as text, so before anything above it becomes that text: the reference keeps its ID, as text of its opening bracket, `[`, or `![` for an image, followed by its children and then new text of `]`, `][]` or `][` with its label and `]` after, for a shortcut, collapsed or full reference, with the label's character escapes and references decoded and each run of whitespace in it that holds a line ending written as one space, as the text around it is then normalized with it. A footnote call that no footnote definition in its tree binds becomes text of `[^`, its label, or its identifier without one, decoded the same way, and `]`, with its ID. The root of a detached subtree stays, like any other node there. So `[b][x]` without a definition of `x` becomes text `[b][x]`, which the serializer writes `\[b]\[x]`. A tree may hold copies of a binding, later definitions or footnote definitions of a label or identifier, which a parsed, built or loaded document may have and no edit adds; they bind nothing and render nothing, so each is removed, before anything above, and each tree then defines each label once, but for a carrier: a copy of a link reference definition whose next block, not counting separators, is a link reference definition whose label starts with `^` and would read as a footnote definition's under the document's options, unless that one is a copy that goes too, stays, as that definition can be written only as a continuation line of the definition before it; and, under [`ParseOptions::html_block_blank_lines`](crate::ParseOptions::html_block_blank_lines), so does the first copy of a run of copies, not counting separators, between an HTML block of kind 6 or 7 and another in its container, as without it the first would continue over the blank line to the second, which then has no spelling. Each place a copy leaves, or a definition hoisted out of one fills, is given the separators the parser puts there between the blocks then beside it, or at the end of the document, so that the output reads back as the tree, unless those already there could not be the parser's, as an edit leaves them; and an item above it keeps the spread it had, which is otherwise read from the source between its blocks, where the copy's lines would count as blank. A footnote definition binds its identifier when it is the first to end, so of one nested in another of its identifier, the nested one binds and the other is the copy. A definition or footnote definition in a footnote definition that is a copy, which is not a copy itself, binds its own label, so it takes the place of the copy, where it stays in document order, with what it holds, the copies in which go in turn. Everything else a copy holds goes with it, as removed nodes do. This is one pass from the root in document order, so the result depends on the tree alone, and it takes time linear in the copies, the containers above them and their children, and what the copies hold, however deeply copies nest in copies. The root of a detached subtree is never a copy, as it comes first in its tree, so a footnote definition detached from a copy of itself stays and loses the copy it holds. The HTML stays the same but for the four exceptions of [section 3.4 of the contract](crate::contract), such as a loose list made tight; the renderer counts no footnote call in a copy, so removing one that holds calls changes no footnote number (#225).
+    /// A reference is a name, and leads where the first definition of its label in document order does, so being normalized is a property of the whole document, not of each node: removing or relabelling a definition anywhere can leave references elsewhere unbound. A reference that no link reference definition in its tree binds, the document for an attached node and its own detached subtree for a detached one, reads back as text, so before anything above it becomes that text: the reference keeps its ID, as text of its opening bracket, `[`, or `![` for an image, followed by its children and then new text of `]`, `][]` or `][` with its label and `]` after, for a shortcut, collapsed or full reference, with the label's character escapes and references decoded and each run of whitespace in it that holds a line ending written as one space, as the text around it is then normalized with it. A footnote call that no footnote definition in its tree binds becomes text of `[^`, its label, or its identifier without one, decoded the same way, and `]`, with its ID. The root of a detached subtree stays, like any other node there. So `[b][x]` without a definition of `x` becomes text `[b][x]`, which the serializer writes `\[b]\[x]`. A tree may hold copies of a binding, later definitions or footnote definitions of a label or identifier, which a parsed, built or loaded document may have and no edit adds; they bind nothing and render nothing, so each is removed, before anything above, and each tree then defines each label once, but for a carrier: a copy of a link reference definition whose next block, not counting separators, is a link reference definition whose label starts with `^` and would read as a footnote definition's under the document's options, unless that one is a copy that goes too, stays, as that definition can be written only as a continuation line of the definition before it; and, under [`ParseOptions::html_block_blank_lines`](crate::ParseOptions::html_block_blank_lines), so does the first copy of a run of copies, not counting separators, between an HTML block of kind 6 or 7 and another in its container, as without it the first would continue over the blank line to the second, which then has no spelling; and so does a copy of a link reference definition whose next block, not counting separators, is a paragraph whose first line would start an HTML block once normalized, as one can be written only as the continuation line of a definition, indented: one whose first child is inline HTML of kinds 1–6, such as `<div>` or a comment, or a complete tag that nothing follows, so `> [x]: /1\n\n> [x]: /2\n> <b>\n` keeps its second `[x]`, and `<b> x`, `<b>` before a soft break, written `<b>&#xA;` whatever the writer's options, before a hard break, written `<b>\\`, or a heading would not, as unwrapping writes one that has to be written setext as ATX, which needs none, and the rule depends on no option of the writer's (#193). As that is known only once the block has its final shape, where some copy might carry one, a copy of the document is normalized first without those copies, and the document then keeping each whose block still starts an HTML block there, so that none is kept for a block that the rules below join to the paragraph before it, and the copies that go feed none of those rules. Each place a copy leaves, or a definition hoisted out of one fills, is given the separators the parser puts there between the blocks then beside it, or at the end of the document, so that the output reads back as the tree, unless those already there could not be the parser's, as an edit leaves them; and an item above it keeps the spread it had, which is otherwise read from the source between its blocks, where the copy's lines would count as blank. A footnote definition binds its identifier when it is the first to end, so of one nested in another of its identifier, the nested one binds and the other is the copy. A definition or footnote definition in a footnote definition that is a copy, which is not a copy itself, binds its own label, so it takes the place of the copy, where it stays in document order, with what it holds, the copies in which go in turn. Everything else a copy holds goes with it, as removed nodes do. This is one pass from the root in document order, and one more over a copy of the document where a copy might carry a block starting an HTML block (#193), so the result depends on the tree alone, and it takes time linear in the copies, the containers above them and their children, and what the copies hold, however deeply copies nest in copies. The root of a detached subtree is never a copy, as it comes first in its tree, so a footnote definition detached from a copy of itself stays and loses the copy it holds. The HTML stays the same but for the four exceptions of [section 3.4 of the contract](crate::contract), such as a loose list made tight; the renderer counts no footnote call in a copy, so removing one that holds calls changes no footnote number (#225).
     ///
     /// Call this before serializing a parsed or edited tree to Markdown: the serializer assumes normalized input, and writes other trees without panicking, but possibly incorrectly or unstably. [`Document::parse`] does not normalize, because joining text across a backslash escape or character reference would copy it out of the source: parsed text is split there, adjacent attention of the same kind, such as `*a*_b_`, stays separate, and strikethrough inside strikethrough, such as `~a~~b~~c~`, stays nested. Serializing a parsed document without normalizing it usually gives the same output; [`crate::normalize_markdown`] normalizes before serializing.
     ///
     /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies, separators, and copies, with everything a copy holds other than the definitions and footnote definitions taken out of it, joined text, code and paragraphs, merged attention and unwrapped strikethrough, emphasis, strong and links no longer refer to nodes in the tree. Their arena slots remain, detached, but their contents are unspecified. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. The soft break between joined paragraphs is a new node with an empty span too, and the first paragraph keeps its ID, and so are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
     pub fn normalize(&mut self) {
+        // Whether a copy carries a block whose first line would start an HTML block is known only
+        // once that block has its final shape, so where some copy might, a copy of the document
+        // is normalized without those copies, and the document then keeping each whose block
+        // still starts one there, so that none is kept for a block that the rules join to the
+        // one before it, and a copy that goes feeds none of the rules that follow (#193).
+        let candidates = self.carry_candidates();
+        if candidates.is_empty() {
+            self.normalize_pass(Carry::Exact);
+            return;
+        }
+        let mut trial = Document {
+            source: self.source.as_ref(),
+            nodes: self.nodes.clone(),
+            syntax: self.syntax.clone(),
+            trees: self.trees.clone(),
+            settled: self.settled,
+            reaches: self.reaches.clone(),
+            options: self.options.clone(),
+        };
+        let none = BTreeSet::new();
+        trial.normalize_pass(Carry::Decided(&none));
+        let carried: BTreeSet<NodeId> = candidates
+            .into_iter()
+            .filter(|&(copy, next, parent)| {
+                trial.nodes[next.index()].parent == parent
+                    && trial.carries_html(copy, next, Carry::Exact)
+            })
+            .map(|(copy, _, _)| copy)
+            .collect();
+        self.normalize_pass(Carry::Decided(&carried));
+    }
+
+    // The copies of a definition that a paragraph follows, which might carry it, each with that
+    // paragraph and their parent.
+    fn carry_candidates(&self) -> Vec<(NodeId, NodeId, Option<NodeId>)> {
+        (0..self.nodes.len())
+            .filter(|&index| self.nodes[index].parent.is_none())
+            .flat_map(|index| self.copies(NodeId::new(index)))
+            .filter(|&copy| matches!(self.nodes[copy.index()].kind, EventKind::Definition { .. }))
+            .filter_map(|copy| {
+                let next = self.next_block(copy)?;
+                self.carries_html(copy, next, Carry::Might).then_some((
+                    copy,
+                    next,
+                    self.nodes[copy.index()].parent,
+                ))
+            })
+            .collect()
+    }
+
+    // The block after `id`, not counting separators.
+    fn next_block(&self, id: NodeId) -> Option<NodeId> {
+        core::iter::successors(self.nodes[id.index()].next_sibling, |&next| {
+            self.nodes[next.index()].next_sibling
+        })
+        .find(|&next| !matches!(self.nodes[next.index()].kind, EventKind::Separator { .. }))
+    }
+
+    // Normalize every tree, keeping as carriers the copies that `carry` says carry a block whose
+    // first line would start an HTML block.
+    fn normalize_pass(&mut self, carry: Carry<'_>) {
         let mut scratch = Scratch::default();
         for index in 0..self.nodes.len() {
             if self.nodes[index].parent.is_some() {
                 continue;
             }
-            self.normalize_tree(NodeId::new(index), !self.settled, &mut scratch);
+            self.normalize_tree(NodeId::new(index), !self.settled, carry, &mut scratch);
         }
         self.write_values();
         relink(&mut self.nodes);
@@ -3908,8 +3981,14 @@ impl<S: AsRef<str>> Document<S> {
 
     // Normalize the tree under `root`, making each reference in it that its tree does not bind
     // text when `unbind` holds.
-    fn normalize_tree(&mut self, root: NodeId, unbind: bool, scratch: &mut Scratch) {
-        let end = self.drop_copies(root, &mut scratch.copies);
+    fn normalize_tree(
+        &mut self,
+        root: NodeId,
+        unbind: bool,
+        carry: Carry<'_>,
+        scratch: &mut Scratch,
+    ) {
+        let end = self.drop_copies(root, carry, &mut scratch.copies);
         // What a tree binds is what it keeps of its definitions, the first of each key, so its
         // references are looked up once its copies are gone, and only in what it keeps.
         if unbind {
@@ -3971,7 +4050,7 @@ impl<S: AsRef<str>> Document<S> {
                 let root = NodeId::new(index);
                 // Each label is defined once.
                 let copies = self.copies(root);
-                if copies.len() > self.carriers(&copies).len() {
+                if copies.len() > self.carriers(&copies, Carry::Exact).len() {
                     return false;
                 }
                 // Made at the first reference or footnote call, as a tree may have none.
@@ -4589,10 +4668,12 @@ impl<S: AsRef<str>> Document<S> {
 
     // The carriers among `copies`, which `normalize` keeps: a copy of a definition whose next
     // block is a definition whose label would read as a footnote definition's, which is written
-    // as the carrier's continuation line, unless that definition is a copy that goes too. Each
+    // as the carrier's continuation line, unless that definition is a copy that goes too, or a
+    // paragraph or heading whose first line would start an HTML block, which can be written only
+    // as the carrier's continuation line, indented (#193). Each
     // copy is looked at once, in time linear in the copies but for the logarithmic lookups of
     // a map of them, so many trees with copies each take time in theirs alone.
-    fn carriers(&self, copies: &[NodeId]) -> BTreeSet<NodeId> {
+    fn carriers(&self, copies: &[NodeId], carry: Carry<'_>) -> BTreeSet<NodeId> {
         // Whether each copy is a carrier, once decided.
         let mut decided: BTreeMap<NodeId, Option<bool>> =
             copies.iter().map(|&id| (id, None)).collect();
@@ -4625,6 +4706,7 @@ impl<S: AsRef<str>> Document<S> {
                     !matches!(self.nodes[next.index()].kind, EventKind::Separator { .. })
                 });
                 match next {
+                    Some(next) if definition && self.carries_html(at, next, carry) => break true,
                     Some(next) if definition && caret(next) => match decided.get(&next) {
                         Some(None) => {
                             chain.push(next);
@@ -4646,6 +4728,46 @@ impl<S: AsRef<str>> Document<S> {
             .collect();
         self.html_carriers(copies, &mut carriers);
         carriers
+    }
+
+    // Whether `copy` carries the block `id` after it, as the first line of `id`, a paragraph, would
+    // start an HTML block where a block starts, which the writer refuses there (#193). A heading
+    // has no carrier: one that has to be written setext is written ATX under
+    // `LineWrapping::Unwrap`, which needs none, so a carrier would read back as a copy that goes,
+    // and the rule may depend on no option of the writer's, which `normalize` does not know; the
+    // parser gives no such heading, as it reads its line as an HTML block. Its first child is
+    // inline HTML of kinds 1–6, or a complete tag, kind 7, that nothing follows: a tag that a
+    // break or text follows is not alone on its line once written, as the writer writes a soft
+    // break after it as `&#xA;`, a hard break as `\\` and whitespace as `&#x20;`, and that holds
+    // whatever its options, which `normalize` does not know, as unwrapping writes a soft break as
+    // a space. This holds of the shape `normalize` gives, so `carry` says how it is decided.
+    fn carries_html(&self, copy: NodeId, id: NodeId, carry: Carry<'_>) -> bool {
+        let node = &self.nodes[id.index()];
+        if !matches!(node.kind, EventKind::Start(Tag::Paragraph)) {
+            return false;
+        }
+        match carry {
+            Carry::Might => return true,
+            Carry::Decided(carried) => return carried.contains(&copy),
+            Carry::Exact => {}
+        }
+        let Some(first) = node.first_child else {
+            return false;
+        };
+        let EventKind::Html {
+            value,
+            block: false,
+        } = &self.nodes[first.index()].kind
+        else {
+            return false;
+        };
+        let value = value
+            .resolve(self.source.as_ref())
+            .expect("document text is validated")
+            .as_bytes();
+        crate::block_parser::html_interrupts_paragraph(value)
+            || crate::block_parser::starts_html_block(value, &self.options)
+                && self.nodes[first.index()].next_sibling.is_none()
     }
 
     // Add to `carriers` the first copy of each run of copies, not counting separators, between
@@ -4711,14 +4833,19 @@ impl<S: AsRef<str>> Document<S> {
     // what binds in each copy in a walk of the copy, which then dismantles what is left of it, so
     // this takes time linear in the copies, the containers above them and their children, and
     // what the copies hold.
-    fn drop_copies(&mut self, root: NodeId, scratch: &mut Copies) -> Option<bool> {
+    fn drop_copies(
+        &mut self,
+        root: NodeId,
+        carry: Carry<'_>,
+        scratch: &mut Copies,
+    ) -> Option<bool> {
         let attached = root == self.root();
         let mut copies = self.copies(root);
         if copies.is_empty() {
             return None;
         }
         // A carrier stays, in the index too.
-        let carriers = self.carriers(&copies);
+        let carriers = self.carriers(&copies, carry);
         copies.retain(|id| !carriers.contains(id));
         self.trees
             .edit(root, |names| names.index.drop_copies(&carriers));
