@@ -26,6 +26,53 @@ const FENCE_INFO: u32 = bit(CodeFencedInfoGraveAccent) | bit(CodeFencedInfoTilde
 /// Contexts the parser trims spaces and tabs from at both edges.
 const TRIMMED: u32 = bit(TableCell) | FENCE_INFO;
 const NEWLINES: u32 = FENCE_INFO | bit(DestinationLiteral) | bit(HeadingAtx);
+/// Contexts that write a carriage return as a character reference, which ends no line.
+const CARRIAGE_RETURNS: u32 = NEWLINES | PHRASING | TITLES;
+
+/// How a context is read where the rules judge it.
+#[derive(Clone, Copy, Debug)]
+struct Mode {
+    /// Whether spaces and tabs may come between a line ending and a candidate that must start a
+    /// line. In phrasing, where the first space or tab after a line ending is written as a
+    /// character reference, they cannot, as that reference keeps what follows it from starting
+    /// the line (#237).
+    indented: bool,
+    /// Whether a carriage return in the context is a line ending. Where a context writes one as a
+    /// character reference, it ends no line, so a marker after it starts none (#372).
+    carriage_return: bool,
+}
+
+impl Mode {
+    fn of(scopes: u32) -> Self {
+        Self {
+            indented: scopes & PHRASING == 0,
+            carriage_return: scopes & CARRIAGE_RETURNS == 0,
+        }
+    }
+    /// Whether `byte` ends a line in the context.
+    fn line_ending(self, byte: u8) -> bool {
+        byte == b'\n' || byte == b'\r' && self.carriage_return
+    }
+    #[cfg(test)]
+    const ALL: [Self; 4] = [
+        Self {
+            indented: false,
+            carriage_return: false,
+        },
+        Self {
+            indented: false,
+            carriage_return: true,
+        },
+        Self {
+            indented: true,
+            carriage_return: false,
+        },
+        Self {
+            indented: true,
+            carriage_return: true,
+        },
+    ];
+}
 
 #[derive(Clone, Copy)]
 enum Before {
@@ -125,7 +172,7 @@ const RULE_LIST: &[Rule] = &[
     rule!(b'\t', B, After::End, TRIMMED, 0),
     // Line endings are LF, so a CR in a value is a character reference, and is written as one
     // wherever references are decoded.
-    rule!(b'\r', B, A, NEWLINES | PHRASING | TITLES, 0),
+    rule!(b'\r', B, A, CARRIAGE_RETURNS, 0),
     rule!(b'\n', B, A, NEWLINES, 0),
     // A line ending after another one is a blank line, which ends the paragraph, and one before
     // the line ending that ends a block is trimmed or makes a blank line.
@@ -316,14 +363,15 @@ impl Rule {
     }
     /// Whether the rule can match where the bytes from just before its candidates to just after
     /// them are those that `has` holds: a rule that needs a certain byte next to its own cannot
-    /// match without it (#304). A line start that `indented` lets spaces and tabs come before,
-    /// and a list marker's digits, can be further away, so they are not judged.
-    fn may_match(&self, indented: bool, has: impl Fn(u8) -> bool) -> bool {
+    /// match without it (#304). A line start that `mode` lets spaces and tabs come before, and a
+    /// list marker's digits, can be further away, so they are not judged, and a carriage return
+    /// ends a line only where `mode` says it does (#372).
+    fn may_match(&self, mode: Mode, has: impl Fn(u8) -> bool) -> bool {
         let before = match self.before {
             Before::Previous(byte) => has(byte),
             Before::Encoded => has(b';'),
-            Before::Line if !indented => has(b'\n') || has(b'\r'),
-            Before::EncodedLine if !indented => has(b';'),
+            Before::Line if !mode.indented => has(b'\n') || mode.carriage_return && has(b'\r'),
+            Before::EncodedLine if !mode.indented => has(b';'),
             _ => true,
         };
         before
@@ -332,17 +380,14 @@ impl Rule {
                 _ => true,
             }
     }
-    /// The match of the candidate at `position`. With `indented`, spaces and tabs may come
-    /// between a line ending and a candidate that must start a line; without it, as in phrasing,
-    /// where the first space or tab after a line ending is written as a character reference, they
-    /// cannot, as that reference keeps what follows it from starting the line (#237).
+    /// The match of the candidate at `position`, in a context read as `mode` says.
     ///
     /// The match ends after the candidate. What follows it is only looked at: the escape changes
     /// the candidate alone, so a line ending after it still starts the next line, where a rule
     /// that starts a line can match again, as `-` does in `-\n- a` (#348). What comes before it
     /// is part of the match, which a later match cannot start in: a line ending escaped after
     /// another no longer makes a blank line with the next.
-    fn at(&self, value: Context<'_>, position: usize, indented: bool) -> Option<Range<usize>> {
+    fn at(&self, value: Context<'_>, position: usize, mode: Mode) -> Option<Range<usize>> {
         let start = match self.before {
             Before::Any => position,
             Before::Previous(byte) => {
@@ -369,12 +414,12 @@ impl Rule {
                         return None;
                     }
                 }
-                while indented && at > 0 && matches!(value.get(at - 1), Some(b' ' | b'\t')) {
+                while mode.indented && at > 0 && matches!(value.get(at - 1), Some(b' ' | b'\t')) {
                     at -= 1;
                 }
                 if matches!(self.before, Before::EncodedLine | Before::EncodedDigits) {
                     encoded_line_ending(value, at)?
-                } else if at > 0 && matches!(value.get(at - 1), Some(b'\r' | b'\n')) {
+                } else if at > 0 && value.get(at - 1).is_some_and(|byte| mode.line_ending(byte)) {
                     at - 1
                 } else {
                     return None;
@@ -384,9 +429,12 @@ impl Rule {
         let next = value.get(position + 1);
         let follows = match self.after {
             After::Any => true,
-            After::Set(set) => next.is_some_and(|byte| set.contains(&byte)),
-            After::LineEnd => matches!(next, None | Some(b'\r' | b'\n')),
-            After::SpaceOrEnd => matches!(next, None | Some(b' ' | b'\t' | b'\r' | b'\n')),
+            After::Set(set) => next
+                .is_some_and(|byte| set.contains(&byte) && (byte != b'\r' || mode.carriage_return)),
+            After::LineEnd => next.is_none_or(|byte| mode.line_ending(byte)),
+            After::SpaceOrEnd => {
+                next.is_none_or(|byte| matches!(byte, b' ' | b'\t') || mode.line_ending(byte))
+            }
             After::Entity => next.is_some_and(|byte| byte == b'#' || byte.is_ascii_alphabetic()),
             After::Html => next.is_some_and(|byte| {
                 matches!(byte, b'!' | b'/' | b'?') || byte.is_ascii_alphabetic()
@@ -409,9 +457,9 @@ impl Rule {
     fn matches<'a>(
         &'a self,
         value: Context<'a>,
-        indented: bool,
+        mode: Mode,
     ) -> impl Iterator<Item = (Range<usize>, usize)> + 'a {
-        self.matches_from(value, 0, indented)
+        self.matches_from(value, 0, mode)
     }
     /// Matches as a scan from the start finds them, from `from` on, where `from` is a point that no
     /// candidate before it overlaps.
@@ -419,14 +467,14 @@ impl Rule {
         &'a self,
         value: Context<'a>,
         from: usize,
-        indented: bool,
+        mode: Mode,
     ) -> impl Iterator<Item = (Range<usize>, usize)> + 'a {
         let mut search = from;
         let mut minimum = from;
         core::iter::from_fn(move || {
             while let Some(position) = value.find(self.byte, search) {
                 if let Some(range) = self
-                    .at(value, position, indented)
+                    .at(value, position, mode)
                     .filter(|range| range.start >= minimum)
                 {
                     search = range.end;
@@ -447,14 +495,14 @@ impl Rule {
         value: Context<'_>,
         range: Range<usize>,
         position: usize,
-        indented: bool,
+        mode: Mode,
     ) -> usize {
         let mut restart = range.start;
         let mut below = position;
         while let Some(candidate) = value.rfind(self.byte, restart.saturating_sub(1), below) {
             below = candidate;
             if let Some(range) = self
-                .at(value, candidate, indented)
+                .at(value, candidate, mode)
                 .filter(|range| range.end > restart)
             {
                 restart = restart.min(range.start);
@@ -484,9 +532,7 @@ pub(super) fn collect(
     let start = before.saturating_sub(1);
     let end = before + input.len();
     let scopes = scopes(stack);
-    // The rules for spaces and tabs after a line ending apply in phrasing, outside table cells,
-    // where no rule judges the start of a line.
-    let indented = scopes & PHRASING == 0;
+    let mode = Mode::of(scopes);
     // A rule's first match is at one of its bytes in `start..end`, so a rule whose byte is not
     // there matches nothing, which the set of the bytes there tells without a scan. A match at
     // the byte before the input is not applied, but can take in an input byte that another
@@ -532,7 +578,7 @@ pub(super) fn collect(
             let (from, to) = RULES_OF[usize::from(byte)];
             &RULES[usize::from(from)..usize::from(to)]
         })
-        .filter(|rule| rule.active(scopes) && rule.may_match(indented, has))
+        .filter(|rule| rule.active(scopes) && rule.may_match(mode, has))
     {
         // Only input escapes and the immediately preceding escape can affect output.
         // Find the first match from there, then walk on from a point where the matches
@@ -549,7 +595,7 @@ pub(super) fn collect(
         let mut at = start;
         let mut first = None;
         while let Some(position) = value.find(rule.byte, at).filter(|position| *position < end) {
-            if let Some(range) = rule.at(value, position, indented) {
+            if let Some(range) = rule.at(value, position, mode) {
                 // An email match consumes `<` and one atext byte, never another `<`, so its
                 // matches cannot overlap and need no restart.
                 if !matches!(rule.after, After::Email) {
@@ -563,8 +609,8 @@ pub(super) fn collect(
         let Some((range, position)) = first else {
             continue;
         };
-        let restart = rule.restart(value, range, position, indented);
-        for (_, position) in rule.matches_from(value, restart, indented) {
+        let restart = rule.restart(value, range, position, mode);
+        for (_, position) in rule.matches_from(value, restart, mode) {
             if position >= start && position < end {
                 output.push((position, flags()));
             }
@@ -671,6 +717,43 @@ mod tests {
     use alloc::{format, string::ToString};
 
     #[test]
+    fn rules_may_match_wherever_they_match() {
+        // `may_match` judges only the bytes there are, so it holds wherever a rule matches, in a
+        // context read in any mode, with a carriage return a line ending or not (#372).
+        for value in [
+            "\r- a",
+            "\n- a",
+            "a\r\n> b",
+            "1.\r2. x",
+            "&#xA;* a",
+            "x]( y",
+            "a \n",
+            "\r\n\r# a",
+            "a\\\n",
+            "!",
+            "![",
+            "~~~",
+            "  \t1) a",
+        ] {
+            let context = Context([b"", b"", value.as_bytes(), b""]);
+            let has = |byte: u8| value.as_bytes().contains(&byte);
+            for rule in RULES {
+                for mode in Mode::ALL {
+                    if rule.matches(context, mode).next().is_some() {
+                        assert!(
+                            rule.may_match(mode, has),
+                            "{:?} {:?} {:?}",
+                            value,
+                            char::from(rule.byte),
+                            mode
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rules_of_each_byte_are_found() {
         // The table is built at compile time, so build it again here to check it.
         assert_eq!(rules_of(RULE_LIST), RULES_OF);
@@ -722,11 +805,11 @@ mod tests {
                         &value.as_bytes()[end..],
                     ]);
                     for rule in RULES {
-                        for indented in [false, true] {
+                        for mode in Mode::ALL {
                             let expected: Vec<_> = rule
-                                .matches(Context([b"", b"", value.as_bytes(), b""]), indented)
+                                .matches(Context([b"", b"", value.as_bytes(), b""]), mode)
                                 .collect();
-                            let actual: Vec<_> = rule.matches(context, indented).collect();
+                            let actual: Vec<_> = rule.matches(context, mode).collect();
                             assert_eq!(actual, expected, "{value:?}, {start}..{end}");
                         }
                     }
@@ -746,9 +829,9 @@ mod tests {
                             &mut actual,
                         );
                         let mut expected = Vec::new();
-                        let indented = scope != Phrasing;
+                        let mode = Mode::of(bit(scope));
                         for rule in RULES.iter().filter(|rule| rule.active(bit(scope))) {
-                            for (_, position) in rule.matches(context, indented) {
+                            for (_, position) in rule.matches(context, mode) {
                                 if position >= start.saturating_sub(1) && position < end {
                                     expected.push((
                                         position,
@@ -794,7 +877,10 @@ mod tests {
         ];
         // A regular expression consumes what follows, so `After::Closing` is checked at each byte.
         let closing = regex::Regex::new("\\A(?:\n|\r\n?)\\z").unwrap();
-        for (rule, indented) in RULES.iter().flat_map(|rule| [(rule, true), (rule, false)]) {
+        for (rule, mode) in RULES
+            .iter()
+            .flat_map(|rule| Mode::ALL.map(|mode| (rule, mode)))
+        {
             let before = match rule.before {
                 Before::Any => "",
                 Before::Previous(b'\n') => "(\\n)",
@@ -806,18 +892,32 @@ mod tests {
                 Before::EncodedDigits => "(&#xA;[\\t ]*[0-9]+)",
                 Before::Start => "\\A",
             };
-            let before = if indented {
+            let before = if mode.indented {
                 before.to_string()
             } else {
                 before.replace("[\\t ]*", "")
             };
+            // A carriage return that is no line ending is no more than any other byte.
+            let line_ending = |class: &str| {
+                if mode.carriage_return {
+                    class.to_string()
+                } else {
+                    class.replace("\\r", "")
+                }
+            };
+            let before = line_ending(&before);
             let after = match rule.after {
                 After::Any => "".to_string(),
                 After::Set(set) => {
-                    format!("[{}]", regex::escape(core::str::from_utf8(set).unwrap()))
+                    let set: Vec<u8> = set
+                        .iter()
+                        .copied()
+                        .filter(|&byte| byte != b'\r' || mode.carriage_return)
+                        .collect();
+                    format!("[{}]", regex::escape(core::str::from_utf8(&set).unwrap()))
                 }
-                After::LineEnd => "(?:[\\r\\n]|$)".into(),
-                After::SpaceOrEnd => "(?:[ \\t\\r\\n]|$)".into(),
+                After::LineEnd => line_ending("(?:[\\r\\n]|$)"),
+                After::SpaceOrEnd => line_ending("(?:[ \\t\\r\\n]|$)"),
                 After::Entity => "[#A-Za-z]".into(),
                 After::Html => "[!/?A-Za-z]".into(),
                 After::Email => "[#-'*+\\-.0-9=^-`{-~]".into(),
@@ -859,7 +959,7 @@ mod tests {
                             char::from(rule.byte)
                         );
                         let actual: Vec<_> = rule
-                            .matches(Context([b"", b"", value.as_bytes(), b""]), indented)
+                            .matches(Context([b"", b"", value.as_bytes(), b""]), mode)
                             .collect();
                         let expected: Vec<_> = if matches!(rule.after, After::Reference) {
                             // A reference reads past the next byte, so it is checked against the
