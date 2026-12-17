@@ -426,3 +426,54 @@ fn escaping_title_lines_shaped_like_delimiter_rows_is_linear() {
         })
     });
 }
+
+#[test]
+fn ampersands_that_would_start_a_reference_are_escaped() {
+    use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    use support::round_trip::{round_trip, Outcome};
+    // A destination or title decodes character references as text does, so an `&` that starts
+    // one that the parser decodes is escaped there too (#368). A link's are escaped as text's
+    // are, as phrasing holds them.
+    for (source, written) in [
+        ("[x]: \\&#10;\n\n[x]\n", "[x]: \\&#10;\n\n[x]\n"),
+        (
+            "[x]: /u \"\\&#10;\"\n\n[x]\n",
+            "[x]: /u \"\\&#10;\"\n\n[x]\n",
+        ),
+        (
+            "[x]: /u '\\&copy;'\n\n[x]\n",
+            "[x]: /u \"\\&copy;\"\n\n[x]\n",
+        ),
+        ("[x]: <a b\\&amp;>\n\n[x]\n", "[x]: <a b\\&amp;>\n\n[x]\n"),
+        // An `&` that starts no reference that the parser decodes is written as it is.
+        ("[x]: /a&#x26;b\n\n[x]\n", "[x]: /a&b\n\n[x]\n"),
+        (
+            "[x]: /?a=1&b=2&copy \"a & b &c; \\&amp;\"\n\n[x]\n",
+            "[x]: /?a=1&b=2&copy \"a & b &c; \\&amp;\"\n\n[x]\n",
+        ),
+        ("[x](\\&#10; \"\\&amp;\")\n", "[x](\\&#10; \"\\&amp;\")\n"),
+    ] {
+        for options in [
+            ParseOptions::default(),
+            ParseOptions::gfm(),
+            ParseOptions::commonmark(),
+        ] {
+            let mut document = Document::parse(source, &options).unwrap();
+            document.normalize();
+            assert_eq!(
+                base_markdown::to_markdown(&document).unwrap(),
+                written,
+                "{:?}",
+                source
+            );
+            assert!(
+                matches!(
+                    round_trip(document, &MarkdownOptions::default(), false),
+                    Outcome::Pass
+                ),
+                "{:?}",
+                source
+            );
+        }
+    }
+}
