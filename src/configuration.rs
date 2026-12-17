@@ -1144,9 +1144,6 @@ impl Options {
     /// * A list whose item holds a table of only a head row, with more after it, is tight when
     ///   no blank line makes it loose: `- a|b\n  -|-\n- c` writes `c` without `<p>`, where GitHub
     ///   makes the list loose, as it does for `- a|b\n  -|-\n  |`.
-    /// * A link label holds at most 999 characters, as `CommonMark` says: `[r]` followed by `[`,
-    ///   1,000 characters and `]` links `r` as a shortcut reference, where GitHub, whose labels
-    ///   hold 1,000, reads a full reference whose label no definition has, and leaves text.
     pub fn gfm() -> Self {
         Self {
             parse: ParseOptions::gfm(),

@@ -254,39 +254,27 @@ fn labels_the_parser_cannot_read_are_rejected() {
     // Each label, whether it reads back where its size is limited, as a definition's, a full
     // reference's and a footnote call's, as link text, and as a footnote definition's.
     for (label, limited, text, defined) in [
-        (a(999), true, true, true),
+        (a(1000), true, true, true),
         (format!("{}\n  {}", a(499), a(500)), true, true, false),
-        (a(1000), false, true, false),
-        (format!("{}\\]", a(997)), true, true, true),
-        (format!("{}\\\\", a(997)), true, true, true),
-        (format!("{}\\]", a(998)), false, true, false),
-        // Each tab after the first of a run spans four columns, and the first at least one.
-        (format!("{}a", tabs(300)), false, true, false),
-        (format!("{}{}", tabs(249), a(6)), true, true, false),
-        (format!("{}{}", tabs(249), a(7)), false, true, false),
-        // After a letter, a tab spans one column only where the letter ends a column of three.
-        (format!("{}\t{}", a(3), a(995)), true, true, false),
-        (format!("{}\t{}", a(3), a(996)), false, true, false),
-        // Each line starts at the column that suits it best, and the whitespace that starts a
-        // line after the first does not count.
-        (
-            format!("{0}{1}\n{0}a{0}{1}", tabs(124), a(6)),
-            true,
-            true,
-            false,
-        ),
-        (
-            format!("{0}{1}\n{0}a{0}{1}a", tabs(124), a(6)),
-            false,
-            true,
-            false,
-        ),
+        (format!("{}\n  {}", a(500), a(500)), false, true, false),
+        (a(1001), false, true, false),
+        (format!("{}\\]", a(998)), true, true, true),
+        (format!("{}\\\\", a(998)), true, true, true),
+        (format!("{}\\]", a(999)), false, true, false),
+        // A tab is one byte, as cmark-gfm counts it, wherever it is.
+        (format!("{}a", tabs(300)), true, true, false),
+        (format!("{}a", tabs(999)), true, true, false),
+        (format!("{}a", tabs(1000)), false, true, false),
+        (format!("{}\t{}", a(3), a(996)), true, true, false),
+        (format!("{}\t{}", a(3), a(997)), false, true, false),
+        // The whitespace that starts a line after the first does not count.
+        (format!("{0}\n{1}{0}", a(499), tabs(124)), true, true, false),
         // A tab after a backslash is not escaped, and ends the escape, so a bracket after it
         // needs a backslash of its own, which counts.
         ("\\\t]".into(), false, false, false),
         (format!("{}\\\t]", a(997)), false, false, false),
-        (format!("{}\\\t\\]", a(995)), true, true, false),
-        (format!("{}\\\t\\]", a(996)), false, true, false),
+        (format!("{}\\\t\\]", a(996)), true, true, false),
+        (format!("{}\\\t\\]", a(997)), false, true, false),
         // Something other than whitespace, and no blank line, carriage return, bracket without a
         // backslash before it or backslash before the closing bracket.
         (String::new(), false, false, false),

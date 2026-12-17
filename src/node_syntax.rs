@@ -94,60 +94,28 @@ impl NodeSyntax<'_> {
     }
 }
 
-/// The columns `label` spans as the parser counts a label's length: each byte but a line ending
-/// and the spaces and tabs after one, and a tab as the columns up to the next multiple of four.
-/// How many a tab spans depends on the column where its line of the label starts, which depends
-/// on where the label is written, so this is the least length, at the column of each line where
-/// that line is smallest, and the most, with every tab four columns wide.
-fn label_length(label: &str) -> (usize, usize) {
+/// The length of `label` as the parser counts a label's, as cmark-gfm does: its bytes, each line
+/// ending one, but for the spaces and tabs that start a line after the first, which are none.
+fn label_length(label: &str) -> usize {
     let bytes = label.as_bytes();
-    // The columns that the current line of the label spans, for each column modulo four where it
-    // could start, and the least that each line before it spans.
-    let mut line = [0; 4];
-    let mut least = 0;
-    let mut most = 0;
+    let mut length = 0;
     let mut at = 0;
     while at < bytes.len() {
-        match bytes[at] {
-            b'\n' => {
+        length += 1;
+        at += 1;
+        if bytes[at - 1] == b'\n' {
+            while at < bytes.len() && matches!(bytes[at], b' ' | b'\t') {
                 at += 1;
-                while at < bytes.len() && matches!(bytes[at], b' ' | b'\t' | b'\n') {
-                    at += 1;
-                }
-                least += line.iter().min().expect("four columns");
-                line = [0; 4];
-                continue;
-            }
-            b'\t' => {
-                for (start, columns) in line.iter_mut().enumerate() {
-                    *columns += 4 - (start + *columns) % 4;
-                }
-                most += 4;
-            }
-            _ => {
-                for columns in &mut line {
-                    *columns += 1;
-                }
-                most += 1;
             }
         }
-        at += 1;
     }
-    (least + line.iter().min().expect("four columns"), most)
+    length
 }
 
 /// Whether `label`, which reads back as [`valid_label`] checks, is no longer than the parser
-/// reads one, 999 bytes as [`label_length`] counts them, at some column of each of its lines: then
-/// the parser can read it, and every label the parser read fits, at the columns where it was
-/// read. A label that fits at no column, such as 300 tabs and a letter, can never be read back.
+/// reads one, 1,000 bytes as [`label_length`] counts them, wherever it is written.
 pub(crate) fn label_fits(label: &str) -> bool {
-    label_length(label).0 <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT
-}
-
-/// Whether `label` fits as [`label_fits`] checks wherever it is written, with each tab as wide as
-/// it can be.
-pub(crate) fn label_fits_anywhere(label: &str) -> bool {
-    label_length(label).1 <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT
+    label_length(label) <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT
 }
 
 /// Whether `label` is a label the parser can read, with any options, as the label of a definition,
@@ -250,7 +218,7 @@ fn indentation(whitespace: &[u8]) -> (usize, usize) {
 /// Whether `label`, written as it is as the label of a footnote definition, reads back as that
 /// label, as `footnote_prefix` in the block parser reads one: it reads back as
 /// [`valid_label`] checks, limited, and holds no space, tab or line ending, so it is at most
-/// 999 bytes long.
+/// 1,000 bytes long.
 pub(crate) fn valid_footnote_definition_label(label: &str) -> bool {
     !label
         .bytes()
@@ -267,15 +235,12 @@ pub(crate) fn valid_footnote_definition_label(label: &str) -> bool {
 /// where it could start, such as `>` or `` ``` ``, as
 /// [`crate::block_parser::continuation_starts_block`] decides with the bracket that closes the
 /// label after the last, or could be a table's delimiter row under whatever line is written before
-/// it: indented four columns, it continues the label at every column. When `tabs` and the label
-/// does not fit as [`label_fits_anywhere`] checks, each other tab becomes a space. None of these
-/// changes what the label matches, as a run of whitespace in a label matches any other, and the
-/// label then reads back as it is wherever it is written, unless it is too long once its line
-/// endings are spaces.
+/// it: indented four columns, it continues the label at every column. Neither changes what the
+/// label matches, as a run of whitespace in a label matches any other, and the label then reads
+/// back as it is wherever it is written, unless it is too long once its line endings are spaces.
 pub(crate) fn normalized_label(
     label: &str,
     one_line: bool,
-    tabs: bool,
     definition: bool,
 ) -> Option<alloc::string::String> {
     let bytes = label.as_bytes();
@@ -294,7 +259,6 @@ pub(crate) fn normalized_label(
         }
         return Some(value);
     }
-    let tabs = tabs && !label_fits_anywhere(label);
     // The end of what `value` holds a copy of, once anything changes.
     let mut cursor = 0;
     let mut start = 0;
@@ -306,24 +270,12 @@ pub(crate) fn normalized_label(
                 .unwrap_or(bytes.len() - start);
         let line = &bytes[start..end];
         let last = end == bytes.len();
-        let mut indent = 0;
-        if start > 0 {
-            indent = leading_whitespace(line);
-            if !continuation_writable(line, last, definition) || !last && delimiter_row(line) {
-                value.push_str(&label[cursor..start]);
-                value.push_str("    ");
-                cursor = start + indent;
-            }
-        }
-        if tabs {
-            for (offset, &byte) in line[indent..].iter().enumerate() {
-                if byte == b'\t' {
-                    let at = start + indent + offset;
-                    value.push_str(&label[cursor..at]);
-                    value.push(' ');
-                    cursor = at + 1;
-                }
-            }
+        if start > 0
+            && (!continuation_writable(line, last, definition) || !last && delimiter_row(line))
+        {
+            value.push_str(&label[cursor..start]);
+            value.push_str("    ");
+            cursor = start + leading_whitespace(line);
         }
         if last {
             break;

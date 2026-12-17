@@ -126,12 +126,6 @@ impl EventParser<'_> {
         self.cursor.inline.targets = crate::inline_parser::Targets::Names;
         self
     }
-
-    /// The bytes that finding the columns of tabs in labels has read, which tests count.
-    #[cfg(test)]
-    pub(crate) fn columns_read(&self) -> usize {
-        self.cursor.inline.columns_read
-    }
 }
 impl Iterator for EventParser<'_> {
     type Item = Result<Event<'static>, StreamError>;

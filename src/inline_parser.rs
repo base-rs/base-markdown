@@ -123,17 +123,7 @@ pub(crate) enum Targets {
     Names,
 }
 
-// A position in the source and the columns before it on its line, as `InlineParser::column` last
-// found them, to count on from. The start of the source, with no columns before it, the default,
-// is valid in any source.
-#[derive(Clone, Copy, Default)]
-struct ColumnCache {
-    at: usize,
-    columns: usize,
-}
-
-/// The inline parser of one source: every call to `prepare` must be given the same `source`, as
-/// the column cache holds a position in it from one block to the next.
+/// The inline parser of one source.
 #[derive(Default)]
 pub(crate) struct InlineParser {
     nodes: Vec<Node>,
@@ -157,12 +147,6 @@ pub(crate) struct InlineParser {
     last: usize,
     cursor: usize,
     link_bottom: usize,
-    column_cache: ColumnCache,
-    // An upper bound on the bytes that `column` has read, which tests count: the bytes from where
-    // each call starts to look for a line ending, back from `at`, to `at`, each of which the call
-    // reads at most three times.
-    #[cfg(test)]
-    pub(crate) columns_read: usize,
 }
 impl InlineParser {
     fn append(&mut self, start: usize, end: usize, kind: Kind) -> usize {
@@ -386,7 +370,6 @@ impl InlineParser {
         self.normalized = false;
         if self.scan::<REFERENCES, EXTENSIONS>(
             source,
-            source,
             fragments.clone().map(|(fragment, _)| fragment),
             definitions,
             options,
@@ -409,7 +392,6 @@ impl InlineParser {
             let fragment = combined.unwrap_or(0..0);
             self.scan::<REFERENCES, EXTENSIONS>(
                 source,
-                source,
                 core::iter::once(fragment),
                 definitions,
                 options,
@@ -431,7 +413,6 @@ impl InlineParser {
         }
         self.normalized = true;
         self.scan::<REFERENCES, EXTENSIONS>(
-            source,
             &logical,
             core::iter::once(0..logical.len()),
             definitions,
@@ -443,7 +424,6 @@ impl InlineParser {
 
     fn scan<const REFERENCES: bool, const EXTENSIONS: bool>(
         &mut self,
-        original_source: &str,
         source: &str,
         fragments: impl Iterator<Item = Range<usize>>,
         definitions: &mut Definitions<'_>,
@@ -707,11 +687,7 @@ impl InlineParser {
                             && options.footnote
                             && bytes.get(footnote_start..footnote_start + 2) == Some(b"[^");
                         if footnote {
-                            if let Ok((end, label)) =
-                                label(bytes, footnote_start + 1, range.end, |at| {
-                                    self.column(original_source, at)
-                                })
-                            {
+                            if let Ok((end, label)) = label(bytes, footnote_start + 1, range.end) {
                                 normalize_identifier_into(
                                     &source[label.clone()],
                                     &mut self.reference_key,
@@ -796,9 +772,7 @@ impl InlineParser {
                                         ReferenceKind::Collapsed,
                                     ));
                                 } else {
-                                    match label(bytes, at, range.end, |at| {
-                                        self.column(original_source, at)
-                                    }) {
+                                    match label(bytes, at, range.end) {
                                         Ok((end, label)) => {
                                             reference = Some((end, label, ReferenceKind::Full));
                                         }
@@ -970,54 +944,6 @@ impl InlineParser {
             }
             cursor = node.next;
         }
-    }
-
-    /// The column, from 1, of `at` in the source, counting each byte before it on its line as
-    /// one column and each tab to the next multiple of four, container prefixes included.
-    fn column(&mut self, source: &str, at: usize) -> usize {
-        let at = self.source_range(at..at).start;
-        let bytes = source.as_bytes();
-        // SECURITY: Scanning back to the start of the line for each label would read a long line
-        // once for each label on it (#318), so the count goes on from the last position counted
-        // when `at` follows it, from the start of the line when a line ending comes between. The
-        // blocks of a document, such as the cells of a table row, are scanned in order, and a scan
-        // asks for the columns of its labels in order, except in two cases, so that each byte is
-        // read at most about three times.
-        //
-        // First, a label after a `]` that makes no reference is read again from its `[`, as a
-        // footnote call. When the first read went on to later lines, the second goes back to the
-        // start of the line it starts on, and forward again over the lines the first crossed.
-        // Labels do not overlap, as a read stops at the next `[` or `]`, so such a label is the
-        // last to start on its line, and each byte is read once going forward, once more going
-        // forward by such a second read, and once going back to the start of its line.
-        // The lines crossed can be long, as the spaces and tabs that start them do not count
-        // towards the 999 characters of a label, so this bound, not the label's, holds the cost.
-        //
-        // Second, a pass that scans a paragraph again, joined, goes back to its start. The pass
-        // before it, fragment by fragment, has no label that crosses a line, and stops at or
-        // before the first that would, so it reads, once, only the part of the paragraph that
-        // the joined pass reads no more than twice.
-        let ColumnCache {
-            at: mut from,
-            mut columns,
-        } = self.column_cache;
-        if from > at {
-            from = memchr::memrchr2(b'\r', b'\n', &bytes[..at]).map_or(0, |index| index + 1);
-            columns = 0;
-        }
-        #[cfg(test)]
-        {
-            self.columns_read += at - from;
-        }
-        if let Some(index) = memchr::memrchr2(b'\r', b'\n', &bytes[from..at]) {
-            from += index + 1;
-            columns = 0;
-        }
-        let columns = bytes[from..at].iter().fold(columns, |columns, byte| {
-            columns + if *byte == b'\t' { 4 - columns % 4 } else { 1 }
-        });
-        self.column_cache = ColumnCache { at, columns };
-        columns + 1
     }
 
     #[inline]
@@ -1479,18 +1405,14 @@ enum NoLabel {
     Other,
 }
 
-/// Labels count authored data, but not line endings or continuation padding.
-fn label(
-    bytes: &[u8],
-    start: usize,
-    end: usize,
-    mut column_at: impl FnMut(usize) -> usize,
-) -> Result<(usize, Range<usize>), NoLabel> {
+/// A label is at most 1,000 bytes long, counted as cmark-gfm counts them: each line ending is one,
+/// and the spaces and tabs that start the line after it are none, as a paragraph's lines are read
+/// without them, so a tab is one, wherever it is.
+fn label(bytes: &[u8], start: usize, end: usize) -> Result<(usize, Range<usize>), NoLabel> {
     let begin = start + 1;
     let mut at = begin;
     let mut length = 0;
     let mut content = false;
-    let mut previous_tab = None;
     while at < end && length <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT {
         match bytes[at] {
             b']' => {
@@ -1508,7 +1430,7 @@ fn label(
                 if at == end {
                     return Err(NoLabel::Other);
                 }
-                previous_tab = None;
+                length += 1;
                 continue;
             }
             b'\\' if at + 1 < end && matches!(bytes[at + 1], b'[' | b'\\' | b']') => {
@@ -1516,18 +1438,7 @@ fn label(
                 at += 1;
                 content = true;
             }
-            b'\t' => {
-                // Most labels have no tabs: only calculate the physical column
-                // when expanded whitespace can affect the 999-character bound.
-                let column = previous_tab.map_or_else(
-                    || column_at(at),
-                    |(position, column)| column + at - position,
-                );
-                let width = 4 - (column - 1) % 4;
-                length += width - 1;
-                previous_tab = Some((at + 1, column + width));
-            }
-            b' ' => {}
+            b' ' | b'\t' => {}
             _ => content = true,
         }
         length += 1;
@@ -1535,6 +1446,3 @@ fn label(
     }
     Err(NoLabel::Other)
 }
-
-#[cfg(test)]
-mod tests;

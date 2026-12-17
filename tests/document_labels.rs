@@ -308,13 +308,11 @@ fn labels_are_written_as_they_are() {
     }
 }
 
-/// A tab in a label spans up to four columns, as many as its column needs, so normalizing makes
-/// each a space in a label that would not fit everywhere, and keeps what it matches (#192).
+/// A tab in a label counts as one byte towards the 1,000 the parser reads, as cmark-gfm counts
+/// it, wherever it is, so a label of tabs reads back as it is and normalizing keeps it.
 #[test]
-fn normalizing_spaces_the_tabs_of_labels_that_do_not_fit_everywhere() {
-    let tabs = "\t".repeat(249);
-    let spaces = " ".repeat(249);
-    // Each label is read where its first tab spans fewer than four columns.
+fn tabs_in_labels_count_as_one_byte() {
+    let tabs = "\t".repeat(996);
     let source = format!("[{tabs}aaaa]: /u\n\n[xx][{tabs}aaaa]\n\n[^{tabs}aaaa]\n\n[^aaaa]: x\n");
     let document = parse(&source);
     assert_eq!(
@@ -326,18 +324,11 @@ fn normalizing_spaces_the_tabs_of_labels_that_do_not_fit_everywhere() {
             "aaaa".into(),
         ]
     );
-    assert!(!document.is_normalized());
-    let html = to_html(&source);
-    let markdown = normalized(document);
-    assert_eq!(
-        markdown,
-        format!("[{spaces}aaaa]: /u\n\n[xx][{spaces}aaaa]\n\n[^{spaces}aaaa]\n\n[^aaaa]: x\n")
-    );
-    assert_eq!(to_html(&markdown), html);
-    // A label that fits everywhere keeps its tabs.
-    let source = "[a\tb]: /u\n\n[x][a\tb]\n";
-    assert!(parse(source).is_normalized());
-    assert_eq!(normalized(parse(source)), source);
+    assert!(document.is_normalized());
+    assert_eq!(normalized(document), source);
+    // One more is too long, and the reference is text.
+    let source = format!("[\t{tabs}aaaa]: /u\n\n[xx][\t{tabs}aaaa]\n");
+    assert_eq!(labels(&parse(&source)), Vec::<String>::new());
 }
 
 /// A line of a label after the first that starts with a tab starts a block where the tab spans
@@ -427,26 +418,8 @@ fn normalizing_spaces_line_endings_in_labels_written_on_one_line() {
     document.set_kind(link, reference("a\n  b")).unwrap();
     assert!(!document.is_normalized());
     assert_eq!(normalized(document), "### [x][a b]\n\n[a b]: /u\n");
-    // A label that is then too long cannot be written, so the link is a resource to where its
-    // definition leads.
-    let mut document = parse("### [x][a b]\n\n[a b]: /u\n");
-    let long = format!("{}\n{}", "a".repeat(500), "a".repeat(499));
-    document.set_kind(link, reference(&long)).unwrap();
-    let definition = labelled(&document)[1];
-    document
-        .set_kind(
-            definition,
-            EventKind::Definition {
-                label: Text::from(long.clone()),
-                destination: Text::Literal("/v"),
-                title: None,
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        normalized(document),
-        format!("### [x](/v)\n\n[{}]: /v\n", long)
-    );
+    // On one line, a label is no longer than it was, as each run of whitespace becomes one space,
+    // where a line ending counted one and the whitespace after it none.
     // A footnote call in a table cell.
     let mut document = parse("| [^a] |\n| - |\n\n[^a]: x\n");
     let call = labelled(&document)[0];
@@ -582,41 +555,6 @@ fn label_lines_that_would_be_delimiter_rows_read_back() {
         to_html(&markdown),
         base_markdown::to_html_with_options(source, &base_markdown::Options::commonmark())
     );
-}
-
-/// A footnote call's label that is too long once its line endings are spaces, where it is
-/// written on one line, is dropped, so that the call is written as its identifier (#192).
-#[test]
-fn footnote_calls_too_long_on_one_line_are_written_as_their_identifier() {
-    let a = "a".repeat(999);
-    for label in [format!("{}\n", a), format!("\n{}", a)] {
-        let mut document = parse(&format!(
-            "### [^{0}]\n\n| [^{0}] |\n| - |\n\n[^{0}]: x\n",
-            a
-        ));
-        let ids = labelled(&document);
-        for &id in &ids[..2] {
-            document
-                .set_kind(
-                    id,
-                    EventKind::FootnoteReference {
-                        identifier: Text::from(a.to_uppercase()),
-                        label: Some(Text::from(label.clone())),
-                    },
-                )
-                .unwrap();
-        }
-        assert!(!document.is_normalized());
-        document.normalize();
-        assert!(document.is_normalized());
-        let markdown = to_markdown(&document).unwrap();
-        let upper = a.to_uppercase();
-        assert_eq!(
-            markdown,
-            format!("### [^{0}]\n\n| [^{0}] |\n| --- |\n\n[^{1}]: x\n", upper, a)
-        );
-        assert_eq!(labels(&parse(&markdown)), [upper.clone(), upper, a.clone()]);
-    }
 }
 
 /// Writing the labels of a line of many footnote calls takes time linear in the line, however

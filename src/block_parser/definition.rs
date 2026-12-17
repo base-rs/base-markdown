@@ -160,8 +160,8 @@ pub(super) fn scan(
     cursor.bump();
     let label_start = cursor.clone();
     let mut content = false;
+    // Counted as `InlineParser`'s `label` counts it, as cmark-gfm does.
     let mut length = 0;
-    let mut column = None;
     loop {
         if length > crate::util::constant::LINK_LABEL_LENGTH_LIMIT {
             return None;
@@ -173,24 +173,18 @@ pub(super) fn scan(
                 content = true;
                 cursor.bump();
                 length += 1;
-                if let Some(column) = &mut column {
-                    *column += 1;
-                }
                 if matches!(cursor.byte(), Some(b'[' | b']' | b'\\')) {
                     cursor.bump();
                     length += 1;
-                    if let Some(column) = &mut column {
-                        *column += 1;
-                    }
                 }
             }
             b'\r' | b'\n' => {
                 cursor.newline();
-                column = None;
                 cursor.spaces();
                 if matches!(cursor.byte(), None | Some(b'\r' | b'\n')) {
                     return None;
                 }
+                length += 1;
             }
             byte => {
                 content |= !matches!(byte, b' ' | b'\t');
@@ -202,31 +196,7 @@ pub(super) fn scan(
                     );
                     LABEL_MARKERS.find(&source.as_bytes()[cursor.at..end])
                 };
-                let width = if byte == b'\t' {
-                    // SECURITY: The column of the first tab on each line of the label is found by
-                    // scanning back to the start of that line. That is not quadratic: a
-                    // definition's label starts at the start of a line, after its containers, and
-                    // `column` is found once for each line of the label, as it is reset at each
-                    // line ending, so the scan goes back only over the part of a line, before the
-                    // tab, that the parser reads anyway. A label in the inline parser can start
-                    // anywhere on a long line, so `InlineParser::column` counts on from the last
-                    // column it found instead (#318).
-                    let column = *column.get_or_insert_with(|| {
-                        let bytes = source.as_bytes();
-                        let start = memchr::memrchr2(b'\r', b'\n', &bytes[..cursor.at])
-                            .map_or(0, |index| index + 1);
-                        bytes[start..cursor.at].iter().fold(0, |column, byte| {
-                            column + if *byte == b'\t' { 4 - column % 4 } else { 1 }
-                        })
-                    });
-                    4 - column % 4
-                } else {
-                    count
-                };
-                length += width;
-                if let Some(column) = &mut column {
-                    *column += width;
-                }
+                length += count;
                 cursor.advance(count);
             }
         }

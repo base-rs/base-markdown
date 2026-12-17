@@ -707,7 +707,7 @@ fn labels_up_to_the_parser_limit_round_trip() {
 fn shortcut_labels_longer_than_a_full_label_round_trip() {
     use base_markdown::stream::{EventKind, Text as Value};
     // The parser reads a shortcut or collapsed label at any size, but not a full one.
-    let tabs = "\t".repeat(251);
+    let tabs = "\t".repeat(1000);
     for form in ["", "[]"] {
         let source = format!("[a{tabs}b]{form} x\n\n[a b]: /u");
         // The serializer writes one whose text matches its label as it is.
@@ -750,6 +750,16 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
         document,
         &ParseOptions::default(),
         &format!("![a{tabs}b](/u) x\n\n[a b]: /u\n"),
+    );
+    // One left unbound, by an edit that is not normalized, reads back as text however it is
+    // written, so it is written as a full reference, which the parser does not read as one.
+    let source = format!("[a{tabs}b] x\n\n[a b]: /u");
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let definition = document.children(document.root()).last().unwrap();
+    document.detach(definition).unwrap();
+    assert_eq!(
+        to_markdown(&document).unwrap(),
+        format!("[a{tabs}b][a{tabs}b] x\n")
     );
 }
 

@@ -1329,18 +1329,22 @@ fn definition_labels_longer_than_the_parser_reads_are_rejected() {
             &mut String::new(),
         )
     };
+    // At most 1,000 bytes, as cmark-gfm reads them, a line ending one and the spaces and tabs
+    // after it none.
     let fits = [
-        a(999),
+        a(1000),
         format!("{}\n   \t{}", a(500), a(499)),
-        format!("{}\\]", a(997)),
-        format!("{}\\\\", a(997)),
+        format!("{}\t{}", a(500), a(499)),
+        format!("{}\\]", a(998)),
+        format!("{}\\\\", a(998)),
     ];
     let long = [
-        a(1000),
-        format!("{}\\]", a(998)),
+        a(1001),
+        format!("{}\\]", a(999)),
         format!("{}]", a(997)),
         format!("{}\\", a(997)),
         format!("{}\n{}", a(500), a(500)),
+        format!("{}\t{}", a(500), a(500)),
     ];
     let mut check = |label: &String, valid: bool| {
         let kind = definition(Text::from(label.clone()));
