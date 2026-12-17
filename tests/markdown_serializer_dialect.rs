@@ -198,8 +198,9 @@ fn literal_in_attention_before_a_language() {
             "*mailto&#x3A;a@b.c*k:`c`\n",
         ),
         (&[], "*éa@b.c*k:`c`", "*éa@b.c*k:`c`\n"),
-        (&[], "*\\\\a@b.c*k:`c`", "*&#x5C;a@b.c*k:`c`\n"),
-        (&[], "*\\/a@b.c*k:`c`", "*&#x2F;a@b.c*k:`c`\n"),
+        // An email starts after `/` and `\`, as on GitHub (#302), so they need no reference.
+        (&[], "*\\\\a@b.c*k:`c`", "*\\a@b.c*k:`c`\n"),
+        (&[], "*\\/a@b.c*k:`c`", "*/a@b.c*k:`c`\n"),
         (&[], "*x\\_a@b.c*k:`c`", "*x&#x5F;a@b.c*k:`c`\n"),
         (&[], "*x.a&#x2E;a@b.c*k:`c`", "*x.a&#x2E;a@b.c*k:`c`\n"),
         (&[], "**a@b.c__a@b.c**k:`c`", "**a&#x40;b.c__a@b.c**k:`c`\n"),

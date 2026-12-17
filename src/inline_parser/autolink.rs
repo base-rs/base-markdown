@@ -218,7 +218,9 @@ pub(crate) fn literal_markers(text: &str, from: usize, www_start: bool, markers:
             local -= 1;
         }
         // An escaped byte ends the run of text an email is found in, and the next run starts
-        // after it, as it does after the escapes written before the dots after `www`.
+        // after it, as it does after the escapes written before the dots after `www`. A
+        // backslash before a letter or digit escapes nothing, and the email starts after it, as
+        // it does after `/` (#302).
         let backslashes = bytes[..local]
             .iter()
             .rev()
@@ -227,7 +229,7 @@ pub(crate) fn literal_markers(text: &str, from: usize, www_start: bool, markers:
         let mut minimum_start = if backslashes == 0 {
             0
         } else {
-            local + backslashes % 2
+            local + usize::from(backslashes % 2 == 1 && bytes[local].is_ascii_punctuation())
         };
         while next < web && markers[next] < at {
             if markers[next] >= local {
@@ -443,11 +445,11 @@ fn local_part(byte: u8) -> bool {
 }
 
 /// Whether an email literal can start after `byte` in the run of text it is found in: a byte that
-/// its local part cannot hold, so that the local part starts after it, other than `/` and `\`,
-/// which a path holds before an address, as browsers read `\` as `/`. An email always starts at
-/// the start of a run, which an escaped byte or a character reference ends, as other nodes do.
+/// its local part cannot hold, so that the local part starts after it, including `/` and `\`, as
+/// in cmark-gfm, so `x/a@b.c` and `\a@b.c` link `a@b.c` (#302). An email always starts at the start
+/// of a run, which an escaped byte or a character reference ends, as other nodes do.
 pub(crate) fn email_may_follow(byte: u8) -> bool {
-    !local_part(byte) && !matches!(byte, b'/' | b'\\')
+    !local_part(byte)
 }
 
 /// Email expansion follows inline resolution and sees only a contiguous ordinary text run. Protocols already present in the source retain their spelling.
@@ -706,6 +708,9 @@ mod tests {
             ("a@b.c\\d", "a@b.c", "mailto:"),
             ("a_b@c-d.e", "a_b@c-d.e", "mailto:"),
             ("xmpp:a@b.c/x_y", "xmpp:a@b.c/x_y", ""),
+            // As on GitHub, after `/` and `\` (#302).
+            ("/a@a.b", "a@a.b", "mailto:"),
+            ("\\a@a.b", "a@a.b", "mailto:"),
         ] {
             let at = source.find('@').unwrap();
             let found = email(source, 0, at, source.len())
@@ -720,8 +725,6 @@ mod tests {
             "a@a.b_",
             "a@a.b0",
             "@a.b",
-            "/a@a.b",
-            "\\a@a.b",
             "a@界.com",
             "a@a_b.c",
             "aaa@a.b_.c",
