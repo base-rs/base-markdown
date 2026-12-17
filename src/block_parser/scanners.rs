@@ -32,7 +32,7 @@ pub(super) struct LineStart<'a> {
     ix: usize,
     tab_start: usize,
     spaces_remaining: usize,
-    min_hrule_offset: usize,
+    minimum_thematic_break_offset: usize,
 }
 impl LineStart<'_> {
     pub(crate) fn new(bytes: &[u8]) -> LineStart<'_> {
@@ -41,7 +41,7 @@ impl LineStart<'_> {
             tab_start: 0,
             ix: 0,
             spaces_remaining: 0,
-            min_hrule_offset: 0,
+            minimum_thematic_break_offset: 0,
         }
     }
 
@@ -129,10 +129,10 @@ impl LineStart<'_> {
         // Callers have already found a nonempty marker candidate.
         let c = self.bytes[self.ix];
         if c == b'-' || c == b'+' || c == b'*' {
-            if self.ix >= self.min_hrule_offset {
+            if self.ix >= self.minimum_thematic_break_offset {
                 // there could be an hrule here
-                if let Err(min_offset) = scan_hrule(&self.bytes[self.ix..]) {
-                    self.min_hrule_offset = self.ix + min_offset;
+                if let Err(minimum_offset) = scan_hrule(&self.bytes[self.ix..]) {
+                    self.minimum_thematic_break_offset = self.ix + minimum_offset;
                 } else {
                     *self = save;
                     return None;

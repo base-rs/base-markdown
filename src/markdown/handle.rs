@@ -8,7 +8,7 @@ use super::{
     plan::{marker_width, ItemPlan, ItemPlans, QuotePlan},
     state::{
         flow_children, item_starts_blank, list_number_too_long, writes_blank_line, Info, Position,
-        State, MAX_LIST_NUMBER,
+        State, LIST_NUMBER_LIMIT,
     },
     util::{
         contains_control_or_whitespace::contains_control_or_whitespace,
@@ -727,7 +727,7 @@ impl State<'_> {
                     })
                 });
                 // Each item's number is checked as it is written, so a list costs O(1) per item.
-                if value > MAX_LIST_NUMBER {
+                if value > LIST_NUMBER_LIMIT {
                     return Err(list_number_too_long(value));
                 }
                 write!(self.output, "{value}").expect("writing to a String cannot fail");

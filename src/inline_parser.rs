@@ -923,11 +923,11 @@ impl InlineParser {
                         self.nodes[next].previous = cursor;
                     }
                     let mut at = run_start + first;
-                    let mut min = run_start;
+                    let mut minimum_start = run_start;
                     let mut tail = cursor;
                     while let Some(offset) = memchr::memchr(b'@', &source.as_bytes()[at..end]) {
                         let marker = at + offset;
-                        if let Some(found) = autolink::email(source, min, marker, end) {
+                        if let Some(found) = autolink::email(source, minimum_start, marker, end) {
                             self.nodes[tail].end = found.start;
                             let open = self.insert_after(
                                 tail,
@@ -943,7 +943,7 @@ impl InlineParser {
                                 Kind::End(TagKind::Link),
                             );
                             tail = self.insert_after(close, found.end, end, Kind::Text);
-                            min = found.end;
+                            minimum_start = found.end;
                             at = found.end;
                         } else {
                             at = marker + 1;
@@ -1466,10 +1466,10 @@ fn label(
 ) -> Option<(usize, Range<usize>)> {
     let begin = start + 1;
     let mut at = begin;
-    let mut size = 0;
+    let mut length = 0;
     let mut content = false;
     let mut previous_tab = None;
-    while at < end && size <= crate::util::constant::LINK_REFERENCE_SIZE_MAX {
+    while at < end && length <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT {
         match bytes[at] {
             b']' => return content.then_some((at + 1, begin..at)),
             b'[' => return None,
@@ -1486,7 +1486,7 @@ fn label(
                 continue;
             }
             b'\\' if at + 1 < end && matches!(bytes[at + 1], b'[' | b'\\' | b']') => {
-                size += 1;
+                length += 1;
                 at += 1;
                 content = true;
             }
@@ -1498,13 +1498,13 @@ fn label(
                     |(position, column)| column + at - position,
                 );
                 let width = 4 - (column - 1) % 4;
-                size += width - 1;
+                length += width - 1;
                 previous_tab = Some((at + 1, column + width));
             }
             b' ' => {}
             _ => content = true,
         }
-        size += 1;
+        length += 1;
         at += 1;
     }
     None

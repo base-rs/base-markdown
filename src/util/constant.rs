@@ -13,27 +13,27 @@ use crate::util::scheme::SCHEME_NAMES;
 /// 63 characters is fine, 64 is too many.
 ///
 /// [autolink]: crate::util::autolink
-pub const AUTOLINK_DOMAIN_SIZE_MAX: usize = 63;
+pub const AUTOLINK_DOMAIN_LENGTH_LIMIT: usize = 63;
 
-/// The max number of characters in a decimal numeric
+/// The most characters in a decimal numeric
 /// [character reference][character_reference].
 ///
 /// To illustrate, this allows `&#9999999;` and disallows `&#99999990;`.
 /// This limit is imposed because all bigger numbers are invalid.
 ///
 /// [character_reference]: crate::util::character_reference
-pub const CHARACTER_REFERENCE_DECIMAL_SIZE_MAX: usize = 7;
+pub const CHARACTER_REFERENCE_DECIMAL_LENGTH_LIMIT: usize = 7;
 
-/// The max number of characters in a hexadecimal numeric
+/// The most characters in a hexadecimal numeric
 /// [character reference][character_reference].
 ///
 /// To illustrate, this allows `&#xff9999;` and disallows `&#xff99990;`.
 /// This limit is imposed because all bigger numbers are invalid.
 ///
 /// [character_reference]: crate::util::character_reference
-pub const CHARACTER_REFERENCE_HEXADECIMAL_SIZE_MAX: usize = 6;
+pub const CHARACTER_REFERENCE_HEXADECIMAL_LENGTH_LIMIT: usize = 6;
 
-/// The max number of characters in a named
+/// The most characters in a named
 /// [character reference][character_reference].
 ///
 /// This is the number of the longest name in [`CHARACTER_REFERENCES`][].
@@ -41,12 +41,12 @@ pub const CHARACTER_REFERENCE_HEXADECIMAL_SIZE_MAX: usize = 6;
 /// continuing for eons.
 ///
 /// [character_reference]: crate::util::character_reference
-pub const CHARACTER_REFERENCE_NAMED_SIZE_MAX: usize = 31;
+pub const CHARACTER_REFERENCE_NAMED_LENGTH_LIMIT: usize = 31;
 
 /// The number of the longest tag name in [`HTML_TAGFILTER_NAMES`][].
 ///
-/// This is currently the size of `plaintext`.
-pub const HTML_TAGFILTER_SIZE_MAX: usize = 9;
+/// This is currently the length of `plaintext`.
+pub const HTML_TAGFILTER_NAME_LENGTH_LIMIT: usize = 9;
 
 /// List of HTML tag names that are escaped by the tagfilter extension.
 ///
@@ -171,7 +171,7 @@ pub const HTML_BLOCK_NAMES: [&str; 62] = [
 pub const HTML_RAW_NAMES: [&str; 4] = ["pre", "script", "style", "textarea"];
 
 /// To safeguard performance, labels are capped at a large number: `999`.
-pub const LINK_REFERENCE_SIZE_MAX: usize = 999;
+pub const LINK_LABEL_LENGTH_LIMIT: usize = 999;
 
 /// List of protocols allowed, when operating safely, as `href` on `a`.
 ///
@@ -190,7 +190,7 @@ pub const SAFE_PROTOCOL_SRC: [&str; 2] = ["http", "https"];
 /// This list is sensitive to casing and sorted by name for binary search.
 ///
 /// The number of the longest name (`CounterClockwiseContourIntegral`) is also
-/// stored as a constant in [`CHARACTER_REFERENCE_NAMED_SIZE_MAX`][].
+/// stored as a constant in [`CHARACTER_REFERENCE_NAMED_LENGTH_LIMIT`][].
 ///
 /// ## References
 ///
@@ -2333,37 +2333,37 @@ mod tests {
     #[test]
     fn constants() {
         assert_eq!(
-            CHARACTER_REFERENCE_DECIMAL_SIZE_MAX,
+            CHARACTER_REFERENCE_DECIMAL_LENGTH_LIMIT,
             format!("{}", 0x0010_ffff).len(),
-            "`CHARACTER_REFERENCE_DECIMAL_SIZE_MAX`"
+            "`CHARACTER_REFERENCE_DECIMAL_LENGTH_LIMIT`"
         );
 
         assert_eq!(
-            CHARACTER_REFERENCE_HEXADECIMAL_SIZE_MAX,
+            CHARACTER_REFERENCE_HEXADECIMAL_LENGTH_LIMIT,
             format!("{:x}", 0x0010_ffff).len(),
-            "`CHARACTER_REFERENCE_HEXADECIMAL_SIZE_MAX`"
+            "`CHARACTER_REFERENCE_HEXADECIMAL_LENGTH_LIMIT`"
         );
 
         assert_eq!(
-            CHARACTER_REFERENCE_NAMED_SIZE_MAX,
+            CHARACTER_REFERENCE_NAMED_LENGTH_LIMIT,
             longest(&CHARACTER_REFERENCES.map(|d| d.0)).unwrap().len(),
-            "`CHARACTER_REFERENCE_NAMED_SIZE_MAX`"
+            "`CHARACTER_REFERENCE_NAMED_LENGTH_LIMIT`"
         );
 
         assert_eq!(
-            HTML_TAGFILTER_SIZE_MAX,
+            HTML_TAGFILTER_NAME_LENGTH_LIMIT,
             longest(&HTML_TAGFILTER_NAMES).unwrap().len(),
-            "`HTML_TAGFILTER_SIZE_MAX`"
+            "`HTML_TAGFILTER_NAME_LENGTH_LIMIT`"
         );
     }
 
     fn longest<'a>(list: &[&'a str]) -> Option<&'a str> {
-        let mut max = 0;
+        let mut longest_length = 0;
         let mut result = None;
         for name in list {
             let len = name.len();
-            if len > max {
-                max = len;
+            if len > longest_length {
+                longest_length = len;
                 result = Some(*name);
             }
         }

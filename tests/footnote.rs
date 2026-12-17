@@ -337,10 +337,10 @@ b <a href=\"#user-content-fnref-1\" data-footnote-backref=\"\" aria-label=\"Back
     );
 
     // 999 `x` characters.
-    let max = "x".repeat(999);
+    let longest_label = "x".repeat(999);
 
     assert_eq!(
-        to_html_with_options(format!("Call.[^{}].\n\n[^{}]: y", max, max).as_str(), &Options::gfm()),
+        to_html_with_options(format!("Call.[^{}].\n\n[^{}]: y", longest_label, longest_label).as_str(), &Options::gfm()),
         format!("<p>Call.<sup><a href=\"#user-content-fn-{}\" id=\"user-content-fnref-{}\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup>.</p>
 <section data-footnotes=\"\" class=\"footnotes\"><h2 id=\"footnote-label\" class=\"sr-only\">Footnotes</h2>
 <ol>
@@ -349,16 +349,19 @@ b <a href=\"#user-content-fnref-1\" data-footnote-backref=\"\" aria-label=\"Back
 </li>
 </ol>
 </section>
-", max, max, max, max),
+", longest_label, longest_label, longest_label, longest_label),
         "should support 999 characters in a call / definition"
     );
 
     assert_eq!(
         to_html_with_options(
-            format!("Call.[^a{}].\n\n[^a{}]: y", max, max).as_str(),
+            format!("Call.[^a{}].\n\n[^a{}]: y", longest_label, longest_label).as_str(),
             &Options::gfm()
         ),
-        format!("<p>Call.[^a{}].</p>\n<p>[^a{}]: y</p>", max, max),
+        format!(
+            "<p>Call.[^a{}].</p>\n<p>[^a{}]: y</p>",
+            longest_label, longest_label
+        ),
         "should not support 1000 characters in a call / definition"
     );
 

@@ -44,7 +44,7 @@ use scanners::{
 /// the cells, they were 47 events, 24 nodes and 70 bytes, and `normalize_markdown` took 20 times
 /// as long (#342). The writer writes each row with its cells, so a table that the limit ended
 /// reads back ending at the same line.
-pub(crate) const MAX_PADDED_CELLS: usize = 0x4000;
+pub(crate) const PADDED_CELL_COUNT_LIMIT: usize = 0x4000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Body {
@@ -231,7 +231,7 @@ enum Resume {
         next: usize,
     },
     /// The open table, with a body when `body`, before the row at `at`, after rows that lacked
-    /// `padded` cells in all (`MAX_PADDED_CELLS`).
+    /// `padded` cells in all (`PADDED_CELL_COUNT_LIMIT`).
     Table {
         body: bool,
         at: usize,
@@ -1332,9 +1332,9 @@ impl Builder<'_> {
             }
             // SECURITY: The HTML renderer gives each row a cell for every column of the head, so
             // rows narrower than it would give HTML quadratic in the source. Once the rows lack
-            // more than `MAX_PADDED_CELLS` cells in all the table ends, as cmark-gfm's does, and
-            // the line is read again, as a paragraph or whatever else starts there.
-            if padded > MAX_PADDED_CELLS {
+            // more than `PADDED_CELL_COUNT_LIMIT` cells in all the table ends, as cmark-gfm's does,
+            // and the line is read again, as a paragraph or whatever else starts there.
+            if padded > PADDED_CELL_COUNT_LIMIT {
                 break;
             }
             let mut line = LineStart::new(&bytes[at..]);
@@ -2102,7 +2102,7 @@ pub(crate) fn footnote_prefix(bytes: &[u8], start: usize) -> Option<(Range<usize
     }
     let begin = start + 2;
     let mut at = begin;
-    while at < bytes.len() && at - begin <= crate::util::constant::LINK_REFERENCE_SIZE_MAX {
+    while at < bytes.len() && at - begin <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT {
         match bytes[at] {
             b']' if at > begin && bytes.get(at + 1) == Some(&b':') => {
                 return Some((begin..at, at + 2))

@@ -550,14 +550,14 @@ fn heading_anchors_follow_the_shared_html_writer_after_edits() {
         ]
     );
     let filtered = document.headings(&HeadingOptions {
-        min_level: 2,
-        max_level: 3,
+        minimum_level: 2,
+        maximum_level: 3,
     });
     assert_eq!(filtered[0].anchor, "same-2");
     assert!(document
         .headings(&HeadingOptions {
-            min_level: 5,
-            max_level: 2
+            minimum_level: 5,
+            maximum_level: 2
         })
         .is_empty());
     let options = CompileOptions {

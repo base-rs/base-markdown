@@ -39,15 +39,15 @@ pub(crate) fn append_text<const HEADING: bool>(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct HeadingOptions {
     /// Shallowest included level.
-    pub min_level: u8,
+    pub minimum_level: u8,
     /// Deepest included level.
-    pub max_level: u8,
+    pub maximum_level: u8,
 }
 impl Default for HeadingOptions {
     fn default() -> Self {
         Self {
-            min_level: 1,
-            max_level: 6,
+            minimum_level: 1,
+            maximum_level: 6,
         }
     }
 }
