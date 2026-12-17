@@ -1359,3 +1359,70 @@ fn shortcut_whose_text_an_edit_respelled_keeps_its_kind() {
         assert_round_trip(document, &ParseOptions::default(), expected);
     }
 }
+
+/// A shortcut or collapsed reference whose label starts with `^`, which only a definition written
+/// as another's continuation line gives, is written with its label as its text, `[^b]`, though the
+/// writer's own spelling escapes the `^` (#215): with footnotes, `[^b]` reads as a footnote call
+/// only where a footnote definition binds it, which none written does here, so it reads back as
+/// the same reference, and written full, as `[\^b][^b]`, it would read back as another kind
+/// (#388).
+#[test]
+fn shortcut_text_that_starts_with_a_caret_keeps_its_kind() {
+    use support::round_trip::{round_trip, Outcome};
+    let definitions = "\n\n[a]: /a\n    [^b]: /u\n";
+    let mut without_footnotes = ParseOptions::gfm();
+    without_footnotes.footnote = false;
+    for (body, expected) in [
+        ("[^b]", "[^b]"),
+        ("[^b][]", "[^b][]"),
+        ("x[^b][]", "x[^b][]"),
+        ("[^b][][]", "[^b][]\\[]"),
+        ("*[^b]* [^b][]", "*[^b]* [^b][]"),
+        ("> [^b]", "> [^b]"),
+        ("# [^b]", "# [^b]"),
+        ("| h |\n| - |\n| [^b] |", "| h |\n| --- |\n| [^b] |"),
+    ] {
+        let source = format!("{}{}", body, definitions);
+        for options in [
+            ParseOptions::gfm(),
+            ParseOptions::default(),
+            ParseOptions::commonmark(),
+            without_footnotes.clone(),
+        ] {
+            let mut document = Document::parse(source.clone(), &options).unwrap();
+            document.normalize();
+            for markdown in [
+                MarkdownOptions::default(),
+                MarkdownOptions {
+                    line_wrapping: LineWrapping::Unwrap,
+                    ..MarkdownOptions::default()
+                },
+                MarkdownOptions {
+                    resource_link: true,
+                    ..MarkdownOptions::default()
+                },
+            ] {
+                let output = to_markdown_with_options(&document, &markdown).unwrap();
+                if options.table || !body.starts_with('|') {
+                    // The body is written so under every option; without footnotes, `[^b]: /u` is a
+                    // definition of its own, written apart.
+                    assert!(
+                        output.starts_with(&format!("{}\n\n[a]: /a\n", expected)),
+                        "{:?} {:?}",
+                        source,
+                        output
+                    );
+                }
+                assert!(
+                    matches!(
+                        round_trip(document.clone(), &markdown, false),
+                        Outcome::Pass
+                    ),
+                    "{:?} {:?}",
+                    source,
+                    output
+                );
+            }
+        }
+    }
+}
