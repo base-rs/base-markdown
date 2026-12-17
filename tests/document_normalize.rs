@@ -3517,19 +3517,19 @@ fn a_tight_list_after_a_paragraph_in_a_tight_item_stays_tight() {
 }
 
 #[test]
-fn a_spread_item_keeps_the_comment_before_indented_code() {
-    // An item written spread because of a list that cannot interrupt a paragraph, here an ordered list that starts at 3, still writes `<!---->` between the list and indented code after it, so the code is not read back as part of the list's last item.
+fn a_spread_item_fences_code_after_a_nested_list() {
+    // An item written spread because of a list that cannot interrupt a paragraph, here an ordered list that starts at 3, fences code after the list, which would take it in indented as part of its last item (#157).
     // With `tight_definitions`, which does not change this join, it is the same (#160).
     for (source, expected, tight_definitions) in [false, true].iter().flat_map(|&tight| {
         [
             (
                 "- p\n\n  3. a\n\n  ```\n  x\n  ```\n\n- q\n",
-                "- p\n\n  3. a\n\n  <!---->\n\n      x\n\n- q\n",
+                "- p\n\n  3. a\n\n  ```\n  x\n  ```\n\n- q\n",
                 tight,
             ),
             (
                 "- p\n\n  3. a\n\n  ```\n  x\n  ```\n",
-                "- p\n\n  3. a\n\n  <!---->\n\n      x\n",
+                "- p\n\n  3. a\n\n  ```\n  x\n  ```\n",
                 tight,
             ),
         ]
@@ -3544,13 +3544,7 @@ fn a_spread_item_keeps_the_comment_before_indented_code() {
         let markdown = base_markdown::to_markdown_with_options(&document, &options).unwrap();
         assert_eq!(markdown, expected, "{:?}", source);
         let reparsed = Document::parse(markdown.as_str(), &ParseOptions::default()).unwrap();
-        // The comment reads back as an HTML block, which the default HTML escapes; apart from it, the code block and the nested list read back as they were.
-        assert_eq!(
-            rendered(&reparsed).replace("&lt;!----&gt;\n", ""),
-            rendered(&document),
-            "{:?}",
-            source
-        );
+        assert_eq!(rendered(&reparsed), rendered(&document), "{:?}", source);
     }
 }
 
@@ -3596,7 +3590,7 @@ fn a_spread_item_keeps_tight_definitions() {
 
 #[test]
 fn tight_definitions_joins_other_blocks_as_without_it() {
-    // Only adjacent definitions are joined differently, so a tight list stays tight, and with `fences = false`, `<!---->` is still written before indented code after a list (#160).
+    // Only adjacent definitions are joined differently, so a tight list stays tight, and with `fences = false`, code after a list is fenced as without it (#157, #160).
     let tight = base_markdown::MarkdownOptions {
         tight_definitions: true,
         ..base_markdown::MarkdownOptions::default()
@@ -3649,7 +3643,7 @@ fn tight_definitions_joins_other_blocks_as_without_it() {
                 }
             )
             .unwrap(),
-            "- p\n\n  - a\n\n  <!---->\n\n      x\n"
+            "- p\n\n  - a\n\n  ```\n  x\n  ```\n"
         );
     }
 }
@@ -3730,20 +3724,17 @@ fn code_that_starts_a_footnote_definition_starts_on_the_next_line_without_fences
 }
 
 #[test]
-fn two_code_blocks_that_start_a_footnote_definition_keep_the_comment_without_fences() {
-    // Two indented code blocks in a row are separated by `<!---->`, also at the start of a definition. The comment reads back as an HTML block, which is the older `<!---->` behaviour; apart from it, the code blocks read back as they were.
+fn two_code_blocks_that_start_a_footnote_definition_are_kept_apart_without_fences() {
+    // Of two code blocks in a row, the first is fenced, as the second written indented would continue it, also at the start of a definition (#157).
     let parse = ParseOptions::default();
     let source = "[^1]:\n        x\n\n    ```\n    y\n    ```\n";
-    let expected = "[^1]:\n        x\n\n    <!---->\n\n        y\n";
+    let expected = "[^1]: ```\n    x\n    ```\n\n        y\n";
     let mut document = Document::parse(source, &parse).unwrap();
     document.normalize();
     let markdown = base_markdown::to_markdown_with_options(&document, &without_fences()).unwrap();
     assert_eq!(markdown, expected);
     let reparsed = Document::parse(markdown.as_str(), &parse).unwrap();
-    assert_eq!(
-        rendered(&reparsed).replace("&lt;!----&gt;\n", ""),
-        rendered(&document)
-    );
+    assert_eq!(rendered(&reparsed), rendered(&document));
 }
 
 #[test]

@@ -60,9 +60,9 @@ pub struct Options {
     /// and fenced code is still used if there is a language defined,
     /// if the code is empty or only whitespace,
     /// if it starts or ends in blank lines,
-    /// or if it directly follows a footnote definition.
-    /// Indented code that follows another indented code block or a list
-    /// is separated from it by an `<!---->` comment.
+    /// if it directly follows a footnote definition or a list,
+    /// or if code that could be written indented directly follows it,
+    /// which indented code would continue.
     pub fences: bool,
     /// Whether to increment the counter of ordered lists items (`bool`,
     /// default: `true`).

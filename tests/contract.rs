@@ -472,8 +472,8 @@ fn clause_3_3_a_block_after_a_list_ending_in_an_unclosed_html_block_round_trips(
             source
         );
     }
-    // Indented code after such a list, which only an edit gives, is kept apart by an empty
-    // comment, written on the next line too.
+    // Indented code after such a list, which only an edit gives, is fenced, as the list would
+    // take it in indented (#157).
     let options = MarkdownOptions {
         fences: false,
         ..MarkdownOptions::default()
@@ -481,12 +481,12 @@ fn clause_3_3_a_block_after_a_list_ending_in_an_unclosed_html_block_round_trips(
     for (source, expected) in [
         (
             "- <pre>\n<!---->\n\n    code\n",
-            "- <pre>\n<!---->\n\n    code\n",
+            "- <pre>\n```\ncode\n```\n",
         ),
         (
             "- a\n  - <pre>\n  <!---->\n\n      code\n",
-            // Normalizing makes the item loose, as indented code needs a blank line before it.
-            "- a\n\n  - <pre>\n  <!---->\n\n      code\n",
+            // Normalizing makes the item loose, as the list and the code are apart.
+            "- a\n\n  - <pre>\n  ```\n  code\n  ```\n",
         ),
     ] {
         let mut document = parse(source);
@@ -3342,7 +3342,6 @@ fn assert_tight_item_settles(context: &'static str, blocks: &[&str], options: &M
     );
     match round_trip(document, options, false) {
         Outcome::Pass => {}
-        Outcome::Fail(failure) if !options.fences && failure.output.contains("<!---->") => {}
         Outcome::Unwritable(_) if adjacent => {}
         Outcome::Rejected | Outcome::Unwritable(_) => panic!("rejected {:?}", blocks),
         Outcome::Fail(failure) => panic!(
@@ -4299,7 +4298,6 @@ fn gap_issue_110() {
 }
 
 #[test]
-#[ignore = "#157: with fences: false, indented code after a list is written after <!---->"]
 fn gap_issue_157() {
     let options = MarkdownOptions {
         fences: false,

@@ -150,9 +150,10 @@ fn joins_code_and_spread_items_consistently() {
             },
         )
         .unwrap();
+    // Code after code that can be written indented is fenced, so a blank line is enough (#157).
     assert!(matches!(
-        state.default_separator(&document, None, code, code, root, false),
-        "\n\n<!---->\n\n"
+        state.default_separator(&document, code, code, root, false),
+        "\n\n"
     ));
     let list = document
         .append_child(
@@ -171,7 +172,6 @@ fn joins_code_and_spread_items_consistently() {
     assert!(matches!(
         state.default_separator(
             &document,
-            None,
             left,
             right,
             item,
@@ -185,7 +185,6 @@ fn joins_code_and_spread_items_consistently() {
     assert!(matches!(
         state.default_separator(
             &document,
-            None,
             left,
             right,
             item,
@@ -197,7 +196,6 @@ fn joins_code_and_spread_items_consistently() {
     assert!(matches!(
         state.default_separator(
             &document,
-            None,
             left,
             right,
             item,

@@ -974,8 +974,8 @@ fn indents_code_after_text_in_an_item_written_spread() {
     ] {
         assert_join(false, before, code("x"), &options, expected);
     }
-    // Two code blocks are written spread, with `<!---->` between them, which reads back as
-    // HTML, but the same bytes are written again.
+    // Of two code blocks, the first is fenced, as the second written indented would continue
+    // it (#157), and the item is written spread, which reads back the same.
     let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let root = document.root();
     let list = document
@@ -1000,7 +1000,7 @@ fn indents_code_after_text_in_an_item_written_spread() {
     code("y")(&mut document, item);
     document.normalize();
     let markdown = to_markdown_with_options(&document, &options).unwrap();
-    assert_eq!(markdown, "- a\n\n      x\n\n  <!---->\n\n      y\n");
+    assert_eq!(markdown, "- a\n\n  ```\n  x\n  ```\n\n      y\n");
     let mut reparsed = Document::parse(markdown.clone(), &ParseOptions::default()).unwrap();
     reparsed.normalize();
     assert_eq!(

@@ -1115,24 +1115,14 @@ impl State<'_> {
     fn shows_spread<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {
         let (records, spread, tight_definitions) = self.joins(document, node);
         let spread = records || spread;
-        let mut before = None;
         let mut left = None;
         for right in flow_children(document, node) {
             if let Some(left) = left {
-                let separator = self.join(
-                    document,
-                    node,
-                    before,
-                    left,
-                    right,
-                    spread,
-                    tight_definitions,
-                );
+                let separator = self.join(document, node, left, right, spread, tight_definitions);
                 if writes_blank_line(separator) {
                     return true;
                 }
             }
-            before = left;
             left = Some(right);
         }
         false
