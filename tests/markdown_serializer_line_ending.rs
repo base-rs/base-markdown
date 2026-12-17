@@ -444,6 +444,36 @@ fn line_starts_after_an_encoded_soft_break_are_escaped() {
     }
 }
 
+#[test]
+fn line_starts_after_an_escaped_line_start_are_escaped() {
+    // A line ending in text is written as it is, and still starts a line after a marker that is
+    // escaped before it, so the marker after it is judged and escaped too, as it is after a soft
+    // break (#348).
+    for (source, expected) in [
+        // A list that would interrupt the paragraph.
+        ("-&#xA;- a", "\\-\n\\- a\n"),
+        ("+&#xA;+ a", "\\+\n\\+ a\n"),
+        ("\\*&#xA;* a", "\\*\n\\* a\n"),
+        ("1.&#xA;1. a", "1\\.\n1\\. a\n"),
+        // A setext underline.
+        ("-&#xA;---", "\\-\n\\---\n"),
+        ("-&#xA;-", "\\-\n\\-\n"),
+        // Stable: the soft break of the output is judged so.
+        ("1.&#xA;2. a", "1\\.\n2\\. a\n"),
+        ("-&#xA;-&#xA;-&#xA;- a", "\\-\n\\-\n\\-\n\\- a\n"),
+        // In containers.
+        ("> -&#xA;- a", "> \\-\n> \\- a\n"),
+        ("- -&#xA;- a", "- \\-\n  \\- a\n"),
+        // In a title, which a list would end.
+        (
+            "[d]: /d \"a&#xA;-&#xA;- a\"\n\n[d]",
+            "[d]: /d \"a\n\\-\n\\- a\"\n\n[d]\n",
+        ),
+    ] {
+        assert_source(source, expected);
+    }
+}
+
 /// The values of `kind` that hold content, which excludes a separator, the line ending the HTML
 /// renderer writes between blocks.
 fn values<'a>(kind: &'a EventKind<'a>) -> Vec<&'a Value<'a>> {
@@ -596,10 +626,19 @@ fn carriage_return_references_round_trip_in_text_and_titles() {
 fn encoding_line_endings_is_linear() {
     let options = ParseOptions::default();
     type Build = fn(usize) -> String;
-    // Whether a line ending is followed only by the end of the text is decided without scanning the rest, and each cell of a wide table is written without scanning back to the start of its line.
-    let cases: [(&str, Build); 2] = [
+    // Whether a line ending is followed only by the end of the text is decided without scanning the rest, each cell of a wide table is written without scanning back to the start of its line, and each line that starts with a marker is judged once, whatever the line before it starts with (#348).
+    let cases: [(&str, Build); 4] = [
         ("consecutive line endings", |count| {
             format!("a{}b\n", "&#xA;".repeat(count))
+        }),
+        ("line starts after escaped line starts", |count| {
+            format!("{}a\n", "-&#xA;+&#xA;10.&#xA;".repeat(count))
+        }),
+        ("indented line starts in a title", |count| {
+            format!(
+                "[d]: /d \"a{}\"\n\n[d]\n",
+                "&#xA; - &#xA;  10.".repeat(count)
+            )
         }),
         ("table cells", |count| {
             format!(
