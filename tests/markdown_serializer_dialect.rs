@@ -175,34 +175,24 @@ fn literal_in_attention_before_a_language() {
             "*![i](u)https://a.b*k:`c`\n",
         ),
         (&[], "*[a](u)b@c.d*k:`c`", "*[a](u)b@c.d*k:`c`\n"),
-        (&[], "*x&#x61;b@c.d*k:`c`", "*x&#x61;b@c.d*k:`c`\n"),
-        (
-            &[],
-            "*x&#x61;mailto:b@c.d*k:`c`",
-            "*x&#x61;mailto:b@c.d*k:`c`\n",
-        ),
+        // An email is read through a character reference (#360).
+        (&[], "*x&#x61;b@c.d*k:`c`", "*xab@c.d*k:`c`\n"),
+        (&[], "*x&#x61;mailto:b@c.d*k:`c`", "*xamailto:b@c.d*k:`c`\n"),
         (&[], "*x  \nhttps://a.b*k:`c`", "*x\\\nhttps://a.b*k:`c`\n"),
         (&[], "*:WWW.a.ba@b.c*k:`c`", "*:WWW.a.ba@b.c*k:`c`\n"),
         (&[], "a *:WWW.a.ba@b.c*k:`c`", "a *:WWW.a.ba@b.c*k:`c`\n"),
-        (
-            &[],
-            "*x&#x61;WWW.a.ba@b.c*k:`c`",
-            "*x&#x61;WWW.a.ba@b.c*k:`c`\n",
-        ),
+        (&[], "*x&#x61;WWW.a.ba@b.c*k:`c`", "*xaWWW.a.ba@b.c*k:`c`\n"),
         (&[], "*`c`www.a.ba@b.c*k:`c`", "*`c`www.a.ba@b.c*k:`c`\n"),
         (&[], "*!www.a@b.cd*k:`c`", "*!www.a@b.cd*k:`c`\n"),
         (&[], "*x:a@b.c*k:`c`", "*x:a@b.c*k:`c`\n"),
-        (
-            &[],
-            "*mailto&#x3A;a@b.c*k:`c`",
-            "*mailto&#x3A;a@b.c*k:`c`\n",
-        ),
+        (&[], "*mailto&#x3A;a@b.c*k:`c`", "*mailto:a@b.c*k:`c`\n"),
         (&[], "*éa@b.c*k:`c`", "*éa@b.c*k:`c`\n"),
         // An email starts after `/` and `\`, as on GitHub (#302), so they need no reference.
         (&[], "*\\\\a@b.c*k:`c`", "*\\a@b.c*k:`c`\n"),
         (&[], "*\\/a@b.c*k:`c`", "*/a@b.c*k:`c`\n"),
-        (&[], "*x\\_a@b.c*k:`c`", "*x&#x5F;a@b.c*k:`c`\n"),
-        (&[], "*x.a&#x2E;a@b.c*k:`c`", "*x.a&#x2E;a@b.c*k:`c`\n"),
+        // An email is read through an escape (#360).
+        (&[], "*x\\_a@b.c*k:`c`", "*x_a@b.c*k:`c`\n"),
+        (&[], "*x.a&#x2E;a@b.c*k:`c`", "*x.a.a@b.c*k:`c`\n"),
         (&[], "**a@b.c__a@b.c**k:`c`", "**a&#x40;b.c__a@b.c**k:`c`\n"),
         (&[], "*\\\\https://a.b*k:`c`", "*\\https://a.b*k:`c`\n"),
         (&[], "*éhttps://a.b*k:`c`", "*éhttps://a.b*k:`c`\n"),
@@ -221,36 +211,37 @@ fn literal_in_attention_before_a_language() {
 }
 
 /// Literals are escaped in text as written, after the edits at its end: before a language, a
-/// letter is written as a reference and the `_` before it escaped, which ends a domain that the
-/// `_` kept from being one, so `a@b.c_` before `&#x61;` would read back as an email.
+/// letter is written as a reference and the `_` before it escaped. An email is read through the
+/// escape (#360), so `a@b.c_` before `&#x61;` keeps the `_` that keeps its domain from being one.
 #[test]
 fn literals_after_edits_before_a_language() {
     check(&[
-        (&[], "a@b.c_&#x61;rust:`v`", "a\\@b.c\\_&#x61;rust:`v`\n"),
+        (&[], "a@b.c_&#x61;rust:`v`", "a@b.c\\_&#x61;rust:`v`\n"),
         (
             &[],
             "x.a@b.ca_&#x61;rust:`v`",
-            "x.a\\@b.ca\\_&#x61;rust:`v`\n",
+            "x.a@b.ca\\_&#x61;rust:`v`\n",
         ),
         (
             &[],
             "mailto:a@b.c__&#x61;www.d:`e`",
-            "mailto:a\\@b.c\\_\\_&#x61;www.d:`e`\n",
+            "mailto:a@b.c\\_\\_&#x61;www.d:`e`\n",
         ),
         (
             &[],
+            // The resource is read through the reference, and ends in a letter (#360).
             "xmpp:a@b.c/r_&#x61;rust:`v`",
-            "xmpp:a\\@b.c/r\\_&#x61;rust:`v`\n",
+            "<xmpp:a@b.c/r_a>rust:`v`\n",
         ),
         (
             &[],
             "x-y:``c``mailto:a@b.cWWW.a.b_&#x61;x-y:``c``",
-            "x-y:`c`mailto:a\\@b.cWWW.a.b\\_&#x61;x-y:`c`\n",
+            "x-y:`c`mailto:a@b.cWWW.a.b\\_&#x61;x-y:`c`\n",
         ),
         (
             &[],
             "a@b.c_&#x61;rust:`v`.a@b.c",
-            "a\\@b.c\\_&#x61;rust:`v`<.a@b.c>\n",
+            "a@b.c\\_&#x61;rust:`v`<.a@b.c>\n",
         ),
         (
             &[],
@@ -1020,5 +1011,45 @@ fn continued_html_left_unclosed_is_closed() {
             round_trip(document, &MarkdownOptions::default(), false),
             Outcome::Pass
         ));
+    }
+}
+
+/// An email is read through escapes and character references (#360), so text before one written
+/// bare before a language, which only the bare form allows there, cannot be kept from it when the
+/// email would take its last character, or the address scheme it ends in: an edit that puts such
+/// text there leaves no spelling, as on GitHub, where `x&#x5F;a@b.c` links `x_a@b.c`. An `@`
+/// before one is written as a reference, and starts no email, as its domain runs into the next.
+#[test]
+fn text_an_email_would_take_before_a_language_is_refused() {
+    let options = ParseOptions::default();
+    for (source, from, to, written) in [
+        ("*x a@b.c*k:`c`", "x ", "x_", None),
+        ("*x a@b.c*k:`c`", "x ", "mailto:", None),
+        ("*x mailto:a@b.c*k:`c`", "x ", "x", None),
+        ("*x a@b.c*k:`c`", "x ", "x@", Some("*x&#x40;a@b.c*k:`c`\n")),
+        ("*x a@b.c*k:`c`", "x ", "x:", Some("*x:a@b.c*k:`c`\n")),
+    ] {
+        let mut document = Document::parse(source, &options).unwrap();
+        let text = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(&document.node(id).unwrap().kind, EventKind::Text(text)
+                    if text.resolve(document.source()).ok() == Some(from))
+            })
+            .unwrap();
+        *document.text_mut(text).unwrap() = to.to_owned();
+        match written {
+            Some(expected) => {
+                let markdown = to_markdown(&document).unwrap();
+                assert_eq!(markdown, expected, "{to:?}");
+                let reparsed = Document::parse(markdown.as_str(), &options).unwrap();
+                assert_eq!(to_markdown(&reparsed).unwrap(), markdown, "{to:?}");
+            }
+            None => assert_eq!(
+                to_markdown(&document).unwrap_err().rule_id,
+                "unwritable-node",
+                "{to:?}"
+            ),
+        }
     }
 }

@@ -72,11 +72,12 @@ fn optional_code_metadata_survives_literal_link_candidate_splitting() {
 }
 
 #[test]
-fn escaped_punctuation_bounds_email_postprocessing_without_splitting_normal_text() {
+fn escaped_punctuation_joins_email_postprocessing_without_splitting_normal_text() {
+    // As on GitHub, an email is read through escapes (#360).
     assert_paths(
         r"<foo\+@bar.example.com> \~foo@example.org",
         &Options::gfm(),
-        "<p>&lt;foo+@bar.example.com&gt; ~<a href=\"mailto:foo@example.org\">foo@example.org</a></p>",
+        "<p>&lt;<a href=\"mailto:foo+@bar.example.com\">foo+@bar.example.com</a>&gt; ~<a href=\"mailto:foo@example.org\">foo@example.org</a></p>",
     );
 }
 

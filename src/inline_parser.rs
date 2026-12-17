@@ -55,6 +55,8 @@ impl AutolinkPrefix {
 enum Kind {
     Text,
     EscapedText,
+    // The text of an email literal that holds escapes, whose backslashes it leaves out.
+    EmailText,
     NamedEntity(usize),
     NumericEntity(char),
     Code(usize),
@@ -162,6 +164,46 @@ impl InlineParser {
         self.last = index;
         index
     }
+    /// Insert after `previous` the text of `range`, which starts at no escaped byte or inside no
+    /// character reference, as pieces of text, of escaped text, which starts after the backslash,
+    /// and character references, as the scan reads them, and return the last node.
+    fn insert_text(&mut self, source: &str, mut previous: usize, range: Range<usize>) -> usize {
+        let bytes = source.as_bytes();
+        let mut start = range.start;
+        let mut kind = Kind::Text;
+        let mut at = range.start;
+        while let Some(offset) = memchr::memchr2(b'\\', b'&', &bytes[at..range.end]) {
+            let marker = at + offset;
+            at = marker + 1;
+            if bytes[marker] == b'&' {
+                if let Some((end, value)) = scan_character_reference(source, marker, range.end) {
+                    if marker > start {
+                        previous = self.insert_after(previous, start, marker, kind);
+                    }
+                    let entity = match value {
+                        Reference::Named(index) => Kind::NamedEntity(index),
+                        Reference::Numeric(character) => Kind::NumericEntity(character),
+                    };
+                    previous = self.insert_after(previous, marker, end, entity);
+                    start = end;
+                    kind = Kind::Text;
+                    at = end;
+                }
+            } else if at < range.end && bytes[at].is_ascii_punctuation() {
+                if marker > start {
+                    previous = self.insert_after(previous, start, marker, kind);
+                }
+                start = at;
+                kind = Kind::EscapedText;
+                at += 1;
+            }
+        }
+        if range.end > start {
+            previous = self.insert_after(previous, start, range.end, kind);
+        }
+        previous
+    }
+
     fn insert_after(&mut self, previous: usize, start: usize, end: usize, kind: Kind) -> usize {
         let next = self.nodes[previous].next;
         let index = self.nodes.len();
@@ -601,6 +643,14 @@ impl InlineParser {
                     b'&' => {
                         if let Some((end, value)) = scan_character_reference(source, at, range.end)
                         {
+                            // A reference to `@` makes an email, as GitHub reads it (#360).
+                            saw_email |= EXTENSIONS
+                                && match value {
+                                    Reference::Numeric(character) => character == '@',
+                                    Reference::Named(index) => {
+                                        crate::util::constant::CHARACTER_REFERENCES[index].1 == "@"
+                                    }
+                                };
                             let kind = match value {
                                 Reference::Named(index) => Kind::NamedEntity(index),
                                 Reference::Numeric(character) => Kind::NumericEntity(character),
@@ -856,8 +906,9 @@ impl InlineParser {
         self.nodes[cursor].end = start;
     }
 
-    /// Email syntax is resolved after attention so unmatched underscores remain
-    /// part of an address, while escapes, entities, and links bound each run. As in cmark-gfm,
+    /// Email syntax is resolved after attention so unmatched underscores remain part of an
+    /// address, while links bound each run, and escapes, from their backslashes, and character
+    /// references are part of it, as cmark-gfm reads them before it looks (#360). As in cmark-gfm,
     /// which looks for emails in the text of the finished tree, none forms in link text, and,
     /// unlike URL literals, a pending opener that no `]` closes does not stop one. cmark-gfm also
     /// looks in image text, which its HTML never shows as a link; none forms there either, so that
@@ -878,64 +929,78 @@ impl InlineParser {
                     cursor = self.nodes[self.nodes[node.next].next].next;
                     continue;
                 }
-                Kind::Text | Kind::EscapedText if links == 0 && node.start < node.end => {
+                Kind::Text | Kind::EscapedText | Kind::NamedEntity(_) | Kind::NumericEntity(_)
+                    if links == 0 && node.start < node.end =>
+                {
+                    let bytes = source.as_bytes();
+                    // An escape is part of the run, from its backslash, and so is a character
+                    // reference, as cmark-gfm looks for emails in the text after them (#360).
                     let run_start =
-                        node.start + usize::from(matches!(node.kind, Kind::EscapedText));
+                        node.start - usize::from(matches!(node.kind, Kind::EscapedText));
                     let mut end = node.end;
                     let mut next = node.next;
-                    while next != 0
-                        && matches!(self.nodes[next].kind, Kind::Text)
-                        && self.nodes[next].start == end
-                    {
-                        end = self.nodes[next].end;
-                        next = self.nodes[next].next;
-                    }
-                    let Some(first) = memchr::memchr(b'@', &source.as_bytes()[run_start..end])
-                    else {
-                        cursor = next;
-                        continue;
-                    };
-                    // Keep the escaped punctuation outside the data run without
-                    // adding another candidate for ordinary escaped prose.
-                    if run_start != node.start {
-                        self.nodes[cursor].end = run_start;
-                        let escaped = cursor;
-                        cursor = self.insert_after(escaped, run_start, end, Kind::Text);
-                    }
-                    // Coalesce candidate pieces without joining or allocating their text.
-                    self.nodes[cursor].end = end;
-                    self.nodes[cursor].next = next;
-                    if next == 0 {
-                        self.last = cursor;
-                    } else {
-                        self.nodes[next].previous = cursor;
-                    }
-                    let mut at = run_start + first;
-                    let mut minimum_start = run_start;
-                    let mut tail = cursor;
-                    while let Some(offset) = memchr::memchr(b'@', &source.as_bytes()[at..end]) {
-                        let marker = at + offset;
-                        if let Some(found) = autolink::email(source, minimum_start, marker, end) {
-                            self.nodes[tail].end = found.start;
-                            let open = self.insert_after(
-                                tail,
-                                found.start,
-                                found.end,
-                                Kind::Autolink(found.prefix),
-                            );
-                            let text = self.insert_after(open, found.start, found.end, Kind::Text);
-                            let close = self.insert_after(
-                                text,
-                                found.end,
-                                found.end,
-                                Kind::End(TagKind::Link),
-                            );
-                            tail = self.insert_after(close, found.end, end, Kind::Text);
-                            minimum_start = found.end;
-                            at = found.end;
-                        } else {
-                            at = marker + 1;
+                    while next != 0 {
+                        let piece = self.nodes[next];
+                        let continues = match piece.kind {
+                            Kind::Text | Kind::NamedEntity(_) | Kind::NumericEntity(_) => {
+                                piece.start == end
+                            }
+                            Kind::EscapedText => piece.start == end + 1 && bytes[end] == b'\\',
+                            _ => false,
+                        };
+                        if !continues {
+                            break;
                         }
+                        end = piece.end;
+                        next = piece.next;
+                    }
+                    // The run's pieces are replaced by its text and emails once one is found.
+                    let mut tail = None;
+                    let mut written = run_start;
+                    let mut at = run_start;
+                    // An `@` is one, or a character reference to one.
+                    while let Some(offset) = memchr::memchr2(b'@', b'&', &bytes[at..end]) {
+                        let marker = at + offset;
+                        let Some(found) = autolink::email(source, written, marker, end) else {
+                            at = marker + 1;
+                            continue;
+                        };
+                        let previous = *tail.get_or_insert_with(|| {
+                            let previous = node.previous;
+                            self.nodes[previous].next = next;
+                            if next == 0 {
+                                self.last = previous;
+                            } else {
+                                self.nodes[next].previous = previous;
+                            }
+                            previous
+                        });
+                        let previous = self.insert_text(source, previous, written..found.start);
+                        let open = self.insert_after(
+                            previous,
+                            found.start,
+                            found.end,
+                            Kind::Autolink(found.prefix),
+                        );
+                        let kind = if memchr::memchr2(b'\\', b'&', &bytes[found.start..found.end])
+                            .is_some()
+                        {
+                            Kind::EmailText
+                        } else {
+                            Kind::Text
+                        };
+                        let text = self.insert_after(open, found.start, found.end, kind);
+                        tail = Some(self.insert_after(
+                            text,
+                            found.end,
+                            found.end,
+                            Kind::End(TagKind::Link),
+                        ));
+                        written = found.end;
+                        at = found.end;
+                    }
+                    if let Some(previous) = tail {
+                        self.insert_text(source, previous, written..end);
                     }
                     cursor = next;
                     continue;
@@ -1116,10 +1181,20 @@ impl InlineParser {
                 Kind::SoftBreak => EventKind::SoftBreak(self.text(source, node.start..node.end)),
                 Kind::HardBreak => EventKind::HardBreak,
                 Kind::Task => continue,
+                // An email's escapes and character references are decoded (#360).
+                Kind::EmailText => EventKind::Text(self.decoded(source, node.start..node.end)),
                 Kind::Autolink(prefix) => {
                     let prefix = prefix.as_str();
                     EventKind::Start(Tag::Link(Target::Resource {
-                        destination: if prefix.is_empty() {
+                        // An email that holds escapes or character references, whose text is so
+                        // marked, is decoded, as a URL's or `www.` literal's never is.
+                        destination: if matches!(self.nodes[node.next].kind, Kind::EmailText) {
+                            let decoded = self.decoded(source, node.start..node.end);
+                            Text::from(alloc::format!(
+                                "{prefix}{}",
+                                decoded.resolve(source).expect("decoded text is valid")
+                            ))
+                        } else if prefix.is_empty() {
                             self.text(source, node.start..node.end)
                         } else {
                             Text::from(alloc::format!("{prefix}{}", &source[node.start..node.end]))

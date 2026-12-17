@@ -302,9 +302,14 @@ impl Before<'_> {
         boundary(last)
             || match literal_autolink_prefix(text, self.www_start()) {
                 Some("https://") => true,
-                // Text that would keep the email from starting, or start another before it, ends
-                // in a reference (`encodes_before`).
-                Some("mailto:") => !last.is_ascii() || email_after(last as u8),
+                // Text that would start another email before it ends in a reference, but text that
+                // the email would take, or whose address scheme it would take, cannot be kept
+                // from it (`encodes_before`).
+                Some("mailto:") => {
+                    !last.is_ascii()
+                        || email_after(last as u8)
+                            && !(last == ':' && self.text.is_some_and(address_scheme_before))
+                }
                 _ if text.contains("://") => !last.is_ascii_alphabetic(),
                 _ => !last.is_ascii_alphanumeric(),
             }
@@ -386,11 +391,14 @@ fn email_after(byte: u8) -> bool {
 
 /// Whether `text`, written before link `id` to `destination`, a scheme or email written bare
 /// before a language, is to end in a reference instead of its last character, which would keep
-/// the literal from starting there: for a scheme or an address scheme, whose text is its
-/// destination, a letter or digit, which it would take; for an email, whose destination is its
-/// text after `mailto:`, an ASCII character after which it does not start (`email_after`), or the
-/// `:` after an address scheme, which it would take with the scheme, as in `mailto:a@b.cd`. A
-/// `www.` literal starts only after the characters that let one start, which a reference is not.
+/// the literal from starting there: for a scheme, whose text is its destination, a letter or
+/// digit, which it would take, as a scheme literal is read in the text as written; for an email,
+/// whose destination is its text after `mailto:`, an `@`, after which it does not start
+/// (`email_after`), and which starts no email before it, whose domain runs into the email's `@`.
+/// An email is read through references (#360), so nothing else is separated from one so: text
+/// that it would take, or whose address scheme it would take, as `mailto:` before `a@b.cd` does,
+/// keeps it from being written bare (`Before::starts`). A `www.` literal starts only after the
+/// characters that let one start, which a reference is not.
 /// The link's kind is its destination's, as its text can read as either a `www.` literal or an
 /// email, as `www.a.b@c.d` does. A reference ends a run of text, and in `;`, after which no
 /// `www.` literal starts, so the link's text is judged so. The last character of text is written
@@ -406,10 +414,9 @@ pub fn encodes_before<S: AsRef<str>>(
     before_language(document, id)
         && link_text(document, id).is_some_and(|link| {
             if destination.strip_prefix("mailto:") == Some(link) {
-                last.is_ascii()
-                    && (!email_after(last as u8) || (last == ':' && address_scheme_before(text)))
+                last == '@'
             } else {
-                destination == link && last.is_ascii_alphanumeric()
+                destination == link && !is_email(destination, link) && last.is_ascii_alphanumeric()
             }
         })
 }
