@@ -1669,8 +1669,11 @@ impl<'a> State<'a> {
             } else {
                 // The children written so far follow what the container follows, such as the
                 // start of a line, so where text sits in its line does not depend on how it is
-                // split into nodes.
+                // split into nodes. A soft break written first in a task item's paragraph ends
+                // the line that holds the checkbox and the space after it, which is not blank,
+                // so a line ending in text after it makes a blank line (#369).
                 let lead = match &info.before {
+                    Before::Literal(_) if task && self.output[start..].starts_with('\n') => " ",
                     Before::Literal(value) => value,
                     Before::Output(..) => "",
                 };
