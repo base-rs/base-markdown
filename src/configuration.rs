@@ -303,6 +303,8 @@ pub struct ParseOptions {
     ///
     /// A row holds the cells written in it, as many as the head has, fewer or more, in the
     /// events and in a [`Document`](crate::Document) ([`Tag::Table`](crate::stream::Tag::Table)).
+    /// A line of only a pipe holds none, so, as in cmark-gfm, it is no row: it ends the table and
+    /// is read as whatever it starts.
     /// The HTML gives a row an empty cell for each column of the head it lacks and leaves out its
     /// cells after the last column, as GFM requires. Once the rows of a table lack more than
     /// 16,384 cells in all, the next line ends the table and is read as whatever it starts,
@@ -1126,6 +1128,19 @@ impl Options {
     ///   which the HTML gives them empty, where GitHub, and cmark-gfm, end it at 524,288
     ///   (`MAX_AUTOCOMPLETED_CELLS`); the line after is read as whatever it starts, usually a
     ///   paragraph, in both ([`ParseOptions::table`]).
+    /// * In a table row, `\\|` is an escaped backslash and a pipe that ends the cell, as `\\` is
+    ///   elsewhere: `x\\|y` is the cells `x\` and `y`, where GitHub reads one cell, `x|y`.
+    /// * A paragraph whose line failed to head a table can have a later line head one:
+    ///   `b\n|-|-\n|-|-` is a paragraph `b` and a table, where GitHub, as cmark-gfm since it fixed
+    ///   quadratic time in table heads (`TABLE_VISITED`), keeps the paragraph.
+    /// * A lazy continuation line indented less than four columns heads a table as if it were not
+    ///   indented, and one indented more heads none: `> z\n  |x|y\n> |-|-` is a table of the
+    ///   columns `x` and `y`, where GitHub keeps the indentation, reads an empty cell before them
+    ///   and so makes no table, and `> z\n    x|y\n> -|-` is a paragraph, where GitHub makes a
+    ///   table.
+    /// * A list whose item holds a table of only a head row, with more after it, is tight when
+    ///   no blank line makes it loose: `- a|b\n  -|-\n- c` writes `c` without `<p>`, where GitHub
+    ///   makes the list loose, as it does for `- a|b\n  -|-\n  |`.
     pub fn gfm() -> Self {
         Self {
             parse: ParseOptions::gfm(),
