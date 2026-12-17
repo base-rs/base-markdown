@@ -1179,6 +1179,17 @@ impl Options {
     ///   heads a table are definitions: `[d]: /d\nx|y\n-|-` is a definition and a table, where
     ///   GitHub keeps `[d]: /d` as the text of a paragraph before the table, as it reads no
     ///   definitions in the paragraph that it splits off before a table head (#377).
+    /// * *Inconsistency:* only footnote calls that are rendered count when numbering footnotes and
+    ///   making back references: not one in a footnote definition that is not rendered, as it is a
+    ///   copy, a later definition of its identifier that binds nothing, or as no rendered call
+    ///   binds it, such as one that only calls itself. cmark-gfm numbers footnotes and back
+    ///   references by walking every call in the tree (`process_footnotes`, `src/blocks.c` line
+    ///   488), before it drops copies (`sort_map`, `src/map.c` line 65) and unlinks definitions
+    ///   that no call reaches (`src/blocks.c` line 535), so it gives a back reference to an anchor
+    ///   that is not rendered, and an entry for a footnote that only such calls call:
+    ///   `[^a]\n\n[^a]: x\n\n[^a]: y [^a]` gives `a` one back reference, where GitHub gives it two,
+    ///   the second to `#fnref-a-2`, which nothing has, and `[^b]: b [^b]` renders nothing, where
+    ///   GitHub renders an entry for `b` (#225).
     /// * *Requirement, `design/footnote-calls-in-links.md`:* a link holds no footnote call, as its
     ///   HTML would nest an `<a>` in an `<a>`, so the brackets before a call start no link:
     ///   `[x [^n] y][ab]` is text holding a call, then a link `ab`, and `[a [^n]](u)` is text

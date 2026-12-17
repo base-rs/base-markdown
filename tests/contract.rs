@@ -2992,19 +2992,10 @@ fn holds_only_definitions<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> 
     })
 }
 
-/// `before`, as parsed, with the copies that `after`, the same document normalized, removed detached, and exceptions 1, 3 and 4 of 3.4 applied as `after` has them: each list whose tightness or start changed is given its new one, and each list or item that held only definitions and is gone is detached.
+/// `before`, as parsed, with the copies that `after`, the same document normalized, removed detached, and exceptions 1, 2 and 3 of 3.4 applied as `after` has them: each list whose tightness or start changed is given its new one, and each list or item that held only definitions and is gone is detached.
 fn with_list_exceptions<'s>(
     before: &Document<&'s str>,
     after: &Document<&'s str>,
-) -> Document<&'s str> {
-    with_exceptions_but_2(before, after, false)
-}
-
-/// [`with_list_exceptions`], but when `calls` the removed footnote definition copies that hold calls are kept, rendering nothing but still numbering their calls as parsed, so that only exception 2 is left.
-fn with_exceptions_but_2<'s>(
-    before: &Document<&'s str>,
-    after: &Document<&'s str>,
-    calls: bool,
 ) -> Document<&'s str> {
     let attached: Vec<NodeId> = after.descendants(after.root()).collect();
     let mut expected = before.clone();
@@ -3041,21 +3032,7 @@ fn with_exceptions_but_2<'s>(
         for &id in &hoisted {
             expected.detach(id).unwrap();
         }
-        let calling = matches!(
-            before.node(copy).unwrap().kind,
-            EventKind::Start(Tag::FootnoteDefinition { .. })
-        ) && before.descendants(copy).any(|id| {
-            !hoisted
-                .iter()
-                .any(|&kept| before.descendants(kept).any(|inner| inner == id))
-                && matches!(
-                    before.node(id).unwrap().kind,
-                    EventKind::FootnoteReference { .. }
-                )
-        });
-        if !(calls && calling) {
-            expected.detach(copy).unwrap();
-        }
+        expected.detach(copy).unwrap();
         places.extend(hoisted.into_iter().map(|id| (parent, id, next)));
     }
     // Once every copy is gone, as attaching beside one is rejected (2.4).
@@ -3087,122 +3064,32 @@ fn with_exceptions_but_2<'s>(
     expected
 }
 
-/// The footnote entries of `html` by their anchor, each without its back references, and the rest of `html`.
-fn footnote_entries(html: &str) -> (String, std::collections::BTreeMap<String, String>) {
-    let backreference =
-        Regex::new(r##" ?<a href="#user-content-fnref-[^"]*" data-footnote-backref=""[^>]*>↩(<sup>\d+</sup>)?</a>"##)
-            .unwrap();
-    let mut entries = std::collections::BTreeMap::new();
-    let Some(at) = html.find("<section data-footnotes") else {
-        return (html.to_owned(), entries);
-    };
-    let section = &html[at..];
-    let opening = "<li id=\"user-content-fn-";
-    let mut rest = section;
-    while let Some(start) = rest.find(opening) {
-        let body = &rest[start + opening.len()..];
-        let anchor_end = body.find('"').unwrap();
-        let anchor = &body[..anchor_end];
-        let content_start = anchor_end + 2;
-        let mut depth = 1;
-        let mut end = content_start;
-        while depth > 0 {
-            let next = body[end..].find("<li").map(|at| (at, true));
-            let close = body[end..].find("</li>").map(|at| (at, false));
-            let (offset, opens) = match (next, close) {
-                (Some(open), Some(close)) if open.0 < close.0 => open,
-                (_, Some(close)) => close,
-                _ => panic!("an unclosed footnote entry in {}", html),
-            };
-            depth = if opens { depth + 1 } else { depth - 1 };
-            end += offset + if opens { 3 } else { 5 };
-        }
-        let content = &body[content_start..end - 5];
-        entries.insert(
-            anchor.to_owned(),
-            backreference.replace_all(content, "").into_owned(),
-        );
-        rest = &body[end..];
-    }
-    (html[..at].to_owned(), entries)
-}
-
-/// `html` with the numbers and anchors of footnote calls dropped, which exception 2 changes.
-fn without_call_numbers(html: &str) -> String {
-    let call =
-        Regex::new(r##"<sup><a href="#user-content-fn-([^"]*)"[^>]*>\d+</a></sup>"##).unwrap();
-    call.replace_all(html, "<sup>[^$1]</sup>").into_owned()
-}
-
 /// `html` without attention, which normalizing moves, and without the line ending at the end,
-/// which exception 5 adds or removes.
+/// which exception 4 adds or removes.
 fn without_list_line_endings(html: &str) -> String {
     without_attention(html).trim_end().to_owned()
 }
 
-/// Assert that `after`, the HTML of a normalized document, is `expected`, the HTML of the document as parsed with exceptions 1, 3 and 4 applied, but for exception 5 and, when `footnotes`, exception 2: footnote numbers, anchors, back references and the order of entries, and entries no remaining call calls.
-fn assert_html_but_for_exceptions(expected: &str, after: &str, footnotes: bool, context: &str) {
-    if !footnotes {
-        assert_eq!(
-            without_list_line_endings(after),
-            without_list_line_endings(expected),
-            "{}",
-            context
-        );
-        return;
-    }
-    let (expected_body, expected_entries) = footnote_entries(expected);
-    let (after_body, after_entries) = footnote_entries(after);
-    let after_body = without_call_numbers(&after_body);
+/// Assert that `after`, the HTML of a normalized document, is `expected`, the HTML of the document as parsed with exceptions 1, 2 and 3 applied, but for exception 4.
+fn assert_html_but_for_exceptions(expected: &str, after: &str, context: &str) {
     assert_eq!(
-        without_list_line_endings(&after_body),
-        without_list_line_endings(&without_call_numbers(&expected_body)),
-        "{}",
-        context
-    );
-    let after_entries: std::collections::BTreeMap<_, _> = after_entries
-        .iter()
-        .map(|(anchor, content)| (anchor, without_call_numbers(content)))
-        .collect();
-    for (anchor, content) in &expected_entries {
-        match after_entries.get(anchor) {
-            Some(kept) => assert_eq!(
-                without_list_line_endings(kept),
-                without_list_line_endings(&without_call_numbers(content)),
-                "{}",
-                context
-            ),
-            None => {
-                let call = format!("<sup>[^{}]</sup>", anchor);
-                assert!(
-                    !after_body.contains(&call)
-                        && after_entries.values().all(|kept| !kept.contains(&call)),
-                    "entry {} gone but still called: {}",
-                    anchor,
-                    context
-                );
-            }
-        }
-    }
-    assert!(
-        after_entries
-            .keys()
-            .all(|anchor| expected_entries.contains_key(*anchor)),
+        without_list_line_endings(after),
+        without_list_line_endings(expected),
         "{}",
         context
     );
 }
 
 #[test]
-fn clause_3_4_copy_removal_keeps_html_but_for_five_exceptions() {
+fn clause_3_4_copy_removal_keeps_html_but_for_four_exceptions() {
     let mut checked = [0, 0];
-    let mut numbered = 0;
     each_input(|name, source| {
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         let before = html(&document);
         let parsed = document.clone();
         let definitions = all(&document, is_definition).len();
-        // Exception 2 applies where a removed copy is a footnote definition that holds a call.
+        // A removed copy that is a footnote definition holding a call keeps the HTML too, as the
+        // renderer counts no call in a copy (#225).
         let calling: Vec<NodeId> = all(&document, |kind| {
             matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
         })
@@ -3224,21 +3111,13 @@ fn clause_3_4_copy_removal_keeps_html_but_for_five_exceptions() {
         let attached: Vec<NodeId> = document.descendants(document.root()).collect();
         let footnotes = calling.iter().any(|id| !attached.contains(id));
         checked[usize::from(footnotes)] += 1;
-        let expected = html(&with_exceptions_but_2(&parsed, &document, true));
-        let after = html(&document);
-        if footnotes && without_list_line_endings(&after) != without_list_line_endings(&expected) {
-            numbered += 1;
-        }
         assert_html_but_for_exceptions(
-            &expected,
-            &after,
-            footnotes,
+            &html(&with_list_exceptions(&parsed, &document)),
+            &html(&document),
             &format!("{} {:?}", name, source),
         );
     });
     assert!(checked[0] > 0 && checked[1] > 0, "{:?}", checked);
-    // Exception 2 is needed: some removed copy's calls changed the numbering.
-    assert!(numbered > 0, "{:?}", checked);
 }
 
 #[test]
@@ -3255,15 +3134,9 @@ fn clause_3_4_the_exceptions_are_applied_exactly() {
         assert_html_but_for_exceptions(
             &html(&with_list_exceptions(&parsed, &document)),
             &html(&document),
-            false,
             source,
         );
     }
-    let source = "[^a]\n\n[^a]: one\n\n[^b]\n\n[^a]: two [^b]\n\n[^b]: b\n";
-    let parsed = parse(source);
-    let mut document = parsed.clone();
-    document.normalize();
-    assert_html_but_for_exceptions(&html(&parsed), &html(&document), true, source);
 }
 
 #[test]
@@ -3273,16 +3146,24 @@ fn clause_3_4_exception_1_a_loose_single_item_becomes_tight() {
     assert_eq!(after, "<ul>\n<li>a</li>\n</ul>\n");
 }
 
+/// The renderer counts no footnote call in a copy, which renders nothing, so removing one that
+/// holds calls keeps the numbers, anchors, back references and entries (#225).
 #[test]
-fn clause_3_4_exception_2_footnote_numbering_follows_visible_calls() {
-    let (before, after, _) =
-        html_change("[^a]\n\n[^a]: one\n\n[^b]\n\n[^a]: two [^b]\n\n[^b]: b\n");
-    assert!(before.contains("fnref-b-2"), "{}", before);
-    assert!(!after.contains("fnref-b-2"), "{}", after);
+fn clause_3_4_removing_a_copy_that_holds_calls_keeps_the_html() {
+    for source in [
+        "[^a]\n\n[^a]: one\n\n[^b]\n\n[^a]: two [^b]\n\n[^b]: b\n",
+        "[^a]: first\n\n[^a]: copy [^b]\n\n[^c] [^b]\n\n[^b]: bee\n[^c]: cee\n",
+        "[^a]: x\n\n[^a]: y [^a]\n",
+        // A copy that a nested definition of its identifier makes one, as that ends first.
+        "x [^a]\n\n[^a]: outer [^b]\n\n    [^a]: inner [^b]\n\n[^b]: b\n",
+    ] {
+        let (before, after, _) = html_change(source);
+        assert_eq!(before, after, "{:?}", source);
+    }
 }
 
 #[test]
-fn clause_3_4_exception_3_an_emptied_item_after_a_paragraph_goes() {
+fn clause_3_4_exception_2_an_emptied_item_after_a_paragraph_goes() {
     let (before, after, output) = html_change("[x]: /1\n\n- p\n  - [x]: /2\n");
     assert_eq!(
         before,
@@ -3293,7 +3174,7 @@ fn clause_3_4_exception_3_an_emptied_item_after_a_paragraph_goes() {
 }
 
 #[test]
-fn clause_3_4_exception_4_unwritable_tight_blocks_are_rewritten() {
+fn clause_3_4_exception_3_unwritable_tight_blocks_are_rewritten() {
     let (before, after, output) = html_change("x[^a]\n\n[^a]: z\n\n- p\n  [^a]: y\n  2. q\n");
     assert!(before.contains("<ol start=\"2\">"), "{}", before);
     assert!(!after.contains("start="), "{}", after);
@@ -4466,7 +4347,6 @@ fn gap_issue_216() {
 }
 
 #[test]
-#[ignore = "#225: the renderer counts calls inside copies"]
 fn gap_issue_225() {
     let (before, _, _) = html_change("[^a]\n\n[^a]: one\n\n[^b]\n\n[^a]: two [^b]\n\n[^b]: b\n");
     assert!(

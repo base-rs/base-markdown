@@ -1697,3 +1697,93 @@ fn nesting_footnote_definitions_is_linear() {
         })
     });
 }
+
+/// A footnote call in a footnote definition counts once that definition is known to bind its
+/// identifier, in the order of the calls, and one in a copy, a later definition of the
+/// identifier, which renders nothing, counts for nothing (#225). A call in an image's alternative
+/// text counts, though it writes nothing.
+#[test]
+fn calls_in_copies_count_for_nothing() {
+    let strip = |html: String| {
+        html.replace(" data-footnote-ref=\"\" aria-describedby=\"footnote-label\"", "")
+            .replace(
+                " data-footnote-backref=\"\" aria-label=\"Back to content\" class=\"data-footnote-backref\"",
+                "",
+            )
+    };
+    // The copy's call to `b` would make it the first footnote, and give it a second back
+    // reference to a call that is not shown.
+    assert_eq!(
+        strip(to_html("[^a]: x\n\n[^a]: y [^b]\n\n[^c] [^b]\n\n[^b]: b\n[^c]: c\n")),
+        "<p><sup><a href=\"#user-content-fn-c\" id=\"user-content-fnref-c\">1</a></sup> <sup><a href=\"#user-content-fn-b\" id=\"user-content-fnref-b\">2</a></sup></p>\n<section data-footnotes=\"\" class=\"footnotes\"><h2 id=\"footnote-label\" class=\"sr-only\">Footnotes</h2>\n<ol>\n<li id=\"user-content-fn-c\">\n<p>c <a href=\"#user-content-fnref-c\">↩</a></p>\n</li>\n<li id=\"user-content-fn-b\">\n<p>b <a href=\"#user-content-fnref-b\">↩</a></p>\n</li>\n</ol>\n</section>\n"
+    );
+    // A definition is a copy when one of its identifier nested in it ends first, which is known
+    // only once it ends, after its calls: the outer `a`'s call to `b` counts for nothing, and the
+    // inner one's does.
+    let html = strip(to_html(
+        "x [^a]\n\n[^a]: outer [^b]\n\n    [^a]: inner [^b] ![i [^b]](/u)\n\n[^b]: b\n",
+    ));
+    assert!(html.contains("<p>inner <sup><a href=\"#user-content-fn-b\" id=\"user-content-fnref-b\">2</a></sup> <img src=\"/u\" alt=\"i \" /> <a href=\"#user-content-fnref-a\">↩</a></p>"), "{}", html);
+    // The image's call is the second of `b`, and the outer copy's none.
+    assert!(
+        html.contains("<a href=\"#user-content-fnref-b-2\">↩<sup>2</sup></a>"),
+        "{}",
+        html
+    );
+    assert!(!html.contains("fnref-b-3"), "{}", html);
+}
+
+/// Only rendered footnote calls count: none in a footnote definition that no rendered call
+/// binds, as one that only calls itself, or two that only call each other. A call in a
+/// definition that a later call binds counts in its place in the document, so the output after
+/// that definition waits for the call, and keeps the numbers of a document without such
+/// definitions (#225).
+#[test]
+fn calls_in_footnote_definitions_nothing_calls_count_for_nothing() {
+    let strip = |html: String| {
+        html.replace(" data-footnote-ref=\"\" aria-describedby=\"footnote-label\"", "")
+            .replace(
+                " data-footnote-backref=\"\" aria-label=\"Back to content\" class=\"data-footnote-backref\"",
+                "",
+            )
+    };
+    assert_eq!(to_html("[^b]: b [^b]\n"), "");
+    assert_eq!(to_html("[^a]: a [^b]\n\n[^b]: b [^a]\n"), "");
+    // `c` is called only from `b`, which nothing calls, so it gets no entry, and `a` has one
+    // back reference.
+    let html = strip(to_html(
+        "x [^a]\n\n[^a]: a\n\n[^b]: b [^a] [^c]\n\n[^c]: c\n",
+    ));
+    assert!(
+        !html.contains("fn-c") && !html.contains("fnref-a-2"),
+        "{}",
+        html
+    );
+    // `a` calls `b` before `p` does, and `q` calls `a` after, so `b` is the first footnote and
+    // `p`'s call its second, in a heading and an image too, as in the source.
+    let html = strip(to_html(
+        "[^a]: x [^b]\n\n# p [^b] ![i [^b]](/u)\n\nq [^a]\n\n[^b]: b\n",
+    ));
+    assert!(
+        html.starts_with("<h1>p <sup><a href=\"#user-content-fn-b\" id=\"user-content-fnref-b-2\">1</a></sup> <img src=\"/u\" alt=\"i \" /></h1>\n<p>q <sup><a href=\"#user-content-fn-a\" id=\"user-content-fnref-a\">2</a></sup></p>"),
+        "{}",
+        html
+    );
+    assert!(
+        html.contains(
+            "<p>x <sup><a href=\"#user-content-fn-b\" id=\"user-content-fnref-b\">1</a></sup>"
+        ),
+        "{}",
+        html
+    );
+    assert!(
+        html.contains("<a href=\"#user-content-fnref-b-3\">↩<sup>3</sup></a>"),
+        "{}",
+        html
+    );
+    // Released when a definition ends with none waiting: `c` comes after `a` is called.
+    let html = strip(to_html(
+        "[^a]: x [^b]\n\nq [^a]\n\n[^c]: c\n\nr [^c] [^b]\n\n[^b]: b\n",
+    ));
+    assert!(html.starts_with("<p>q <sup><a href=\"#user-content-fn-a\" id=\"user-content-fnref-a\">2</a></sup></p>\n<p>r <sup><a href=\"#user-content-fn-c\" id=\"user-content-fnref-c\">3</a></sup> <sup><a href=\"#user-content-fn-b\" id=\"user-content-fnref-b-2\">1</a></sup></p>"), "{}", html);
+}
