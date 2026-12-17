@@ -1843,6 +1843,13 @@ pub(crate) fn complete_tag_starts_html_block(bytes: &[u8], options: &ParseOption
         && html::Html::start(bytes, namespaces, true).is_some()
 }
 
+/// Whether `bytes`, at the start of a line where a block can start, starts an HTML block of any
+/// kind, as the parser reads one there under `options`.
+pub(crate) fn starts_html_block(bytes: &[u8], options: &ParseOptions) -> bool {
+    bytes.first() == Some(&b'<')
+        && html::Html::start(bytes, options.html_tag_namespaces, true).is_some()
+}
+
 /// Whether HTML at the start of a line interrupts a paragraph (kinds 1–6).
 pub(crate) fn html_interrupts_paragraph(bytes: &[u8]) -> bool {
     bytes.first() == Some(&b'<') && html::Html::start(bytes, false, false).is_some()

@@ -1002,3 +1002,70 @@ fn html_after_blank_lines_in_every_container_and_indentation() {
         }
     }
 }
+
+#[test]
+fn a_block_whose_first_line_starts_an_html_block_is_written_only_after_a_definition() {
+    use base_markdown::stream::{EventKind, Tag, Text as Value};
+    let unwritable = |document: &Document<String>| {
+        to_markdown(document).is_err_and(|message| message.rule_id == "unwritable-node")
+    };
+    // Inline HTML that starts a paragraph or setext heading and would start an HTML block there,
+    // of kinds 1–6 or a complete tag alone on its line, reads back as one, so it is written only on
+    // the line after a definition, which the paragraph continues, and has no spelling elsewhere
+    // (#193), as a comment before code (#296).
+    let paragraph = |children: &[EventKind<'static>]| {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let paragraph = document
+            .append_child(document.root(), EventKind::Start(Tag::Paragraph {}))
+            .unwrap();
+        for child in children {
+            document.append_child(paragraph, child.clone()).unwrap();
+        }
+        document
+    };
+    let html = |value: &'static str| EventKind::Html {
+        value: Value::Literal(value),
+        block: false,
+    };
+    let code = EventKind::Code {
+        value: Value::Literal("y"),
+        language: None,
+    };
+    for children in [
+        vec![html("<b>")],
+        vec![html("</b>")],
+        vec![html("<div>"), EventKind::Text(Value::Literal("x"))],
+        vec![html("<!-- c -->"), code.clone()],
+        vec![html("<?p?>")],
+    ] {
+        assert!(unwritable(&paragraph(&children)), "{:?}", children);
+    }
+    // Text after a tag on its line keeps it inline, as does the line ending after it written as
+    // a reference.
+    let written = to_markdown(&paragraph(&[
+        html("<b>"),
+        EventKind::Text(Value::Literal("x")),
+    ]))
+    .unwrap();
+    assert_eq!(written, "<b>x\n");
+    // A copy that normalizing removes leaves such a paragraph first in its container, where it
+    // has no spelling.
+    for source in [
+        "[x]: /1\n\n- [x]: /2\n      <div>\n",
+        "> [x]: /1\n\n> [x]: /2\n> <b>\n",
+    ] {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        document.normalize();
+        assert!(unwritable(&document), "{:?}", source);
+    }
+    // After a definition, it continues the definition's paragraph, indented.
+    for (source, written) in [
+        ("[a]: /u\n    <div>\n", "[a]: /u\n    <div>\n"),
+        ("[a]: /u\n\t<!-- c -->`y`\n", "[a]: /u\n    <!-- c -->`y`\n"),
+        ("> [a]: /u\n> <b>\n", "> [a]: /u\n>     <b>\n"),
+    ] {
+        assert_written(source, written);
+    }
+    // A task item's checkbox comes before its paragraph's first line.
+    assert_written("- [ ] <div>\n", "- [ ] <div>\n");
+}

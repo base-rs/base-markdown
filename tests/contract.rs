@@ -2359,12 +2359,21 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
         ("[a\\**a*](/l)\n", "link", "[a\\**a*](/l)"),
         ("![a\\**a*](/l)\n", "image", "![a\\**a*](/l)"),
         ("`c`\n", "code", "`c`"),
-        ("a <b> c\n", "html", "<b>"),
         ("[a]\n\n[a]: /u\n", "reference", "[a](/u)"),
         ("a[^1]\n\n[^1]: n\n", "footnote", "[^1]"),
         ("a\\\nb\n", "hard", "\\\n"),
         ("a\nb\n", "soft", "&#xA;"),
     ];
+    // Inline HTML that a line holds alone starts an HTML block, of kind 7 for a tag, so it has no
+    // spelling written alone (#193).
+    let document = normalized("a <b> c\n");
+    let id = find(&document, |node| kind_of(node) == "html");
+    assert_eq!(
+        to_markdown_node(&document, id, &MarkdownOptions::default())
+            .unwrap_err()
+            .rule_id,
+        "unwritable-node"
+    );
     for (source, kind, expected) in cases {
         let document = normalized(source);
         let id = find(&document, |node| kind_of(node) == kind);
@@ -2385,9 +2394,8 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
             };
             assert_eq!(output, written, "{:?}", source);
         }
-        // Inline HTML that a line holds alone starts an HTML block (#193), and the breaks are
-        // the edges of a paragraph (#347).
-        if matches!(kind, "footnote" | "html" | "hard" | "soft") {
+        // The breaks are the edges of a paragraph (#347).
+        if matches!(kind, "footnote" | "hard" | "soft") {
             continue;
         }
         let read = normalized(&output);
@@ -2651,6 +2659,20 @@ fn clause_3_1_rule_9_rows_keep_the_cells_written_in_them() {
     assert!(matches!(
         round_trip(document, &MarkdownOptions::default(), false),
         Outcome::Pass
+    ));
+}
+
+#[test]
+fn clause_3_3_a_paragraph_that_starts_an_html_block_has_no_spelling_but_after_a_definition() {
+    // Its first line would read back as an HTML block, so the writer returns `unwritable-node`,
+    // which detaching the definition that it continued gives (#193).
+    let mut document = parse("[b]: n\n    <div>\n");
+    assert_eq!(to_markdown(&document).unwrap(), "[b]: n\n    <div>\n");
+    let definition = find(&document, is_definition);
+    document.detach(definition).unwrap();
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), false),
+        Outcome::Unwritable(_)
     ));
 }
 
@@ -4169,15 +4191,9 @@ fn gap_issue_157() {
 }
 
 #[test]
-#[ignore = "#193: a paragraph whose first line would start an HTML block can be written only after a definition"]
+#[ignore = "#193: normalizing removes the copy that a paragraph starting with block HTML continues"]
 fn gap_issue_193() {
-    let mut document = parse("[b]: n\n    <div>\n");
-    let definition = find(&document, is_definition);
-    document.detach(definition).unwrap();
-    assert!(matches!(
-        round_trip(document, &MarkdownOptions::default(), false),
-        Outcome::Pass
-    ));
+    assert_round_trips("[x]: /1\n\n- [x]: /2\n      <div>\n");
 }
 
 #[test]

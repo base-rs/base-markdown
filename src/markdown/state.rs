@@ -751,22 +751,35 @@ impl<'a> State<'a> {
                 }
             }
             if !self.stack.contains(&ConstructName::HeadingAtx) {
-                if joined_definition.is_some()
-                    && starts_with_block_html(
-                        document,
-                        children.iter().copied(),
-                        self.options.line_wrapping == LineWrapping::Unwrap,
-                    )
-                {
-                    // Indented, the line continues the definition's paragraph (#193).
-                    self.output.insert_str(start, "    ");
-                } else if let Some(&first) = children.first() {
-                    self.separate_html_start(document, first, start);
+                // A task item's checkbox is written before its paragraph's first line.
+                let task = children
+                    .first()
+                    .and_then(|&first| document.node(first).unwrap().parent())
+                    .is_some_and(|parent| self.is_task_paragraph(document, parent));
+                if let Some(&first) = children.first().filter(|_| !task) {
+                    if joined_definition.is_some() && self.starts_html_block(start) {
+                        // Indented, the line continues the definition's paragraph (#193).
+                        self.output.insert_str(start, "    ");
+                    } else {
+                        self.separate_html_start(document, first, start);
+                        // Read where a block starts, a first line that starts an HTML block
+                        // reads back as one, so the block has no spelling here, but on the line
+                        // after a definition (#193, #296).
+                        if self.starts_html_block(start) {
+                            self.no_spelling_of(first);
+                        }
+                    }
                 }
                 self.escape_delimiter_rows(start, joined_definition.is_some());
             }
         }
         Ok(())
+    }
+
+    /// Whether the block written at `output[start..]` starts an HTML block on its first line, as
+    /// read where a block starts.
+    fn starts_html_block(&self, start: usize) -> bool {
+        crate::block_parser::starts_html_block(&self.output.as_bytes()[start..], &self.parse)
     }
 
     /// Write the line ending after inline HTML that starts the block written at `output[start..]`
