@@ -28,7 +28,8 @@ pub enum WrittenLink<'a> {
 }
 
 /// Write a link in its stored form, unless that form cannot hold the link at all. A link without a
-/// stored form is written explicitly.
+/// stored form is written explicitly, and so is every link under `resource_link`, but for one in
+/// link text, which is written as `<…>`, as no other link reads back there.
 ///
 /// A bare link is written bare only between whitespace or line boundaries, where nothing next to
 /// it can change where it ends, and outside link and image text, where no literal forms.
@@ -72,9 +73,12 @@ pub fn written_link<'a, S: AsRef<str>>(
             })
         }
     };
+    // Under `resource_link`, a link in link text, even in an image's text there, is still written
+    // as `<…>`, the only link the parser reads inside another's text, which normalizing leaves
+    // there only where that reads back (#206).
     let angle = || {
         auto_link_text(document, id, destination, has_title, state)
-            .filter(|_| !state.options.resource_link)
+            .filter(|_| !state.options.resource_link || state.stack.contains(&ConstructName::Label))
     };
     let stored = match document.syntax(id) {
         Some(NodeSyntax::Link {

@@ -73,7 +73,9 @@ pub struct Options {
     pub quote: char,
     /// Whether to always use resource links (`bool`, default: `false`).
     /// The default is to use autolinks (`<https://example.com>`) when possible
-    /// and resource links (`[text](url)`) otherwise.
+    /// and resource links (`[text](url)`) otherwise. An autolink in another link's text, even in
+    /// an image's text there, is written as one either way, as a resource link there would end
+    /// the outer link.
     pub resource_link: bool,
     /// Marker to use for thematic breaks (`'*'`, `'-'`, or `'_'`, default:
     /// `'*'`). A `-` rule that would read back as something else is written with `*`: one on the

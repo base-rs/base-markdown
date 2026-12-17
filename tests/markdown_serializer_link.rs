@@ -559,3 +559,48 @@ fn table_cells_keep_links_with_pipes_out_of_autolinks() {
         );
     }
 }
+
+/// Under `resource_link`, an autolink in another link's text, even in an image's text there, is
+/// still written as `<…>`: a resource link there would end the outer link, as the parser reads no
+/// link but an autolink inside another's text. In an image's own text it is written as a resource
+/// link, which reads back there (#206).
+#[test]
+fn resource_link_keeps_autolinks_in_link_text() {
+    let options = Options {
+        resource_link: true,
+        ..Default::default()
+    };
+    for (source, expected) in [
+        (
+            "[t <http://x.y>-a][r]\n\n[r]: /r\n",
+            "[t <http://x.y>-a][r]\n\n[r]: /r\n",
+        ),
+        (
+            "[t ![<http://x.y>-a](u)][r]\n\n[r]: /r\n",
+            "[t ![<http://x.y>-a](u)][r]\n\n[r]: /r\n",
+        ),
+        ("*[t <a@b.co> a](u)*\n", "*[t <a@b.co> a](u)*\n"),
+        ("<http://x.y> [t](u)\n", "[http://x.y](http://x.y) [t](u)\n"),
+        (
+            "![t <http://x.y>-a](u)\n",
+            "![t [http://x.y](http://x.y)-a](u)\n",
+        ),
+    ] {
+        for parse in [ParseOptions::default(), ParseOptions::gfm()] {
+            let mut document = Document::parse(source, &parse).unwrap();
+            document.normalize();
+            let markdown = base_markdown::to_markdown_with_options(&document, &options).unwrap();
+            assert_eq!(markdown, expected);
+            let html = HtmlOptions {
+                parse: parse.clone(),
+                ..HtmlOptions::default()
+            };
+            assert_eq!(
+                to_html_with_options(&markdown, &html),
+                to_html_with_options(source, &html),
+                "{:?}",
+                markdown
+            );
+        }
+    }
+}
