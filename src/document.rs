@@ -1300,7 +1300,7 @@ impl<S: AsRef<str>> Document<S> {
                 let mut text = self.collect_text::<true>(id, &mut lookup);
                 text.truncate(crate::util::line_ending::trim_terminal_ending(&text).len());
                 let anchor = anchors.anchor_for(&text);
-                if (options.min_level..=options.max_level).contains(&level) {
+                if (options.minimum_level..=options.maximum_level).contains(&level) {
                     entries.push(crate::HeadingEntry {
                         node: id,
                         level,
