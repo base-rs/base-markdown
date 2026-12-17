@@ -1114,10 +1114,16 @@ impl InlineParser {
             if let Some(replacement) = replacement {
                 value.push_str(&source[start..at]);
                 value.push_str(replacement);
+                let line_ending = matches!(bytes[at], b'\r' | b'\n');
                 if bytes[at] == b'\r' && bytes.get(at + 1) == Some(&b'\n') {
                     at += 1;
                 }
                 at += 1;
+                // As CommonMark strips each paragraph line's leading spaces and tabs before
+                // inline parsing, the padding after a line ending is no part of the code (#402).
+                while line_ending && at < range.end && matches!(bytes[at], b' ' | b'\t') {
+                    at += 1;
+                }
                 start = at;
             } else {
                 at += 1;

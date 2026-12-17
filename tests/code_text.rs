@@ -5,13 +5,15 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+use base_markdown::markdown::to_markdown;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Document, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{InlineCode, Node, Paragraph, Root, Text};
+use support::linear::{assert_linear, timed};
 
 #[test]
 fn code_text() -> Result<(), message::Message> {
@@ -262,5 +264,62 @@ fn parses_inline_code_info_and_removes_its_prefix() {
             tree.text_content(paragraph),
             format!("{expected_prefix}code")
         );
+    }
+}
+
+#[test]
+fn code_spans_drop_the_padding_of_continuation_lines() {
+    // CommonMark strips each paragraph line's leading spaces and tabs before inline parsing, so a
+    // line ending in a code span is one space, without the next line's padding (#402). The HTML
+    // is cmark-gfm's, but for line endings at its end, and for a lazy line, whose padding
+    // cmark-gfm keeps, a listed difference.
+    for (source, expected) in [
+        ("`a\n b`", "<p><code>a b</code></p>"),
+        ("`a\n   b`", "<p><code>a b</code></p>"),
+        ("`a\n\t b`", "<p><code>a b</code></p>"),
+        ("`a\r\n  b`", "<p><code>a b</code></p>"),
+        ("`a \n b`", "<p><code>a  b</code></p>"),
+        ("x `\\\n b`", "<p>x <code>\\ b</code></p>"),
+        (
+            "> `a\n>   b`",
+            "<blockquote>\n<p><code>a b</code></p>\n</blockquote>",
+        ),
+        ("- `a\n     b`", "<ul>\n<li><code>a b</code></li>\n</ul>"),
+        ("`a\n b\n  c`", "<p><code>a b c</code></p>"),
+        ("`` a\n ``", "<p><code>a</code></p>"),
+        // A span after an unclosed run, which cmark-gfm reads as text, a listed difference.
+        ("`` `x` `y`", "<p>`` <code>x</code> <code>y</code></p>"),
+        // Lazy lines, which cmark-gfm keeps the padding of.
+        (
+            "> `a\n   b`",
+            "<blockquote>\n<p><code>a b</code></p>\n</blockquote>",
+        ),
+        ("- `a\n b`", "<ul>\n<li><code>a b</code></li>\n</ul>"),
+    ] {
+        for options in [Options::gfm(), Options::commonmark()] {
+            let html = to_html_with_options(source, &options);
+            assert_eq!(html.trim_end(), expected, "{source:?}");
+            let document = Document::parse(source, &options.parse).unwrap();
+            let markdown = to_markdown(&document).unwrap();
+            assert_eq!(
+                to_html_with_options(&markdown, &options).trim_end(),
+                expected,
+                "{source:?} reads back from {markdown:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn code_spans_across_padded_lines_are_linear() {
+    for unit in ["`a\n   b` ", "x\n \t `", "> `a\n   b`\n"] {
+        assert_linear(unit, 1 << 9, |size| {
+            let source = unit.repeat(size) + "`\n";
+            timed(|| {
+                let document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
+                to_markdown(&document).unwrap();
+            })
+        });
     }
 }
