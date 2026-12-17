@@ -1116,7 +1116,10 @@ impl Options {
     /// * A `www.` literal needs a domain after the dot: `www. a` and `www.#a` are text.
     /// * Literal domains must be RFC 952 and RFC 1123 host names, with no `_`, no empty label and
     ///   no `-` at either end of a label, though letters of internationalized names are allowed:
-    ///   `www.a_b.com` and `a@-b.com` are text, with no shorter link, and `www.例.jp` links.
+    ///   `www.a_b.com` and `a@-b.com` are text, with no shorter link, and `www.例.jp` links. A
+    ///   `]` is in a literal, not trailing punctuation, so a `.` before it is not trailing either:
+    ///   `www.a.]` and `http://a.b.c.]` are text, as their domains end in an empty label, where
+    ///   GitHub links them.
     /// * A backslash ends a literal: `www.a.b\x` links `www.a.b`, not `http://www.a.b%5Cx`, and
     ///   one directly before an email address blocks it: `x\a@b.c` is text.
     /// * Literals also link `ftp://`, `sftp://`, `ssh://`, `irc://` and `ircs://`: `ssh://a.b`.

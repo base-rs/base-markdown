@@ -764,7 +764,8 @@ fn delimiter_rows_checked_once_escaped() {
     check(&[(
         &[],
         ">www.b] ||\n-|-",
-        "> [www.b](https://www.b)] ||\n> \\-|-\n",
+        // The literal takes the `]`, as in cmark-gfm (#300), and the space ends it.
+        "> www.b] ||\n> \\-|-\n",
     )]);
 }
 
