@@ -1096,3 +1096,108 @@ fn escapes_a_delimiter_row_under_a_task_paragraph_headed_with_its_checkbox() {
         }
     }
 }
+
+#[test]
+fn an_item_of_a_tight_list_writes_no_blank_line_that_a_block_took_in() {
+    use base_markdown::MarkdownOptions;
+    use support::round_trip::{round_trip, Outcome};
+    // A blank line that an HTML block of kinds 1–5 takes in, at the end of a nested list, makes
+    // the item record spread though the list is tight, so its joins are single line endings,
+    // where a blank line would make the list loose, under any indent option (#287).
+    for (source, written) in [
+        ("- a\n  - <!X\n\n  b\n", "- a\n  - <!X\n    \n  b\n"),
+        (
+            "- a\n  > b\n  - <pre>\n\n  <pre>\n- c\n",
+            "- a\n  > b\n  - <pre>\n    \n  <pre>\n- c\n",
+        ),
+        (
+            "- a\n   > 1. a\n   > \n   > 2. b\n  10.   <!X\n\n\t <pre>\n\n",
+            "- a\n  > 1. a\n  >\n  > 2. b\n  10) <!X\n      \n     <pre>\n  \n",
+        ),
+    ] {
+        for indent in [IndentOptions::One, IndentOptions::Tab, IndentOptions::Mixed] {
+            let options = MarkdownOptions {
+                list_item_indent: indent,
+                ..MarkdownOptions::default()
+            };
+            let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+            document.normalize();
+            if indent == IndentOptions::One {
+                assert_eq!(
+                    to_markdown_with_options(&document, &options).unwrap(),
+                    written,
+                    "{:?}",
+                    source
+                );
+            }
+            assert!(
+                matches!(round_trip(document, &options, false), Outcome::Pass),
+                "{:?} {:?}",
+                source,
+                indent
+            );
+        }
+    }
+}
+
+#[test]
+fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_inferred_spread() {
+    use base_markdown::MarkdownOptions;
+    use support::round_trip::{round_trip, Outcome};
+    // An item's spread is inferred from the source between its blocks' spans, which a detached
+    // block's lines (#284) or an appended block's span (#222) are in, though no blank line is in
+    // the tree; in a tight list, that spread writes no blank line.
+    let mut document =
+        Document::parse("* - c\n    <div>\n  b\n  > d\n", &ParseOptions::default()).unwrap();
+    let b = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Paragraph { .. })
+            ) && document.text_content(id) == "b"
+        })
+        .unwrap();
+    document.detach(b).unwrap();
+    document.normalize();
+    assert_eq!(
+        base_markdown::to_markdown(&document).unwrap(),
+        "- - c\n    <div>\n  > d\n"
+    );
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), true),
+        Outcome::Pass
+    ));
+    let mut document = Document::parse("a\n\n\n- [n]\n- x\n", &ParseOptions::default()).unwrap();
+    let item = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Item { .. })
+            )
+        })
+        .unwrap();
+    let paragraph = document.children(item).next().unwrap();
+    let definition = document
+        .append_child(
+            item,
+            EventKind::Definition {
+                label: Value::Literal("b"),
+                destination: Value::Literal("/m"),
+                title: Some(Value::Literal("t")),
+            },
+        )
+        .unwrap();
+    document.detach(definition).unwrap();
+    document.attach(item, definition, Some(paragraph)).unwrap();
+    document.normalize();
+    assert_eq!(
+        base_markdown::to_markdown(&document).unwrap(),
+        "a\n\n- [b]: /m \"t\"\n  \\[n]\n- x\n"
+    );
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), true),
+        Outcome::Pass
+    ));
+}

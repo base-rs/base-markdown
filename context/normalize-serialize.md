@@ -146,7 +146,7 @@ Every open issue, classified: those where the implementation breaks a clause, wi
 | #89 | 3.3 | Text after literal-autolink-like text writes unstably. Its repros round trip on main, as `tests/contract.rs` checks, so it may be fixed. |
 | #99 | 3.3 | Encoded whitespace before attention stops it opening when written. Its repro round trips on main, so it may be fixed. |
 | #108 | 3.3 | Lazy table-like lines in an item or quote become a table when written. Its repros round trip on main, so it may be fixed. |
-| #149 | 3.3 | Hand-built tight lists whose items record spread read back loose. |
+| #149 | 3.3 | A hand-built empty HTML block in a list item can't be written, and normalize doesn't remove it. |
 | #168 | 3.3 | Tight-item block pairs that still read back loose, and soft-break escapes. |
 | #177 | 3.3 | Block quotes in items: a tight list reads back loose, and two quotes merge. |
 | #181 | 3.3 | A paragraph after a quote ending in an empty item leaves the outer item. |
@@ -159,7 +159,6 @@ Every open issue, classified: those where the implementation breaks a clause, wi
 | #216 | 3.1, 3.3 | A hand-appended separator at the end of an item survives normalizing. |
 | #217 | 3.3 | Level-3+ headings: `&amp;#` is not stable. A hand-built break in one is rejected since #257 (1.2). |
 | #218 | 3.3 | A root `(` without a final line ending differs in its final line ending. |
-| #222 | 3.3 | A node appended and moved before a paragraph in a tight item makes the list loose. |
 | #225 | 3.4 | Exception 2 of 3.4: the renderer counts calls inside copies. |
 | #227 | 3.3 | Narrowed: a list whose bullet and the one that alternates are both ruled out takes the third, so `- a\n+ ***\n` is written `- a\n\n+ ***\n` and, with `rule: '-'`, `- a\n+ b\n- ***\n` is written `- a\n\n* b\n\n+ ---\n`. Left: a list where all three are ruled out (§3.3), and the contract tests' `* ***` forgiveness, which may now be removable. |
 | #228 | parser, 3.3 | A paragraph after a quote ending in an empty item leaves the outer list, unlike comrak and markdown-rs, and the writer's output for it does not read back. |
