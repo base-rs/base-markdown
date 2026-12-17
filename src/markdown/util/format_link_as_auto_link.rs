@@ -261,8 +261,9 @@ impl Before<'_> {
 /// What comes before link `id`, which `before_language` holds, from the tree, as `Before`
 /// describes it: first in emphasis, strong or strikethrough, its opening run; text, its last
 /// character, or `;` when it is written as a reference (`encodes_before`); attention, its closing
-/// run; a footnote call, `]`; code, a backtick; inline HTML, `>`; a link or image, `)`, `>` or
-/// `]`, of which `)` is the one that lets the fewest literals start; and a break, a line ending.
+/// run; code, a backtick; inline HTML, `>`; a footnote call, `]`, or a link or image, `)`, `>` or
+/// `]`, all as `)`, which lets the fewest literals start, and no more than `]`, as no `www.`
+/// literal starts after either (#298); and a break, a line ending.
 /// Empty text, which a normalized tree has none of, writes nothing, so what is before it counts.
 fn before_link<'a, S: AsRef<str>>(
     document: &'a Document<S>,
@@ -303,7 +304,6 @@ fn before_link<'a, S: AsRef<str>>(
         }
         EventKind::SoftBreak(_) | EventKind::HardBreak => '\n',
         EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => '*',
-        EventKind::FootnoteReference { .. } => ']',
         EventKind::Code { .. } => '`',
         EventKind::Html { .. } => '>',
         _ => ')',
