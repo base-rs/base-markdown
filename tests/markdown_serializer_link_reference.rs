@@ -1184,10 +1184,16 @@ fn shortcut_text_under_unwrap_is_the_text_as_written() {
         written("[a\\\n+\nb]\n\n[a\\\n+\nb]: /u\n", &options, &unwrap),
         "[a\\\n    + b]\n\n[a\\\n    +\nb]: /u\n"
     );
-    // A line ending after a tab and spaces is a soft break, which an ATX heading writes as a space.
+    // A line ending after a tab and spaces is a hard break, as two spaces end the line (#401),
+    // which only a setext heading holds, so the heading stays one.
     assert_eq!(
         written("[x\t  \n][]\n===\n\n[x\t  \n]: /u\n", &options, &unwrap),
-        "# [x ][]\n\n[x\t  \n]: /u\n"
+        "[x\t  \n][]\n===\n\n[x\t  \n]: /u\n"
+    );
+    // After a tab and one space, it is a soft break, which an ATX heading writes as a space.
+    assert_eq!(
+        written("[x\t \n][]\n===\n\n[x\t \n]: /u\n", &options, &unwrap),
+        "# [x ][]\n\n[x\t \n]: /u\n"
     );
     // The first link's first text, edited to `value`, or its children, to `markdown`.
     let edited = |source: &str, value: Option<&str>, markdown: &str| {
