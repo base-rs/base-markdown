@@ -110,6 +110,59 @@ fn parses_as<S: AsRef<str>>(
     actual == expected
 }
 
+/// The ranges of `spelling` that the parser reads as text or a soft break where it is the text of
+/// a full reference like `id`, as `parse` places it: the text of the reference, but not of a link
+/// or image in it, such as an autolink, nor code, HTML or a hard break, whose characters have no
+/// other spelling. None where the spelling reads as no such reference. One parse, so linear in the
+/// spelling.
+pub(crate) fn text_ranges<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeId,
+    spelling: &str,
+    options: &ParseOptions,
+    cell: bool,
+) -> Vec<core::ops::Range<usize>> {
+    parse(document, id, spelling, options, cell, false).map_or_else(Vec::new, |parsed| {
+        let Parsed {
+            document: parsed,
+            link,
+            offset,
+            ..
+        } = parsed;
+        let mut ranges = Vec::new();
+        let mut next = parsed.node(link).unwrap().first_child();
+        while let Some(node) = next {
+            let entry = parsed.node(node).unwrap();
+            match entry.kind {
+                EventKind::Text(_) | EventKind::SoftBreak(_) => ranges.push(
+                    entry.span.start.saturating_sub(offset).min(spelling.len())
+                        ..entry.span.end.saturating_sub(offset).min(spelling.len()),
+                ),
+                // Attention holds text that has other spellings; a link or image in the text
+                // does not, nor does code or HTML, which hold no text.
+                EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => {
+                    next = entry.first_child();
+                    continue;
+                }
+                _ => {}
+            }
+            // The next sibling of the node, or of the nearest ancestor below the link that has
+            // one.
+            let mut at = node;
+            next = loop {
+                if let Some(sibling) = parsed.node(at).unwrap().next_sibling() {
+                    break Some(sibling);
+                }
+                match parsed.node(at).unwrap().parent() {
+                    Some(parent) if parent != link => at = parent,
+                    _ => break None,
+                }
+            };
+        }
+        ranges
+    })
+}
+
 /// `spelling` parsed as the text of a full reference like `id`, and where it is in the source.
 struct Parsed {
     document: Document<String>,

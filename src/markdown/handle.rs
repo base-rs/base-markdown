@@ -21,6 +21,7 @@ use super::{
 use crate::{
     message::Message,
     stream::{EventKind, Tag},
+    util::character_reference::{self, Reference},
     util::line_ending::trim_terminal_ending,
     CodeFence, Document, NodeId, NodeSyntax, ReferenceKind,
 };
@@ -367,7 +368,7 @@ impl State<'_> {
                 WrittenLink::Explicit => {}
             }
         }
-        self.link_label(document, node, image, "](")?;
+        self.link_label(document, node, image, "](", false)?;
         self.output.push_str("](");
         self.destination_title(
             start,
@@ -409,8 +410,15 @@ impl State<'_> {
         bound: bool,
     ) -> Result<bool, Message> {
         let start = self.output.len();
+        let after_footnote = !image && self.label_end == Some((start, true));
         let unwritable = self.unwritable;
-        let mut text = self.link_label(document, node, image, "]")?;
+        let mut text = self.link_label(
+            document,
+            node,
+            image,
+            "]",
+            !matches!(kind, ReferenceKind::Full),
+        )?;
         self.output.push_str("][");
         let mut reference_start = self.output.len();
         self.write_label(label);
@@ -462,6 +470,13 @@ impl State<'_> {
             text = text.start..self.output.len();
             self.output.push_str("][");
             reference_start = self.output.len();
+            // A footnote call directly before reads as the text of a full reference to this
+            // spelling where it binds (#373), as `link_label` checks of the writer's own; the
+            // label as authored, which the text is then written as, binds, so it has no spelling
+            // there.
+            if after_footnote && self.written_binds(document, &label) {
+                self.no_spelling_of(node);
+            }
         }
         if !spelled {
             // The parser reads a shortcut or collapsed reference's label at any size, but a full
@@ -766,12 +781,16 @@ impl State<'_> {
         false
     }
 
+    /// Write the text of link or image `node` between brackets, and return where it is in the
+    /// output. `label` says whether the text spells the label, as a shortcut or collapsed
+    /// reference's does, so that it cannot be spelled otherwise.
     fn link_label<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
         node: NodeId,
         image: bool,
         after: &str,
+        label: bool,
     ) -> Result<core::ops::Range<usize>, Message> {
         self.enter(if image {
             ConstructName::ImageLabel
@@ -779,18 +798,144 @@ impl State<'_> {
             ConstructName::Label
         });
         let start = self.output.len();
+        let after_footnote = !image && self.label_end == Some((start, true));
         self.output.push_str(if image { "![" } else { "[" });
         let text_start = self.output.len();
         let info = Info::at(start, text_start, after);
         self.container_phrasing(document, node, &info)?;
         // `![^` starts no image, as `[^` reads as a footnote call or text instead, and link text
-        // that starts with `^` would read back as a footnote call where a definition binds it,
-        // in a dialect with footnotes (#215).
+        // that starts with `^` is kept from reading as a footnote call, as it would where no link
+        // formed after it, in a dialect with footnotes (#215).
         if (image || self.parse.footnote) && self.output[text_start..].starts_with('^') {
             self.escape_at(text_start);
         }
+        // A footnote call directly before reads as the text of a full reference to the label
+        // written here where that binds (#373), so the text is spelled otherwise. A shortcut or
+        // collapsed reference, whose text is its label, has no other spelling there, nor has
+        // text that no spelling keeps from binding, which only an edit puts there.
+        if after_footnote
+            && self.text_binds(document, text_start)
+            && (label || !self.respell_link_text(document, node, text_start))
+        {
+            self.no_spelling_of(node);
+        }
         self.exit();
         Ok(text_start..self.output.len())
+    }
+
+    /// Whether link text written from `start` binds as the label of a full reference, as the
+    /// parser reads it there: in a cell, with its escaped pipes read as pipes (#209).
+    fn text_binds<S: AsRef<str>>(&mut self, document: &Document<S>, start: usize) -> bool {
+        let written = String::from(&self.output[start..]);
+        self.written_binds(document, &written)
+    }
+
+    /// Whether link text written as `written` binds as the label of a full reference, as the
+    /// parser reads it where it is written (`text_binds`).
+    fn written_binds<S: AsRef<str>>(&mut self, document: &Document<S>, written: &str) -> bool {
+        let label = if self.stack.contains(&ConstructName::TableCell) && written.contains("\\|") {
+            Cow::Owned(written.replace("\\|", "|"))
+        } else {
+            Cow::Borrowed(written)
+        };
+        let label = String::from(label);
+        self.label_binds(document, &label)
+    }
+
+    /// Write the text of link `node`, written from `start`, with another spelling that reads back
+    /// as it but binds as no label (`text_binds`), if one of the first few does. They are tried in
+    /// this order: each hard break written with a backslash written with two spaces; the code
+    /// spans with each size of backtick run made one longer; then each character, escape and
+    /// numeric character reference as a decimal reference, which the writer never writes
+    /// otherwise, so none is one already, line feeds, which read back as the text a soft break is
+    /// read as, last. Only the
+    /// characters that the parser reads as text are spelled so (`label_text::text_ranges`), as
+    /// those of HTML, code or an autolink have no other spelling, so they use up no try. Each is
+    /// checked as the parser reads the text (`label_text::reads_back_as_text`), as a reference at
+    /// an edge of attention reads otherwise. A label that binds is at most 1,000 bytes, and at most
+    /// `TRIES` spellings are made, so this takes time linear in it.
+    fn respell_link_text<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        node: NodeId,
+        start: usize,
+    ) -> bool {
+        const TRIES: usize = 16;
+        let written = String::from(&self.output[start..]);
+        let replace = |at: usize, length: usize, with: &str| {
+            alloc::format!("{}{with}{}", &written[..at], &written[at + length..])
+        };
+        let breaks = written
+            .match_indices("\\\n")
+            .map(|(at, _)| replace(at, 1, "  "));
+        let ticks = super::util::label_text::tick_sizes(&written)
+            .into_iter()
+            .map(|size| longer_ticks(&written, size));
+        let cell = self.stack.contains(&ConstructName::TableCell);
+        let unwrap = self.options.line_wrapping == crate::markdown::LineWrapping::Unwrap;
+        let ranges =
+            super::util::label_text::text_ranges(document, node, &written, &self.parse, cell);
+        // The units the parser reads as text, but for line feeds, then the line feeds, in one pass
+        // each, so a line feed is spelled otherwise only where nothing before it is.
+        let units = |line_feeds: bool| {
+            let mut ranges = ranges.iter().peekable();
+            let mut at = 0;
+            let written = &written;
+            core::iter::from_fn(move || loop {
+                if at >= written.len() {
+                    return None;
+                }
+                let (length, character) = text_unit(&written[at..]);
+                let unit = at..at + length;
+                at += length;
+                // Only a unit that the parser reads as text, whole or in part, as it reads an
+                // escape as the character after the backslash; the ranges are in order.
+                while ranges.next_if(|range| range.end <= unit.start).is_some() {}
+                if !ranges.peek().is_some_and(|range| range.start < unit.end) {
+                    continue;
+                }
+                match character {
+                    Some(character) if (character == '\n') == line_feeds => {
+                        return Some((unit, character));
+                    }
+                    _ => {}
+                }
+            })
+        };
+        // Then each but a line feed as a hexadecimal reference, where the decimal one is a label
+        // that binds too.
+        let spell = |(unit, character): (core::ops::Range<usize>, char), hexadecimal: bool| {
+            let code = u32::from(character);
+            let reference = if hexadecimal {
+                alloc::format!("&#x{code:X};")
+            } else {
+                alloc::format!("&#{code};")
+            };
+            replace(unit.start, unit.len(), &reference)
+        };
+        let units = units(false)
+            .chain(units(true))
+            .map(|unit| spell(unit, false))
+            .chain(units(false).map(|unit| spell(unit, true)));
+        for candidate in breaks.chain(ticks).chain(units).take(TRIES) {
+            self.output.truncate(start);
+            self.output.push_str(&candidate);
+            if !self.text_binds(document, start)
+                && super::util::label_text::reads_back_as_text(
+                    document,
+                    node,
+                    &candidate,
+                    &self.parse,
+                    cell,
+                    unwrap,
+                ) == Some(false)
+            {
+                return true;
+            }
+        }
+        self.output.truncate(start);
+        self.output.push_str(&written);
+        false
     }
 
     pub(super) fn list<S: AsRef<str>>(
@@ -1479,6 +1624,53 @@ fn escape_table_pipes(output: &mut String, start: usize) {
             position = pipe + 1;
         }
     }
+}
+
+/// The first unit of written text `rest`, as `respell_link_text` spells it otherwise: an escape
+/// or numeric character reference, as the character it gives, or a character, as itself, but
+/// none for a control character other than a tab or line feed, which a reference to would read
+/// otherwise. A line feed reads back from `&#10;` as the text that a soft break is read as. Other
+/// text, such as a named reference, is taken a character at a time, and its spellings do not
+/// read back.
+fn text_unit(rest: &str) -> (usize, Option<char>) {
+    let bytes = rest.as_bytes();
+    if let Some(&byte) = bytes
+        .get(1)
+        .filter(|byte| bytes[0] == b'\\' && byte.is_ascii_punctuation())
+    {
+        return (2, Some(char::from(byte)));
+    }
+    if let Some((end, Reference::Numeric(character))) = rest
+        .starts_with('&')
+        .then(|| character_reference::scan(rest, 0, rest.len()))
+        .flatten()
+    {
+        return (end, Some(character));
+    }
+    let character = rest.chars().next().unwrap();
+    (
+        character.len_utf8(),
+        // A tab in text reads back from `&#9;`, so text whose other characters, such as HTML or a
+        // hard break, have no other spelling still has one, and so does a line feed.
+        (matches!(character, '\t' | '\n') || !character.is_control()).then_some(character),
+    )
+}
+
+/// `written` with each of its runs of `size` backticks one longer, which opens and closes the same
+/// code spans where the spelling reads back as `written`.
+fn longer_ticks(written: &str, size: usize) -> String {
+    let mut longer = String::with_capacity(written.len() + 8);
+    let mut rest = written;
+    while let Some(at) = rest.find('`') {
+        let length = rest[at..].bytes().take_while(|&byte| byte == b'`').count();
+        longer.push_str(&rest[..at + length]);
+        if length == size {
+            longer.push('`');
+        }
+        rest = &rest[at + length..];
+    }
+    longer.push_str(rest);
+    longer
 }
 
 /// Whether a destination needs the `<…>` form: a raw destination cannot hold whitespace or controls, and one starting with `<` is read as the bracketed form, so `<a>` written raw reads back as `a`.

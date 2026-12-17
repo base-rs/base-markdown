@@ -14,8 +14,9 @@ use pretty_assertions::assert_eq;
 use support::fixture::rejected;
 use support::fixture::to_markdown as to;
 use support::fixture::{
-    canonical, Break, Definition, FootnoteDefinition, FootnoteReference, Fragment, Heading,
-    ImageReference, Link, LinkReference, Node, Paragraph, ReferenceKind, Root, Text,
+    canonical, Break, Definition, Emphasis, FootnoteDefinition, FootnoteReference, Fragment,
+    Heading, Html, ImageReference, InlineCode, Link, LinkReference, Node, Paragraph, ReferenceKind,
+    Root, Text,
 };
 
 #[test]
@@ -651,9 +652,23 @@ fn shortcut_references_before_a_bracket_round_trip() {
             vec![shortcut("r"), text("[s]")],
             "[r]\\[s]\n\n[r]: /u\n\n[s]: /u\n",
         ),
+        // A footnote call reads as the text of a full reference to a label after it that binds,
+        // as on GitHub (#373), so the text of a link after one is spelled otherwise.
         (
-            vec![footnote, shortcut("r")],
-            "[^1][r]\n\n[r]: /u\n\n[s]: /u\n\n[^1]: n\n",
+            vec![footnote.clone(), link_to("r", "/l")],
+            "[^1][&#114;](/l)\n\n[r]: /u\n\n[s]: /u\n\n[^1]: n\n",
+        ),
+        (
+            vec![footnote.clone(), link_to("-", "/l")],
+            "[^1][&#45;](/l)\n\n[r]: /u\n\n[s]: /u\n\n[-]: /v\n\n[^1]: n\n",
+        ),
+        (
+            vec![footnote.clone(), link_to("s", "/l")],
+            "[^1][&#115;](/l)\n\n[r]: /u\n\n[s]: /u\n\n[^1]: n\n",
+        ),
+        (
+            vec![footnote.clone(), link_to("x", "/l")],
+            "[^1][x](/l)\n\n[r]: /u\n\n[s]: /u\n\n[^1]: n\n",
         ),
     ] {
         let mut tree = vec![Node::Paragraph(Paragraph {
@@ -661,11 +676,152 @@ fn shortcut_references_before_a_bracket_round_trip() {
             position: None,
         })];
         tree.extend([definition("r"), definition("s")]);
+        if expected.contains("[-]: /v") {
+            tree.push(Node::Definition(Definition {
+                position: None,
+                url: String::from("/v"),
+                title: None,
+                identifier: String::from("-"),
+                label: None,
+            }));
+        }
         if expected.contains("[^1]: n") {
             tree.push(footnote_definition.clone());
         }
         assert_round_trip(root(tree), &ParseOptions::default(), expected);
     }
+    // A shortcut reference, whose text is its label, has no other spelling after a footnote call.
+    let tree = root(vec![
+        Node::Paragraph(Paragraph {
+            children: vec![footnote, shortcut("r")],
+            position: None,
+        }),
+        definition("r"),
+        footnote_definition,
+    ]);
+    let error = to_markdown(&tree).unwrap_err();
+    assert_eq!(error.rule_id, "unwritable-node");
+}
+
+/// A footnote call reads as the text of a full reference to a label after it that binds (#373),
+/// so the text of a link after one is spelled otherwise where it binds as written, with an escape
+/// or a hexadecimal reference written as a decimal one, or a character as one, as checked to read
+/// back. A link whose text is no label is written as it is, and one whose text binds however it is
+/// spelled, such as text that is only HTML, is refused.
+#[test]
+fn links_after_footnote_calls_spell_their_text_otherwise() {
+    let footnote = Node::FootnoteReference(FootnoteReference {
+        position: None,
+        identifier: String::from("1"),
+        label: None,
+    });
+    let tree = |child: Node, labels: &[&str]| {
+        let mut children = vec![Node::Paragraph(Paragraph {
+            children: vec![footnote.clone(), child],
+            position: None,
+        })];
+        children.extend(labels.iter().map(|label| {
+            Node::Definition(Definition {
+                position: None,
+                url: String::from("/v"),
+                title: None,
+                identifier: label.to_string(),
+                label: Some(label.to_string()),
+            })
+        }));
+        children.push(Node::FootnoteDefinition(FootnoteDefinition {
+            children: vec![Node::Paragraph(Paragraph {
+                children: vec![text("n")],
+                position: None,
+            })],
+            position: None,
+            identifier: String::from("1"),
+            label: None,
+        }));
+        root(children)
+    };
+    let long = "r".repeat(1000);
+    let long_expected = format!("[^1][{long}](/l)\n\n[^1]: n\n");
+    for (child, labels, expected) in [
+        (
+            link_to("*", "/l"),
+            &["\\*"][..],
+            "[^1][&#42;](/l)\n\n[\\*]: /v\n\n[^1]: n\n",
+        ),
+        (
+            link_to("\r", "/l"),
+            &["&#xD;"][..],
+            "[^1][&#13;](/l)\n\n[&#xD;]: /v\n\n[^1]: n\n",
+        ),
+        (link_to(&long, "/l"), &[][..], long_expected.as_str()),
+    ] {
+        assert_round_trip(tree(child, labels), &ParseOptions::default(), expected);
+    }
+    let link = |children: Vec<Node>| {
+        Node::Link(Link {
+            children,
+            position: None,
+            url: String::from("/l"),
+            title: None,
+        })
+    };
+    let emphasis = link(vec![Node::Emphasis(Emphasis {
+        children: vec![text("r")],
+        position: None,
+    })]);
+    for (child, labels, expected) in [
+        // Another spelling binds too, so the next is tried, past a line ending, which has none.
+        (
+            link_to("r\ns", "/l"),
+            &["r\ns", "&#114;\ns"][..],
+            "[^1][r\n&#115;](/l)\n\n[r\ns]: /v\n\n[&#114;\ns]: /v\n\n[^1]: n\n",
+        ),
+        // Code spans are written with longer runs of backticks, of each size until one reads
+        // back as the same code.
+        (
+            link(vec![Node::InlineCode(InlineCode {
+                value: String::from("a`b"),
+                position: None,
+                lang: None,
+            })]),
+            &["``a`b``"][..],
+            "[^1][```a`b```](/l)\n\n[``a`b``]: /v\n\n[^1]: n\n",
+        ),
+        // A hard break is written with two spaces.
+        (
+            link(vec![
+                text("a"),
+                Node::Break(Break { position: None }),
+                text("b"),
+            ]),
+            &["a\\\nb"][..],
+            "[^1][a  \nb](/l)\n\n[a\\\nb]: /v\n\n[^1]: n\n",
+        ),
+        // Within emphasis.
+        (
+            emphasis,
+            &["*r*"][..],
+            "[^1][*&#114;*](/l)\n\n[*r*]: /v\n\n[^1]: n\n",
+        ),
+    ] {
+        assert_round_trip(tree(child, labels), &ParseOptions::default(), expected);
+    }
+    // HTML alone has no other spelling.
+    let html = link(vec![Node::Html(Html {
+        value: String::from("<b>"),
+        position: None,
+    })]);
+    let error = to_markdown(&tree(html, &["<b>"])).unwrap_err();
+    assert_eq!(error.rule_id, "unwritable-node");
+}
+
+fn link_to(value: &str, url: &str) -> Node {
+    Node::Link(Link {
+        children: vec![text(value)],
+        position: None,
+        url: String::from(url),
+        title: None,
+    })
 }
 
 /// The `:` after a reference that starts a paragraph, or a footnote reference that starts a line,
@@ -1703,4 +1859,105 @@ fn reference_text_with_a_hard_break_is_written_as_its_label() {
             assert_eq!(canonical(&reparsed), canonical(&document));
         }
     }
+}
+
+#[test]
+fn links_after_footnote_calls_respell_text_after_html_and_autolinks() {
+    use support::round_trip::{round_trip, Outcome};
+    // The characters of HTML, an autolink or code have no other spelling, so they use up no try,
+    // and a line feed, which the writer writes as a line ending, is spelled as a reference, so the
+    // text after a footnote call is still spelled so that it binds no label (#373).
+    for (text, label) in [
+        (
+            "<b title=\"xxxxxxxxxxxx\">&#9;",
+            "<b title=\"xxxxxxxxxxxx\">",
+        ),
+        ("<https://example.com/a>&#9;", "<https://example.com/a>"),
+        ("<!-- c --><a@b.c>&#9;", "<!-- c --><a@b.c>"),
+        ("<b>&#10;", "<b>"),
+        ("<a@b.c>&#10;", "<a@b.c>"),
+        ("<http://a>&#10;", "<http://a>"),
+    ] {
+        let source = format!("[^n][{text}](/u)\n\n[{label}]: /d\n\n[^n]: note\n");
+        for options in [ParseOptions::default(), ParseOptions::gfm()] {
+            let mut document = Document::parse(source.as_str(), &options).unwrap();
+            document.normalize();
+            let written = to_markdown(&document);
+            assert!(written.is_ok(), "{:?} {:?}", source, written);
+            assert!(
+                matches!(
+                    round_trip(document, &base_markdown::MarkdownOptions::default(), false),
+                    Outcome::Pass
+                ),
+                "{:?} {:?}",
+                source,
+                written
+            );
+        }
+    }
+}
+
+/// `source` with every text `X` detached, so that what was on either side of it meets, as an edit
+/// leaves it.
+fn without_x(source: &str) -> Document<String> {
+    let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+    let xs: Vec<_> = document
+        .descendants(document.root())
+        .filter(|&id| {
+            matches!(
+                &document.node(id).unwrap().kind,
+                EventKind::Text(value) if value.resolve(document.source()).unwrap() == "X"
+            )
+        })
+        .collect();
+    for id in xs {
+        document.detach(id).unwrap();
+    }
+    document
+}
+
+#[test]
+fn references_after_footnote_calls_are_refused_whatever_spells_their_text() {
+    use support::round_trip::{round_trip, Outcome};
+    // A footnote call directly before reads as the text of a full reference to the label that
+    // follows where it binds (#373), and the text of a shortcut or collapsed reference is its
+    // label, whether written as the writer spells it or as the label as authored, so an edit that
+    // puts one right after a call leaves it no spelling, under every option.
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    let underscore = MarkdownOptions {
+        emphasis: '_',
+        ..MarkdownOptions::default()
+    };
+    for (reference, label) in [
+        ("[~a~]", "~a~"),
+        ("[~a~][]", "~a~"),
+        ("[a\\!][]", "a\\!"),
+        ("[&amp;]", "&amp;"),
+        ("[*a*]", "*a*"),
+        ("[a\nb]", "a\nb"),
+    ] {
+        let source = format!("[^n]X{reference}\n\n[{label}]: /d\n\n[^n]: note\n");
+        for options in [&MarkdownOptions::default(), &unwrap, &underscore] {
+            let outcome = round_trip(without_x(&source), options, false);
+            assert!(
+                matches!(outcome, Outcome::Rejected | Outcome::Unwritable(_)),
+                "{:?} {:?}",
+                source,
+                options.line_wrapping
+            );
+        }
+    }
+    // Text that only a decimal reference to one of its characters spells as another bound label
+    // is spelled with a hexadecimal one.
+    let source = "[^n]X[r](/u)\n\n[r]: /r\n\n[&#114;]: /d\n\n[^n]: note\n";
+    let document = without_x(source);
+    let written = to_markdown(&document).unwrap();
+    assert!(written.starts_with("[^n][&#x72;](/u)"), "{:?}", written);
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), false),
+        Outcome::Pass
+    ));
 }

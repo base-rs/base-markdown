@@ -3041,6 +3041,23 @@ impl<'a> State<'a> {
         id: NodeId,
     ) -> Option<(NodeId, bool)> {
         let cx = document.context();
+        let (bindings, key) = self.written_bindings(document);
+        let kind = &cx.nodes[id.index()].kind;
+        let definition = bindings.tree.definition_of(cx, kind, key)?;
+        let Some(written) = &mut bindings.written else {
+            return Some((definition, true));
+        };
+        let first = written.definition_of(cx, kind, key);
+        Some((definition, first == Some(definition)))
+    }
+
+    /// The definitions that references in the tree being written, and in what is written, bind
+    /// to, found on first use, and the key to look them up with.
+    fn written_bindings<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+    ) -> (&mut WrittenBindings, &mut Scratch) {
+        let cx = document.context();
         let root = self.serialization_root.unwrap_or(cx.root);
         let bindings = self.bindings.get_or_insert_with(|| {
             // At once for an attached subtree, so writing a deep one stays linear.
@@ -3051,13 +3068,27 @@ impl<'a> State<'a> {
                 written: (root != tree).then(|| Lookup::new(cx, root)),
             }
         });
-        let kind = &cx.nodes[id.index()].kind;
-        let definition = bindings.tree.definition_of(cx, kind, &mut self.key)?;
-        let Some(written) = &mut bindings.written else {
-            return Some((definition, true));
-        };
-        let first = written.definition_of(cx, kind, &mut self.key);
-        Some((definition, first == Some(definition)))
+        (bindings, &mut self.key)
+    }
+
+    /// Whether `label`, written as a full reference's label, binds once written: it is a label,
+    /// and a definition written with it has that label.
+    pub(super) fn label_binds<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        label: &str,
+    ) -> bool {
+        if !crate::node_syntax::valid_label(label, true) {
+            return false;
+        }
+        let cx = document.context();
+        let (bindings, key) = self.written_bindings(document);
+        bindings
+            .written
+            .as_mut()
+            .unwrap_or(&mut bindings.tree)
+            .definition(cx, label, key)
+            .is_some()
     }
 
     /// Whether a footnote call labelled `label`, as written, would read back calling a footnote
