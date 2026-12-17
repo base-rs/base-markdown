@@ -74,14 +74,14 @@ pub(crate) const SCHEMES: [Scheme; 11] = [
 /// The longest scheme name, which bounds every scheme scan.
 pub(crate) const SCHEME_LENGTH_LIMIT: usize = {
     let mut index = 0;
-    let mut size = 0;
+    let mut length = 0;
     while index < SCHEMES.len() {
-        if SCHEMES[index].name.len() > size {
-            size = SCHEMES[index].name.len();
+        if SCHEMES[index].name.len() > length {
+            length = SCHEMES[index].name.len();
         }
         index += 1;
     }
-    size
+    length
 };
 
 // A packed name holds at most eight letters.

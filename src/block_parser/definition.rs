@@ -160,10 +160,10 @@ pub(super) fn scan(
     cursor.bump();
     let label_start = cursor.clone();
     let mut content = false;
-    let mut size = 0;
+    let mut length = 0;
     let mut column = None;
     loop {
-        if size > crate::util::constant::LINK_LABEL_LENGTH_LIMIT {
+        if length > crate::util::constant::LINK_LABEL_LENGTH_LIMIT {
             return None;
         }
         match cursor.byte()? {
@@ -172,13 +172,13 @@ pub(super) fn scan(
             b'\\' => {
                 content = true;
                 cursor.bump();
-                size += 1;
+                length += 1;
                 if let Some(column) = &mut column {
                     *column += 1;
                 }
                 if matches!(cursor.byte(), Some(b'[' | b']' | b'\\')) {
                     cursor.bump();
-                    size += 1;
+                    length += 1;
                     if let Some(column) = &mut column {
                         *column += 1;
                     }
@@ -197,10 +197,9 @@ pub(super) fn scan(
                 let count = if matches!(byte, b' ' | b'\t') {
                     1
                 } else {
-                    let end = cursor
-                        .range
-                        .end
-                        .min(cursor.at + crate::util::constant::LINK_LABEL_LENGTH_LIMIT - size + 1);
+                    let end = cursor.range.end.min(
+                        cursor.at + crate::util::constant::LINK_LABEL_LENGTH_LIMIT - length + 1,
+                    );
                     LABEL_MARKERS.find(&source.as_bytes()[cursor.at..end])
                 };
                 let width = if byte == b'\t' {
@@ -224,7 +223,7 @@ pub(super) fn scan(
                 } else {
                     count
                 };
-                size += width;
+                length += width;
                 if let Some(column) = &mut column {
                     *column += width;
                 }

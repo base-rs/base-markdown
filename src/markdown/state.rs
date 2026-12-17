@@ -1829,8 +1829,8 @@ impl<'a> State<'a> {
         Ok(core::mem::take(&mut self.output))
     }
 
-    /// Open a node at the current depth, unless it is deeper than `NESTING_DEPTH_LIMIT`, which the caller
-    /// returns as an error before writing the node's children. The caller closes the node by
+    /// Open a node at the current depth, unless it is deeper than `NESTING_DEPTH_LIMIT`, which the
+    /// caller returns as an error before writing the node's children. The caller closes the node by
     /// decrementing `depth`; after an error, serializing stops, so it is not closed.
     fn open(&mut self) -> bool {
         let open = self.depth <= NESTING_DEPTH_LIMIT;
@@ -3142,10 +3142,10 @@ pub(super) fn table_alignments<S: AsRef<str>>(
     alignments
 }
 
-/// Whether the parser ends `table`, written as the writer writes it, after its last row, so that
-/// it reads no line after it as a row: its rows after the head lack more cells of its columns
-/// than the limit lets a table add (`block_parser::PADDED_CELL_COUNT_LIMIT`). Each row is written with
-/// the cells it has, or one, and the first, its head, defines its columns.
+/// Whether the parser ends `table`, written as the writer writes it, after its last row, so that it
+/// reads no line after it as a row: its rows after the head lack more cells of its columns than the
+/// limit lets a table add (`block_parser::PADDED_CELL_COUNT_LIMIT`). Each row is written with the
+/// cells it has, or one, and the first, its head, defines its columns.
 pub(crate) fn table_full<S: AsRef<str>>(document: &Document<S>, table: NodeId) -> bool {
     let mut rows = flow_children(document, table).flat_map(|group| flow_children(document, group));
     let cells = |row: NodeId| flow_children(document, row).count().max(1);

@@ -1332,8 +1332,8 @@ impl Builder<'_> {
             }
             // SECURITY: The HTML renderer gives each row a cell for every column of the head, so
             // rows narrower than it would give HTML quadratic in the source. Once the rows lack
-            // more than `PADDED_CELL_COUNT_LIMIT` cells in all the table ends, as cmark-gfm's does, and
-            // the line is read again, as a paragraph or whatever else starts there.
+            // more than `PADDED_CELL_COUNT_LIMIT` cells in all the table ends, as cmark-gfm's does,
+            // and the line is read again, as a paragraph or whatever else starts there.
             if padded > PADDED_CELL_COUNT_LIMIT {
                 break;
             }

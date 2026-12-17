@@ -84,11 +84,11 @@ impl Autolink {
             {
                 Url
             }
-            Domain(size, _)
-                if usize::from(size) < AUTOLINK_DOMAIN_LENGTH_LIMIT
+            Domain(length, _)
+                if usize::from(length) < AUTOLINK_DOMAIN_LENGTH_LIMIT
                     && (byte.is_ascii_alphanumeric() || byte == b'-') =>
             {
-                Domain(size + 1, byte == b'-')
+                Domain(length + 1, byte == b'-')
             }
             Phone(digit) if phone(byte) => Phone(digit || byte.is_ascii_digit()),
             Slashes(0) if byte == b'/' => Slashes(1),

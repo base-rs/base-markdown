@@ -94,12 +94,12 @@ impl NodeSyntax<'_> {
     }
 }
 
-/// The columns `label` spans as the parser counts a label's size: each byte but a line ending
+/// The columns `label` spans as the parser counts a label's length: each byte but a line ending
 /// and the spaces and tabs after one, and a tab as the columns up to the next multiple of four.
 /// How many a tab spans depends on the column where its line of the label starts, which depends
-/// on where the label is written, so this is the least size, at the column of each line where
+/// on where the label is written, so this is the least length, at the column of each line where
 /// that line is smallest, and the most, with every tab four columns wide.
-fn label_size(label: &str) -> (usize, usize) {
+fn label_length(label: &str) -> (usize, usize) {
     let bytes = label.as_bytes();
     // The columns that the current line of the label spans, for each column modulo four where it
     // could start, and the least that each line before it spans.
@@ -137,17 +137,17 @@ fn label_size(label: &str) -> (usize, usize) {
 }
 
 /// Whether `label`, which reads back as [`valid_label`] checks, is no longer than the parser
-/// reads one, 999 bytes as [`label_size`] counts them, at some column of each of its lines: then
+/// reads one, 999 bytes as [`label_length`] counts them, at some column of each of its lines: then
 /// the parser can read it, and every label the parser read fits, at the columns where it was
 /// read. A label that fits at no column, such as 300 tabs and a letter, can never be read back.
 pub(crate) fn label_fits(label: &str) -> bool {
-    label_size(label).0 <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT
+    label_length(label).0 <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT
 }
 
 /// Whether `label` fits as [`label_fits`] checks wherever it is written, with each tab as wide as
 /// it can be.
 pub(crate) fn label_fits_anywhere(label: &str) -> bool {
-    label_size(label).1 <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT
+    label_length(label).1 <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT
 }
 
 /// Whether `label` is a label the parser can read, with any options, as the label of a definition,
