@@ -2,7 +2,7 @@
 
 Earlier history, from before the package was renamed from `socketry-markdown`, is in [releases/socketry-markdown.md](releases/socketry-markdown.md).
 
-## Unreleased
+## v0.3.0
 
 **Breaking changes**
 
@@ -41,6 +41,63 @@ Earlier history, from before the package was renamed from `socketry-markdown`, i
 - In phrasing, the serializer no longer escapes what follows spaces or tabs at the start of a line as if it started the line (#237). The first of those spaces or tabs is written as a character reference, which already keeps what follows from starting the line. Under `LineWrapping::Unwrap`, text after a leading `&#x20;` and a soft break was written unescaped when the space and the text were separate texts, and escaped when written again from the one text they read back as: `&#x20;\n\~` was written `&#x20; ~`, and then `&#x20; \~`. This affected `~`, `#`, `>`, `-`, `+`, `=` and a digit followed by `.` or `)`. Now both writes give `&#x20; ~`. With the default options, such text after a soft break and an encoded space is written without the escape, as in `a\n&#x20;-`, and reads back the same.
 - Write a task item's checkbox after the definitions that start its item, where the parser reads it (#200): `- [r]: /u\n  [ ] a\n` was written `- [ ] [r]: /u\n  a\n`, which read back as a task paragraph holding the definition's text. Write a task item whose paragraph starts with a line ending with the line ending after the checkbox (#199): `- [ ] \n  b\n` was written `- [ ] &#xA;b`. An item whose first block is an HTML block indented by spaces starts with a blank line, so the block keeps its indentation: `1.       \n      </div>\n` lost the item. A line of inline HTML that would start a block or a table's delimiter row after the line before it is indented, so it continues the paragraph, as `a <!X\n    </div>` was written with `</div>` at the start of a line, and an escape there would have been content of the HTML.
 - Attention next to code with a language is judged against the language's first character, which is what is written there, and written with `*` rather than `_`, which would join the run the language is read from (part of #185): `_a_` before ``rust:`v` `` with `emphasis: '_'` was written ``_a_rust:`v` ``, which lost the language. A closing sequence after punctuation before a language cannot close, as in ``*a.*rust:`v` ``, so it returns `unwritable-node` (#185).
+- Curate this release's notes as it will ship, describing configuration by the ParseOptions fields it has and listing the Rust 1.88 requirement among the breaking changes. ([#391](https://github.com/base-rs/base-markdown/pull/391))
+- Escape every line start that could begin a block even after an escaped line ending, so that it never reads back as a block. ([#366](https://github.com/base-rs/base-markdown/pull/366))
+- Fix two examples in the normalize and serialize guide whose code spans closed early at their inner backtick, and shorten its code span fences as the Markdown normalizer writes them. ([#390](https://github.com/base-rs/base-markdown/pull/390))
+- Update the task tooling to base-project 0.1.17 and bake-releases 0.3.13, which let a pull request curate the next release's breaking changes. ([#389](https://github.com/base-rs/base-markdown/pull/389))
+- Rename HeadingOptions' bounds to minimum_level and maximum_level, and the internal limits to the measured quantity followed by a limit. ([#383](https://github.com/base-rs/base-markdown/pull/383))
+- Start no `www.` literal right after a bracket, as GFM allows one only after whitespace, `*`, `_`, `~` or `(`. ([#363](https://github.com/base-rs/base-markdown/pull/363))
+- Count a `^` definition written as another definition's continuation line as part of it when deciding whether a list is tight. ([#379](https://github.com/base-rs/base-markdown/pull/379))
+- End a table at a line of only a pipe, and read an indented line before a delimiter row as the head, as cmark-gfm does. ([#375](https://github.com/base-rs/base-markdown/pull/375))
+- Escape a first paragraph that would read as a frontmatter fence, so that the document is not written as frontmatter. ([#365](https://github.com/base-rs/base-markdown/pull/365))
+- Look references up in a detached tree through an index that the document keeps for each tree, so that per-node calls on a large detached tree take linear time. ([#361](https://github.com/base-rs/base-markdown/pull/361))
+- Remove `tight` from `Tag::Paragraph`, as the HTML renderer decides it from the enclosing item and list, so that moving a container of blocks no longer walks the paragraphs below it. ([#358](https://github.com/base-rs/base-markdown/pull/358))
+- Represent table rows as written, with the cells the source has, and pad short rows only when rendering HTML. ([#356](https://github.com/base-rs/base-markdown/pull/356))
+- Remove `block_end` from `Tag::Item`, as the HTML renderer decides from an item's children whether its closing tag needs a line break, so that editing a list item no longer walks the definitions at its end. ([#355](https://github.com/base-rs/base-markdown/pull/355))
+- Keep for each document node which of a link, a table cell and a heading of level 3 to 6 is above it, so that edits deep in a phrasing nest no longer walk every ancestor. ([#354](https://github.com/base-rs/base-markdown/pull/354))
+- Escape the text of an inline document, and of a node written alone, as a paragraph's, so that it never reads back as other syntax. ([#352](https://github.com/base-rs/base-markdown/pull/352))
+- Deliver the events of an incremental push or finish as the returned iterator is read, so that a large open block is never held as events. ([#350](https://github.com/base-rs/base-markdown/pull/350))
+- End a table once it has added more than 16,384 empty cells to rows narrower than its head, as cmark-gfm does, so that such rows parse in linear time. ([#345](https://github.com/base-rs/base-markdown/pull/345))
+- Rule out a cycle in `attach` by walking up from the new parent and through the moved subtree in turns, so that attaching deep in a nest no longer walks every ancestor. ([#344](https://github.com/base-rs/base-markdown/pull/344))
+- Append a child to any parent without scanning its children, finding its last child through the first child's previous link. ([#341](https://github.com/base-rs/base-markdown/pull/341))
+- Link each document node to its previous sibling, so that detaching a node and attaching one before a sibling no longer walk the siblings before it. ([#339](https://github.com/base-rs/base-markdown/pull/339))
+- Count the attached document's footnote calls by identifier, so that copying a footnote definition no longer walks the whole document. ([#338](https://github.com/base-rs/base-markdown/pull/338))
+- Find the column of a tab in a footnote or reference label from the last column found, so that labels on one line take linear time. ([#334](https://github.com/base-rs/base-markdown/pull/334))
+- Parse blank lines in deeply nested lists and footnote definitions in linear time. ([#333](https://github.com/base-rs/base-markdown/pull/333))
+- Index footnote calls by identifier when rendering HTML, so that rendering many distinct footnotes takes linear time. ([#332](https://github.com/base-rs/base-markdown/pull/332))
+- Scan for the ending of each kind of unclosed inline HTML once per paragraph, in linear time. ([#330](https://github.com/base-rs/base-markdown/pull/330))
+- Normalize nested emphasis and strong into one, so every parsed document without an inline code language can be written. ([#331](https://github.com/base-rs/base-markdown/pull/331))
+- Resume incremental block preparation where it stopped, so that total work is linear in the input. ([#329](https://github.com/base-rs/base-markdown/pull/329))
+- Record linear time as a requirement, with scaling tests for its known gaps. ([#328](https://github.com/base-rs/base-markdown/pull/328))
+- Flatten `Constructs` into `ParseOptions`. ([#316](https://github.com/base-rs/base-markdown/pull/316))
+- Enable HTML blank lines and namespaced tags by default as `Constructs` extensions. ([#315](https://github.com/base-rs/base-markdown/pull/315))
+- Enable inline code languages by default as `Constructs::inline_code_info`. ([#314](https://github.com/base-rs/base-markdown/pull/314))
+- Configure strikethrough with one `Constructs::strikethrough` setting. ([#313](https://github.com/base-rs/base-markdown/pull/313))
+- Merge the footnote construct switches into `Constructs::footnote`. ([#312](https://github.com/base-rs/base-markdown/pull/312))
+- Make CommonMark constructs unconditional. ([#311](https://github.com/base-rs/base-markdown/pull/311))
+- Update bake to 0.30 and bake-cargo to 0.14. ([#310](https://github.com/base-rs/base-markdown/pull/310))
+- Update the task tooling to bake 0.25, bake-cargo 0.13.1, and base-project 0.1.16. ([#309](https://github.com/base-rs/base-markdown/pull/309))
+- Run tasks with bake::main(), which reports errors through base-console. ([#308](https://github.com/base-rs/base-markdown/pull/308))
+- Declare Rust 1.88 as the minimum supported version, as the Bake development tooling requires. ([#307](https://github.com/base-rs/base-markdown/pull/307))
+- Remove the `homepage` that repeats the repository URL, which current Cargo reports as redundant. ([#306](https://github.com/base-rs/base-markdown/pull/306))
+- Plan attention spelling by dynamic programming over the tree ([#294](https://github.com/base-rs/base-markdown/pull/294))
+- Start no literal autolink while a link or image opener is pending ([#297](https://github.com/base-rs/base-markdown/pull/297))
+- Compare the line ending of a built hard break as the parser's ([#291](https://github.com/base-rs/base-markdown/pull/291))
+- Write HTML blocks at planned container columns (#275) ([#282](https://github.com/base-rs/base-markdown/pull/282))
+- Return unwritable-node where no spelling reads back (#257 step 4) ([#278](https://github.com/base-rs/base-markdown/pull/278))
+- Write Markdown for the document's dialect (#257 step 3) ([#272](https://github.com/base-rs/base-markdown/pull/272))
+- Validate values under the document's recorded parse options ([#269](https://github.com/base-rs/base-markdown/pull/269))
+- Update the private task package to base-project 0.1.8, raise the minimum supported Rust to 1.87, and check it and license headers in pull requests. ([53f0575](https://github.com/base-rs/base-markdown/commit/53f05752f7b3defcb9c7c855ba5f7efae66eb178))
+- Accept values only in the form the parser stores them ([#259](https://github.com/base-rs/base-markdown/pull/259))
+- Read link reference definitions from a paragraph when it closes ([#258](https://github.com/base-rs/base-markdown/pull/258))
+- Reject inline HTML that is not one HTML construct (#193) ([#254](https://github.com/base-rs/base-markdown/pull/254))
+- Put the license header before the leading inner attribute in each Rust source, as elsewhere in Base, so that the release hook leaves it unchanged. ([63758db](https://github.com/base-rs/base-markdown/commit/63758dbb8b6f2e307b2de3349e63186e4e8b054b))
+- Indent inline HTML that would start an HTML block at a line start (part of #193) ([#250](https://github.com/base-rs/base-markdown/pull/250))
+- Update the Base project tooling to base-project 0.1.7. ([23db1bc](https://github.com/base-rs/base-markdown/commit/23db1bc574ecf705f50ba48888bbec22d886e3ce))
+- Read indented code at the start of a container opened after a definition as code (#246) ([#248](https://github.com/base-rs/base-markdown/pull/248))
+- Loosen tight items where a block would merge into the one before it (#232) ([#243](https://github.com/base-rs/base-markdown/pull/243))
+- Write a '-' rule with '\*' where it would read back differently (#236) ([#241](https://github.com/base-rs/base-markdown/pull/241))
+- Judge line starts in phrasing after the encoded first space (#237) ([#242](https://github.com/base-rs/base-markdown/pull/242))
 
 ## v0.2.0
 
