@@ -2606,3 +2606,176 @@ fn definitions_move_out_of_a_copy_in_linear_time() {
         document.clone().normalize();
     });
 }
+
+/// `render_node` renders a footnote call bound outside the subtree as it resolves a reference
+/// bound outside it, by its binding in the tree: the definitions the subtree's calls bind, and
+/// those their calls bind, are rendered as its own, so a subtree that is a document's only block
+/// beside its definitions renders as the document does, here, and nothing fails partway (#221). A
+/// copy in the subtree of a definition bound outside it renders nothing, and the binding renders.
+#[test]
+fn render_node_renders_the_footnote_definitions_a_subtree_calls() {
+    for source in [
+        "> x [^n] [a]\n\n[^n]: note\n\n[a]: /u\n",
+        "> x [^a]\n\n[^a]: see [^b]\n\n[^b]: bee [^a]\n",
+        "> x [^b] [^a]\n\n[^a]: a\n\n    [^b]: bee\n",
+        "> x [^a] [^b]\n\n[^a]: a\n\n    [^b]: bee\n",
+        "[^n]: first\n\n> x [^n]\n>\n> [^n]: copy\n",
+        "> x [^n] [^n]\n>\n> [^m]: inner\n\n[^n]: outer [^m]\n",
+    ] {
+        let document = parse(source);
+        let quote = document
+            .children(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::BlockQuote)
+                )
+            })
+            .unwrap();
+        let mut output = String::new();
+        document
+            .render_node(quote, &base_markdown::Options::gfm().compile, &mut output)
+            .unwrap();
+        assert_eq!(output, html(&document), "{:?}", source);
+    }
+    // Detached, the quote's tree defines nothing, so its call is text.
+    let mut document = parse("> x [^n]\n\n[^n]: note\n");
+    let quote = document.children(document.root()).next().unwrap();
+    document.detach(quote).unwrap();
+    let mut output = String::new();
+    document
+        .render_node(quote, &base_markdown::Options::gfm().compile, &mut output)
+        .unwrap();
+    assert_eq!(output, "<blockquote>\n<p>x [^n]</p>\n</blockquote>");
+}
+
+/// `render_node` of any node writes all of its output or fails before writing, and every back
+/// reference it writes leads to a call it writes: a call whose binding holds the subtree renders
+/// as its text, as its definition cannot follow the subtree without rendering it twice. A copy
+/// around a binding outside the subtree does not take its place, and a footnote definition
+/// rendered alone stands for its identifier, so the binding of a copy is not rendered beside it
+/// (#221).
+#[test]
+fn render_node_renders_every_back_reference_to_a_call() {
+    let options = base_markdown::Options::gfm().compile;
+    for source in [
+        "[^A]: a\n\n    [^C]: c [^A]\n",
+        "> q [^B]\n>\n> [^B]: in quote [^E]\n\n[^A]: deep\n\n    [^C]: deeper [^A]\n\n        \
+         [^B]: deepest [^E]\n\n  [^E]: in item [^B]\n",
+        "[^C]: outer\n\n    [^D]: inner\n\np [^B] [^D]\n\n[^D]: outer\n\n    [^B]: inner\n",
+    ] {
+        let document = parse(source);
+        for id in document.descendants(document.root()) {
+            let mut output = String::new();
+            document.render_node(id, &options, &mut output).unwrap();
+            // A call in a footnote definition that nothing calls still counts, as it does in the
+            // document, so a subtree holding one may have a back reference to it.
+            let holds_definition = document.descendants(id).skip(1).any(|at| {
+                matches!(
+                    document.node(at).unwrap().kind,
+                    EventKind::Start(Tag::FootnoteDefinition { .. })
+                )
+            });
+            for (at, _) in output.match_indices("href=\"#user-content-fnref-") {
+                let rest = &output[at + 7..];
+                let target = &rest[..rest.find('"').unwrap()];
+                assert!(
+                    output.contains(&format!("id=\"{}\"", target)) || holds_definition,
+                    "{:?} {:?}: {}",
+                    source,
+                    id,
+                    output
+                );
+            }
+        }
+    }
+    // The call to the definition that holds the subtree is text.
+    let document = parse("[^A]: a\n\n    [^C]: c [^A]\n");
+    let call = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::FootnoteReference { .. }
+            )
+        })
+        .unwrap();
+    let paragraph = document.node(call).unwrap().parent().unwrap();
+    let mut output = String::new();
+    document
+        .render_node(paragraph, &options, &mut output)
+        .unwrap();
+    assert_eq!(output, "<p>c [^A]</p>");
+    // `B`'s binding is inside the outer `[^D]`, a copy, which does not come with it, so `D` is
+    // the inner one, as in the document.
+    let document =
+        parse("[^C]: outer\n\n    [^D]: inner\n\np [^B] [^D]\n\n[^D]: outer\n\n    [^B]: inner\n");
+    let paragraph = document
+        .children(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Paragraph)
+            )
+        })
+        .unwrap();
+    let mut output = String::new();
+    document
+        .render_node(paragraph, &options, &mut output)
+        .unwrap();
+    assert_eq!(output, html(&document));
+    assert!(!output.contains("outer"), "{}", output);
+}
+
+/// When a footnote definition holds a call, the document counts it in its order, and the subtree
+/// counts the calls as it renders them: here the document's first call to `b` is in its own
+/// definition, and the paragraph's is the second, where alone it is the first (#221).
+#[test]
+fn render_node_counts_the_calls_it_renders() {
+    let document = parse("[^b]: note [^b]\n\np [^b]\n");
+    let paragraph = document
+        .children(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Paragraph)
+            )
+        })
+        .unwrap();
+    let mut output = String::new();
+    document
+        .render_node(
+            paragraph,
+            &base_markdown::Options::gfm().compile,
+            &mut output,
+        )
+        .unwrap();
+    assert!(html(&document)
+        .starts_with("<p>p <sup><a href=\"#user-content-fn-b\" id=\"user-content-fnref-b-2\""));
+    assert!(
+        output.starts_with("<p>p <sup><a href=\"#user-content-fn-b\" id=\"user-content-fnref-b\""),
+        "{}",
+        output
+    );
+}
+
+/// `render_node` of a copy renders it, as asked for, though it renders nothing in its document.
+#[test]
+fn render_node_renders_a_copy_asked_for() {
+    let document = parse("[^n]: first\n\n> [^n]: copy [^n]\n\nx [^n]\n");
+    let copy = document
+        .descendants(document.root())
+        .filter(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::FootnoteDefinition { .. })
+            )
+        })
+        .nth(1)
+        .unwrap();
+    let mut output = String::new();
+    document
+        .render_node(copy, &base_markdown::Options::gfm().compile, &mut output)
+        .unwrap();
+    assert!(output.contains("copy"), "{}", output);
+}

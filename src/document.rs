@@ -879,6 +879,15 @@ fn relink(nodes: &mut [Node]) {
     }
 }
 
+// What `render_node` renders of the footnote definitions around a subtree: those appended after
+// it, in order, and, sorted, the copies left out and the bindings whose calls are given as text.
+#[derive(Default)]
+struct FootnoteNotes {
+    appended: Vec<NodeId>,
+    skipped: Vec<NodeId>,
+    as_text: Vec<NodeId>,
+}
+
 /// A pull traversal over the arena's parent/child/sibling links. It allocates nothing, except
 /// that at the first reference or footnote call it meets it builds the bindings of the tree that
 /// holds what it traverses, in one pass, to give each bound reference as
@@ -893,6 +902,10 @@ pub struct DocumentEvents<'a, S> {
     root: NodeId,
     closing: bool,
     names: Names,
+    // Nodes below the root left out with what they hold, sorted.
+    skipped: &'a [NodeId],
+    // Footnote definitions whose calls are given as text, as unbound ones are, sorted.
+    as_text: &'a [NodeId],
 }
 
 // What a traversal knows of the references and footnote calls it meets.
@@ -989,6 +1002,8 @@ impl<'a, S: AsRef<str>> DocumentEvents<'a, S> {
                 lookup,
                 ..Names::default()
             },
+            skipped: &[],
+            as_text: &[],
         }
     }
 
@@ -1014,7 +1029,9 @@ impl<'a, S: AsRef<str>> DocumentEvents<'a, S> {
     // children, which starts where it does.
     fn named(&mut self, node: &'a Node) -> Event<'a> {
         let source = self.document.source();
-        let definition = self.binding(&node.kind);
+        let definition = self
+            .binding(&node.kind)
+            .filter(|definition| self.as_text.binary_search(definition).is_err());
         let kind = match &node.kind {
             EventKind::FootnoteReference { .. } if definition.is_some() => borrow_kind(&node.kind),
             EventKind::FootnoteReference { identifier, label } => {
@@ -1153,7 +1170,15 @@ fn unbound_open(kind: &EventKind<'_>) -> &'static str {
 impl<'a, S: AsRef<str>> Iterator for DocumentEvents<'a, S> {
     type Item = Result<Event<'a>, StreamError>;
     fn next(&mut self) -> Option<Self::Item> {
-        let id = self.current?;
+        let mut id = self.current?;
+        // A skipped node is passed as if it had been closed.
+        while !self.closing && id != self.root && self.skipped.binary_search(&id).is_ok() {
+            self.closing = true;
+            self.advance(id, &self.document.nodes[id.index()]);
+            id = self
+                .current
+                .expect("a skipped node is below the root, which is closed after it");
+        }
         let node = &self.document.nodes[id.index()];
         if matches!(
             node.kind,
@@ -1436,8 +1461,33 @@ impl<S: AsRef<str>> Document<S> {
     /// content even when it is after the last column, which rendering its table or row leaves
     /// out. It is a header cell in a head.
     ///
+    /// A footnote call is bound in the subtree's tree, as a reference is, so the footnote
+    /// definitions that the subtree's calls bind outside it, and those that the calls in those
+    /// bind in turn, are rendered as its own, after it, in the footnotes section, each alone, and
+    /// left out where another of them holds it, so that none renders twice; a copy in the
+    /// subtree of a definition bound outside it renders nothing, and the binding
+    /// renders, but for the subtree's root, which renders as asked for: a root that is a
+    /// footnote definition stands for its identifier, so the calls bound to that identifier's
+    /// binding go to it, and no other definition of it renders. A call whose binding
+    /// holds the subtree is rendered as its text, as an unbound one is, since its definition
+    /// cannot follow the subtree without rendering it twice. The subtree renders as a document
+    /// holding it and then those definitions would, numbered and counted by the calls as they
+    /// are rendered (#221). As there, a call in a footnote definition that nothing calls counts
+    /// though that definition renders nothing, so its binding's entry has a back reference to it.
+    ///
+    /// So a subtree that is its document's only block beside definitions renders as the
+    /// document does when no footnote definition holds a footnote call. When one does, the
+    /// document numbers and counts the calls in every footnote definition, in its order: a call
+    /// in a definition before the subtree comes first there, and a definition that only
+    /// definitions the subtree does not reach call, itself included, gets an entry there and none
+    /// here.
+    ///
+    /// Finding the definitions walks the subtree and each of them once, and takes time linear in
+    /// the nodes passed, times a logarithmic factor for the sets of nodes it keeps, with a lookup
+    /// in the tree's index for each call and footnote definition passed.
+    ///
     /// # Errors
-    /// Rejects invalid node IDs and propagates output writer errors.
+    /// Rejects invalid node IDs, before writing anything, and propagates output writer errors.
     pub fn render_node(
         &self,
         id: NodeId,
@@ -1467,10 +1517,24 @@ impl<S: AsRef<str>> Document<S> {
             EventKind::Start(Tag::Item { .. }) => self.tight_item(id),
             _ => tight_paragraph(&self.nodes, id),
         };
+        // The footnote definitions that calls in the subtree, and in those, bind outside it, which
+        // render as the subtree's own, after it, so that each call has its entry.
+        let plan = self.called_outside(id);
+        let events = |root: NodeId| {
+            let mut events = self.subtree_events(root);
+            events.skipped = &plan.skipped;
+            events.as_text = &plan.as_text;
+            events
+        };
         crate::event_html_renderer::render_fragment(
             self.source(),
             core::iter::once(Ok(start))
-                .chain(self.subtree_events(id))
+                .chain(events(id))
+                .chain(
+                    plan.appended
+                        .iter()
+                        .flat_map(|&definition| events(definition)),
+                )
                 .chain(core::iter::once(Ok(end))),
             options,
             output,
@@ -1478,6 +1542,108 @@ impl<S: AsRef<str>> Document<S> {
             tight,
         )
     }
+    // What `render_node` renders of the footnote definitions around the subtree under `id`. It
+    // renders the subtree, and after it, each alone, the footnote definitions that calls in it
+    // bind outside it and those that calls in those bind in turn, as if they followed it in its
+    // document. Copies, which render nothing, are left out wherever they are, but for the
+    // subtree's root, which renders as asked for, so none can take the place of a binding; a
+    // root that is a footnote definition stands for its identifier, and the other definitions of
+    // it are left out too, as the renderer binds an identifier to whichever of them ends first.
+    // A definition appended is left out where another that renders holds it, so that none
+    // renders twice, and one in the subtree is not appended. A call whose binding holds the
+    // subtree is given as text, as an unbound one is, as that binding cannot render after the
+    // subtree without rendering it again. This walks the subtree and each definition appended
+    // once, as one held by another walked is not walked again, so it takes time linear in the
+    // nodes passed, times a logarithmic factor for the sets of nodes it keeps, and a lookup in
+    // the tree's index for each call and each footnote definition passed.
+    fn called_outside(&self, id: NodeId) -> FootnoteNotes {
+        let nodes = &self.nodes;
+        let calls =
+            |id: NodeId| matches!(nodes[id.index()].kind, EventKind::FootnoteReference { .. });
+        let mut plan = FootnoteNotes::default();
+        if !self.descendants(id).any(calls) {
+            return plan;
+        }
+        let cx = self.context();
+        let source = self.source();
+        let footnote = |id: NodeId| match &nodes[id.index()].kind {
+            EventKind::Start(Tag::FootnoteDefinition { identifier, .. }) => Some(identifier),
+            _ => None,
+        };
+        let mut lookup = crate::bindings::Lookup::new(cx, self.tree_of(id));
+        let mut scratch = crate::bindings::Scratch::default();
+        let mut binding = |identifier: &Text<'_>| {
+            lookup.footnote_definition(cx, text(identifier, source), &mut scratch)
+        };
+        let stands_for = footnote(id).and_then(&mut binding);
+        // The ancestors of the subtree, which nothing appended holds.
+        let above: BTreeSet<NodeId> =
+            core::iter::successors(nodes[id.index()].parent, |&at| nodes[at.index()].parent)
+                .collect();
+        let mut skipped = BTreeSet::new();
+        let mut as_text = BTreeSet::new();
+        // The bindings met, and those met in the walk under way, which are placed once it ends,
+        // as the bindings in the subtree are known only once it has been walked.
+        let mut met = BTreeSet::new();
+        let mut called = Vec::new();
+        // The footnote definitions walked into, and those of them in the subtree.
+        let mut walked = BTreeSet::new();
+        let mut inside = BTreeSet::new();
+        let mut appended = BTreeSet::new();
+        let mut next = 0;
+        let mut root = id;
+        loop {
+            let mut current = Some(root);
+            while let Some(at) = current {
+                if let Some(identifier) = footnote(at).filter(|_| at != root) {
+                    let bound = binding(identifier);
+                    if bound != Some(at) || bound == stands_for {
+                        skipped.insert(at);
+                        current = crate::bindings::next_after(nodes, root, at);
+                        continue;
+                    }
+                    if !walked.insert(at) {
+                        current = crate::bindings::next_after(nodes, root, at);
+                        continue;
+                    }
+                    if root == id {
+                        inside.insert(at);
+                    }
+                }
+                if let EventKind::FootnoteReference { identifier, .. } = &nodes[at.index()].kind {
+                    called.extend(binding(identifier).filter(|&bound| met.insert(bound)));
+                }
+                current = next_descendant(nodes, root, at);
+            }
+            for bound in called.drain(..) {
+                if above.contains(&bound) {
+                    as_text.insert(bound);
+                } else if Some(bound) != stands_for && bound != id && !inside.contains(&bound) {
+                    appended.insert(bound);
+                    plan.appended.push(bound);
+                }
+            }
+            // A definition appended that one walked before holds was walked with it.
+            let mut unwalked = None;
+            while let Some(&definition) = plan.appended.get(next) {
+                next += 1;
+                if walked.insert(definition) {
+                    unwalked = Some(definition);
+                    break;
+                }
+            }
+            let Some(definition) = unwalked else {
+                break;
+            };
+            root = definition;
+        }
+        // An appended definition renders alone, and is left out where another holds it.
+        skipped.extend(appended);
+        plan.skipped = skipped.into_iter().collect();
+        plan.as_text = as_text.into_iter().collect();
+        plan
+    }
+
     // What a subtree whose root is `id` renders its cells by, when `id` is in a table: the table's
     // alignments and columns, for a row or a part of the table, and whether a head holds the
     // cells. The table's columns are the cells of the first row of its first part, its first
