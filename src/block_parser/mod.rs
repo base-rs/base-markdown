@@ -10,7 +10,7 @@ mod definition;
 pub(crate) mod frontmatter;
 mod html;
 mod scanners;
-mod table;
+pub(crate) mod table;
 use crate::definitions::Definitions;
 use crate::stream::Text;
 use crate::util::line_ending::terminal_ending_start;

@@ -212,7 +212,7 @@ impl AstBuilder {
             let first = node
                 .first_child
                 .map(|first| &self.nodes[first.index()].kind);
-            if !event.kind.nests_in(tag, first) || !self.reach.allows(&event.kind) {
+            if !event.kind.nests_in(tag, first) || !self.reach.allows(&event.kind, None) {
                 return Err(StreamError::InvalidNesting);
             }
         } else if !self.nodes.is_empty()
@@ -288,6 +288,19 @@ impl AstBuilder {
                 return Err(StreamError::InvalidRange);
             }
             node.kind.validate(Some(source), Some(&document.options))?;
+            // A value that the stream gave as a range of the source is checked against what is
+            // above it once the source is known.
+            if let Some(parent) = node.parent {
+                let bits = self.reaches[parent.index()];
+                let reach = crate::stream::Reach::of(
+                    bits & LINK_REACH != 0,
+                    bits & CELL_REACH != 0,
+                    bits & HEADING_REACH != 0,
+                );
+                if !reach.allows(&node.kind, Some(source)) {
+                    return Err(StreamError::InvalidNesting);
+                }
+            }
             if matches!(
                 node.kind,
                 EventKind::Start(Tag::Link(Target::Resolved(_)) | Tag::Image(Target::Resolved(_)))
@@ -504,6 +517,15 @@ impl<S: AsRef<str>> Document<S> {
             .get(id.index())
             .ok_or(StreamError::InvalidRange)?;
         if !interchangeable(&node.kind, &kind) {
+            return Err(StreamError::InvalidNesting);
+        }
+        // A value that the containers above the node do not allow, such as inline HTML that
+        // would end a table cell (#257).
+        if crate::stream::Reach::restricted(&kind)
+            && node
+                .parent
+                .is_some_and(|parent| !self.reach(parent).allows(&kind, Some(self.source())))
+        {
             return Err(StreamError::InvalidNesting);
         }
         // A heading of some levels holds no break, which its content may have.
@@ -1604,7 +1626,7 @@ impl<S: AsRef<str>> Document<S> {
         }
         self.descendants(id)
             .skip(1)
-            .any(|id| !reach.allows(&self.nodes[id.index()].kind))
+            .any(|id| !reach.allows(&self.nodes[id.index()].kind, Some(self.source())))
     }
     /// Append a new semantic node. Its source provenance is empty; values may still reference the source buffer.
     ///
@@ -1647,7 +1669,9 @@ impl<S: AsRef<str>> Document<S> {
             return Err(StreamError::Unbalanced);
         }
         self.check_nesting(parent, self.nodes[parent.index()].first_child, &kind)?;
-        if crate::stream::Reach::restricted(&kind) && !self.reach(parent).allows(&kind) {
+        if crate::stream::Reach::restricted(&kind)
+            && !self.reach(parent).allows(&kind, Some(self.source()))
+        {
             return Err(StreamError::InvalidNesting);
         }
         // An edit adds no copy of a binding to a tree.
@@ -1837,7 +1861,7 @@ impl<S: AsRef<str>> Document<S> {
         if !reach.is_empty()
             && self
                 .descendants(id)
-                .any(|child| !reach.allows(&self.nodes[child.index()].kind))
+                .any(|child| !reach.allows(&self.nodes[child.index()].kind, Some(self.source())))
         {
             return Err(StreamError::InvalidNesting);
         }
@@ -2209,7 +2233,7 @@ impl<S: AsRef<str>> Document<S> {
             if fragment
                 .descendants(from)
                 .skip(1)
-                .any(|id| !reach.allows(&fragment.nodes[id.index()].kind))
+                .any(|id| !reach.allows(&fragment.nodes[id.index()].kind, Some(fragment.source())))
             {
                 return Err(StreamError::InvalidNesting);
             }
@@ -5338,7 +5362,7 @@ impl<S: AsRef<str>> Document<S> {
             if let Some(parent) = parent {
                 let first = self.nodes[parent.index()].first_child;
                 self.check_nesting(parent, first, &node.kind)?;
-                if !reach.allows(&node.kind) {
+                if !reach.allows(&node.kind, Some(self.source())) {
                     return Err(StreamError::InvalidNesting);
                 }
             }

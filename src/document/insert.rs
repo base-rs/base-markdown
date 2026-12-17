@@ -459,7 +459,7 @@ impl<S: AsRef<str>> Document<S> {
                          id: NodeId,
                          restricted: bool| {
             let kind = &source.nodes[id.index()].kind;
-            if restricted && !reach.allows(kind) {
+            if restricted && !reach.allows(kind, Some(source.source())) {
                 return Err(StreamError::InvalidNesting);
             }
             if foreign {
@@ -497,10 +497,9 @@ impl<S: AsRef<str>> Document<S> {
                     // `shifted` checks the level. Levels 3–6 also exclude breaks.
                     let mut reach = crate::stream::Reach::default();
                     reach.enter(&heading);
-                    if source
-                        .descendants(id)
-                        .any(|id| !reach.allows(&source.nodes[id.index()].kind))
-                    {
+                    if source.descendants(id).any(|id| {
+                        !reach.allows(&source.nodes[id.index()].kind, Some(source.source()))
+                    }) {
                         return Err(StreamError::InvalidNesting);
                     }
                 }
