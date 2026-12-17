@@ -590,10 +590,10 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                     // SECURITY: A built table of `n` columns and `n` rows of no cells would give
                     // HTML quadratic in its size, so once its rows before this one lack more
                     // cells than the parser lets a table's rows lack, the bound that ends a parsed
-                    // table there (`MAX_PADDED_CELLS`), a row gets only the one cell that a row of
+                    // table there (`PADDED_CELL_COUNT_LIMIT`), a row gets only the one cell that a row of
                     // none is written with. A parsed table has no row after that, so its HTML is
                     // the same.
-                    let end = if self.padded <= crate::block_parser::MAX_PADDED_CELLS {
+                    let end = if self.padded <= crate::block_parser::PADDED_CELL_COUNT_LIMIT {
                         columns
                     } else {
                         1

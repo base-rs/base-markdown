@@ -3,7 +3,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! Make dangerous HTML a tiny bit safer.
-use crate::util::constant::{HTML_TAGFILTER_NAMES, HTML_TAGFILTER_SIZE_MAX};
+use crate::util::constant::{HTML_TAGFILTER_NAMES, HTML_TAGFILTER_NAME_LENGTH_LIMIT};
 #[cfg(test)]
 use alloc::string::String;
 
@@ -68,7 +68,7 @@ pub(crate) fn write_filtered<E>(
         }
         let mut name_end = name_start;
         while name_end < bytes.len()
-            && name_end - name_start < HTML_TAGFILTER_SIZE_MAX
+            && name_end - name_start < HTML_TAGFILTER_NAME_LENGTH_LIMIT
             && bytes[name_end].is_ascii_alphabetic()
         {
             name_end += 1;

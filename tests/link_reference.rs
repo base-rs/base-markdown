@@ -467,17 +467,17 @@ fn link_reference() -> Result<(), message::Message> {
     );
 
     // 999 `x` characters.
-    let max = "x".repeat(999);
+    let longest_label = "x".repeat(999);
 
     assert_eq!(
-        to_html(format!("[{}]: a\n[y][{}]", max, max).as_str()),
+        to_html(format!("[{}]: a\n[y][{}]", longest_label, longest_label).as_str()),
         "<p><a href=\"a\">y</a></p>",
         "should support 999 characters in a reference"
     );
 
     assert_eq!(
-        to_html(format!("[{}x]: a\n[y][{}x]", max, max).as_str()),
-        format!("<p>[{}x]: a\n[y][{}x]</p>", max, max),
+        to_html(format!("[{}x]: a\n[y][{}x]", longest_label, longest_label).as_str()),
+        format!("<p>[{}x]: a\n[y][{}x]</p>", longest_label, longest_label),
         "should not support 1000 characters in a reference"
     );
 

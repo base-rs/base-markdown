@@ -141,13 +141,13 @@ fn label_size(label: &str) -> (usize, usize) {
 /// the parser can read it, and every label the parser read fits, at the columns where it was
 /// read. A label that fits at no column, such as 300 tabs and a letter, can never be read back.
 pub(crate) fn label_fits(label: &str) -> bool {
-    label_size(label).0 <= crate::util::constant::LINK_REFERENCE_SIZE_MAX
+    label_size(label).0 <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT
 }
 
 /// Whether `label` fits as [`label_fits`] checks wherever it is written, with each tab as wide as
 /// it can be.
 pub(crate) fn label_fits_anywhere(label: &str) -> bool {
-    label_size(label).1 <= crate::util::constant::LINK_REFERENCE_SIZE_MAX
+    label_size(label).1 <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT
 }
 
 /// Whether `label` is a label the parser can read, with any options, as the label of a definition,

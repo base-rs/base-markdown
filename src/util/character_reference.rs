@@ -4,8 +4,8 @@
 
 //! Helpers for character references.
 use crate::util::constant::{
-    CHARACTER_REFERENCES, CHARACTER_REFERENCE_DECIMAL_SIZE_MAX,
-    CHARACTER_REFERENCE_HEXADECIMAL_SIZE_MAX, CHARACTER_REFERENCE_NAMED_SIZE_MAX,
+    CHARACTER_REFERENCES, CHARACTER_REFERENCE_DECIMAL_LENGTH_LIMIT,
+    CHARACTER_REFERENCE_HEXADECIMAL_LENGTH_LIMIT, CHARACTER_REFERENCE_NAMED_LENGTH_LIMIT,
 };
 use core::str;
 
@@ -47,7 +47,7 @@ pub(crate) fn scan(source: &str, start: usize, end: usize) -> Option<(usize, Ref
         }
     }
     let mut at = begin;
-    while at < end && at - begin < value_max(marker) && value_test(marker)(&bytes[at]) {
+    while at < end && at - begin < value_length_limit(marker) && value_test(marker)(&bytes[at]) {
         at += 1;
     }
     if at == begin || at == end || bytes[at] != b';' {
@@ -67,18 +67,18 @@ pub(crate) fn scan(source: &str, start: usize, end: usize) -> Option<(usize, Ref
     Some((at + 1, value))
 }
 
-/// Get the maximum size of a value for different kinds of references.
+/// Get the length limit of a value for different kinds of references.
 ///
 /// The value is the stuff after the markers, before the `;`.
 ///
 /// ## Panics
 ///
 /// Panics if `marker` is not `b'&'`, `b'x'`, or `b'#'`.
-pub fn value_max(marker: u8) -> usize {
+pub fn value_length_limit(marker: u8) -> usize {
     match marker {
-        b'&' => CHARACTER_REFERENCE_NAMED_SIZE_MAX,
-        b'x' => CHARACTER_REFERENCE_HEXADECIMAL_SIZE_MAX,
-        b'#' => CHARACTER_REFERENCE_DECIMAL_SIZE_MAX,
+        b'&' => CHARACTER_REFERENCE_NAMED_LENGTH_LIMIT,
+        b'x' => CHARACTER_REFERENCE_HEXADECIMAL_LENGTH_LIMIT,
+        b'#' => CHARACTER_REFERENCE_DECIMAL_LENGTH_LIMIT,
         _ => unreachable!("Unexpected marker `{}`", marker),
     }
 }
@@ -171,7 +171,7 @@ mod tests {
         }
     }
 
-    use super::{decode_numeric_char, value_max, value_test};
+    use super::{decode_numeric_char, value_length_limit, value_test};
 
     #[test]
     fn replaces_disallowed_numeric_codepoints_but_keeps_ascii_whitespace() {
@@ -182,8 +182,8 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "Unexpected marker")]
-    fn value_max_rejects_unknown_markers() {
-        value_max(b'?');
+    fn value_length_limit_rejects_unknown_markers() {
+        value_length_limit(b'?');
     }
 
     #[test]

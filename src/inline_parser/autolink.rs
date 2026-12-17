@@ -5,7 +5,7 @@
 use super::AutolinkPrefix;
 use crate::util::{
     char::{classify, Kind},
-    scheme::{scheme, SchemeKind, SCHEME_SIZE_MAX},
+    scheme::{scheme, SchemeKind, SCHEME_LENGTH_LIMIT},
 };
 use alloc::vec::Vec;
 
@@ -224,21 +224,21 @@ pub(crate) fn literal_markers(text: &str, from: usize, www_start: bool, markers:
             .rev()
             .take_while(|&&byte| byte == b'\\')
             .count();
-        let mut min = if backslashes == 0 {
+        let mut minimum_start = if backslashes == 0 {
             0
         } else {
             local + backslashes % 2
         };
         while next < web && markers[next] < at {
             if markers[next] >= local {
-                min = markers[next] + 1;
+                minimum_start = markers[next] + 1;
             }
             next += 1;
         }
         // The escape before the next web marker ends the email's domain or resource there, as in
         // `xmpp:a@b.c/r_www\.a.b`, where the escape after `www` leaves `xmpp:a@b.c/r_www`.
         let limit = markers[next..web].first().copied().unwrap_or(bytes.len());
-        if email(text, min, at, limit).is_some() {
+        if email(text, minimum_start, at, limit).is_some() {
             markers.push(at);
         }
     }
@@ -271,13 +271,13 @@ pub(crate) fn literal_markers(text: &str, from: usize, www_start: bool, markers:
 /// Recognize a protocol colon or the dot after `www`. The lower bound excludes stripped container prefixes and preceding inline constructs.
 pub(super) fn web(
     source: &str,
-    min: usize,
+    minimum_start: usize,
     marker: usize,
     limit: usize,
     suffix_cache: &mut Trail,
 ) -> Option<Match> {
     let bytes = source.as_bytes();
-    let (start, domain_start, prefix) = web_prefix(bytes, min, marker, limit)?;
+    let (start, domain_start, prefix) = web_prefix(bytes, minimum_start, marker, limit)?;
     let (tail, boundary) = suffix_cache.suffix(source, domain_start, limit);
     let (mut at, valid) = suffix_cache.domain(source, domain_start, tail, boundary);
     if !valid {
@@ -313,7 +313,7 @@ pub(super) fn web(
 /// at `marker`, judged from what comes before the domain.
 fn web_prefix(
     bytes: &[u8],
-    min: usize,
+    minimum_start: usize,
     marker: usize,
     limit: usize,
 ) -> Option<(usize, usize, AutolinkPrefix)> {
@@ -322,7 +322,7 @@ fn web_prefix(
             if marker + 3 > limit || &bytes[marker + 1..marker + 3] != b"//" {
                 return None;
             }
-            let start = scheme_start(bytes, min, marker, u8::is_ascii_alphabetic);
+            let start = scheme_start(bytes, minimum_start, marker, u8::is_ascii_alphabetic);
             if !scheme(&bytes[start..marker]).is_some_and(|scheme| scheme.kind == SchemeKind::Host)
             {
                 return None;
@@ -331,7 +331,7 @@ fn web_prefix(
         }
         b'.' => {
             // A bare `www.` is no link, whether the text or the literal ends after it.
-            if marker < min + 3
+            if marker < minimum_start + 3
                 || !bytes[marker - 3..marker].eq_ignore_ascii_case(b"www")
                 || marker + 1 == limit
                 || bytes[marker + 1] == b'\\'
@@ -339,7 +339,7 @@ fn web_prefix(
                 return None;
             }
             let start = marker - 3;
-            if start > min && !www_previous(bytes[start - 1]) {
+            if start > minimum_start && !www_previous(bytes[start - 1]) {
                 return None;
             }
             // The domain is what follows `www.`, so `www.` needs one: `www. a` is no link.
@@ -417,9 +417,9 @@ fn terminal_suffix(source: &str, start: usize, limit: usize) -> (usize, usize) {
 }
 
 /// The start of the run of `word` bytes before the `:` at `colon`, scanning back at most one byte past the longest scheme so the work stays constant. A longer run is not a scheme.
-fn scheme_start(bytes: &[u8], min: usize, colon: usize, word: fn(&u8) -> bool) -> usize {
+fn scheme_start(bytes: &[u8], minimum_start: usize, colon: usize, word: fn(&u8) -> bool) -> usize {
     let mut start = colon;
-    while start > min && colon - start <= SCHEME_SIZE_MAX && word(&bytes[start - 1]) {
+    while start > minimum_start && colon - start <= SCHEME_LENGTH_LIMIT && word(&bytes[start - 1]) {
         start -= 1;
     }
     start
@@ -463,19 +463,19 @@ pub(crate) fn email_may_follow(byte: u8) -> bool {
 }
 
 /// Email expansion follows inline resolution and sees only a contiguous ordinary text run. Protocols already present in the source retain their spelling.
-pub(super) fn email(source: &str, min: usize, at: usize, limit: usize) -> Option<Match> {
+pub(super) fn email(source: &str, minimum_start: usize, at: usize, limit: usize) -> Option<Match> {
     let bytes = source.as_bytes();
     let mut start = at;
-    while start > min && local_part(bytes[start - 1]) {
+    while start > minimum_start && local_part(bytes[start - 1]) {
         start -= 1;
     }
-    if start == at || (start > min && !email_may_follow(bytes[start - 1])) {
+    if start == at || (start > minimum_start && !email_may_follow(bytes[start - 1])) {
         return None;
     }
     let mut prefix = AutolinkPrefix::Mailto;
     let mut resource = false;
-    if start > min && bytes[start - 1] == b':' {
-        let protocol = scheme_start(bytes, min, start - 1, u8::is_ascii_alphanumeric);
+    if start > minimum_start && bytes[start - 1] == b':' {
+        let protocol = scheme_start(bytes, minimum_start, start - 1, u8::is_ascii_alphanumeric);
         if let Some(SchemeKind::Address { resource: allowed }) =
             scheme(&bytes[protocol..start - 1]).map(|scheme| scheme.kind)
         {

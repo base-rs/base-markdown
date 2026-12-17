@@ -72,7 +72,7 @@ pub(crate) const SCHEMES: [Scheme; 11] = [
 ];
 
 /// The longest scheme name, which bounds every scheme scan.
-pub(crate) const SCHEME_SIZE_MAX: usize = {
+pub(crate) const SCHEME_LENGTH_LIMIT: usize = {
     let mut index = 0;
     let mut size = 0;
     while index < SCHEMES.len() {
@@ -85,7 +85,7 @@ pub(crate) const SCHEME_SIZE_MAX: usize = {
 };
 
 // A packed name holds at most eight letters.
-const _: () = assert!(SCHEME_SIZE_MAX <= 8);
+const _: () = assert!(SCHEME_LENGTH_LIMIT <= 8);
 
 /// The scheme names, in table order.
 pub(crate) const SCHEME_NAMES: [&str; SCHEMES.len()] = {
@@ -103,9 +103,9 @@ pub(crate) const fn pack(packed: u64, letter: u8) -> u64 {
     packed << 8 | (letter | 0x20) as u64
 }
 
-/// Whether a packed name already holds [`SCHEME_SIZE_MAX`] letters.
+/// Whether a packed name already holds [`SCHEME_LENGTH_LIMIT`] letters.
 pub(crate) const fn packed_full(packed: u64) -> bool {
-    packed >> ((SCHEME_SIZE_MAX - 1) * 8) != 0
+    packed >> ((SCHEME_LENGTH_LIMIT - 1) * 8) != 0
 }
 
 /// The packed scheme names, in table order.
@@ -134,7 +134,7 @@ pub(crate) fn packed_scheme(packed: u64) -> Option<&'static Scheme> {
 
 /// Find the scheme named `name`, ASCII case-insensitively.
 pub(crate) fn scheme(name: &[u8]) -> Option<&'static Scheme> {
-    if name.len() > SCHEME_SIZE_MAX || !name.iter().all(u8::is_ascii_alphabetic) {
+    if name.len() > SCHEME_LENGTH_LIMIT || !name.iter().all(u8::is_ascii_alphabetic) {
         return None;
     }
     packed_scheme(name.iter().fold(0, |packed, letter| pack(packed, *letter)))
@@ -147,7 +147,7 @@ pub(crate) fn phone(byte: u8) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{scheme, SchemeKind, SCHEMES, SCHEME_NAMES, SCHEME_SIZE_MAX};
+    use super::{scheme, SchemeKind, SCHEMES, SCHEME_LENGTH_LIMIT, SCHEME_NAMES};
 
     #[test]
     fn names_are_lowercase_letters_and_safe() {
@@ -157,7 +157,7 @@ mod tests {
                 "{}",
                 entry.name
             );
-            assert!(entry.name.len() <= SCHEME_SIZE_MAX);
+            assert!(entry.name.len() <= SCHEME_LENGTH_LIMIT);
         }
         for name in [
             "javascript",
@@ -172,7 +172,7 @@ mod tests {
         ] {
             assert!(scheme(name.as_bytes()).is_none(), "{}", name);
         }
-        assert_eq!(SCHEME_SIZE_MAX, 6);
+        assert_eq!(SCHEME_LENGTH_LIMIT, 6);
         assert!(scheme(b"ssh1").is_none());
         assert!(scheme(b"mailtoo").is_none());
         assert_eq!(SCHEME_NAMES.len(), SCHEMES.len());

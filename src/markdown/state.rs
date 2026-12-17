@@ -140,7 +140,7 @@ pub struct State<'a> {
     /// The innermost item `list_item` is writing, and its task marker, if any.
     pub(super) task_item: Option<(NodeId, Option<NodeId>)>,
     /// How many nodes are open, which is the depth of the next node written: the serialized node
-    /// is at depth 0. See `MAX_NESTING`.
+    /// is at depth 0. See `NESTING_DEPTH_LIMIT`.
     pub(super) depth: usize,
     /// The first node written with a spelling that does not read back under the document's
     /// options, as no other does, which `to_markdown` returns as `unwritable-node` (contract 3.3).
@@ -989,7 +989,7 @@ impl<'a> State<'a> {
                 EventKind::Text(_) | EventKind::SoftBreak(_) | EventKind::HardBreak => Piece::Empty,
                 // Deeper attention is an error, which the writer returns.
                 EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete)
-                    if depth < MAX_NESTING =>
+                    if depth < NESTING_DEPTH_LIMIT =>
                 {
                     Piece::Attention {
                         sequences: self
@@ -1829,11 +1829,11 @@ impl<'a> State<'a> {
         Ok(core::mem::take(&mut self.output))
     }
 
-    /// Open a node at the current depth, unless it is deeper than `MAX_NESTING`, which the caller
+    /// Open a node at the current depth, unless it is deeper than `NESTING_DEPTH_LIMIT`, which the caller
     /// returns as an error before writing the node's children. The caller closes the node by
     /// decrementing `depth`; after an error, serializing stops, so it is not closed.
     fn open(&mut self) -> bool {
-        let open = self.depth <= MAX_NESTING;
+        let open = self.depth <= NESTING_DEPTH_LIMIT;
         self.depth += usize::from(open);
         open
     }
@@ -2131,7 +2131,7 @@ impl<'a> State<'a> {
             } else if let Some(table) = table {
                 // The parser ends the table before this row once the rows before it lack too
                 // many cells, so the row has no spelling in it.
-                if padded > crate::block_parser::MAX_PADDED_CELLS {
+                if padded > crate::block_parser::PADDED_CELL_COUNT_LIMIT {
                     self.no_spelling_of(table);
                 }
                 padded += columns.saturating_sub(cells);
@@ -3144,7 +3144,7 @@ pub(super) fn table_alignments<S: AsRef<str>>(
 
 /// Whether the parser ends `table`, written as the writer writes it, after its last row, so that
 /// it reads no line after it as a row: its rows after the head lack more cells of its columns
-/// than the limit lets a table add (`block_parser::MAX_PADDED_CELLS`). Each row is written with
+/// than the limit lets a table add (`block_parser::PADDED_CELL_COUNT_LIMIT`). Each row is written with
 /// the cells it has, or one, and the first, its head, defines its columns.
 pub(crate) fn table_full<S: AsRef<str>>(document: &Document<S>, table: NodeId) -> bool {
     let mut rows = flow_children(document, table).flat_map(|group| flow_children(document, group));
@@ -3152,7 +3152,7 @@ pub(crate) fn table_full<S: AsRef<str>>(document: &Document<S>, table: NodeId) -
     let columns = rows.next().map_or(0, cells);
     rows.map(|row| columns.saturating_sub(cells(row)))
         .sum::<usize>()
-        > crate::block_parser::MAX_PADDED_CELLS
+        > crate::block_parser::PADDED_CELL_COUNT_LIMIT
 }
 
 /// The content columns an HTML block can start at where it is written: those its shape fits,
@@ -3230,13 +3230,13 @@ pub(super) fn flow_children<S: AsRef<str>>(
 /// How deep the serializer nests: a node more than this many levels below the serialized node,
 /// counting every block and inline node between them, is an error rather than a deeper recursion
 /// that could overflow the stack.
-pub(super) const MAX_NESTING: usize = 128;
+pub(super) const NESTING_DEPTH_LIMIT: usize = 128;
 
 fn nesting_too_deep() -> Message {
     Message {
         span: None,
         reason: alloc::format!(
-            "Content nested more than {MAX_NESTING} levels deep cannot be serialized"
+            "Content nested more than {NESTING_DEPTH_LIMIT} levels deep cannot be serialized"
         )
         .into(),
         rule_id: "nesting-too-deep",
@@ -3245,7 +3245,7 @@ fn nesting_too_deep() -> Message {
 }
 
 /// The largest number an ordered list marker can have: CommonMark allows at most 9 digits.
-pub(super) const MAX_LIST_NUMBER: u64 = 999_999_999;
+pub(super) const LIST_NUMBER_LIMIT: u64 = 999_999_999;
 
 /// A list item whose number, its list's start plus, when `increment_list_marker` is on, its
 /// position among the list's items, would need more than 9 digits, which reads back as text.

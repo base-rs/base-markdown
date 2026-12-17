@@ -923,11 +923,11 @@ impl InlineParser {
                         self.nodes[next].previous = cursor;
                     }
                     let mut at = run_start + first;
-                    let mut min = run_start;
+                    let mut minimum_start = run_start;
                     let mut tail = cursor;
                     while let Some(offset) = memchr::memchr(b'@', &source.as_bytes()[at..end]) {
                         let marker = at + offset;
-                        if let Some(found) = autolink::email(source, min, marker, end) {
+                        if let Some(found) = autolink::email(source, minimum_start, marker, end) {
                             self.nodes[tail].end = found.start;
                             let open = self.insert_after(
                                 tail,
@@ -943,7 +943,7 @@ impl InlineParser {
                                 Kind::End(TagKind::Link),
                             );
                             tail = self.insert_after(close, found.end, end, Kind::Text);
-                            min = found.end;
+                            minimum_start = found.end;
                             at = found.end;
                         } else {
                             at = marker + 1;
@@ -1469,7 +1469,7 @@ fn label(
     let mut size = 0;
     let mut content = false;
     let mut previous_tab = None;
-    while at < end && size <= crate::util::constant::LINK_REFERENCE_SIZE_MAX {
+    while at < end && size <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT {
         match bytes[at] {
             b']' => return content.then_some((at + 1, begin..at)),
             b'[' => return None,

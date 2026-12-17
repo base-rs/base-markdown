@@ -23,7 +23,7 @@
 //! search recurses only into the nesting, not along a run of siblings.
 
 use super::state::{
-    flow_children, left_width, writes_blank_line, After, Position, State, MAX_NESTING,
+    flow_children, left_width, writes_blank_line, After, Position, State, NESTING_DEPTH_LIMIT,
 };
 use crate::{
     stream::{EventKind, Tag},
@@ -154,7 +154,7 @@ pub(super) fn footnote_frame(position: Position, width: usize, next_line: bool) 
 
 /// The widest an item is: three spaces, a marker of nine digits and a delimiter, and a padding
 /// of four.
-const MAX_WIDTH: usize = 3 + 10 + 4;
+const ITEM_WIDTH_LIMIT: usize = 3 + 10 + 4;
 
 /// What the search keeps for the write of one document.
 #[derive(Default)]
@@ -201,7 +201,7 @@ impl Plans {
 fn widths<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> usize {
     match document.node(node).unwrap().kind {
         EventKind::Start(Tag::Item { .. } | Tag::List { .. } | Tag::BlockQuote) => 3,
-        EventKind::Html { block: true, .. } => MAX_WIDTH + 1,
+        EventKind::Html { block: true, .. } => ITEM_WIDTH_LIMIT + 1,
         _ => 0,
     }
 }
@@ -320,7 +320,7 @@ impl State<'_> {
         depth: usize,
     ) -> bool {
         // Content nested too deeply is an error of its own.
-        if !self.holds_html(document, node) || self.depth + depth > MAX_NESTING {
+        if !self.holds_html(document, node) || self.depth + depth > NESTING_DEPTH_LIMIT {
             return true;
         }
         if let Some(known) = self.plans.get(node, key(document, node, position)) {

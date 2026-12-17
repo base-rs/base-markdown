@@ -80,7 +80,7 @@ pub struct Options {
     /// line after a paragraph or definition, which it would underline as a setext heading, and
     /// one starting the document that a later line would close as frontmatter.
     pub rule: char,
-    /// Number of markers to use for thematic breaks (`u32`, default: `3`, min:
+    /// Number of markers to use for thematic breaks (`u32`, default: `3`, minimum:
     /// `3`).
     pub rule_repetition: u32,
     /// Whether to add spaces between markers in thematic breaks (`bool`,

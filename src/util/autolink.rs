@@ -5,7 +5,7 @@
 //!
 //! Unlike `CommonMark`, which accepts any scheme of 2–32 characters, only the schemes in [`SCHEMES`][crate::util::scheme::SCHEMES], in any case, followed by what their [`SchemeKind`] requires, and the email form complete a link. Prose such as `Option<std::io::Error>` or XML such as `<xs:element>` falls through to raw HTML or text.
 use crate::util::{
-    constant::AUTOLINK_DOMAIN_SIZE_MAX,
+    constant::AUTOLINK_DOMAIN_LENGTH_LIMIT,
     scheme::{pack, packed_full, packed_scheme, phone, SchemeKind},
 };
 
@@ -85,7 +85,7 @@ impl Autolink {
                 Url
             }
             Domain(size, _)
-                if usize::from(size) < AUTOLINK_DOMAIN_SIZE_MAX
+                if usize::from(size) < AUTOLINK_DOMAIN_LENGTH_LIMIT
                     && (byte.is_ascii_alphanumeric() || byte == b'-') =>
             {
                 Domain(size + 1, byte == b'-')

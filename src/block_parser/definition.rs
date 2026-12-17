@@ -163,7 +163,7 @@ pub(super) fn scan(
     let mut size = 0;
     let mut column = None;
     loop {
-        if size > crate::util::constant::LINK_REFERENCE_SIZE_MAX {
+        if size > crate::util::constant::LINK_LABEL_LENGTH_LIMIT {
             return None;
         }
         match cursor.byte()? {
@@ -200,7 +200,7 @@ pub(super) fn scan(
                     let end = cursor
                         .range
                         .end
-                        .min(cursor.at + crate::util::constant::LINK_REFERENCE_SIZE_MAX - size + 1);
+                        .min(cursor.at + crate::util::constant::LINK_LABEL_LENGTH_LIMIT - size + 1);
                     LABEL_MARKERS.find(&source.as_bytes()[cursor.at..end])
                 };
                 let width = if byte == b'\t' {
