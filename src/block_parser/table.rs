@@ -95,7 +95,7 @@ pub(super) fn alignment(bytes: &[u8]) -> Option<AlignKind> {
     })
 }
 
-fn escaped(bytes: &[u8], at: usize) -> bool {
+pub(crate) fn escaped(bytes: &[u8], at: usize) -> bool {
     let mut start = at;
     while start > 0 && bytes[start - 1] == b'\\' {
         start -= 1;

@@ -4302,3 +4302,111 @@ fn gap_issue_231() {
     document.detach(text_id).unwrap();
     assert!(document.attach(root, text_id, None).is_err());
 }
+
+/// A table cell holds no inline HTML with a line ending or a `|` that would end the cell, as the
+/// parser splits a row at each `|` that an even number of backslashes precedes before it reads
+/// inline content, and HTML is written as it is, so it would read back as more cells or rows.
+/// Every path that adds a node rejects it there, and an escaped `|`, which reads back as the HTML
+/// it is in, stays (#257).
+#[test]
+fn a_table_cell_holds_no_inline_html_that_would_end_it() {
+    let html = |value: &'static str| EventKind::Html {
+        value: Text::Literal(value),
+        block: false,
+    };
+    let options = ParseOptions::gfm();
+    let source = "| h |\n| - |\n| a <b> c |\n";
+    let document = Document::parse(source.to_owned(), &options).unwrap();
+    let cells: Vec<NodeId> = document
+        .descendants(document.root())
+        .filter(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::TableCell)
+            )
+        })
+        .collect();
+    let cell = cells[1];
+    let existing = document
+        .children(cell)
+        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
+        .unwrap();
+    for value in ["<a b=\"|\">", "<a\nb>", "<a b=\"\\\\|\">"] {
+        let mut edited = document.clone();
+        assert!(
+            matches!(
+                edited.append_child(cell, html(value)),
+                Err(StreamError::InvalidNesting)
+            ),
+            "{:?}",
+            value
+        );
+        assert!(
+            matches!(
+                edited.set_kind(existing, html(value)),
+                Err(StreamError::InvalidNesting)
+            ),
+            "{:?}",
+            value
+        );
+        // Outside a cell it is valid.
+        let paragraph = Document::parse("p\n".to_owned(), &options).unwrap();
+        let mut paragraph = paragraph;
+        let p = paragraph.children(paragraph.root()).next().unwrap();
+        paragraph.append_child(p, html(value)).unwrap();
+    }
+    // An escaped `|` stays, and reads back as the HTML it is in.
+    let mut edited = document.clone();
+    edited.set_kind(existing, html("<a b=\"\\|\">")).unwrap();
+    let written = base_markdown::to_markdown(&edited).unwrap();
+    let read = Document::parse(written.clone(), &options).unwrap();
+    assert!(
+        read.descendants(read.root()).any(|id| matches!(
+            &read.node(id).unwrap().kind,
+            EventKind::Html { value, block: false }
+                if value.resolve(read.source()).ok() == Some("<a b=\"\\|\">")
+        )),
+        "{:?}",
+        written
+    );
+    // A stream with such HTML in a cell is rejected when built, whether its value is a literal or
+    // a range of the source, and when rendered.
+    let built_source = "| h |\n| - |\n| <a b=\"|\"> |\n";
+    let parsed = Document::parse(source.to_owned(), &options).unwrap();
+    let mut events: Vec<Event<'_>> = parsed.events().map(Result::unwrap).collect();
+    for event in &mut events {
+        if matches!(event.kind, EventKind::Html { .. }) {
+            event.kind = html("<a b=\"|\">");
+        }
+    }
+    let mut builder = base_markdown::AstBuilder::with_options(options.clone());
+    let built = builder
+        .consume(&mut events.clone().into_iter().map(Ok), usize::MAX)
+        .and_then(|_| builder.finish(source.to_owned()));
+    assert!(matches!(built, Err(StreamError::InvalidNesting)));
+    let mut ranged = events.clone();
+    for event in &mut ranged {
+        if matches!(event.kind, EventKind::Html { .. }) {
+            event.kind = EventKind::Html {
+                value: Text::Source(14..23),
+                block: false,
+            };
+        }
+    }
+    assert_eq!(&built_source[14..23], "<a b=\"|\">");
+    let mut builder = base_markdown::AstBuilder::with_options(options.clone());
+    let built = builder
+        .consume(&mut ranged.into_iter().map(Ok), usize::MAX)
+        .and_then(|_| builder.finish(built_source.to_owned()));
+    assert!(matches!(built, Err(StreamError::InvalidNesting)));
+    let mut output = String::new();
+    assert!(matches!(
+        base_markdown::render_events(
+            source,
+            events.into_iter().map(Ok),
+            &base_markdown::CompileOptions::gfm(),
+            &mut output
+        ),
+        Err(StreamError::InvalidNesting)
+    ));
+}

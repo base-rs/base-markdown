@@ -888,7 +888,9 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                 return Ok(());
             }
             EventKind::Start(Tag::Document { .. }) => return Ok(()),
-            _ if !self.reach.allows(kind) => return Err(StreamError::InvalidNesting),
+            _ if !self.reach.allows(kind, Some(self.source)) => {
+                return Err(StreamError::InvalidNesting)
+            }
             EventKind::Start(tag) => self.reach.enter(tag),
             _ => {}
         }

@@ -253,7 +253,9 @@ impl TagKind {
 /// The containers above a node that restrict what can be below them at any depth, besides the
 /// rule for their children that [`TagKind::holds`] decides: a link holds no footnote reference,
 /// as a link's text cannot hold one, a table cell holds no soft or hard break, as it is one line
-/// of its row, and a heading that only an ATX heading can be holds no break either, as an ATX
+/// of its row, nor inline HTML that holds a line ending or a `|` that would end the cell, as the
+/// parser splits a row at each `|` that an even number of backslashes precedes before it reads
+/// inline content, and HTML is written as it is (#257), and a heading that only an ATX heading can be holds no break either, as an ATX
 /// heading is one line: one of level 3 to 6, which a setext heading cannot be. The parser
 /// produces none of these. They are counted so that checking a node takes constant time where
 /// looking through its ancestors would make a deep nest quadratic.
@@ -316,24 +318,53 @@ impl Reach {
         self.heading
     }
 
-    /// Whether some container cannot have `kind` below it, so that adding it checks the
+    /// Whether some container may not have `kind` below it, so that adding it checks the
     /// containers above it.
     pub(crate) fn restricted(kind: &EventKind<'_>) -> bool {
-        !Self {
-            links: 1,
-            cells: 1,
-            heading: true,
-        }
-        .allows(kind)
+        matches!(
+            kind,
+            EventKind::FootnoteReference { .. }
+                | EventKind::SoftBreak(_)
+                | EventKind::HardBreak
+                | EventKind::Html { block: false, .. }
+        )
     }
 
-    /// Whether every container counted can have `kind` below it.
-    pub(crate) fn allows(self, kind: &EventKind<'_>) -> bool {
+    /// Whether every container counted can have `kind` below it, its value read from `source`.
+    /// Without a source, a value that is a range of one, which a stream may give before its
+    /// source is known, is not checked, and the caller checks it once the source is known.
+    pub(crate) fn allows(self, kind: &EventKind<'_>, source: Option<&str>) -> bool {
         (self.links == 0 || !matches!(kind, EventKind::FootnoteReference { .. }))
             && (self.cells == 0 && !self.heading
                 || !matches!(kind, EventKind::SoftBreak(_) | EventKind::HardBreak))
+            && (self.cells == 0
+                || match kind {
+                    EventKind::Html {
+                        value,
+                        block: false,
+                    } => match (value, source) {
+                        (Text::Source(_), None) => true,
+                        (value, source) => value
+                            .resolve(source.unwrap_or_default())
+                            .map_or(true, cell_html),
+                    },
+                    _ => true,
+                })
     }
 }
+
+/// Whether inline HTML of `value` can be in a table cell, which ends at the end of its line and
+/// at each `|` that an even number of backslashes precedes, as the parser splits a row before it
+/// reads inline content: `value` holds neither. HTML starts with `<`, so the backslashes before
+/// a `|` in it are its own.
+pub(crate) fn cell_html(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    memchr::memchr(b'\n', bytes).is_none()
+        && !memchr::memchr_iter(b'|', bytes)
+            .any(|at| !crate::block_parser::table::escaped(bytes, at))
+}
+
+impl Reach {}
 
 /// What a container holds. See [`TagKind::holds`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
