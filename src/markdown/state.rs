@@ -2945,6 +2945,20 @@ pub(super) fn in_list<S: AsRef<str>>(document: &Document<S>, parent: NodeId) -> 
     )
 }
 
+/// Whether the first child of `parent` is inline HTML of kinds 1–6, which starts an HTML block at
+/// the start of a line whatever follows it.
+pub(super) fn starts_with_interrupting_html<S: AsRef<str>>(
+    document: &Document<S>,
+    parent: NodeId,
+) -> bool {
+    flow_children(document, parent).next().is_some_and(|first| {
+        matches!(&document.node(first).unwrap().kind, EventKind::Html { value, .. }
+        if crate::block_parser::html_interrupts_paragraph(
+            value.resolve(document.source()).unwrap().as_bytes(),
+        ))
+    })
+}
+
 /// Whether phrasing `children`, of a paragraph or heading, would start an HTML block if written at
 /// the start of a line: the first is inline HTML of kinds 1–6, or a complete tag with nothing
 /// after it on its line but whitespace, which starts one of kind 7. With `unwrap`, a soft break or

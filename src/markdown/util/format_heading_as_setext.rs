@@ -15,12 +15,15 @@ pub fn format_heading_as_setext<S: AsRef<str>>(
     id: NodeId,
     state: &State,
 ) -> bool {
-    heading_as_setext(
-        document,
-        id,
-        state.options.line_wrapping == LineWrapping::Unwrap,
-        false,
-    )
+    let unwrap = state.options.line_wrapping == LineWrapping::Unwrap;
+    // A setext heading's first line starts a block, where inline HTML of kinds 1–6 starts an
+    // HTML block whatever follows it, so a heading that an ATX heading can write, with a line
+    // ending in its text written as `&#xA;`, is written ATX (#371). A complete tag alone on the
+    // line, of kind 7, is kept inline by the line ending after it written as `&#xA;`
+    // (`separate_html_start`), as in a paragraph, so the heading stays setext, as it reads back.
+    heading_as_setext(document, id, unwrap, false)
+        && !(crate::markdown::state::starts_with_interrupting_html(document, id)
+            && !heading_as_setext(document, id, unwrap, true))
 }
 
 /// Whether heading `id` must be written as a setext heading, when `unwrap` is whether soft breaks
