@@ -5,13 +5,15 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+use base_markdown::markdown::to_markdown;
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Document, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{Emphasis, List, ListItem, Node, Paragraph, Root, Text};
+use support::linear::{assert_linear, timed};
 
 #[test]
 fn task_list_item() -> Result<(), message::Message> {
@@ -187,13 +189,14 @@ EOL after:
 </li>
 </ul>
 <ul>
-<li><input type="checkbox" disabled="" /> With a tab</li>
+<li>[	] With a tab</li>
 </ul>
 <ul>
 <li><input type="checkbox" disabled="" checked="" /> With an upper case <code>x</code></li>
 </ul>
 <ul>
-<li><input type="checkbox" disabled="" /> In a lazy line</li>
+<li>[
+] In a lazy line</li>
 </ul>
 <ul>
 <li>[  ] With two spaces</li>
@@ -419,5 +422,42 @@ fn tasks_preserve_markers_and_whitespace_across_options() {
             markers(&configured.parse),
             "{source:?}"
         );
+    }
+}
+
+#[test]
+fn task_markers_hold_a_space_or_x_only() {
+    // As in cmark-gfm, whose scanner takes `[ ]` or `[x]`, in either case, so a tab or line
+    // ending in the brackets is text. The HTML is cmark-gfm's, but for its final line ending.
+    for (source, expected) in [
+        ("- [\t] a", "<ul>\n<li>[\t] a</li>\n</ul>"),
+        ("- [\n] a", "<ul>\n<li>[\n] a</li>\n</ul>"),
+        ("- [\r\n] a", "<ul>\n<li>[\n] a</li>\n</ul>"),
+        ("- [\t]\ta\n- [X] b", "<ul>\n<li>[\t]\ta</li>\n<li><input type=\"checkbox\" disabled=\"\" checked=\"\" /> b</li>\n</ul>"),
+    ] {
+        let html = to_html_with_options(source, &Options::gfm());
+        assert_eq!(html, expected, "{source:?}");
+        let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        let markdown = to_markdown(&document).unwrap();
+        assert_eq!(
+            to_html_with_options(&markdown, &Options::gfm()).trim_end(),
+            html,
+            "{source:?} reads back from {markdown:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn reading_task_markers_is_linear() {
+    // Each item's marker is read in constant time, whether or not it is one.
+    for unit in ["- [ ] a\n", "- [\t] a\n", "- [\n] a\n", "> - [x]\ta\n"] {
+        assert_linear(unit, 1 << 9, |size| {
+            let source = unit.repeat(size);
+            timed(|| {
+                let document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
+                to_markdown(&document).unwrap();
+            })
+        });
     }
 }

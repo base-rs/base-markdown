@@ -1457,9 +1457,8 @@ pub(crate) fn task_checked(
     fragments: impl Iterator<Item = Range<usize>>,
 ) -> Option<bool> {
     let bytes = source.as_bytes();
-    // A marker and the byte after it are at most five bytes, and the bytes past them only matter
-    // to whether there are any.
-    let mut logical = [0; 6];
+    // A marker and the byte after it are four bytes.
+    let mut logical = [0; 4];
     let mut length = 0;
     for range in fragments {
         let take = range.len().min(logical.len() - length);
@@ -1473,11 +1472,12 @@ pub(crate) fn task_checked(
 }
 
 fn task_marker(bytes: &[u8], start: usize, end: usize) -> Option<(usize, bool)> {
+    // As in cmark-gfm, the brackets hold a space, `x` or `X`, but no other whitespace.
     let value = *bytes.get(start + 1)?;
-    if !matches!(value, b' ' | b'\t' | b'\r' | b'\n' | b'x' | b'X') {
+    if !matches!(value, b' ' | b'x' | b'X') {
         return None;
     }
-    let close = start + 2 + usize::from(value == b'\r' && bytes.get(start + 2) == Some(&b'\n'));
+    let close = start + 2;
     if bytes.get(close) != Some(&b']') || close + 1 >= end {
         return None;
     }
