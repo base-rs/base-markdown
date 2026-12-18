@@ -212,11 +212,20 @@ fn round_trip_under_every_dialect() {
     let mut failures = Vec::new();
     let mut unwritable = Vec::new();
     let count = inputs();
-    for _ in 0..count {
-        let options = random.parse_options();
-        let source = source(&mut random);
-        let document = Document::parse(source.as_str(), &options).unwrap();
-        match round_trip(document, &markdown, false) {
+    // The inputs are drawn in order, and then round-tripped on a few threads.
+    let cases: Vec<_> = (0..count)
+        .map(|_| {
+            let options = random.parse_options();
+            (options, source(&mut random))
+        })
+        .collect();
+    let outcomes = support::parallel::map(cases.len(), |index| {
+        let (options, source) = &cases[index];
+        let document = Document::parse(source.as_str(), options).unwrap();
+        round_trip(document, &markdown, false)
+    });
+    for ((options, source), outcome) in cases.into_iter().zip(outcomes) {
+        match outcome {
             Outcome::Pass | Outcome::Rejected => {}
             Outcome::Unwritable(error) => unwritable.push((source, options, error)),
             Outcome::Fail(failure) if nested_attention(&failure.before) => {}

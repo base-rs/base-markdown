@@ -596,34 +596,41 @@ fn the_next_child_is_judged_after_this_one() {
 fn setext_headings_unwrapped_are_stable() {
     // Every heading of up to four of these characters, under each pair of markers.
     let alphabet = ['*', '_', 'a', '\\', ' ', '\n', '#'];
-    for (emphasis, strong) in [('*', '*'), ('_', '_'), ('*', '_'), ('_', '*')] {
+    let mut sources = Vec::new();
+    for length in 0..=4u32 {
+        for code in 0..alphabet.len().pow(length) {
+            let mut rest = code;
+            let mut source = String::new();
+            for _ in 0..length {
+                source.push(alphabet[rest % alphabet.len()]);
+                rest /= alphabet.len();
+            }
+            source.push_str("\n===");
+            sources.push(source);
+        }
+    }
+    let markers = [('*', '*'), ('_', '_'), ('*', '_'), ('_', '*')];
+    let cases: Vec<_> = markers
+        .iter()
+        .flat_map(|markers| sources.iter().map(move |source| (*markers, source)))
+        .collect();
+    support::parallel::each(&cases, |&((emphasis, strong), source)| {
         let options = MarkdownOptions {
             emphasis,
             strong,
             line_wrapping: LineWrapping::Unwrap,
             ..MarkdownOptions::default()
         };
-        for length in 0..=4u32 {
-            for code in 0..alphabet.len().pow(length) {
-                let mut rest = code;
-                let mut source = String::new();
-                for _ in 0..length {
-                    source.push(alphabet[rest % alphabet.len()]);
-                    rest /= alphabet.len();
-                }
-                source.push_str("\n===");
-                let document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
-                let outcome = round_trip(document, &options, false);
-                assert!(
-                    matches!(outcome, Outcome::Pass | Outcome::Unwritable(_)),
-                    "{:?} with {:?} and {:?} should read back as itself",
-                    source,
-                    emphasis,
-                    strong
-                );
-            }
-        }
-    }
+        let document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+        let outcome = round_trip(document, &options, false);
+        assert!(
+            matches!(outcome, Outcome::Pass | Outcome::Unwritable(_)),
+            "{:?} with {:?} and {:?} should read back as itself",
+            source,
+            emphasis,
+            strong
+        );
+    });
 }
 
 /// Attention in link text next to a URL literal, which no longer starts in link text while its

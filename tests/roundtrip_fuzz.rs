@@ -641,15 +641,10 @@ fn round_trip_fuzz() {
     );
     let output = environment("FUZZ_OUTPUT");
     let record = output.is_some();
-    let tallies: Vec<Tally> = std::thread::scope(|scope| {
-        let handles: Vec<_> = CORPORA
-            .iter()
-            .map(|corpus| scope.spawn(move || run(corpus, count / corpus.share, record)))
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().unwrap())
-            .collect()
+    // The corpora run on a few threads, as `cargo test` runs other tests beside this one.
+    let tallies: Vec<Tally> = support::parallel::map(CORPORA.len(), |index| {
+        let corpus = &CORPORA[index];
+        run(corpus, count / corpus.share, record)
     });
 
     let mut report = format!(

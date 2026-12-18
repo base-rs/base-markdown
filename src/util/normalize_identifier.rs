@@ -137,21 +137,28 @@ mod tests {
 
     #[test]
     fn unicode_folding_matches_string_casing_for_every_scalar() {
-        let mut value = String::new();
-        let mut result = String::new();
-        for character in '\0'..=char::MAX {
-            value.clear();
-            value.push(character);
-            let expected = if matches!(character, ' ' | '\t' | '\r' | '\n') {
-                String::new()
-            } else {
-                value.to_lowercase().to_uppercase()
-            };
-            super::normalize_identifier_into(&value, &mut result);
-            assert_eq!(result, expected, "{character:?}");
-            super::normalize_reference_identifier_into(&value, &mut result);
-            assert_eq!(result, expected.to_ascii_lowercase());
-        }
+        use core::convert::TryFrom;
+        // The scalars are checked in blocks, on a few threads.
+        const BLOCK: u32 = 0x1000;
+        let blocks = usize::try_from(u32::from(char::MAX) / BLOCK + 1).unwrap();
+        crate::test_parallel::map(blocks, |block| {
+            let block = u32::try_from(block).unwrap() * BLOCK;
+            let mut value = String::new();
+            let mut result = String::new();
+            for character in (block..block + BLOCK).filter_map(char::from_u32) {
+                value.clear();
+                value.push(character);
+                let expected = if matches!(character, ' ' | '\t' | '\r' | '\n') {
+                    String::new()
+                } else {
+                    value.to_lowercase().to_uppercase()
+                };
+                super::normalize_identifier_into(&value, &mut result);
+                assert_eq!(result, expected, "{character:?}");
+                super::normalize_reference_identifier_into(&value, &mut result);
+                assert_eq!(result, expected.to_ascii_lowercase());
+            }
+        });
     }
 
     #[test]

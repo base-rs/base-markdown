@@ -6,6 +6,9 @@
 //! the stack. 128 levels fit in a test thread's 2 MiB stack in a debug build, so these run on test
 //! threads.
 
+#[path = "support/parallel.rs"]
+mod parallel;
+
 use base_markdown::stream::Target;
 use base_markdown::{
     message::Message,
@@ -194,35 +197,12 @@ fn assert_too_deep(result: Result<String, Message>, label: &str) {
 
 #[test]
 fn content_at_the_limit_serializes_and_deeper_content_is_an_error() {
-    let at_limit: Vec<_> = shapes(LIMIT)
-        .into_iter()
-        .map(|(label, tags)| (label, nest(&tags)))
-        .collect();
-    // The text is one level too deep, and then the node around it too.
-    let deeper: Vec<_> = shapes(LIMIT + 1)
-        .into_iter()
-        .chain(shapes(LIMIT + 2))
-        .map(|(label, tags)| (label, nest(&tags)))
-        .collect();
     // Attention nested in attention with nothing between the runs has no spelling past a few
     // levels, as each opening run then can close an enclosing one of its marker.
     let unwritable = ["emphasis and strong", "strikethrough and emphasis"];
-    for (label, document) in &at_limit {
-        match to_markdown(document) {
-            Err(error) if unwritable.contains(label) => {
-                assert_eq!(error.rule_id, "unwritable-node", "{}", label);
-            }
-            result => assert!(result.is_ok(), "{}", label),
-        }
-    }
-    for (label, document) in &deeper {
-        assert_too_deep(to_markdown(document), label);
-    }
-    // Far deeper content stops at the limit too, rather than recursing first, with or without
-    // text at the bottom.
-    for (label, tags) in shapes(4_000) {
-        assert_too_deep(to_markdown(&nest(&tags)), label);
-    }
+    // Each shape at the limit, with text; then with the text one level too deep, and then the
+    // node around it too. Far deeper content stops at the limit too, rather than recursing first,
+    // with or without text at the bottom.
     let attention = levels(
         4_000,
         &[paragraph()],
@@ -230,10 +210,39 @@ fn content_at_the_limit_serializes_and_deeper_content_is_an_error() {
         &[],
         &Tag::Emphasis,
     );
-    assert_too_deep(to_markdown(&nest_bare(&attention)), "bare attention");
-    let quotes = &at_limit[0].1;
+    let at_limit = shapes(LIMIT);
+    let mut cases: Vec<_> = at_limit
+        .iter()
+        .cloned()
+        .map(|(label, tags)| (label, tags, true, false))
+        .collect();
+    for depth in [LIMIT + 1, LIMIT + 2, 4_000] {
+        cases.extend(
+            shapes(depth)
+                .into_iter()
+                .map(|(label, tags)| (label, tags, true, true)),
+        );
+    }
+    cases.push(("bare attention", attention, false, true));
+    // The cases are built and written in one sweep on a few threads, as the few that take long,
+    // attention nested in attention, then run beside each other.
+    parallel::each(&cases, |(label, tags, text, too_deep)| {
+        let document = if *text { nest(tags) } else { nest_bare(tags) };
+        let result = to_markdown(&document);
+        if *too_deep {
+            assert_too_deep(result, label);
+        } else {
+            match result {
+                Err(error) if unwritable.contains(label) => {
+                    assert_eq!(error.rule_id, "unwritable-node", "{}", label);
+                }
+                result => assert!(result.is_ok(), "{}", label),
+            }
+        }
+    });
+    let quotes = nest(&at_limit[0].1);
     assert_eq!(
-        to_markdown(quotes).unwrap(),
+        to_markdown(&quotes).unwrap(),
         format!("{}a\n", "> ".repeat(LIMIT - 2))
     );
 }

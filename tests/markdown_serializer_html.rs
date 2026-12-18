@@ -494,29 +494,32 @@ fn html_blocks_round_trip_in_every_container() {
         ("", "1. a\n\n2. b\n"),
     ];
     let options = ParseOptions::default();
+    let mut sources = Vec::new();
     for indent in indents {
         for block in blocks {
             for (start, rest) in &containers {
                 for (before, after) in lists {
-                    let source = format!(
+                    sources.push(format!(
                         "{}{}{}{}\n{}c\n\n{}",
                         before, start, indent, block, rest, after
-                    );
-                    let document = Document::parse(source.as_str(), &options).unwrap();
-                    match round_trip(document, &MarkdownOptions::default(), false) {
-                        Outcome::Pass => {}
-                        Outcome::Unwritable(_) | Outcome::Rejected => {
-                            panic!("rejected {:?}", source)
-                        }
-                        Outcome::Fail(failure) => panic!(
-                            "{} {:?}: {:?}\n{}\n{}",
-                            failure.kind, source, failure.output, failure.before, failure.after
-                        ),
-                    }
+                    ));
                 }
             }
         }
     }
+    support::parallel::each(&sources, |source| {
+        let document = Document::parse(source.as_str(), &options).unwrap();
+        match round_trip(document, &MarkdownOptions::default(), false) {
+            Outcome::Pass => {}
+            Outcome::Unwritable(_) | Outcome::Rejected => {
+                panic!("rejected {:?}", source)
+            }
+            Outcome::Fail(failure) => panic!(
+                "{} {:?}: {:?}\n{}\n{}",
+                failure.kind, source, failure.output, failure.before, failure.after
+            ),
+        }
+    });
 }
 
 /// Parses `source` under `options` and checks that it round trips, and writes again the same,

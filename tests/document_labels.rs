@@ -227,9 +227,19 @@ fn labels_parsed_with_any_options_are_valid() {
         ..ParseOptions::default()
     };
     options.push(off);
-    let mut seen = 0;
-    for (index, options) in options.iter().enumerate() {
-        for source in sources(450, 0x9e37_79b9_7f4a_7c15 ^ index as u64) {
+    let cases: Vec<(&ParseOptions, String)> = options
+        .iter()
+        .enumerate()
+        .flat_map(|(index, options)| {
+            sources(450, 0x9e37_79b9_7f4a_7c15 ^ index as u64)
+                .into_iter()
+                .map(move |source| (options, source))
+        })
+        .collect();
+    let seen: usize = support::parallel::map(cases.len(), |case| {
+        let (options, source) = &cases[case];
+        let source = source.clone();
+        {
             let mut document = Document::parse(source.clone(), options)
                 .unwrap_or_else(|error| panic!("{:?} {:?}: {:?}", options, source, error));
             let compile = base_markdown::Options::default().compile;
@@ -245,13 +255,16 @@ fn labels_parsed_with_any_options_are_valid() {
             document
                 .render_html(&base_markdown::Options::default().compile, &mut html)
                 .unwrap();
-            seen += reassign(&mut document, &source);
+            let seen = reassign(&mut document, &source);
             document.normalize();
             assert!(document.is_normalized(), "{:?} {:?}", options, source);
             reassign(&mut document, &source);
             to_markdown(&document).unwrap_or_else(|e| panic!("{:?} {:?}", source, e));
+            seen
         }
-    }
+    })
+    .into_iter()
+    .sum();
     assert!(seen > 2000, "{}", seen);
 }
 
