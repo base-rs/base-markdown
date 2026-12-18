@@ -1201,6 +1201,16 @@ impl Options {
     /// * *Against the spec:* a destination without angle brackets holds only balanced parentheses,
     ///   as `CommonMark` requires: `[a](x(u "t")` is text, where GitHub links `x(u` with the title
     ///   `t`, as cmark-gfm lacks the check that cmark has (#387).
+    /// * *Against the spec:* in a link title, a backslash escapes the character after it only where
+    ///   no backslash escapes it, as `CommonMark` has it and commonmark.js reads it. cmark-gfm's
+    ///   scanner, like that of cmark, the C reference implementation, can read the first backslash
+    ///   of `\\` as a character of its own and the second as escaping what follows it, and takes the
+    ///   longest title that matches, so GitHub reads otherwise both ways. `[a](u "b\\"c")`, `[a](u (b\\)c))` and `[a](u (\\())` are text, and so
+    ///   are their definitions, as `\\` escapes no quote or parenthesis after it, and a title in
+    ///   parentheses holds a `(` only escaped, where GitHub reads the titles `b\"c`, `b\)c` and `\(`.
+    ///   `[a](u (\\))` and `[a](u (b\\))` are links with the titles `\` and `b\`, where GitHub reads
+    ///   text, as its longest title takes the last `)`, though it reads the definition
+    ///   `[x]: u (\\)` with the title `\`, as here (#436).
     /// * *Against the spec:* a task marker is read at the start of an item's first block, a
     ///   paragraph, before whitespace or the paragraph's end, wherever the item's first line is:
     ///   `-\n  [ ] a`, `- [ ]\n  a`, `> - [ ] a` and `- - [ ] a` are tasks, where GitHub, which
