@@ -647,6 +647,6 @@ impl State<'_> {
         right: NodeId,
     ) -> bool {
         let parent = document.node(left).unwrap().parent().unwrap();
-        writes_blank_line(self.flow_join(document, parent, None, left, right))
+        writes_blank_line(self.flow_join(document, parent, left, right))
     }
 }

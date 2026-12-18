@@ -255,8 +255,8 @@ fn core() {
             }
         )
         .unwrap(),
-        "    a\n\n-\n\n<!---->\n\n    b\n",
-        "should inject HTML comments between lists and an indented code"
+        "    a\n\n-\n\n```\nb\n```\n",
+        "should fence code after a list, which would take it in indented"
     );
 
     assert_eq!(
@@ -286,8 +286,8 @@ fn core() {
             }
         )
         .unwrap(),
-        "    a\n\n<!---->\n\n    b\n",
-        "should inject HTML comments between adjacent indented code"
+        "```\na\n```\n\n    b\n",
+        "should fence code that indented code after it would continue"
     );
 
     assert_eq!(

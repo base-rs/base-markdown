@@ -365,7 +365,6 @@ impl<'a> State<'a> {
         spread: bool,
     ) -> (bool, bool) {
         let mut joined = false;
-        let mut before = None;
         let mut left = None;
         for right in flow_children(document, item) {
             if let Some(left) = left {
@@ -373,15 +372,13 @@ impl<'a> State<'a> {
                     document.node(left).unwrap().kind,
                     EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. }
                 ) && !list_interrupts_paragraph(document, right);
-                let written = writes_blank_line(
-                    self.default_separator(document, before, left, right, item, spread),
-                );
+                let written =
+                    writes_blank_line(self.default_separator(document, left, right, item, spread));
                 if apart || written {
                     return (true, true);
                 }
                 joined = true;
             }
-            before = left;
             left = Some(right);
         }
         (false, joined)
@@ -520,7 +517,6 @@ impl<'a> State<'a> {
                 let separator = self.join(
                     document,
                     parent,
-                    before,
                     child,
                     next,
                     records_spread || spread,
@@ -607,12 +603,11 @@ impl<'a> State<'a> {
     }
 
     /// The join that `container_flow` writes between flow children `child` and `next` of
-    /// `parent`, after `before` (`joins`, `join`).
+    /// `parent` (`joins`, `join`).
     pub(super) fn flow_join<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         parent: NodeId,
-        before: Option<NodeId>,
         child: NodeId,
         next: NodeId,
     ) -> &'static str {
@@ -620,7 +615,6 @@ impl<'a> State<'a> {
         self.join(
             document,
             parent,
-            before,
             child,
             next,
             records || spread,
@@ -628,7 +622,7 @@ impl<'a> State<'a> {
         )
     }
 
-    /// The join between flow children `child` and `next` of `parent`, after `before`, where its
+    /// The join between flow children `child` and `next` of `parent`, where its
     /// joins are blank lines when `spread`, and adjacent definitions are joined by a line ending
     /// when `tight_definitions` (`tight_definitions`).
     #[allow(clippy::too_many_arguments)]
@@ -636,7 +630,6 @@ impl<'a> State<'a> {
         &self,
         document: &Document<S>,
         parent: NodeId,
-        before: Option<NodeId>,
         child: NodeId,
         next: NodeId,
         spread: bool,
@@ -651,7 +644,7 @@ impl<'a> State<'a> {
             "\n"
         } else {
             // In an item written spread, each of these joins is a blank line.
-            self.default_separator(document, before, child, next, parent, spread)
+            self.default_separator(document, child, next, parent, spread)
         }
     }
 
@@ -2349,7 +2342,6 @@ impl<'a> State<'a> {
     pub(super) fn default_separator<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        before: Option<NodeId>,
         left: NodeId,
         right: NodeId,
         parent: NodeId,
@@ -2358,16 +2350,6 @@ impl<'a> State<'a> {
         let left_kind = &document.node(left).unwrap().kind;
         let right_kind = &document.node(right).unwrap().kind;
         let unclosed = self.takes_blank_line(document, left);
-        if self.indented_code(document, parent, spread, Some(left), right)
-            && (matches!(left_kind, EventKind::Start(Tag::List { .. }))
-                || self.indented_code(document, parent, spread, before, left))
-        {
-            return if unclosed {
-                "\n<!---->\n\n"
-            } else {
-                "\n\n<!---->\n\n"
-            };
-        }
         if unclosed {
             return "\n";
         }
@@ -2466,6 +2448,9 @@ impl<'a> State<'a> {
         spread: bool,
     ) -> bool {
         self.fences_code(document, parent, before, code, spread)
+            // Indented code after it would continue it, so of a run of code that can be written
+            // indented, all but the last are fenced (#157).
+            || flow_next(document, code).is_some_and(|next| indentable_code(document, next, self))
             || before.is_none()
                 && document
                     .node(parent)
@@ -3766,7 +3751,8 @@ impl State<'_> {
     }
 
     /// Whether code as a flow child of `parent` after flow child `before`, if any, needs a fence
-    /// whatever the options. After an HTML block of kind 6 or 7, under
+    /// whatever the options. After a list or a footnote definition, indented code would continue
+    /// it. After an HTML block of kind 6 or 7, under
     /// `ParseOptions::html_block_blank_lines`, indented code whose first line starts HTML would
     /// continue it (`code_starts_html`). Directly after a footnote definition, indented code would continue the
     /// definition, which takes in indented lines after a blank line.
@@ -3775,7 +3761,7 @@ impl State<'_> {
     /// blank line between them and, when it is being written, `spreads_item` does not write it
     /// spread), code after a paragraph or definition, or a container ending in one, is joined to it by
     /// a single line ending, where indented code would continue it as text, lazily through the
-    /// container. A blank line or `<!---->` would make the list loose, so the code is fenced, which
+    /// container. A blank line would make the list loose, so the code is fenced, which
     /// interrupts the paragraph and ends the containers (#173). In an item written spread, the blank
     /// line ends them and the code stays indented: that item reads back recording spread, so a fence
     /// would not be written again.
@@ -3800,13 +3786,40 @@ impl State<'_> {
             {
                 true
             }
-            EventKind::Start(Tag::FootnoteDefinition { .. }) => true,
+            // Indented code would continue a footnote definition or the last item of a list,
+            // which take in indented lines after a blank line (#157).
+            EventKind::Start(Tag::FootnoteDefinition { .. } | Tag::List { .. }) => true,
             EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. } => {
                 !spread && in_list(document, parent)
             }
             _ => !spread && in_list(document, parent) && ends_in_paragraph(document, before),
         })
     }
+}
+
+/// The flow sibling after `id`, if any.
+fn flow_next<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Option<NodeId> {
+    let mut next = document.node(id).unwrap().next_sibling();
+    while let Some(sibling) = next {
+        if !matches!(
+            document.node(sibling).unwrap().kind,
+            EventKind::Separator { .. }
+        ) {
+            return Some(sibling);
+        }
+        next = document.node(sibling).unwrap().next_sibling();
+    }
+    None
+}
+
+/// Whether `id` is code that the options let be written indented, wherever it is.
+fn indentable_code<S: AsRef<str>>(document: &Document<S>, id: NodeId, state: &State) -> bool {
+    matches!(&document.node(id).unwrap().kind, EventKind::CodeBlock { value, info, .. }
+    if format_code_as_indented(
+        trim_terminal_ending(value.resolve(document.source()).unwrap()),
+        info.is_none(),
+        state,
+    ))
 }
 
 /// Whether the first line of code block `code` that is not blank, written indented, would
