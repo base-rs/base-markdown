@@ -707,6 +707,10 @@ impl Builder<'_> {
                     Some(self.state.open.len()),
                     "`quotes` holds the open quotes"
                 );
+                // A blank line in a block quote does not end what holds the quote with a blank
+                // line, so it makes no list outside the quote loose, as in cmark, which looks for
+                // one only through the last children of lists and items (#421).
+                self.state.blank = false;
             }
             _ => {}
         }

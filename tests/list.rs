@@ -761,10 +761,11 @@ fn item_spread_counts_a_blank_line_that_a_nested_block_takes_in() {
         ("- [^1]:\n\n  b\n", vec![true]),
         ("- [^1]: - a\n\n  b\n", vec![true, false]),
         ("> - - a\n>\n>   # h\n", vec![true, false]),
-        // A line of `>` alone after a nested list in a block quote is a blank line in that list's last item.
-        ("- > - a\n  >\n  b\n", vec![true, false]),
-        ("- > [^1]: a\n  >\n  b\n", vec![true]),
-        // A line of `>` alone in the block quote itself is not, and neither are lines in code.
+        // A line of `>` alone in a block quote is not, though it is a blank line in a list or
+        // footnote definition that ends the quote, as a blank line in a block quote makes no list
+        // outside it loose, as in cmark (#421), and neither are lines in code.
+        ("- > - a\n  >\n  b\n", vec![false, false]),
+        ("- > [^1]: a\n  >\n  b\n", vec![false]),
         ("- > a\n  >\n  b\n", vec![false]),
         ("- - > a\n    >\n  b\n", vec![false, false]),
         ("- - ```\n    x\n\n  b\n", vec![false, false]),
@@ -1003,7 +1004,7 @@ fn a_blank_line_after_a_nested_list_is_written_stably() {
 }
 
 #[test]
-fn a_block_after_a_nested_list_in_a_block_quote_is_written_after_a_blank_line() {
+fn a_block_after_a_nested_list_in_a_block_quote_is_written_after_a_line_of_quote_marker() {
     let text = |value: &str| {
         Node::Text(Text {
             value: value.into(),
@@ -1049,15 +1050,15 @@ fn a_block_after_a_nested_list_in_a_block_quote_is_written_after_a_blank_line() 
     };
     // A heading with a line ending in its text can be written only as a setext heading.
     let setext = MarkdownOptions::default();
-    // A line of `>` alone after a list or footnote definition that ends a block quote is a blank line in that list's last item or in the definition, which reads back as a blank line between the quote and the next block of its item (#157). So a blank line is written there instead, which the item records as spread when written again.
+    // A line of `>` alone after a list or footnote definition that ends a block quote is a blank line in that list's last item or in the definition, but a blank line in a block quote makes no list outside it loose, as in cmark (#421), so it ends the quote's paragraph without one between the quote and the next block of its item, as after a quote that ends in a paragraph.
     for (source, expected) in [
         (
             "- > - a\n  # h&#10;i\n\n- q\n",
-            "- > - a\n\n  h\n  i\n  =\n\n- q\n",
+            "- > - a\n  >\n  h\n  i\n  =\n\n- q\n",
         ),
         (
             "- > [^1]: a\n  # h&#10;i\n\n- q\n",
-            "- > [^1]: a\n\n  h\n  i\n  =\n\n- q\n",
+            "- > [^1]: a\n  >\n  h\n  i\n  =\n\n- q\n",
         ),
         // A list in a nested block quote does not take the line in.
         (
@@ -1080,9 +1081,9 @@ fn a_block_after_a_nested_list_in_a_block_quote_is_written_after_a_blank_line() 
     for (last, expected) in [
         (
             list(false, vec![item(false, vec![p("b")])]),
-            "- > - b\n\n  c\n\n- d\n",
+            "- > - b\n  >\n  c\n\n- d\n",
         ),
-        (footnote(vec![p("b")]), "- > [^1]: b\n\n  c\n\n- d\n"),
+        (footnote(vec![p("b")]), "- > [^1]: b\n  >\n  c\n\n- d\n"),
     ] {
         let mut document = Node::Root(Root {
             children: vec![list(
@@ -1100,7 +1101,7 @@ fn a_block_after_a_nested_list_in_a_block_quote_is_written_after_a_blank_line() 
             let written = base_markdown::to_markdown_with_options(&document, &options).unwrap();
             assert_eq!(written, expected);
             let mut read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
-            assert!(spread(&read, items(&read, read.root()).next().unwrap()));
+            assert!(!spread(&read, items(&read, read.root()).next().unwrap()));
             read.normalize();
             assert_eq!(
                 base_markdown::to_markdown_with_options(&read, &options).unwrap(),

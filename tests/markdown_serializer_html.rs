@@ -4,6 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+use base_markdown::stream::{EventKind, Tag};
 use base_markdown::{to_markdown, CompileOptions, Document, MarkdownOptions, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::to_markdown as to;
@@ -804,8 +805,9 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
 /// and only then.
 #[test]
 fn loose_lists_show_that_they_are_loose() {
+    // Each list reads tight, as in cmark, as a line of `>` alone in a block quote is no blank line
+    // in the item around the quote (#421), and is made loose here.
     for (source, written) in [
-        // Loose as the quote ends in a line of `>` before another block.
         (
             "1. >     a\n   >\n   <div>\n2.",
             "1. > ```\n   > a\n   > ```\n   <div>\n\n2.\n",
@@ -829,15 +831,36 @@ fn loose_lists_show_that_they_are_loose() {
             "1. > a\n   <!--x\n2. b\n\n3. c\n",
         ),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-        document.normalize();
-        assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
-        assert_writes(
-            source,
-            &ParseOptions::default(),
-            &MarkdownOptions::default(),
-        );
-        assert_writes(source, &ParseOptions::gfm(), &MarkdownOptions::default());
+        for options in [ParseOptions::default(), ParseOptions::gfm()] {
+            assert_writes(source, &options, &MarkdownOptions::default());
+            let mut document = Document::parse(source, &options).unwrap();
+            let list = document.children(document.root()).next().unwrap();
+            let EventKind::Start(Tag::List { start, .. }) = document.node(list).unwrap().kind
+            else {
+                panic!("{:?} starts with a list", source);
+            };
+            document
+                .set_kind(
+                    list,
+                    EventKind::Start(Tag::List {
+                        start,
+                        tight: false,
+                    }),
+                )
+                .unwrap();
+            document.normalize();
+            let output = to_markdown(&document).unwrap();
+            assert_eq!(output, written, "{:?}", source);
+            let read = Document::parse(output.as_str(), &options).unwrap();
+            let rendered = |document: &Document<_>| {
+                let mut html = String::new();
+                document
+                    .render_html(&CompileOptions::default(), &mut html)
+                    .unwrap();
+                html.trim_end().to_owned()
+            };
+            assert_eq!(rendered(&read), rendered(&document), "{:?}", source);
+        }
     }
 }
 
