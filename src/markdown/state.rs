@@ -553,14 +553,17 @@ impl<'a> State<'a> {
                 blank = writes_blank_line(separator);
                 // A blank line that an HTML block of kinds 1–5 that no line closes would take at
                 // the end of an item or nested list does not show the list loose
-                // (`takes_blank_line`), but one that it has taken does (`ends_in_blank_line`),
-                // which a tight list then cannot be written with.
+                // (`takes_blank_line`), nor does one that a paragraph or setext heading that
+                // continues a definition cannot have before it (`continues_definition`), but one
+                // that it has taken does (`ends_in_blank_line`), which a tight list then cannot be
+                // written with.
                 if in_list(document, parent) {
                     let taken = self.ends_in_blank_line(document, child);
                     let shown = writes_blank_line(separator) || taken;
                     let lost = !shown
                         && (records_spread || spread)
-                        && self.takes_blank_line(document, child);
+                        && (self.takes_blank_line(document, child)
+                            || self.continues_definition(document, parent, child, next));
                     if let Some(looseness) = self.looseness.last_mut() {
                         looseness.0 |= shown;
                         looseness.1 |= lost;
@@ -2715,6 +2718,34 @@ impl<'a> State<'a> {
         self.quote_lines = lines;
     }
 
+    /// Whether flow child `right` of `parent` is a paragraph or setext heading whose first line
+    /// would start an HTML block, after `left`, a definition. It has no other spelling than on the
+    /// line after the definition, which leaves the parser's paragraph open to continue with it,
+    /// indented so it starts no block (#193), so the join between them is a line ending, even
+    /// where it would otherwise be a blank line, which then shows no list loose (#420).
+    fn continues_definition<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        parent: NodeId,
+        left: NodeId,
+        right: NodeId,
+    ) -> bool {
+        matches!(
+            document.node(left).unwrap().kind,
+            EventKind::Definition { .. }
+        ) && match document.node(right).unwrap().kind {
+            EventKind::Start(Tag::Paragraph { .. }) => true,
+            EventKind::Start(Tag::Heading(_)) => {
+                self.setext_heading(document, parent, Some(left), right)
+            }
+            _ => false,
+        } && starts_with_block_html(
+            document,
+            flow_children(document, right),
+            self.options.line_wrapping == LineWrapping::Unwrap,
+        )
+    }
+
     pub(super) fn default_separator<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -2724,28 +2755,11 @@ impl<'a> State<'a> {
         spread: bool,
     ) -> &'static str {
         let left_kind = &document.node(left).unwrap().kind;
-        let right_kind = &document.node(right).unwrap().kind;
         let unclosed = self.takes_blank_line(document, left);
         if unclosed {
             return "\n";
         }
-        // A paragraph or setext heading whose first line would start an HTML block has no other
-        // spelling than on the line after a definition, which leaves the parser's paragraph open
-        // to continue with it, indented so it starts no block (#193).
-        if matches!(left_kind, EventKind::Definition { .. })
-            && match right_kind {
-                EventKind::Start(Tag::Paragraph { .. }) => true,
-                EventKind::Start(Tag::Heading(_)) => {
-                    self.setext_heading(document, parent, Some(left), right)
-                }
-                _ => false,
-            }
-            && starts_with_block_html(
-                document,
-                flow_children(document, right),
-                self.options.line_wrapping == LineWrapping::Unwrap,
-            )
-        {
+        if self.continues_definition(document, parent, left, right) {
             return "\n";
         }
         if in_list(document, parent) {
@@ -2763,10 +2777,7 @@ impl<'a> State<'a> {
             // stays tight: `- > p\n  >\n  p` (#154) and `- > - p\n  >\n  p` (#421). In a loose list, a blank
             // line is written after any list that a block which cannot interrupt a paragraph
             // follows.
-            let continues = || {
-                continues_text(document, right, setext)
-                    || matches!(right_kind, EventKind::Start(Tag::Table { .. }))
-            };
+            let continues = || continues_lazily(document, right, setext);
             match left_kind {
                 EventKind::Start(Tag::List { .. })
                     if !in_tight_list(document, parent) && continues() =>
@@ -3764,11 +3775,12 @@ fn ends_in_paragraph<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> b
 ///   that holds its end condition, so unless that is its last line, it would take any block
 ///   after it as more of its lines (#191).
 /// - After a nested list or footnote definition that ends in a paragraph or definition, through
-///   the last blocks of any containers in it, any of those or a table would continue that
-///   paragraph lazily, as a table's rows cannot interrupt a lazy paragraph. After a block quote
-///   that ends in one, through lists and footnote definitions too, a line of `>` alone
-///   (`QUOTE_END`) ends it instead: a blank line in a block quote makes no list outside the quote
-///   loose, as in cmark (#421).
+///   the last blocks of any containers in it, any of those, a table or an HTML block of kind 7
+///   would continue that paragraph lazily, as neither a table's rows nor such a block can
+///   interrupt a lazy paragraph (`continues_lazily`, #420). After a block quote that ends in
+///   one, through lists and footnote definitions too, a line of `>` alone (`QUOTE_END`) ends it
+///   instead: a blank line in a block quote makes no list outside the quote loose, as in cmark
+///   (#421).
 ///
 /// A list or definition that ends in anything else, such as a heading, is ended by the next line,
 /// so the block after it is written on that line: `- a\n  - # h\n  b` (#157).
@@ -3779,11 +3791,7 @@ pub(crate) fn needs_blank_line<S: AsRef<str>>(
     setext: impl Fn(NodeId) -> bool,
 ) -> bool {
     let right_kind = &document.node(right).unwrap().kind;
-    let lazy = || {
-        (continues_text(document, right, &setext)
-            || matches!(right_kind, EventKind::Start(Tag::Table { .. })))
-            && ends_in_paragraph(document, left)
-    };
+    let lazy = || continues_lazily(document, right, &setext) && ends_in_paragraph(document, left);
     match &document.node(left).unwrap().kind {
         EventKind::Start(Tag::Paragraph { .. }) => {
             continues_text(document, right, &setext)
@@ -3904,6 +3912,31 @@ fn continues_text<S: AsRef<str>>(
         EventKind::Start(Tag::Heading(_)) => setext(right),
         _ => false,
     }
+}
+
+/// Whether flow child `right`, written on the line after a paragraph that it would continue
+/// lazily, would continue it: a paragraph, link reference definition or setext heading
+/// (`continues_text`), a table, whose rows cannot interrupt a paragraph, or an HTML block that
+/// cannot interrupt one either, of kind 7, which reads back as inline HTML in the paragraph (#420).
+fn continues_lazily<S: AsRef<str>>(
+    document: &Document<S>,
+    right: NodeId,
+    setext: impl Fn(NodeId) -> bool,
+) -> bool {
+    continues_text(document, right, &setext)
+        || match &document.node(right).unwrap().kind {
+            EventKind::Start(Tag::Table { .. }) => true,
+            EventKind::Html { value, block: true } => {
+                !crate::block_parser::html_interrupts_paragraph(
+                    value
+                        .resolve(document.source())
+                        .unwrap()
+                        .trim_start_matches([' ', '\t'])
+                        .as_bytes(),
+                )
+            }
+            _ => false,
+        }
 }
 
 pub(super) fn flow_children<S: AsRef<str>>(

@@ -1078,16 +1078,9 @@ impl Builder<'_> {
                         return Next::Line(content + length);
                     }
                 }
-                if self.interrupts(&bytes[content..], continued)
-                    || !continued
-                        && bytes.get(content) == Some(&b'<')
-                        && html::Html::start(
-                            &bytes[content..],
-                            self.options.html_tag_namespaces,
-                            true,
-                        )
-                        .is_some()
-                {
+                // An HTML block of kind 7 cannot interrupt a paragraph, so a lazy line continues
+                // it too, as in cmark: `- x\n<x>` is one paragraph of `x` and inline HTML (#420).
+                if self.interrupts(&bytes[content..], continued) {
                     if let Some(recorder) = &mut self.state.recorder {
                         recorder.interrupted = true;
                     }
