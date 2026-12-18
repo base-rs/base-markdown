@@ -336,7 +336,14 @@ fn link_form(source: &str, raw: &str, destination: &Text<'_>) -> Option<NodeSynt
             return None;
         }
         LinkForm::Angle
-    } else if !raw.is_empty() && derives(raw) {
+    } else if !raw.is_empty()
+        // An email's escapes and character references, the only ones a literal holds, are decoded
+        // in its text and destination (#360).
+        && (derives(raw)
+            || crate::value_builder::decode_string(raw, 0..raw.len())
+                .resolve(raw)
+                .is_ok_and(derives))
+    {
         LinkForm::Bare
     } else {
         return None;

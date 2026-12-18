@@ -3074,8 +3074,8 @@ fn backslashes_end_literal_autolinks() {
         to_html_with_options("| a |\n| - |\n| www.a\\|b |\n", &Options::gfm()),
         "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://www.a\">www.a</a>|b</td>\n</tr>\n</tbody>\n</table>\n"
     );
-    // An escaped `@` splits the text, so it is no email link. Text is literal, so the serializer
-    // escapes the `@` again, though the address is split across text nodes.
+    // An escaped `@` is no email's, though GitHub links `a@b.c` here, so that an address can be
+    // written as text. Text is literal, so the serializer escapes the `@` again.
     let options = Options::gfm();
     assert_eq!(
         to_html_with_options("a\\@b.c\n", &options),
@@ -3368,6 +3368,163 @@ fn emails_whose_domain_runs_into_another_at() {
 }
 
 #[test]
+fn emails_are_read_through_escapes() {
+    // An escaped character, or a character reference, is read as itself in an email, in its local
+    // part, the `:` after an address scheme, its domain and an `xmpp` resource, as cmark-gfm reads
+    // emails in the text after escapes and references (#360). The HTML is cmark-gfm's.
+    let options = Options::gfm();
+    for (input, html) in [
+        (
+            "x\\_a@b.c",
+            "<p><a href=\"mailto:x_a@b.c\">x_a@b.c</a></p>\n",
+        ),
+        (
+            "a\\_b@c\\-d.e",
+            "<p><a href=\"mailto:a_b@c-d.e\">a_b@c-d.e</a></p>\n",
+        ),
+        ("a@b\\.c", "<p><a href=\"mailto:a@b.c\">a@b.c</a></p>\n"),
+        (
+            "a\\.\\.b@c.d",
+            "<p><a href=\"mailto:a..b@c.d\">a..b@c.d</a></p>\n",
+        ),
+        (
+            "a\\+b@c.d",
+            "<p><a href=\"mailto:a+b@c.d\">a+b@c.d</a></p>\n",
+        ),
+        ("\\_a@b.c", "<p><a href=\"mailto:_a@b.c\">_a@b.c</a></p>\n"),
+        (
+            "mailto\\:a@b.c",
+            "<p><a href=\"mailto:a@b.c\">mailto:a@b.c</a></p>\n",
+        ),
+        (
+            "xmpp:a@b.c\\/r",
+            "<p><a href=\"xmpp:a@b.c/r\">xmpp:a@b.c/r</a></p>\n",
+        ),
+        ("a@b.c\\.", "<p><a href=\"mailto:a@b.c\">a@b.c</a>.</p>\n"),
+        ("a@b.c\\_", "<p>a@b.c_</p>\n"),
+        ("a@b.c\\-", "<p>a@b.c-</p>\n"),
+        (
+            "x\\\\_a@b.c",
+            "<p>x\\<a href=\"mailto:_a@b.c\">_a@b.c</a></p>\n",
+        ),
+        (
+            "\\\\\\_a@b.c",
+            "<p>\\<a href=\"mailto:_a@b.c\">_a@b.c</a></p>\n",
+        ),
+        (
+            "mailto\\\\:a@b.c",
+            "<p>mailto\\:<a href=\"mailto:a@b.c\">a@b.c</a></p>\n",
+        ),
+        (
+            "a\\_b@c.d\\_e@f.g",
+            "<p>a_b@<a href=\"mailto:c.d_e@f.g\">c.d_e@f.g</a></p>\n",
+        ),
+        (
+            "<foo\\+@bar.example.com>",
+            "<p>&lt;<a href=\"mailto:foo+@bar.example.com\">foo+@bar.example.com</a>&gt;</p>\n",
+        ),
+        (
+            "*a\\_b@c.d*",
+            "<p><em><a href=\"mailto:a_b@c.d\">a_b@c.d</a></em></p>\n",
+        ),
+        ("[a\\_b@c.d](u)", "<p><a href=\"u\">a_b@c.d</a></p>\n"),
+        // And through character references, which cmark-gfm also reads before it looks.
+        (
+            "&eacute;a@b.c",
+            "<p>é<a href=\"mailto:a@b.c\">a@b.c</a></p>\n",
+        ),
+        (
+            "&amp;#x5F;a@b.c",
+            "<p>&amp;#x5F;<a href=\"mailto:a@b.c\">a@b.c</a></p>\n",
+        ),
+        ("a&#64;b.c", "<p><a href=\"mailto:a@b.c\">a@b.c</a></p>\n"),
+        ("a@b&#46;c", "<p><a href=\"mailto:a@b.c\">a@b.c</a></p>\n"),
+        (
+            "a&#95;b@c.d",
+            "<p><a href=\"mailto:a_b@c.d\">a_b@c.d</a></p>\n",
+        ),
+        (
+            "x&#x5F;a@b.c",
+            "<p><a href=\"mailto:x_a@b.c\">x_a@b.c</a></p>\n",
+        ),
+        (
+            "a&commat;b.c",
+            "<p><a href=\"mailto:a@b.c\">a@b.c</a></p>\n",
+        ),
+        (
+            "&#x5F;a@b.c",
+            "<p><a href=\"mailto:_a@b.c\">_a@b.c</a></p>\n",
+        ),
+        ("a@b.c&#x5F;", "<p>a@b.c_</p>\n"),
+        (
+            "a@b.c&#x2D;d",
+            "<p><a href=\"mailto:a@b.c-d\">a@b.c-d</a></p>\n",
+        ),
+        ("a@b.c&#46;", "<p><a href=\"mailto:a@b.c\">a@b.c</a>.</p>\n"),
+        (
+            "mailto&#58;a@b.c",
+            "<p><a href=\"mailto:a@b.c\">mailto:a@b.c</a></p>\n",
+        ),
+        (
+            "&#109;ailto:a@b.c",
+            "<p><a href=\"mailto:a@b.c\">mailto:a@b.c</a></p>\n",
+        ),
+        (
+            "xmpp:a@b.c&#47;r",
+            "<p><a href=\"xmpp:a@b.c/r\">xmpp:a@b.c/r</a></p>\n",
+        ),
+        (
+            "a&#64;b.c&#64;d.ef",
+            "<p>a@<a href=\"mailto:b.c@d.ef\">b.c@d.ef</a></p>\n",
+        ),
+        ("a\\&#64;b.c", "<p>a&amp;#64;b.c</p>\n"),
+        (
+            "\\&#x5F;a@b.c",
+            "<p>&amp;#x5F;<a href=\"mailto:a@b.c\">a@b.c</a></p>\n",
+        ),
+        (
+            "a&amp;b@c.d",
+            "<p>a&amp;<a href=\"mailto:b@c.d\">b@c.d</a></p>\n",
+        ),
+        ("a&#92;@b.c", "<p>a\\@b.c</p>\n"),
+        (
+            "a@b.c&#92;@d.ef",
+            "<p><a href=\"mailto:a@b.c\">a@b.c</a>\\@d.ef</p>\n",
+        ),
+        (
+            "&#xE9;a@b.c",
+            "<p>é<a href=\"mailto:a@b.c\">a@b.c</a></p>\n",
+        ),
+        (
+            "a@b.&#x61;c",
+            "<p><a href=\"mailto:a@b.ac\">a@b.ac</a></p>\n",
+        ),
+        (
+            "*x&#x61;b@c.d*",
+            "<p><em><a href=\"mailto:xab@c.d\">xab@c.d</a></em></p>\n",
+        ),
+        // An escaped `@` ends a domain as one does, but no email is found at it, so that an
+        // address can be written as text, where cmark-gfm links `a@b.c` and `b.c@d.ef`.
+        ("a\\@b.c", "<p>a@b.c</p>\n"),
+        ("a@b.c\\@d.ef", "<p>a@b.c@d.ef</p>\n"),
+        ("www\\.@b.c\\@", "<p>www.@b.c@</p>\n"),
+    ] {
+        let input = format!("{input}\n");
+        assert_eq!(to_html_with_options(&input, &options), html, "{:?}", input);
+        let document =
+            base_markdown::Document::parse(input.as_str(), &ParseOptions::default()).unwrap();
+        let markdown = to_markdown(&document).unwrap();
+        assert_eq!(
+            to_html_with_options(&markdown, &options),
+            html,
+            "{:?} reads back from {:?}",
+            input,
+            markdown
+        );
+    }
+}
+
+#[test]
 fn literal_domains_are_host_names() {
     let options = Options::gfm();
     for (input, html) in [
@@ -3476,6 +3633,21 @@ fn literal_autolinks_are_linear() {
         "a@",
         "a.b@",
         "a@b.c@d.e ",
+        // Emails read through escapes, whose backslashes are counted for the byte after them
+        // (#360).
+        "a\\_b@",
+        "\\\\\\_@",
+        "\\\\",
+        "a@b\\.c\\-",
+        "x\\@a\\.",
+        "mailto\\:a@b\\/",
+        // And through character references, each read back no further than the longest (#360).
+        "a&#95;b@",
+        "&#64;a&#46;",
+        ";@",
+        "&a;;@",
+        "&#x5F;&commat;",
+        "&#109;ailto:a@",
     ] {
         assert_linear(unit, 1 << 8, |size| {
             let source = unit.repeat(size) + "\n";

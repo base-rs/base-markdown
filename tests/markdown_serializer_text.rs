@@ -296,6 +296,47 @@ fn literal_autolinks_between_boundaries_are_written_as_authored() {
     }
 }
 
+/// An email is read through escapes, as on GitHub (#360), so an escape next to one joins it, or
+/// leaves a domain that is none, and a link next to punctuation is written so that it does not.
+#[test]
+fn emails_read_through_escapes() {
+    for (source, expected) in [
+        // The domain would end in `-`, which no domain does.
+        ("xx@y.z\\-\n", "xx@y.z-\n"),
+        ("x@y.z\\.c\n", "x@y.z.c\n"),
+        // A domain with `_` is none.
+        ("x@y.z\\_a.b\n", "x@y.z_a.b\n"),
+        ("\\.x@y.z\n", ".x@y.z\n"),
+        ("x\\_a@b\\-c.d\\.e x\n", "x_a@b-c.d.e x\n"),
+        ("mailto\\:a@b.c x\n", "mailto:a@b.c x\n"),
+        ("xmpp:a@b.c\\/r x\n", "xmpp:a@b.c/r x\n"),
+        // An escaped `@` is none.
+        ("a\\@b.c\n", "a\\@b.c\n"),
+        ("a@b.c\\@d.ef\n", "a@b.c\\@d.ef\n"),
+        // Text before an email that it would join is written as a reference.
+        ("x\\_<a@b.c>\n", "x\\_<a@b.c>\n"),
+        ("x\\.<a@b.c>\n", "x.<a@b.c>\n"),
+        ("a@b.c<x\\-y@z.w>\n", "<a@b.c><<x-y@z.w>>\n"),
+        // And through character references, which an email takes as it takes what they stand for.
+        ("a@b.c&#x2D;d\n", "a@b.c-d\n"),
+        ("a@b.c&#46;d\n", "a@b.c.d\n"),
+        ("x@y.z&#x61;\n", "x@y.za\n"),
+        ("xmpp:a@b.c&#x2F;x\n", "xmpp:a@b.c/x\n"),
+        ("a&#64;b.c\n", "a@b.c\n"),
+        ("x&#x5F;a@b&#46;c x\n", "x_a@b.c x\n"),
+    ] {
+        let (first, second) = two_passes(source);
+        assert_eq!(first, expected, "{source:?}");
+        assert_eq!(second, first, "{source:?}");
+        let options = base_markdown::ParseOptions::gfm();
+        assert_eq!(
+            canonical(&Document::parse(first.as_str(), &options).unwrap()),
+            canonical(&Document::parse(source, &options).unwrap()),
+            "{source:?}"
+        );
+    }
+}
+
 #[test]
 fn literal_autolinks_next_to_anything_else_are_written_as_autolinks_or_explicitly() {
     // No punctuation counts as a boundary. An address or a URL with a scheme is written between
@@ -316,18 +357,10 @@ fn literal_autolinks_next_to_anything_else_are_written_as_autolinks_or_explicitl
         ("https://a.b/?x=1&amp;\n", "<https://a.b/?x=1>&\n"),
         ("www.a.b&amp;. c\n", "[www.a.b](https://www.a.b)&. c\n"),
         ("WWW.www&amp;\n", "[WWW.www](https://WWW.www)&\n"),
-        ("xx@y.z\\-\n", "<xx@y.z>-\n"),
-        ("a@b.c&#x2D;d\n", "<a@b.c>-d\n"),
-        ("a@b.c&#46;d\n", "<a@b.c>.d\n"),
-        ("x@y.z\\.c\n", "<x@y.z>.c\n"),
-        ("x@y.z\\_a.b\n", "<x@y.z>\\_a.b\n"),
-        ("x@y.z&#x61;\n", "<x@y.z>a\n"),
         ("x@y.co.\n", "<x@y.co>.\n"),
-        ("xmpp:a@b.c&#x2F;x\n", "<xmpp:a@b.c>/x\n"),
         ("a@b.c\u{2014}\n", "<a@b.c>\u{2014}\n"),
         ("x\u{2014}https://a.b/c\n", "x\u{2014}<https://a.b/c>\n"),
         ("`x`https://a.b/c\n", "`x`<https://a.b/c>\n"),
-        ("\\.x@y.z\n", ".<x@y.z>\n"),
         ("\\\\x@y.z\n", "\\\\<x@y.z>\n"),
         ("\\<a@b.c>\n", "<<a@b.c>>\n"),
         ("x@y.z~www.c.d\n", "<x@y.z>\\~[www.c.d](https://www.c.d)\n"),
@@ -387,7 +420,7 @@ fn escapes_that_keep_text_from_linking_are_kept() {
         ("x\\@example.com\n", "x\\@example.com\n"),
         // After a backslash before a letter, which escapes nothing, the email forms, as after `/`
         // (#302).
-        ("\\\\x&#64;y.z\n", "\\x\\@y.z\n"),
+        ("\\\\x\\@y.z\n", "\\x\\@y.z\n"),
         // An email domain with `_` is no host name, so it does not link and needs no escape.
         ("x\\@a_b.com\n", "x@a_b.com\n"),
         ("x&#64;a_b.com\n", "x@a_b.com\n"),
@@ -414,7 +447,7 @@ fn text_that_would_become_a_literal_autolink_stays_text() {
         ("x\\@y.co1\\_www.\n", "x@y.co1_www.\n"),
         ("x\\@y.co1\\-www.\n", "x\\@y.co1-www.\n"),
         ("> - //&amp;x@y.z9\\_www\n", "> - //\\&x@y.z9_www\n"),
-        ("&x&#64;y.z\n", "\\&x\\@y.z\n"),
+        ("&x\\@y.z\n", "\\&x\\@y.z\n"),
         ("&amp;http\\://a.b\n", "\\&http\\://a.b\n"),
         ("\\\\http\\://a.b\n", "\\http\\://a.b\n"),
     ] {

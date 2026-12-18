@@ -1120,7 +1120,12 @@ impl Options {
     ///   `]` is in a literal, not trailing punctuation, so a `.` before it is not trailing either:
     ///   `www.a.]` and `http://a.b.c.]` are text, as their domains end in an empty label, where
     ///   GitHub links them.
-    /// * A backslash ends a literal: `www.a.b\x` links `www.a.b`, not `http://www.a.b%5Cx`.
+    /// * A backslash ends a URL or `www.` literal: `www.a.b\x` links `www.a.b`, not
+    ///   `http://www.a.b%5Cx`.
+    /// * *Requirement, `design/markdown-round-trip.md`:* an email is read through escapes and
+    ///   character references, as on GitHub, but none is found at an escaped `@`, so that an
+    ///   address can be written as text: `a\@b.c` and `a@b.c\@d.ef` are text, where GitHub links
+    ///   `a@b.c` and `b.c@d.ef`.
     /// * *State:* an email whose domain runs into another `@` is none, and the address at that `@`
     ///   is judged on its own, as comrak judges it: `a@b.c@d` is text, where GitHub counts the dot
     ///   of `b.c` for `d` and links `b.c@d`, and `mailto:a@b.c@d.ef` links `b.c@d.ef` to

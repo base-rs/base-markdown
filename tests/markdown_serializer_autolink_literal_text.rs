@@ -95,11 +95,10 @@ fn email_literals_escape_the_at_sign() {
         // is escaped, so the `@` is.
         ("mailto:a@b.co", "mailto:a\\@b.co"),
         ("xmpp:a@b.co/r", "xmpp:a\\@b.co/r"),
-        // Each `@` that would form an email once the one before it is escaped is escaped too.
-        ("a@b.c.d@e.f", "a\\@b.c.d\\@e.f"),
-        // The escape of a later `@` ends the domain of the address before it, which running into
-        // that `@` would be none (#301).
-        ("a@b.c@d.ef", "a\\@b.c\\@d.ef"),
+        // A domain that runs into the next `@`, escaped or not, is none, so only that `@` forms an
+        // email and is escaped (#301, #360).
+        ("a@b.c.d@e.f", "a@b.c.d\\@e.f"),
+        ("a@b.c@d.ef", "a@b.c\\@d.ef"),
         ("a@b@c.d", "a@b\\@c.d"),
         // After `/`, and a backslash before a letter, which escapes nothing (#302).
         ("/a@b.co", "/a\\@b.co"),
@@ -156,9 +155,9 @@ fn literals_that_form_once_another_is_escaped_are_escaped() {
         ("http://a.b/(www.c.d", "http\\://a.b/(www\\.c.d"),
         // The email would be inside the `www` literal.
         ("(www.a@b.cd", "(www\\.a\\@b.cd"),
-        // The escaped `_` ends the `www` literal, which leaves out the dot before it, and starts
-        // the run of text the email would be found in.
-        ("www.a._@b.cd", "www\\.a.\\_@b.cd"),
+        // The escaped `_` ends the `www` literal, which leaves out the dot before it, and the email
+        // is read through both escapes (#360).
+        ("www.a._@b.cd", "www\\.a.\\_\\@b.cd"),
         // The second `www` is in the domain of the first, which an escape would end.
         ("www.x_www.y", "www.x_www\\.y"),
         // The escaped `@` ends the `www` literal before the empty labels, which leaves a domain.
@@ -505,29 +504,35 @@ fn a_prefix_before_underscore_attention_needs_no_escape() {
     }
 }
 
-/// The escape after `www` ends an email's domain or resource before it, so an email that only that
-/// escape makes valid is escaped too: `xmpp:a@b.c/r_www.a.b` forms no literal after a pending
-/// opener, but `xmpp:a@b.c/r_www\.a.b` would link `xmpp:a@b.c/r_www`.
+/// An email is read through the escape after `www`, as through any other (#360), so that escape
+/// changes no email: `xmpp:a@b.c/r_www.a.b/(x)` forms no literal after a pending opener, and,
+/// written with `www\.`, its resource still ends in `/`, which an email's does not, while an email
+/// valid through the `www` literal's domain is escaped as it is valid either way.
 #[test]
-fn escapes_after_www_end_an_email_before_it() {
+fn escapes_after_www_change_no_email() {
     for (source, expected) in [
         (
             "**[xmpp:a@b.c/r_www.a.b/(x)",
-            "\\*\\*\\[xmpp:a\\@b.c/r_www\\.a.b/(x)\n",
+            "\\*\\*\\[xmpp:a@b.c/r_www\\.a.b/(x)\n",
         ),
         (
             "[-xmpp:a@b.c/r__www.a.b/(x)&#x61;)",
-            "\\[-xmpp:a\\@b.c/r__www\\.a.b/(x)a)\n",
+            "\\[-xmpp:a@b.c/r__www\\.a.b/(x)a)\n",
         ),
         (
             "[[xmpp:a@b.c/rWWW.a.b_www.a.b/(x)&#x61;",
-            "\\[\\[xmpp:a\\@b.c/rWWW.a.b_www\\.a.b/(x)a\n",
+            "\\[\\[xmpp:a@b.c/rWWW.a.b_www\\.a.b/(x)a\n",
         ),
-        // An email that the escape leaves invalid, with `_` in its domain, needs no escape.
+        // An email with `_` in its domain is none, through the escape or not.
         ("[a@b.c_www.d.e", "\\[a@b.c_www\\.d.e\n"),
     ] {
         let mut document = parse(source);
         document.normalize();
         assert_round_trip(&document, expected);
     }
+    assert_paragraphs(&[
+        ("xmpp:a@b.c/r_www.a.b", "xmpp:a\\@b.c/r_www\\.a.b"),
+        ("a@b-www.d.e", "a\\@b-www.d.e"),
+        ("x a@b.c_www.d.ef", "x a@b.c_www\\.d.ef"),
+    ]);
 }
