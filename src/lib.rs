@@ -77,6 +77,11 @@ mod reference_kind;
 pub mod stream;
 mod util;
 mod value_builder;
+// The tests' helper for running a sweep's cases on a few threads, shared with the integration tests.
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/support/parallel.rs"]
+mod test_parallel;
 
 pub mod message; // To do: externalize.
 

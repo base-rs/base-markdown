@@ -127,10 +127,11 @@ fn examined(source: &str, options: &ParseOptions) -> [usize; 3] {
 #[test]
 fn work_per_byte_is_bounded() {
     let options = linear_options();
-    for (name, source, index) in long_documents(400) {
+    // Each document is checked on its own, on a few threads.
+    crate::test_parallel::each(&long_documents(400), |&(name, ref source, index)| {
         for (division, examined) in ["lines", "characters", "pieces"]
             .iter()
-            .zip(examined(&source, &options[index]))
+            .zip(examined(source, &options[index]))
         {
             // Each line is examined once when it is taken, again when a block that ends
             // before it looks ahead, and once more after a preparation suspended at it, and
@@ -146,7 +147,7 @@ fn work_per_byte_is_bounded() {
                 source.len()
             );
         }
-    }
+    });
 }
 
 #[test]
@@ -154,11 +155,14 @@ fn work_grows_linearly() {
     // Doubling the document doubles the work, but for a few lines at its ends, independent
     // of the bound above; re-preparing the open block for every line quadruples it.
     let options = linear_options();
-    for ((name, small, index), (_, large, _)) in
-        long_documents(200).into_iter().zip(long_documents(400))
-    {
-        let small = examined(&small, &options[index]);
-        let large = examined(&large, &options[index]);
+    let documents: Vec<_> = long_documents(200)
+        .into_iter()
+        .zip(long_documents(400))
+        .collect();
+    // Each document is checked on its own, on a few threads.
+    crate::test_parallel::each(&documents, |((name, small, index), (_, large, _))| {
+        let small = examined(small, &options[*index]);
+        let large = examined(large, &options[*index]);
         for (&small, &large) in small.iter().zip(large.iter()) {
             assert!(
                 large <= 2 * small + small / 16,
@@ -169,7 +173,7 @@ fn work_grows_linearly() {
                 large
             );
         }
-    }
+    });
 }
 
 #[test]

@@ -1,6 +1,11 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
+#[path = "support/parallel.rs"]
+mod parallel;
+#[path = "support/sweep.rs"]
+mod sweep;
+
 use base_markdown::stream::{Event, EventKind, Tag, TagKind};
 use base_markdown::{EventParser, IncrementalParser, ParseOptions};
 use pretty_assertions::assert_eq;
@@ -162,6 +167,34 @@ fn check_divisions(
     options: &ParseOptions,
     random: &mut Random,
 ) -> Vec<Event<'static>> {
+    let cuts = plan_cuts(source, random);
+    check_planned_divisions(source, options, &cuts)
+}
+
+/// The random divisions that `check_divisions` checks `source` at besides every split and every
+/// character, drawn from `random`, so that they can be drawn in order and checked on any thread.
+fn plan_cuts(source: &str, random: &mut Random) -> Vec<Vec<usize>> {
+    let points = boundaries(source);
+    (0..16)
+        .map(|_| {
+            let mut cuts: Vec<usize> = points
+                .iter()
+                .copied()
+                .filter(|_| random.next().is_multiple_of(4))
+                .collect();
+            cuts.insert(0, 0);
+            cuts.push(source.len());
+            cuts
+        })
+        .collect()
+}
+
+/// `check_divisions` with its random divisions drawn already (`plan_cuts`).
+fn check_planned_divisions(
+    source: &str,
+    options: &ParseOptions,
+    planned: &[Vec<usize>],
+) -> Vec<Event<'static>> {
     let whole = incremental([source], options);
     let points = boundaries(source);
     for &point in &points {
@@ -174,14 +207,7 @@ fn check_divisions(
         whole,
         "characters: {source:?}"
     );
-    for _ in 0..16 {
-        let mut cuts: Vec<usize> = points
-            .iter()
-            .copied()
-            .filter(|_| random.next().is_multiple_of(4))
-            .collect();
-        cuts.insert(0, 0);
-        cuts.push(source.len());
+    for cuts in planned {
         let pieces = cuts.windows(2).map(|pair| &source[pair[0]..pair[1]]);
         assert_eq!(
             incremental(pieces, options),
@@ -543,21 +569,32 @@ fn random_documents_are_independent_of_division() {
     let mut random = Random(0x1234_5678_9abc_def1);
     let endings = ["\n", "\n", "\n", "\r\n", "\r"];
     let options = options();
-    for _ in 0..2000 {
-        let mut source = String::new();
-        for _ in 0..(random.next() % 16) {
-            source.push_str(LINES[(random.next() % LINES.len() as u64) as usize]);
-            source.push_str(endings[(random.next() % endings.len() as u64) as usize]);
-        }
-        if random.next().is_multiple_of(3) {
-            source.push_str(LINES[(random.next() % LINES.len() as u64) as usize]);
-        }
-        let options = &options[(random.next() % options.len() as u64) as usize];
-        let whole = check_divisions(&source, options, &mut random);
+    // The documents and their divisions are drawn in order, and then checked on a few threads.
+    // 500 documents, each checked at every division, or 2,000 where the sweeps run at their full
+    // size, as `cargo bake test:fuzz` runs them (#201); the corpus and the specification examples
+    // are checked at every division in every run.
+    let cases: Vec<(String, usize, Vec<Vec<usize>>)> = (0..sweep::size(500, 2000))
+        .map(|_| {
+            let mut source = String::new();
+            for _ in 0..(random.next() % 16) {
+                source.push_str(LINES[(random.next() % LINES.len() as u64) as usize]);
+                source.push_str(endings[(random.next() % endings.len() as u64) as usize]);
+            }
+            if random.next().is_multiple_of(3) {
+                source.push_str(LINES[(random.next() % LINES.len() as u64) as usize]);
+            }
+            let option = (random.next() % options.len() as u64) as usize;
+            let cuts = plan_cuts(&source, &mut random);
+            (source, option, cuts)
+        })
+        .collect();
+    parallel::each(&cases, |(source, option, cuts)| {
+        let options = &options[*option];
+        let whole = check_planned_divisions(source, options, cuts);
         if !source.contains("]:") {
-            assert_eq!(whole, one_shot(&source, options), "source: {source:?}");
+            assert_eq!(whole, one_shot(source, options), "source: {source:?}");
         }
-    }
+    });
 }
 
 /// Blocks that stay open over many lines, and runs of blocks that depend on their predecessors,
@@ -598,14 +635,20 @@ fn long_open_blocks(count: usize) -> Vec<String> {
 #[test]
 fn long_open_blocks_are_independent_of_division() {
     let mut random = Random(0x0bad_cafe_f00d_d00d);
+    // The divisions are drawn in order, and then checked on a few threads.
+    let mut cases = Vec::new();
     for options in options() {
         for source in long_open_blocks(24) {
-            let whole = check_divisions(&source, &options, &mut random);
-            if !source.contains("]:") {
-                assert_eq!(whole, one_shot(&source, &options), "source: {source:?}");
-            }
+            let cuts = plan_cuts(&source, &mut random);
+            cases.push((options.clone(), source, cuts));
         }
     }
+    parallel::each(&cases, |(options, source, cuts)| {
+        let whole = check_planned_divisions(source, options, cuts);
+        if !source.contains("]:") {
+            assert_eq!(whole, one_shot(source, options), "source: {source:?}");
+        }
+    });
 }
 
 #[test]

@@ -5,17 +5,22 @@
 //!
 //! Each input is parsed with [`ParseOptions::default`], the syntax `normalize_markdown` reads, or built by hand as a tree. It is then normalized, serialized with the default Markdown options, parsed again with the same options and normalized again. An input fails when either document is not normalized after normalizing (`normalized`), when the HTML of the two documents differs (`html`), when the HTML is the same but the canonical trees of `support::fixture::canonical` differ (`tree`), when serializing the second document gives different Markdown (`unstable`), or when serializing a parsed document returns an error (`error`). A source of the frontmatter corpus also fails as `tree` when its parsed body is not the body it was generated with. A panic is a hard failure whatever the baseline. A hand-built tree that the serializer rejects with an error is skipped and counted as rejected.
 //!
-//! Every corpus is generated from its own fixed seed by a small xorshift generator, so the inputs, and the counts, are the same on every platform, and the first inputs of a larger run are the inputs of a smaller one. At the default size, each corpus's failure count, rejected count and a digest of its sorted failing inputs must equal its line in `tests/roundtrip_fuzz_baseline.txt`, so a fix that hides a new failure in the same corpus still changes the digest. Any difference, up or down, fails the test.
+//! Every corpus is generated from its own fixed seed by a small xorshift generator, so the inputs, and the counts, are the same on every platform, and the first inputs of a larger run are the inputs of a smaller one. At the default size of 1,000 inputs per corpus, which `cargo test` runs, and at the full size of 10,000, which `cargo bake test:fuzz` runs with `FULL_SWEEPS=1` (#201), each corpus's failure count, rejected count and a digest of its sorted failing inputs must equal its line in that size's baseline, `tests/roundtrip_fuzz_baseline.txt` or `tests/roundtrip_fuzz_baseline_full.txt`, so a fix that hides a new failure in the same corpus still changes the digest. Any difference, up or down, fails the test.
 //!
 //! Environment variables:
 //!
-//! - `FUZZ_INPUTS=1000000` sets the inputs per corpus. The baseline is only checked at the default size. Run large sizes in release.
+//! - `FULL_SWEEPS=1` runs the full size, 10,000 inputs per corpus.
+//! - `FUZZ_INPUTS=1000000` sets the inputs per corpus. A baseline is only checked at the default and the full size. Run large sizes in release.
 //! - `FUZZ_OUTPUT=directory` writes `<corpus>.txt`, the sorted, deduplicated failing inputs of each corpus, one Rust string literal per line, and `<corpus>-details.txt`, each failure with its kind, class, output and both HTML renderings or canonical trees. The files are largest for the tree corpora at 1,000,000 inputs: about 45 MB of details and 30 MB of inputs each.
-//! - `FUZZ_BLESS=1` rewrites the baseline from this run and prints what changed. It fails at any other size.
+//! - `FUZZ_BLESS=1` rewrites the baseline of this run's size from it and prints what changed. It fails at any size without a baseline.
 //!
 //! See `context/roundtrip-fuzz.md` for comparing a branch with main.
 
 mod support;
+// The sweep sizes, compiled only into the tests that size sweeps, which `cargo bake test:fuzz` finds
+// by it and runs at their full size.
+#[path = "support/sweep.rs"]
+mod sweep;
 
 use base_markdown::{
     stream::{EventKind, Tag, Text as EventText},
@@ -34,13 +39,34 @@ use support::fixture::{
 use support::linear::{assert_linear, timed, TIMING};
 use support::round_trip::{fail, round_trip, Failure, Outcome};
 
-/// Inputs per corpus when `FUZZ_INPUTS` is not set; the baseline records failures at this size.
-const DEFAULT_INPUTS: usize = 10_000;
+/// Inputs per corpus when `FUZZ_INPUTS` is not set, in `cargo test`; a baseline records the
+/// failures at this size.
+const DEFAULT_INPUTS: usize = 1_000;
 
-const BASELINE_PATH: &str = concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/roundtrip_fuzz_baseline.txt"
-);
+/// Inputs per corpus when `FUZZ_INPUTS` is not set and the sweeps run at their full size, as
+/// `cargo bake test:fuzz` runs them (`sweep`); a baseline records the failures at this
+/// size too.
+const FULL_INPUTS: usize = 10_000;
+
+/// The baselines, each with the inputs per corpus it records.
+const BASELINES: [(usize, &str, &str); 2] = [
+    (
+        DEFAULT_INPUTS,
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/roundtrip_fuzz_baseline.txt"
+        ),
+        "FUZZ_BLESS=1 cargo test --test roundtrip_fuzz round_trip_fuzz",
+    ),
+    (
+        FULL_INPUTS,
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/roundtrip_fuzz_baseline_full.txt"
+        ),
+        "FUZZ_BLESS=1 FULL_SWEEPS=1 cargo test --test roundtrip_fuzz round_trip_fuzz",
+    ),
+];
 
 /// Text values in hand-built trees, which the serializer must escape or encode.
 const TREE_TEXT: &[&str] = &[
@@ -614,13 +640,12 @@ fn change(now: usize, before: usize) -> String {
     }
 }
 
-const BLESS: &str = "FUZZ_BLESS=1 cargo test --test roundtrip_fuzz round_trip_fuzz";
-
 #[test]
 fn round_trip_fuzz() {
     // The fuzz threads would load the machine while a scaling test times.
     let _timing = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
-    let count = environment("FUZZ_INPUTS").map_or(DEFAULT_INPUTS, |value| {
+    let sized = sweep::size(DEFAULT_INPUTS, FULL_INPUTS);
+    let count = environment("FUZZ_INPUTS").map_or(sized, |value| {
         value
             .parse()
             .unwrap_or_else(|_| panic!("FUZZ_INPUTS={:?} is not a count", value))
@@ -633,23 +658,21 @@ fn round_trip_fuzz() {
             other
         ),
     };
+    // The baseline of this run's size, if it has one.
+    let baseline_of = BASELINES.iter().find(|(inputs, _, _)| *inputs == count);
     assert!(
-        !bless || count == DEFAULT_INPUTS,
-        "FUZZ_BLESS=1 rewrites the baseline only at the default size of {} inputs, not FUZZ_INPUTS={}",
+        !bless || baseline_of.is_some(),
+        "FUZZ_BLESS=1 rewrites a baseline only at the default size of {} inputs or the full size of {}, not FUZZ_INPUTS={}",
         DEFAULT_INPUTS,
+        FULL_INPUTS,
         count
     );
     let output = environment("FUZZ_OUTPUT");
     let record = output.is_some();
-    let tallies: Vec<Tally> = std::thread::scope(|scope| {
-        let handles: Vec<_> = CORPORA
-            .iter()
-            .map(|corpus| scope.spawn(move || run(corpus, count / corpus.share, record)))
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| handle.join().unwrap())
-            .collect()
+    // The corpora run on a few threads, as `cargo test` runs other tests beside this one.
+    let tallies: Vec<Tally> = support::parallel::map(CORPORA.len(), |index| {
+        let corpus = &CORPORA[index];
+        run(corpus, count / corpus.share, record)
     });
 
     let mut report = format!(
@@ -714,12 +737,14 @@ fn round_trip_fuzz() {
         .collect();
     assert!(panics.is_empty(), "inputs panicked: {:#?}", panics);
 
-    if count != DEFAULT_INPUTS {
-        println!("The baseline is checked only at the default size of {DEFAULT_INPUTS} inputs.");
+    let Some(&(_, path, bless_command)) = baseline_of else {
+        println!(
+            "A baseline is checked only at the default size of {DEFAULT_INPUTS} inputs and the full size of {FULL_INPUTS}."
+        );
         return;
-    }
-    let baseline = std::fs::read_to_string(BASELINE_PATH)
-        .map_err(|error| format!("cannot read {BASELINE_PATH}: {error}"))
+    };
+    let baseline = std::fs::read_to_string(path)
+        .map_err(|error| format!("cannot read {path}: {error}"))
         .and_then(|text| parse_baseline(&text));
     // Blessing replaces a baseline that cannot be read; checking needs one.
     let baseline = match baseline {
@@ -760,7 +785,7 @@ fn round_trip_fuzz() {
     }
 
     if bless {
-        let mut text = format!("# Round-trip fuzz results per corpus at {DEFAULT_INPUTS} inputs, checked exactly by tests/roundtrip_fuzz.rs: <corpus> <failures> <rejected> <digest of the sorted failing inputs>. Rewrite with {BLESS}.\n");
+        let mut text = format!("# Round-trip fuzz results per corpus at {count} inputs, checked exactly by tests/roundtrip_fuzz.rs: <corpus> <failures> <rejected> <digest of the sorted failing inputs>. Rewrite with {bless_command}.\n");
         for (corpus, tally) in CORPORA.iter().zip(&tallies) {
             let now = Expected::of(tally);
             writeln!(
@@ -770,32 +795,38 @@ fn round_trip_fuzz() {
             )
             .unwrap();
         }
-        std::fs::write(BASELINE_PATH, text)
-            .unwrap_or_else(|error| panic!("cannot write {}: {}", BASELINE_PATH, error));
+        std::fs::write(path, text)
+            .unwrap_or_else(|error| panic!("cannot write {}: {}", path, error));
         if changes.is_empty() {
             println!("The baseline is unchanged.");
         } else {
-            println!("Rewrote {BASELINE_PATH}:\n{}", changes.join("\n"));
+            println!("Rewrote {path}:\n{}", changes.join("\n"));
         }
         return;
     }
     assert!(
         changes.is_empty(),
-        "the round-trip results differ from tests/roundtrip_fuzz_baseline.txt:\n{}\nRun with FUZZ_OUTPUT=directory to list the failing inputs, and compare with main as in context/roundtrip-fuzz.md. If the change is intended, rewrite the baseline with `{}` and commit it.",
+        "the round-trip results differ from {}:\n{}\nRun with FUZZ_OUTPUT=directory to list the failing inputs, and compare with main as in context/roundtrip-fuzz.md. If the change is intended, rewrite the baseline with `{}` and commit it.",
+        path,
         changes.join("\n"),
-        BLESS
+        bless_command
     );
 }
 
 #[test]
 fn baseline_lists_every_corpus() {
-    let baseline = parse_baseline(include_str!("roundtrip_fuzz_baseline.txt")).unwrap();
     let mut names: Vec<_> = CORPORA.iter().map(|corpus| corpus.name).collect();
     names.sort_unstable();
-    assert_eq!(
-        baseline.keys().map(String::as_str).collect::<Vec<_>>(),
-        names
-    );
+    for text in [
+        include_str!("roundtrip_fuzz_baseline.txt"),
+        include_str!("roundtrip_fuzz_baseline_full.txt"),
+    ] {
+        let baseline = parse_baseline(text).unwrap();
+        assert_eq!(
+            baseline.keys().map(String::as_str).collect::<Vec<_>>(),
+            names
+        );
+    }
 }
 
 #[test]

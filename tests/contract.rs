@@ -4,6 +4,10 @@
 //! The clauses of `context/normalize-serialize.md`, the `base_markdown::contract` module, one or more tests each, named `clause_<section>_<clause>_…`. The known gaps of section 8 have ignored repros, named after their issue, with the issue in the reason.
 
 mod support;
+// The sweep sizes, compiled only into the tests that size sweeps, which `cargo bake test:fuzz` finds
+// by it and runs at their full size.
+#[path = "support/sweep.rs"]
+mod sweep;
 
 use base_markdown::{
     markdown::to_markdown_node,
@@ -14,12 +18,14 @@ use base_markdown::{
     ParseOptions, ReferenceKind,
 };
 use regex::Regex;
+use std::sync::LazyLock;
 use support::corpus::{self, Random};
 use support::fixture::canonical;
 use support::linear::{assert_linear, timed};
+use support::parallel;
 use support::round_trip::{self, round_trip, unwrapped, Failure, Outcome};
 
-/// How many inputs each corpus test takes from each corpus; the fuzz in `roundtrip_fuzz.rs` takes many more.
+/// How many inputs each corpus test takes from each corpus, and the sweeps of `INPUTS` where they run at their full size; the fuzz in `roundtrip_fuzz.rs` takes many more.
 const SAMPLES: usize = 3000;
 
 type Generator = fn(&mut Random) -> String;
@@ -34,14 +40,62 @@ const CORPORA: [(&str, u64, Generator); 7] = [
     ("html blocks", 7, corpus::html_blocks),
 ];
 
-/// Each input of each corpus.
-fn each_input(mut check: impl FnMut(&str, &str)) {
+/// The inputs the sweeps share: of each corpus, with its name, generated once, in order, the first
+/// 1,000 samples, or `SAMPLES` where the sweeps run at their full size, as `cargo bake test:fuzz`
+/// runs them (#201).
+static INPUTS: LazyLock<Vec<(&str, String)>> =
+    LazyLock::new(|| inputs(sweep::size(1_000, SAMPLES)));
+
+/// The first `samples` inputs of each corpus, with its name, in order.
+fn inputs(samples: usize) -> Vec<(&'static str, String)> {
+    let mut inputs = Vec::with_capacity(CORPORA.len() * samples);
     for (name, seed, generate) in CORPORA {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        for _ in 0..SAMPLES {
-            check(name, &generate(&mut random));
-        }
+        inputs.extend((0..samples).map(|_| (name, generate(&mut random))));
     }
+    inputs
+}
+
+/// Each of `INPUTS` parsed with the default options and normalized, which the sweeps that start
+/// from that share (`normalized_input`), or the message of the panic that parsing or normalizing
+/// it raised. A panic is caught per input, so that it does not poison the whole fixture, and each
+/// sweep that reaches the input fails with it.
+static NORMALIZED: LazyLock<Vec<Result<Document<&str>, String>>> = LazyLock::new(|| {
+    parallel::map(INPUTS.len(), |index| {
+        std::panic::catch_unwind(|| normalized(&INPUTS[index].1)).map_err(|payload| {
+            payload
+                .downcast_ref::<&str>()
+                .map(|message| (*message).to_owned())
+                .or_else(|| payload.downcast_ref::<String>().cloned())
+                .unwrap_or_default()
+        })
+    })
+});
+
+/// Input `index` of `INPUTS`, normalized (`NORMALIZED`), or a panic that names the input where
+/// parsing or normalizing it panicked.
+fn normalized_input(index: usize) -> &'static Document<&'static str> {
+    NORMALIZED[index].as_ref().unwrap_or_else(|message| {
+        let (name, source) = &INPUTS[index];
+        panic!(
+            "{} {:?}: parsing and normalizing panicked: {}",
+            name, source, message
+        )
+    })
+}
+
+/// `check` applied to each of `INPUTS`, with its corpus's name, its source and its index in
+/// `INPUTS` and `normalized_input`, on a few threads, and what each gives, in order.
+fn each_input_map<T: Send>(check: impl Fn(&str, &str, usize) -> T + Sync) -> Vec<T> {
+    parallel::map(INPUTS.len(), |index| {
+        let (name, source) = &INPUTS[index];
+        check(name, source, index)
+    })
+}
+
+/// `check` applied to each of `INPUTS`, with its corpus's name and its source (`each_input_map`).
+fn each_input(check: impl Fn(&str, &str) + Sync) {
+    each_input_map(|name, source, _| check(name, source));
 }
 
 fn parse(source: &str) -> Document<&str> {
@@ -947,6 +1001,8 @@ fn clause_1_2_parsed_values_are_valid() {
         .ok()
         .and_then(|value| value.parse().ok())
         .unwrap_or(SAMPLES);
+    // The samples and their random options are drawn in order, and then checked on a few threads.
+    let mut cases = Vec::new();
     for (name, seed, generate) in CORPORA {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         for _ in 0..samples {
@@ -955,8 +1011,21 @@ fn clause_1_2_parsed_values_are_valid() {
             if random.below(8) == 0 {
                 source.insert_str(0, random.pick(&["---\na: b\n---\n", "+++\nx = 1\n+++\n\n"]));
             }
+            let random_options = [random.parse_options(), random.parse_options()];
+            cases.push((name, source, random_options));
+        }
+    }
+    // Each sample is parsed under every option, in one of its four variants in turn, or in all of
+    // them where the sweeps run at their full size, as `cargo bake test:fuzz` runs them (#201): a
+    // variant only changes line endings or inserts NUL, whatever the sample holds, and each
+    // corpus, variant and option meets about 750 times.
+    let every_variant = sweep::full();
+    let indexed: Vec<_> = cases.iter().enumerate().collect();
+    parallel::each(&indexed, |&(index, (name, source, random_options))| {
+        let source = source.clone();
+        {
             let mut options = options.to_vec();
-            options.extend([random.parse_options(), random.parse_options()]);
+            options.extend(random_options.iter().cloned());
             // NUL after each `<`, `` ` ``, `[` and space reaches HTML, code, labels and text.
             let mut nul = String::with_capacity(source.len() * 2);
             for character in source.chars() {
@@ -971,7 +1040,12 @@ fn clause_1_2_parsed_values_are_valid() {
                 nul,
                 source,
             ];
-            for source in &variants {
+            let variants = if every_variant {
+                &variants[..]
+            } else {
+                &variants[index % variants.len()..][..1]
+            };
+            for source in variants {
                 for options in &options {
                     let document =
                         Document::parse(source.as_str(), options).unwrap_or_else(|error| {
@@ -986,7 +1060,7 @@ fn clause_1_2_parsed_values_are_valid() {
                 }
             }
         }
-    }
+    });
 }
 
 #[test]
@@ -1712,8 +1786,8 @@ fn clause_3_1_normalize_is_linear() {
 
 #[test]
 fn clause_3_2_normalize_is_idempotent() {
-    each_input(|name, source| {
-        let mut document = normalized(source);
+    each_input_map(|name, source, index| {
+        let mut document = normalized_input(index).clone();
         assert!(document.is_normalized(), "{} {:?}", name, source);
         let once = snapshot(&document);
         document.normalize();
@@ -1760,8 +1834,13 @@ fn random_edit(document: &mut Document<&str>, random: &mut Random) {
 
 #[test]
 fn clause_3_2_normalize_is_idempotent_after_edits() {
-    let mut random = Random(0x5EED_5EED);
-    each_input(|name, source| {
+    // Each input's edits draw on a generator of their own, seeded by the input's corpus and its
+    // place in it, so that each input gets the same edits whatever the number of samples.
+    let samples = INPUTS.len() / CORPORA.len();
+    each_input_map(|name, source, index| {
+        let (corpus, place) = (index / samples, index % samples);
+        let seed = (corpus as u64) << 32 | place as u64;
+        let mut random = Random((0x5EED_5EED ^ seed).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut document = parse(source);
         for _ in 0..4 {
             random_edit(&mut document, &mut random);
@@ -1940,8 +2019,8 @@ fn clause_3_3_a_dash_rule_fails_nothing_a_star_rule_writes() {
         rule: '-',
         ..MarkdownOptions::default()
     };
-    each_input(|name, source| {
-        let document = normalized(source);
+    each_input_map(|name, source, index| {
+        let document = normalized_input(index).clone();
         if !matches!(
             round_trip(document.clone(), &MarkdownOptions::default(), false),
             Outcome::Pass
@@ -2110,7 +2189,7 @@ fn clause_3_3_unwrap_writes_soft_breaks_and_line_endings_in_text_as_spaces() {
         generated.extend((0..SAMPLES / 3).map(|_| generate(&mut random)));
     }
     sources.extend(generated.iter().map(String::as_str));
-    for source in sources {
+    parallel::each(&sources, |&source| {
         let document = normalized(source);
         let expected = unwrapped(&document);
         let output = to_markdown_with_options(&document, &options).unwrap();
@@ -2131,7 +2210,7 @@ fn clause_3_3_unwrap_writes_soft_breaks_and_line_endings_in_text_as_spaces() {
         );
         let again = to_markdown_with_options(&read, &options).unwrap();
         assert_eq!(again, output, "{:?}", source);
-    }
+    });
 }
 
 /// A space or tab after a line ending is written as a character reference, so what follows it does not start a line, whether the two are one text or, as an unwrapped soft break leaves them, several, which read back as one (#237).
@@ -3084,8 +3163,12 @@ fn assert_html_but_for_exceptions(expected: &str, after: &str, context: &str) {
 
 #[test]
 fn clause_3_4_copy_removal_keeps_html_but_for_four_exceptions() {
-    let mut checked = [0, 0];
-    each_input(|name, source| {
+    // For each input with a copy, whether a removed copy held a footnote call. Of the first 1,000
+    // samples of each corpus, which the other sweeps take, one input has a removed copy that holds
+    // a call, so this takes all 3,000, which is quick.
+    let inputs = inputs(SAMPLES);
+    let found = parallel::map(inputs.len(), |index| {
+        let (name, source) = (inputs[index].0, inputs[index].1.as_str());
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         let before = html(&document);
         let parsed = document.clone();
@@ -3108,17 +3191,21 @@ fn clause_3_4_copy_removal_keeps_html_but_for_four_exceptions() {
         document.normalize();
         if all(&document, is_definition).len() == definitions || before.contains("/><br />") {
             // No copy; a task item starting with a hard break is #199.
-            return;
+            return None;
         }
         let attached: Vec<NodeId> = document.descendants(document.root()).collect();
         let footnotes = calling.iter().any(|id| !attached.contains(id));
-        checked[usize::from(footnotes)] += 1;
         assert_html_but_for_exceptions(
             &html(&with_list_exceptions(&parsed, &document)),
             &html(&document),
             &format!("{} {:?}", name, source),
         );
+        Some(footnotes)
     });
+    let mut checked = [0, 0];
+    for &footnotes in found.iter().flatten() {
+        checked[usize::from(footnotes)] += 1;
+    }
     assert!(checked[0] > 0 && checked[1] > 0, "{:?}", checked);
 }
 
@@ -3446,14 +3533,19 @@ fn clause_3_3_tight_items_round_trip_random_blocks() {
         },
     ];
     let mut random = Random(0x7167_4752);
-    for _ in 0..SAMPLES {
-        let blocks: Vec<&str> = (0..1 + random.below(4))
-            .map(|_| TIGHT_ITEM_BLOCKS[random.below(TIGHT_ITEM_BLOCKS.len())])
-            .collect();
-        let context = TIGHT_LISTS[random.below(TIGHT_LISTS.len())];
-        let options = &options[random.below(options.len())];
-        assert_tight_item_settles(context, &blocks, options);
-    }
+    // The cases are drawn in order, and then checked on a few threads.
+    let cases: Vec<(Vec<&str>, &str, usize)> = (0..SAMPLES)
+        .map(|_| {
+            let blocks: Vec<&str> = (0..1 + random.below(4))
+                .map(|_| TIGHT_ITEM_BLOCKS[random.below(TIGHT_ITEM_BLOCKS.len())])
+                .collect();
+            let context = TIGHT_LISTS[random.below(TIGHT_LISTS.len())];
+            (blocks, context, random.below(options.len()))
+        })
+        .collect();
+    parallel::each(&cases, |(blocks, context, option)| {
+        assert_tight_item_settles(context, blocks, &options[*option]);
+    });
 }
 
 #[test]
@@ -3713,9 +3805,9 @@ fn clause_4_2_a_deserialized_document_is_not_settled() {
 
 #[test]
 fn clause_5_1_output_is_lf_terminated_and_deterministic() {
-    each_input(|name, source| {
-        let document = normalized(source);
-        let output = to_markdown(&document).unwrap();
+    each_input_map(|name, source, index| {
+        let document = normalized_input(index);
+        let output = to_markdown(document).unwrap();
         assert!(!output.contains('\r'), "{} {:?}", name, source);
         // A parsed root holds blocks.
         assert!(
@@ -3724,7 +3816,7 @@ fn clause_5_1_output_is_lf_terminated_and_deterministic() {
             name,
             source
         );
-        assert_eq!(to_markdown(&document).unwrap(), output);
+        assert_eq!(to_markdown(document).unwrap(), output);
     });
 }
 
@@ -3863,11 +3955,10 @@ fn clause_5_5_normalize_markdown_is_parse_normalize_unwrap() {
         line_wrapping: LineWrapping::Unwrap,
         ..MarkdownOptions::default()
     };
-    each_input(|name, source| {
-        let document = normalized(source);
+    each_input_map(|name, source, index| {
         assert_eq!(
             normalize_markdown(source).unwrap(),
-            to_markdown_with_options(&document, &options).unwrap(),
+            to_markdown_with_options(normalized_input(index), &options).unwrap(),
             "{} {:?}",
             name,
             source

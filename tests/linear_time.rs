@@ -380,29 +380,34 @@ fn rows_narrower_than_their_head_hold_only_their_cells() {
     // did, gave 47 events and 24 nodes per byte at width 91, and the writer wrote 70 bytes for
     // each byte of the source (#342).
     let options = ParseOptions::default();
-    for width in [2, 16, 64, 91, 128, 512, 4096] {
-        for source in narrow_tables(width) {
-            let events = EventParser::new(&source, &options).count();
-            let mut document = parse(&source);
-            let nodes = document.descendants(document.root()).count();
-            document.normalize();
-            let written = to_markdown(&document).unwrap().len();
-            let normalized = normalize_markdown(&source).unwrap().len();
-            assert!(
-                events <= 4 * source.len()
-                    && nodes <= 3 * source.len()
-                    && written <= 4 * source.len()
-                    && normalized <= 4 * source.len(),
-                "width {}: {} bytes, {} events, {} nodes, {} written, {} normalized",
-                width,
-                source.len(),
-                events,
-                nodes,
-                written,
-                normalized
-            );
-        }
-    }
+    let cases: Vec<_> = [2, 16, 64, 91, 128, 512, 4096]
+        .iter()
+        .copied()
+        .flat_map(|width| {
+            IntoIterator::into_iter(narrow_tables(width)).map(move |source| (width, source))
+        })
+        .collect();
+    support::parallel::each(&cases, |(width, source)| {
+        let events = EventParser::new(source, &options).count();
+        let mut document = parse(source);
+        let nodes = document.descendants(document.root()).count();
+        document.normalize();
+        let written = to_markdown(&document).unwrap().len();
+        let normalized = normalize_markdown(source).unwrap().len();
+        assert!(
+            events <= 4 * source.len()
+                && nodes <= 3 * source.len()
+                && written <= 4 * source.len()
+                && normalized <= 4 * source.len(),
+            "width {}: {} bytes, {} events, {} nodes, {} written, {} normalized",
+            width,
+            source.len(),
+            events,
+            nodes,
+            written,
+            normalized
+        );
+    });
 }
 
 #[test]

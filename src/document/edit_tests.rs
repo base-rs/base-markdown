@@ -225,7 +225,9 @@ fn random_edits(seeds: u64, inside: bool) {
     let node = |random: &mut Random, document: &Document, detached: &[NodeId]| {
         node(random, document, detached, inside)
     };
-    for seed in 1..=seeds {
+    // Each seed draws its own edits, so the seeds are taken on a few threads.
+    crate::test_parallel::map(usize::try_from(seeds).unwrap(), |index| {
+        let seed = index as u64 + 1;
         let mut random = Random(seed * 0x9E37_79B9);
         let mut document = parse(random.pick(SOURCES));
         assert_linked(&document, "parsed");
@@ -312,7 +314,7 @@ fn random_edits(seeds: u64, inside: bool) {
                 assert_linked(&read, &alloc::format!("seed {seed}, deserialized"));
             }
         }
-    }
+    });
 }
 
 // Taking a detached tree apart, one node at a time in a random order, renumbers each node only

@@ -6,4 +6,5 @@
 pub mod corpus;
 pub mod fixture;
 pub mod linear;
+pub mod parallel;
 pub mod round_trip;

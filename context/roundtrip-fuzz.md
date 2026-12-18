@@ -34,21 +34,25 @@ Each corpus has its own seed and a small xorshift generator, the HTML corpora th
 
 ## Baseline
 
-At the default size of 10,000 inputs per corpus, `tests/roundtrip_fuzz_baseline.txt` records each corpus's failures, rejected trees and a 64-bit FNV-1a digest of its sorted failing inputs, the lines of `<corpus>.txt`. The test fails on any difference, up or down, and prints the change in each count, so a fix cannot hide a new failure in the same corpus. When a change is intended, rewrite the baseline with `FUZZ_BLESS=1`, which prints what changed, and commit it with the change: the diff shows the new counts in review.
+`cargo test` runs 1,000 inputs per corpus, and `cargo bake test:fuzz`, which sets `FULL_SWEEPS=1`, runs the full size of 10,000 in a CI job of its own that pull requests and the merge queue require. At each size a baseline, `tests/roundtrip_fuzz_baseline.txt` at 1,000 and `tests/roundtrip_fuzz_baseline_full.txt` at 10,000, records each corpus's failures, rejected trees and a 64-bit FNV-1a digest of its sorted failing inputs, the lines of `<corpus>.txt`. The test fails on any difference, up or down, and prints the change in each count, so a fix cannot hide a new failure in the same corpus. When a change is intended, rewrite both baselines with `FUZZ_BLESS=1`, with and without `FULL_SWEEPS=1`, which prints what changed, and commit them with the change: the diff shows the new counts in review.
 
 The report also buckets failures by known issue, using simple rules on the input, the output and both HTML renderings. The buckets are approximate: use them to see what moved, and the failing inputs to see why.
 
 ## Usage
 
 ```sh
-# The CI size, with the report.
+# The default size, with the report.
 cargo test --test roundtrip_fuzz -- --nocapture
+
+# The full size, as CI runs it with the other full-size sweeps (`cargo bake test:fuzz`).
+FULL_SWEEPS=1 cargo test --test roundtrip_fuzz -- --nocapture
 
 # A larger run, in release.
 FUZZ_INPUTS=1000000 cargo test --release --test roundtrip_fuzz round_trip_fuzz -- --nocapture
 
-# Rewrite the baseline after an intended change; only at the default size.
+# Rewrite the baselines after an intended change; only at the default and the full size.
 FUZZ_BLESS=1 cargo test --test roundtrip_fuzz round_trip_fuzz
+FUZZ_BLESS=1 FULL_SWEEPS=1 cargo test --test roundtrip_fuzz round_trip_fuzz
 ```
 
 `FUZZ_OUTPUT=directory` writes, for each corpus, `<corpus>.txt`, its sorted and deduplicated failing inputs as one Rust string literal per line, and `<corpus>-details.txt`, each failure with its kind, bucket, output and both HTML renderings, separated by tabs. The files are largest for the tree corpora, about 350 KB of details and 240 KB of inputs each at 200,000 inputs.

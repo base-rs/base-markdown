@@ -930,7 +930,7 @@ mod tests {
 
     #[test]
     fn borrowed_context_preserves_matches_across_every_split() {
-        for value in [
+        let splits = [
             "",
             "ordinary é α 世界",
             "\r\n \t12. next",
@@ -948,92 +948,101 @@ mod tests {
             "\n\n\n\n-\n-\n\n1.\n2.",
             // References that the parser decodes, and `&` that starts none.
             "&amp;&#10;&#x1F600;&a=b&copy&AElig;&#;&amp",
-        ] {
+        ]
+        .iter()
+        .flat_map(|&value| {
             let boundaries: Vec<_> = (0..=value.len())
                 .filter(|&at| value.is_char_boundary(at))
                 .collect();
-            for &start in &boundaries {
-                for &end in boundaries.iter().filter(|&&end| end >= start) {
-                    let context = Context([
-                        b"",
-                        &value.as_bytes()[..start],
-                        &value.as_bytes()[start..end],
-                        &value.as_bytes()[end..],
-                    ]);
-                    for rule in RULES {
-                        for mode in Mode::ALL {
-                            let expected: Vec<_> = rule
-                                .matches(Context([b"", b"", value.as_bytes(), b""]), mode)
-                                .collect();
-                            let actual: Vec<_> = rule.matches(context, mode).collect();
-                            assert_eq!(actual, expected, "{value:?}, {start}..{end}");
-                        }
-                    }
-                    for scope in [
-                        Phrasing,
-                        Label,
-                        DestinationRaw,
-                        HeadingAtx,
-                        CodeFencedInfoGraveAccent,
-                    ] {
-                        let mut actual = Vec::new();
-                        collect(
-                            ["", &value[..start]],
-                            &value[start..end],
-                            &value[end..],
-                            &[scope],
-                            &mut actual,
-                        );
-                        let mut expected = Vec::new();
-                        let mode = Mode::of(bit(scope));
-                        for rule in RULES.iter().filter(|rule| rule.active(bit(scope))) {
-                            for (_, position) in rule.matches(context, mode) {
-                                if position >= start.saturating_sub(1) && position < end {
-                                    expected.push((
-                                        position,
-                                        !matches!(rule.before, Before::Any),
-                                        !matches!(
-                                            rule.after,
-                                            After::Any
-                                                | After::Closing
-                                                | After::End
-                                                | After::Reference
-                                        ),
-                                    ));
-                                }
-                            }
-                        }
-                        // Where no input byte has a rule, the match before the input that
-                        // would be judged is not applied, so none is collected.
-                        if !value[start..end]
-                            .bytes()
-                            .any(|byte| RULES.iter().any(|rule| rule.byte == byte))
-                        {
-                            expected.clear();
-                        }
-                        // A match at the byte before the input is collected where the input
-                        // holds that byte, whose matches it can change, or starts with `_`,
-                        // which is judged against it.
-                        if let Some(previous) = start.checked_sub(1) {
-                            let byte = value.as_bytes()[previous];
-                            if !value[start..end].bytes().any(|other| other == byte)
-                                && !value[start..end].starts_with('_')
-                            {
-                                expected.retain(|&(position, ..)| position != previous);
-                            }
-                        }
-                        let mut actual: Vec<_> = actual
-                            .into_iter()
-                            .map(|(at, flags)| (at, flags.before, flags.after))
-                            .collect();
-                        // Rules are visited by byte, which matches in no particular order.
-                        actual.sort_unstable();
-                        expected.sort_unstable();
-                        assert_eq!(actual, expected, "{value:?}, {start}..{end}");
-                    }
+            let splits: Vec<_> = boundaries
+                .iter()
+                .flat_map(|&start| {
+                    boundaries
+                        .iter()
+                        .filter(move |&&end| end >= start)
+                        .map(move |&end| (value, start, end))
+                })
+                .collect();
+            splits
+        })
+        .collect::<Vec<_>>();
+        // Each split is checked on its own, on a few threads.
+        crate::test_parallel::each(&splits, |&(value, start, end)| {
+            let context = Context([
+                b"",
+                &value.as_bytes()[..start],
+                &value.as_bytes()[start..end],
+                &value.as_bytes()[end..],
+            ]);
+            for rule in RULES {
+                for mode in Mode::ALL {
+                    let expected: Vec<_> = rule
+                        .matches(Context([b"", b"", value.as_bytes(), b""]), mode)
+                        .collect();
+                    let actual: Vec<_> = rule.matches(context, mode).collect();
+                    assert_eq!(actual, expected, "{value:?}, {start}..{end}");
                 }
             }
-        }
+            for scope in [
+                Phrasing,
+                Label,
+                DestinationRaw,
+                HeadingAtx,
+                CodeFencedInfoGraveAccent,
+            ] {
+                let mut actual = Vec::new();
+                collect(
+                    ["", &value[..start]],
+                    &value[start..end],
+                    &value[end..],
+                    &[scope],
+                    &mut actual,
+                );
+                let mut expected = Vec::new();
+                let mode = Mode::of(bit(scope));
+                for rule in RULES.iter().filter(|rule| rule.active(bit(scope))) {
+                    for (_, position) in rule.matches(context, mode) {
+                        if position >= start.saturating_sub(1) && position < end {
+                            expected.push((
+                                position,
+                                !matches!(rule.before, Before::Any),
+                                !matches!(
+                                    rule.after,
+                                    After::Any | After::Closing | After::End | After::Reference
+                                ),
+                            ));
+                        }
+                    }
+                }
+                // Where no input byte has a rule, the match before the input that
+                // would be judged is not applied, so none is collected.
+                if !value[start..end]
+                    .bytes()
+                    .any(|byte| RULES.iter().any(|rule| rule.byte == byte))
+                {
+                    expected.clear();
+                }
+                // A match at the byte before the input is collected where the input
+                // holds that byte, whose matches it can change, or starts with `_`,
+                // which is judged against it.
+                if let Some(previous) = start.checked_sub(1) {
+                    let byte = value.as_bytes()[previous];
+                    if !value[start..end].bytes().any(|other| other == byte)
+                        && !value[start..end].starts_with('_')
+                    {
+                        expected.retain(|&(position, ..)| position != previous);
+                    }
+                }
+                let mut actual: Vec<_> = actual
+                    .into_iter()
+                    .map(|(at, flags)| (at, flags.before, flags.after))
+                    .collect();
+                // Rules are visited by byte, which matches in no particular order.
+                actual.sort_unstable();
+                expected.sort_unstable();
+                assert_eq!(actual, expected, "{value:?}, {start}..{end}");
+            }
+        });
     }
 
     #[test]
@@ -1044,10 +1053,12 @@ mod tests {
         ];
         // A regular expression consumes what follows, so `After::Closing` is checked at each byte.
         let closing = regex::Regex::new("\\A(?:\n|\r\n?)\\z").unwrap();
-        for (rule, mode) in RULES
+        // Each rule and mode is checked on its own, on a few threads.
+        let cases: Vec<_> = RULES
             .iter()
             .flat_map(|rule| Mode::ALL.map(|mode| (rule, mode)))
-        {
+            .collect();
+        crate::test_parallel::each(&cases, |&(rule, mode)| {
             let before = match rule.before {
                 Before::Any => "",
                 Before::Previous(b'\n') => "(\\n)",
@@ -1176,6 +1187,6 @@ mod tests {
                     }
                 }
             }
-        }
+        });
     }
 }

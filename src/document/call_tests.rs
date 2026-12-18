@@ -148,7 +148,9 @@ fn insert_source(random: &mut Random, document: &Document) -> Document {
 
 #[test]
 fn random_edits_keep_the_calls_counted() {
-    for seed in 1..=400 {
+    // Each seed draws its own edits, so the seeds are taken on a few threads.
+    crate::test_parallel::map(400, |index| {
+        let seed = index as u64 + 1;
         let mut random = Random(seed * 0x9E37_79B9);
         let mut document = parse(random.pick(SOURCES));
         assert_counted(&document, "parsed");
@@ -248,5 +250,5 @@ fn random_edits_keep_the_calls_counted() {
                 assert_counted(&read, &alloc::format!("seed {seed}, deserialized"));
             }
         }
-    }
+    });
 }

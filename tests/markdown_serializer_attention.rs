@@ -1118,9 +1118,10 @@ fn nested_attention_edges() {
     let name = |strong_kind: bool| if strong_kind { "strong" } else { "emphasis" };
     // An empty neighbour is the edge of the block.
     let neighbours = [".", "~", "a", " ", ""];
-    let mut failures = Vec::new();
-    let mut encoded = 0;
-    for options in [markers('*', '*'), markers('_', '_')] {
+    // The cases, in order, checked on a few threads.
+    let all_options = [markers('*', '*'), markers('_', '_')];
+    let mut cases = Vec::new();
+    for options in &all_options {
         for outer in [false, true] {
             for inner in [false, true] {
                 for edge in ["opening", "closing", "both"] {
@@ -1132,37 +1133,9 @@ fn nested_attention_edges() {
                             }
                             for before in neighbours {
                                 for after in neighbours {
-                                    let nested = attention(inner, vec![text(content)]);
-                                    let children = match edge {
-                                        "opening" => vec![nested, text(middle)],
-                                        "closing" => vec![text(middle), nested],
-                                        _ => vec![nested],
-                                    };
-                                    let mut phrasing = Vec::new();
-                                    if !before.is_empty() {
-                                        phrasing.push(text(before));
-                                    }
-                                    phrasing.push(attention(outer, children));
-                                    if !after.is_empty() {
-                                        phrasing.push(text(after));
-                                    }
-                                    let (markdown, same) = exact(phrasing, &options);
-                                    if same {
-                                        continue;
-                                    }
-                                    // A character reference next to a sequence can keep it from flanking, which is not checked again (#101).
-                                    if [";*", ";_", "*&", "_&"]
-                                        .iter()
-                                        .any(|pair| markdown.contains(pair))
-                                    {
-                                        encoded += 1;
-                                        continue;
-                                    }
-                                    failures.push(format!(
-                                        "{} in {} at the {edge} edge, with {content:?} inside, {middle:?} between, {before:?} before and {after:?} after, with `{}`: {markdown:?}",
-                                        name(inner),
-                                        name(outer),
-                                        options.emphasis,
+                                    cases.push((
+                                        options, outer, inner, edge, *content, middle, before,
+                                        after,
                                     ));
                                 }
                             }
@@ -1172,6 +1145,52 @@ fn nested_attention_edges() {
             }
         }
     }
+    // For each case that does not round-trip, whether a character reference keeps a sequence
+    // from flanking, or what fails.
+    let results = support::parallel::map(cases.len(), |index| {
+        let (options, outer, inner, edge, content, middle, before, after) = cases[index];
+        let nested = attention(inner, vec![text(content)]);
+        let children = match edge {
+            "opening" => vec![nested, text(middle)],
+            "closing" => vec![text(middle), nested],
+            _ => vec![nested],
+        };
+        let mut phrasing = Vec::new();
+        if !before.is_empty() {
+            phrasing.push(text(before));
+        }
+        phrasing.push(attention(outer, children));
+        if !after.is_empty() {
+            phrasing.push(text(after));
+        }
+        let (markdown, same) = exact(phrasing, options);
+        if same {
+            return None;
+        }
+        // A character reference next to a sequence can keep it from flanking, which is not checked again (#101).
+        if [";*", ";_", "*&", "_&"]
+            .iter()
+            .any(|pair| markdown.contains(pair))
+        {
+            return Some(Err(()));
+        }
+        Some(Ok(format!(
+            "{} in {} at the {edge} edge, with {content:?} inside, {middle:?} between, {before:?} before and {after:?} after, with `{}`: {markdown:?}",
+            name(inner),
+            name(outer),
+            options.emphasis,
+        )))
+    });
+    let encoded = results
+        .iter()
+        .flatten()
+        .filter(|result| result.is_err())
+        .count();
+    let failures: Vec<String> = results
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .collect();
     assert!(
         failures.is_empty(),
         "{} cases do not round-trip:\n{}",

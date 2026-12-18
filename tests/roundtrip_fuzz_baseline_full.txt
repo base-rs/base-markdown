@@ -1,0 +1,13 @@
+# Round-trip fuzz results per corpus at 10000 inputs, checked exactly by tests/roundtrip_fuzz.rs: <corpus> <failures> <rejected> <digest of the sorted failing inputs>. Rewrite with FUZZ_BLESS=1 FULL_SWEEPS=1 cargo test --test roundtrip_fuzz round_trip_fuzz.
+realistic 0 0 cbf29ce484222325
+soup 0 0 cbf29ce484222325
+edge 0 0 cbf29ce484222325
+strike 0 0 cbf29ce484222325
+attention 0 0 cbf29ce484222325
+language 0 0 cbf29ce484222325
+frontmatter 0 0 cbf29ce484222325
+html 0 0 cbf29ce484222325
+html-blocks 0 0 cbf29ce484222325
+blocky 0 0 cbf29ce484222325
+tree-asterisk 0 0 cbf29ce484222325
+tree-underscore 0 0 cbf29ce484222325
