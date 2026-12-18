@@ -211,8 +211,13 @@ pub(crate) fn literal_markers(text: &str, from: usize, www_start: bool, markers:
         }
     }
     let web = markers.len();
-    let mut next = 0;
-    for at in memchr::memchr_iter(b'@', &bytes[from..]).map(|at| from + at) {
+    // Emails are decided from the last `@` back: the escape of an `@` ends the domain of the
+    // address before it there, which, running into that `@` unescaped, would be none (#301), so
+    // `a@b.c@d.ef`, which links `b.c@d.ef`, is written `a\@b.c\@d.ef`. The web markers at or after
+    // each `@` start at `next`, which moves back as the `@`s do.
+    let mut next = web;
+    let mut escaped = bytes.len();
+    for at in memchr::memrchr_iter(b'@', &bytes[from..]).map(|at| from + at) {
         let mut local = at;
         while local > 0 && local_part(bytes[local - 1]) {
             local -= 1;
@@ -231,19 +236,28 @@ pub(crate) fn literal_markers(text: &str, from: usize, www_start: bool, markers:
         } else {
             local + usize::from(backslashes % 2 == 1 && bytes[local].is_ascii_punctuation())
         };
-        while next < web && markers[next] < at {
-            if markers[next] >= local {
-                minimum_start = markers[next] + 1;
-            }
-            next += 1;
+        while next > 0 && markers[next - 1] > at {
+            next -= 1;
+        }
+        // The escape after the last web marker before the `@` in its local part starts the run
+        // the email is found in.
+        if next > 0 && markers[next - 1] >= local {
+            minimum_start = markers[next - 1] + 1;
         }
         // The escape before the next web marker ends the email's domain or resource there, as in
-        // `xmpp:a@b.c/r_www\.a.b`, where the escape after `www` leaves `xmpp:a@b.c/r_www`.
-        let limit = markers[next..web].first().copied().unwrap_or(bytes.len());
+        // `xmpp:a@b.c/r_www\.a.b`, where the escape after `www` leaves `xmpp:a@b.c/r_www`, and so
+        // does that of the next `@` escaped.
+        let limit = markers[next..web]
+            .first()
+            .copied()
+            .unwrap_or(bytes.len())
+            .min(escaped);
         if email(text, minimum_start, at, limit).is_some() {
             markers.push(at);
+            escaped = at;
         }
     }
+    markers[web..].reverse();
     // An escape that a later email gets ends a literal at its `@`, which leaves out the trailing
     // punctuation before it, so `www.a..@b.cd` links `www.a` once its `@` is escaped. Such a domain
     // ends at the `@`: what is between is in the local part, and the only byte there that ends a
@@ -486,6 +500,13 @@ pub(super) fn email(source: &str, minimum_start: usize, at: usize, limit: usize)
         }
         end += 1;
     }
+    // A domain that runs into another `@` is no domain: as in cmark-gfm and comrak, the address
+    // is the one at that `@`, whose local part is what comes between, judged on its own, as comrak
+    // does, without the dots or address scheme before it (#301): `a@b.c@d.ef` links `b.c@d.ef`,
+    // and `a@b.c@d` is text, where cmark-gfm counts the dot of `b.c` for `d` and links `b.c@d`.
+    if end < limit && bytes[end] == b'@' {
+        return None;
+    }
     if end == at + 1 || !dot || !matches!(bytes[end - 1], b'.' | b'A'..=b'Z' | b'a'..=b'z') {
         return None;
     }
@@ -725,6 +746,9 @@ mod tests {
             "a@a.b_",
             "a@a.b0",
             "@a.b",
+            // A domain that runs into another `@` is none (#301).
+            "a@b.c@d.e",
+            "a@b@c.d",
             "a@界.com",
             "a@a_b.c",
             "aaa@a.b_.c",

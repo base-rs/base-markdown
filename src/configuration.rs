@@ -1121,6 +1121,10 @@ impl Options {
     ///   `www.a.]` and `http://a.b.c.]` are text, as their domains end in an empty label, where
     ///   GitHub links them.
     /// * A backslash ends a literal: `www.a.b\x` links `www.a.b`, not `http://www.a.b%5Cx`.
+    /// * *State:* an email whose domain runs into another `@` is none, and the address at that `@`
+    ///   is judged on its own, as comrak judges it: `a@b.c@d` is text, where GitHub counts the dot
+    ///   of `b.c` for `d` and links `b.c@d`, and `mailto:a@b.c@d.ef` links `b.c@d.ef` to
+    ///   `mailto:b.c@d.ef`, where GitHub's link has no scheme.
     /// * Literals also link `ftp://`, `sftp://`, `ssh://`, `irc://` and `ircs://`: `ssh://a.b`.
     /// * Angle-bracket autolinks need a scheme from the link-scheme table, or an email address:
     ///   `<gopher://a>` and `Option<std::io::Error>` are not links.
