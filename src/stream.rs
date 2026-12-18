@@ -803,6 +803,12 @@ pub enum EventKind<'a> {
     /// back exactly. An empty info string is code without one, which is `None`, so `Some` empty
     /// info is rejected with [`StreamError::InvalidValue`] wherever an event enters a document or
     /// renderer.
+    ///
+    /// `unclosed` is whether a fence has no closing fence: it then runs to the end of its
+    /// container, at the root to the end of the source, so the parser gives no block or separator
+    /// after it, and the HTML renderer ends it with a line ending of its own, where a closed one is
+    /// followed by a separator. The parser leaves no indented code unclosed. Normalizing closes an
+    /// unclosed fence that an edit puts a block or separator after, as the writer writes it (#478).
     CodeBlock {
         value: Text<'a>,
         info: Option<Text<'a>>,
