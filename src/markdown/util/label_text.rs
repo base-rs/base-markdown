@@ -463,8 +463,8 @@ fn flush(text: &mut String, output: &mut Vec<Token>) {
 }
 
 /// `label` as `LineWrapping::Unwrap` writes text: each line ending that is no hard break, with the
-/// spaces and tabs around it, one space. A hard break, a line ending after two spaces or more,
-/// not after a tab, or after a backslash that is not escaped, stays, and with `indent`, the line
+/// spaces and tabs around it, one space. A hard break, a line ending after two spaces or more, or
+/// after a backslash that is not escaped, stays, and with `indent`, the line
 /// after it starts with four spaces, so that what unwrapping joins on it, such as `+ a`, starts
 /// no block there.
 pub(crate) fn unwrapped_label(label: &str, indent: bool) -> Cow<'_, str> {
@@ -475,9 +475,8 @@ pub(crate) fn unwrapped_label(label: &str, indent: bool) -> Cow<'_, str> {
     let mut rest = label;
     while let Some(line_ending) = rest.find('\n') {
         let line = &rest[..line_ending];
-        // Two spaces or more make a break, as the inline parser reads one, but not after a tab.
-        let before_spaces = line.trim_end_matches(' ');
-        let spaces = line.len() - before_spaces.len() >= 2 && !before_spaces.ends_with('\t');
+        // Two spaces or more make a break, as the inline parser reads one.
+        let spaces = line.len() - line.trim_end_matches(' ').len() >= 2;
         let backslashes = line.len() - line.trim_end_matches('\\').len();
         if spaces || backslashes % 2 == 1 {
             result.push_str(&rest[..=line_ending]);

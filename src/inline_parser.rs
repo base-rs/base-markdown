@@ -623,8 +623,9 @@ impl InlineParser {
                             while spaces > node.start && bytes[spaces - 1] == b' ' {
                                 spaces -= 1;
                             }
-                            let hard = node.end - spaces >= 2
-                                && (spaces == node.start || bytes[spaces - 1] != b'\t');
+                            // Two spaces or more before the line ending make a hard break, as
+                            // CommonMark says, whatever comes before them, a tab too (#401).
+                            let hard = node.end - spaces >= 2;
                             while node.end > node.start
                                 && matches!(bytes[node.end - 1], b' ' | b'\t')
                             {
