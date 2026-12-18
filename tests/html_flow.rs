@@ -1180,10 +1180,12 @@ fn html_flow_7_complete() {
         "should not support lazyness (1)"
     );
 
+    // As in cmark: a complete tag cannot interrupt a paragraph, so the line is paragraph
+    // continuation text, which continues the paragraph lazily (#420).
     assert_eq!(
         to_html_with_options("> a\n<a>", &danger),
-        "<blockquote>\n<p>a</p>\n</blockquote>\n<a>",
-        "should not support lazyness (2)"
+        "<blockquote>\n<p>a\n<a></p>\n</blockquote>",
+        "should support lazyness after a paragraph, which complete HTML cannot interrupt (2)"
     );
 }
 

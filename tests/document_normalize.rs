@@ -4632,6 +4632,52 @@ fn tables_definitions_and_setext_headings_that_need_a_blank_line_in_a_tight_item
     assert_eq!(reads_back(document), source);
 }
 
+/// An HTML block of kind 7 cannot interrupt a paragraph, so after a nested list or footnote
+/// definition that ends in one, it would continue it lazily and read back as inline HTML in it,
+/// as cmark reads it (#420). The serializer writes a blank line before it, and normalizing makes
+/// the list loose, as for a paragraph there. After a block quote that ends in a paragraph it is
+/// written after a line of `>`, and after a list that ends in a heading on the next line, so the
+/// list stays tight.
+#[test]
+fn complete_html_that_would_continue_a_paragraph_lazily_makes_a_tight_list_loose() {
+    use Block::{Heading, Leaf, Paragraph, Quote, Separator};
+    let html = || {
+        Leaf(EventKind::Html {
+            value: Text::from("<x>".to_owned()),
+            block: true,
+        })
+    };
+    for (left, (_, before)) in blocks_before().into_iter().enumerate() {
+        let block = || {
+            let left = blocks_before().swap_remove(left).0;
+            tight_before_q(vec![Leaf(EventKind::Rule), left, Separator, html()])
+        };
+        assert!(!build_list(&block()).is_normalized(), "{}", before);
+        let mut document = build_list(&block());
+        document.normalize();
+        assert!(!tight_of_first_list(&document), "{}", before);
+        assert_eq!(
+            reads_back(document),
+            format!("- ***\n\n  {}\n\n  <x>\n\n- q\n", before)
+        );
+    }
+    let text = |value: &str| EventKind::Text(Text::from(value.to_owned()));
+    for (blocks, expected) in [
+        (
+            vec![Quote(vec![Paragraph(vec![text("a")])]), Separator, html()],
+            "- > a\n  >\n  <x>\n- q\n",
+        ),
+        (
+            vec![tight_list_of(Heading(vec![text("h")])), Separator, html()],
+            "- - # h\n  <x>\n- q\n",
+        ),
+    ] {
+        let document = build_list(&tight_before_q(blocks));
+        assert!(document.is_normalized(), "{:?}", expected);
+        assert_eq!(reads_back(document), expected);
+    }
+}
+
 fn tight_list_of(block: Block) -> Block {
     Block::List(None, true, vec![(false, vec![block])])
 }

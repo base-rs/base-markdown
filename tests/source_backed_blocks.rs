@@ -99,16 +99,38 @@ fn indented_table_headers_after_definitions_head_tables() {
     }
 }
 
+/// A complete tag alone on its line, which would start an HTML block of kind 7, cannot interrupt
+/// a paragraph, so it continues one lazily in a container too, as in cmark, while one of kinds
+/// 1–6 ends the container (#420).
 #[test]
-fn complete_html_ends_a_lazy_container_but_not_an_ordinary_paragraph() {
+fn complete_html_continues_a_lazy_paragraph_as_an_ordinary_one() {
     let mut options = Options::default();
     options.compile.allow_dangerous_html = true;
-    assert_html(
-        "> a\n<a>",
-        &options,
-        "<blockquote>\n<p>a</p>\n</blockquote>\n<a>",
-    );
-    assert_html("a\n<a>", &options, "<p>a\n<a></p>");
+    // cmark 0.31.1's HTML for each.
+    for (source, expected) in [
+        ("a\n<a>", "<p>a\n<a></p>"),
+        ("> a\n<a>", "<blockquote>\n<p>a\n<a></p>\n</blockquote>"),
+        (
+            "> a\n<a>\nb",
+            "<blockquote>\n<p>a\n<a>\nb</p>\n</blockquote>",
+        ),
+        ("- a\n<a>", "<ul>\n<li>a\n<a></li>\n</ul>"),
+        ("- x\n</pre>", "<ul>\n<li>x\n</pre></li>\n</ul>"),
+        (
+            "- > x\n<x>",
+            "<ul>\n<li>\n<blockquote>\n<p>x\n<x></p>\n</blockquote>\n</li>\n</ul>",
+        ),
+        (
+            "> a\n</div>",
+            "<blockquote>\n<p>a</p>\n</blockquote>\n</div>",
+        ),
+        (
+            "> <a>\n*bar*",
+            "<blockquote>\n<a>\n</blockquote>\n<p><em>bar</em></p>",
+        ),
+    ] {
+        assert_html(source, &options, expected);
+    }
 }
 
 #[test]

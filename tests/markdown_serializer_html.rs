@@ -1278,3 +1278,53 @@ fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
         assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
     }
 }
+
+/// A paragraph whose first line would start an HTML block, after a definition, is written on
+/// the line after it, so that join shows no list loose, and a loose list that only it could show
+/// loose has no spelling, as an edit making a list of one such item loose gives (#420). Another
+/// join that shows it, as between two items, leaves the list writable.
+#[test]
+fn a_loose_list_that_only_a_definition_continued_by_html_could_show_has_no_spelling() {
+    let loosened = |source: &'static str| {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let list = document.children(document.root()).next().unwrap();
+        let EventKind::Start(Tag::List { start, .. }) = document.node(list).unwrap().kind else {
+            panic!("{:?} starts with a list", source);
+        };
+        document
+            .set_kind(
+                list,
+                EventKind::Start(Tag::List {
+                    start,
+                    tight: false,
+                }),
+            )
+            .unwrap();
+        document.normalize();
+        document
+    };
+    for source in [
+        "- [x]: /u\n  <x>\n",
+        "- [x]: /u\n  <x>\n  b\n",
+        "1. [x]: /u\n   <x>\n",
+    ] {
+        let error = to_markdown(&loosened(source)).unwrap_err();
+        assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
+    }
+    for (source, written) in [
+        ("- [x]: /u\n  <x>\n- q\n", "- [x]: /u\n      <x>\n\n- q\n"),
+        ("- [x]: /u\n  x\n", "- [x]: /u\n\n  x\n"),
+    ] {
+        assert_eq!(
+            to_markdown(&loosened(source)).unwrap(),
+            written,
+            "{:?}",
+            source
+        );
+        assert_writes(
+            written,
+            &ParseOptions::default(),
+            &MarkdownOptions::default(),
+        );
+    }
+}
