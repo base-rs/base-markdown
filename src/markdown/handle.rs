@@ -35,6 +35,12 @@ impl State<'_> {
         node: NodeId,
     ) -> Result<(), Message> {
         let position = self.position;
+        // A quote that a list or footnote definition ends with, before a block that would
+        // continue its last paragraph lazily, ends with a line of `>` alone (`quote_end_within`).
+        let ends = self.quote_ends.last() == Some(&node);
+        if ends {
+            self.quote_ends.pop();
+        }
         self.enter(ConstructName::Blockquote);
         let start = self.output.len();
         // Up to three spaces before `>` move the quote's content to another column, which an HTML
@@ -84,6 +90,9 @@ impl State<'_> {
             }
             output.push_str(line);
         });
+        if ends {
+            self.output.push_str("\n>");
+        }
         self.exit();
         Ok(())
     }
