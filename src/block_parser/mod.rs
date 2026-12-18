@@ -696,7 +696,10 @@ impl Builder<'_> {
         self.state.blocks.nodes[index].end = end;
         self.state.current = index;
         match self.state.blocks.nodes[index].body {
-            Body::List { tight: true, .. } => self.state.empty_item = None,
+            // The empty item that a blank line may end is the innermost open block until it
+            // holds one, so it closes before any list or quote around it, and with it what a blank
+            // line would otherwise end in the block it was in (#228).
+            Body::Item(_) => self.state.empty_item = None,
             Body::Quote => {
                 let quote = self.state.quotes.pop();
                 debug_assert_eq!(

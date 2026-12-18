@@ -126,11 +126,14 @@ fn paragraph_boundaries_distinguish_block_markers_from_ordinary_text() {
     }
 }
 
+/// The outer item takes the blank line after a quote that ends in an empty item, as it does
+/// after one that ends in an item that is not empty: the empty item ends at the blank line, and
+/// the outer item at the line after it, whatever the line endings (#228).
 #[test]
-fn nested_empty_items_preserve_the_outer_boundary_before_a_blank_line() {
+fn nested_empty_items_end_the_outer_item_after_a_blank_line() {
     for ending in ["\n", "\r", "\r\n"] {
         let source = "- > - a\n  >\n  > -\n\noutside\n".replace('\n', ending);
-        let expected_end = source.find(&format!("{ending}{ending}")).unwrap() + ending.len();
+        let expected_end = source.find(&format!("{ending}{ending}")).unwrap() + 2 * ending.len();
         let document =
             base_markdown::Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
         let item = document

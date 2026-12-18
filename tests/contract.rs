@@ -4652,16 +4652,51 @@ fn gap_issue_227() {
     assert_round_trips("- a\n+ ***\n");
 }
 
+/// A block after a block quote, footnote definition or list that ends in an empty item, and a
+/// blank line, stays in the item that holds them, as in cmark: the empty item ends at the blank
+/// line, and with it nothing else (#228).
 #[test]
-#[ignore = "#228: a paragraph after a quote ending in an empty item leaves the outer list"]
-fn gap_issue_228() {
-    let mut document = parse("- > - a\n  >\n  > - b\n\n  q");
-    let emptied = all(&document, is_paragraph)[1];
-    document.detach(emptied).unwrap();
+fn clause_3_3_a_block_after_an_empty_item_in_an_item_stays_in_it() {
+    // cmark 0.29.0's HTML.
+    assert_eq!(
+        base_markdown::to_html("- > - a\n  >\n  > -\n\n  q\n"),
+        "<ul>\n<li>\n<blockquote>\n<ul>\n<li>\n<p>a</p>\n</li>\n<li></li>\n</ul>\n</blockquote>\n<p>q</p>\n</li>\n</ul>\n"
+    );
+    assert_eq!(
+        base_markdown::to_html("- - a\n\n  > - b\n  >\n  > -\n\n  c\n"),
+        "<ul>\n<li>\n<ul>\n<li>a</li>\n</ul>\n<blockquote>\n<ul>\n<li>\n<p>b</p>\n</li>\n<li></li>\n</ul>\n</blockquote>\n<p>c</p>\n</li>\n</ul>\n"
+    );
+    for source in [
+        "- > - a\n  >\n  > -\n\n  q\n",
+        "- [^F]:2.\n\n      3.\n  y\n\n  ]\n",
+        "[A]:\"\n1. >-\n   >\n   >- [A]:\"\n\n   *\n",
+        "- - a\n\n  > - b\n  >\n  > -\n\n  c\n",
+        "- > -\n  >\n  > -\n\n    \t<?\n",
+    ] {
+        assert_round_trips(source);
+    }
+    let gfm = Document::parse("* [^h]:-\n\n      -\n  1\n\n  w\n", &ParseOptions::gfm()).unwrap();
     assert!(matches!(
-        round_trip(document, &MarkdownOptions::default(), false),
+        round_trip(gfm, &MarkdownOptions::default(), false),
         Outcome::Pass
     ));
+    // An edit that empties the item leaves the same.
+    for source in [
+        "- > - a\n  >\n  > - b\n\n  q",
+        "- [^F]: 2. x\n\n      3. b\n\n  ]\n",
+    ] {
+        let mut document = parse(source);
+        let emptied = all(&document, is_paragraph)[1];
+        document.detach(emptied).unwrap();
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
 }
 
 /// An HTML block after a detached paragraph keeps its container (#229).
