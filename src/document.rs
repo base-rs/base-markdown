@@ -1496,7 +1496,9 @@ impl<S: AsRef<str>> Document<S> {
     /// an item, as [`Document::insert_from`] does. Appending a paragraph to the inner item of
     /// `- - a\n\n  b` leaves the outer item with none. Syntax set with [`Document::set_syntax`]
     /// stays through such edits, as it says nothing of the source. Pins are not serialized, so a
-    /// pinned spread read back from JSON is as if set by hand, and stays through them too.
+    /// pinned spread read back from JSON is as if set by hand, and stays through them too, as does
+    /// its copy in another document, which [`Document::insert_from`] gives the syntax as set by
+    /// hand where the original has it so.
     ///
     /// Syntax is not part of the events, so a document that
     /// [`AstBuilder`](crate::AstBuilder) builds from [`Document::events`] reads every item's spread

@@ -1328,6 +1328,23 @@ fn edits_of_a_chain_of_last_blocks_disconnect_the_item_above_it() {
     {
         let mut read: Document<String> =
             serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
+        // So is its copy, which `insert_from` makes from a document read back from JSON.
+        let mut copied = parse("");
+        let root = copied.root();
+        copied
+            .insert_from(
+                root,
+                None,
+                &read,
+                read.children(read.root()),
+                &base_markdown::InsertOptions::default(),
+            )
+            .unwrap();
+        let [copied_outer, copied_inner, ..] = items(&copied)[..] else {
+            panic!("two items");
+        };
+        paragraph(&mut copied, copied_inner);
+        assert_eq!(copied.syntax(copied_outer), spread);
         paragraph(&mut read, inner);
         assert_eq!(read.syntax(outer), spread);
     }
