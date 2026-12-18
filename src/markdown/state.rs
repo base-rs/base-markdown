@@ -763,7 +763,17 @@ impl<'a> State<'a> {
                         }
                     }
                 }
-                self.escape_delimiter_rows(start, joined_definition.is_some());
+                // The checkbox of a task item's paragraph is read on its first line (#370).
+                let checkbox = children
+                    .first()
+                    .and_then(|&child| document.node(child).unwrap().parent())
+                    .and_then(|parent| self.task_checkbox(document, parent));
+                let mut lead = String::new();
+                if let Some((checkbox, separator)) = checkbox {
+                    lead.push_str(checkbox);
+                    lead.push(separator);
+                }
+                self.escape_delimiter_rows(start, joined_definition.is_some(), &lead);
             }
         }
         Ok(())
@@ -804,7 +814,9 @@ impl<'a> State<'a> {
     /// Text writes such a line as it is, and it reads back as text where it is a lazy line in
     /// the source, but not where a container prefix is written before it (#146). An escaped
     /// line is the head the next line is judged under. Without `ParseOptions::table`, no line is.
-    fn escape_delimiter_rows(&mut self, start: usize, after_definition: bool) {
+    /// `lead` is read at the start of the block's first line, before what is written of it at
+    /// `start`, as a task item's checkbox is, which no delimiter row starts with.
+    fn escape_delimiter_rows(&mut self, start: usize, after_definition: bool, lead: &str) {
         if !self.parse.table || !after_definition && !self.output[start..].contains('\n') {
             return;
         }
@@ -820,17 +832,23 @@ impl<'a> State<'a> {
                 .find('\n')
                 .map_or(self.output.len(), |index| at + index);
             let line = &self.output[at..end];
-            header_escaped = header.is_some_and(|header| {
-                let header = &self.output[header];
-                if header_escaped {
-                    let mut written = String::with_capacity(header.len() + 1);
-                    written.push('\\');
-                    written.push_str(header);
-                    crate::block_parser::starts_table(&written, line)
-                } else {
-                    crate::block_parser::starts_table(header, line)
-                }
-            });
+            let first = at == start;
+            header_escaped = !(first && !lead.is_empty())
+                && header.clone().is_some_and(|range| {
+                    let header = &self.output[range.clone()];
+                    let lead = if range.start == start { lead } else { "" };
+                    if header_escaped || !lead.is_empty() {
+                        let mut written = String::with_capacity(lead.len() + header.len() + 1);
+                        if header_escaped {
+                            written.push('\\');
+                        }
+                        written.push_str(lead);
+                        written.push_str(header);
+                        crate::block_parser::starts_table(&written, line)
+                    } else {
+                        crate::block_parser::starts_table(header, line)
+                    }
+                });
             if header_escaped {
                 escapes.push(at);
             }
@@ -2147,7 +2165,7 @@ impl<'a> State<'a> {
                 // A line of its title that would read back as a delimiter row under the line
                 // before it would make the definition a table, so it is escaped, as in a
                 // paragraph (#264). Its first line, which starts with `[`, is no delimiter row.
-                self.escape_delimiter_rows(start, false);
+                self.escape_delimiter_rows(start, false, "");
                 Ok(())
             }
             EventKind::FootnoteReference { identifier, label } => {

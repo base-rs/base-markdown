@@ -264,17 +264,9 @@ impl State<'_> {
         node: NodeId,
         info: &Info,
     ) -> Result<(), Message> {
-        if self.is_task_paragraph(document, node) {
+        if let Some((task, separator)) = self.task_checkbox(document, node) {
             let item = document.node(node).unwrap().parent().unwrap();
             if flow_children(document, item).next() != Some(node) {
-                let checked = matches!(
-                    document.node(item).unwrap().kind,
-                    EventKind::Start(Tag::Item {
-                        checked: Some(true),
-                        ..
-                    })
-                );
-                let (task, separator) = checkbox(document, node, checked);
                 self.output.push_str(task);
                 self.output.push(separator);
             }
@@ -1234,6 +1226,27 @@ impl State<'_> {
         let item = document.node(node).unwrap().parent();
         matches!(self.task_item, Some((written, paragraph))
             if Some(written) == item && paragraph == Some(node))
+    }
+
+    /// The checkbox written before paragraph `node` and the space or tab after it, if `node` is
+    /// the paragraph that a task item's checkbox is written before.
+    pub(super) fn task_checkbox<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        node: NodeId,
+    ) -> Option<(&'static str, char)> {
+        if !self.is_task_paragraph(document, node) {
+            return None;
+        }
+        let item = document.node(node).unwrap().parent().unwrap();
+        let checked = matches!(
+            document.node(item).unwrap().kind,
+            EventKind::Start(Tag::Item {
+                checked: Some(true),
+                ..
+            })
+        );
+        Some(checkbox(document, node, checked))
     }
 
     pub(super) fn item_spread<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {

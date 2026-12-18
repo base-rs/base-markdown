@@ -1061,3 +1061,38 @@ fn indented_code_that_starts_an_item_follows_its_marker_by_one_space() {
         );
     }
 }
+
+#[test]
+fn escapes_a_delimiter_row_under_a_task_paragraph_headed_with_its_checkbox() {
+    use support::round_trip::{round_trip, Outcome};
+    // The parser reads a task item's checkbox on its paragraph's first line, so a line after it
+    // is judged as a delimiter row under the line with the checkbox (#370).
+    for (source, written) in [
+        ("- [ ] |\n| - |\n", "- [ ] |\n  \\| - |\n"),
+        ("- [ ] |x\n  \\-|-\n", "- [ ] |x\n  \\-|-\n"),
+        ("- [ ] |x\n      \\-|-\n", "- [ ] |x\n  \\-|-\n"),
+        ("- [x]\t|x\n  \\-|-\n", "- [x]\t|x\n  \\-|-\n"),
+        ("> 1. [ ] |x\n>    \\-|-\n", "> 1. [ ] |x\n>    \\-|-\n"),
+        // A line that is no delimiter row under it is written as it is.
+        ("- [ ] |x\n  -|-|-\n", "- [ ] |x\n  -|-|-\n"),
+    ] {
+        for options in [ParseOptions::default(), ParseOptions::gfm()] {
+            let mut document = Document::parse(source, &options).unwrap();
+            document.normalize();
+            assert_eq!(
+                base_markdown::to_markdown(&document).unwrap(),
+                written,
+                "{:?}",
+                source
+            );
+            assert!(
+                matches!(
+                    round_trip(document, &base_markdown::MarkdownOptions::default(), false),
+                    Outcome::Pass
+                ),
+                "{:?}",
+                source
+            );
+        }
+    }
+}
