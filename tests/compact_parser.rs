@@ -9,8 +9,10 @@ fn block_boundaries_preserve_source_whitespace() {
         ("> a\n\t> b", "<blockquote>\n<p>a\n&gt; b</p>\n</blockquote>"),
         (">\n\t>", "<blockquote>\n</blockquote>\n<pre><code>&gt;\n</code></pre>"),
         ("> ```\n\t> x", "<blockquote>\n<pre><code></code></pre>\n</blockquote>\n<pre><code>&gt; x\n</code></pre>"),
-        ("> a`x\n  y`", "<blockquote>\n<p>a<code>x   y</code></p>\n</blockquote>"),
-        ("- a`x\n b`", "<ul>\n<li>a<code>x  b</code></li>\n</ul>"),
+        // A lazy line's leading spaces are no part of a code span, as on any paragraph line, where
+        // cmark-gfm keeps them, a listed difference (#402).
+        ("> a`x\n  y`", "<blockquote>\n<p>a<code>x y</code></p>\n</blockquote>"),
+        ("- a`x\n b`", "<ul>\n<li>a<code>x b</code></li>\n</ul>"),
         ("- - # a\n  b", "<ul>\n<li>\n<ul>\n<li>\n<h1>a</h1>\n</li>\n</ul>\nb</li>\n</ul>"),
         ("a\n ", "<p>a</p>\n"),
         ("> - a\n>\n> -\n>\nb", "<blockquote>\n<ul>\n<li>\n<p>a</p>\n</li>\n<li></li>\n</ul>\n</blockquote>\n<p>b</p>"),
@@ -58,7 +60,7 @@ fn compact_inline_resolution_keeps_escaped_markers_and_unmatched_code() {
         ),
         ("a &](b &amp;)", "<p>a &amp;](b &amp;)</p>"),
         ("a `b``c```d``e`", "<p>a <code>b``c```d``e</code></p>"),
-        ("a `x\n y`", "<p>a <code>x  y</code></p>"),
+        ("a `x\n y`", "<p>a <code>x y</code></p>"),
         ("a ``x`y", "<p>a ``x`y</p>"),
     ] {
         assert_eq!(to_html(source), expected, "{source:?}");

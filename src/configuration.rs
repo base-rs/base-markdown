@@ -1160,6 +1160,16 @@ impl Options {
     ///   table of the columns `x` and `y`, where GitHub keeps the indentation, reads an empty cell
     ///   before them and so makes no table, and `> z\n    x|y\n> -|-` is a paragraph, where GitHub
     ///   makes a table.
+    /// * *State:* a code span closes wherever a run of as many backticks follows it, though an
+    ///   earlier run found no closer: ``` `` `x` `y` ``` holds the code spans `x` and `y`, where
+    ///   GitHub reads `` `y` `` as text, as cmark-gfm, once a run finds no closer, remembers where
+    ///   it last saw each run to skip scans that cannot succeed (`src/inlines.c`, line 321), but a
+    ///   span that then closes moves that place back before the next run (line 341).
+    /// * *Inconsistency:* a code span drops a lazy continuation line's leading spaces and tabs, as
+    ///   it does any paragraph line's: `` > `x\n   y` `` holds `x y`, where GitHub holds `x    y`,
+    ///   as cmark-gfm adds a lazy line to the paragraph from where its containers end
+    ///   (`src/blocks.c`, line 1378), but any other line from its first character that is not a
+    ///   space or tab (line 1434).
     /// * *Inconsistency:* a list whose item holds a table of only a head row, with more after it,
     ///   is tight when no blank line makes it loose: `- a|b\n  -|-\n- c` writes `c` without
     ///   `<p>`, where GitHub, which reads the line of the delimiter row as blank, as it consumes the
