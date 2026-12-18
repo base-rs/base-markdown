@@ -275,6 +275,8 @@ impl AstBuilder {
             trees: crate::bindings::Trees::default(),
             settled: false,
             reaches: Vec::new(),
+            chained: Vec::new(),
+            pinned: Vec::new(),
             options: self.options,
         };
         // Public producers can supply arbitrary offsets. Validate their contract once before
@@ -392,6 +394,19 @@ pub struct Document<S = String> {
     // whose containers change, and made again by building, deserializing and normalizing.
     #[cfg_attr(feature = "serde", serde(skip))]
     reaches: Vec<u8>,
+    // For each node of the arena, whether the item that its chain of last blocks ends in records
+    // no syntax but a disconnection or syntax set by hand (`Document::disconnect_chain`), so that
+    // edits below it climb no further, which keeps an edit from taking time in the depth of its
+    // ancestors. Grown as nodes are marked, and empty after building, deserializing or
+    // normalizing, which only costs a climb.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    chained: Vec<bool>,
+    // For each item, whether its syntax is a spread read from a source and pinned, by normalizing
+    // or by copying, rather than set by hand, so that an edit of a chain of last blocks that its
+    // spread reads through disconnects it as it does an inferred spread. Grown as items are
+    // pinned, and empty after building or deserializing, so a pin read back is as if set by hand.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pinned: Vec<bool>,
     // The options the document is valid under: what some parse with them could produce.
     options: crate::ParseOptions,
 }
@@ -1355,6 +1370,15 @@ impl Iterator for Descendants<'_> {
 }
 
 // Find the next preorder node using the existing links, bounded by the requested subtree.
+// Whether a node of `kind` is a list, item or footnote definition, through whose last blocks
+// whether a block ends with a blank line is read (`Document::ends_with_blank_line`).
+fn chain_kind(kind: &EventKind<'_>) -> bool {
+    matches!(
+        kind,
+        EventKind::Start(Tag::List { .. } | Tag::Item { .. } | Tag::FootnoteDefinition { .. })
+    )
+}
+
 pub(crate) fn next_descendant(nodes: &[Node], root: NodeId, id: NodeId) -> Option<NodeId> {
     if let Some(child) = nodes[id.index()].first_child {
         return Some(child);
@@ -1455,6 +1479,28 @@ impl<S: AsRef<str>> Document<S> {
         entries
     }
     /// Optional authored syntax, inferred lazily from the original source unless explicitly overridden.
+    ///
+    /// An item whose child list an edit changes by a block, by adding, moving or removing one, as
+    /// [`Document::append_child`], [`Document::attach`], [`Document::detach`],
+    /// [`Document::extract_children`], [`Document::parse_children`], [`Document::insert_from`],
+    /// [`Document::replace_heading_section`] and [`Document::normalize`] can, has no authored
+    /// syntax after, as after [`Document::set_kind`]: its spread was read from the source between
+    /// its blocks, which no longer separates them as it did. Adding or removing a separator keeps
+    /// it, and so does normalizing an item that only loses copies of definitions. Set it again with
+    /// [`Document::set_syntax`] once the item's blocks are in.
+    ///
+    /// Whether a block of an item ends with a blank line is read through the last blocks of the
+    /// lists, items and footnote definitions that it ends in, so an edit that changes the last
+    /// block of one of them disconnects the item that reads its spread through it too, where that
+    /// spread is read from the source: inferred, or pinned by [`Document::normalize`] or by copying
+    /// an item, as [`Document::insert_from`] does. Appending a paragraph to the inner item of
+    /// `- - a\n\n  b` leaves the outer item with none. Syntax set with [`Document::set_syntax`]
+    /// stays through such edits, as it says nothing of the source. Pins are not serialized, so a
+    /// pinned spread read back from JSON is as if set by hand, and stays through them too.
+    ///
+    /// Syntax is not part of the events, so a document that
+    /// [`AstBuilder`](crate::AstBuilder) builds from [`Document::events`] reads every item's spread
+    /// from the source again, undoing what an edit disconnected; serializing a document keeps it.
     pub fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>> {
         let node = self.node(id)?;
         if let Some(value) = self.syntax.get(&id) {
@@ -1538,6 +1584,10 @@ impl<S: AsRef<str>> Document<S> {
     }
     /// Override authored syntax. `None` disconnects the node from inferred source syntax.
     ///
+    /// An item's syntax set here lasts through edits below the item, as of the last block of a list,
+    /// item or footnote definition that its spread reads through, but an edit of the item's own
+    /// blocks disconnects it ([`Document::syntax`]), so set it once the item's blocks are in.
+    ///
     /// # Errors
     /// Rejects invalid node IDs, source ranges and metadata for an incompatible node kind with
     /// [`StreamError::InvalidRange`].
@@ -1551,6 +1601,9 @@ impl<S: AsRef<str>> Document<S> {
             value.validate(&node.kind, self.source())?;
         }
         self.syntax.insert(id, syntax);
+        if let Some(pinned) = self.pinned.get_mut(id.index()) {
+            *pinned = false;
+        }
         Ok(())
     }
     /// Render the whole document through the shared event HTML writer.
@@ -1969,6 +2022,7 @@ impl<S: AsRef<str>> Document<S> {
             self.trees
                 .edit(tree, |names| names.index.insert(source, nodes, id));
         }
+        self.disconnect_item(Some(parent), id, true);
         Ok(id)
     }
     // Link `id` into `parent` between `previous` and `next`, which are adjacent children of it,
@@ -2047,10 +2101,105 @@ impl<S: AsRef<str>> Document<S> {
         let Some(parent) = node.parent else {
             return Ok(());
         };
+        let last = self.last_block(id);
+        self.disconnect_item(Some(parent), id, last);
         self.unlink_child(id, parent);
         self.detached(id);
         self.refresh_reach(id);
         Ok(())
+    }
+    // Disconnect the syntax of `parent` where it is an item whose child list an edit changes by
+    // adding, moving or removing `child`, unless that is a separator, as `set_kind` disconnects a
+    // node's: an item's spread is read from the source between its blocks (`inferred_spread`),
+    // which no longer separates them as it did once a block joins or leaves them, so an edited
+    // item has no authored syntax. A separator is no block, so an item keeps what was read. Where
+    // `child` is or was the last block of `parent`, the items whose spread reads through it are
+    // disconnected too (`disconnect_chain`). `last` says whether it is, or was before it left.
+    pub(crate) fn disconnect_item(&mut self, parent: Option<NodeId>, child: NodeId, last: bool) {
+        let Some(parent) = parent else {
+            return;
+        };
+        if matches!(self.nodes[child.index()].kind, EventKind::Separator { .. }) {
+            return;
+        }
+        if matches!(
+            self.nodes[parent.index()].kind,
+            EventKind::Start(Tag::Item { .. })
+        ) {
+            self.syntax.insert(parent, None);
+        }
+        if last {
+            self.disconnect_chain(parent);
+        }
+    }
+
+    // Disconnect the syntax of the item whose spread reads through the last block of `id`, now
+    // that it changed, where that syntax is read from a source: inferred, or pinned by normalizing
+    // or copying (`pinned`). Syntax set by hand stays, as it says nothing of the source, though an
+    // edit of the item's own blocks disconnects it as it does any. Whether a block of an item ends
+    // with a blank line is read through the last blocks of the lists, items and footnote
+    // definitions it ends in (`ends_with_blank_line`), so the item where a chain of last blocks up
+    // from `id` starts as a block before the last would read its spread from source that no
+    // longer ends that chain. The climb marks each node it passes in `chained` and stops at a
+    // marked one, whose chain's item records no syntax read from a source, as every change to a
+    // chain is a change of some last block on it, which climbs from there, and only normalizing,
+    // which clears the marks, pins an item's spread, while copying pins only new items: so each
+    // node is passed once between normalizings, and an edit takes no time in the depth of its
+    // ancestors.
+    pub(crate) fn disconnect_chain(&mut self, id: NodeId) {
+        let mut at = id;
+        while chain_kind(&self.nodes[at.index()].kind) {
+            if self.chained.get(at.index()).copied().unwrap_or(false) {
+                return;
+            }
+            if self.chained.len() <= at.index() {
+                self.chained.resize(self.nodes.len(), false);
+            }
+            self.chained[at.index()] = true;
+            let Some(up) = self.nodes[at.index()].parent else {
+                return;
+            };
+            if !self.last_block(at) {
+                if matches!(
+                    self.nodes[up.index()].kind,
+                    EventKind::Start(Tag::Item { .. })
+                ) && self.read_from_source(up)
+                {
+                    self.syntax.insert(up, None);
+                }
+                return;
+            }
+            at = up;
+        }
+    }
+
+    // Whether the syntax of `id` is read from a source: inferred, as no syntax is recorded, or a
+    // spread pinned by normalizing or copying.
+    pub(crate) fn read_from_source(&self, id: NodeId) -> bool {
+        match self.syntax.get(&id) {
+            None => true,
+            Some(None) => false,
+            Some(Some(_)) => self.pinned.get(id.index()).copied().unwrap_or(false),
+        }
+    }
+
+    // Record `syntax`, an item's spread read from a source, as pinned: so an edit of a chain of
+    // last blocks that the item's spread reads through disconnects it (`disconnect_chain`).
+    pub(crate) fn pin_syntax(&mut self, id: NodeId, syntax: NodeSyntax<'static>) {
+        self.syntax.insert(id, Some(syntax));
+        if self.pinned.len() <= id.index() {
+            self.pinned.resize(self.nodes.len(), false);
+        }
+        self.pinned[id.index()] = true;
+    }
+
+    // Whether `id` is the last child of its parent but separators, in time linear in the
+    // separators after it, each of which follows one block.
+    pub(crate) fn last_block(&self, id: NodeId) -> bool {
+        core::iter::successors(self.nodes[id.index()].next_sibling, |id| {
+            self.nodes[id.index()].next_sibling
+        })
+        .all(|id| matches!(self.nodes[id.index()].kind, EventKind::Separator { .. }))
     }
     // Unlink `id` from its parent `parent`, in constant time.
     fn unlink_child(&mut self, id: NodeId, parent: NodeId) {
@@ -2175,6 +2324,8 @@ impl<S: AsRef<str>> Document<S> {
         if !admitted {
             return Err(StreamError::InvalidValue);
         }
+        // Whether it was the last block of the parent it leaves.
+        let was_last = former_parent.is_some() && self.last_block(id);
         if let Some(parent) = former_parent {
             self.unlink_child(id, parent);
         }
@@ -2185,6 +2336,9 @@ impl<S: AsRef<str>> Document<S> {
             None => self.last_child(parent),
         };
         self.link_child(parent, id, previous, before);
+        self.disconnect_item(former_parent, id, was_last);
+        let last = self.last_block(id);
+        self.disconnect_item(Some(parent), id, last);
         self.refresh_reach(id);
         Ok(())
     }
@@ -2227,6 +2381,8 @@ impl<S: AsRef<str>> Document<S> {
         let children: Vec<_> = self.children(parent).collect();
         // Each child leaves in turn, so the rest of the tree is what its parent still holds.
         for &id in &children {
+            let last = self.last_block(id);
+            self.disconnect_item(Some(parent), id, last);
             self.unlink_child(id, parent);
             self.detached(id);
             self.refresh_reach(id);
@@ -2334,6 +2490,8 @@ impl<S: AsRef<str>> Document<S> {
         while at != end {
             let id = at.expect("the section ends in the selected sibling chain");
             at = self.nodes[id.index()].next_sibling;
+            let last = self.last_block(id);
+            self.disconnect_item(Some(parent), id, last);
             self.unlink_child(id, parent);
             self.detached(id);
             self.refresh_reach(id);
@@ -2362,8 +2520,8 @@ impl<S: AsRef<str>> Document<S> {
     /// a document's blocks. The parser writes some separators only at the root, so in a container
     /// other than the root, the separators after the fragment's last block are left out, and so
     /// are those after a paragraph that an item of a tight list makes tight, except before
-    /// another paragraph. An item is then spread as the fragment's blocks are, with a blank line
-    /// between two of them, unless it is in a tight list.
+    /// another paragraph. An item then has no authored syntax, as after any edit of its blocks
+    /// ([`Document::syntax`]).
     ///
     /// A reference or footnote call in `markdown` is a name, as in a parsed document, which the
     /// parser reads as one where a definition binds its label: one of the fragment's own, or one
@@ -2559,17 +2717,15 @@ impl<S: AsRef<str>> Document<S> {
                 .edit(tree, |names| names.index.insert_tree(source, nodes, copy));
             previous = Some(copy);
         }
-        // An item's spread is read from the source between its blocks, which the copies are not
-        // in, so it is the fragment's, unless the item is in a tight list, whose items' blocks are
-        // written without a blank line between them.
+        // An item's blocks are replaced, so it has no authored syntax, nor has one whose spread
+        // reads through its last block (`disconnect_item`).
         if matches!(
             self.nodes[parent.index()].kind,
             EventKind::Start(Tag::Item { .. })
         ) {
-            let spread = !tight && fragment.inferred_spread(fragment.root());
-            self.syntax
-                .insert(parent, Some(NodeSyntax::ListItem { spread }));
+            self.syntax.insert(parent, None);
         }
+        self.disconnect_chain(parent);
         Ok(())
     }
     // Whether a node is a separator.
@@ -2669,16 +2825,17 @@ impl<S: AsRef<str>> Document<S> {
                 borrow_kind(&node.kind).map_text(|value| value.materialized(source.source()));
             let next = if original == root { before } else { None };
             let id = self.insert_child(parent, kind, previous, next);
-            // An item's spread and a link's form describe only the copied node, so they survive.
-            // Frontmatter is on the root, which is never copied.
-            let syntax = match source.syntax(original) {
-                Some(NodeSyntax::ListItem { spread }) => Some(NodeSyntax::ListItem { spread }),
-                Some(NodeSyntax::Link { form }) => Some(NodeSyntax::Link { form }),
-                _ => None,
-            };
-            if let Some(syntax) = syntax {
-                self.set_syntax(id, Some(syntax))
-                    .expect("syntax copied from the same kind of node");
+            // An item's spread and a link's form describe only the copied node, so they survive,
+            // an item's spread pinned, as the fragment is parsed, so its spread is read from the
+            // source (`pin_syntax`). Frontmatter is on the root, which is never copied.
+            match source.syntax(original) {
+                Some(NodeSyntax::ListItem { spread }) => {
+                    self.pin_syntax(id, NodeSyntax::ListItem { spread });
+                }
+                Some(NodeSyntax::Link { form }) => {
+                    self.syntax.insert(id, Some(NodeSyntax::Link { form }));
+                }
+                _ => {}
             }
             if node.first_child.is_some() {
                 original_parent = Some(original);
@@ -2971,6 +3128,115 @@ fn blocks(nodes: &[Node], first: Option<NodeId>) -> impl Iterator<Item = NodeId>
 // Whether a child of a list, an item, is empty once normalizing removes its empty paragraphs.
 fn empty_item(nodes: &[Node], node: &Node) -> bool {
     blocks(nodes, node.first_child).next().is_none()
+}
+
+// The blocks of each item before normalizing, but separators and what was in a copy the item was
+// not in: an item whose blocks normalizing changes, as by joining or removing them, has no
+// authored syntax after, as after an edit of its blocks (`Document::disconnect_item`), while one
+// that only loses copies, or gains a definition that a copy held in its place, keeps the spread
+// that normalizing pins before removing them, as copies render nothing, so a parsed document keeps
+// its own. So too for the item whose spread reads through the last block of a list, item or
+// footnote definition (`Document::disconnect_chain`): where normalizing changes that block, but
+// for a copy, the item is disconnected, while an item above a copy that goes has its spread
+// pinned, as every item above a copy does. Listing them and comparing them after takes time
+// linear in the nodes.
+struct ItemBlocks {
+    // Each item, and where its blocks are in `blocks`.
+    items: Vec<(NodeId, usize, usize)>,
+    blocks: Vec<NodeId>,
+    // Each list, item and footnote definition, and its last block, as `ItemBlocks::blocks` gives.
+    lasts: Vec<(NodeId, Option<NodeId>)>,
+    // The innermost copy each node was in, or was, before normalizing, or nothing when there was
+    // no copy.
+    copy_of: Vec<Option<NodeId>>,
+}
+
+impl ItemBlocks {
+    fn of<S: AsRef<str>>(document: &Document<S>) -> Self {
+        let mut copy_of = Vec::new();
+        for index in 0..document.nodes.len() {
+            if document.nodes[index].parent.is_some() {
+                continue;
+            }
+            let copies = document.copies(NodeId::new(index));
+            if copies.is_empty() {
+                continue;
+            }
+            copy_of.resize(document.nodes.len(), None);
+            for copy in copies {
+                copy_of[copy.index()] = Some(copy);
+            }
+            // In document order, each node after its parent.
+            for id in document.descendants(NodeId::new(index)) {
+                if copy_of[id.index()] != Some(id) {
+                    copy_of[id.index()] = document.nodes[id.index()]
+                        .parent
+                        .and_then(|parent| copy_of[parent.index()]);
+                }
+            }
+        }
+        let mut items = Vec::new();
+        let mut blocks = Vec::new();
+        let mut lasts = Vec::new();
+        for (index, node) in document.nodes.iter().enumerate() {
+            if !chain_kind(&node.kind) {
+                continue;
+            }
+            let id = NodeId::new(index);
+            lasts.push((id, Self::blocks(document, &copy_of, id).last()));
+            if matches!(node.kind, EventKind::Start(Tag::Item { .. })) {
+                let start = blocks.len();
+                blocks.extend(Self::blocks(document, &copy_of, id));
+                items.push((id, start, blocks.len()));
+            }
+        }
+        Self {
+            items,
+            blocks,
+            lasts,
+            copy_of,
+        }
+    }
+
+    // The children of `item`, but separators and what was in a copy that `item` was not in. A
+    // node that normalizing adds was in none.
+    fn blocks<'d, S: AsRef<str>>(
+        document: &'d Document<S>,
+        copy_of: &'d [Option<NodeId>],
+        item: NodeId,
+    ) -> impl Iterator<Item = NodeId> + 'd {
+        let of = move |id: NodeId| copy_of.get(id.index()).copied().flatten();
+        document
+            .flow_children(item)
+            .filter(move |&id| of(id) == of(item))
+    }
+
+    // Disconnect the syntax of each item whose blocks, or the last block of whose chain, are not
+    // what they were.
+    fn disconnect_changed<S: AsRef<str>>(&self, document: &mut Document<S>) {
+        let item = |document: &Document<S>, id: NodeId| {
+            matches!(
+                document.nodes[id.index()].kind,
+                EventKind::Start(Tag::Item { .. })
+            )
+        };
+        for &(id, start, end) in &self.items {
+            // An item that normalizing removed is no item any more, and has no syntax.
+            let changed = item(document, id)
+                && !Self::blocks(document, &self.copy_of, id)
+                    .eq(self.blocks[start..end].iter().copied());
+            if changed {
+                document.syntax.insert(id, None);
+            }
+        }
+        for &(id, last) in &self.lasts {
+            if chain_kind(&document.nodes[id.index()].kind)
+                && Self::blocks(document, &self.copy_of, id).last() != last
+            {
+                document.disconnect_chain(id);
+            }
+        }
+    }
 }
 
 // How `normalize` decides whether a copy carries a block whose first line would start an HTML
@@ -4156,6 +4422,18 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies, separators, and copies, with everything a copy holds other than the definitions and footnote definitions taken out of it, joined text, code and paragraphs, merged attention and unwrapped strikethrough, emphasis, strong and links no longer refer to nodes in the tree. Their arena slots remain, detached, but their contents are unspecified. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. The soft break between joined paragraphs is a new node with an empty span too, and the first paragraph keeps its ID, and so are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
     pub fn normalize(&mut self) {
+        let blocks = ItemBlocks::of(self);
+        self.normalize_carried();
+        self.chained.clear();
+        blocks.disconnect_changed(self);
+        // Normalizing pins the spread of the items above copies, which the marks would pass by,
+        // and moves blocks without a climb, so none is kept (`disconnect_chain`), which also
+        // leaves a normalized document the same however it was marked.
+        self.chained.clear();
+    }
+
+    // Normalize every tree, deciding first which copies carry a block.
+    fn normalize_carried(&mut self) {
         // Whether a copy carries a block whose first line would start an HTML block is known only
         // once that block has its final shape, so where some copy might, a copy of the document
         // is normalized without those copies, and the document then keeping each whose block
@@ -4173,6 +4451,8 @@ impl<S: AsRef<str>> Document<S> {
             trees: self.trees.clone(),
             settled: self.settled,
             reaches: self.reaches.clone(),
+            chained: self.chained.clone(),
+            pinned: self.pinned.clone(),
             options: self.options.clone(),
         };
         let none = BTreeSet::new();
@@ -5446,8 +5726,7 @@ impl<S: AsRef<str>> Document<S> {
             ) && !self.syntax.contains_key(&parent)
             {
                 let spread = self.inferred_spread(parent);
-                self.syntax
-                    .insert(parent, Some(NodeSyntax::ListItem { spread }));
+                self.pin_syntax(parent, NodeSyntax::ListItem { spread });
             }
             // Whether a copy went or a node moved in just before each node kept, and after the
             // last.
@@ -5648,12 +5927,13 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Whether `id` is an item that records no spread, whose blocks are written without a blank
-    // line between them.
+    // line between them: one whose syntax is not spread, or that has none, as after an edit of its
+    // blocks, as the writer reads it (`records_spread`).
     fn unspread_item(&self, id: NodeId) -> bool {
         matches!(
-            self.syntax(id),
-            Some(NodeSyntax::ListItem { spread: false })
-        )
+            self.nodes[id.index()].kind,
+            EventKind::Start(Tag::Item { .. })
+        ) && !matches!(self.syntax(id), Some(NodeSyntax::ListItem { spread: true }))
     }
 
     // Give the table that ends `block`, a list or footnote definition, through the last items
@@ -6209,6 +6489,8 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
             trees: crate::bindings::Trees::default(),
             settled: false,
             reaches: Vec::new(),
+            chained: Vec::new(),
+            pinned: Vec::new(),
             options: stored.options,
         };
         document

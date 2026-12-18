@@ -564,9 +564,6 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
                 document.node(parent).unwrap().kind
             )
         });
-    if let Some(syntax) = syntax {
-        document.set_syntax(id, Some(syntax)).unwrap();
-    }
     if let Node::Image(n) = node {
         document
             .append_child(id, EventKind::Text(value(&n.alt)))
@@ -615,6 +612,10 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
             };
             append(document, parent, child, child_tight);
         }
+    }
+    // Recorded once its children are in, as adding a block disconnects an item's syntax.
+    if let Some(syntax) = syntax {
+        document.set_syntax(id, Some(syntax)).unwrap();
     }
     id
 }

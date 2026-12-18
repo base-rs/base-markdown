@@ -1282,6 +1282,78 @@ fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
     }
 }
 
+/// A loose list that no join between its items can show loose is shown loose by the first item
+/// that can write a blank line between two of its blocks, whatever it records: the first item
+/// here ends in an HTML block that takes the blank line after it, and its only join follows a list
+/// that ends in one too, so the second item, which an edit left without syntax, is written spread,
+/// in each of these shapes, which a writer that picks the first item of two blocks refuses.
+#[test]
+fn a_loose_list_is_shown_loose_by_the_first_item_that_can() {
+    for (source, expected) in [
+        (
+            "- 1. [x]:2\n  <pre\n-\n  ***\n\n  r\n  <pre",
+            "- 1. [x]: 2\n     <pre\n  <pre\n- ***\n\n  r\n",
+        ),
+        (
+            "1. - [x]:2\n   <pre\n2.\n   ***\n\n   r\n   <pre",
+            "1. - [x]: 2\n     <pre\n   <pre\n2. ***\n\n   r\n",
+        ),
+        (
+            "- 1. [x]:2\n  <pre\n-\n  # h\n\n  r\n  <pre",
+            "- 1. [x]: 2\n     <pre\n  <pre\n- # h\n\n  r\n",
+        ),
+        (
+            "- - [x]:2\n  <pre\n-\n  > q\n\n  r\n  <pre",
+            "- - [x]: 2\n    <pre\n  <pre\n- > q\n\n  r\n",
+        ),
+        (
+            "- 1. [x]:2\n  <!--\n-\n  ***\n\n  r\n  <pre",
+            "- 1. [x]: 2\n     <pre\n  <!--\n- ***\n\n  r\n",
+        ),
+        (
+            "* 1. [x]:2\n  <pre\n*\n  ```\n  c\n  ```\n\n  r\n  <pre",
+            "- 1. [x]: 2\n     <pre\n  <pre\n- ```\n  c\n  ```\n\n  r\n",
+        ),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        let all: Vec<_> = document.descendants(document.root()).collect();
+        let html = *all
+            .iter()
+            .rev()
+            .find(|&&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Html { block: true, .. }
+                )
+            })
+            .unwrap();
+        let definition = *all
+            .iter()
+            .find(|&&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Definition { .. }
+                )
+            })
+            .unwrap();
+        let item = document.node(definition).unwrap().parent().unwrap();
+        let former = document.node(html).unwrap().parent().unwrap();
+        let after = document.node(definition).unwrap().next_sibling();
+        document.attach(item, html, after).unwrap();
+        assert!(document.syntax(former).is_none(), "{:?}", source);
+        assert!(
+            matches!(
+                round_trip(document.clone(), &MarkdownOptions::default(), true),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+        document.normalize();
+        assert_eq!(to_markdown(&document).unwrap(), expected, "{:?}", source);
+    }
+}
+
 /// A paragraph whose first line would start an HTML block, after a definition, is written on
 /// the line after it, so that join shows no list loose, and a loose list that only it could show
 /// loose has no spelling, as an edit making a list of one such item loose gives (#420). Another

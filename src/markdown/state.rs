@@ -369,20 +369,28 @@ impl<'a> State<'a> {
         ) {
             return false;
         }
-        let (shows, joined) = self.item_joins(document, item, spread);
+        let (shows, joined, _) = self.item_joins(document, item, spread);
         shows || joined && self.spread_to_show_loose(document, list) == Some(item)
     }
 
     /// Whether item `item`, of a loose list, is written with a blank line between two of its
-    /// blocks by the rules of `spreads_item` before the last, and whether it has two blocks or more.
+    /// blocks by the rules of `spreads_item` before the last, whether it has two blocks or more,
+    /// and whether written spread it would have such a blank line: a join after a block that takes
+    /// the blank line after it (`takes_blank_line`), a definition's continuation line, or a join
+    /// before a definition that would read as a footnote definition's, written as its continuation
+    /// line, is no blank line whatever the item records, so an item whose joins are all such joins
+    /// cannot show its list loose; each is asked of `join` as the item would be written spread.
     /// `spread` is what `records_spread` gives for it.
     fn item_joins<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         item: NodeId,
         spread: bool,
-    ) -> (bool, bool) {
+    ) -> (bool, bool, bool) {
         let mut joined = false;
+        let mut showable = false;
+        // How the item's definitions would be joined, written spread, once a join asks.
+        let mut tight = None;
         let mut left = None;
         for right in flow_children(document, item) {
             if let Some(left) = left {
@@ -393,19 +401,28 @@ impl<'a> State<'a> {
                 let written =
                     writes_blank_line(self.default_separator(document, left, right, item, spread));
                 if apart || written {
-                    return (true, true);
+                    return (true, true, true);
                 }
                 joined = true;
+                if !showable {
+                    let tight =
+                        *tight.get_or_insert_with(|| self.tight_definitions(document, item, true));
+                    showable =
+                        writes_blank_line(self.join(document, item, left, right, true, tight));
+                }
             }
             left = Some(right);
         }
-        (false, joined)
+        (false, joined, showable)
     }
 
     /// The item of loose list `list` that is written spread to show that the list is loose, where
     /// no join between its items can, as each item but the last ends in an HTML block that takes
-    /// the blank line after it, and no item is written spread otherwise: the first with two blocks
-    /// or more. The items of a list are looked at once, so this takes time linear in the list.
+    /// the blank line after it, and no item is written spread otherwise: the first with a join that
+    /// is written as a blank line when it is spread, whatever its syntax records, so an item whose
+    /// spread an edit disconnected shows it as well as one that records it; or, where no item has
+    /// one, the first with two blocks or more, which cannot show it, so the list has no spelling.
+    /// The items of a list are looked at once, so this takes time linear in the list.
     fn spread_to_show_loose<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -416,6 +433,8 @@ impl<'a> State<'a> {
         }
         let mut items = flow_children(document, list).peekable();
         let mut chosen = None;
+        // The first item of two blocks or more, where none can show the list loose.
+        let mut fallback = None;
         let mut shown = false;
         while let Some(item) = items.next() {
             if items.peek().is_some()
@@ -425,7 +444,7 @@ impl<'a> State<'a> {
                 shown = true;
                 break;
             }
-            let (shows, joined) =
+            let (shows, joined, showable) =
                 self.item_joins(document, item, self.records_spread(document, item));
             // A block of the item but its last that ends in a blank line shows the list loose
             // as one after it would (`ends_in_blank_line`).
@@ -434,11 +453,14 @@ impl<'a> State<'a> {
                 shown |= blocks.peek().is_some() && self.ends_in_blank_line(document, block);
             }
             shown |= shows;
-            if joined && chosen.is_none() {
+            if showable && chosen.is_none() {
                 chosen = Some(item);
             }
+            if joined && fallback.is_none() {
+                fallback = Some(item);
+            }
         }
-        let chosen = chosen.filter(|_| !shown);
+        let chosen = chosen.or(fallback).filter(|_| !shown);
         let mut spreads = self.loose_spreads.borrow_mut();
         let length = spreads.len().max(list.index() + 1);
         spreads.resize(length, None);

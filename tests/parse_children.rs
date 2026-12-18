@@ -598,30 +598,19 @@ fn parsing_children_adds_and_removes_definitions() {
     assert_eq!(document.node(old).unwrap().parent(), None);
 }
 
-/// An item's spread is the fragment's, which the copied blocks have no source to infer it from,
-/// so a loose item whose fragment holds a blank line is written with it.
+/// An item whose blocks a fragment replaces has no authored syntax, as after any edit of its
+/// blocks, so the writer lays it out as its list needs, and it reads back.
 #[test]
-fn an_item_takes_the_spread_of_its_fragment() {
-    let mut document = parse("- old\n\n- z\n");
-    let item = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Item { .. }))
-    });
-    document.parse_children(item, "b\n\n<b>\n").unwrap();
-    assert_eq!(
-        document.syntax(item),
-        Some(NodeSyntax::ListItem { spread: true })
-    );
-    assert_eq!(reads_back(document), "- b\n\n  <b>\n\n- z\n");
-    let mut document = parse("- old\n\n- z\n");
-    let item = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Item { .. }))
-    });
-    document.parse_children(item, "b\n> q\n").unwrap();
-    assert_eq!(
-        document.syntax(item),
-        Some(NodeSyntax::ListItem { spread: false })
-    );
-    reads_back(document);
+fn an_item_whose_blocks_are_parsed_has_no_authored_syntax() {
+    for fragment in ["b\n\n<b>\n", "b\n> q\n"] {
+        let mut document = parse("- old\n\n- z\n");
+        let item = find(&document, |kind| {
+            matches!(kind, EventKind::Start(Tag::Item { .. }))
+        });
+        document.parse_children(item, fragment).unwrap();
+        assert_eq!(document.syntax(item), None, "{:?}", fragment);
+        reads_back(document);
+    }
 }
 
 #[test]

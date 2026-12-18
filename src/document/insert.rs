@@ -68,8 +68,6 @@ pub(super) struct Plan {
     // Where the footnote definitions go: the container, and its child after which they go, or
     // `None` for after the last copied node.
     definitions_in: Option<(NodeId, Option<NodeId>)>,
-    // The spread of the parent when it is an item.
-    spread: Option<bool>,
     heading_shift: i8,
 }
 
@@ -231,9 +229,8 @@ impl<S: AsRef<str>> Document<S> {
     ///   parser renders them there, `<li>a\nb</li>`; but Markdown cannot write two paragraphs in
     ///   a tight item, so [`to_markdown`](crate::to_markdown) writes the item loose until
     ///   [`Document::normalize`] joins them with a soft break, which renders the same, as section
-    ///   3.4 of [the contract](crate::contract) states. An item is spread when it was,
-    ///   or, unless it is in a tight list, when the copied blocks had a blank line between two of
-    ///   them.
+    ///   3.4 of [the contract](crate::contract) states. An item whose blocks the copies join has
+    ///   no authored syntax after, as after any edit of its blocks ([`Document::syntax`]).
     /// - [`InsertOptions::heading_shift`] is added to each copied heading's level.
     ///
     /// Frontmatter is never copied. This takes time linear in the copied content, plus one
@@ -634,37 +631,11 @@ impl<S: AsRef<str>> Document<S> {
         if !valid {
             return Err(StreamError::InvalidValue);
         }
-        // An item's spread is read from the source between its blocks, which the copies are not
-        // in, so it is kept, and is the copied blocks', unless it is in a tight list.
-        let spread = matches!(
-            self.nodes[parent.index()].kind,
-            EventKind::Start(Tag::Item { .. })
-        )
-        .then(|| {
-            let mut spread = matches!(
-                self.syntax(parent),
-                Some(NodeSyntax::ListItem { spread: true })
-            );
-            if !tight && !spread {
-                let mut previous: Option<NodeId> = None;
-                for &id in top.iter().flatten().filter(|&&id| !source.separator(id)) {
-                    if let Some(previous) = previous {
-                        let end = source.nodes[previous.index()].span.end;
-                        let start = source.nodes[id.index()].span.start;
-                        spread |= source.blank_line_between(end, start)
-                            || source.ends_with_blank_line(previous);
-                    }
-                    previous = Some(id);
-                }
-            }
-            spread && !tight
-        });
         Ok(Plan {
             top,
             definitions,
             by_source,
             definitions_in,
-            spread,
             heading_shift: shift,
         })
     }
@@ -778,6 +749,8 @@ impl<S: AsRef<str>> Document<S> {
             };
             let (first, last) = self.copy_kept(source, plan, id, parent, previous, next);
             self.inserted_run(tree, first, last, &mut inserted.nodes);
+            let ends = self.last_block(last);
+            self.disconnect_item(Some(parent), first, ends);
             previous = Some(last);
         }
         // A footnote definition ends no item, so its container's ending stays as it was.
@@ -789,12 +762,10 @@ impl<S: AsRef<str>> Document<S> {
             for &(id, _) in &plan.definitions {
                 let (first, last) = self.copy_kept(source, plan, id, container, previous, next);
                 self.inserted_run(tree, first, last, &mut inserted.footnote_definitions);
+                let ends = self.last_block(last);
+                self.disconnect_item(Some(container), first, ends);
                 previous = Some(last);
             }
-        }
-        if let Some(spread) = plan.spread {
-            self.syntax
-                .insert(parent, Some(NodeSyntax::ListItem { spread }));
         }
         inserted
     }
@@ -879,16 +850,23 @@ impl<S: AsRef<str>> Document<S> {
             if unbound_here {
                 unbound.push(copy);
             }
-            // An item's spread and a link's form describe only the copied node, so they survive.
-            let syntax = match source.syntax(id) {
-                Some(NodeSyntax::ListItem { spread }) => Some(NodeSyntax::ListItem { spread }),
-                Some(NodeSyntax::Link { form }) => Some(NodeSyntax::Link { form }),
-                _ => None,
-            };
-            if let Some(syntax) = syntax {
-                document
-                    .set_syntax(copy, Some(syntax))
-                    .expect("syntax copied from the same kind of node");
+            // An item's spread and a link's form describe only the copied node, so they survive,
+            // an item's spread pinned where it is read from the source (`pin_syntax`).
+            match source.syntax(id) {
+                Some(NodeSyntax::ListItem { spread }) if source.read_from_source(id) => {
+                    document.pin_syntax(copy, NodeSyntax::ListItem { spread });
+                }
+                Some(NodeSyntax::ListItem { spread }) => {
+                    document
+                        .syntax
+                        .insert(copy, Some(NodeSyntax::ListItem { spread }));
+                }
+                Some(NodeSyntax::Link { form }) => {
+                    document
+                        .syntax
+                        .insert(copy, Some(NodeSyntax::Link { form }));
+                }
+                _ => {}
             }
             copy
         };

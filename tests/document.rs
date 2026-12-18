@@ -1085,6 +1085,366 @@ fn item_source_spacing_preserves_crlf_boundaries_and_detached_hints() {
     }
 }
 
+fn separator<S: AsRef<str>>(document: &Document<S>, id: base_markdown::NodeId) -> bool {
+    matches!(document.node(id).unwrap().kind, EventKind::Separator { .. })
+}
+
+// An edit of the items of a list, which reports whether it changes the first item's blocks.
+type Edit = fn(&mut Document<String>, &[base_markdown::NodeId]) -> bool;
+
+/// An edit that adds, moves or removes a block of an item disconnects the item's syntax, as the
+/// source between its blocks no longer separates them as it did, so no edited item reports a
+/// spread that the source gave other blocks. A separator is no block, so adding or removing one
+/// keeps it, and so does normalizing a parsed document, whose items lose at most copies.
+#[test]
+fn edits_of_an_items_blocks_disconnect_its_syntax() {
+    let spread = Some(NodeSyntax::ListItem { spread: true });
+    let parse = |source: &str| Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+    let items = |document: &Document<String>| -> Vec<_> {
+        let list = document.children(document.root()).next().unwrap();
+        document
+            .children(list)
+            .filter(|&id| !separator(document, id))
+            .collect()
+    };
+    let source = "- a\n\n  b\n\n- c\n\n  d\n";
+    let edits: [(&str, Edit); 9] = [
+        ("append a block", |document, items| {
+            document
+                .append_child(items[0], EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            true
+        }),
+        ("append a separator", |document, items| {
+            document
+                .append_child(
+                    items[0],
+                    EventKind::Separator {
+                        value: Text::Literal("\n"),
+                        conditional: false,
+                    },
+                )
+                .unwrap();
+            false
+        }),
+        ("detach a block", |document, items| {
+            let last = document
+                .children(items[0])
+                .filter(|&id| !separator(document, id))
+                .last()
+                .unwrap();
+            document.detach(last).unwrap();
+            true
+        }),
+        ("detach a separator", |document, items| {
+            let separator = document
+                .children(items[0])
+                .find(|&id| separator(document, id))
+                .unwrap();
+            document.detach(separator).unwrap();
+            false
+        }),
+        ("move a block between items", |document, items| {
+            let last = document
+                .children(items[0])
+                .filter(|&id| !separator(document, id))
+                .last()
+                .unwrap();
+            document.attach(items[1], last, None).unwrap();
+            assert_eq!(document.syntax(items[1]), None);
+            true
+        }),
+        ("extract the blocks", |document, items| {
+            document.extract_children(items[0]).unwrap();
+            true
+        }),
+        ("parse blocks", |document, items| {
+            document.parse_children(items[0], "x\n\ny\n").unwrap();
+            true
+        }),
+        ("insert blocks", |document, items| {
+            let source = Document::parse("x\n\ny\n".to_owned(), &ParseOptions::gfm()).unwrap();
+            document
+                .insert_from(
+                    items[0],
+                    None,
+                    &source,
+                    source.children(source.root()),
+                    &base_markdown::InsertOptions::default(),
+                )
+                .unwrap();
+            true
+        }),
+        ("replace a section", |document, items| {
+            document.parse_children(items[0], "# h\n\nx\n").unwrap();
+            document
+                .set_syntax(items[0], Some(NodeSyntax::ListItem { spread: true }))
+                .unwrap();
+            let replacement = Document::parse("y\n".to_owned(), &ParseOptions::gfm()).unwrap();
+            assert!(document
+                .replace_heading_section(items[0], 0, &replacement, false, true)
+                .unwrap());
+            true
+        }),
+    ];
+    for (name, edit) in edits {
+        let mut document = parse(source);
+        let items = items(&document);
+        assert_eq!(document.syntax(items[0]), spread, "{name}");
+        let disconnects = edit(&mut document, &items);
+        let expected = if disconnects { None } else { spread.clone() };
+        assert_eq!(document.syntax(items[0]), expected, "{name}");
+        // The reset is an override, which serializes with the others.
+        #[cfg(feature = "serde")]
+        {
+            let read: Document<String> =
+                serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
+            assert_eq!(read.syntax(items[0]), expected, "{name}");
+        }
+    }
+    // Normalizing a parsed document keeps its items' spread, though it removes a copy from an item
+    // or puts a definition that a copy held in its place.
+    for source in [
+        "- a\n\n  [x]: /u\n  [x]: /v\n\n  b\n",
+        "- a\n\n  [^f]: x\n\n  [^f]:\n      [d]: /u\n\n  b\n",
+    ] {
+        let mut document = parse(source);
+        let item = items(&document)[0];
+        assert_eq!(document.syntax(item), spread, "{source:?}");
+        assert!(!document.is_normalized());
+        document.normalize();
+        assert_eq!(document.syntax(item), spread, "{source:?}");
+    }
+    // Normalizing that joins an item's blocks disconnects its syntax, and an item that it
+    // removes has none.
+    let mut document = parse("- a\n- b\n");
+    let items = items(&document);
+    document.parse_children(items[0], "x\n\ny\n").unwrap();
+    document
+        .set_syntax(items[0], Some(NodeSyntax::ListItem { spread: false }))
+        .unwrap();
+    document.normalize();
+    assert_eq!(document.syntax(items[0]), None);
+}
+
+/// An item's spread reads whether each block but its last ends with a blank line through the
+/// last blocks of the lists, items and footnote definitions that block ends in, so an edit that
+/// changes the last block of one of them disconnects the item whose spread reads through it,
+/// where that spread is read from the source: inferred, or pinned by normalizing or copying.
+/// Syntax set by hand stays. An edit of a block before the last changes no such chain, and the
+/// item keeps what was read.
+#[test]
+fn edits_of_a_chain_of_last_blocks_disconnect_the_item_above_it() {
+    let spread = Some(NodeSyntax::ListItem { spread: true });
+    let parse = |source: &str| Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+    let items = |document: &Document<String>| -> Vec<base_markdown::NodeId> {
+        document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Item { .. })
+                )
+            })
+            .collect()
+    };
+    let paragraph = |document: &mut Document<String>, parent| {
+        let paragraph = document
+            .append_child(parent, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        document
+            .append_child(paragraph, EventKind::Text(Text::Literal("z")))
+            .unwrap();
+    };
+    for source in [
+        "- - a\n\n  b\n",
+        "- - a\n\n  b\n- c\n",
+        "1. - a\n\n   [x]: /2\n",
+    ] {
+        for edit in 0..4 {
+            let mut document = parse(source);
+            let [outer, inner, ..] = items(&document)[..] else {
+                panic!("{:?} holds two items", source);
+            };
+            assert_eq!(document.syntax(outer), spread, "{source:?}");
+            match edit {
+                0 => paragraph(&mut document, inner),
+                1 => {
+                    let first = document.children(inner).next().unwrap();
+                    document.detach(first).unwrap();
+                }
+                2 => {
+                    document.extract_children(inner).unwrap();
+                }
+                _ => {
+                    // A new last item of the inner list.
+                    let list = document.node(inner).unwrap().parent().unwrap();
+                    document
+                        .append_child(list, EventKind::Start(Tag::Item { checked: None }))
+                        .unwrap();
+                }
+            }
+            assert_eq!(document.syntax(outer), None, "{source:?} {edit}");
+            // Syntax set by hand stays through the next edit below, of the inner list's last item.
+            document.set_syntax(outer, spread.clone()).unwrap();
+            let list = document.node(inner).unwrap().parent().unwrap();
+            let last = document
+                .children(list)
+                .filter(|&id| !separator(&document, id))
+                .last()
+                .unwrap();
+            paragraph(&mut document, last);
+            assert_eq!(document.syntax(outer), spread, "{source:?} {edit}");
+        }
+    }
+    // An item before the last of the inner list ends no chain that the outer item reads through.
+    let mut document = parse("- - a\n  - b\n\n  c\n");
+    let [outer, inner, ..] = items(&document)[..] else {
+        panic!("two items");
+    };
+    paragraph(&mut document, inner);
+    assert_eq!(document.syntax(outer), spread);
+    // Syntax set by hand before keeps too.
+    let mut document = parse("- - a\n\n  b\n");
+    let [outer, inner, ..] = items(&document)[..] else {
+        panic!("two items");
+    };
+    let unspread = Some(NodeSyntax::ListItem { spread: false });
+    document.set_syntax(outer, unspread.clone()).unwrap();
+    paragraph(&mut document, inner);
+    assert_eq!(document.syntax(outer), unspread);
+    // But an edit of the item's own blocks disconnects it.
+    paragraph(&mut document, outer);
+    assert_eq!(document.syntax(outer), None);
+    // So does the spread that normalizing pins on an item above a copy that it removes.
+    let mut document = parse("- - a\n\n    [x]: /1\n    [x]: /2\n\n  b\n");
+    let [outer, inner, ..] = items(&document)[..] else {
+        panic!("two items");
+    };
+    document.normalize();
+    assert_eq!(document.syntax(outer), spread);
+    // Read back from JSON, which holds no pins, the spread is as if set by hand, and stays.
+    #[cfg(feature = "serde")]
+    {
+        let mut read: Document<String> =
+            serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
+        paragraph(&mut read, inner);
+        assert_eq!(read.syntax(outer), spread);
+    }
+    paragraph(&mut document, inner);
+    assert_eq!(document.syntax(outer), None);
+    // Set by hand over a pin, it stays.
+    let mut document = parse("- - a\n\n    [x]: /1\n    [x]: /2\n\n  b\n");
+    let [outer, inner, ..] = items(&document)[..] else {
+        panic!("two items");
+    };
+    document.normalize();
+    document.set_syntax(outer, spread.clone()).unwrap();
+    paragraph(&mut document, inner);
+    assert_eq!(document.syntax(outer), spread);
+    // So does the spread that copying pins on a copied item, read from its source.
+    let source = parse("- - a\n\n  b\n");
+    let mut document = parse("");
+    let root = document.root();
+    document
+        .insert_from(
+            root,
+            None,
+            &source,
+            source.children(source.root()),
+            &base_markdown::InsertOptions::default(),
+        )
+        .unwrap();
+    let [outer, inner, ..] = items(&document)[..] else {
+        panic!("two items");
+    };
+    assert_eq!(document.syntax(outer), spread);
+    paragraph(&mut document, inner);
+    assert_eq!(document.syntax(outer), None);
+    // A copy of an item whose syntax was set by hand has it as set by hand, and keeps it.
+    let mut source = parse("- - a\n\n  b\n");
+    let source_outer = items(&source)[0];
+    source.set_syntax(source_outer, unspread.clone()).unwrap();
+    let mut document = parse("");
+    let root = document.root();
+    document
+        .insert_from(
+            root,
+            None,
+            &source,
+            source.children(source.root()),
+            &base_markdown::InsertOptions::default(),
+        )
+        .unwrap();
+    let [outer, inner, ..] = items(&document)[..] else {
+        panic!("two items");
+    };
+    assert_eq!(document.syntax(outer), unspread);
+    paragraph(&mut document, inner);
+    assert_eq!(document.syntax(outer), unspread);
+    // A block that stops being the last of an item makes that item the one whose spread the
+    // chain below the block reads through; syntax set on it by hand stays through edits below.
+    let mut document = parse("- - - a\n\n  b\n");
+    let [outer, middle, bottom, ..] = items(&document)[..] else {
+        panic!("three items");
+    };
+    paragraph(&mut document, bottom);
+    assert_eq!(document.syntax(outer), None);
+    paragraph(&mut document, middle);
+    assert_eq!(document.syntax(middle), None);
+    document.set_syntax(middle, spread.clone()).unwrap();
+    paragraph(&mut document, bottom);
+    assert_eq!(document.syntax(middle), spread);
+    // Normalizing that removes the last block of the chain, as a paragraph an edit emptied,
+    // disconnects the item above it too.
+    let mut document = parse("- - a\n\n    x\n\n  b\n");
+    let [outer, inner, ..] = items(&document)[..] else {
+        panic!("two items");
+    };
+    let last = document.children(inner).last().unwrap();
+    let text = document.children(last).next().unwrap();
+    document.detach(text).unwrap();
+    assert_eq!(document.syntax(outer), spread);
+    document.normalize();
+    assert_eq!(document.syntax(outer), None);
+    // Normalizing that removes a copy that ends the chain keeps the spread the item had, as a
+    // copy renders nothing, so a parsed document keeps its own.
+    let mut document = parse("- - a\n\n    [x]: /1\n    [x]: /2\n\n  b\n");
+    let [outer, ..] = items(&document)[..] else {
+        panic!("two items");
+    };
+    assert_eq!(document.syntax(outer), spread);
+    document.normalize();
+    assert_eq!(document.syntax(outer), spread);
+    // `AstBuilder` rebuilds from events, which hold no syntax, so a rebuilt document reads the
+    // spread of every item from the source again.
+    let mut document = parse("- - a\n\n  b\n");
+    let [outer, inner, ..] = items(&document)[..] else {
+        panic!("two items");
+    };
+    paragraph(&mut document, inner);
+    assert_eq!(document.syntax(outer), None);
+    let mut builder = base_markdown::AstBuilder::with_options(ParseOptions::gfm());
+    builder.consume(&mut document.events(), usize::MAX).unwrap();
+    let rebuilt = builder.finish(document.source().to_owned()).unwrap();
+    assert!(rebuilt.syntax(outer).is_some());
+}
+
+/// A loose list keeps showing that it is loose whatever its items record: a lone item of two
+/// blocks is written with a blank line between them, whether it records no spread or none at all.
+#[test]
+fn a_loose_list_is_written_loose_whatever_its_items_record() {
+    for syntax in [Some(NodeSyntax::ListItem { spread: false }), None] {
+        let mut document =
+            Document::parse("- a\n\n  - x\n".to_owned(), &ParseOptions::gfm()).unwrap();
+        let list = document.children(document.root()).next().unwrap();
+        let item = document.children(list).next().unwrap();
+        document.set_syntax(item, syntax).unwrap();
+        let written = base_markdown::to_markdown(&document).unwrap();
+        assert_eq!(written, "- a\n\n  - x\n");
+    }
+}
+
 #[test]
 fn item_source_spacing_handles_all_line_endings_and_reordered_provenance() {
     for ending in ["\n", "\r", "\r\n"] {
@@ -1105,11 +1465,10 @@ fn item_source_spacing_handles_all_line_endings_and_reordered_provenance() {
                 )
             })
             .collect();
+        // Reordering its blocks disconnects the item's syntax, as the source between them no
+        // longer separates them as it did.
         document.attach(item, blocks[1], Some(blocks[0])).unwrap();
-        assert!(matches!(
-            document.syntax(item),
-            Some(NodeSyntax::ListItem { spread: false })
-        ));
+        assert!(document.syntax(item).is_none());
     }
     let mut document = empty();
     let root = document.root();

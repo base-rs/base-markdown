@@ -8,7 +8,7 @@
 
 mod support;
 
-use base_markdown::stream::{EventKind, Tag};
+use base_markdown::stream::{EventKind, Tag, Text};
 use base_markdown::{
     normalize_markdown, normalize_markdown_with_options, render_events, to_html,
     to_html_with_options, to_markdown, to_markdown_with_options, AstBuilder, BuildProgress,
@@ -1969,6 +1969,114 @@ fn normalizing_what_it_removes_before_the_tree_is_linear() {
             black_box(&document);
         })
     });
+}
+
+/// Normalizing lists each item's blocks before and after, but separators and what was in a copy,
+/// to disconnect the syntax of the items whose blocks it changes, in one walk of the arena and of
+/// each tree that holds copies, so many items, which lose copies or have paragraphs joined, take
+/// linear time.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn normalizing_items_whose_blocks_change_is_linear() {
+    assert_linear("items whose blocks change", 1 << 9, |count| {
+        let source = "[x]: /0\n\n".to_owned()
+            + &(0..count)
+                .map(|index| format!("- a\n\n  [x]: /{index}\n\n  b\n"))
+                .collect::<String>()
+            + "\n***\n\n"
+            + &"- c\n".repeat(count);
+        let mut document = parse(&source);
+        let tight = document
+            .children(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::List { .. })
+                )
+            })
+            .last()
+            .unwrap();
+        let items: Vec<NodeId> = document.children(tight).collect();
+        for item in items {
+            let paragraph = document
+                .append_child(item, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            document
+                .append_child(paragraph, EventKind::Text(Text::Literal("d")))
+                .unwrap();
+        }
+        timed(|| {
+            document.normalize();
+            black_box(&document);
+        })
+    });
+}
+
+/// An edit that changes the last block of an item at the bottom of a deep nest of last blocks
+/// disconnects the item that reads its spread through them once: the climb stops where an earlier
+/// edit passed, so editing the bottom item again and again takes constant time each.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn editing_the_bottom_of_a_nest_of_last_blocks_is_linear() {
+    assert_linear("edits at the bottom of a nest", 1 << 9, |count| {
+        let source = "- ".repeat(count) + "a\n\n  b\n";
+        let mut document = parse(&source);
+        let mut bottom = document.root();
+        while let Some(child) = document.children(bottom).find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::List { .. } | Tag::Item { .. })
+            )
+        }) {
+            bottom = child;
+        }
+        timed(|| {
+            for _ in 0..count {
+                document
+                    .append_child(bottom, EventKind::Start(Tag::Paragraph))
+                    .unwrap();
+            }
+            black_box(&document);
+        })
+    });
+}
+
+/// Setting the syntax of the item that a deep nest of last blocks leads to, by hand, between edits
+/// at the bottom of the nest, leaves the climbs where they stopped, as syntax set by hand stays
+/// through those edits: each pair takes constant time.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn setting_syntax_between_edits_at_the_bottom_of_a_nest_is_linear() {
+    assert_linear(
+        "syntax set between edits at the bottom of a nest",
+        1 << 9,
+        |count| {
+            let source = "- ".repeat(count) + "a\n\n  b\n";
+            let mut document = parse(&source);
+            let list = document.children(document.root()).next().unwrap();
+            let top = document.children(list).next().unwrap();
+            let mut bottom = document.root();
+            while let Some(child) = document.children(bottom).find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::List { .. } | Tag::Item { .. })
+                )
+            }) {
+                bottom = child;
+            }
+            timed(|| {
+                for _ in 0..count {
+                    document
+                        .set_syntax(top, Some(NodeSyntax::ListItem { spread: true }))
+                        .unwrap();
+                    document
+                        .append_child(bottom, EventKind::Start(Tag::Paragraph))
+                        .unwrap();
+                }
+                black_box(&document);
+            })
+        },
+    );
 }
 
 /// Normalizing finds the copies that a loose list needs to be written loose in one walk of an
