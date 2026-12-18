@@ -55,6 +55,29 @@ pub fn normalize_identifier(value: &str) -> String {
 }
 
 /// Normalize into reusable storage. ASCII labels need no allocation after capacity is established.
+/// Whether `value` normalizes to `identifier` ([`normalize_identifier`]), found without building
+/// the normalized form where `value` is ASCII, as every label of most documents is, which a
+/// document checks for each footnote call and definition it is given (#212).
+pub(crate) fn normalizes_to(value: &str, identifier: &str) -> bool {
+    if !value.is_ascii() {
+        return normalize_identifier(value) == identifier;
+    }
+    // The words of `value`, apart by runs of whitespace, uppercased, with one space between them.
+    let mut expected = identifier.bytes();
+    let mut words = value
+        .split([' ', '\t', '\r', '\n'])
+        .filter(|word| !word.is_empty());
+    let mut first = true;
+    words.all(|word| {
+        let apart = first || expected.next() == Some(b' ');
+        first = false;
+        apart
+            && word
+                .bytes()
+                .all(|byte| expected.next() == Some(byte.to_ascii_uppercase()))
+    }) && expected.next().is_none()
+}
+
 pub(crate) fn normalize_identifier_into(value: &str, result: &mut String) {
     collapse_whitespace_into(value, result);
     if result.is_ascii() {
@@ -158,6 +181,46 @@ mod tests {
             assert_eq!(result, expected);
             super::normalize_reference_identifier_into(value, &mut result);
             assert_eq!(result, expected.to_ascii_lowercase());
+        }
+    }
+
+    // `normalizes_to` agrees with comparing `normalize_identifier`'s result, without building it
+    // for an ASCII value (#212).
+    #[test]
+    fn normalizes_to_matches_normalizing() {
+        let values = [
+            "a",
+            "A",
+            "ab",
+            " a\tb\r\nc ",
+            "a  b",
+            "",
+            " ",
+            "a b",
+            "ab ",
+            "Σ",
+            "ß",
+            "a\u{a0}b",
+            "x y z",
+        ];
+        for value in values {
+            for identifier in values
+                .iter()
+                .map(|value| super::normalize_identifier(value))
+                .chain([
+                    "A B C".into(),
+                    "AB".into(),
+                    "A".into(),
+                    "A ".into(),
+                    " A".into(),
+                ])
+            {
+                assert_eq!(
+                    super::normalizes_to(value, &identifier),
+                    super::normalize_identifier(value) == identifier,
+                    "{value:?} {identifier:?}"
+                );
+            }
         }
     }
 

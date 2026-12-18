@@ -912,21 +912,21 @@ impl<'s> EventKind<'s> {
         };
         // A footnote's label, or its identifier without one, is written, and its identifier is
         // what the label normalizes to, as the parser gives it.
-        let footnote =
-            |identifier: &Text<'s>, label: Option<&Text<'s>>, valid: &dyn Fn(&str) -> bool| {
-                let written = label.unwrap_or(identifier);
-                check(written, valid)?;
-                // `check` has resolved `written` already.
-                match (resolved(identifier, source)?, resolved(written, source)) {
-                    (Some(identifier), Ok(Some(written)))
-                        if crate::util::normalize_identifier::normalize_identifier(written)
-                            != identifier =>
-                    {
-                        Err(StreamError::InvalidValue)
-                    }
-                    _ => Ok(()),
+        let footnote = |identifier: &Text<'s>,
+                        label: Option<&Text<'s>>,
+                        valid: &dyn Fn(&str) -> bool| {
+            let written = label.unwrap_or(identifier);
+            check(written, valid)?;
+            // `check` has resolved `written` already.
+            match (resolved(identifier, source)?, resolved(written, source)) {
+                (Some(identifier), Ok(Some(written)))
+                    if !crate::util::normalize_identifier::normalizes_to(written, identifier) =>
+                {
+                    Err(StreamError::InvalidValue)
                 }
-            };
+                _ => Ok(()),
+            }
+        };
         match self {
             Self::Start(Tag::Heading(level)) if !(1..=6).contains(level) => {
                 Err(StreamError::InvalidValue)
