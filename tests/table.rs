@@ -2124,7 +2124,7 @@ fn delimiter_rows_only_claim_paragraph_continuation_lines() {
             "[a]: /u\n> ===\n> |-",
             "<blockquote>\n<table>\n<thead>\n<tr>\n<th>===</th>\n</tr>\n</thead>\n</table>\n</blockquote>",
         ),
-        // cmark-gfm leaves this definition as literal text because the table splits its paragraph; base-markdown keeps extracting it.
+        // cmark-gfm leaves this definition as literal text because the table splits its paragraph; base-markdown keeps extracting it (#377).
         (
             "- [a]: /u\n===\n  |-",
             "<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>===</th>\n</tr>\n</thead>\n</table>\n</li>\n</ul>",
