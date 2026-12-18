@@ -1165,11 +1165,15 @@ impl Options {
     ///   GitHub reads `` `y` `` as text, as cmark-gfm, once a run finds no closer, remembers where
     ///   it last saw each run to skip scans that cannot succeed (`src/inlines.c`, line 321), but a
     ///   span that then closes moves that place back before the next run (line 341).
-    /// * *Inconsistency:* a code span drops a lazy continuation line's leading spaces and tabs, as
-    ///   it does any paragraph line's: `` > `x\n   y` `` holds `x y`, where GitHub holds `x    y`,
-    ///   as cmark-gfm adds a lazy line to the paragraph from where its containers end
-    ///   (`src/blocks.c`, line 1378), but any other line from its first character that is not a
-    ///   space or tab (line 1434).
+    /// * *Inconsistency:* a lazy continuation line's leading spaces and tabs are dropped, as any
+    ///   paragraph line's are, in a code span and after a backslash hard break alike:
+    ///   `` > `x\n   y` `` holds `x y`, where GitHub holds `x    y`, and the lines `- a\` and ` b`
+    ///   write `a<br />\nb`, where GitHub writes `a<br />\n b`, though it drops them where the
+    ///   line continues the item, as `- a\` and `  b` do. cmark-gfm adds a lazy line to the
+    ///   paragraph from where its containers end (`src/blocks.c`, line 1378), but any other line
+    ///   from its first character that is not a space or tab (line 1434), and skips the spaces
+    ///   after a soft or space hard break (`src/inlines.c`, line 1368), but not after a backslash
+    ///   hard break (line 845).
     /// * *Inconsistency:* a list whose item holds a table of only a head row, with more after it,
     ///   is tight when no blank line makes it loose: `- a|b\n  -|-\n- c` writes `c` without
     ///   `<p>`, where GitHub, which reads the line of the delimiter row as blank, as it consumes the

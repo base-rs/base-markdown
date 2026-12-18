@@ -13,6 +13,10 @@ fn block_boundaries_preserve_source_whitespace() {
         // cmark-gfm keeps them, a listed difference (#402).
         ("> a`x\n  y`", "<blockquote>\n<p>a<code>x y</code></p>\n</blockquote>"),
         ("- a`x\n b`", "<ul>\n<li>a<code>x b</code></li>\n</ul>"),
+        // So are they after a backslash hard break, where cmark-gfm keeps them too, as it skips
+        // the spaces after a soft or space hard break only, a listed difference.
+        ("- a\\\n b", "<ul>\n<li>a<br />\nb</li>\n</ul>"),
+        ("> a\\\n  b", "<blockquote>\n<p>a<br />\nb</p>\n</blockquote>"),
         ("- - # a\n  b", "<ul>\n<li>\n<ul>\n<li>\n<h1>a</h1>\n</li>\n</ul>\nb</li>\n</ul>"),
         ("a\n ", "<p>a</p>\n"),
         ("> - a\n>\n> -\n>\nb", "<blockquote>\n<ul>\n<li>\n<p>a</p>\n</li>\n<li></li>\n</ul>\n</blockquote>\n<p>b</p>"),
