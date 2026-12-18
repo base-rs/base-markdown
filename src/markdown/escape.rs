@@ -58,6 +58,8 @@ enum After {
     Email,
     /// A line ending that ends the context, such as the one written after a paragraph.
     Closing,
+    /// The rest of a character reference that the parser decodes, after `&`.
+    Reference,
     /// Nothing, at the end of the context, such as a table cell.
     End,
 }
@@ -117,6 +119,15 @@ static RULES: &[Rule] = &[
     rule!(b'#', EncodedLine, A, 0, bit(TableCell)),
     rule!(b'#', B, After::LineEnd, bit(HeadingAtx), 0),
     rule!(b'&', B, After::Entity, PHRASING | FENCE_INFO, 0),
+    // References are decoded in destinations and titles as in text, where a definition writes
+    // them outside phrasing, and a URL often holds `&` before a letter that starts none (#368).
+    rule!(
+        b'&',
+        B,
+        After::Reference,
+        TITLES | bit(DestinationLiteral) | bit(DestinationRaw),
+        0
+    ),
     rule!(b'\'', B, A, bit(TitleApostrophe), 0),
     rule!(b'(', B, A, bit(DestinationRaw), 0),
     rule!(b'(', Previous(b']'), A, PHRASING, FULL_SPANS),
@@ -222,6 +233,43 @@ impl Context<'_> {
     }
 }
 
+/// Whether the `&` at `position` starts a character reference that the parser decodes: a decimal
+/// or hexadecimal number, or a name the parser knows, ended by `;`, as `util::character_reference`
+/// reads one.
+fn reference(value: Context<'_>, position: usize) -> bool {
+    use crate::util::character_reference::{value_length_limit, value_test};
+    use crate::util::constant::CHARACTER_REFERENCES;
+    let mut at = position + 1;
+    let mut marker = b'&';
+    if value.get(at) == Some(b'#') {
+        marker = b'#';
+        at += 1;
+        if matches!(value.get(at), Some(b'x' | b'X')) {
+            marker = b'x';
+            at += 1;
+        }
+    }
+    let mut name = [0u8; crate::util::constant::CHARACTER_REFERENCE_NAMED_LENGTH_LIMIT];
+    let mut size = 0;
+    while size < value_length_limit(marker) {
+        match value.get(at + size) {
+            Some(byte) if value_test(marker)(&byte) => {
+                name[size] = byte;
+                size += 1;
+            }
+            _ => break,
+        }
+    }
+    size > 0
+        && value.get(at + size) == Some(b';')
+        && (marker != b'&'
+            || core::str::from_utf8(&name[..size]).is_ok_and(|name| {
+                CHARACTER_REFERENCES
+                    .binary_search_by_key(&name, |entry| entry.0)
+                    .is_ok()
+            }))
+}
+
 /// Where a line ending written as `&#xA;` that ends just before `position` starts.
 fn encoded_line_ending(value: Context<'_>, position: usize) -> Option<usize> {
     const ENCODED: &[u8] = b"&#xA;";
@@ -308,6 +356,7 @@ impl Rule {
                 (Some(b'\n' | b'\r'), None, _) | (Some(b'\r'), Some(b'\n'), None)
             ),
             After::End => next.is_none(),
+            After::Reference => reference(value, position),
         };
         follows.then_some(start..position + 1)
     }
@@ -400,7 +449,10 @@ pub(super) fn collect(
         let flags = || EscapeInfos {
             before: !matches!(rule.before, Before::Any),
             // What closes the context is never escaped, so an escape before it always applies.
-            after: !matches!(rule.after, After::Any | After::Closing | After::End),
+            after: !matches!(
+                rule.after,
+                After::Any | After::Closing | After::End | After::Reference
+            ),
             email: matches!(rule.after, After::Email),
         };
         let mut at = start;
@@ -533,6 +585,8 @@ mod tests {
             "&#xA;-\n- &#xA;*&#xA;-- &#xA; 3.",
             // Line endings in a row, whose matches overlap, before and among line starts.
             "\n\n\n\n-\n-\n\n1.\n2.",
+            // References that the parser decodes, and `&` that starts none.
+            "&amp;&#10;&#x1F600;&a=b&copy&AElig;&#;&amp",
         ] {
             let boundaries: Vec<_> = (0..=value.len())
                 .filter(|&at| value.is_char_boundary(at))
@@ -579,7 +633,10 @@ mod tests {
                                         !matches!(rule.before, Before::Any),
                                         !matches!(
                                             rule.after,
-                                            After::Any | After::Closing | After::End
+                                            After::Any
+                                                | After::Closing
+                                                | After::End
+                                                | After::Reference
                                         ),
                                     ));
                                 }
@@ -631,7 +688,7 @@ mod tests {
                 After::Entity => "[#A-Za-z]".into(),
                 After::Html => "[!/?A-Za-z]".into(),
                 After::Email => "[#-'*+\\-.0-9=^-`{-~]".into(),
-                After::Closing => "".into(),
+                After::Closing | After::Reference => "".into(),
                 After::End => "\\z".into(),
             };
             let expression = regex::Regex::new(&format!(
@@ -671,7 +728,24 @@ mod tests {
                         let actual: Vec<_> = rule
                             .matches(Context([b"", b"", value.as_bytes(), b""]), indented)
                             .collect();
-                        let expected: Vec<_> = if matches!(rule.after, After::Closing) {
+                        let expected: Vec<_> = if matches!(rule.after, After::Reference) {
+                            // A reference reads past the next byte, so it is checked against the
+                            // parser's own scan at each `&`.
+                            value
+                                .bytes()
+                                .enumerate()
+                                .filter(|&(at, byte)| {
+                                    byte == rule.byte
+                                        && crate::util::character_reference::scan(
+                                            &value,
+                                            at,
+                                            value.len(),
+                                        )
+                                        .is_some()
+                                })
+                                .map(|(at, _)| (at..at + 1, at))
+                                .collect()
+                        } else if matches!(rule.after, After::Closing) {
                             value
                                 .bytes()
                                 .enumerate()
