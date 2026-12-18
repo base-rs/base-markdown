@@ -502,8 +502,6 @@ impl InlineParser {
         let mut saw_email = false;
         let mut unclosed = Unclosed::default();
         while let Some(range) = fragments.next() {
-            // A title ends in its fragment, as does a link.
-            let mut titles = Titles::default();
             let mut autolink_trail = autolink::Trail::default();
             let mut indexed_ticks = false;
             // Where literals end for the next code span with a language, and where that span
@@ -770,13 +768,11 @@ impl InlineParser {
                                     // (#373). The `]` reads it again.
                                     let more = fragments.peek().is_some();
                                     let link = match bytes.get(end) {
-                                        Some(b'(') => {
-                                            match resource(bytes, end, range.end, &mut titles) {
-                                                Some(_) => true,
-                                                None if more => return false,
-                                                None => false,
-                                            }
-                                        }
+                                        Some(b'(') => match resource(bytes, end, range.end) {
+                                            Some(_) => true,
+                                            None if more => return false,
+                                            None => false,
+                                        },
                                         Some(b'[')
                                             if REFERENCES && bytes.get(end + 1) != Some(&b']') =>
                                         {
@@ -850,7 +846,7 @@ impl InlineParser {
                         };
                         let mut resolved = None;
                         if bytes.get(at) == Some(&b'(') {
-                            if let Some((end, link)) = resource(bytes, at, range.end, &mut titles) {
+                            if let Some((end, link)) = resource(bytes, at, range.end) {
                                 let index = self.links.len();
                                 self.links.push(link);
                                 resolved = Some((end, Kind::Start(tag, index)));
@@ -1428,41 +1424,25 @@ fn label_slot(
     at
 }
 
-/// Where a title in parentheses in a fragment of inline content ends, as last found: the title
-/// starting at `from` closes at `close`, the first `)` after it that no backslash escapes, or at
-/// the fragment's end where none does. A `)` is escaped or not by the backslashes right before it,
-/// and a title starts after its `(`, so a title that starts between `from` and `close` closes at
-/// `close` too. Titles are met in order, so the scans for them do not overlap and finding them all
-/// takes time linear in the fragment, where each scanning to its end would be quadratic in its
-/// unclosed titles (#431).
-#[derive(Default)]
-struct Titles {
-    found: Option<(usize, usize)>,
-}
-
-impl Titles {
-    /// The first `)` at or after `begin` that no backslash escapes, before `end`, the end of the
-    /// fragment, or `end`.
-    fn close(&mut self, bytes: &[u8], begin: usize, end: usize) -> usize {
-        if let Some((_, close)) = self
-            .found
-            .filter(|&(from, close)| (from..=close).contains(&begin))
-        {
-            return close;
-        }
-        let mut at = begin;
-        while at < end && bytes[at] != b')' {
-            if bytes[at] == b'\\' && at + 1 < end && bytes[at + 1].is_ascii_punctuation() {
-                at += 1;
-            }
+/// Where a title in parentheses that starts at `begin` stops: at the first `(` or `)` at or after
+/// it that no backslash escapes, before `end`, the end of the fragment, or at `end`. It ends there
+/// at a `)`, and is no title at a `(`, as the `CommonMark` spec has it, so `[a](u (b(c)))` is
+/// text, as it is on GitHub and as a definition reads it (#436). A title starts after a `(` that
+/// no backslash escapes, so each title met later in the fragment starts after the point where an
+/// earlier one stopped, and the scans for them do not overlap: reading them all takes time linear
+/// in the fragment, where scanning on to the next `)` was quadratic in its unclosed titles (#431).
+fn title_stop(bytes: &[u8], begin: usize, end: usize) -> usize {
+    let mut at = begin;
+    while at < end && !matches!(bytes[at], b'(' | b')') {
+        if bytes[at] == b'\\' && at + 1 < end && bytes[at + 1].is_ascii_punctuation() {
             at += 1;
         }
-        self.found = Some((begin, at));
-        at
+        at += 1;
     }
+    at
 }
 
-fn resource(bytes: &[u8], start: usize, end: usize, titles: &mut Titles) -> Option<(usize, Link)> {
+fn resource(bytes: &[u8], start: usize, end: usize) -> Option<(usize, Link)> {
     let mut at = start + 1;
     while at < end && matches!(bytes[at], b' ' | b'\t' | b'\r' | b'\n') {
         at += 1;
@@ -1525,7 +1505,11 @@ fn resource(bytes: &[u8], start: usize, end: usize, titles: &mut Titles) -> Opti
         at += 1;
         let begin = at;
         if marker == b'(' {
-            at = titles.close(bytes, begin, end);
+            at = title_stop(bytes, begin, end);
+            // An unescaped `(` makes it no title, so no link (#436).
+            if at < end && bytes[at] == b'(' {
+                return None;
+            }
         } else {
             // A quoted title ends at the next quote of its kind, which a later title that it
             // would scan past opens, so this is linear without remembering it.

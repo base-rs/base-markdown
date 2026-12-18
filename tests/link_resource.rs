@@ -605,6 +605,79 @@ fn titles_in_parentheses_end_at_the_first_unescaped_close() {
 }
 
 #[test]
+fn an_unescaped_open_parenthesis_makes_no_title() {
+    // A title in parentheses holds `(` or `)` only escaped, as the CommonMark spec has it, so an
+    // unescaped `(` before its `)` makes it no title, and the link none, as a definition reads it
+    // (#436). The HTML is cmark-gfm's, but for `<u>`, raw HTML, which cmark-gfm omits by default
+    // and this escapes.
+    for (source, expected) in [
+        ("[a](u (b(c)))", "<p>[a](u (b(c)))</p>"),
+        ("[a](u (b(c))", "<p>[a](u (b(c))</p>"),
+        ("[a](u (()))", "<p>[a](u (()))</p>"),
+        ("[a](u\n(b(c)))", "<p>[a](u\n(b(c)))</p>"),
+        ("[a](<u> (b(c))", "<p>[a](&lt;u&gt; (b(c))</p>"),
+        ("![a](u (b(c)))", "<p>![a](u (b(c)))</p>"),
+        ("[a]\n\n[a]: u (b(c))", "<p>[a]</p>\n<p>[a]: u (b(c))</p>"),
+        // Escaped, either parenthesis is the title's.
+        (
+            "[a](u (b\\(c\\)))",
+            "<p><a href=\"u\" title=\"b(c)\">a</a></p>",
+        ),
+        ("[a](u (b) )", "<p><a href=\"u\" title=\"b\">a</a></p>"),
+        // A quoted title holds parentheses as they are.
+        ("[a](u \"b(c\")", "<p><a href=\"u\" title=\"b(c\">a</a></p>"),
+        // A backslash escaped by the one before it escapes nothing, so the `(` after it ends the
+        // title, as in a definition, where GitHub reads the title `\(`, and so does a `)` or a
+        // quote, where GitHub reads `b\)c` and `b\"c`; and a `)` after it closes the title, where
+        // GitHub reads text but for a definition, as cmark does (a listed difference).
+        ("[a](u (\\\\))", "<p><a href=\"u\" title=\"\\\">a</a></p>"),
+        ("[a](u (b\\\\))", "<p><a href=\"u\" title=\"b\\\">a</a></p>"),
+        (
+            "[x]\n\n[x]: u (\\\\)",
+            "<p><a href=\"u\" title=\"\\\">x</a></p>\n",
+        ),
+        ("[a](u (b\\\\)c))", "<p>[a](u (b\\)c))</p>"),
+        (
+            "[a](u \"b\\\\\"c\")",
+            "<p>[a](u &quot;b\\&quot;c&quot;)</p>",
+        ),
+        ("[a](u (\\\\())", "<p>[a](u (\\())</p>"),
+        ("[a]\n\n[a]: u (\\\\()", "<p>[a]</p>\n<p>[a]: u (\\()</p>"),
+    ] {
+        assert_eq!(to_html(source), expected, "{source:?}");
+    }
+}
+
+#[test]
+fn titles_holding_parentheses_round_trip() {
+    use base_markdown::markdown::to_markdown;
+    use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    // The writer writes a title in quotes, so one holding parentheses, escaped in the source,
+    // reads back as itself (#436).
+    for (source, written) in [
+        ("[a](u (b\\(c\\)))", "[a](u \"b(c)\")\n"),
+        ("[a](u (\\(\\(\\())", "[a](u \"(((\")\n"),
+        ("[a](u (b\\)c))", "[a](u \"b)c\")\n"),
+        (
+            "![a](u (\\())\n\n[b]: v (\\))",
+            "![a](u \"(\")\n\n[b]: v \")\"\n",
+        ),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        document.normalize();
+        assert_eq!(to_markdown(&document).unwrap(), written, "{source:?}");
+        assert!(
+            matches!(
+                support::round_trip::round_trip(document, &MarkdownOptions::default(), false),
+                support::round_trip::Outcome::Pass
+            ),
+            "{:?} reads back as itself",
+            source
+        );
+    }
+}
+
+#[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn unclosed_titles_in_parentheses_are_linear() {
     use support::linear::{assert_linear, timed};
@@ -617,6 +690,12 @@ fn unclosed_titles_in_parentheses_are_linear() {
         ("[a](<u> (", ""),
         ("[a](u\n(", ""),
         ("[^n](u (", "\n\n[^n]: note\n"),
+        // Each title stops at the next `(` (#436).
+        ("[a](u (b(", ""),
+        ("[a](u (b(", ")"),
+        // A quoted title ends at the next quote of its kind, which a later title opens.
+        ("[a](u \"", ""),
+        ("[a](u '", ""),
     ] {
         assert_linear(unit, 1 << 10, |size| {
             let source = unit.repeat(size) + tail;
