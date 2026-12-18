@@ -1,0 +1,83 @@
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -30,6 +30,27 @@
+                 output
+             })
+         }
++        "base-markdown-normalize" => {
++            let options = if profile.starts_with("gfm") {
++                let mut options = base_markdown::ParseOptions::gfm();
++                options.footnote = profile == "gfm-footnotes";
++                options
++            } else {
++                base_markdown::ParseOptions::default()
++            };
++            Box::new(move |s| base_markdown::normalize_markdown_with_options(s, &options).unwrap())
++        }
++        "comrak-output" => {
++            let mut options = comrak::Options::default();
++            if profile.starts_with("gfm") {
++                options.extension.strikethrough = true;
++                options.extension.table = true;
++                options.extension.autolink = true;
++                options.extension.tasklist = true;
++                options.extension.footnotes = profile == "gfm-footnotes";
++            }
++            Box::new(move |s| comrak::markdown_to_commonmark(s, &options))
++        }
+         "base-markdown" | "core-ast" | "core-arena" | "core-prepare" | "core-events" | "base-markdown-output" => {
+             let markdown = parser == "base-markdown-output";
+             let prepare = parser == "core-prepare";
+@@ -120,14 +141,24 @@
+ }
+ fn main() {
+     let a: Vec<String> = env::args().collect();
+-    if a.len() != 5 || !matches!(a[1].as_str(), "bench" | "render" | "profile") {
++    if a.len() != 5 || !matches!(a[1].as_str(), "bench" | "render" | "profile" | "repeat") {
+         eprintln!("Usage: markdown-comparison bench|render|profile PARSER PROFILE INPUT.json");
+         std::process::exit(2);
+     }
+     let (action, parser, profile, path) = (&a[1], &a[2], &a[3], &a[4]);
+     let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
+     let f = renderer(parser, profile);
+-    if action == "profile" {
++    if action == "repeat" {
++        // Convert every case REPEAT times, for counting instructions against REPEAT=0.
++        let k: usize = env::var("REPEAT").unwrap().parse().unwrap();
++        let mut total = 0;
++        for _ in 0..k {
++            for c in &cases {
++                total += black_box(f(black_box(c["markdown"].as_str().unwrap()))).len();
++            }
++        }
++        black_box(total);
++    } else if action == "profile" {
+         let s = cases.last().unwrap()["markdown"].as_str().unwrap();
+         let start = Instant::now();
+         while start.elapsed() < Duration::from_secs(30) {
+--- a/adapter.rb
++++ b/adapter.rb
+@@ -1,17 +1,18 @@
+ require 'json'
+ parser, action, profile, path = ARGV
+-abort 'Usage: adapter.rb PARSER bench|render PROFILE INPUT.json' unless ARGV.length == 4 && %w[bench render].include?(action) && %w[markly commonmarker inkmark].include?(parser)
+-require parser
+-if parser == 'inkmark'
++abort 'Usage: adapter.rb PARSER bench|render PROFILE INPUT.json' unless ARGV.length == 4 && %w[bench render].include?(action) && %w[markly commonmarker inkmark inkmark-output].include?(parser)
++require parser.sub('-output', '')
++if parser.start_with?('inkmark')
++  method = parser == 'inkmark-output' ? :to_markdown : :to_html
+   if profile == 'default'
+-    render = ->(s) { Inkmark.to_html(s) }
++    render = ->(s) { Inkmark.public_send(method, s) }
+   else
+     options = {preset: profile.start_with?('gfm') ? :gfm : :commonmark, raw_html: true}
+     if profile.start_with?('gfm')
+       options[:footnotes] = profile == 'gfm-footnotes'
+       options[:links] = {autolink: true}
+     end
+-    render = ->(s) { Inkmark.to_html(s, options: options) }
++    render = ->(s) { Inkmark.public_send(method, s, options: options) }
+   end
+ elsif parser == 'markly'
+   flags = profile == 'default' ? Markly::DEFAULT : Markly::UNSAFE

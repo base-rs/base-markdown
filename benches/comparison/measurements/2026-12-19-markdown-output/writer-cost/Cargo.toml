@@ -1,0 +1,13 @@
+[package]
+name = "writer-cost"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+base-markdown = { path = "../../../../.." }
+
+[profile.release]
+debug = 1
