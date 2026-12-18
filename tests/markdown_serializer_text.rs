@@ -896,3 +896,30 @@ fn escaping_tildes_is_linear() {
         });
     }
 }
+
+#[test]
+fn starts_no_line_after_a_carriage_return_written_as_a_reference() {
+    use base_markdown::ParseOptions;
+    // Text writes a carriage return as `&#xD;`, which ends no line, so a marker after it starts
+    // none and needs no escape (#372). A line feed after it does end one.
+    for (value, written) in [
+        ("1.\r2.\r3.", "1.&#xD;2.&#xD;3.\n"),
+        ("a\r12) b", "a&#xD;12) b\n"),
+        ("a\r\r- b", "a&#xD;&#xD;- b\n"),
+        ("a\r\n- b", "a&#xD;\n\\- b\n"),
+    ] {
+        let mut document = Document::parse("x\n", &ParseOptions::default()).unwrap();
+        let paragraph = document
+            .node(document.root())
+            .unwrap()
+            .first_child()
+            .unwrap();
+        let text = document.node(paragraph).unwrap().first_child().unwrap();
+        *document.text_mut(text).unwrap() = value.to_owned();
+        let output = base_markdown::to_markdown(&document).unwrap();
+        assert_eq!(output, written, "{:?}", value);
+        let mut read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();
+        read.normalize();
+        assert_eq!(canonical(&read), canonical(&document), "{:?}", value);
+    }
+}
