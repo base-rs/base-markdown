@@ -1187,19 +1187,42 @@ impl Options {
     ///   as `CommonMark` requires: `[a](x(u "t")` is text, where GitHub links `x(u` with the title
     ///   `t`, as cmark-gfm lacks the check that cmark has (#387).
     /// * *Against the spec:* a task marker is read at the start of an item's first block, a
-    ///   paragraph, before whitespace, wherever the item's first line is: `-\n  [ ] a`,
-    ///   `- [ ]\n  a`, `> - [ ] a` and `- - [ ] a` are tasks, where GitHub, which looks for the
-    ///   marker only on a line that starts with the item's list marker, before a space or tab on
-    ///   that line, reads text.
-    /// * *Against the spec:* a marker followed only by spaces is text, as a paragraph's final
-    ///   spaces are no part of it: `- [ ] ` is text, as `- [ ]` is, where GitHub reads a task with
-    ///   no text.
+    ///   paragraph, before whitespace or the paragraph's end, wherever the item's first line is:
+    ///   `-\n  [ ] a`, `- [ ]\n  a`, `> - [ ] a` and `- - [ ] a` are tasks, where GitHub, which
+    ///   looks for the marker only on a line that starts with the item's list marker, before a
+    ///   space, tab, line tabulation or form feed on that line, reads text.
+    /// * *Inconsistency:* a marker that ends its paragraph is a task with no text, as one followed
+    ///   by spaces is, since a paragraph's final spaces are no part of it: `- [ ]` is a task, as
+    ///   `- [ ] ` is, where GitHub reads text, as cmark-gfm tells the two apart only by the space
+    ///   after the marker, which neither shows (#199).
+    /// * *Against the spec:* an item of a marker and spaces goes on as any item does:
+    ///   `- [ ] \n\n  b` is a task holding the paragraph `b`, and in `- [ ] \na` a lazy line
+    ///   continues the task's paragraph, as do `[x]: /u` in `- [ ] \n  [x]: /u` and `===` in
+    ///   `- [ ] \n  ===`, the second as the underline of the heading `[ ]`, where GitHub, which
+    ///   takes the marker before it reads the line, reads the line as blank and the item as
+    ///   starting with a blank line, so ends the item at the blank line and puts `b` after the
+    ///   list, has no paragraph for `a` to continue, so puts `a` after the list too, and starts the
+    ///   item's first block on the next line, a definition `[x]: /u` and the text `===`.
     /// * *Against the spec:* the marker alone checks the box: `- [ ] [x] a` is unchecked, where
     ///   GitHub checks it, as it looks for `[x]` anywhere on the line.
-    /// * *Against the spec:* a marker on the first line of a setext heading is text in the heading,
-    ///   as a task's first block is a paragraph: `- [ ] a\n  ===` holds the heading `[ ] a`, where
-    ///   GitHub, which reads the marker before it knows the line's block, gives a checkbox before
-    ///   the heading `a`.
+    /// * *Inconsistency:* in the HTML, a task's checkbox is rendered at the start of its first
+    ///   paragraph, where the Markdown writes it, in a loose list too: `- [ ] a\n\n- b` renders
+    ///   `<p><input … /> a</p>`, and the empty task `- [ ] \n\n- b` renders
+    ///   `<p><input … /> </p>`, where GitHub, which writes the checkbox as it enters the item
+    ///   (`extensions/tasklist.c`, line 119), puts it before the `<p>`, beside the text in a tight
+    ///   list but on a line of its own in a loose one unless CSS joins them.
+    /// * *Against the spec:* a marker on the first line of a setext heading, a table's head or a
+    ///   definition is read as that block reads the line, as a task's first block is a paragraph:
+    ///   `- [ ] a\n  ===` holds the heading `[ ] a`, `- [ ] a|b\n  -|-` a table whose first head
+    ///   cell is `[ ] a`, `- [ ] |a|\n  |-|` the task `|a|\n|-|`, as its head row of two cells does
+    ///   not match the delimiter row's one, and `- [ ] [d]: /d` the task `[d]: /d`, where GitHub,
+    ///   which reads the marker before it knows the line's block, gives a checkbox before the
+    ///   heading `a`, before a table of the head `a` and `b`, or of `a`, and before a definition.
+    /// * *Characters:* a line tabulation or form feed between an item's list marker and a task
+    ///   marker is text before it, so the marker is text too: `- \f[ ] a` is the text `\f[ ] a`,
+    ///   where GitHub gives a checkbox and the text `] a`, dropping `\f[ `, as cmark-gfm skips the
+    ///   marker's three bytes from where the item's content starts, which is that character
+    ///   (`extensions/tasklist.c`, line 89).
     /// * *Against the spec:* a definition in an item counts as a block in judging whether its list
     ///   is loose, as in the spec's example 317: `* a\n\n  [b]: /u` is loose, where GitHub, which
     ///   removes the definition before it judges, makes it tight.

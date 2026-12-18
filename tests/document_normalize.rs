@@ -1730,7 +1730,7 @@ fn removes_empty_paragraphs_with_one_separator() {
 }
 
 #[test]
-fn removes_task_markers_with_nothing_written_after_them() {
+fn keeps_task_markers_with_nothing_written_after_them() {
     let item = |children| {
         attention(
             Tag::List {
@@ -1747,55 +1747,50 @@ fn removes_task_markers_with_nothing_written_after_them() {
             ),
         )
     };
-    let list = |inner: &str| {
-        format!(r#"Start(List {{ start: None, tight: true }})(item(paragraph({inner})))"#)
-    };
     let task = |inner: &str| {
         format!(r#"Start(List {{ start: None, tight: true }})(item task(paragraph({inner})))"#)
     };
-    // Breaks after text are trimmed, as after any paragraph's phrasing.
-    assert_eq!(
-        settled(build_blocks(item(vec![text(" a"), hard(), soft()]))),
-        task(r#"" a""#)
-    );
-    // So is a hard break that moves out of attention at the end.
-    assert_eq!(
-        settled(build_blocks(item(concat([
-            vec![text(" a")],
-            emphasis(vec![text("b"), hard()]),
-        ])))),
-        task(r#"" a" emphasis("b")"#)
-    );
-    // A marker followed by nothing but breaks and the one space or tab that separates it from its text, which the parser keeps in that text, cannot be written, so it is removed. Its breaks are then removed as at the edges of any paragraph, the separator stays as whitespace text, and a paragraph left empty is removed.
-    for (after, expected) in [
-        (vec![], "item()"),
-        (vec![soft()], "item()"),
-        (vec![hard(), soft()], "item()"),
-        (vec![text(" ")], r#"item(paragraph(" "))"#),
-        (vec![text("\t")], r#"item(paragraph("\t"))"#),
-        (vec![text(" "), soft()], r#"item(paragraph(" "))"#),
-        (vec![text("\t"), hard()], r#"item(paragraph("\t"))"#),
-        (
-            vec![text(" "), hard(), soft(), soft()],
-            r#"item(paragraph(" "))"#,
-        ),
-        (vec![soft(), soft(), text(" ")], r#"item(paragraph(" "))"#),
-        (vec![hard(), text(" ")], r#"item(paragraph(break " "))"#),
-    ] {
-        let mut children = vec![];
-        children.extend(after);
-        assert_eq!(
-            settled(build_blocks(item(children))),
-            format!("Start(List {{ start: None, tight: true }})({expected})")
-        );
-    }
-    // Anything else after the separator is written after it, so the marker stays, including more whitespace, which the serializer encodes; trailing breaks are still removed.
     let normal = |mut document: Document<String>| {
         document.normalize();
         assert!(document.is_normalized());
         describe(&document, document.root())
     };
+    // Breaks after text are trimmed, as after any paragraph's phrasing.
+    assert_eq!(
+        settled(build_blocks(item(vec![text("a"), hard(), soft()]))),
+        task(r#""a""#)
+    );
+    // So is a hard break that moves out of attention at the end.
+    assert_eq!(
+        settled(build_blocks(item(concat([
+            vec![text("a")],
+            emphasis(vec![text("b"), hard()]),
+        ])))),
+        task(r#""a" emphasis("b")"#)
+    );
+    // A marker followed by nothing is an empty task, which the parser reads where the marker
+    // ends the paragraph (#199), so it stays, and the breaks after it are removed, as at the edges
+    // of any paragraph, which leaves an empty task.
+    let empty = build_blocks(item(vec![]));
+    assert!(empty.is_normalized());
+    assert_eq!(normal(empty), task(""));
+    for after in [vec![soft()], vec![hard(), soft()]] {
+        assert_eq!(settled(build_blocks(item(after))), task(""));
+    }
+    assert_eq!(
+        settled(build_blocks(item(concat([vec![], emphasis(vec![hard()])])))),
+        task("")
+    );
+    // Anything else after the marker is content, which is written after it, so the marker stays,
+    // whitespace too, which the serializer encodes; trailing breaks are still removed, and
+    // whitespace moved out of attention counts as text.
     for (after, expected) in [
+        (vec![text(" ")], r#"" ""#),
+        (vec![text("\t")], r#""\t""#),
+        (vec![text(" "), soft()], r#"" ""#),
+        (vec![text("\t"), hard()], r#""\t""#),
+        (vec![text(" "), hard(), soft(), soft()], r#"" ""#),
+        (vec![hard(), text(" ")], r#"break " ""#),
         (vec![text("  ")], r#""  ""#),
         (vec![text(" \t")], r#"" \t""#),
         (vec![text(" \u{a0}"), hard()], r#"" \u{a0}""#),
@@ -1803,42 +1798,19 @@ fn removes_task_markers_with_nothing_written_after_them() {
         (vec![text(" \n")], r#"" \n""#),
         (vec![text(" "), soft(), text(" ")], r#"" " soft " ""#),
         (vec![text(" "), text(" ")], r#""  ""#),
-        // The separator space the parser leaves after a marker is put back.
-        (vec![text("\u{a0}"), hard()], r#"" \u{a0}""#),
+        (vec![text("\u{a0}"), hard()], r#""\u{a0}""#),
+        (concat([vec![text(" ")], emphasis(vec![soft()])]), r#"" ""#),
+        (
+            concat([vec![], emphasis(vec![text(" ")]), vec![soft()]]),
+            r#"" ""#,
+        ),
+        (
+            concat([vec![text(" ")], emphasis(vec![text(" ")])]),
+            r#""  ""#,
+        ),
     ] {
-        let mut children = vec![];
-        children.extend(after);
-        assert_eq!(normal(build_blocks(item(children))), task(expected));
+        assert_eq!(normal(build_blocks(item(after))), task(expected));
     }
-    // Whitespace moved out of attention counts as text, and attention of breaks alone is removed.
-    assert_eq!(
-        settled(build_blocks(item(concat([
-            vec![text(" ")],
-            emphasis(vec![soft()]),
-        ])))),
-        list(r#"" ""#)
-    );
-    assert_eq!(
-        settled(build_blocks(item(concat([
-            vec![],
-            emphasis(vec![text(" ")]),
-            vec![soft()],
-        ])))),
-        list(r#"" ""#)
-    );
-    assert_eq!(
-        settled(build_blocks(item(concat([
-            vec![text(" ")],
-            emphasis(vec![text(" ")]),
-        ])))),
-        task(r#""  ""#)
-    );
-    assert_eq!(
-        settled(build_blocks(item(concat(
-            [vec![], emphasis(vec![hard()]),]
-        )))),
-        "Start(List { start: None, tight: true })(item())"
-    );
     // A marker followed by anything else stays, such as code or a link.
     for after in [
         vec![text(" "), code("c", None)],
@@ -1899,35 +1871,41 @@ fn trimmed_shapes_serialize_stably() {
             ),
         )
     };
-    serializes_stably(build_blocks(item(vec![text(" a"), hard()])), "- [ ] a\n");
+    serializes_stably(build_blocks(item(vec![text("a"), hard()])), "- [ ] a\n");
     serializes_stably(
         build_blocks(item(concat([
-            vec![text(" a")],
+            vec![text("a")],
             emphasis(vec![text("b"), hard()]),
         ]))),
         "- [ ] a*b*\n",
     );
-    // A marker with nothing written after its separator is removed, and the separator stays as whitespace text, which is encoded.
+    // A marker with nothing after it but breaks is an empty task, written as the marker alone
+    // (#199). Whitespace text after it is content, which is encoded, as the whitespace that is
+    // the marker's syntax is not part of it.
     for (after, expected) in [
-        (vec![], "-\n"),
-        (vec![soft()], "-\n"),
-        (vec![text(" ")], "- &#x20;\n"),
-        (vec![text(" "), soft()], "- &#x20;\n"),
-        (vec![text(" "), hard()], "- &#x20;\n"),
-        (vec![text("\t"), hard()], "- &#x9;\n"),
+        (vec![], "- [ ]\n"),
+        (vec![soft()], "- [ ]\n"),
+        (vec![text(" ")], "- [ ] &#x20;\n"),
+        (vec![text(" "), soft()], "- [ ] &#x20;\n"),
+        (vec![text(" "), hard()], "- [ ] &#x20;\n"),
+        (vec![text("\t"), hard()], "- [ ] &#x9;\n"),
     ] {
         serializes_stably(build_blocks(item(after)), expected);
     }
-    // Anything else after the separator keeps the marker, and is encoded where it would be trimmed. A tab separator is written as one.
+    // Anything else after the marker keeps it, and is written whole after the space that is the
+    // marker's syntax, encoded where it would be trimmed or read as that space.
     for (after, expected) in [
-        (vec![text("  ")], "- [ ] &#x20;\n"),
-        (vec![text(" \t")], "- [ ] &#x9;\n"),
-        (vec![text(" \u{a0}"), hard()], "- [ ] \u{a0}\n"),
-        (vec![text(" \u{3000}")], "- [ ] \u{3000}\n"),
-        (vec![text(" \n")], "- [ ] &#xA;\n"),
-        (vec![text(" "), soft(), text(" ")], "- [ ] &#xA;&#x20;\n"),
-        (vec![text("\t ")], "- [ ]\t&#x20;\n"),
-        (vec![text("\ta")], "- [ ]\ta\n"),
+        (vec![text("  ")], "- [ ] &#x20;&#x20;\n"),
+        (vec![text(" \t")], "- [ ] &#x20;&#x9;\n"),
+        (vec![text(" \u{a0}"), hard()], "- [ ] &#x20;\u{a0}\n"),
+        (vec![text(" \u{3000}")], "- [ ] &#x20;\u{3000}\n"),
+        (vec![text(" \n")], "- [ ] &#x20;&#xA;\n"),
+        (
+            vec![text(" "), soft(), text(" ")],
+            "- [ ] &#x20;\n  &#x20;\n",
+        ),
+        (vec![text("\t ")], "- [ ] &#x9;&#x20;\n"),
+        (vec![text("\ta")], "- [ ] &#x9;a\n"),
     ] {
         serializes_stably(build_blocks(item(after)), expected);
     }
@@ -2494,7 +2472,6 @@ fn a_loose_list_reads_back_loose_after_empty_paragraphs_are_removed() {
         [
             Paragraph(vec![]),
             Paragraph(vec![EventKind::SoftBreak(Text::Literal("\n"))]),
-            Task(vec![]),
             Paragraph(vec![EventKind::HardBreak]),
         ]
     };
@@ -2503,12 +2480,7 @@ fn a_loose_list_reads_back_loose_after_empty_paragraphs_are_removed() {
     for spread in [false, true] {
         let lone = |blocks: Vec<Block>| List(None, false, vec![(spread, blocks)]);
         for empty in empties() {
-            // A task item keeps its checkbox, which moves to the paragraph that is now its first.
-            let expected = if matches!(empty, Task(_)) {
-                "- [ ] b\n"
-            } else {
-                "- b\n"
-            };
+            let expected = "- b\n";
             // The only item of a loose list, left with one paragraph, cannot be written loose: no blank line can separate items or blocks, so normalizing makes the list tight (#128).
             let mut document = build_list(&lone(vec![empty, p("b")]));
             assert!(!document.is_normalized());
@@ -2522,8 +2494,10 @@ fn a_loose_list_reads_back_loose_after_empty_paragraphs_are_removed() {
             (vec![Paragraph(vec![]), Code], "- ```\n  x\n  ```\n"),
             (vec![Paragraph(vec![]), nested()], "- - c\n"),
             // A task marker with text after it stays.
-            (vec![Task(vec![text(" x")]), Paragraph(vec![])], "- [ ] x\n"),
-            (vec![Task(vec![]), p(" x")], "- [ ] x\n"),
+            (vec![Task(vec![text("x")]), Paragraph(vec![])], "- [ ] x\n"),
+            // An empty task is its item's first block, written as its checkbox alone, so the
+            // item holds two blocks and the list stays loose (#199).
+            (vec![Task(vec![]), p("x")], "- [ ]\n\n  x\n"),
             // So is a lone item that was never emptied.
             (vec![p("b")], "- b\n"),
             (vec![], "-\n"),
@@ -2553,7 +2527,7 @@ fn a_loose_list_reads_back_loose_after_empty_paragraphs_are_removed() {
             ),
             (vec![Paragraph(vec![]), nested(), p("b")], "- - c\n\n  b\n"),
             (
-                vec![Task(vec![text(" x")]), Paragraph(vec![]), p("b")],
+                vec![Task(vec![text("x")]), Paragraph(vec![]), p("b")],
                 "- [ ] x\n\n  b\n",
             ),
             (vec![p("a"), nested()], "- a\n\n  - c\n"),
@@ -2806,22 +2780,6 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
             after_p(tight(vec![vec![], vec![], vec![p("a")], vec![]])),
             "- p\n  - a\n  -\n",
         ),
-        // A task marker with nothing after it is removed, which leaves its item empty (#126).
-        (after_p(tight(vec![vec![Task(vec![])]])), "- p\n"),
-        (
-            after_p(tight(vec![vec![Task(vec![EventKind::HardBreak])]])),
-            "- p\n",
-        ),
-        (
-            after_p(tight(vec![vec![Task(vec![EventKind::SoftBreak(
-                Text::Literal("\n"),
-            )])]])),
-            "- p\n",
-        ),
-        (
-            after_p(tight(vec![vec![Task(vec![])], vec![p("a")]])),
-            "- p\n  - a\n",
-        ),
         // An empty paragraph between them is removed first.
         (
             tight(vec![vec![p("p"), Paragraph(vec![]), tight(vec![vec![]])]]),
@@ -2922,7 +2880,33 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
         assert!(document.is_normalized(), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
-    for (phrasing, expected) in [(" ", "- p\n  - &#x20;\n"), ("\t", "- p\n  - &#x9;\n")] {
+    // An empty task, its paragraph left empty once its breaks are removed, is written as its
+    // checkbox alone, which reads as a task, so its item is not empty (#126, #199).
+    for (block, expected) in [
+        (after_p(tight(vec![vec![Task(vec![])]])), "- p\n  - [ ]\n"),
+        (
+            after_p(tight(vec![vec![Task(vec![EventKind::HardBreak])]])),
+            "- p\n  - [ ]\n",
+        ),
+        (
+            after_p(tight(vec![vec![Task(vec![EventKind::SoftBreak(
+                Text::Literal("\n"),
+            )])]])),
+            "- p\n  - [ ]\n",
+        ),
+        (
+            after_p(tight(vec![vec![Task(vec![])], vec![p("a")]])),
+            "- p\n  - [ ]\n  - a\n",
+        ),
+    ] {
+        assert_eq!(reads_back(build_list(&block)), expected);
+    }
+    // Whitespace after the marker is text, which a task writes, as the whitespace that is the
+    // marker's syntax is not part of it.
+    for (phrasing, expected) in [
+        (" ", "- p\n  - [ ] &#x20;\n"),
+        ("\t", "- p\n  - [ ] &#x9;\n"),
+    ] {
         let block = after_p(tight(vec![vec![Task(vec![text(phrasing)])]]));
         assert_eq!(reads_back(build_list(&block)), expected);
     }

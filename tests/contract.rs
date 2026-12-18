@@ -4411,7 +4411,6 @@ fn gap_issue_193() {
 }
 
 #[test]
-#[ignore = "#199: a task item starting with a hard break gains a space"]
 fn gap_issue_199() {
     let (before, after, _) = html_change("1. [ ]   \na");
     assert_eq!(after, before);

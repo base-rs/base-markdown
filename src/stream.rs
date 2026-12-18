@@ -442,8 +442,10 @@ pub enum Tag<'a> {
     Item {
         /// Whether it is a task item, checked or not, or `None` for an ordinary item. The checkbox
         /// is written before the item's first paragraph, which must be its first child other than
-        /// definitions and separators; [`Document::normalize`][crate::Document::normalize] clears
-        /// it on an item without one.
+        /// separators, and a space after it, unless the paragraph starts with a soft break, as the
+        /// whitespace after a task's marker is the marker's syntax, not text of the paragraph,
+        /// which is empty for an empty task, `- [ ]`;
+        /// [`Document::normalize`][crate::Document::normalize] clears it on an item without one.
         checked: Option<bool>,
     },
     /// Emphasized inline content.

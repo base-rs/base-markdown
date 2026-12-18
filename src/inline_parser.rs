@@ -521,7 +521,19 @@ impl InlineParser {
                 && bytes.get(at) == Some(&b'[')
             {
                 // The item that holds the paragraph carries the checkbox; see `task_checked`.
-                if let Some((end, _)) = task_marker(bytes, at, range.end) {
+                if let Some((mut end, _)) =
+                    task_marker(bytes, at, range.end, fragments.peek().is_none())
+                {
+                    // The whitespace after the marker is its syntax, not the text's, as the
+                    // GFM spec reads a task's paragraph as beginning with the marker and at
+                    // least one whitespace character, so all the spaces and tabs after it go,
+                    // as those after an ATX heading's opening sequence do, and as cmark-gfm
+                    // strips them from the start of the paragraph's line. A line tabulation or
+                    // form feed, which ends the marker too, stays text, as cmark-gfm keeps it.
+                    end += bytes[end..range.end]
+                        .iter()
+                        .take_while(|&&byte| matches!(byte, b' ' | b'\t'))
+                        .count();
                     self.append(at, end, Kind::Task);
                     at = end;
                 } else if fragments.peek().is_some() && range.end.saturating_sub(at) < 5 {
@@ -1502,23 +1514,31 @@ pub(crate) fn task_checked(
             break;
         }
     }
-    task_marker(&logical[..length], 0, length).map(|(_, checked)| checked)
+    // Fewer bytes than that are the whole paragraph.
+    task_marker(&logical[..length], 0, length, length < logical.len()).map(|(_, checked)| checked)
 }
 
-fn task_marker(bytes: &[u8], start: usize, end: usize) -> Option<(usize, bool)> {
+/// The task marker at `start`, before `end`, which is the end of the paragraph when `last`: where
+/// it ends, and whether it is checked.
+fn task_marker(bytes: &[u8], start: usize, end: usize, last: bool) -> Option<(usize, bool)> {
     // As in cmark-gfm, the brackets hold a space, `x` or `X`, but no other whitespace.
     let value = *bytes.get(start + 1)?;
     if !matches!(value, b' ' | b'x' | b'X') {
         return None;
     }
     let close = start + 2;
-    if bytes.get(close) != Some(&b']') || close + 1 >= end {
+    if bytes.get(close) != Some(&b']') || close >= end {
         return None;
     }
     // Whitespace, as the GFM spec defines it, which takes in a line tabulation and form feed,
-    // as cmark-gfm does (#403).
-    let after = bytes[close + 1];
-    if !matches!(after, b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c) {
+    // as cmark-gfm does (#403), follows the marker, or the end of the paragraph, which makes an
+    // empty task: `- [ ]`, as `- [ ] `, which the paragraph's trimming makes the same.
+    let ends = close + 1 == end && last;
+    if !ends
+        && !bytes[..end]
+            .get(close + 1)
+            .is_some_and(|after| matches!(after, b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c))
+    {
         return None;
     }
     Some((close + 1, matches!(value, b'x' | b'X')))

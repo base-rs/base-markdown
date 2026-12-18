@@ -605,7 +605,7 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
             node,
             Node::Blockquote(_) | Node::ListItem(_) | Node::FootnoteDefinition(_)
         );
-        for (index, child) in children.iter().enumerate() {
+        for child in children {
             let parent = if blocks && phrasing(child) {
                 document
                     .append_child(id, EventKind::Start(Tag::Paragraph))
@@ -613,18 +613,7 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
             } else {
                 id
             };
-            let child_id = append(document, parent, child, child_tight);
-            if index == 0 {
-                if let Node::ListItem(n) = node {
-                    if n.checked.is_some() && matches!(child, Node::Paragraph(_)) {
-                        let before = document.children(child_id).next();
-                        let space = document
-                            .append_child(child_id, EventKind::Text(EventText::Literal(" ")))
-                            .unwrap();
-                        document.attach(child_id, space, before).unwrap();
-                    }
-                }
-            }
+            append(document, parent, child, child_tight);
         }
     }
     id
@@ -798,8 +787,8 @@ pub fn canonical<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
         if !matches!(event.kind, EventKind::End(_) | EventKind::Separator { .. }) {
             last_code = None;
         }
-        // A task's checkbox is followed by a space or tab, or by a line ending that a soft break
-        // holds; mdast keeps neither, and a written task item reads back with a space.
+        // A task's checkbox is followed by whitespace, which is its syntax, not text, or by a line
+        // ending that a soft break holds, which mdast does not keep.
         let task_paragraph = after_task == Some(true);
         match event.kind {
             EventKind::Separator { .. } => continue,
@@ -809,7 +798,6 @@ pub fn canonical<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
             }
             EventKind::SoftBreak(_) if task_paragraph => {
                 after_task = None;
-                pending.push(' ');
                 continue;
             }
             EventKind::Text(v) | EventKind::SoftBreak(v) => {

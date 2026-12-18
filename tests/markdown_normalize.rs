@@ -90,14 +90,13 @@ fn preserves_gfm_tables_and_normalizes_task_list_markers() {
 
 #[test]
 fn keeps_whitespace_after_the_task_marker_separator() {
-    // Only the space that separates the marker from the text is dropped; once text is joined, an encoded space after it is content.
+    // Only the whitespace that is the marker's syntax is not text; an encoded space after it is.
     for source in [
         "- [ ] &#x20;a\n",
         "- [ ] &#x20;\n",
         "- [x] &#x9;a\n",
         "- [x] &#x9;\n",
         "- [ ] \u{a0}\n",
-        "- [ ]\ta\n",
     ] {
         let normalized = normalize_markdown(source).unwrap();
         assert_eq!(normalized, source);
@@ -107,10 +106,18 @@ fn keeps_whitespace_after_the_task_marker_separator() {
             "{source:?}"
         );
     }
-    // The second space of an authored double space is content too, so it is kept as a reference.
-    assert_eq!(normalize_markdown("- [ ]  a\n").unwrap(), "- [ ] &#x20;a\n");
+    // Every space and tab after the marker is its syntax, so an authored double space goes whole.
+    assert_eq!(normalize_markdown("- [ ]  a\n").unwrap(), "- [ ] a\n");
     // A character reference for the tab after the marker reads as the text after it.
     assert_eq!(normalize_markdown("- [x] &#9;\n").unwrap(), "- [x] &#x9;\n");
+    // The whitespace after the marker is its syntax, which is written as one space, as the HTML
+    // renders it.
+    let normalized = normalize_markdown("- [ ]\ta\n").unwrap();
+    assert_eq!(normalized, "- [ ] a\n");
+    assert_eq!(
+        base_markdown::to_html_with_options(&normalized, &base_markdown::Options::gfm()),
+        base_markdown::to_html_with_options("- [ ]\ta\n", &base_markdown::Options::gfm()),
+    );
 }
 
 #[test]
