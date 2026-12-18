@@ -560,6 +560,7 @@ fn text_angle_brackets_escape_only_before_email_autolinks() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn text_angle_bracket_email_scans_stay_linear() {
     // Each scan stops before the next `<`, so doubling the input roughly doubles the time.
     let time = |count: usize| {

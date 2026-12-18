@@ -32,6 +32,11 @@ repository = "https://github.com/base-rs/base-markdown"
 rust-version = "1.88"
 version = "0.3.0"
 
+# Timing tests, which assert how time grows with input, run only under `--cfg linear_time`, as
+# `cargo bake test:linear-time` sets (design/linear-time.md).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(linear_time)"] }
+
 [workspace]
 members = ["generate", "bake"]
 resolver = "3"

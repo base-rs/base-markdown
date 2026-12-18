@@ -98,6 +98,7 @@ fn paragraph(kind: &EventKind<'_>) -> bool {
 // Parsing.
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn parsing_adversarial_inline_shapes_is_linear() {
     // Each unit, repeated on one line, opens a construct that a scan from it could follow to the
     // end of the paragraph, or that a later unit could close. Definitions bind `[a]`.
@@ -144,6 +145,7 @@ fn parsing_adversarial_inline_shapes_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn parsing_adversarial_block_shapes_is_linear() {
     type Source = fn(usize) -> String;
     // Each with a size that keeps the writer's share of the time small.
@@ -191,6 +193,7 @@ fn parsing_adversarial_block_shapes_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn building_with_a_small_budget_is_linear() {
     for budget in [1, usize::MAX] {
         assert_linear(("budget", budget), 1 << 6, |count| {
@@ -208,6 +211,7 @@ fn building_with_a_small_budget_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn unclosed_inline_html_is_linear() {
     // Openers of each kind of ending, on one line and over lines, and over the lines of a block
     // quote, whose paragraph the inline parser scans again as one text without the prefixes.
@@ -228,6 +232,7 @@ fn unclosed_inline_html_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn tabs_in_labels_on_one_line_are_linear() {
     // `src/inline_parser/tests.rs` counts the bytes read to find the columns of these tabs.
     assert_html_linear("", "[^\t]", 1 << 10);
@@ -247,6 +252,7 @@ fn tabs_in_labels_on_one_line_are_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn indented_table_heads_and_lone_pipes_are_linear() {
     // Each line that continues a paragraph, indented or not, is checked once as a table head
     // with the line after it, and each row once for a lone pipe (#343).
@@ -261,6 +267,7 @@ fn indented_table_heads_and_lone_pipes_are_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn shortcut_references_before_brackets_that_start_no_label_are_linear() {
     // Each `[` after a reference's `]` is read as a label up to the next bracket, and, when it
     // starts none, leaves the shortcut reference before it (#299), so the reads do not overlap.
@@ -273,6 +280,7 @@ fn shortcut_references_before_brackets_that_start_no_label_are_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn blank_lines_in_deep_containers_are_linear() {
     for opener in ["- ", "1. ", "[^a]: "] {
         assert_linear(opener, 1 << 9, |count| {
@@ -519,6 +527,7 @@ fn rendering_a_built_table_of_narrow_rows_is_linear() {
 // HTML rendering.
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn rendering_filtered_html_and_repeated_calls_is_linear() {
     let options = Options {
         compile: CompileOptions {
@@ -551,6 +560,7 @@ fn rendering_filtered_html_and_repeated_calls_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn rendering_events_directly_is_linear() {
     let options = CompileOptions::default();
     let parse = ParseOptions::default();
@@ -584,6 +594,7 @@ fn rendering_events_directly_is_linear() {
 // The renderer's own test, `rendering_many_footnotes_compares_keys_logarithmically`, counts the
 // comparisons that its lookups of footnote calls make.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn rendering_many_footnotes_is_linear() {
     assert_linear("distinct footnotes", 1 << 11, |count| {
         let source: String = (0..count)
@@ -598,6 +609,7 @@ fn rendering_many_footnotes_is_linear() {
 // Documents.
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn per_node_queries_and_edits_on_a_wide_document_are_linear() {
     let source = |count: usize| "# h [a]\n\n[a] *b*\n\n".repeat(count) + "[a]: /u\n";
     assert_linear("queries", 1 << 4, |count| {
@@ -635,6 +647,7 @@ fn per_node_queries_and_edits_on_a_wide_document_are_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn whole_document_operations_are_linear() {
     let source = |count: usize| {
         "# h\n\na *b* [c][d] `e`\n\n- f\n  > g\n\n[d]: /u\n\n| a | b |\n| - | - |\n| c | d |\n"
@@ -662,6 +675,7 @@ fn whole_document_operations_are_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn per_call_lookups_sections_and_syntax_are_linear() {
     assert_linear("per call", 1 << 7, |count| {
         let mut document = parse(&mixed(count));
@@ -714,6 +728,7 @@ fn per_call_lookups_sections_and_syntax_are_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn replacing_sections_without_footnotes_is_linear() {
     // Each replacement of the first section takes time in what it replaces and copies, so `count`
     // of them, into a document of `count` sections, take time linear in `count`.
@@ -732,6 +747,7 @@ fn replacing_sections_without_footnotes_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_with_other_options_and_normalizing_markdown_is_linear() {
     let options = [
         MarkdownOptions {
@@ -785,6 +801,7 @@ fn writing_with_other_options_and_normalizing_markdown_is_linear() {
 /// already escaped but for an unwrapped soft break that ends an inline document (#347), and a
 /// document not normalized, whose text is split at escapes and character references.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn escaping_a_backslash_before_an_escape_is_linear() {
     let unwrap = MarkdownOptions {
         line_wrapping: LineWrapping::Unwrap,
@@ -855,6 +872,7 @@ fn assert_repeated_writes_linear(label: &str, size: usize, prefix: &str, unit: &
 /// and the text of spaces after it, up to the next node that is neither, which the next literal
 /// is (#207, #245).
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn judging_what_follows_unwrapped_literals_is_linear() {
     let unwrap = MarkdownOptions {
         line_wrapping: LineWrapping::Unwrap,
@@ -869,6 +887,7 @@ fn judging_what_follows_unwrapped_literals_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_attention_is_linear() {
     assert_repeated_writes_linear("chain", 32, "", "***a* b** c ");
     assert_repeated_writes_linear("emphasis in emphasis", 64, "", "*a *b* c* ");
@@ -888,6 +907,7 @@ fn writing_attention_is_linear() {
 /// parses to check (#211), and one that leaves a comment or backtick open is checked against the
 /// rest of its block, which a block of many reads once for all of them.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_references_as_their_labels_is_linear() {
     assert_repeated_writes_linear("labels", 1 << 7, "[a*b]: /u\n\n", "[a*b] ");
     assert_writes_linear(
@@ -932,6 +952,7 @@ fn assert_run_escaped_linear(
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn escaping_runs_next_to_an_encoded_letter_is_linear() {
     // The plan encodes the edge letter of text next to a run of attention as a reference,
     // punctuation, so a run that text writes as it is next to it is escaped: `_` at the end of
@@ -953,6 +974,7 @@ fn escaping_runs_next_to_an_encoded_letter_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn literals_next_to_attention_are_linear() {
     assert_repeated_writes_linear("email after attention", 64, "", "*a*x@y.z ");
     assert_repeated_writes_linear("literal before a language", 64, "", "*www.a.b*k:`c` ");
@@ -974,11 +996,13 @@ fn literals_next_to_attention_are_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn colons_before_code_are_linear() {
     assert_repeated_writes_linear("colon before code", 32, "", "_x.**:`c`**_ ");
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn html_continued_over_blank_lines_is_linear() {
     assert_repeated_writes_linear("indented html", 1024, "<div>", "\n\n    <p>a</p>");
     assert_repeated_writes_linear(
@@ -1018,6 +1042,7 @@ fn quote_nest(depth: usize) -> (Document, Vec<NodeId>) {
 /// Moving a container of blocks walks none of the blocks below it: a paragraph stores no
 /// tightness to refresh, as the renderer finds it from the item and list around it (#353).
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn detaching_a_nest_of_block_quotes_outside_in_is_linear() {
     assert_linear("detach block quotes outside in", 1 << 7, |depth| {
         let (mut document, quotes) = quote_nest(depth);
@@ -1073,6 +1098,7 @@ fn wrap_attached_quotes(mut document: Document, quotes: &[NodeId], count: usize)
 /// Moving a subtree within a tree that holds no copy of a definition checks nothing below it,
 /// as its index says it has none (#357).
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn wrapping_an_attached_nest_of_block_quotes_is_linear() {
     assert_linear("wrap an attached nest of block quotes", 1 << 7, |count| {
         let (document, quotes) = quote_nest(count);
@@ -1103,6 +1129,7 @@ fn wrapping_an_attached_nest_of_block_quotes_beside_a_copy_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn detaching_and_attaching_among_many_siblings_is_linear() {
     assert_linear("detach last first", 1 << 9, |count| {
         let mut document = parse(&"a\n\n".repeat(count));
@@ -1168,6 +1195,7 @@ fn nested_unbound_links(depth: usize) -> (Document, NodeId) {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn copying_nested_unbound_links_is_linear() {
     // Copying a reference that nothing binds makes it text, and its children move out of it, so
     // the emphasis below each link leaves it, which must not walk what is below each again.
@@ -1200,6 +1228,7 @@ fn copying_nested_unbound_links_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn editing_deep_in_phrasing_is_linear() {
     // The innermost emphasis of a nest of `depth`, with the paragraph's text and nest.
     let nest = |depth: usize| {
@@ -1271,6 +1300,7 @@ fn detached_nest(depth: usize) -> (Document, Vec<NodeId>) {
 
 // Moves between detached trees renumber the smaller side of each move.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn detaching_a_detached_nest_outside_in_is_linear() {
     // Each detach leaves one emphasis's own nodes behind, which are renumbered, not the nest
     // below.
@@ -1285,6 +1315,7 @@ fn detaching_a_detached_nest_outside_in_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn extracting_children_down_a_detached_nest_is_linear() {
     assert_linear("extract_children down a detached nest", 1 << 8, |depth| {
         let (mut document, nest) = detached_nest(depth);
@@ -1297,6 +1328,7 @@ fn extracting_children_down_a_detached_nest_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn wrapping_a_detached_tree_again_and_again_is_linear() {
     // Each new container joins the tree it wraps, which keeps its number.
     assert_linear("wrap a detached tree again and again", 1 << 8, |count| {
@@ -1317,7 +1349,8 @@ fn wrapping_a_detached_tree_again_and_again_is_linear() {
 }
 
 #[test]
-fn taking_a_detached_tree_apart_in_a_random_order_takes_n_log_n() {
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn taking_a_detached_tree_apart_in_a_random_order_is_quasilinear() {
     // Each node is renumbered only when it ends in a tree at most half as large, so taking a
     // tree apart in any order takes time `n log n`, which grows at most about 11 times here.
     assert_linear(
@@ -1343,6 +1376,7 @@ fn taking_a_detached_tree_apart_in_a_random_order_takes_n_log_n() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn editing_an_item_that_ends_in_many_definitions_is_linear() {
     let item = |count: usize| {
         let definitions: String = (0..count).map(|i| format!("  [d{}]: /u\n", i)).collect();
@@ -1377,6 +1411,7 @@ fn editing_an_item_that_ends_in_many_definitions_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn appending_to_two_wide_parents_is_linear() {
     assert_linear("append", 1 << 9, |count| {
         let mut document = parse(&("> a\n".repeat(count) + "\n" + &"b\n\n".repeat(count)));
@@ -1396,6 +1431,7 @@ fn appending_to_two_wide_parents_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn attaching_deep_in_block_containers_is_linear() {
     assert_linear("attach deep", 1 << 8, |count| {
         let mut document = parse(&("> ".repeat(count) + "a\n" + &"\nx\n".repeat(count)));
@@ -1418,6 +1454,7 @@ fn attaching_deep_in_block_containers_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn replacing_sections_with_footnotes_is_linear() {
     let replacement = parse("# r\n\nc[^z]\n\n[^z]: w\n");
     assert_linear("replace", 1 << 7, |count| {
@@ -1473,6 +1510,7 @@ fn replacing_sections_with_footnotes_is_linear() {
 
 #[cfg(feature = "serde")]
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn inserting_footnotes_into_a_deserialized_document_is_linear() {
     let source = parse("c[^z]\n\n[^z]: w\n");
     assert_linear("insert", 1 << 7, |count| {
@@ -1499,6 +1537,7 @@ fn inserting_footnotes_into_a_deserialized_document_is_linear() {
 // Incremental parsing.
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn incremental_parsing_after_a_long_first_line_is_linear() {
     // Each push completes a line, so each prepares a parser, which must not search the long first
     // line for a line ending again.
@@ -1517,6 +1556,7 @@ fn incremental_parsing_after_a_long_first_line_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn incremental_parsing_of_open_blocks_is_linear() {
     type Source = fn(usize) -> String;
     let shapes: [(&str, Source); 4] = [
@@ -1533,6 +1573,7 @@ fn incremental_parsing_of_open_blocks_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn incremental_parsing_of_an_open_block_a_character_at_a_time_is_linear() {
     for (label, line) in [
         ("open fence", "a\n"),
@@ -1550,6 +1591,7 @@ fn incremental_parsing_of_an_open_block_a_character_at_a_time_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_lazy_lines_in_deep_quotes_is_linear() {
     // Each enclosing container writes its prefix on every line, so the output is the depth times
     // the lines, which the writer's nesting limit bounds (#327).
@@ -1566,6 +1608,7 @@ fn writing_lazy_lines_in_deep_quotes_is_linear() {
 /// definition whose label reads as a footnote definition's looks for the block before it,
 /// through the separators right before it, so turning footnotes on passes each run once (#281).
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn appending_separators_in_a_row_is_linear() {
     let separator = || EventKind::Separator {
         value: base_markdown::stream::Text::Literal("\n"),
@@ -1606,4 +1649,183 @@ fn appending_separators_in_a_row_is_linear() {
             .unwrap();
         })
     });
+}
+
+#[test]
+fn timing_tests_are_named_for_their_suite() {
+    // `cargo bake test:linear-time` runs the tests whose names hold `linear` under
+    // `--cfg linear_time`, so a test marked to run only there but named otherwise would run
+    // nowhere. A test that times code but is not marked fails in the other tests
+    // (`support::linear::timing`); this checks the marked ones. Each `linear_time` in the code is
+    // read in one of the forms in use, and any other fails, rather than being passed over: a test
+    // ignored without the cfg, or, among the library's own tests, a test or a test module compiled
+    // only under it, and the checks that the cfg is set (design/linear-time.md).
+    use regex::Regex;
+    fn files(directory: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        for entry in std::fs::read_dir(directory).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files(&path, out);
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    // The source with its comments, and the contents of its strings and characters, blanked,
+    // keeping every offset, so that only code is read.
+    fn code(source: &str) -> String {
+        let raw_string = Regex::new(r##"^b?r(#*)""##).unwrap();
+        let bytes = source.as_bytes();
+        let mut out = bytes.to_vec();
+        let blank = |out: &mut Vec<u8>, range: std::ops::Range<usize>| {
+            for byte in &mut out[range] {
+                if *byte != b'\n' {
+                    *byte = b' ';
+                }
+            }
+        };
+        let ident =
+            |at: usize| at > 0 && (bytes[at - 1].is_ascii_alphanumeric() || bytes[at - 1] == b'_');
+        let mut at = 0;
+        while at < bytes.len() {
+            let rest = &source[at..];
+            if rest.starts_with("//") {
+                let end = rest.find('\n').map_or(bytes.len(), |end| at + end);
+                blank(&mut out, at..end);
+                at = end;
+            } else if rest.starts_with("/*") {
+                let (mut depth, mut end) = (0, at);
+                while end < bytes.len() {
+                    if source[end..].starts_with("/*") {
+                        depth += 1;
+                        end += 2;
+                    } else if source[end..].starts_with("*/") {
+                        depth -= 1;
+                        end += 2;
+                        if depth == 0 {
+                            break;
+                        }
+                    } else {
+                        end += 1;
+                    }
+                }
+                blank(&mut out, at..end);
+                at = end;
+            } else if let Some(raw) = (!ident(at)).then(|| raw_string.captures(rest)).flatten() {
+                let open = raw.get(0).unwrap().end();
+                let close = format!("\"{}", &raw[1]);
+                let end = at + open + rest[open..].find(&close).unwrap() + close.len();
+                blank(&mut out, at + open..end - close.len());
+                at = end;
+            } else if bytes[at] == b'"' {
+                let mut end = at + 1;
+                while bytes[end] != b'"' {
+                    end += if bytes[end] == b'\\' { 2 } else { 1 };
+                }
+                blank(&mut out, at + 1..end);
+                at = end + 1;
+            } else if bytes[at] == b'\'' {
+                // A character, escaped or not, or else a lifetime, which is code.
+                let length = rest[1..].chars().next().map_or(0, char::len_utf8);
+                let end = if rest[1..].starts_with('\\') {
+                    rest[2..].find('\'').map(|end| at + 2 + end)
+                } else {
+                    rest[1 + length..]
+                        .starts_with('\'')
+                        .then_some(at + 1 + length)
+                };
+                match end {
+                    Some(end) => {
+                        blank(&mut out, at + 1..end);
+                        at = end + 1;
+                    }
+                    None => at += 1,
+                }
+            } else {
+                at += 1;
+            }
+        }
+        String::from_utf8(out).unwrap()
+    }
+    let forms = Regex::new(
+        r#"(?x)
+        (?P<ignored>\#\[\s*cfg_attr\s*\(\s*not\s*\(\s*linear_time\s*\)\s*,\s*ignore\s*=\s*"\s*"\s*\)\s*\])
+        | (?P<compiled>\#\[\s*cfg\s*\(\s*linear_time\s*\)\s*\])
+        | (?P<module>\#\[\s*cfg\s*\(\s*all\s*\(\s*(?:test\s*,\s*linear_time|linear_time\s*,\s*test)\s*\)\s*\)\s*\])
+        | (?P<check>cfg!\s*\(\s*linear_time\s*\))
+        "#,
+    )
+    .unwrap();
+    // The item after `at`, past whitespace and other attributes: its keyword and name, and where
+    // its name ends.
+    let item = Regex::new(
+        r"^(?:\s|\#\[[^\]]*\])*(?:pub(?:\s*\([^)]*\))?\s+)?(?:(?:const|async|unsafe)\s+)*(fn|mod)\s+(\w+)",
+    )
+    .unwrap();
+    let test = Regex::new(r"\#\[\s*test\s*\]").unwrap();
+    let mention = Regex::new(r"\blinear_time\b").unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let mut paths = Vec::new();
+    files(&root.join("src"), &mut paths);
+    files(&root.join("tests"), &mut paths);
+    let mut timing = 0;
+    for path in paths {
+        let code = code(&std::fs::read_to_string(&path).unwrap());
+        let line = |at: usize| code[..at].matches('\n').count() + 1;
+        let place = |at: usize| format!("{}:{}", path.display(), line(at));
+        let name_after = |at: usize, keyword: &str| {
+            let captures = item
+                .captures(&code[at..])
+                .filter(|captures| &captures[1] == keyword)
+                .unwrap_or_else(|| panic!("{}: no `{}` read after it", place(at), keyword));
+            (
+                String::from(&captures[2]),
+                at + captures.get(0).unwrap().end(),
+            )
+        };
+        let mut read = Vec::new();
+        for form in forms.captures_iter(&code) {
+            let whole = form.get(0).unwrap();
+            read.push(whole.range());
+            let mut names = Vec::new();
+            if form.name("ignored").is_some() || form.name("compiled").is_some() {
+                names.push(name_after(whole.end(), "fn").0);
+            } else if form.name("module").is_some() {
+                let (_, end) = name_after(whole.end(), "mod");
+                let open = end + code[end..].find('{').unwrap();
+                let mut depth = 0;
+                let close = (open..code.len())
+                    .find(|&at| {
+                        depth += match code.as_bytes()[at] {
+                            b'{' => 1,
+                            b'}' => -1,
+                            _ => 0,
+                        };
+                        depth == 0
+                    })
+                    .unwrap();
+                for found in test.find_iter(&code[open..close]) {
+                    names.push(name_after(open + found.end(), "fn").0);
+                }
+                assert!(!names.is_empty(), "{}: a module of no tests", place(open));
+            }
+            for name in names {
+                timing += 1;
+                assert!(
+                    name.contains("linear"),
+                    "{}: {}",
+                    place(whole.start()),
+                    name
+                );
+            }
+        }
+        for found in mention.find_iter(&code) {
+            assert!(
+                read.iter().any(|range| range.contains(&found.start())),
+                "{}: `linear_time` in a form this does not read",
+                place(found.start())
+            );
+        }
+    }
+    assert!(timing > 0);
 }

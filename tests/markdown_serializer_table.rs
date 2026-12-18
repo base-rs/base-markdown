@@ -286,6 +286,7 @@ fn synthetic_delimiter_rows_in_paragraphs_stay_text() {
 /// Checking each line of a block for a delimiter row, and escaping the ones that are, takes time
 /// linear in the block (#146).
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn delimiter_row_escapes_scale_linearly() {
     type Build = fn(usize) -> String;
     let cases: [(&str, Build); 3] = [

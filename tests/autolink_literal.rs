@@ -63,6 +63,16 @@ fn autolink_literal() -> Result<(), message::Message> {
         "<p><a href=\"mailto:user@example.com\">user@example.com</a></p>",
         "should support email urls if enabled"
     );
+    assert_eq!(
+        to_html_with_options("&amp;x;b@c.d", &Options::gfm()),
+        "<p>&amp;x;<a href=\"mailto:b@c.d\">b@c.d</a></p>",
+        "should end a local part at a `;` that ends no reference, after one that ends before it"
+    );
+    assert_eq!(
+        to_html_with_options("&x;b@c.d", &Options::gfm()),
+        "<p>&amp;x;<a href=\"mailto:b@c.d\">b@c.d</a></p>",
+        "should end a local part at a `;` after an `&` that starts no reference"
+    );
 
     assert_eq!(
         to_html_with_options("[https://example.com](xxx)", &Options::gfm()),
@@ -3608,6 +3618,7 @@ fn literal_domains_are_host_names() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn literal_autolinks_are_linear() {
     for unit in [
         // A `www` after `_` within a domain, which an `_` makes invalid, starts another domain
@@ -3778,6 +3789,7 @@ fn literals_do_not_start_while_an_opener_is_pending() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn literals_in_link_text_are_linear() {
     // Each opener's text is scanned once, however many URLs it holds or follow it.
     for unit in [

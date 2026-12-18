@@ -558,6 +558,7 @@ fn task_item_after_definitions(size: usize) -> Document<String> {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn serializing_list_items_is_linear() {
     let default = [("default", Options::default())];
     type Build = fn(usize) -> String;

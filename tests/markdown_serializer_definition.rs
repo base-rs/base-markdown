@@ -413,6 +413,7 @@ fn title_lines_shaped_like_delimiter_rows_are_escaped() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn escaping_title_lines_shaped_like_delimiter_rows_is_linear() {
     use base_markdown::{Document, ParseOptions};
     use support::linear::{assert_linear, timed};

@@ -1776,7 +1776,7 @@ fn push_label(output: &mut String, label: &str) {
 #[cfg(test)]
 mod tests {
     extern crate std;
-    use super::{hash_key, Entry, KeyMap, NodeId, GROUP};
+    use super::{Entry, KeyMap, NodeId, GROUP};
     use alloc::{collections::VecDeque, format, string::String, vec::Vec};
 
     // An entry of `id` alone.
@@ -1869,11 +1869,15 @@ mod tests {
     // Keys of one hash take time logarithmic in them each to file and find, as the overflow is
     // ordered: 8 times as many grow the time at most a few times as much more than keys that
     // spread over the groups do.
+    // Run by `cargo bake test:linear-time` (design/linear-time.md).
+    #[cfg(linear_time)]
     #[test]
-    fn keys_of_one_hash_take_logarithmic_time() {
+    fn keys_of_one_hash_are_filed_in_sublinear_time() {
         let time = |count: usize, hash: &dyn Fn(&str) -> u64| {
             (0..5)
                 .map(|_| {
+                    // Only the timing tests time code (design/linear-time.md).
+                    const { assert!(cfg!(linear_time)) };
                     let start = std::time::Instant::now();
                     drop(file_and_find(count, hash));
                     start.elapsed().as_secs_f64()
@@ -1882,7 +1886,7 @@ mod tests {
         };
         let ratio = || {
             let one = |_: &str| 7;
-            let spread = |key: &str| hash_key(key);
+            let spread = |key: &str| super::hash_key(key);
             (time(1 << 12, &one) / time(1 << 9, &one))
                 / (time(1 << 12, &spread) / time(1 << 9, &spread))
         };

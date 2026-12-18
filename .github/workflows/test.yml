@@ -33,6 +33,28 @@ jobs:
       - name: Test the full workspace
         run: cargo bake --locked test
 
+  linear-time:
+    # The timing tests, which `cargo test` ignores, run here alone, one at a time, so that the
+    # ratios they measure are not those of a loaded machine (design/linear-time.md).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          components: clippy
+          cache-shared-key: linear-time-cargo-bake-v1
+      - name: Install Bake launcher
+        run: cargo install cargo-bake --locked
+      # The library's own timing tests are compiled only under the cfg, so the `test` job's clippy
+      # does not see them.
+      - name: Lint the timing tests
+        run: cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
+        env:
+          RUSTFLAGS: -D warnings --cfg linear_time
+      - name: Run the timing tests
+        run: cargo bake --locked test:linear-time
+
   minimum-rust:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -71,11 +93,11 @@ jobs:
 
   test-result:
     if: always()
-    needs: [test, minimum-rust, license]
+    needs: [test, linear-time, minimum-rust, license]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require successful tests and coverage
+      - name: Require successful tests, timing tests and coverage
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
         run: |

@@ -27,6 +27,24 @@ The adversarial shapes are the known classes of Markdown denial of service, each
 
 When changing code on these paths, review it for work repeated per item: a rescan or a repeated `find` or `rfind` from a fixed point, `split_off`, `insert` or `remove(0)` in a loop, a walk over siblings, ancestors or open containers for each line or node, recursion that walks a subtree again, backtracking without a memo, and a cache whose key misses. Measure a candidate with an input at sizes N to 8N or more and the time ratio per doubling, about 2 for linear and 4 for quadratic time.
 
+### Running the timing tests
+
+A test that times code is not run by `cargo test`, where tests run in parallel and the machine's other load makes the ratios it measures noisy, so a test of linear time could fail where nothing grows faster than linear. Each is marked `#[cfg_attr(not(linear_time), ignore = "timing")]`, or, among the library's own tests in `src/`, is compiled only under `#[cfg(linear_time)]`, alone or with its test module, so that the coverage task does not count its body. Run them with:
+
+```sh
+cargo bake test:linear-time
+```
+
+The task runs `cargo test --workspace --all-features` under `--cfg linear_time`, added to the `RUSTFLAGS` already set, with the filter `linear` and one test thread, so each test is timed alone. Every feature is on, so that the tests of deserialization, which `serde` turns on, run too: deserialization is linear as everything else is.
+
+The suite cannot lose a test unseen. The helpers that time code, `timed`, `assert_linear` and `assert_against_control` in `tests/support/linear.rs`, and the clock in the library's own timing tests, assert that the cfg is set, so a test that times code but is not marked fails in `cargo test`. The name of every marked test holds `linear`, as in `_is_linear`, `_is_sublinear` or `_is_quasilinear`, so that the filter takes it: `timing_tests_are_named_for_their_suite` in `tests/linear_time.rs` reads every `linear_time` in `src/` and `tests/` in the forms above, or the `cfg!(linear_time)` of the checks, and fails on a marked test named otherwise, which would run nowhere, and on any other form, which it cannot read. A test that shows a known gap keeps its own `#[ignore]`, so the task does not run it either. Tests that count work rather than time it need no clock and run with the rest; those whose names hold `linear` also run in the timing task, which costs little.
+
+CI runs the task in a job of its own, `linear-time`, on every pull request, push to `main` and merge group, and the `test-result` job requires it, as growth faster than linear is a security problem. The job first runs clippy under the cfg, which the `test` job's clippy does not see the library's own timing tests without. Where a threshold is marginal on a runner, that one threshold is widened, with a comment saying why, rather than the requirement weakened. The other tests, and the coverage task, which reaches every region without the timing tests, run in the `test` job.
+
+### Proofs
+
+Timing tests check the shapes they are given. A proof covers every input, so Lean may later be used to prove the bounds of the algorithms whose structure makes their linearity least obvious.
+
 ## Open question
 
 No budget per byte has been set. The review of December 2026 reported shapes that take over about 1 µs per byte, against about 0.1 µs for ordinary text, as outliers; whether such a constant, such as the attention planner's on long runs of `*`, which #304 tracks, is acceptable is not yet decided.

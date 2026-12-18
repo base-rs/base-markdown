@@ -566,6 +566,7 @@ fn growth_against_control_from(
 /// however many references and definitions it has: each is timed against a control of as many resources, whose growth the references' would exceed
 /// `SCALE` times if a lookup scanned the document.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn reference_work_is_linear() {
     // `count` references to as many definitions, or as many resources, in a block quote, with a
     // footnote.
@@ -654,6 +655,7 @@ fn reference_work_is_linear() {
 /// so calling one on each section of a document takes time linear in the document: each is
 /// timed against a control of as many resources.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn per_section_work_is_linear() {
     // `count` sections, each a heading that holds a reference, or a resource, to its own
     // definition and another to `d`, whose definition comes before the sections and, with
@@ -721,6 +723,7 @@ fn per_section_work_is_linear() {
 /// lists deep, against a control of as many in a paragraph one list deep, so the time of each
 /// call stays the same however deep the node is.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_deep_attached_nodes_is_linear() {
     let make = |depth: usize, control: bool| {
         let depth = if control { 1 } else { depth };
@@ -751,6 +754,7 @@ fn writing_deep_attached_nodes_is_linear() {
 /// other, each holding one, against a control of as many emphases, each in a paragraph of its
 /// own. Parsed inline nesting is as deep as the input is long.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn per_node_work_on_deep_nesting_is_linear() {
     let nested = |references: bool| {
         move |count: usize, control: bool| {
@@ -866,6 +870,7 @@ fn per_node_work_on_deep_nesting_is_linear() {
 /// references, then a definition of each, then a copy of each, against a control whose second
 /// definitions have labels of their own.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn whole_document_work_with_copies_far_apart_is_linear() {
     let source = |count: usize, control: bool| {
         let mut source = String::new();
@@ -2420,6 +2425,7 @@ fn reloaded(document: &Document) -> Document {
 /// linear in them: against a control of as many distinct labels. Footnote definitions are
 /// indexed by the same code, keyed by identifier instead.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn copies_of_one_key_go_in_linear_time() {
     // The quadratic part of removing copies one at a time shows only from thousands of them.
     let small = 1 << 12;
@@ -2465,6 +2471,7 @@ fn copies_of_one_key_go_in_linear_time() {
 /// with them, and detached block quotes that hold copies, against controls whose trees hold no
 /// copy.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn many_trees_with_copies_normalize_in_linear_time() {
     let copies = |count: usize, control: bool| {
         let second = if control { "b" } else { "a" };
@@ -2542,6 +2549,7 @@ fn copies_removed_from_a_tree_are_dismantled() {
 /// linear in the depth: against a control of a copy at the bottom of block quotes as deep,
 /// which settle nothing below them.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn deeply_nested_copies_normalize_in_linear_time() {
     let identifiers = |depth: usize, cycle: &[&str]| {
         (0..depth)
@@ -2597,6 +2605,7 @@ fn deeply_nested_copies_normalize_in_linear_time() {
 /// Moving the definitions out of a copy of a footnote definition takes time linear in them:
 /// against a control whose footnote definition is not a copy.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn definitions_move_out_of_a_copy_in_linear_time() {
     let make = |count: usize, control: bool| {
         let mut source = String::from(if control {

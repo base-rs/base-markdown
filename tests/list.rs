@@ -862,6 +862,7 @@ fn item_spread_ignores_lines_of_detached_blocks() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn item_spread_counts_a_blank_line_after_a_nested_list_in_linear_time() {
     // The blank line is found through the last blocks of nested lists, each looked through once.
     assert_linear("blank line after nested lists", 1 << 9, |size| {

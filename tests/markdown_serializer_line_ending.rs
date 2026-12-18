@@ -623,6 +623,7 @@ fn carriage_return_references_round_trip_in_text_and_titles() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn encoding_line_endings_is_linear() {
     let options = ParseOptions::default();
     type Build = fn(usize) -> String;

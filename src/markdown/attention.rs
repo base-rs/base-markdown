@@ -1421,7 +1421,8 @@ pub(super) fn encode_end(output: &mut String, start: usize, character: char) {
     safe::write_literal(output, character, false);
 }
 
-#[cfg(test)]
+// Run by `cargo bake test:linear-time` (design/linear-time.md).
+#[cfg(all(test, linear_time))]
 mod tests {
     extern crate std;
     use super::escape_each;
@@ -1438,6 +1439,8 @@ mod tests {
             (0..5)
                 .map(|_| {
                     let mut outputs: Vec<String> = (0..runs).map(|_| "_".repeat(length)).collect();
+                    // Only the timing tests time code (design/linear-time.md).
+                    const { assert!(cfg!(linear_time)) };
                     let start = std::time::Instant::now();
                     for output in &mut outputs {
                         escape_each(output, 0..length);

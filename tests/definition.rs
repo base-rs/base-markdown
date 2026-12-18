@@ -209,6 +209,7 @@ fn definitions_are_read_from_a_paragraph_when_it_closes() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn definitions_read_at_paragraph_close_scale_linearly() {
     use support::linear::{assert_linear, timed};
 

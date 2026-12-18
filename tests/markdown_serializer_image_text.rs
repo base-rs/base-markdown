@@ -192,6 +192,7 @@ fn images_nested_in_images_read_back_up_to_the_limit() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn image_text_is_linear() {
     let options = ParseOptions::gfm();
     let check = |source: &str| {
