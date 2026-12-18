@@ -57,12 +57,11 @@ struct FootnoteCall {
 }
 // A footnote call whose number waits on whether footnote definitions are rendered (#225): the
 // innermost definition around it, by the order in which they start, or none for one outside
-// them, while the output is held back, and whether it writes its markup, at the next placeholder
-// in that definition's output or the output held back, which it does but in an image.
+// them, while the output is held back. It writes its markup at the next placeholder in that
+// definition's output or the output held back.
 struct PendingCall {
     key: String,
     definition: Option<usize>,
-    write: bool,
 }
 // A footnote definition: its place among the notes once it ends, whether it is a copy, a later
 // definition of its identifier, and whether it is rendered, as a call that counts binds it, and
@@ -152,7 +151,8 @@ pub struct EventHtmlRenderer<'a, W> {
     // Only the footnote calls that are rendered count (#225): those outside footnote definitions,
     // and those in a definition that is rendered, as a call that counts binds it; so none in a
     // copy, a later definition of its identifier, as the first of an identifier to end binds it,
-    // nor in a definition that nothing calls. Footnotes are numbered by those calls in the order
+    // nor in a definition that nothing calls, nor in an image's alternative text, which renders
+    // only text. Footnotes are numbered by those calls in the order
     // of the stream. These are the footnote definitions started, in order, the open ones,
     // innermost last, the binding of each identifier defined, the identifiers called, and the
     // calls not yet counted, with how many definitions that have ended hold some of them and are
@@ -1034,25 +1034,23 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
     }
 
     fn footnote_call(&mut self, key: &str) -> Result<(), StreamError> {
-        // A call in a cell that HTML leaves out is not made, so it numbers no footnote.
-        if self.skipping {
+        // A call in a cell that HTML leaves out, or in an image's alt text, which holds only
+        // text, is not rendered, so it counts for nothing: it numbers no footnote, has no back
+        // reference and renders no definition.
+        if self.skipping || self.images != 0 {
             return Ok(());
         }
         let definition = self.open_definitions.last().copied();
         if definition.is_some() || self.holding {
-            let write = self.images == 0;
             if let Some(definition) = definition {
                 self.definitions[definition].calls.push(self.pending.len());
             }
             self.pending.push(PendingCall {
                 key: key.to_string(),
                 definition,
-                write,
             });
-            if write {
-                self.write(PLACEHOLDER)
-                    .expect("a capture takes every write while calls wait");
-            }
+            self.write(PLACEHOLDER)
+                .expect("a capture takes every write while calls wait");
             // The output stays held back until a footnote definition ends, or the document does,
             // as a heading's own output, where this may be, is not yet in it.
             if definition.is_none() {
@@ -1061,9 +1059,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             return Ok(());
         }
         self.call_counts(key);
-        let Some((index, count)) = self.count_call(key) else {
-            return Ok(());
-        };
+        let (index, count) = self.count_call(key);
         // Temporarily move the cached ID out so writes can borrow the renderer. Restore it even when the caller's writer fails.
         let call = &mut self.calls[index];
         let safe = core::mem::take(&mut call.id);
@@ -1073,8 +1069,8 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
     }
 
     // Count a call of `key`, and give its footnote's place in `calls` and how many calls it has
-    // had, or nothing in an image, which writes no call.
-    fn count_call(&mut self, key: &str) -> Option<(usize, usize)> {
+    // had.
+    fn count_call(&mut self, key: &str) -> (usize, usize) {
         let index = if let Some(&index) = self.call_index.get(key) {
             index
         } else {
@@ -1089,7 +1085,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
         };
         let call = &mut self.calls[index];
         call.count += 1;
-        (self.images == 0).then_some((index, call.count))
+        (index, call.count)
     }
 
     // Record that a call of `key` counts, which renders its binding, if it has ended, and in
@@ -1148,7 +1144,6 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
     fn count_pending(&mut self) -> Result<(), StreamError> {
         // Where each call is written: the output held back, as `None`, or a definition's note.
         let mut written: Vec<(Option<usize>, String)> = Vec::new();
-        let images = core::mem::take(&mut self.images);
         let last = self.last;
         for pending in core::mem::take(&mut self.pending) {
             let note = match pending.definition {
@@ -1161,10 +1156,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                 }
                 None => None,
             };
-            self.images = usize::from(!pending.write);
-            let Some((index, count)) = self.count_call(&pending.key) else {
-                continue;
-            };
+            let (index, count) = self.count_call(&pending.key);
             // The markup is written to a capture of its own, above any other.
             self.captures.push(Capture {
                 key: String::new(),
@@ -1178,7 +1170,6 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             let markup = self.captures.pop().expect("pushed above").output;
             written.push((note, markup));
         }
-        self.images = images;
         self.last = last;
         self.waiting = 0;
         // Each place's calls are in order, so its placeholders are filled in order.

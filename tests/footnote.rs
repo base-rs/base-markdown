@@ -934,6 +934,9 @@ indented delta <a href="#user-content-fnref-2" data-footnote-backref="" aria-lab
     //   See: <https://github.com/github/cmark-gfm/issues/275>
     //   CommonMark has mechanisms in place to prevent links in links.
     //   These mechanisms are in place here too.
+    // * GH counts the call in the image's alternative text, which renders nothing of it, so it
+    //   gives `4` an entry whose back reference leads nowhere. Here only rendered calls count
+    //   (#225).
     assert_eq!(
         to_html_with_options(
             r###"*emphasis[^1]*
@@ -962,7 +965,7 @@ indented delta <a href="#user-content-fnref-2" data-footnote-backref="" aria-lab
 <p><strong>strong<sup><a href="#user-content-fn-2" id="user-content-fnref-2" data-footnote-ref="" aria-describedby="footnote-label">2</a></sup></strong></p>
 <p><code>code[^3]</code></p>
 <p><img src="#" alt="image" /></p>
-<p>[link<sup><a href="#user-content-fn-5" id="user-content-fnref-5" data-footnote-ref="" aria-describedby="footnote-label">4</a></sup>](#)</p>
+<p>[link<sup><a href="#user-content-fn-5" id="user-content-fnref-5" data-footnote-ref="" aria-describedby="footnote-label">3</a></sup>](#)</p>
 <section data-footnotes="" class="footnotes"><h2 id="footnote-label" class="sr-only">Footnotes</h2>
 <ol>
 <li id="user-content-fn-1">
@@ -970,9 +973,6 @@ indented delta <a href="#user-content-fnref-2" data-footnote-backref="" aria-lab
 </li>
 <li id="user-content-fn-2">
 <p>b <a href="#user-content-fnref-2" data-footnote-backref="" aria-label="Back to content" class="data-footnote-backref">↩</a></p>
-</li>
-<li id="user-content-fn-4">
-<p>d <a href="#user-content-fnref-4" data-footnote-backref="" aria-label="Back to content" class="data-footnote-backref">↩</a></p>
 </li>
 <li id="user-content-fn-5">
 <p>e <a href="#user-content-fnref-5" data-footnote-backref="" aria-label="Back to content" class="data-footnote-backref">↩</a></p>
@@ -1700,8 +1700,8 @@ fn nesting_footnote_definitions_is_linear() {
 
 /// A footnote call in a footnote definition counts once that definition is known to bind its
 /// identifier, in the order of the calls, and one in a copy, a later definition of the
-/// identifier, which renders nothing, counts for nothing (#225). A call in an image's alternative
-/// text counts, though it writes nothing.
+/// identifier, which renders nothing, counts for nothing (#225). Nor does a call in an image's
+/// alternative text, which renders nothing of it.
 #[test]
 fn calls_in_copies_count_for_nothing() {
     let strip = |html: String| {
@@ -1724,13 +1724,43 @@ fn calls_in_copies_count_for_nothing() {
         "x [^a]\n\n[^a]: outer [^b]\n\n    [^a]: inner [^b] ![i [^b]](/u)\n\n[^b]: b\n",
     ));
     assert!(html.contains("<p>inner <sup><a href=\"#user-content-fn-b\" id=\"user-content-fnref-b\">2</a></sup> <img src=\"/u\" alt=\"i \" /> <a href=\"#user-content-fnref-a\">↩</a></p>"), "{}", html);
-    // The image's call is the second of `b`, and the outer copy's none.
+    // Neither the image's call nor the outer copy's is a second call of `b`.
+    assert!(!html.contains("fnref-b-2"), "{}", html);
+}
+
+/// A footnote call in an image's alternative text, which renders only text, counts for nothing:
+/// it numbers no footnote, has no back reference and renders no definition, so that no back
+/// reference leads to an anchor that is not rendered, as cmark-gfm's does (#225).
+#[test]
+fn calls_in_alternative_text_count_for_nothing() {
+    let html = to_html("x ![a [^B]](/i) [^B]\n\n[^B]: b\n");
+    assert!(html.contains("<img src=\"/i\" alt=\"a \" />"), "{}", html);
     assert!(
-        html.contains("<a href=\"#user-content-fnref-b-2\">↩<sup>2</sup></a>"),
+        html.contains("id=\"user-content-fnref-b\"") && !html.contains("fnref-b-2"),
         "{}",
         html
     );
-    assert!(!html.contains("fnref-b-3"), "{}", html);
+    assert_eq!(
+        to_html("x ![a [^B]](/i)\n\n[^B]: b\n"),
+        "<p>x <img src=\"/i\" alt=\"a \" /></p>\n"
+    );
+    // Nor does one in a footnote definition's image, or a link's image, nested or in a heading.
+    for source in [
+        "x [^a]\n\n[^a]: a ![i [^b]](/u)\n\n[^b]: b\n",
+        "x [![i [^b]](/u)](/v)\n\n[^b]: b\n",
+        "# x ![i ![j [^b]](/w)](/u)\n\n[^b]: b\n",
+    ] {
+        let html = to_html(source);
+        assert!(!html.contains("fn-b"), "{:?}: {}", source, html);
+    }
+    // A call after one in alternative text is the first of its footnote.
+    let html = to_html("![i [^a]](/u) [^b]\n\n[^a]: a\n\n[^b]: b\n");
+    assert!(
+        html.contains("id=\"user-content-fnref-b\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a>")
+            && !html.contains("fn-a"),
+        "{}",
+        html
+    );
 }
 
 /// Only rendered footnote calls count: none in a footnote definition that no rendered call
@@ -1760,7 +1790,8 @@ fn calls_in_footnote_definitions_nothing_calls_count_for_nothing() {
         html
     );
     // `a` calls `b` before `p` does, and `q` calls `a` after, so `b` is the first footnote and
-    // `p`'s call its second, in a heading and an image too, as in the source.
+    // `p`'s call its second, in a heading too, as in the source; the call in the image's
+    // alternative text, which renders nothing of it, counts for nothing.
     let html = strip(to_html(
         "[^a]: x [^b]\n\n# p [^b] ![i [^b]](/u)\n\nq [^a]\n\n[^b]: b\n",
     ));
@@ -1777,7 +1808,8 @@ fn calls_in_footnote_definitions_nothing_calls_count_for_nothing() {
         html
     );
     assert!(
-        html.contains("<a href=\"#user-content-fnref-b-3\">↩<sup>3</sup></a>"),
+        html.contains("<a href=\"#user-content-fnref-b-2\">↩<sup>2</sup></a>")
+            && !html.contains("fnref-b-3"),
         "{}",
         html
     );
