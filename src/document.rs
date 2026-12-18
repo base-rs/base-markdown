@@ -278,20 +278,21 @@ impl AstBuilder {
             options: self.options,
         };
         // Public producers can supply arbitrary offsets. Validate their contract once before
-        // exposing the document, node by node, as the events of the document would be.
+        // exposing the document, node by node, as the events of the document would be. The
+        // values the built-in parser gives are valid by construction, so they are trusted as its
+        // output and checked against the source only in debug builds, which tests and fuzzing
+        // run, where a parser that gives an invalid one fails as any producer does (#212). Each
+        // build has only its own path, so neither leaves code the other never runs; the release
+        // one is linted and tested by the `release` job in CI.
         let source = document.source.as_ref();
-        let mut resolved = Vec::new();
-        // The references by name and footnote calls, which may be unbound.
-        let mut names = Vec::new();
-        for (index, node) in document.nodes.iter().enumerate() {
-            if node.span.start > node.span.end || source.get(node.span.clone()).is_none() {
-                return Err(StreamError::InvalidRange);
-            }
-            node.kind.validate(Some(source), Some(&document.options))?;
+        let options = &document.options;
+        let reaches = &self.reaches;
+        let check_values = |node: &Node| {
+            node.kind.validate(Some(source), Some(options))?;
             // A value that the stream gave as a range of the source is checked against what is
             // above it once the source is known.
             if let Some(parent) = node.parent {
-                let bits = self.reaches[parent.index()];
+                let bits = reaches[parent.index()];
                 let reach = crate::stream::Reach::of(
                     bits & LINK_REACH != 0,
                     bits & CELL_REACH != 0,
@@ -300,6 +301,21 @@ impl AstBuilder {
                 if !reach.allows(&node.kind, Some(source)) {
                     return Err(StreamError::InvalidNesting);
                 }
+            }
+            Ok(())
+        };
+        let mut resolved = Vec::new();
+        // The references by name and footnote calls, which may be unbound.
+        let mut names = Vec::new();
+        for (index, node) in document.nodes.iter().enumerate() {
+            if node.span.start > node.span.end || source.get(node.span.clone()).is_none() {
+                return Err(StreamError::InvalidRange);
+            }
+            #[cfg(debug_assertions)]
+            check_values(node)?;
+            #[cfg(not(debug_assertions))]
+            if !parsed {
+                check_values(node)?;
             }
             if matches!(
                 node.kind,
@@ -346,6 +362,11 @@ impl AstBuilder {
 /// An owned source buffer and a direct semantic AST.
 ///
 /// [The contract](crate::contract) states what a document holds and what normalizing, writing and rendering it guarantee.
+///
+/// The source `S` must give the same text from `as_ref` on every call: a document is parsed from
+/// the text of one call and resolves its values against the text of later ones, and a parsed
+/// document's values are trusted as the parser's output in release builds (#212), so a source
+/// that gives other text later leaves values that do not resolve to what was parsed.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Document<S = String> {
@@ -378,6 +399,11 @@ pub struct Document<S = String> {
 impl<S: AsRef<str>> Document<S> {
     /// Parse an owned or borrowed UTF-8 buffer into an arena document, which records `options`
     /// as its [`Document::parse_options`].
+    ///
+    /// The values the parser gives, as text and labels, are trusted as its own output, which is
+    /// valid by construction, and checked against the source only in debug builds, where a
+    /// parser that gave an invalid one returns the error [`AstBuilder::finish`] would; the
+    /// builder, deserialization and every edit check them in any build.
     ///
     /// # Errors
     /// Returns stream validation errors; built-in Markdown parsing has no syntax errors.
@@ -6282,6 +6308,45 @@ mod tests {
     use crate::stream::{EventKind, StreamError, Tag, Text};
     use crate::ParseOptions;
     use alloc::borrow::ToOwned;
+
+    // The values of a document built from the parser's own events are trusted as its output in
+    // release builds and checked against the source in debug builds, where an invalid one, here
+    // a range of the source that holds NUL, which no event checked without the source, is the
+    // error it is from any other producer, which is checked in any build (#212).
+    #[test]
+    fn parsed_values_are_checked_in_debug_builds() {
+        use crate::stream::{Event, TagKind};
+        let build = |parsed: bool| {
+            let events = alloc::vec![
+                EventKind::Start(Tag::Document {
+                    line_ending: None,
+                    frontmatter: None,
+                }),
+                EventKind::Start(Tag::Paragraph {}),
+                EventKind::Text(Text::Source(0..2)),
+                EventKind::End(TagKind::Paragraph),
+                EventKind::End(TagKind::Document),
+            ];
+            let mut builder = super::AstBuilder::with_options(ParseOptions::default());
+            let mut events = events.into_iter().map(|kind| {
+                // An end event's span is empty, at the end of what it closes.
+                let span = if matches!(kind, EventKind::End(_)) {
+                    2..2
+                } else {
+                    0..2
+                };
+                Ok(Event { kind, span })
+            });
+            let consumed = builder.consume(&mut events, usize::MAX);
+            assert!(consumed.is_ok(), "{:?}", consumed);
+            builder.build("a\0", parsed).map(|_| ())
+        };
+        assert!(matches!(build(false), Err(StreamError::InvalidValue)));
+        #[cfg(debug_assertions)]
+        assert!(matches!(build(true), Err(StreamError::InvalidValue)));
+        #[cfg(not(debug_assertions))]
+        assert!(build(true).is_ok());
+    }
 
     // A rejected edit changes nothing at all, so a settled document stays settled, while an edit
     // that succeeds makes it unsettled.

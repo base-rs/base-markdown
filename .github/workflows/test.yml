@@ -33,6 +33,22 @@ jobs:
       - name: Test the full workspace
         run: cargo bake --locked test
 
+  release:
+    # The release profile compiles code that the others never do: a parsed document's values are
+    # trusted as the parser's output there and checked only with debug assertions, which every
+    # other job builds with, while `AstBuilder::finish` checks external events in either (#212).
+    # So it is linted and tested here too.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          components: clippy
+          cache-shared-key: release-cargo-v1
+      - run: cargo clippy --release --workspace --all-targets --all-features --locked -- -D warnings
+      - run: cargo test --release --workspace --all-features --locked
+
   linear-time:
     # The timing tests, which `cargo test` ignores, run here alone, one at a time, so that the
     # ratios they measure are not those of a loaded machine (design/linear-time.md).
@@ -109,11 +125,11 @@ jobs:
 
   test-result:
     if: always()
-    needs: [test, linear-time, fuzz, minimum-rust, license]
+    needs: [test, release, linear-time, fuzz, minimum-rust, license]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require successful tests, timing tests, full-size sweeps and coverage
+      - name: Require successful tests, release tests, timing tests, full-size sweeps and coverage
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
         run: |

@@ -47,13 +47,15 @@ cargo test --test roundtrip_fuzz -- --nocapture
 # The full size, as CI runs it with the other full-size sweeps (`cargo bake test:fuzz`).
 FULL_SWEEPS=1 cargo test --test roundtrip_fuzz -- --nocapture
 
-# A larger run, in release.
-FUZZ_INPUTS=1000000 cargo test --release --test roundtrip_fuzz round_trip_fuzz -- --nocapture
+# A larger run, in release, with debug assertions, so that parsed values stay checked (below).
+CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true FUZZ_INPUTS=1000000 cargo test --release --test roundtrip_fuzz round_trip_fuzz -- --nocapture
 
 # Rewrite the baselines after an intended change; only at the default and the full size.
 FUZZ_BLESS=1 cargo test --test roundtrip_fuzz round_trip_fuzz
 FUZZ_BLESS=1 FULL_SWEEPS=1 cargo test --test roundtrip_fuzz round_trip_fuzz
 ```
+
+Run large sizes in release with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`, as above. `Document::parse` trusts the values the parser gives as its own output and checks them against the source only with debug assertions (#212); `cargo test` and `cargo bake test:fuzz` build with them, and a release build without them would let a parser that gives an invalid value pass unseen.
 
 `FUZZ_OUTPUT=directory` writes, for each corpus, `<corpus>.txt`, its sorted and deduplicated failing inputs as one Rust string literal per line, and `<corpus>-details.txt`, each failure with its kind, bucket, output and both HTML renderings, separated by tabs. The files are largest for the tree corpora, about 350 KB of details and 240 KB of inputs each at 200,000 inputs.
 
@@ -63,6 +65,7 @@ Run the same size on both builds, writing the failing inputs to two directories,
 
 ```sh
 git worktree add /tmp/fuzz-main origin/main
+export CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true # Parsed values stay checked (above).
 (cd /tmp/fuzz-main && FUZZ_INPUTS=1000000 FUZZ_OUTPUT=/tmp/fuzz/main cargo test --release --test roundtrip_fuzz round_trip_fuzz -- --nocapture)
 FUZZ_INPUTS=1000000 FUZZ_OUTPUT=/tmp/fuzz/branch cargo test --release --test roundtrip_fuzz round_trip_fuzz -- --nocapture
 
