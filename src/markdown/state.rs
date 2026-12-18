@@ -299,7 +299,10 @@ impl<'a> Info<'a> {
 impl<'a> State<'a> {
     /// Whether `parent`, if it is a list or item, records a blank line between its blocks. An
     /// item's spread is read from its syntax, which scans its blocks, so it is read once for all
-    /// its joins (#161). Other parents give `false`, which their joins do not read.
+    /// its joins (#161). An item of a tight list records one only where a block takes in the blank
+    /// line, as an HTML block of kinds 1–5 that no line closes does, which its joins then do not
+    /// write, as a blank line between its blocks would make the list loose (#287). Other parents
+    /// give `false`, which their joins do not read.
     pub(super) fn records_spread<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -307,7 +310,9 @@ impl<'a> State<'a> {
     ) -> bool {
         match document.node(parent).unwrap().kind {
             EventKind::Start(Tag::List { tight, .. }) => !tight,
-            EventKind::Start(Tag::Item { .. }) => self.item_spread(document, parent),
+            EventKind::Start(Tag::Item { .. }) => {
+                self.item_spread(document, parent) && !in_tight_list(document, parent)
+            }
             _ => false,
         }
     }

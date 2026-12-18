@@ -182,6 +182,27 @@ fn joins_code_and_spread_items_consistently() {
     document
         .set_syntax(item, Some(NodeSyntax::ListItem { spread: true }))
         .unwrap();
+    // In a tight list, the spread an item records is a blank line a block took in, which its
+    // joins do not write (#287).
+    assert!(matches!(
+        state.default_separator(
+            &document,
+            left,
+            right,
+            item,
+            state.records_spread(&document, item)
+        ),
+        "\n"
+    ));
+    document
+        .set_kind(
+            list,
+            EventKind::Start(Tag::List {
+                start: None,
+                tight: false,
+            }),
+        )
+        .unwrap();
     assert!(matches!(
         state.default_separator(
             &document,
