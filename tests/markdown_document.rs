@@ -149,6 +149,16 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
             .unwrap();
         assert_eq!(document.destination(link), None);
         assert!(!document.is_normalized());
+        // The line ending the parser puts after a paragraph.
+        document
+            .append_child(
+                root,
+                EventKind::Separator {
+                    value: Text::Literal("\n"),
+                    conditional: false,
+                },
+            )
+            .unwrap();
         document
             .append_child(
                 root,

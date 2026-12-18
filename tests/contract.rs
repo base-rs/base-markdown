@@ -4618,7 +4618,6 @@ fn clause_3_3_shortcut_and_collapsed_references_keep_their_kind() {
 }
 
 #[test]
-#[ignore = "#216: a hand-appended separator at the end of an item survives normalizing"]
 fn gap_issue_216() {
     let mut document = parse("- a\n");
     let item = find(&document, is_item);

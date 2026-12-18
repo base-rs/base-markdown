@@ -420,6 +420,41 @@ fn a_footnote_definition_detached_as_the_larger_side_binds_its_identifier() {
     assert_eq!(kept, vec![outer]);
 }
 
+// Attaching part of a detached tree to another detached tree, when the part is larger than the
+// tree it joins and the rest of the tree it leaves, renumbers those two and keeps the part's
+// number, so its references and calls stay bound to what binds them in its new tree.
+#[test]
+fn a_larger_part_of_a_detached_tree_attached_to_another_keeps_its_number() {
+    let source = "> a\n>\n> b *c* *d* *e* *f* [r] [^n]\n\n[r]: /u\n\n[^n]: note\n";
+    let mut document = parse(source);
+    let root = document.root();
+    let quote = document.children(root).next().unwrap();
+    document.detach(quote).unwrap();
+    let part = document.children(quote).nth(2).unwrap();
+    let target = document
+        .append_child(root, EventKind::Start(Tag::BlockQuote))
+        .unwrap();
+    document.detach(target).unwrap();
+    // The part outnumbers the tree it joins and the rest of the quote together.
+    assert!(
+        document.descendants(part).count()
+            > document.descendants(target).count() + document.descendants(quote).count()
+                - document.descendants(part).count()
+    );
+    document.attach(target, part, None).unwrap();
+    assert_linked(&document, "attached");
+    assert_eq!(document.tree_of(part), target);
+    assert_eq!(document.tree_of(quote), quote);
+    // Its tree defines neither name, so they read back as text.
+    let mut html = alloc::string::String::new();
+    document
+        .render_node(target, &crate::CompileOptions::default(), &mut html)
+        .unwrap();
+    assert!(html.contains("[r]"), "{}", html);
+    document.normalize();
+    assert_linked(&document, "normalized");
+}
+
 // The names that detached trees empty are kept for reuse, but only so many, so that moving many
 // subtrees with calls out and back allocates no more than once each, and keeps little.
 #[test]

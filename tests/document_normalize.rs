@@ -2500,6 +2500,14 @@ fn build_list(block: &Block) -> Document<String> {
     document
 }
 
+/// Whether normalizing `document` changes nothing but its separators, which a tree built by
+/// appending blocks lacks between them where the parser puts them.
+fn normalized_but_separators<S: AsRef<str> + Clone>(document: &Document<S>) -> bool {
+    let mut normalized = document.clone();
+    normalized.normalize();
+    canonical(&normalized) == canonical(document)
+}
+
 fn rendered<S: AsRef<str>>(document: &Document<S>) -> String {
     let mut output = String::new();
     document
@@ -2696,7 +2704,10 @@ fn is_normalized_finds_a_loose_list_that_reads_back_tight() {
     assert!(!build_list(&lone(vec![p()])).is_normalized());
     assert!(!build_list(&lone(vec![])).is_normalized());
     assert!(!build_list(&lone(vec![Code])).is_normalized());
-    assert!(build_list(&lone(vec![p(), Code])).is_normalized());
+    assert!(normalized_but_separators(&build_list(&lone(vec![
+        p(),
+        Code
+    ]))));
     assert!(build_list(&List(
         None,
         false,
@@ -2944,7 +2955,7 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
         (Quote(vec![p("p"), tight(vec![vec![]])]), "> p\n>\n> -\n"),
     ] {
         let document = build_list(&block);
-        assert!(document.is_normalized(), "{:?}", expected);
+        assert!(normalized_but_separators(&document), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
     // An empty task, its paragraph left empty once its breaks are removed, is written as its
@@ -2980,7 +2991,7 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
     let mut document = build_list(&p("p"));
     let root = document.root();
     append_block(&mut document, root, &tight(vec![vec![]]));
-    assert!(document.is_normalized());
+    assert!(normalized_but_separators(&document));
     assert_eq!(reads_back(document), "p\n\n-\n");
     // An ordered list after a paragraph in a tight list cannot start at any number but 1 either, so once its leading empty items are removed, it starts at 1 (#152).
     let mut document = build_list(&after_p(ordered(3, vec![vec![], vec![p("a")]])));
@@ -3167,7 +3178,7 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
         ),
     ] {
         let document = build_list(&block);
-        assert!(document.is_normalized(), "{:?}", expected);
+        assert!(normalized_but_separators(&document), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
     // Outside a list, a blank line is written between a paragraph and an ordered list.
@@ -3175,7 +3186,7 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
     let root = document.root();
     append_block(&mut document, root, &p("p"));
     append_block(&mut document, root, &ordered(3, vec![vec![p("a")]]));
-    assert!(document.is_normalized());
+    assert!(normalized_but_separators(&document));
     assert_eq!(reads_back(document), "p\n\n3. a\n");
     // Parsed ordered lists after a paragraph in a tight item start at 1, also when written `01.` or `1)`, and are left as they are; other numbers are read as text.
     for source in [
@@ -4038,14 +4049,14 @@ fn paragraphs_in_a_row_in_a_tight_item_are_joined() {
         (Quote(vec![p("a"), p("b")]), "> a\n>\n> b\n"),
     ] {
         let document = build_list(&block);
-        assert!(document.is_normalized(), "{:?}", expected);
+        assert!(normalized_but_separators(&document), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
     let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let root = document.root();
     append_block(&mut document, root, &p("a"));
     append_block(&mut document, root, &p("b"));
-    assert!(document.is_normalized());
+    assert!(normalized_but_separators(&document));
     assert_eq!(reads_back(document), "a\n\nb\n");
 }
 
@@ -4213,7 +4224,7 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
         ),
     ] {
         let document = build_list(&block);
-        assert!(document.is_normalized(), "{:?}", expected);
+        assert!(normalized_but_separators(&document), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
     for source in ["* *\n  p\n", "- 1.\n  p\n", "- - a\n  -\n  p\n"] {
@@ -4268,7 +4279,7 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
         ),
     ] {
         let document = build_list(&block);
-        assert!(document.is_normalized(), "{:?}", expected);
+        assert!(normalized_but_separators(&document), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
 }
@@ -4505,7 +4516,7 @@ fn tables_definitions_and_setext_headings_that_need_a_blank_line_in_a_tight_item
         ),
     ] {
         let document = build_list(&tight_before_q(blocks));
-        assert!(document.is_normalized(), "{:?}", expected);
+        assert!(normalized_but_separators(&document), "{:?}", expected);
         assert!(tight_of_first_list(&document));
         assert_eq!(
             reads_back_with(document, &gfm, &base_markdown::MarkdownOptions::default()),
@@ -4536,7 +4547,7 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
             ])
         };
         let document = build_list(&block());
-        assert!(document.is_normalized(), "{}", before);
+        assert!(normalized_but_separators(&document), "{}", before);
         assert_eq!(
             reads_back_with(
                 document,
@@ -4749,7 +4760,11 @@ fn code_block_values_get_the_line_endings_the_parser_stores() {
             document
                 .append_child(paragraph, EventKind::Text(Text::Literal("x")))
                 .unwrap();
-            assert_eq!(document.is_normalized(), value == before, "{value:?}");
+            assert_eq!(
+                normalized_but_separators(&document),
+                value == before,
+                "{value:?}"
+            );
             reads_back_with(document.clone(), &parse, &options);
             document.normalize();
             assert_eq!(code_block_value(&document, code), before, "{value:?}");
@@ -5155,7 +5170,8 @@ fn removing_unwritable_html_and_lists_is_linear() {
             assert!(document.is_normalized());
             to_markdown(&document).unwrap();
         });
-        assert_eq!(document.children(document.root()).count(), size / 4);
+        // The paragraphs left, with a separator between each two.
+        assert_eq!(document.children(document.root()).count(), size / 2 - 1);
         elapsed
     });
 }
@@ -5443,4 +5459,232 @@ fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
         reads_back_with(document, &parse, &options),
         "- [a]: /u\n\n  [^b]: #\n"
     );
+}
+
+/// The names of the children of `parent`, a separator as `Sep`.
+fn child_names<S: AsRef<str>>(document: &Document<S>, parent: NodeId) -> Vec<String> {
+    document
+        .children(parent)
+        .map(|id| {
+            let kind = format!("{:?}", document.node(id).unwrap().kind);
+            if kind.starts_with("Separator") {
+                return "Sep".to_owned();
+            }
+            let name = kind.trim_start_matches("Start(");
+            name[..name
+                .find(|c: char| !c.is_alphanumeric())
+                .unwrap_or(name.len())]
+                .to_owned()
+        })
+        .collect()
+}
+
+/// Every place before, between and after the blocks of a container gets as many separators as
+/// the parser puts there, whatever an edit left: none before the first block (#231), one
+/// between two blocks the parser parts (#149, #283), none between others or after the last
+/// block of a container (#216), and at most one at the end of the document. The HTML then
+/// gains or loses the line endings they render, and is what the written output reads back as.
+#[test]
+fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
+    let line = || EventKind::Separator {
+        value: Text::Literal("\n"),
+        conditional: false,
+    };
+    let reads_back_as = |document: &Document<String>| {
+        assert!(document.is_normalized());
+        let written = to_markdown(document).unwrap();
+        let read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
+        assert_eq!(rendered(&read), rendered(document), "{written:?}");
+        written
+    };
+    // #283: two separators after a detach become one.
+    let mut document =
+        Document::parse("- x\n\nb\n\nc\n".to_owned(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let b = document.children(root).nth(2).unwrap();
+    document.detach(b).unwrap();
+    assert_eq!(
+        child_names(&document, root),
+        ["List", "Sep", "Sep", "Paragraph", "Sep"]
+    );
+    assert!(!document.is_normalized());
+    document.normalize();
+    assert_eq!(
+        child_names(&document, root),
+        ["List", "Sep", "Paragraph", "Sep"]
+    );
+    assert_eq!(rendered(&document), "<ul>\n<li>x</li>\n</ul>\n<p>c</p>");
+    assert_eq!(reads_back_as(&document), "- x\n\nc\n");
+    // #149: code then a paragraph appended in a tight item get the separator between them. The
+    // renderer starts the paragraph on a line of its own with or without it (#449), so the HTML
+    // stays as it was.
+    let mut document =
+        Document::parse("- ```\n  x\n  ```\n".to_owned(), &ParseOptions::default()).unwrap();
+    let item = document.descendants(document.root()).nth(2).unwrap();
+    let paragraph = document
+        .append_child(item, EventKind::Start(Tag::Paragraph))
+        .unwrap();
+    document
+        .append_child(paragraph, EventKind::Text(Text::Literal("b")))
+        .unwrap();
+    assert_eq!(
+        rendered(&document),
+        "<ul>\n<li>\n<pre><code>x\n</code></pre>\nb</li>\n</ul>"
+    );
+    assert!(!document.is_normalized());
+    document.normalize();
+    assert_eq!(
+        child_names(&document, item),
+        ["CodeBlock", "Sep", "Paragraph"]
+    );
+    assert_eq!(
+        rendered(&document),
+        "<ul>\n<li>\n<pre><code>x\n</code></pre>\nb</li>\n</ul>"
+    );
+    assert_eq!(reads_back_as(&document), "- ```\n  x\n  ```\n  b\n");
+    // #216: a separator appended at the end of an item goes.
+    let mut document = Document::parse("- a\n- b\n".to_owned(), &ParseOptions::default()).unwrap();
+    let item = document.descendants(document.root()).nth(2).unwrap();
+    document.append_child(item, line()).unwrap();
+    assert_eq!(rendered(&document), "<ul>\n<li>a\n</li>\n<li>b</li>\n</ul>");
+    document.normalize();
+    assert_eq!(child_names(&document, item), ["Paragraph"]);
+    assert_eq!(reads_back_as(&document), "- a\n- b\n");
+    // #231: a separator left first in the root goes.
+    let mut document =
+        Document::parse("```\nc\n```\n\nd\n".to_owned(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let code = document.children(root).next().unwrap();
+    document.detach(code).unwrap();
+    document.attach(root, code, None).unwrap();
+    assert_eq!(
+        child_names(&document, root),
+        ["Sep", "Paragraph", "Sep", "CodeBlock"]
+    );
+    assert!(rendered(&document).starts_with('\n'));
+    document.normalize();
+    assert_eq!(
+        child_names(&document, root),
+        ["Paragraph", "Sep", "CodeBlock"]
+    );
+    assert_eq!(reads_back_as(&document), "d\n\n```\nc\n```\n");
+    // Between blocks that the parser does not part, as after a definition or a tight paragraph,
+    // and after the last block of a block quote, separators go; at the end of the document one
+    // stays.
+    let mut document = Document::parse(
+        "[d]: /u\n\n> q\n\n- a\n  > b\n".to_owned(),
+        &ParseOptions::default(),
+    )
+    .unwrap();
+    let root = document.root();
+    let quote = document.children(root).nth(1).unwrap();
+    let list = document.children(root).nth(3).unwrap();
+    let item = document.children(list).next().unwrap();
+    // The separator after the quote, moved before it.
+    document
+        .attach(root, document.children(root).nth(2).unwrap(), Some(quote))
+        .unwrap();
+    document.append_child(quote, line()).unwrap();
+    let extra = document.append_child(root, line()).unwrap();
+    document.detach(extra).unwrap();
+    document
+        .attach(item, extra, document.children(item).nth(1))
+        .unwrap();
+    assert_eq!(
+        child_names(&document, item),
+        ["Paragraph", "Sep", "BlockQuote"]
+    );
+    document.append_child(root, line()).unwrap();
+    assert_eq!(
+        child_names(&document, root),
+        ["Definition", "Sep", "BlockQuote", "List", "Sep", "Sep"]
+    );
+    document.normalize();
+    assert_eq!(
+        child_names(&document, root),
+        ["Definition", "BlockQuote", "Sep", "List", "Sep"]
+    );
+    assert_eq!(child_names(&document, quote), ["Paragraph"]);
+    assert_eq!(child_names(&document, item), ["Paragraph", "BlockQuote"]);
+    reads_back_as(&document);
+    // A separator of another value or kind than the parser gives in its place takes the
+    // parser's: a line ending between blocks, which renders one, and an empty conditional one
+    // after a final definition, which a line ending there would add before the footnotes.
+    let mut document = Document::parse("a\n\nb\n".to_owned(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let between = document.children(root).nth(1).unwrap();
+    document
+        .set_kind(
+            between,
+            EventKind::Separator {
+                value: Text::Literal("\n\n\n"),
+                conditional: false,
+            },
+        )
+        .unwrap();
+    assert_eq!(rendered(&document), "<p>a</p>\n\n\n<p>b</p>");
+    assert!(!document.is_normalized());
+    document.normalize();
+    assert_eq!(document.node(between).unwrap().kind, line());
+    assert_eq!(reads_back_as(&document), "a\n\nb\n");
+    let source = "a [^A]\n\n[^A]: x\n\n[r]: /r\n";
+    let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let ends: Vec<NodeId> = document
+        .children(root)
+        .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
+        .collect();
+    for id in ends.into_iter().skip(1) {
+        document.detach(id).unwrap();
+    }
+    let last = document.children(root).last().unwrap();
+    if matches!(
+        document.node(last).unwrap().kind,
+        EventKind::Separator { .. }
+    ) {
+        document.detach(last).unwrap();
+    }
+    document.append_child(root, line()).unwrap();
+    assert!(!document.is_normalized());
+    document.normalize();
+    let last = document.children(root).last().unwrap();
+    assert_eq!(
+        document.node(last).unwrap().kind,
+        EventKind::Separator {
+            value: Text::Literal(""),
+            conditional: true,
+        }
+    );
+    reads_back_as(&document);
+    // A root emptied of its children keeps no separator, as the parser gives none for a document
+    // of no blocks, so it takes phrasing; only frontmatter alone keeps a conditional one.
+    let mut document = Document::parse("a\n".to_owned(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let paragraph = document.children(root).next().unwrap();
+    document.detach(paragraph).unwrap();
+    document.normalize();
+    assert_eq!(document.children(root).count(), 0);
+    document
+        .append_child(root, EventKind::Text(Text::Literal("t")))
+        .unwrap();
+    // A parsed document keeps its separators, also where the parser's choice depends on the
+    // source, at the end of the document and after a table in an item.
+    for source in [
+        "a",
+        "a\n",
+        "a\n\n\n",
+        "- a\n\n  b\n",
+        "---\nx\n---\n",
+        "- | a |\n  | - |\n\n  b\n",
+    ] {
+        let parsed = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+        let mut normalized = parsed.clone();
+        normalized.normalize();
+        assert_eq!(rendered(&normalized), rendered(&parsed), "{source:?}");
+        assert_eq!(
+            child_names(&normalized, normalized.root()),
+            child_names(&parsed, parsed.root()),
+            "{source:?}"
+        );
+    }
 }

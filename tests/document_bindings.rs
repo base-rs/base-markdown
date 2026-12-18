@@ -1896,10 +1896,11 @@ fn normalizing_removes_copies() {
     assert!(!parsed.contains("fnref-b-2"));
     document.normalize();
     assert_eq!(html(&document), parsed);
-    // Separators that the parser could not have given, as an edit leaves them, stay where a copy
-    // goes, and so does the end of the document, which the copy is not next to, so the HTML is
-    // unchanged. The separator after each copy is moved there from the end of the document, an
-    // order the parser does not give.
+    // Separators that the parser could not have given, as an edit leaves them, are settled too:
+    // the place between two blocks gets the one the parser puts there, so the HTML loses the
+    // blank line that two rendered there, and reads back as the written output does. The end of
+    // the document, whose separator the move took away, is left without one, as the parser
+    // leaves a source that does not end in a line ending.
     let kinds = |document: &Document| -> Vec<String> {
         document
             .children(document.root())
@@ -1912,11 +1913,11 @@ fn normalizing_removes_copies() {
     for (source, left) in [
         (
             "[a]: /1\n\np\n\n[a]: /2\n\n> q\n",
-            &["Definition", "Start", "Separator", "Separator", "Start"][..],
+            &["Definition", "Start", "Separator", "Start"][..],
         ),
         (
             "p\n\n[a]: /1\n\n[a]: /2\n\n> q\n",
-            &["Start", "Separator", "Definition", "Separator", "Start"][..],
+            &["Start", "Separator", "Definition", "Start"][..],
         ),
     ] {
         let mut document = parse(source);
@@ -1925,13 +1926,20 @@ fn normalizing_removes_copies() {
         let (last, quote) = (children[children.len() - 1], children[children.len() - 2]);
         document.detach(last).unwrap();
         document.attach(root, last, Some(quote)).unwrap();
-        let rendered = html(&document);
         document.normalize();
         assert_eq!(kinds(&document), left, "{:?}", source);
-        assert_eq!(document.children(root).last(), Some(quote), "{:?}", source);
-        assert_eq!(html(&document), rendered, "{:?}", source);
+        assert!(document.is_normalized(), "{:?}", source);
+        let written = to_markdown(&document).unwrap();
+        assert_eq!(
+            html(&parse(&written)).trim_end(),
+            html(&document).trim_end(),
+            "{:?}",
+            source
+        );
     }
-    // A separator on each side of a copy renders twice, before and after it goes.
+    // A separator on each side of a copy, which detaching the list between them leaves, renders
+    // twice; once the copy goes, the place between the rule and the paragraph gets the one the
+    // parser puts there.
     let source = "[a]: /1\n***\n[a]: /2\n- x\n\np\n";
     let mut document = parse(source);
     let list = document.children(document.root()).nth(4).unwrap();
@@ -1940,10 +1948,10 @@ fn normalizing_removes_copies() {
         EventKind::Start(Tag::List { .. })
     ));
     document.detach(list).unwrap();
-    let rendered = html(&document);
-    assert_eq!(rendered, "<hr />\n\n<p>p</p>\n");
+    assert_eq!(html(&document), "<hr />\n\n<p>p</p>\n");
     document.normalize();
-    assert_eq!(html(&document), rendered);
+    assert_eq!(html(&document), "<hr />\n<p>p</p>\n");
+    assert_eq!(round_trip(document), "[a]: /1\n\n***\n\np\n");
     // In a container, the separator before a copy may be the line ending after a heading or code
     // block in a tight item, which renders, so it stays there too.
     for source in [
