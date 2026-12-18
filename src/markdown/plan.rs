@@ -298,6 +298,9 @@ impl State<'_> {
             after
         });
         let holds = |id: NodeId| html.get(id.index()).copied().unwrap_or(false);
+        // Whether a block after an item's list holds one is the table's answer for the list's
+        // next sibling, as a separator holds none, so no item walks the separators after its
+        // list (#473).
         holds(node)
             || matches!(
                 document.node(node).unwrap().kind,
@@ -306,7 +309,7 @@ impl State<'_> {
                 .node(node)
                 .unwrap()
                 .parent()
-                .and_then(|list| next_flow(document, list))
+                .and_then(|list| document.node(list).unwrap().next_sibling())
                 .is_some_and(holds)
     }
 

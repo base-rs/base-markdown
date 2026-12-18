@@ -911,6 +911,150 @@ fn writing_attention_is_linear() {
     });
 }
 
+/// A run of siblings that write nothing, which only an edit leaves, is passed over once for the
+/// run as each child before it looks for the sibling written after it, not once for each child
+/// (#473): empty text in a paragraph, with and without attention to plan, in emphasis, a heading,
+/// link text and a table cell, and separators after a list that an HTML block follows, which
+/// each of its items looks past.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_runs_of_siblings_that_write_nothing_is_linear() {
+    let text = |value: &'static str| EventKind::Text(Text::Literal(value));
+    let empty = || text("");
+    // The container of the run in a document of `count` nodes that write nothing.
+    type Container = fn(&mut Document<String>) -> NodeId;
+    let shapes: [(&str, Container); 6] = [
+        ("paragraph", |document| {
+            let root = document.root();
+            document
+                .append_child(root, EventKind::Start(Tag::Paragraph))
+                .unwrap()
+        }),
+        ("paragraph with attention", |document| {
+            let root = document.root();
+            let paragraph = document
+                .append_child(root, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            let emphasis = document
+                .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+                .unwrap();
+            document
+                .append_child(emphasis, EventKind::Text(Text::Literal("a")))
+                .unwrap();
+            paragraph
+        }),
+        ("emphasis", |document| {
+            let root = document.root();
+            let paragraph = document
+                .append_child(root, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            document
+                .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+                .unwrap()
+        }),
+        ("heading", |document| {
+            let root = document.root();
+            document
+                .append_child(root, EventKind::Start(Tag::Heading(2)))
+                .unwrap()
+        }),
+        ("link text", |document| {
+            let root = document.root();
+            let paragraph = document
+                .append_child(root, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            document
+                .append_child(
+                    paragraph,
+                    EventKind::Start(Tag::Link(base_markdown::stream::Target::Resource {
+                        destination: Text::Literal("/u"),
+                        title: None,
+                    })),
+                )
+                .unwrap()
+        }),
+        ("table cell", |document| {
+            let root = document.root();
+            let table = document
+                .append_child(
+                    root,
+                    EventKind::Start(Tag::Table {
+                        alignments: Vec::new().into(),
+                    }),
+                )
+                .unwrap();
+            let head = document
+                .append_child(table, EventKind::Start(Tag::TableHead))
+                .unwrap();
+            let row = document
+                .append_child(head, EventKind::Start(Tag::TableRow))
+                .unwrap();
+            document
+                .append_child(row, EventKind::Start(Tag::TableCell))
+                .unwrap()
+        }),
+    ];
+    for (label, container) in shapes {
+        assert_linear(label, 1 << 9, |count| {
+            let mut document = Document::parse(String::new(), &ParseOptions::gfm()).unwrap();
+            let parent = container(&mut document);
+            document.append_child(parent, text("*a")).unwrap();
+            for _ in 0..count {
+                document.append_child(parent, empty()).unwrap();
+            }
+            document.append_child(parent, text("b*")).unwrap();
+            timed(|| {
+                black_box(to_markdown(&document).ok());
+            })
+        });
+    }
+    assert_linear("separators after a list", 1 << 9, |count| {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let list = document
+            .append_child(
+                root,
+                EventKind::Start(Tag::List {
+                    start: None,
+                    tight: true,
+                }),
+            )
+            .unwrap();
+        for _ in 0..count {
+            let item = document
+                .append_child(list, EventKind::Start(Tag::Item { checked: None }))
+                .unwrap();
+            let paragraph = document
+                .append_child(item, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            document.append_child(paragraph, text("a")).unwrap();
+        }
+        for _ in 0..count {
+            document
+                .append_child(
+                    root,
+                    EventKind::Separator {
+                        value: Text::Literal("\n"),
+                        conditional: false,
+                    },
+                )
+                .unwrap();
+        }
+        document
+            .append_child(
+                root,
+                EventKind::Html {
+                    value: Text::Literal("<div>"),
+                    block: true,
+                },
+            )
+            .unwrap();
+        timed(|| {
+            black_box(to_markdown(&document).ok());
+        })
+    });
+}
+
 /// A shortcut reference whose text the writer spells otherwise is written as its label, which it
 /// parses to check (#211), and one that leaves a comment or backtick open is checked against the
 /// rest of its block, which a block of many reads once for all of them.

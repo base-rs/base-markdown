@@ -1256,6 +1256,7 @@ impl<'a> State<'a> {
             Before::Output(..) => "",
         };
         let mut after_hard_break = false;
+        let mut written_next = WrittenNext::default();
         for (position, &child) in children.iter().enumerate() {
             let index = start + position;
             let kind = &document.node(child).unwrap().kind;
@@ -1327,9 +1328,11 @@ impl<'a> State<'a> {
             } else {
                 Before::Output(lead, scope.output..self.output.len())
             };
-            // The sibling written next, which can edit the end of this one.
-            let next = (position + 1..children.len())
-                .find(|&next| {
+            // The sibling written next, which can edit the end of this one. A sibling after this
+            // one is not planned yet, so whether it writes anything does not change until the
+            // loop reaches it.
+            let next = written_next
+                .after(position, children.len(), |next| {
                     !is_empty_text(document, children[next])
                         && !(is_attention(document, children[next])
                             && matches!(pieces[start + next], Piece::Empty))
@@ -2061,6 +2064,7 @@ impl<'a> State<'a> {
             .first()
             .and_then(|&first| document.node(first).unwrap().parent())
             .is_some_and(|parent| self.is_task_paragraph(document, parent));
+        let mut written_next = WrittenNext::default();
         for (position, &child) in children.iter().enumerate() {
             let kind = &document.node(child).unwrap().kind;
             // Planning the attention above has checked its options.
@@ -2108,10 +2112,11 @@ impl<'a> State<'a> {
                 kind,
                 EventKind::Text(_) | EventKind::SoftBreak(_) | EventKind::HardBreak
             );
-            let next = children[position + 1..]
-                .iter()
-                .copied()
-                .find(|&next| self.writes(document, next));
+            let next = written_next
+                .after(position, children.len(), |next| {
+                    self.writes(document, children[next])
+                })
+                .map(|next| children[next]);
             let mut buffer = [0u8; 5];
             // The next child is written after this one as it is written here, but for the edits
             // this one makes to what is before it, which the next child is not written after.
@@ -3612,6 +3617,40 @@ fn closing_break<S: AsRef<str>>(
             document.node(children[position + 1]).unwrap().kind,
             EventKind::SoftBreak(_)
         )
+}
+
+/// The sibling after each position of a child list that writes something, found by a search
+/// that only moves forward: the one found for an earlier position is the answer for every
+/// position before it, so the search starts again only past it, and a run of siblings that write
+/// nothing, of any kind, is passed over once for the list rather than once for each child before
+/// it (#473). Whether a sibling writes anything must not change while positions before it ask.
+#[derive(Default)]
+struct WrittenNext {
+    // The position of the last sibling found, or the length of the list where none was.
+    found: Option<usize>,
+}
+
+impl WrittenNext {
+    /// The position of the first sibling after `position`, of a list `length` long, that
+    /// `writes`.
+    fn after(
+        &mut self,
+        position: usize,
+        length: usize,
+        writes: impl Fn(usize) -> bool,
+    ) -> Option<usize> {
+        let found = match self.found {
+            Some(found) if found > position => found,
+            _ => {
+                let found = (position + 1..length)
+                    .find(|&next| writes(next))
+                    .unwrap_or(length);
+                self.found = Some(found);
+                found
+            }
+        };
+        (found < length).then_some(found)
+    }
 }
 
 /// Whether `id` is text with an empty value, which writes nothing.
