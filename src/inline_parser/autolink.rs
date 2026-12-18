@@ -99,7 +99,8 @@ impl Host {
                     }
                     at += 1;
                 }
-                byte if byte.is_ascii() => {
+                // NUL is read as U+FFFD (#359), so it is classified with other characters.
+                byte if byte.is_ascii() && byte != 0 => {
                     if ascii_whitespace(byte) || byte.is_ascii_punctuation() {
                         break;
                     }

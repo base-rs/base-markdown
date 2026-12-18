@@ -879,3 +879,46 @@ fn searching_for_openers_is_linear() {
         })
     });
 }
+
+/// NUL next to a delimiter run is read as U+FFFD (#359), a symbol, which counts as punctuation
+/// (`CommonMark` 0.31.2), so a run opens and closes beside it as beside U+FFFD. The expected HTML
+/// is cmark 0.31.1's; cmark-gfm 0.29 counts only punctuation of the `P` categories, so it reads
+/// U+FFFD, and NUL with it, as neither.
+#[test]
+fn attention_nul() {
+    let cases = [
+        ("_a_\0b", "<p><em>a</em>\u{fffd}b</p>"),
+        ("a\0_b_", "<p>a\u{fffd}<em>b</em></p>"),
+        ("\0_a_\0", "<p>\u{fffd}<em>a</em>\u{fffd}</p>"),
+        ("a*\0*b", "<p>a*\u{fffd}*b</p>"),
+        ("x\0*a*\0y", "<p>x\u{fffd}<em>a</em>\u{fffd}y</p>"),
+        ("**\0**", "<p><strong>\u{fffd}</strong></p>"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(
+            to_html_with_options(input, &Options::commonmark()),
+            expected,
+            "{input:?}"
+        );
+        for options in [Options::commonmark(), Options::gfm(), Options::default()] {
+            assert_eq!(
+                to_html_with_options(input, &options),
+                to_html_with_options(&input.replace('\0', "\u{fffd}"), &options),
+                "{input:?} reads as with U+FFFD"
+            );
+        }
+        let document = Document::parse(input, &ParseOptions::default()).unwrap();
+        assert!(
+            matches!(
+                support::round_trip::round_trip(
+                    document,
+                    &base_markdown::MarkdownOptions::default(),
+                    false
+                ),
+                support::round_trip::Outcome::Pass
+            ),
+            "{:?} round trips",
+            input
+        );
+    }
+}

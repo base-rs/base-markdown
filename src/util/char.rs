@@ -48,6 +48,13 @@ pub enum Kind {
 ///
 /// * [`micromark-util-classify-character` in `micromark`](https://github.com/micromark/micromark/blob/main/packages/micromark-util-classify-character/dev/index.js)
 pub fn classify(char: char) -> Kind {
+    // NUL is U+FFFD by the time anything is read (`CommonMark` §2.3), a symbol, which counts as
+    // punctuation (#359).
+    let char = if char == '\0' {
+        char::REPLACEMENT_CHARACTER
+    } else {
+        char
+    };
     // Unicode whitespace.
     if char.is_whitespace() {
         Kind::Whitespace
@@ -98,6 +105,8 @@ mod tests {
         }
         assert_eq!(classify('界'), Kind::Other);
         assert_eq!(classify('\u{2003}'), Kind::Whitespace);
-        assert_eq!(classify('\0'), Kind::Other);
+        // NUL is read as U+FFFD, a symbol (#359).
+        assert_eq!(classify('\0'), Kind::Punctuation);
+        assert_eq!(classify('\0'), classify(char::REPLACEMENT_CHARACTER));
     }
 }
