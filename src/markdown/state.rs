@@ -198,8 +198,9 @@ pub struct State<'a> {
     /// the sizes of the backtick runs of their labels, each with the number of labels that hold
     /// one, which no code span is delimited with and no text writes, as text writes each backtick
     /// as a character reference, and the number of labels that hold a `<`, after which text writes
-    /// each `>` as a character reference. Each label is counted in once and out once, so keeping
-    /// them takes time linear in the labels.
+    /// each `>` as a character reference, and code that holds one is padded (`State::pads_code`).
+    /// Each label is counted in once and out once, so keeping them takes time linear in the
+    /// labels.
     guard_ticks: alloc::collections::BTreeMap<usize, usize>,
     guard_angle: usize,
     /// The smallest size that is no key of `guard_ticks`, which only grows as labels are counted
@@ -2526,6 +2527,11 @@ impl<'a> State<'a> {
                 self.output.push_str(value);
                 Ok(())
             }
+            // A cell holds no HTML with a line ending, and its `|` are written escaped (#477).
+            EventKind::Html { value, .. } if self.stack.contains(&ConstructName::TableCell) => {
+                super::handle::push_piped(&mut self.output, value.resolve(source).unwrap(), true);
+                Ok(())
+            }
             EventKind::Html { value, .. } => {
                 self.inline_html(value.resolve(source).unwrap());
                 Ok(())
@@ -3024,6 +3030,17 @@ impl<'a> State<'a> {
         }
     }
 
+    /// Whether a code span of `content` is padded with a space at either end, which the parser
+    /// strips, after labels that hold a `<` (`OpenLabel`), as an autolink that one starts could
+    /// otherwise run on through the code's opening backticks to a `>` in it: in a cell, a label's
+    /// `<mailto:a\|b@c?` is an address whose query runs on so (#477). No autolink holds a space, so
+    /// the space after the backticks ends it. Only code that holds a `>` is padded, as only a `>`
+    /// completes one, and that code holds a character that is not a space, so the parser strips
+    /// the padding. Inline HTML in the label is not ended so, which `close_labels` checks.
+    pub(super) fn pads_code(&self, content: &str) -> bool {
+        self.guard_angle > 0 && content.contains('>')
+    }
+
     /// The size of the delimiter of a code span of `content`, which no backtick run in it has. After
     /// labels that the rest of the block keeps open (`OpenLabel`), no run of theirs has it either:
     /// it is the smallest size that neither the code nor a label holds a run of. Every size below
@@ -3072,7 +3089,12 @@ impl<'a> State<'a> {
                 .iter()
                 .any(|size| last.get(size).is_some_and(|&at| at >= label.end))
         });
-        let angle = closes_after(output, labels, self.parse.html_tag_namespaces);
+        let angle = closes_after(
+            output,
+            labels,
+            self.parse.html_tag_namespaces,
+            self.stack.contains(&ConstructName::TableCell),
+        );
         if let Some(node) = ticks.map(|label| label.node).or(angle) {
             self.no_spelling_of(node);
         }
@@ -3392,6 +3414,7 @@ impl<'a> State<'a> {
         }
         // Email-only escapes depend on which other escapes apply, so decide them afterwards.
         let applied = self.applied.len();
+        let cell = self.stack.contains(&ConstructName::TableCell);
         for &position in &self.email_candidates {
             if position >= start
                 && position < end
@@ -3399,6 +3422,7 @@ impl<'a> State<'a> {
                     &input[position - start..],
                     position,
                     &self.applied[..applied],
+                    cell,
                 )
             {
                 self.applied.push(position);
@@ -3486,6 +3510,7 @@ impl<'a> State<'a> {
             before.is_none_or(|character| {
                 character.is_ascii() && crate::inline_parser::www_previous(character as u8)
             }),
+            self.stack.contains(&ConstructName::TableCell),
             &mut markers,
         );
         if !markers.is_empty() {
@@ -3536,12 +3561,14 @@ impl<'a> State<'a> {
 }
 
 /// Whether the `<` that starts `rest`, at output `position`, opens an email autolink within this
-/// text as written. An applied escape inserts a backslash, which ends the autolink, and the scan
-/// stops at the next `<` because no autolink contains one.
-fn starts_email(rest: &str, position: usize, applied: &[usize]) -> bool {
+/// text as written. An applied escape inserts a backslash, which ends the autolink, but for one
+/// before a `|` in a table cell (`cell`), which the parser takes out of an autolink there, as
+/// cmark-gfm takes it out of the cell (#477), and the scan stops at the next `<` because no
+/// autolink contains one.
+fn starts_email(rest: &str, position: usize, applied: &[usize], cell: bool) -> bool {
     let mut link = crate::util::autolink::Autolink::default();
     for (offset, &byte) in rest.as_bytes().iter().enumerate().skip(1) {
-        if applied.binary_search(&(position + offset)).is_ok() {
+        if applied.binary_search(&(position + offset)).is_ok() && !(cell && byte == b'|') {
             return false;
         }
         match link.advance(byte) {
@@ -3556,8 +3583,20 @@ fn starts_email(rest: &str, position: usize, applied: &[usize]) -> bool {
 /// The first of `labels` that holds a `<` that `output`, from it to the end, completes as an
 /// autolink or HTML that ends after the label does, if any. Each `<` starts a scan of both, and
 /// scans that reach the same state go on alike, so they are kept once, with the label that ends
-/// first, which bounds them by the scanners' states and keeps this linear in the output.
-fn closes_after(output: &[u8], labels: &[OpenLabel], namespaces: bool) -> Option<NodeId> {
+/// first, which bounds them by the scanners' states and keeps this linear in the output. In a
+/// table cell (`cell`), the scans read `\|` as `|`, as the parser reads it in an autolink or HTML
+/// there (#477). That matters in an address's local part, where `\` ends the address and `|` does
+/// not: a label is written as it is, so its `<` is not escaped, and `<mailto:a\|b@c?` in one is
+/// an address whose query runs on past the `]` to a `>` after the label. Text after the label
+/// writes no `>`, and code that holds one is padded (`State::pads_code`), so such an address ends
+/// at the space after the code's backticks, and what this finds is HTML, or a `>` that is in
+/// neither.
+fn closes_after(
+    output: &[u8],
+    labels: &[OpenLabel],
+    namespaces: bool,
+    cell: bool,
+) -> Option<NodeId> {
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     enum Scan {
         Html(crate::util::html_text::HtmlText),
@@ -3571,6 +3610,9 @@ fn closes_after(output: &[u8], labels: &[OpenLabel], namespaces: bool) -> Option
     let mut scans: Vec<(Scan, usize, NodeId)> = Vec::new();
     let mut next = 0;
     for (offset, &byte) in output.iter().enumerate().skip(first.start) {
+        if cell && byte == b'\\' && output.get(offset + 1) == Some(&b'|') {
+            continue;
+        }
         let mut closed = None;
         scans.retain_mut(|(scan, end, node)| {
             let advanced = match scan {

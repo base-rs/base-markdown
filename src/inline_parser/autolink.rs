@@ -27,20 +27,31 @@ pub(super) struct Trail {
     boundary: usize,
     limit: usize,
     host: Host,
+    /// Whether the literals are in a table cell, where `\\|` is read as `|` (#477).
+    cell: bool,
 }
 
 impl Trail {
+    /// A trail for literals in a table cell, where `cell` holds, or elsewhere.
+    pub(super) fn in_cell(cell: bool) -> Self {
+        Self {
+            cell,
+            ..Self::default()
+        }
+    }
+
     fn suffix(&mut self, source: &str, start: usize, limit: usize) -> (usize, usize) {
         if self.limit == limit && start >= self.start && start < self.boundary {
             return (self.tail.max(start), self.boundary);
         }
-        let (tail, boundary) = terminal_suffix(source, start, limit);
+        let (tail, boundary) = terminal_suffix(source, start, limit, self.cell);
         *self = Self {
             start,
             tail,
             boundary,
             limit,
             host: Host::default(),
+            cell: self.cell,
         };
         (tail, boundary)
     }
@@ -178,7 +189,8 @@ pub(crate) fn literal_autolink_prefix(text: &str, www_start: bool) -> Option<&'s
 /// after `www`, and the `@` of an email. A backslash before each of them leaves no literal at it,
 /// and one before a colon or dot also ends a URL or `www.` literal before it, though an email is
 /// read through it (#360). The text before `from` is written already, and `www_start` says whether
-/// what comes before `text` lets `www` start a literal.
+/// what comes before `text` lets `www` start a literal. In a table cell (`cell`), `text` is read
+/// as the parser reads it there, with `\|` as `|` (#477).
 ///
 /// Whether a literal forms is decided within `text`. In phrasing, what follows it is another
 /// node, which is written starting with punctuation. That ends a domain, except `_` from `_`
@@ -187,9 +199,15 @@ pub(crate) fn literal_autolink_prefix(text: &str, www_start: bool) -> Option<&'s
 /// sibling, which only a tree that is not normalized has, is not found. The scan
 /// is linear: domains are scanned once, except that a `www` after `_` within a scanned domain is
 /// taken to form, and an email's local part is scanned back to the byte before it.
-pub(crate) fn literal_markers(text: &str, from: usize, www_start: bool, markers: &mut Vec<usize>) {
+pub(crate) fn literal_markers(
+    text: &str,
+    from: usize,
+    www_start: bool,
+    cell: bool,
+    markers: &mut Vec<usize>,
+) {
     let bytes = text.as_bytes();
-    let mut suffixes = Trail::default();
+    let mut suffixes = Trail::in_cell(cell);
     let mut scanned = 0;
     // Literals whose domains are invalid, which an escape before a later `@` can make valid.
     let mut invalid = Vec::new();
@@ -238,7 +256,7 @@ pub(crate) fn literal_markers(text: &str, from: usize, www_start: bool, markers:
             break;
         };
         if end == at {
-            let (tail, boundary) = terminal_suffix(text, domain_start, at);
+            let (tail, boundary) = terminal_suffix(text, domain_start, at, cell);
             if domain(text, domain_start, tail, boundary).1 {
                 markers.push(marker);
             }
@@ -352,12 +370,19 @@ fn domain(source: &str, at: usize, tail: usize, boundary: usize) -> (usize, bool
 }
 
 /// Find the terminal punctuation run once, so each URL needs linear work even with long punctuation or entity-like suffixes.
-fn terminal_suffix(source: &str, start: usize, limit: usize) -> (usize, usize) {
+///
+/// In a table cell (`cell`), `\\|` is read as `|`, which is no trailing punctuation, as cmark-gfm
+/// takes the backslash out of the cell before it reads the cell's content (#477).
+fn terminal_suffix(source: &str, start: usize, limit: usize, cell: bool) -> (usize, usize) {
     let bytes = source.as_bytes();
     let mut at = start;
     let mut tail = start;
     while at < limit {
         match bytes[at] {
+            b'\\' if cell && at + 1 < limit && bytes[at + 1] == b'|' => {
+                at += 2;
+                tail = at;
+            }
             // A backslash is never part of a host or URI, and browsers read it as `/`, so it ends the literal like the end of the text would.
             b'<' | b'\\' => break,
             b'&' => {

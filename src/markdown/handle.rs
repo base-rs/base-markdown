@@ -302,21 +302,13 @@ impl State<'_> {
         // After a label that may leave a backtick run open, no delimiter has its size (`OpenLabel`).
         let size = self.code_delimiter(content);
         self.output.extend(core::iter::repeat_n('`', size));
-        let pad = super::util::scan::code_padded(content);
+        let pad = super::util::scan::code_padded(content) || self.pads_code(content);
         if pad {
             self.output.push(' ');
         }
         // GFM splits table cells before parsing code, so its pipes need escapes too.
-        if self.stack.contains(&ConstructName::TableCell) {
-            for (index, part) in content.split('|').enumerate() {
-                if index > 0 {
-                    self.output.push_str("\\|");
-                }
-                self.output.push_str(part);
-            }
-        } else {
-            self.output.push_str(content);
-        }
+        let cell = self.stack.contains(&ConstructName::TableCell);
+        push_piped(&mut self.output, content, cell);
         if pad {
             self.output.push(' ');
         }
@@ -359,16 +351,21 @@ impl State<'_> {
             ) {
                 WrittenLink::Bare(text) => {
                     // Between boundaries, or before closing runs and a language, nothing next to
-                    // the link can change where it ends (`written_link`).
-                    self.output.push_str(text);
+                    // the link can change where it ends (`written_link`). In a cell, each `|` is
+                    // written escaped, which the literal there reads through as `|` (#477).
+                    let cell = self.stack.contains(&ConstructName::TableCell);
+                    push_piped(&mut self.output, text, cell);
                     return Ok(());
                 }
                 WrittenLink::Angle(text) => {
+                    let cell = self.stack.contains(&ConstructName::TableCell);
                     let stack = mem::take(&mut self.stack);
                     self.enter(ConstructName::Autolink);
                     // Autolinks do not process escapes, and `auto_link_text` only accepts text that reads back unchanged.
                     self.output.push('<');
-                    self.output.push_str(text);
+                    // In a cell, each `|` is written escaped, which the parser takes out of an
+                    // autolink there, as cmark-gfm does (#477).
+                    push_piped(&mut self.output, text, cell);
                     self.output.push('>');
                     self.exit();
                     self.stack = stack;
@@ -1685,6 +1682,22 @@ fn longer_ticks(written: &str, size: usize) -> String {
 /// Whether a destination needs the `<…>` form: a raw destination cannot hold whitespace or controls, and one starting with `<` is read as the bracketed form, so `<a>` written raw reads back as `a`.
 fn raw_destination_unsafe(destination: &str) -> bool {
     destination.starts_with('<') || contains_control_or_whitespace(destination)
+}
+
+/// Push `value`, in a table cell (`cell`) with a backslash before each `|`, which the parser takes
+/// out of the code, autolinks and inline HTML there, as cmark-gfm takes it out of the cell before
+/// it reads the cell's content (#477).
+pub(super) fn push_piped(output: &mut String, value: &str, cell: bool) {
+    if !cell {
+        output.push_str(value);
+        return;
+    }
+    for (index, part) in value.split('|').enumerate() {
+        if index > 0 {
+            output.push_str("\\|");
+        }
+        output.push_str(part);
+    }
 }
 
 #[cfg(test)]

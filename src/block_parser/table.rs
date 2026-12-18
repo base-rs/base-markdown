@@ -123,6 +123,17 @@ pub(super) fn alignment(bytes: &[u8]) -> Option<AlignKind> {
     })
 }
 
+/// Whether `value`, written in a table cell with a backslash before each `|`, is that cell's
+/// content as the parser reads it: each of its `|` follows an even number of backslashes, none
+/// too. The parser ends a cell at each `|` that an even number of backslashes precedes, and takes
+/// out the backslash right before each `|` of an autolink or code span in it, as cmark-gfm takes
+/// it out of the cell before it reads the cell's content (#477), so it reads back no `|` after an
+/// odd number.
+pub(crate) fn writable_with_pipes(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    !memchr::memchr_iter(b'|', bytes).any(|at| escaped(bytes, at))
+}
+
 pub(crate) fn escaped(bytes: &[u8], at: usize) -> bool {
     let mut start = at;
     while start > 0 && bytes[start - 1] == b'\\' {

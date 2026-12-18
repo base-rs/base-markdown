@@ -1252,7 +1252,9 @@ impl Options {
     ///   and `http://a.b.c.]` are text, as their domains end in an empty label, where GitHub
     ///   links them.
     /// * *Predates the policy:* a backslash ends a URL or `www.` literal: `www.a.b\x` links
-    ///   `www.a.b`, not `http://www.a.b%5Cx`.
+    ///   `www.a.b`, not `http://www.a.b%5Cx`. Not one before a `|` in a table cell, which
+    ///   cmark-gfm takes out of the cell before it reads it, as the parser does: there
+    ///   `www.a.b\|x` links `www.a.b|x` (#477).
     /// * *Requirement, `design/markdown-round-trip.md`:* an email is read through escapes and
     ///   character references, as on GitHub, but none is found at an escaped `@`, so that an
     ///   address can be written as text: `a\@b.c` and `a@b.c\@d.ef` are text, where GitHub links

@@ -436,7 +436,7 @@ fn constructed_bare_links_are_bare_only_between_boundaries() {
 }
 
 #[test]
-fn bare_links_in_table_cells_with_a_pipe_are_explicit() {
+fn bare_links_in_table_cells_with_a_pipe_stay_bare() {
     let mut document = parse("www.a.b/x|y\n\n| a |\n| - |\n| b |\n");
     let link = links(&document)[0];
     let cell = document
@@ -456,7 +456,8 @@ fn bare_links_in_table_cells_with_a_pipe_are_explicit() {
     assert_eq!(document.syntax(link), bare());
     assert_serializes(
         &document,
-        "| a |\n| --- |\n| [www.a.b/x\\|y](https://www.a.b/x\\|y) |\n",
+        // The literal there reads `\\|` as `|`, as cmark-gfm does (#477).
+        "| a |\n| --- |\n| www.a.b/x\\|y |\n",
     );
 }
 
