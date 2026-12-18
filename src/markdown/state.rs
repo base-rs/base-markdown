@@ -846,7 +846,9 @@ impl<'a> State<'a> {
 
     /// Write the line ending after inline HTML that starts the block written at `output[start..]`
     /// as a character reference if the block would otherwise start with an HTML block: a complete
-    /// tag alone on its first line starts one (#146).
+    /// tag alone on its first line starts one (#146). The indentation written after it, before
+    /// inline HTML that would otherwise interrupt the paragraph, goes with it, as that HTML is
+    /// then on the first line, where it would be text (#349).
     fn separate_html_start<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
@@ -863,7 +865,11 @@ impl<'a> State<'a> {
                 &self.parse,
             )
         {
-            self.output.replace_range(end..end + 1, "&#xA;");
+            // Text writes no space or tab at the start of a line as it is, so spaces there are
+            // the indentation that the phrasing writes before such HTML.
+            let indented = self.output[end + 1..].starts_with("    <");
+            let line_ending = end..end + 1 + if indented { 4 } else { 0 };
+            self.output.replace_range(line_ending, "&#xA;");
         }
     }
 

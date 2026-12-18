@@ -1069,3 +1069,41 @@ fn a_block_whose_first_line_starts_an_html_block_is_written_only_after_a_definit
     // A task item's checkbox comes before its paragraph's first line.
     assert_written("- [ ] <div>\n", "- [ ] <div>\n");
 }
+
+#[test]
+fn html_after_a_line_ending_written_as_a_reference_is_not_indented() {
+    use base_markdown::stream::{EventKind, Tag, Text as Value};
+    // The line ending after a complete tag alone on a paragraph's first line is written `&#xA;`,
+    // which puts the HTML after it on that line, where the indentation that keeps it from
+    // interrupting the paragraph would be text (#349).
+    let html = |value: &'static str| EventKind::Html {
+        value: Value::Literal(value),
+        block: false,
+    };
+    for (first, then, written) in [
+        ("</b>", "<!-- c -->", "</b>&#xA;<!-- c -->\n"),
+        ("<a href=\"x\">", "<div>", "<a href=\"x\">&#xA;<div>\n"),
+        ("<b>", "<i>", "<b>&#xA;<i>\n"),
+    ] {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let paragraph = document
+            .append_child(document.root(), EventKind::Start(Tag::Paragraph {}))
+            .unwrap();
+        for child in [
+            html(first),
+            EventKind::SoftBreak(Value::Literal("\n")),
+            html(then),
+        ] {
+            document.append_child(paragraph, child).unwrap();
+        }
+        assert_eq!(to_markdown(&document).unwrap(), written);
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), true),
+                Outcome::Pass
+            ),
+            "{:?}",
+            written
+        );
+    }
+}
