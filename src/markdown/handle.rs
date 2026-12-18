@@ -1194,9 +1194,10 @@ impl State<'_> {
     /// in order of preference: up to `marker_spaces` spaces before its marker, fewest first, each
     /// with the preferred padding (`preferred_padding`) then the least, and then starting with a
     /// blank line. An empty item has a padding of one, which is not written, and one that starts
-    /// with code its preferred padding, or one before indented code, which is written after it. One that starts
-    /// with an indented HTML block starts with a blank line so the padding does not consume
-    /// the indentation. The first item of a list after a paragraph or definition does
+    /// with indented code a padding of one, before the code, which is written after it; one that
+    /// starts with a fence takes any padding, the preferred first, but never starts with a blank
+    /// line (#423). One that starts with an indented HTML block starts with a blank line so the
+    /// padding does not consume the indentation. The first item of a list after a paragraph or definition does
     /// not start with a blank line unless it must, as it would not interrupt them, nor a task item,
     /// whose checkbox is on its marker's line.
     pub(super) fn item_plans<S: AsRef<str>>(
@@ -1231,13 +1232,15 @@ impl State<'_> {
             EventKind::CodeBlock { .. } => {
                 // Indented code that starts an item puts its content one column after the
                 // marker, whatever the padding before the code, so it has a padding of one
-                // (#277).
-                let padding = if self.indented_code(document, node, false, None, first) {
-                    1
+                // (#277). A fence starts at the item's content, wherever its padding puts it,
+                // so it takes any, as an HTML block after the item's list may need a wider
+                // item, which a line indented as far as the narrow one's content would continue
+                // (#423).
+                if self.indented_code(document, node, false, None, first) {
+                    plans(&mut result, &[1], false);
                 } else {
-                    preferred
-                };
-                plans(&mut result, &[padding], false);
+                    plans(&mut result, &[preferred, 1, 2, 3, 4], false);
+                }
                 return result;
             }
             _ if !blank => plans(&mut result, &[preferred, 1, 2, 3, 4], false),
