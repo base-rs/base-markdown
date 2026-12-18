@@ -467,3 +467,65 @@ fn autolink_nul() {
         );
     }
 }
+
+/// NUL is read as U+FFFD in literal autolinks too, as cmark-gfm reads it (#359): a `www.`, scheme
+/// or email literal with NUL is the literal it would be with U+FFFD. The expected HTML is
+/// cmark-gfm's, but for `https:` before `www.`, which the default options choose. U+FFFD is a
+/// symbol, which counts as punctuation (`CommonMark` 0.31.2), so it ends a domain, and a `www.`
+/// with it first has no domain, where cmark-gfm 0.29, which counts only punctuation of the `P`
+/// categories, reads one; NUL reads the same as U+FFFD there too.
+#[test]
+fn literal_autolink_nul() {
+    let cases = [
+        (
+            "www.a\0b.com",
+            "<p><a href=\"https://www.a%EF%BF%BDb.com\">www.a\u{fffd}b.com</a></p>",
+        ),
+        (
+            "x www.ab.com/\0",
+            "<p>x <a href=\"https://www.ab.com/%EF%BF%BD\">www.ab.com/\u{fffd}</a></p>",
+        ),
+        (
+            "(www.ab.com\0)",
+            "<p>(<a href=\"https://www.ab.com%EF%BF%BD\">www.ab.com\u{fffd}</a>)</p>",
+        ),
+        (
+            "http://a\0b.com",
+            "<p><a href=\"http://a%EF%BF%BDb.com\">http://a\u{fffd}b.com</a></p>",
+        ),
+        (
+            "https://ab.com\0",
+            "<p><a href=\"https://ab.com%EF%BF%BD\">https://ab.com\u{fffd}</a></p>",
+        ),
+        (
+            "mailto:a@b.com\0",
+            "<p><a href=\"mailto:a@b.com\">mailto:a@b.com</a>\u{fffd}</p>",
+        ),
+        // A domain starts with neither.
+        ("www.\0ab.com", "<p>www.\u{fffd}ab.com</p>"),
+        ("http://\0%", "<p>http://\u{fffd}%</p>"),
+    ];
+    for (input, expected) in cases {
+        assert_eq!(
+            to_html_with_options(input, &Options::gfm()),
+            expected,
+            "{input:?}"
+        );
+        for options in [Options::commonmark(), Options::gfm(), Options::default()] {
+            assert_eq!(
+                to_html_with_options(input, &options),
+                to_html_with_options(&input.replace('\0', "\u{fffd}"), &options),
+                "{input:?} reads as with U+FFFD"
+            );
+        }
+        let document = Document::parse(input, &ParseOptions::default()).unwrap();
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?} round trips",
+            input
+        );
+    }
+}
