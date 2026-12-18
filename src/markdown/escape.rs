@@ -85,7 +85,34 @@ macro_rules! rule {
 
 use After::{Any as A, Set};
 use Before::{Any as B, Digits, Encoded, EncodedDigits, EncodedLine, Line, Previous};
-static RULES: &[Rule] = &[
+static RULES: &[Rule] = RULE_LIST;
+
+/// The rules of each byte, which `RULE_LIST` keeps together: their range in it.
+static RULES_OF: [(u8, u8); 256] = rules_of(RULE_LIST);
+
+/// Whether a rule escapes `byte` in some context.
+pub(super) fn has_rules(byte: u8) -> bool {
+    let (from, to) = RULES_OF[usize::from(byte)];
+    from < to
+}
+
+/// The range of each byte's rules in `rules`, where they are next to each other, as
+/// `rules_of_each_byte_are_found` checks.
+const fn rules_of(rules: &[Rule]) -> [(u8, u8); 256] {
+    let mut table = [(0u8, 0u8); 256];
+    let mut index = 0;
+    while index < rules.len() {
+        let byte = rules[index].byte as usize;
+        let start = index;
+        while index < rules.len() && rules[index].byte as usize == byte {
+            index += 1;
+        }
+        table[byte] = (start as u8, index as u8);
+    }
+    table
+}
+
+const RULE_LIST: &[Rule] = &[
     // A space or tab next to a line ending is trimmed. In a table cell every line ending is a
     // reference, which reads back as one, so none of these applies there.
     rule!(b'\t', B, Set(b"\n"), PHRASING, bit(TableCell)),
@@ -287,6 +314,24 @@ impl Rule {
     fn active(&self, scopes: u32) -> bool {
         (self.include == 0 || self.include & scopes != 0) && self.exclude & scopes == 0
     }
+    /// Whether the rule can match where the bytes from just before its candidates to just after
+    /// them are those that `has` holds: a rule that needs a certain byte next to its own cannot
+    /// match without it (#304). A line start that `indented` lets spaces and tabs come before,
+    /// and a list marker's digits, can be further away, so they are not judged.
+    fn may_match(&self, indented: bool, has: impl Fn(u8) -> bool) -> bool {
+        let before = match self.before {
+            Before::Previous(byte) => has(byte),
+            Before::Encoded => has(b';'),
+            Before::Line if !indented => has(b'\n') || has(b'\r'),
+            Before::EncodedLine if !indented => has(b';'),
+            _ => true,
+        };
+        before
+            && match self.after {
+                After::Set(set) => set.iter().any(|&byte| has(byte)),
+                _ => true,
+            }
+    }
     /// The match of the candidate at `position`. With `indented`, spaces and tabs may come
     /// between a line ending and a candidate that must start a line; without it, as in phrasing,
     /// where the first space or tab after a line ending is written as a character reference, they
@@ -442,7 +487,53 @@ pub(super) fn collect(
     // The rules for spaces and tabs after a line ending apply in phrasing, outside table cells,
     // where no rule judges the start of a line.
     let indented = scopes & PHRASING == 0;
-    for rule in RULES.iter().filter(|rule| rule.active(scopes)) {
+    // A rule's first match is at one of its bytes in `start..end`, so a rule whose byte is not
+    // there matches nothing, which the set of the bytes there tells without a scan. A match at
+    // the byte before the input is not applied, but can take in an input byte that another
+    // match would start at, so where no input byte has a rule, nothing is (#304).
+    if !input.bytes().any(has_rules) {
+        return;
+    }
+    let mut present = [0u64; 4];
+    let add = |set: &mut [u64; 4], byte: u8| set[usize::from(byte >> 6)] |= 1 << (byte & 63);
+    for byte in input
+        .bytes()
+        .chain(value.get(start).filter(|_| start < before))
+    {
+        add(&mut present, byte);
+    }
+    // The bytes next to where a match can start, which a rule that needs a neighbour judges: the
+    // one before `start` and the one at `end`.
+    let mut near = present;
+    for byte in start
+        .checked_sub(1)
+        .and_then(|at| value.get(at))
+        .into_iter()
+        .chain(value.get(end))
+    {
+        add(&mut near, byte);
+    }
+    let has = |byte: u8| near[usize::from(byte >> 6)] & 1 << (byte & 63) != 0;
+    let present_rules = present
+        .iter()
+        .copied()
+        .enumerate()
+        .flat_map(|(word, mut bits)| {
+            core::iter::from_fn(move || {
+                (bits != 0).then(|| {
+                    let bit = bits.trailing_zeros();
+                    bits &= bits - 1;
+                    (word * 64) as u8 + bit as u8
+                })
+            })
+        });
+    for rule in present_rules
+        .flat_map(|byte| {
+            let (from, to) = RULES_OF[usize::from(byte)];
+            &RULES[usize::from(from)..usize::from(to)]
+        })
+        .filter(|rule| rule.active(scopes) && rule.may_match(indented, has))
+    {
         // Only input escapes and the immediately preceding escape can affect output.
         // Find the first match from there, then walk on from a point where the matches
         // before it no longer change which neighbours later matches consume.
@@ -580,6 +671,25 @@ mod tests {
     use alloc::{format, string::ToString};
 
     #[test]
+    fn rules_of_each_byte_are_found() {
+        // The table is built at compile time, so build it again here to check it.
+        assert_eq!(rules_of(RULE_LIST), RULES_OF);
+        for byte in 0..=u8::MAX {
+            let (from, to) = RULES_OF[usize::from(byte)];
+            let expected: Vec<_> = (0..RULE_LIST.len())
+                .filter(|&index| RULE_LIST[index].byte == byte)
+                .collect();
+            assert_eq!(
+                (usize::from(from)..usize::from(to)).collect::<Vec<_>>(),
+                expected,
+                "{}",
+                byte
+            );
+            assert_eq!(has_rules(byte), !expected.is_empty(), "{}", byte);
+        }
+    }
+
+    #[test]
     fn borrowed_context_preserves_matches_across_every_split() {
         for value in [
             "",
@@ -654,10 +764,21 @@ mod tests {
                                 }
                             }
                         }
-                        let actual: Vec<_> = actual
+                        // Where no input byte has a rule, the match before the input that
+                        // would be judged is not applied, so none is collected.
+                        if !value[start..end]
+                            .bytes()
+                            .any(|byte| RULES.iter().any(|rule| rule.byte == byte))
+                        {
+                            expected.clear();
+                        }
+                        let mut actual: Vec<_> = actual
                             .into_iter()
                             .map(|(at, flags)| (at, flags.before, flags.after))
                             .collect();
+                        // Rules are visited by byte, which matches in no particular order.
+                        actual.sort_unstable();
+                        expected.sort_unstable();
                         assert_eq!(actual, expected, "{value:?}, {start}..{end}");
                     }
                 }

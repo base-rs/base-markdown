@@ -875,6 +875,9 @@ fn writing_attention_is_linear() {
     // Shapes with no spelling, which the planner searches all of before it fails.
     assert_repeated_writes_linear("closing before a language", 8, "", "*__.__*k:`c`** ");
     assert_repeated_writes_linear("languages on both sides", 8, "", "_*k:`c`*_**k:`c`** ");
+    // Text the plan learns the edges of without writing it, which it judges once (#304).
+    assert_repeated_writes_linear("dots after attention", 1 << 12, "*a*", ".");
+    assert_repeated_writes_linear("runs between dots", 1 << 9, "", "***.___.___***");
     // Normalizing unwraps emphasis nested to any depth, which the parser reads in linear time.
     assert_document_linear("deep emphasis in emphasis", 1 << 9, |count| {
         "*a ".repeat(count) + "b" + &" c*".repeat(count)
