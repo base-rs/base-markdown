@@ -283,8 +283,10 @@ fn html_block_indentation_keeps_its_columns() {
         (
             "-\t-\t  <a:b c=\"d\">\n       \t<![CDATA[\n1.    \t</style>\n  <a:b>\n",
             // Under the default `html_tag_namespaces`, `<a:b>` is an HTML block, which the
-            // last item, three columns wide, leaves at two.
-            "-  - ```\n     <a:b c=\"d\">\n     ```\n      \t<![CDATA[\n1. ```\n    </style>\n   ```\n\n  <a:b>\n",
+            // last item, three columns wide, leaves at two. The inner item, which starts with a
+            // fence, takes the padding that keeps the CDATA block after its list out of it, so
+            // the outer item keeps its own (#423).
+            "- -  ```\n     <a:b c=\"d\">\n     ```\n      \t<![CDATA[\n1. ```\n    </style>\n   ```\n\n  <a:b>\n",
         ),
     ] {
         assert_written(source, written);
@@ -607,6 +609,16 @@ fn html_blocks_after_nested_containers_find_a_spelling() {
             &default,
             &indent(list_item_indent),
         );
+    }
+    // #423: an inner item that starts with a fence takes padding too, so that its unclosed fence
+    // does not take the HTML block after its list.
+    assert_written("c\n- -  ~~~\n    <!y", "c\n\n- -  ```\n     ```\n    <!y\n");
+    for source in ["c\n- -  ~~~\n    <!y", "`\n1. -\t```\n\t <? "] {
+        for list_item_indent in [One, Tab, Mixed] {
+            for options in [&default, &kept] {
+                assert_writes(source, options, &indent(list_item_indent));
+            }
+        }
     }
 }
 
