@@ -740,3 +740,45 @@ fn events_can_be_held_across_threads_and_unwinding() {
     assert_eq!(events.count(), 0);
     assert_eq!(parser.frontmatter(), Some("a: b\n"));
 }
+
+#[test]
+fn empty_tasks_are_independent_of_division() {
+    // A marker is a task before whitespace or the end of its paragraph, which may arrive in a
+    // later piece, as may what makes it text (#199).
+    let mut random = Random(0x2545_f491_4f6c_dd1d);
+    let sources = [
+        "- [ ]",
+        "- [x]\n",
+        "- [ ]x\n",
+        "- [ ] x\n",
+        "- [x](u)\n",
+        "- [ ]\n  a\n",
+        "- [ ]\n\n- [X] b\n",
+        "> - [ ]\n",
+        // A definition first, as one in a later block binds nothing here.
+        "[x]: /d\n\n- [x]\n",
+        "- [x]: /u\n",
+    ];
+    for options in options() {
+        for source in sources {
+            let whole = check_divisions(source, &options, &mut random);
+            assert_eq!(whole, one_shot(source, &options), "source: {source:?}");
+        }
+    }
+    let checked = |pieces: &[&str], options: &ParseOptions| {
+        incremental(pieces.iter().copied(), options)
+            .into_iter()
+            .find_map(|event| match event.kind {
+                EventKind::Start(Tag::Item { checked }) => Some(checked),
+                _ => None,
+            })
+            .expect("an item")
+    };
+    let gfm = ParseOptions::gfm();
+    assert_eq!(checked(&["- [ ]", "\n"], &gfm), Some(false));
+    assert_eq!(checked(&["- [x]", ""], &gfm), Some(true));
+    assert_eq!(checked(&["- [ ]", "x\n"], &gfm), None);
+    assert_eq!(checked(&["- [x]", "(u)"], &gfm), None);
+    assert_eq!(checked(&["- [ ]", "\n", "  a\n"], &gfm), Some(false));
+    assert_eq!(checked(&["- [ ]", "\n"], &ParseOptions::commonmark()), None);
+}

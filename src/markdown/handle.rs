@@ -1050,9 +1050,9 @@ impl State<'_> {
         }
         self.output.push(bullet);
         // The checkbox starts the item's content, as in `mdast-util-gfm-task-list-item`, so continuation lines indent to the content start the parser uses, which excludes the checkbox.
-        // The text after the marker starts with the space or tab that separates them, which the text writer drops, so the marker is written with that character and a tab reads back as one.
+        // The space after the marker is its syntax, which the parser keeps out of the text, so the text is written after it as it is.
         let item_task = item_task(document, node);
-        let task = item_task.map(|(paragraph, checked)| checkbox(document, paragraph, checked));
+        let task = item_task.map(|(_, checked)| checkbox(checked));
         let marker = marker_width(number);
         debug_assert_eq!(marker, self.output.len() - prefix_start);
         let (plan, fits) = self.item_plan(document, node, position, marker);
@@ -1078,12 +1078,15 @@ impl State<'_> {
         self.task_item = task_item;
         self.indent_lines(start, |line, index, blank, output| {
             if index == 0 {
-                if let Some((task, separator)) = task {
+                if let Some(task) = task {
                     output.extend(core::iter::repeat_n(' ', size - prefix_size));
-                    // A task item's first line holds its paragraph, so it is never blank.
+                    // A task item's first line holds its checkbox, and its paragraph's first line,
+                    // after a space, unless the paragraph is empty, an empty task, `- [ ]`.
                     output.push_str(task);
-                    output.push(separator);
-                    output.push_str(line);
+                    if !line.is_empty() {
+                        output.push(' ');
+                        output.push_str(line);
+                    }
                     return;
                 }
             }
@@ -1263,13 +1266,13 @@ impl State<'_> {
             if Some(written) == item && paragraph == Some(node))
     }
 
-    /// The checkbox written before paragraph `node` and the space or tab after it, if `node` is
-    /// the paragraph that a task item's checkbox is written before.
+    /// The checkbox written before paragraph `node`, which a space follows, if `node` is the
+    /// paragraph that a task item's checkbox is written before.
     pub(super) fn task_checkbox<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         node: NodeId,
-    ) -> Option<(&'static str, char)> {
+    ) -> Option<&'static str> {
         if !self.is_task_paragraph(document, node) {
             return None;
         }
@@ -1281,7 +1284,7 @@ impl State<'_> {
                 ..
             })
         );
-        Some(checkbox(document, node, checked))
+        Some(checkbox(checked))
     }
 
     pub(super) fn item_spread<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {
@@ -1350,27 +1353,15 @@ impl State<'_> {
     }
 }
 
-// The paragraph that the checkbox of task item `item` is written before, its first block other
-// than definitions, and whether it is checked.
-/// The checkbox of a task item whose task paragraph is `paragraph`, and the space or tab after it,
-/// which is the one the paragraph's text starts with.
-fn checkbox<S: AsRef<str>>(
-    document: &Document<S>,
-    paragraph: NodeId,
-    checked: bool,
-) -> (&'static str, char) {
-    let separator = document
-        .node(paragraph)
-        .unwrap()
-        .first_child()
-        .and_then(|id| match &document.node(id).unwrap().kind {
-            EventKind::Text(text) => text.resolve(document.source()).ok(),
-            _ => None,
-        })
-        .and_then(|value| value.chars().next())
-        .filter(|separator| super::TASK_SEPARATORS.contains(separator))
-        .unwrap_or(' ');
-    (if checked { "[x]" } else { "[ ]" }, separator)
+/// The checkbox of a task item, `[x]` or `[ ]`, which is written with a space after it, the
+/// whitespace that is the marker's syntax, before the paragraph's text, or alone, the end of the
+/// paragraph following it, where the paragraph is empty.
+fn checkbox(checked: bool) -> &'static str {
+    if checked {
+        "[x]"
+    } else {
+        "[ ]"
+    }
 }
 
 /// The bit for bullet `marker` in a set of bullets.
@@ -1406,6 +1397,8 @@ fn breaks(marker: char, line: &str, lines: &[(bool, &str, bool)], code: bool) ->
         })
 }
 
+// The paragraph that the checkbox of task item `item` is written before, its first block, and
+// whether it is checked.
 fn item_task<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> Option<(NodeId, bool)> {
     let EventKind::Start(Tag::Item {
         checked: Some(checked),

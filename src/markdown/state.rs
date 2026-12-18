@@ -844,9 +844,9 @@ impl<'a> State<'a> {
                     .and_then(|&child| document.node(child).unwrap().parent())
                     .and_then(|parent| self.task_checkbox(document, parent));
                 let mut lead = String::new();
-                if let Some((checkbox, separator)) = checkbox {
+                if let Some(checkbox) = checkbox {
                     lead.push_str(checkbox);
-                    lead.push(separator);
+                    lead.push(' ');
                 }
                 self.escape_delimiter_rows(start, joined_definition.is_some(), &lead);
             }
@@ -2410,26 +2410,17 @@ impl<'a> State<'a> {
                     Ok(())
                 }
             },
-            EventKind::Text(text) => {
-                let mut value = text.resolve(source).unwrap();
-                if let Some(parent) = node.parent() {
-                    if document.node(parent).unwrap().first_child() == Some(id)
-                        && self.is_task_paragraph(document, parent)
-                    {
-                        // The checkbox is written with its separating space, so only the one the parser keeps after it is dropped. Other whitespace is content.
-                        value = value.strip_prefix(super::TASK_SEPARATORS).unwrap_or(value);
-                    }
-                }
-                self.text(value, info)
-            }
+            EventKind::Text(text) => self.text(text.resolve(source).unwrap(), info),
             // A soft break is a line ending, which is LF whatever value a constructed one has.
             // First in a task item's paragraph, it follows the checkbox and its space, which the
-            // parser reads as text before the line ending, so it is written as it is.
+            // parser reads as the line's trailing whitespace, so it is written as it is, unless
+            // unwrapping writes it as a space, as any other.
             EventKind::SoftBreak(_)
-                if node.parent().is_some_and(|parent| {
-                    document.node(parent).unwrap().first_child() == Some(id)
-                        && self.is_task_paragraph(document, parent)
-                }) =>
+                if self.options.line_wrapping != crate::markdown::LineWrapping::Unwrap
+                    && node.parent().is_some_and(|parent| {
+                        document.node(parent).unwrap().first_child() == Some(id)
+                            && self.is_task_paragraph(document, parent)
+                    }) =>
             {
                 self.output.push('\n');
                 Ok(())

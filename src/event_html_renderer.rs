@@ -110,6 +110,11 @@ pub struct EventHtmlRenderer<'a, W> {
     images: usize,
     // The checkbox of the task item just opened, written at the start of its first paragraph.
     task: Option<bool>,
+    // Whether a checkbox was just written, so that a space follows it before what the paragraph
+    // holds, unless that starts with a soft break, whose line ending follows it directly, as the
+    // whitespace after the marker is task syntax, not text, which the renderer writes as one
+    // space, as cmark-gfm does.
+    checkbox_space: bool,
     // Whether the root is synthetic, around a subtree whose root it cannot hold.
     fragment: bool,
     // What the frames around a subtree rendered alone would have told of it, as its events start
@@ -162,6 +167,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             reach: crate::stream::Reach::default(),
             images: 0,
             task: None,
+            checkbox_space: false,
             fragment: false,
             fragment_tight: false,
             image_titles: Vec::new(),
@@ -294,6 +300,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                         (true, false) => "<input type=\"checkbox\" />",
                         (true, true) => "<input type=\"checkbox\" checked=\"\" />",
                     })?;
+                    self.checkbox_space = true;
                 }
             }
             Tag::Heading(level) => {
@@ -687,16 +694,19 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             event.validate(Some(self.source), None)?;
             self.check_nesting(&event.kind)?;
         }
-        // A task item's checkbox waits for its paragraph past definitions and separators.
+        // A task item's checkbox waits for its paragraph, its first block, past separators.
         if self.task.is_some()
             && !matches!(
                 event.kind,
-                EventKind::Start(Tag::Paragraph { .. })
-                    | EventKind::Definition { .. }
-                    | EventKind::Separator { .. }
+                EventKind::Start(Tag::Paragraph { .. }) | EventKind::Separator { .. }
             )
         {
             self.task = None;
+        }
+        if core::mem::take(&mut self.checkbox_space)
+            && !matches!(event.kind, EventKind::SoftBreak(_))
+        {
+            self.write(" ")?;
         }
         if let Some(heading) = &mut self.heading {
             crate::headings::append_text::<true>(&event.kind, self.source, &mut heading.text);

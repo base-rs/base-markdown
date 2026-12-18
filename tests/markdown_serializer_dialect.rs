@@ -398,7 +398,7 @@ fn html_block_blank_lines() {
 fn default_dialect() {
     check(&[
         // A task item's checkbox before a line ending (#199).
-        (&[], "- [ ] \n  b\n", "- [ ] \n  b\n"),
+        (&[], "- [ ] \n  b\n", "- [ ]\n  b\n"),
         // A marker after definitions is text, as a task item's first block is its paragraph, as
         // the GFM spec and cmark-gfm read it (#403), so its `[` is escaped, as at any line start.
         (&[], "- [r]: /u\n  [ ] a\n", "- [r]: /u\n  \\[ ] a\n"),

@@ -608,9 +608,8 @@ fn serializing_list_items_is_linear() {
 fn writes_task_markers_outside_the_item_being_written() {
     let parse = ParseOptions::gfm();
     let options = Options::default();
-    // The marker of a task item belongs to the item, which writes it, so its paragraph written on
-    // its own leaves the marker out, and the space the parser keeps after it, which only the
-    // marker separates, is the text's: written alone, it reads back as that text.
+    // The marker of a task item belongs to the item, which writes it, with the whitespace after
+    // it, which is the marker's syntax, so its paragraph written on its own is its text alone.
     let document = Document::parse("- [x] a\n", &parse).unwrap();
     let paragraph = document
         .descendants(document.root())
@@ -623,7 +622,7 @@ fn writes_task_markers_outside_the_item_being_written() {
         .unwrap();
     assert_eq!(
         base_markdown::to_markdown_node(&document, paragraph, &options).unwrap(),
-        "&#x20;a\n"
+        "a\n"
     );
 }
 
@@ -656,16 +655,19 @@ fn first_paragraph<S: AsRef<str>>(document: &Document<S>) -> base_markdown::Node
 fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
     let parse = ParseOptions::gfm();
     let options = Options::default();
-    // The item writes its marker and the space after it, so a task paragraph or its text written
-    // on its own writes all the whitespace the text starts with, which it reads back with.
+    // The item writes its marker and the space after it, which is the marker's syntax, so a task
+    // paragraph or its text written on its own writes the whitespace that the text starts with
+    // after that space, which it reads back with.
     for (source, item, paragraph, text) in [
+        // The spaces after the marker are its syntax, and an encoded one is text.
+        ("- [x]    x\n", "- [x] x\n", "x\n", "x"),
         (
-            "- [x]    x\n",
             "- [x] &#x20;  x\n",
-            "&#x20;   x\n",
-            "&#x20;   x",
+            "- [x] &#x20;  x\n",
+            "&#x20;  x\n",
+            "&#x20;",
         ),
-        ("- [ ] t\n", "- [ ] t\n", "&#x20;t\n", "&#x20;t"),
+        ("- [ ] t\n", "- [ ] t\n", "t\n", "t"),
     ] {
         let document = Document::parse(source, &parse).unwrap();
         let id = first_paragraph(&document);
@@ -1072,7 +1074,8 @@ fn escapes_a_delimiter_row_under_a_task_paragraph_headed_with_its_checkbox() {
         ("- [ ] |\n| - |\n", "- [ ] |\n  \\| - |\n"),
         ("- [ ] |x\n  \\-|-\n", "- [ ] |x\n  \\-|-\n"),
         ("- [ ] |x\n      \\-|-\n", "- [ ] |x\n  \\-|-\n"),
-        ("- [x]\t|x\n  \\-|-\n", "- [x]\t|x\n  \\-|-\n"),
+        // The writer writes the separator as a space, whatever the source had (#199).
+        ("- [x]\t|x\n  \\-|-\n", "- [x] |x\n  \\-|-\n"),
         ("> 1. [ ] |x\n>    \\-|-\n", "> 1. [ ] |x\n>    \\-|-\n"),
         // A line that is no delimiter row under it is written as it is.
         ("- [ ] |x\n  -|-|-\n", "- [ ] |x\n  -|-|-\n"),
@@ -1136,6 +1139,119 @@ fn an_item_of_a_tight_list_writes_no_blank_line_that_a_block_took_in() {
                 "{:?} {:?}",
                 source,
                 indent
+            );
+        }
+    }
+}
+
+/// The whitespace after a task's checkbox is the marker's syntax, not the paragraph's text, so a
+/// task whose text is whitespace, or starts with a break, reads back as itself under every writer
+/// option, unwrapped too, where a line ending in its text becomes a space, which is content and
+/// keeps the checkbox (#199).
+#[test]
+fn task_items_round_trip_whatever_follows_the_checkbox() {
+    use base_markdown::stream::{EventKind, Text as EventText};
+    use base_markdown::LineWrapping;
+    use support::round_trip::{round_trip, Outcome};
+    let mut writer_options = Vec::new();
+    for line_wrapping in [LineWrapping::Preserve, LineWrapping::Unwrap] {
+        for (bullet, bullet_ordered) in [('-', '.'), ('*', ')'), ('+', '.')] {
+            for list_item_indent in [IndentOptions::One, IndentOptions::Tab, IndentOptions::Mixed] {
+                writer_options.push(Options {
+                    line_wrapping,
+                    bullet,
+                    bullet_ordered,
+                    list_item_indent,
+                    ..Options::default()
+                });
+            }
+        }
+    }
+    let pass = |outcome: Outcome| match outcome {
+        Outcome::Pass => true,
+        Outcome::Rejected => {
+            eprintln!("rejected");
+            false
+        }
+        Outcome::Unwritable(message) => {
+            eprintln!("unwritable: {}", message.reason);
+            false
+        }
+        Outcome::Fail(failure) => {
+            eprintln!(
+                "{}: {:?}\n  before {:?}\n  after  {:?}",
+                failure.kind, failure.output, failure.before, failure.after
+            );
+            false
+        }
+    };
+    for source in [
+        "- [ ] &#xA;\n",
+        "- [x]  &#9;&#xA;\n",
+        "- [ ] \n  b\n",
+        "- [ ]\n  b\n",
+        "- [ ]  \n  b\n",
+        "1. [x]   \na\n",
+        "1. [ ]   \na\n",
+        "- [ ] &#x20;\n",
+        "- [ ] &#x20;a\n",
+        "- [x] \\\n  a\n",
+        "- [ ]\ta\n",
+        "- [ ]\u{b}a\n",
+        "- [ ]    x\n",
+        "- [ ]   \n  b\n",
+        "- [x] \t \n  b\n",
+        "- [ ]   \\\n  b\n",
+        "- [ ]  \t\u{b} \n  b\n",
+        "- [ ] &#x20; \n  b\n",
+        "> - [x] a  \n>   b\n",
+    ] {
+        let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        for options in &writer_options {
+            assert!(
+                pass(round_trip(document.clone(), options, false)),
+                "{:?} {:?}",
+                source,
+                options
+            );
+        }
+    }
+    // Unwrapped, `&#xA;` is a space, which is content after the checkbox, so the task stays.
+    let mut document = Document::parse("- [ ] &#xA;\n", &ParseOptions::gfm()).unwrap();
+    document.normalize();
+    let unwrap = Options {
+        line_wrapping: LineWrapping::Unwrap,
+        ..Options::default()
+    };
+    assert_eq!(
+        base_markdown::to_markdown_with_options(&document, &unwrap).unwrap(),
+        "- [ ] &#x20;\n"
+    );
+    // Built, a task paragraph of whitespace keeps its checkbox, and one of breaks alone loses it,
+    // and either is written.
+    let space = || EventKind::Text(EventText::Value(" ".to_owned().into()));
+    let soft_break = || EventKind::SoftBreak(EventText::Literal("\n"));
+    for children in [
+        vec![space()],
+        vec![EventKind::Text(EventText::Value("\t".to_owned().into()))],
+        vec![soft_break()],
+        vec![EventKind::HardBreak],
+        vec![soft_break(), space()],
+        vec![EventKind::HardBreak, space()],
+    ] {
+        let mut document = Document::parse("- [ ] a\n", &ParseOptions::gfm()).unwrap();
+        let paragraph = first_paragraph(&document);
+        let text = document.node(paragraph).unwrap().first_child().unwrap();
+        document.detach(text).unwrap();
+        for child in &children {
+            document.append_child(paragraph, child.clone()).unwrap();
+        }
+        for options in &writer_options {
+            assert!(
+                pass(round_trip(document.clone(), options, true)),
+                "{:?} {:?}",
+                children,
+                options
             );
         }
     }

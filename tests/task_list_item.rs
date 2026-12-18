@@ -58,8 +58,8 @@ fn task_list_item() -> Result<(), message::Message> {
 
     assert_eq!(
         to_html_with_options("*\n    [x]", &Options::gfm()),
-        "<ul>\n<li>[x]</li>\n</ul>",
-        "should not support laziness (1)"
+        "<ul>\n<li><input type=\"checkbox\" disabled=\"\" checked=\"\" /> </li>\n</ul>",
+        "should support a marker that starts the item's first block, after a blank first line, and ends its paragraph, an empty task, where GitHub reads text, a listed difference (#199)"
     );
 
     assert_eq!(
@@ -229,25 +229,25 @@ EOL after:
 </ul>
 <p>Empty?</p>
 <ul>
-<li>[ ]</li>
+<li><input type="checkbox" disabled="" /> </li>
 </ul>
 <p>Space after:</p>
 <ul>
-<li>[ ]</li>
+<li><input type="checkbox" disabled="" /> </li>
 </ul>
 <ul>
 <li><input type="checkbox" disabled="" /> Text.</li>
 </ul>
 <p>Tab after:</p>
 <ul>
-<li>[ ]</li>
+<li><input type="checkbox" disabled="" /> </li>
 </ul>
 <ul>
-<li><input type="checkbox" disabled="" />	Text.</li>
+<li><input type="checkbox" disabled="" /> Text.</li>
 </ul>
 <p>EOL after:</p>
 <ul>
-<li>[ ]</li>
+<li><input type="checkbox" disabled="" /> </li>
 </ul>
 <ul>
 <li><input type="checkbox" disabled="" />
@@ -267,6 +267,9 @@ Text.</li>
 </ul>
 </blockquote>
 "#,
+        // A marker that ends its paragraph is an empty task, after a space or tab, which the
+        // paragraph's trimming removes, as on GitHub, and alone, where GitHub reads text, a listed
+        // difference (#199).
         "should handle things like GitHub"
     );
 
@@ -350,10 +353,10 @@ Text.</li>
                         spread: false,
                         children: vec![Node::Paragraph(Paragraph {
                             children: vec![Node::Text(Text {
-                                value: "  b".into(),
-                                position: Some(Position::new(3, 7, 17, 3, 10, 20))
+                                value: "b".into(),
+                                position: Some(Position::new(3, 9, 19, 3, 10, 20))
                             }),],
-                            position: Some(Position::new(3, 7, 17, 3, 10, 20))
+                            position: Some(Position::new(3, 9, 19, 3, 10, 20))
                         })],
                         position: Some(Position::new(3, 1, 11, 3, 10, 20))
                     }),
@@ -466,18 +469,16 @@ fn reading_task_markers_is_linear() {
 fn task_markers_follow_whitespace_and_start_the_first_block() {
     // As the GFM spec and cmark-gfm read them, a line tabulation or form feed after the marker is
     // whitespace, and the marker starts the item's first block, so one after a definition is text
-    // (#403). The HTML is cmark-gfm's, but for line endings at its end, the space that cmark-gfm
-    // writes after the checkbox, before the line tabulation or form feed, which it keeps as text
-    // (#199), and the looseness of a list with a definition after a blank line, a listed
-    // difference.
+    // (#403). The HTML is cmark-gfm's, but for line endings at its end, and the looseness of a
+    // list with a definition after a blank line, a listed difference.
     for (source, expected) in [
         (
             "- [ ]\u{b}a",
-            "<ul>\n<li><input type=\"checkbox\" disabled=\"\" />\u{b}a</li>\n</ul>",
+            "<ul>\n<li><input type=\"checkbox\" disabled=\"\" /> \u{b}a</li>\n</ul>",
         ),
         (
             "- [x]\u{c}a",
-            "<ul>\n<li><input type=\"checkbox\" disabled=\"\" checked=\"\" />\u{c}a</li>\n</ul>",
+            "<ul>\n<li><input type=\"checkbox\" disabled=\"\" checked=\"\" /> \u{c}a</li>\n</ul>",
         ),
         ("- [n]: #\n  [ ] a", "<ul>\n<li>[ ] a</li>\n</ul>"),
         (
@@ -512,5 +513,220 @@ fn task_markers_after_definitions_are_linear() {
                 to_markdown(&document).unwrap();
             })
         });
+    }
+}
+
+#[test]
+fn a_checkbox_renders_with_one_space_after_it() {
+    // The whitespace after the marker is its syntax, not text, so the renderer writes one space
+    // after the checkbox whatever the source had, as cmark-gfm does, but before a soft break,
+    // whose line ending follows the checkbox directly.
+    let checkbox = "<input type=\"checkbox\" disabled=\"\" />";
+    for (source, after) in [
+        ("- [ ] a", " a"),
+        ("- [ ]\ta", " a"),
+        // A line tabulation or form feed stays text after the space, as in cmark-gfm.
+        ("- [ ]\u{c}a", " \u{c}a"),
+        ("- [ ]\u{b}a", " \u{b}a"),
+        ("- [ ] \u{b}a", " \u{b}a"),
+        // All the spaces and tabs after the marker are its syntax, as in cmark-gfm.
+        ("- [ ]   a", " a"),
+        ("- [ ] \t a", " a"),
+        ("- [ ]\n  a", "\na"),
+        ("- [ ] \n  a", "\na"),
+        ("- [ ] \\\n  a", " <br />\na"),
+        // The spaces before a line ending right after the marker are its syntax too, so they make
+        // no hard break, as in cmark-gfm, which writes a space where the line ending is.
+        ("- [ ]  \n  a", "\na"),
+        ("- [ ]   \n  a", "\na"),
+        ("- [ ] *a*", " <em>a</em>"),
+    ] {
+        assert_eq!(
+            to_html_with_options(source, &Options::gfm()),
+            format!("<ul>\n<li>{checkbox}{after}</li>\n</ul>"),
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn a_marker_that_ends_the_paragraph_is_an_empty_task() {
+    // A marker counts before whitespace or the end of the paragraph, so `- [ ]` is an empty task,
+    // as `- [ ] ` is, which the paragraph's trimming makes the same (#199). The HTML is cmark-gfm's
+    // for each source with a space after the marker, where GitHub, which looks for the space, reads
+    // the bare marker as text, a listed difference; every other source gives cmark-gfm's HTML as
+    // it is. A marker before anything else, a link or a definition stays what it was.
+    let unchecked = "<input type=\"checkbox\" disabled=\"\" />";
+    let checked = "<input type=\"checkbox\" disabled=\"\" checked=\"\" />";
+    let list = |item: &str| format!("<ul>\n<li>{item}</li>\n</ul>");
+    for (source, gfm, commonmark) in [
+        ("- [ ]", list(&format!("{unchecked} ")), list("[ ]")),
+        ("- [x]", list(&format!("{checked} ")), list("[x]")),
+        ("- [X]\n", list(&format!("{checked} ")), list("[X]")),
+        (
+            "- [ ] content",
+            list(&format!("{unchecked} content")),
+            list("[ ] content"),
+        ),
+        ("- [ ]x", list("[ ]x"), list("[ ]x")),
+        (
+            "- [x](u)",
+            list("<a href=\"u\">x</a>"),
+            list("<a href=\"u\">x</a>"),
+        ),
+        (
+            "- [X](https://x.com)",
+            list("<a href=\"https://x.com\">X</a>"),
+            list("<a href=\"https://x.com\">X</a>"),
+        ),
+        (
+            "- [x][r]\n\n[r]: /r",
+            list("<a href=\"/r\">x</a>"),
+            list("<a href=\"/r\">x</a>"),
+        ),
+        (
+            "- [ ](/u)",
+            list("<a href=\"/u\"> </a>"),
+            list("<a href=\"/u\"> </a>"),
+        ),
+        ("- [x]: /u", list(""), list("")),
+        // The block level wins over a definition that the marker's brackets would refer to.
+        (
+            "- [x]\n\n[x]: /d",
+            list(&format!("{checked} ")),
+            list("<a href=\"/d\">x</a>"),
+        ),
+        (
+            "- [ ]\n- [x] b\n- [X]",
+            format!(
+                "<ul>\n<li>{unchecked} </li>\n<li>{checked} b</li>\n<li>{checked} </li>\n</ul>"
+            ),
+            String::from("<ul>\n<li>[ ]</li>\n<li>[x] b</li>\n<li>[X]</li>\n</ul>"),
+        ),
+        (
+            "> 1. [ ]",
+            format!("<blockquote>\n<ol>\n<li>{unchecked} </li>\n</ol>\n</blockquote>"),
+            String::from("<blockquote>\n<ol>\n<li>[ ]</li>\n</ol>\n</blockquote>"),
+        ),
+        (
+            "- [ ]\n  - a",
+            list(&format!("{unchecked} \n<ul>\n<li>a</li>\n</ul>\n")),
+            list("[ ]\n<ul>\n<li>a</li>\n</ul>\n"),
+        ),
+    ] {
+        for (options, parse, expected) in [
+            (Options::gfm(), ParseOptions::gfm(), &gfm),
+            (Options::default(), ParseOptions::default(), &gfm),
+            (
+                Options::commonmark(),
+                ParseOptions::commonmark(),
+                &commonmark,
+            ),
+        ] {
+            assert_eq!(
+                to_html_with_options(source, &options).trim_end(),
+                expected,
+                "{source:?}"
+            );
+            // Written, normalized or not, it reads back the same.
+            let mut document = Document::parse(source, &parse).unwrap();
+            for _ in 0..2 {
+                let markdown = to_markdown(&document).unwrap();
+                assert_eq!(
+                    to_html_with_options(&markdown, &options).trim_end(),
+                    expected,
+                    "{source:?} reads back from {markdown:?}"
+                );
+                document.normalize();
+            }
+        }
+    }
+    // An empty task is written as its checkbox alone.
+    for (source, written) in [
+        ("- [ ]", "- [ ]\n"),
+        ("* [X] ", "- [x]\n"),
+        ("- [x]\n\n[x]: /d", "- [x]\n\n[x]: /d\n"),
+        ("- [ ]\n\n  b", "- [ ]\n\n  b\n"),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        assert!(document.is_normalized(), "{:?}", source);
+        document.normalize();
+        assert_eq!(to_markdown(&document).unwrap(), written, "{source:?}");
+    }
+}
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn empty_tasks_are_linear() {
+    for unit in ["- [ ]\n", "- [x]\n\n", "> - [ ]\n>\n", "- [ ]\n  - [x]\n"] {
+        assert_linear(unit, 1 << 9, |size| {
+            let source = unit.repeat(size);
+            timed(|| {
+                let mut document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
+                document.normalize();
+                to_markdown(&document).unwrap();
+                to_html_with_options(&source, &Options::gfm());
+            })
+        });
+    }
+}
+
+#[test]
+fn a_checkbox_renders_in_its_paragraph_in_a_loose_list() {
+    // The checkbox renders at the start of the first paragraph, where the Markdown writes it, in
+    // a loose list too, where cmark-gfm renders it before the `<p>`, a listed difference.
+    let checkbox = "<input type=\"checkbox\" disabled=\"\" />";
+    for (source, expected) in [
+        (
+            "- [ ] a\n\n- b",
+            format!("<ul>\n<li>\n<p>{checkbox} a</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>"),
+        ),
+        (
+            "- [ ] \n\n- b",
+            format!("<ul>\n<li>\n<p>{checkbox} </p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>"),
+        ),
+        (
+            "- [ ]\n\n  b",
+            format!("<ul>\n<li>\n<p>{checkbox} </p>\n<p>b</p>\n</li>\n</ul>"),
+        ),
+    ] {
+        assert_eq!(
+            to_html_with_options(source, &Options::gfm()).trim_end(),
+            expected,
+            "{source:?}"
+        );
+    }
+}
+
+#[test]
+fn task_markers_that_github_reads_otherwise() {
+    // Listed differences from GitHub: a marker after a line tabulation or form feed, which is
+    // text before it, and a marker on the first line of a table's head or a definition, or before
+    // a line that GitHub starts the item's first block on, as it reads the marker's line as blank.
+    let checkbox = "<input type=\"checkbox\" disabled=\"\" />";
+    for (source, expected) in [
+        ("- \u{c}[ ] a", String::from("<ul>\n<li>\u{c}[ ] a</li>\n</ul>")),
+        (
+            "- [ ] a|b\n  -|-",
+            String::from(
+                "<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>[ ] a</th>\n<th>b</th>\n</tr>\n</thead>\n</table>\n</li>\n</ul>",
+            ),
+        ),
+        (
+            "- [ ] |a|\n  |-|",
+            format!("<ul>\n<li>{checkbox} |a|\n|-|</li>\n</ul>"),
+        ),
+        ("- [ ] [d]: /d", format!("<ul>\n<li>{checkbox} [d]: /d</li>\n</ul>")),
+        (
+            "- [ ] \n  [x]: /u",
+            format!("<ul>\n<li>{checkbox}\n[x]: /u</li>\n</ul>"),
+        ),
+        ("- [ ] \n  ===", String::from("<ul>\n<li>\n<h1>[ ]</h1>\n</li>\n</ul>")),
+    ] {
+        assert_eq!(
+            to_html_with_options(source, &Options::gfm()).trim_end(),
+            expected,
+            "{source:?}"
+        );
     }
 }
