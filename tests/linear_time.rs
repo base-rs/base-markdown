@@ -638,7 +638,10 @@ fn per_node_queries_and_edits_on_a_wide_document_are_linear() {
                     EventKind::Start(Tag::Heading(_)) => document
                         .set_kind(id, EventKind::Start(Tag::Heading(2)))
                         .unwrap(),
-                    EventKind::Text(_) => document.text_mut(id).unwrap().push('x'),
+                    EventKind::Text(_) => {
+                        let value = format!("{}x", document.text_content(id));
+                        document.set_text(id, value).unwrap()
+                    }
                     _ => {}
                 }
             }

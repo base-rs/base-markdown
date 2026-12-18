@@ -62,7 +62,7 @@ fn escaped_text_runs_retain_source_offsets_and_support_bounded_ast_edits() {
             .first_child()
             .unwrap();
         let text = document.node(paragraph).unwrap().first_child().unwrap();
-        *document.text_mut(text).unwrap() = "changed".into();
+        document.set_text(text, "changed").unwrap();
         assert_eq!(document.source(), source);
         assert_eq!(document.node(text).unwrap().span, 1..7);
         let mut output = String::new();

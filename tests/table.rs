@@ -2962,7 +2962,7 @@ fn a_cell_that_starts_with_a_line_tabulation_after_another_has_no_spelling() {
         })
         .nth(1)
         .unwrap();
-    *document.text_mut(cell).unwrap() = String::from("\u{b}b");
+    document.set_text(cell, "\u{b}b").unwrap();
     let error = to_markdown(&document).unwrap_err();
     assert_eq!(error.rule_id, "unwritable-node");
 }

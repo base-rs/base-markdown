@@ -916,7 +916,7 @@ fn starts_no_line_after_a_carriage_return_written_as_a_reference() {
             .first_child()
             .unwrap();
         let text = document.node(paragraph).unwrap().first_child().unwrap();
-        *document.text_mut(text).unwrap() = value.to_owned();
+        document.set_text(text, value).unwrap();
         let output = base_markdown::to_markdown(&document).unwrap();
         assert_eq!(output, written, "{:?}", value);
         let mut read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();

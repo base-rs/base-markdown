@@ -174,12 +174,11 @@ mod tests {
         ] {
             assert!(eligible(2, &[kind]));
         }
-        // Synthetic soft breaks still request setext, but their text may be empty.
-        let empty_break = EventKind::SoftBreak(Text::Literal(""));
-        assert!(!eligible(2, core::slice::from_ref(&empty_break)));
+        // A soft break, which holds `\n`, requests setext before or after text.
+        let soft_break = EventKind::SoftBreak(Text::Literal("\n"));
         let text = EventKind::Text(Text::Literal("text"));
-        assert!(eligible(2, &[empty_break.clone(), text.clone()]));
-        assert!(eligible(2, &[text, empty_break]));
+        assert!(eligible(2, &[soft_break.clone(), text.clone()]));
+        assert!(eligible(2, &[text, soft_break]));
     }
 
     #[test]

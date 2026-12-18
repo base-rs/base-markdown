@@ -26,7 +26,7 @@
 //!
 //! ## Edit and serialize a document
 //!
-//! Nodes use stable [`NodeId`] indices. Editing text with [`Document::text_mut`] copies only that value; detaching or moving a subtree retains its IDs and source metadata, and detached arena slots remain available until the document is dropped:
+//! Nodes use stable [`NodeId`] indices. Setting text with [`Document::set_text`] checks the new value and changes nothing else; detaching or moving a subtree retains its IDs and source metadata, and detached arena slots remain available until the document is dropped:
 //!
 //! ```
 //! use base_markdown::{to_markdown, Document, HeadingOptions, ParseOptions};
@@ -34,7 +34,7 @@
 //! let mut document = Document::parse(String::from("# Introduction\n\nHello"), &ParseOptions::default()).unwrap();
 //! let heading = document.headings(&HeadingOptions::default())[0].node;
 //! let text = document.children(heading).next().unwrap();
-//! document.text_mut(text).unwrap().push_str(" updated");
+//! document.set_text(text, "Introduction updated").unwrap();
 //! assert!(to_markdown(&document).unwrap().starts_with("# Introduction updated"));
 //! ```
 //!

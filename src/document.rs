@@ -627,26 +627,52 @@ impl<S: AsRef<str>> Document<S> {
         Ok(())
     }
 
-    /// Edit the text of a text or soft break leaf. Source-backed values detach on first mutation.
-    ///
-    /// Only these kinds are edited here, as their values hold any text but NUL, which the parser
-    /// stores as U+FFFD; write none, as the tree would then be invalid ([`EventKind::Text`]). The
-    /// value of inline code, a code block, HTML or frontmatter must keep the form the parser
-    /// stores, which an edit through a `String` could not check, so give it a new value with
+    /// Set the value of a text or soft break leaf to `value`, once it is checked as every path
+    /// that adds a value checks one. Text holds any text but NUL, which the parser stores as
+    /// U+FFFD, and a soft break holds `\n`, the line ending the parser stores for one
+    /// ([`EventKind::Text`], [`EventKind::SoftBreak`]). The value of inline code, a code block,
+    /// HTML or frontmatter must keep the form the parser stores, so give it a new value with
     /// [`Document::set_kind`].
+    ///
+    /// It takes time linear in `value`, to check it, and changes nothing else, as text binds
+    /// nothing. To edit a value, read it from the node's `kind` and set the new one.
+    ///
+    /// ```
+    /// use base_markdown::{stream::{EventKind, StreamError}, Document, ParseOptions};
+    ///
+    /// let mut document = Document::parse("a *b*\n".to_owned(), &ParseOptions::default()).unwrap();
+    /// let text = document
+    ///     .descendants(document.root())
+    ///     .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
+    ///     .unwrap();
+    /// document.set_text(text, "a and ").unwrap();
+    /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "a and *b*\n");
+    /// // A value holding NUL is rejected, and the node left as it was.
+    /// assert!(matches!(
+    ///     document.set_text(text, "\0"),
+    ///     Err(StreamError::InvalidValue)
+    /// ));
+    /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "a and *b*\n");
+    /// ```
     ///
     /// # Errors
     /// Returns [`StreamError::InvalidRange`] for an invalid node ID or a node other than text or
-    /// a soft break.
-    pub fn text_mut(&mut self, id: NodeId) -> Result<&mut String, StreamError> {
+    /// a soft break, and [`StreamError::InvalidValue`] for a value that text or a soft break
+    /// cannot hold, each changing nothing.
+    pub fn set_text(&mut self, id: NodeId, value: impl Into<String>) -> Result<(), StreamError> {
         let node = self
             .nodes
-            .get_mut(id.index())
+            .get(id.index())
             .ok_or(StreamError::InvalidRange)?;
-        let (EventKind::Text(text) | EventKind::SoftBreak(text)) = &mut node.kind else {
-            return Err(StreamError::InvalidRange);
+        let value = Text::Value(Cow::Owned(value.into()));
+        let kind = match node.kind {
+            EventKind::Text(_) => EventKind::Text(value),
+            EventKind::SoftBreak(_) => EventKind::SoftBreak(value),
+            _ => return Err(StreamError::InvalidRange),
         };
-        text.to_mut(self.source.as_ref())
+        kind.validate(Some(self.source.as_ref()), Some(&self.options))?;
+        self.nodes[id.index()].kind = kind;
+        Ok(())
     }
 
     /// The body of the document's frontmatter, without its fences, or `None` when it has none.
@@ -3392,7 +3418,6 @@ fn join_text(left: &mut Text<'static>, right: &Text<'_>, source: &str) {
         }
         _ => left
             .to_mut(source)
-            .expect("document text is validated")
             .push_str(right.resolve(source).expect("document text is validated")),
     }
 }
@@ -4214,7 +4239,7 @@ impl<S: AsRef<str>> Document<S> {
                 let EventKind::Html { value, .. } = &mut nodes[id.index()].kind else {
                     unreachable!("only HTML blocks are unclosed");
                 };
-                let value = value.to_mut(source).expect("document text is validated");
+                let value = value.to_mut(source);
                 value.push('\n');
                 value.push_str(&end);
             }

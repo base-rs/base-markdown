@@ -33,7 +33,8 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
         })
         .unwrap();
     let text = document.children(paragraph).next().unwrap();
-    document.text_mut(text).unwrap().push_str("edited ");
+    let value = format!("{}edited ", document.text_content(text));
+    document.set_text(text, value).unwrap();
     let detached = document
         .append_child(document.root(), EventKind::Start(Tag::Paragraph))
         .unwrap();

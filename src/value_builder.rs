@@ -51,7 +51,7 @@ impl<'a> ValueBuilder<'a> {
                 push_normalized(&mut owned, &source[range.clone()]);
                 *value = Text::from(owned);
             }
-            let value = value.to_mut(source).unwrap();
+            let value = value.to_mut(source);
             match text {
                 Text::Source(range) => push_normalized(value, &source[range]),
                 text => value.push_str(text.resolve(source).unwrap()),

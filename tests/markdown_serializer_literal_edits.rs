@@ -499,7 +499,7 @@ fn a_tilde_written_at_the_edges_of_strikethrough_is_escaped() {
         let paragraph = paragraphs(&document)[0];
         let strikethrough = document.children(paragraph).next().unwrap();
         let text = document.children(strikethrough).next().unwrap();
-        *document.text_mut(text).unwrap() = value.to_owned();
+        document.set_text(text, value).unwrap();
         assert_serializes(&document, expected);
     }
 }
@@ -509,11 +509,11 @@ fn bare_links_with_edited_text_fall_back() {
     let mut document = parse("see www.a.b now\n");
     let link = links(&document)[0];
     let text = document.children(link).next().unwrap();
-    *document.text_mut(text).unwrap() = "click here".to_owned();
+    document.set_text(text, "click here").unwrap();
     assert_eq!(document.syntax(link), bare());
     assert_serializes(&document, "see [click here](https://www.a.b) now\n");
     // Text that is a literal to another destination is not written bare either.
-    *document.text_mut(text).unwrap() = "https://evil.example".to_owned();
+    document.set_text(text, "https://evil.example").unwrap();
     assert_serializes(
         &document,
         "see [https://evil.example](https://www.a.b) now\n",
