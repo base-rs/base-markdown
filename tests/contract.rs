@@ -2023,7 +2023,8 @@ fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
         ("https://a.b c", "<https://a.b>&#xA;\n"),
         ("x@y.z c", "x@y.z&#xA;\n"),
     ] {
-        // A soft break that ends an inline document.
+        // A soft break that ends an inline document, which normalizing removes, as from a
+        // paragraph (#347), but which the writer writes where it is given one.
         let parsed = parse(source);
         let paragraph = first(&parsed, parsed.root());
         let link = first(&parsed, paragraph);
@@ -2034,7 +2035,6 @@ fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
         document
             .append_child(root, EventKind::SoftBreak(Text::Literal("\n")))
             .unwrap();
-        document.normalize();
         assert_eq!(read_back(&document, true), written);
         // Text that ends a paragraph in a line ending.
         let mut document = parse(source);
@@ -2269,11 +2269,11 @@ fn clause_3_3_an_inline_document_is_written_as_a_paragraphs_content() {
 }
 
 /// An inline document is written as a paragraph's content, and a paragraph ends in no hard break
-/// and holds no inline code without a value, which normalizing removes from a paragraph but keeps
-/// in an inline document, so the writer has no spelling for either there: `a\` would read back as
-/// text, and so would the backticks of empty code. A soft break at either edge is written
-/// `&#xA;`, or a space when unwrapped, which reads back as text that holds it, and a hard break
-/// that starts it reads back as it is (#347). The text before a soft break that ends it is
+/// and holds no inline code without a value, which normalizing removes from an inline document as
+/// from a paragraph (#347), so the writer has no spelling for either in one it is given unnormalized:
+/// `a\` would read back as text, and so would the backticks of empty code. A soft break at either
+/// edge is written `&#xA;`, or a space when unwrapped, which reads back as text that holds it,
+/// and a hard break that starts it, which normalizing keeps, reads back as it is. The text before a soft break that ends it is
 /// written as it is before that break's line ending once read back: `-` before it was escaped as
 /// before a line ending written as it is, and a backslash before it, unwrapped, was not.
 #[test]
@@ -2290,7 +2290,6 @@ fn clause_3_3_an_inline_document_refuses_what_no_paragraph_holds() {
             .into_iter()
             .map(|kind| document.append_child(root, kind).unwrap())
             .collect();
-        document.normalize();
         (document, ids)
     };
     // The node that has no spelling, by its index.

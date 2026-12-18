@@ -991,8 +991,9 @@ fn markers_that_cannot_open_or_close_are_written_as_they_are() {
             );
         }
     }
-    // A soft break that ends an inline document is written as a reference, after which a run
-    // can open, so it keeps its escapes, under either line wrapping.
+    // A soft break that ends an inline document, which normalizing removes (#347), is written as a
+    // reference where the writer is given one, after which a run can open, so it keeps its
+    // escapes, under either line wrapping.
     for (value, written, unwrapped) in [
         ("a *", "a \\*&#xA;\n", "a \\*&#x20;\n"),
         ("< **", "< \\*\\*&#xA;\n", "< \\*\\*&#x20;\n"),
@@ -1017,7 +1018,6 @@ fn markers_that_cannot_open_or_close_are_written_as_they_are() {
                 )),
             )
             .unwrap();
-        document.normalize();
         for (options, written) in [
             (MarkdownOptions::default(), written),
             (

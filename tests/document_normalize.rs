@@ -5863,3 +5863,56 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
         );
     }
 }
+
+/// An inline document is written as a paragraph's content, so its phrasing is normalized as a
+/// paragraph's: soft breaks at either edge and hard breaks at the end are removed, a hard break
+/// at the start stays, and inline code and HTML without a value are removed (#347). Each then
+/// reads back as the content of a paragraph.
+#[test]
+fn an_inline_document_is_normalized_as_a_paragraph_is() {
+    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
+    let text = |value: &'static str| EventKind::Text(Text::Literal(value));
+    let code = || EventKind::Code {
+        value: Text::Literal(""),
+        language: None,
+    };
+    let html = || EventKind::Html {
+        value: Text::Literal(""),
+        block: false,
+    };
+    for (children, written) in [
+        (vec![text("a"), EventKind::HardBreak], "a\n"),
+        (vec![soft(), text("a")], "a\n"),
+        (vec![text("a"), soft()], "a\n"),
+        (vec![text("a"), soft(), EventKind::HardBreak, soft()], "a\n"),
+        (vec![text("a"), code(), text("b")], "ab\n"),
+        (vec![code(), text("a"), html()], "a\n"),
+        (vec![EventKind::HardBreak, text("a")], "\\\na\n"),
+        (vec![soft(), EventKind::HardBreak], ""),
+    ] {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        for kind in &children {
+            document.append_child(root, kind.clone()).unwrap();
+        }
+        let kept = children.first() == Some(&EventKind::HardBreak);
+        assert_eq!(document.is_normalized(), kept, "{children:?}");
+        document.normalize();
+        assert!(document.is_normalized(), "{:?}", children);
+        let output = to_markdown(&document).unwrap();
+        assert_eq!(output, written, "{children:?}");
+        let read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();
+        let paragraph = read.children(read.root()).next();
+        let html = rendered(&read);
+        if written.is_empty() {
+            assert_eq!(paragraph, None);
+        } else {
+            // But for the line ending the parser keeps after a hard break (3.3).
+            assert_eq!(
+                html.replace("<br />\n", "<br />"),
+                format!("<p>{}</p>", rendered(&document)),
+                "{children:?}"
+            );
+        }
+    }
+}
