@@ -756,24 +756,57 @@ impl InlineParser {
                             && options.footnote
                             && bytes.get(footnote_start..footnote_start + 2) == Some(b"[^");
                         if footnote {
-                            if let Ok((end, label)) = label(bytes, footnote_start + 1, range.end) {
+                            if let Ok((end, call)) = label(bytes, footnote_start + 1, range.end) {
                                 normalize_identifier_into(
-                                    &cell_label(self.table, &source[label.clone()]),
+                                    &cell_label(self.table, &source[call.clone()]),
                                     &mut self.reference_key,
                                 );
                                 if let Some(index) = definitions.find_footnote(&self.reference_key)
                                 {
-                                    if image {
-                                        self.append(at, at + 1, Kind::Text);
+                                    // As in cmark-gfm, a footnote call is read only where no link
+                                    // forms after its `]`: an inline link or a full reference
+                                    // that binds, its label read as the `]` reads it, in a cell
+                                    // too, makes the brackets a link's text, `^n` in `[^n][ab]`
+                                    // (#373). The `]` reads it again.
+                                    let more = fragments.peek().is_some();
+                                    let link = match bytes.get(end) {
+                                        Some(b'(') => {
+                                            match resource(bytes, end, range.end, &mut titles) {
+                                                Some(_) => true,
+                                                None if more => return false,
+                                                None => false,
+                                            }
+                                        }
+                                        Some(b'[')
+                                            if REFERENCES && bytes.get(end + 1) != Some(&b']') =>
+                                        {
+                                            match label(bytes, end, range.end) {
+                                                Ok((_, label)) => {
+                                                    normalize_reference_identifier_into(
+                                                        &cell_label(self.table, &source[label]),
+                                                        &mut self.reference_key,
+                                                    );
+                                                    definitions.find(&self.reference_key).is_some()
+                                                }
+                                                Err(_) if more => return false,
+                                                Err(_) => false,
+                                            }
+                                        }
+                                        _ => false,
+                                    };
+                                    if !link {
+                                        if image {
+                                            self.append(at, at + 1, Kind::Text);
+                                        }
+                                        let node =
+                                            self.append(footnote_start, end, Kind::Footnote(index));
+                                        if self.targets != Targets::Destinations {
+                                            self.labels.push((node, call, ReferenceKind::Shortcut));
+                                        }
+                                        at = end;
+                                        self.link_bottom = self.nodes.len();
+                                        continue;
                                     }
-                                    let node =
-                                        self.append(footnote_start, end, Kind::Footnote(index));
-                                    if self.targets != Targets::Destinations {
-                                        self.labels.push((node, label, ReferenceKind::Shortcut));
-                                    }
-                                    at = end;
-                                    self.link_bottom = self.nodes.len();
-                                    continue;
                                 }
                             } else if fragments.peek().is_some() {
                                 return false;

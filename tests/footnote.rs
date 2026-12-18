@@ -4,6 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+use base_markdown::markdown::to_markdown;
 use base_markdown::{
     message, to_html, to_html_with_options, CompileOptions, Document, Options, ParseOptions,
 };
@@ -1818,4 +1819,169 @@ fn calls_in_footnote_definitions_nothing_calls_count_for_nothing() {
         "[^a]: x [^b]\n\nq [^a]\n\n[^c]: c\n\nr [^c] [^b]\n\n[^b]: b\n",
     ));
     assert!(html.starts_with("<p>q <sup><a href=\"#user-content-fn-a\" id=\"user-content-fnref-a\">2</a></sup></p>\n<p>r <sup><a href=\"#user-content-fn-c\" id=\"user-content-fnref-c\">3</a></sup> <sup><a href=\"#user-content-fn-b\" id=\"user-content-fnref-b-2\">1</a></sup></p>"), "{}", html);
+}
+
+#[test]
+fn footnote_calls_are_read_where_no_link_forms() {
+    // As in cmark-gfm, a footnote call is read only where no link forms after its `]`: an inline
+    // link, or a full reference to a label that binds, makes the brackets a link's text, as GitHub
+    // reads them, in and out of tables (#373). The HTML is cmark-gfm's, but for the markup of
+    // footnote calls and the section of footnotes, which is left out.
+    for (input, html) in [
+        ("[^n][ab]", "<p><a href=\"/u\">^n</a></p>\n"),
+        ("[^n][AB]", "<p><a href=\"/u\">^n</a></p>\n"),
+        ("[^n][ab\n]", "<p><a href=\"/u\">^n</a></p>\n"),
+        ("[^ n][ab]", "<p><a href=\"/u\">^ n</a></p>\n"),
+        ("[^n](u)", "<p><a href=\"u\">^n</a></p>\n"),
+        ("![^n][ab]", "<p>!<a href=\"/u\">^n</a></p>\n"),
+        ("![^n](u)", "<p>!<a href=\"u\">^n</a></p>\n"),
+        ("*[^n][ab]*", "<p><em><a href=\"/u\">^n</a></em></p>\n"),
+        ("[a[^n][ab]]", "<p>[a<a href=\"/u\">^n</a>]</p>\n"),
+        ("[^n][ab][ab]", "<p><a href=\"/u\">^n</a><a href=\"/u\">ab</a></p>\n"),
+        ("[^n][ab](u)", "<p><a href=\"/u\">^n</a>(u)</p>\n"),
+        ("| h |\n| - |\n| [^n][ab] |", "<table>\n<thead>\n<tr>\n<th>h</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"/u\">^n</a></td>\n</tr>\n</tbody>\n</table>\n"),
+        ("| [^n](u) |\n| - |", "<table>\n<thead>\n<tr>\n<th><a href=\"u\">^n</a></th>\n</tr>\n</thead>\n</table>\n"),
+        // The inline link is read once the lines are joined.
+        ("[^n](u\n\"t\")", "<p><a href=\"u\" title=\"t\">^n</a></p>\n"),
+        // No link forms after these, so they are footnote calls.
+        ("[^n][]", "<p><sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup>[]</p>\n"),
+        ("[^n][xx]", "<p><sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup>[xx]</p>\n"),
+        ("[^n] [ab]", "<p><sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup> <a href=\"/u\">ab</a></p>\n"),
+        ("[^n]\n[ab]", "<p><sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup>\n<a href=\"/u\">ab</a></p>\n"),
+        ("[^n](u", "<p><sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup>(u</p>\n"),
+        // A `[` after the call that starts no label, at the end of the paragraph, or of a cell.
+        ("[^n][a", "<p><sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup>[a</p>\n"),
+        ("[^n][a [b] c", "<p><sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup>[a [b] c</p>\n"),
+        ("| [^n][a |\n| - |", "<table>\n<thead>\n<tr>\n<th><sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup>[a</th>\n</tr>\n</thead>\n</table>\n"),
+        ("![^n]", "<p>!<sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup></p>\n"),
+    ] {
+        let source = format!("{input}\n\n[ab]: /u\n\n[^n]: note\n");
+        let output = to_html_with_options(&source, &Options::gfm());
+        assert_eq!(output.split("<section").next().unwrap(), html, "{input:?}");
+        let document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
+        let markdown = to_markdown(&document).unwrap();
+        assert_eq!(
+            to_html_with_options(&markdown, &Options::gfm()),
+            output,
+            "{input:?} reads back from {markdown:?}"
+        );
+    }
+}
+
+#[test]
+fn footnote_calls_in_cells_read_the_label_after_them_as_the_cell_does() {
+    // In a table cell, the label after a footnote call is read with `\\|` as a pipe, as the
+    // label of any reference there is (#209), to learn whether a link forms after the call. The
+    // HTML is cmark-gfm's, but for the markup of footnote calls and the section of footnotes.
+    for (cell, definition, html) in [
+        ("[^n][a\\|b]", "[a|b]: /r", "<th><a href=\"/r\">^n</a></th>"),
+        ("[^n][a\\|b]", "[a\\|b]: /r", "<th><sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup>[a|b]</th>"),
+        // The text binds once written with an escaped pipe, so it is spelled otherwise.
+        ("[^n][a&#124;b](/l)", "[a|b]: /r", "<th><sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup><a href=\"/l\">a|b</a></th>"),
+    ] {
+        let source = format!("| {cell} |\n| - |\n\n{definition}\n\n[^n]: note\n");
+        let output = to_html_with_options(&source, &Options::gfm());
+        assert_eq!(
+            output.split("<section").next().unwrap(),
+            format!("<table>\n<thead>\n<tr>\n{html}\n</tr>\n</thead>\n</table>\n"),
+            "{cell:?}"
+        );
+        let document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
+        let markdown = to_markdown(&document).unwrap();
+        assert_eq!(
+            to_html_with_options(&markdown, &Options::gfm()),
+            output,
+            "{cell:?} reads back from {markdown:?}"
+        );
+    }
+}
+
+#[test]
+fn links_after_footnote_calls_spell_a_tab_otherwise() {
+    // The text of a link after a footnote call that would bind as written is spelled otherwise,
+    // and where it holds a tab beside HTML or a hard break, which have no other spelling, the tab
+    // is written `&#9;` (#373). The HTML is cmark-gfm's, but for the markup of footnote calls.
+    for (input, definition, html) in [
+        (
+            "[^n][&#9;<b>](/u)",
+            "[<b>]: /d",
+            "<p>{fn}<a href=\"/u\">\t&lt;b&gt;</a></p>",
+        ),
+        (
+            "[^n][<b>&#9;](/u)",
+            "[<b>]: /d",
+            "<p>{fn}<a href=\"/u\">&lt;b&gt;\t</a></p>",
+        ),
+        (
+            "[^n][&#9;\\\n](/u)",
+            "[\\\n]: /d",
+            "<p>{fn}<a href=\"/u\">\t<br />\n</a></p>",
+        ),
+        (
+            "[^n][&#9;r](/u)",
+            "[r]: /d",
+            "<p>{fn}<a href=\"/u\">\tr</a></p>",
+        ),
+    ] {
+        let source = format!("{input}\n\n{definition}\n\n[^n]: note\n");
+        let call = "<sup><a href=\"#user-content-fn-n\" id=\"user-content-fnref-n\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup>";
+        let output = to_html_with_options(&source, &Options::gfm());
+        assert_eq!(
+            output.split("<section").next().unwrap().trim_end(),
+            html.replace("{fn}", call),
+            "{input:?}"
+        );
+        let document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
+        let markdown = to_markdown(&document).unwrap();
+        assert_eq!(
+            to_html_with_options(&markdown, &Options::gfm()),
+            output,
+            "{input:?} reads back from {markdown:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn footnote_calls_before_links_are_linear() {
+    // The label or resource after a footnote call is read once more, by its `]`, where a link
+    // forms, and a label's columns from the start of its line only once it crosses lines (#373).
+    for unit in [
+        "[^n][a\tb]",
+        "[^n][a\n\tb]",
+        "[^n](u)",
+        "[^n](u \"",
+        "[^n][x\tx]",
+    ] {
+        assert_linear(unit, 1 << 8, |size| {
+            let source = unit.repeat(size) + "\n\n[a b]: /u\n\n[^n]: note\n";
+            timed(|| {
+                let document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
+                to_markdown(&document).unwrap();
+            })
+        });
+    }
+}
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn respelling_link_text_after_footnote_calls_is_linear() {
+    // Link text after a footnote call that binds as written is spelled otherwise, trying only the
+    // characters that the parser reads as text, after one parse of the text, so HTML, autolinks
+    // and code before them cost no try (#373).
+    for unit in [
+        "[^n][<b title=\"xxxxxxxxxxxx\">&#9;](/u) ",
+        "[^n][<https://example.com/a>&#10;](/u) ",
+        "[^n][`c` *a*](/u) ",
+    ] {
+        assert_linear(unit, 1 << 7, |size| {
+            let source = unit.repeat(size)
+                + "\n\n[<b title=\"xxxxxxxxxxxx\">]: /d\n\n[<https://example.com/a>]: /d\n\n[`c` *a*]: /d\n\n[^n]: note\n";
+            timed(|| {
+                let mut document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
+                document.normalize();
+                to_markdown(&document).unwrap();
+            })
+        });
+    }
 }
