@@ -3,6 +3,8 @@
 
 #[path = "support/parallel.rs"]
 mod parallel;
+#[path = "support/sweep.rs"]
+mod sweep;
 
 use base_markdown::stream::{Event, EventKind, Tag, TagKind};
 use base_markdown::{EventParser, IncrementalParser, ParseOptions};
@@ -568,7 +570,10 @@ fn random_documents_are_independent_of_division() {
     let endings = ["\n", "\n", "\n", "\r\n", "\r"];
     let options = options();
     // The documents and their divisions are drawn in order, and then checked on a few threads.
-    let cases: Vec<(String, usize, Vec<Vec<usize>>)> = (0..2000)
+    // 500 documents, each checked at every division, or 2,000 where the sweeps run at their full
+    // size, as `cargo bake test:fuzz` runs them (#201); the corpus and the specification examples
+    // are checked at every division in every run.
+    let cases: Vec<(String, usize, Vec<Vec<usize>>)> = (0..sweep::size(500, 2000))
         .map(|_| {
             let mut source = String::new();
             for _ in 0..(random.next() % 16) {

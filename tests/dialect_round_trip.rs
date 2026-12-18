@@ -5,6 +5,10 @@
 //! `ParseOptions`, normalized, written, read back under the same options and normalized again.
 
 mod support;
+// The sweep sizes, compiled only into the tests that size sweeps, which `cargo bake test:fuzz` finds
+// by it and runs at their full size.
+#[path = "support/sweep.rs"]
+mod sweep;
 
 use base_markdown::{Document, MarkdownOptions, ParseOptions};
 use support::{
@@ -184,11 +188,14 @@ fn nested_attention(html: &str) -> bool {
     deepest > 1
 }
 
+/// The inputs, `DIALECT_INPUTS`, or 5,000, and 20,000 where the sweeps run at their full size, as
+/// `cargo bake test:fuzz` runs them (#201): each input draws each extension on or off at even
+/// odds, so 5,000 inputs still parse with each on and off about 2,500 times.
 fn inputs() -> usize {
     std::env::var("DIALECT_INPUTS")
         .ok()
         .and_then(|value| value.parse().ok())
-        .unwrap_or(20_000)
+        .unwrap_or_else(|| sweep::size(5_000, 20_000))
 }
 
 fn shown() -> usize {

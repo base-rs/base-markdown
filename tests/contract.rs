@@ -4,6 +4,10 @@
 //! The clauses of `context/normalize-serialize.md`, the `base_markdown::contract` module, one or more tests each, named `clause_<section>_<clause>_…`. The known gaps of section 8 have ignored repros, named after their issue, with the issue in the reason.
 
 mod support;
+// The sweep sizes, compiled only into the tests that size sweeps, which `cargo bake test:fuzz` finds
+// by it and runs at their full size.
+#[path = "support/sweep.rs"]
+mod sweep;
 
 use base_markdown::{
     markdown::to_markdown_node,
@@ -1014,7 +1018,13 @@ fn clause_1_2_parsed_values_are_valid() {
             cases.push((name, source, random_options));
         }
     }
-    parallel::each(&cases, |(name, source, random_options)| {
+    // Each sample is parsed under every option, in one of its four variants in turn, or in all of
+    // them where the sweeps run at their full size, as `cargo bake test:fuzz` runs them (#201): a
+    // variant only changes line endings or inserts NUL, whatever the sample holds, and each
+    // corpus, variant and option meets about 750 times.
+    let every_variant = sweep::full();
+    let indexed: Vec<_> = cases.iter().enumerate().collect();
+    parallel::each(&indexed, |&(index, (name, source, random_options))| {
         let source = source.clone();
         {
             let mut options = options.to_vec();
@@ -1033,7 +1043,12 @@ fn clause_1_2_parsed_values_are_valid() {
                 nul,
                 source,
             ];
-            for source in &variants {
+            let variants = if every_variant {
+                &variants[..]
+            } else {
+                &variants[index % variants.len()..][..1]
+            };
+            for source in variants {
                 for options in &options {
                     let document =
                         Document::parse(source.as_str(), options).unwrap_or_else(|error| {

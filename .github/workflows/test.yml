@@ -55,6 +55,22 @@ jobs:
       - name: Run the timing tests
         run: cargo bake --locked test:linear-time
 
+  fuzz:
+    # The random sweeps at their full size, which `cargo test` runs small so that the suite takes
+    # seconds: the round-trip fuzz, the dialect round trip, the incremental parser's random
+    # documents and contract clause 1.2 (#201).
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-shared-key: fuzz-cargo-bake-v1
+      - name: Install Bake launcher
+        run: cargo install cargo-bake --locked
+      - name: Run the sweeps at their full size
+        run: cargo bake --locked test:fuzz
+
   minimum-rust:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -93,11 +109,11 @@ jobs:
 
   test-result:
     if: always()
-    needs: [test, linear-time, minimum-rust, license]
+    needs: [test, linear-time, fuzz, minimum-rust, license]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - name: Require successful tests, timing tests and coverage
+      - name: Require successful tests, timing tests, full-size sweeps and coverage
         env:
           JOB_RESULTS: ${{ toJSON(needs) }}
         run: |
