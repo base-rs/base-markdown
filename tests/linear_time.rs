@@ -1965,3 +1965,22 @@ fn normalizing_what_it_removes_before_the_tree_is_linear() {
         })
     });
 }
+
+/// Normalizing finds the copies that a loose list needs to be written loose in one walk of an
+/// item's blocks, so an item of many copies, of which the list needs one, takes linear time
+/// (#273).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn normalizing_the_copies_a_loose_list_needs_is_linear() {
+    assert_linear("copies in an item of a loose list", 1 << 9, |count| {
+        let source = "[x]: /0\n\n- - <pre>\n   \n  [^1]: <pre>\n\n".to_owned()
+            + &(0..count)
+                .map(|index| format!("  [x]: /{}\n\n", index))
+                .collect::<String>();
+        let mut document = parse(&source);
+        timed(|| {
+            document.normalize();
+            black_box(&document);
+        })
+    });
+}

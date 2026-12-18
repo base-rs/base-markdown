@@ -4335,6 +4335,58 @@ fn clause_3_1_a_copy_continued_by_a_line_that_would_start_html_is_a_carrier() {
     }
 }
 
+/// A loose list shows that it is loose by a blank line, but not after an item that ends in an
+/// HTML block of kinds 1–5 that no line closes, which would take it in, so a copy whose blank
+/// line is the only one that can show it is a carrier: `- <pre>\n- [^a]: y\n\n  [^a]: z\n` keeps
+/// its second `[^a]`, and round trips with its HTML, as does a list of one item. Every parsed document of lists, unclosed
+/// HTML blocks and copies like these round trips once normalized (3.1, rule 1; 3.3, #273).
+#[test]
+fn clause_3_1_a_copy_that_alone_shows_a_list_loose_is_a_carrier() {
+    for source in [
+        "- <pre>\n- [^a]: y\n\n    [^a]: z\n",
+        "- <pre>\n- [^a]: y\n\n  [^a]: y\n",
+        "[x]: /1\n\n1. <!--\n2. [x]: /2\n\n   [x]: /3\n",
+        // A list of one item, and an item whose only blocks would be a list ending in an
+        // unclosed `<pre>`, which takes the blank line, and a copy.
+        "- - <pre>\n   \n   [^1]: f\n   \n   [^1]: f\n",
+        "- - <pre>\n\n  [^1]: f\n\n  [^1]: f\n",
+        "  1. <!-- c\n  > [^N]: n\n1. b\n   c\n\n* [^N]: n\n\n  1. <!-- c\n\n    > [d]: /d\n    > [^e]: /e\n[d]: /d\n",
+        "[b]: /v\n<div>* # \n\n[b]: /v\n[b]: /v\n<b>",
+        // #423.
+        "[a]:u\n1. <!--\n2. [a]:u\n\n   q",
+        "- [a]:u\n2. <pre\n2. [a]:u\n\n   q",
+        "- + [a]:u\n  + <pre\n  [a]:u\n\n  q",
+        "1. <pre\n1. [a]:u\n\n   [a]:>",
+    ] {
+        let parsed = parse(source);
+        let mut document = parsed.clone();
+        document.normalize();
+        assert!(document.is_normalized(), "{:?}", source);
+        assert_eq!(html(&document), html(&parsed), "{:?}", source);
+        assert_round_trips(source);
+    }
+    let pieces = [
+        "- <!--",
+        "1. <pre>",
+        "- [x]: /1",
+        "[x]: /2",
+        "  [x]: /3",
+        "- [^a]: n",
+        "  <pre>",
+        "",
+        "  p",
+        "> - <pre>",
+        ">   [x]: /4",
+    ];
+    for a in pieces {
+        for b in pieces {
+            for c in pieces {
+                assert_round_trips(&format!("{}\n{}\n{}\n", a, b, c));
+            }
+        }
+    }
+}
+
 /// Whether a copy carries a block is decided on the block's normalized shape: what `normalize`
 /// joins and removes before or after inline HTML at its start, or whitespace that keeps a tag
 /// from being alone on its line, decides it as in the parsed shape it gives (#193).
