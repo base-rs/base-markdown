@@ -1282,6 +1282,87 @@ fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
     }
 }
 
+/// The blank line that an HTML block of kinds 1–5 takes last in an item passes on through a
+/// footnote definition around that item as through a list, so the join after the definition
+/// shows a list loose, and a parsed list that only it shows loose is written so, as its source
+/// writes it (#476). A footnote definition whose own last block is the HTML block passes on none.
+/// Normalizing leaves a loose or tight list without a spelling where it removes a copy of a
+/// footnote definition and hoists the definition in it, which the writer refuses.
+#[test]
+fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definition() {
+    let unwrap = MarkdownOptions {
+        line_wrapping: base_markdown::LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    let tab = MarkdownOptions {
+        list_item_indent: base_markdown::IndentOptions::Tab,
+        ..MarkdownOptions::default()
+    };
+    for source in [
+        "2) [^1]:* <!--\n\n   -\n",
+        "- [^1]:* <pre\n\n  - a\n",
+        "- [^1]:1. <?x\n\n  a\n",
+        "- [^1]:* <![CDATA[\n\n- b\n",
+        "- [^1]: [^2]:* <!X\n\n  -\n",
+    ] {
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let loose = document.descendants(document.root()).any(|id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::List { tight: false, .. })
+            )
+        });
+        assert!(loose, "{:?}", source);
+        for parse in [ParseOptions::default(), ParseOptions::gfm()] {
+            for markdown in [MarkdownOptions::default(), unwrap.clone(), tab.clone()] {
+                assert_writes(source, &parse, &markdown);
+            }
+        }
+    }
+    assert_written(
+        "2) [^1]:* <!--\n\n   -\n",
+        "2. [^1]: - <!--\n         \n   *\n",
+    );
+    // Its own HTML block passes on none: the list is tight, and is written so.
+    assert_writes(
+        "- [^1]: <!--\n\n- a\n",
+        &ParseOptions::default(),
+        &MarkdownOptions::default(),
+    );
+    // A tight list whose join after a definition shows it loose, which only an edit gives, has
+    // no spelling, where it was written as one that reads back loose.
+    let mut document = Document::parse("- [^1]:* <!--\n\n  -\n", &ParseOptions::default()).unwrap();
+    let list = document.children(document.root()).next().unwrap();
+    document
+        .set_kind(
+            list,
+            EventKind::Start(Tag::List {
+                start: None,
+                tight: true,
+            }),
+        )
+        .unwrap();
+    document.normalize();
+    assert_eq!(
+        to_markdown(&document).unwrap_err().rule_id,
+        "unwritable-node"
+    );
+    // Normalizing removes a copy and hoists the definition in it, which leaves none.
+    for source in [
+        "1. [^1]: > [^1]: <!--\n\n   -\n",
+        "1. [^1]: [^1]: 1. <!--\n\n        [^2]: b\n",
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        document.normalize();
+        assert_eq!(
+            to_markdown(&document).unwrap_err().rule_id,
+            "unwritable-node",
+            "{:?}",
+            source
+        );
+    }
+}
+
 /// A loose list that no join between its items can show loose is shown loose by the first item
 /// that can write a blank line between two of its blocks, whatever it records: the first item
 /// here ends in an HTML block that takes the blank line after it, and its only join follows a list

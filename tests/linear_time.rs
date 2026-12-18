@@ -1055,6 +1055,24 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
     });
 }
 
+/// Whether a block ends in a blank line that an HTML block took last is looked for through the
+/// last blocks of the lists, items and footnote definitions in it, at each level of a nest of
+/// them, which the writer's nesting limit bounds, so a deep nest and a long list of such items
+/// write in linear time (#476).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_blank_lines_that_html_blocks_take_last_is_linear() {
+    assert_document_linear("deep nest", 1 << 5, |count| {
+        (0..count)
+            .map(|level| format!("- [^{level}]:"))
+            .collect::<String>()
+            + "* <!--\n\n-\n"
+    });
+    assert_document_linear("long list", 1 << 8, |count| {
+        "- [^a]:* <!--\n\n  -\n".repeat(count)
+    });
+}
+
 /// A shortcut reference whose text the writer spells otherwise is written as its label, which it
 /// parses to check (#211), and one that leaves a comment or backtick open is checked against the
 /// rest of its block, which a block of many reads once for all of them.
