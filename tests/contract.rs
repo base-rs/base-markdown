@@ -4418,7 +4418,8 @@ fn gap_issue_208() {
 }
 
 /// A shortcut or collapsed reference reads back as one, whatever its text holds that the writer
-/// would escape or spell otherwise, and whitespace its label differs in (#211).
+/// would escape or spell otherwise, as a hard break (#210), and whitespace its label differs in
+/// (#211).
 #[test]
 fn clause_3_3_shortcut_and_collapsed_references_keep_their_kind() {
     for source in [
@@ -4430,6 +4431,7 @@ fn clause_3_3_shortcut_and_collapsed_references_keep_their_kind() {
         "> [a\n>\tb]\n\n[a b]: /u\n",
         "[PR \\#51] x\n\n[PR \\#51]: /u\n",
         "[a*b][]\n\n[a*b]: /u\n",
+        "[bB  \nc][]\n\n[bb\nc]: /u\n",
         "u\n    [^b]:\n\n[a]: u\n    [^b]: #\n",
     ] {
         assert_round_trips(source);
