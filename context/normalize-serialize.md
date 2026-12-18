@@ -143,29 +143,14 @@ Every open issue, classified: those where the implementation breaks a clause, wi
 
 | Issue | Clause | Gap |
 | --- | --- | --- |
-| #89 | 3.3 | Text after literal-autolink-like text writes unstably. Its repros round trip on main, as `tests/contract.rs` checks, so it may be fixed. |
-| #99 | 3.3 | Encoded whitespace before attention stops it opening when written. Its repro round trips on main, so it may be fixed. |
-| #108 | 3.3 | Lazy table-like lines in an item or quote become a table when written. Its repros round trip on main, so it may be fixed. |
 | #149 | 3.3 | A hand-built empty HTML block in a list item can't be written, and normalize doesn't remove it. |
-| #168 | 3.3 | Tight-item block pairs that still read back loose, and soft-break escapes. |
-| #177 | 3.3 | Block quotes in items: a tight list reads back loose, and two quotes merge. |
-| #181 | 3.3 | A paragraph after a quote ending in an empty item leaves the outer item. |
-| #183 | 3.3 | With `fences: false`, a tight item of a paragraph and indented code is written as a lazy continuation. Its inline HTML shapes, of whitespace alone or with a leading space, are rejected since #193. |
-| #191 | 3.3 | A list ending in an HTML block of kinds 1–5 that no line closes is written with the next block on the following line, as the block would take a blank line there (#257), and so is the next item since #275, which fixed the loose list whose item it ended (#273); a loose list that only such a join would show loose is unwritable. One followed by a block in its own container is closed by `normalize` since #257. |
 | #193 | 3.1, 3.3 | Normalizing removes a copy that a paragraph whose first line would start an HTML block continued, which leaves it without a spelling (3.3): `[x]: /1\n\n- [x]: /2\n      <div>\n`, or `> [x]: /1\n\n> [x]: /2\n> <b>\n`, where the parser reads `<b>` as text after a definition (#249). Keeping such a copy as a carrier (3.1, rule 1) would keep it writable. `<b>` before a soft break in that shape, `[x]: /1\n\n- [x]: /2\n      <b>\n      c\n`, is written `- <b>&#xA;c`, which keeps it inline but makes the soft break text. |
-| #196 | 3.3 | Inline HTML with a line ending in a setext heading can start a line with a block marker. |
 | #199 | 3.3, 3.4 | A task item whose text starts with a hard break: normalizing adds a space before the break, which changes the parsed HTML, and the output reads back differently. One that starts with a line ending is written as it is since #257. |
-| #209 | parser, 3.3 | In a table cell the parser keeps `\|` in a label as written, where cmark-gfm takes the backslash out of the cell first, so `\| [x][a\|b] \|` does not link to `[a\|b]: /u`, and a label that holds a `\|` without a backslash, as only an edit gives one, has no spelling in a cell, which the writer refuses rather than write one that reads back as text. The writer asks the parser how it reads an escaped pipe in a cell, so it writes such a label once the parser takes the backslash out. |
 | #216 | 3.1, 3.3 | A hand-appended separator at the end of an item survives normalizing. |
-| #217 | 3.3 | Level-3+ headings: `&amp;#` is not stable. A hand-built break in one is rejected since #257 (1.2). |
-| #218 | 3.3 | A root `(` without a final line ending differs in its final line ending. |
 | #225 | 3.4 | Exception 2 of 3.4: the renderer counts calls inside copies. |
-| #227 | 3.3 | Narrowed: a list whose bullet and the one that alternates are both ruled out takes the third, so `- a\n+ ***\n` is written `- a\n\n+ ***\n` and, with `rule: '-'`, `- a\n+ b\n- ***\n` is written `- a\n\n* b\n\n+ ---\n`. Left: a list where all three are ruled out (§3.3), and the contract tests' `* ***` forgiveness, which may now be removable. |
 | #228 | parser, 3.3 | A paragraph after a quote ending in an empty item leaves the outer list, unlike comrak and markdown-rs, and the writer's output for it does not read back. |
 | #231 | 1.2, 3.1 | `attach` puts phrasing directly under an emptied root, and a leading root separator survives normalizing. `insert_from` into an inline document adds a separator before what it inserts, so detaching the phrasing before it leaves a root that starts with a block and takes blocks after its phrasing. |
 | #257 | 1.2, 3.3 | The writer follows the document's options (5.2), and returns `unwritable-node` for the shapes that have no spelling under them (3.3). `text_mut` can write NUL into text, which the HTML renderer writes as U+FFFD. |
 | #347 | 3.1 | An inline document keeps the breaks at its edges and empty inline code through normalizing, which normalizing removes from a paragraph. The writer returns `unwritable-node` for a hard break that ends it and for empty code, which have no spelling there (3.3), and writes a soft break at its edges as `&#xA;`, which reads back as text that holds the line ending, and is compared as one. |
-| #357 | 7.2 | Moving a subtree within a tree that holds copies walks its blocks for them. |
-| #230 | enhancement | A table ending a nested item gains a separator when its list is written loose. The HTML and the output are stable, and 3.3 compares without separators, so this breaks no clause; the tree does not keep its separators. |
 | #201 | enhancement | Bring the test suite toward 1–2 s. |
 | #212 | enhancement | `Document::parse` is about 2x slower on label-dense input since labels moved into events; still linear. |
