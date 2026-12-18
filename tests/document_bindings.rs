@@ -1863,17 +1863,14 @@ fn normalizing_removes_copies() {
         let reparsed = parse(&written);
         assert!(reparsed.is_normalized(), "{:?}", written);
     }
-    // The renderer counts the calls in a copy of a footnote definition, though it shows nothing
-    // of the copy, so they give back references to calls that are not in the output, which go
-    // with the copy.
+    // The renderer counts no call in a copy of a footnote definition, which renders nothing, so
+    // removing one leaves the HTML as it was (#225): a copy that only calls itself calls nothing.
     let mut document = parse("[^a]: x\n\n[^a]: y [^a]\n");
-    assert!(html(&document).contains("data-footnote-backref"));
-    assert!(!html(&document).contains("id=\"user-content-fnref-a\""));
+    assert_eq!(html(&document), "");
     document.normalize();
     assert_eq!(html(&document), "");
-    // The renderer numbers footnotes by their first call in document order, counting the calls
-    // in a copy, so once it goes, numbering, anchors and entries follow only the visible calls
-    // (#225): `[^c] [^b]` reads 2 1, with `b`'s entry first, and then 1 2, with `c`'s first.
+    // Footnotes are numbered by their first call in document order, that call in a copy not
+    // counting, so `[^c] [^b]` reads 1 2, with `c`'s entry first, before and after the copy goes.
     let mut document =
         parse("[^a]: first\n\n[^a]: copy [^b]\n\n[^c] [^b]\n\n[^b]: bee\n[^c]: cee\n");
     let calls = |html: &str| -> Vec<String> {
@@ -1892,22 +1889,13 @@ fn normalizing_removes_copies() {
     assert_eq!(
         (calls(&parsed), entries(&parsed)),
         (
-            vec!["2".to_owned(), "1".to_owned()],
-            vec!["b".to_owned(), "c".to_owned()]
-        )
-    );
-    assert!(parsed.contains("id=\"user-content-fnref-b-2\""));
-    document.normalize();
-    let normalized = html(&document);
-    assert_eq!(
-        (calls(&normalized), entries(&normalized)),
-        (
             vec!["1".to_owned(), "2".to_owned()],
             vec!["c".to_owned(), "b".to_owned()]
         )
     );
-    assert!(normalized.contains("id=\"user-content-fnref-b\""));
-    assert!(!normalized.contains("fnref-b-2"));
+    assert!(!parsed.contains("fnref-b-2"));
+    document.normalize();
+    assert_eq!(html(&document), parsed);
     // Separators that the parser could not have given, as an edit leaves them, stay where a copy
     // goes, and so does the end of the document, which the copy is not next to, so the HTML is
     // unchanged. The separator after each copy is moved there from the end of the document, an
@@ -2015,7 +2003,7 @@ fn normalizing_removes_copies() {
     assert_eq!(html(&document), rendered);
     assert_eq!(to_html(&round_trip(document)), rendered);
     // Removing a copy can leave two blocks in a row in a tight item that can be written apart
-    // only with a blank line (exception 4): two paragraphs are joined, and otherwise the list is
+    // only with a blank line (exception 3): two paragraphs are joined, and otherwise the list is
     // made loose.
     for (source, normalized) in [
         (
@@ -2037,7 +2025,7 @@ fn normalizing_removes_copies() {
     // output reads back as the tree, separators too, and the HTML keeps the line ending after
     // the list, which the parser puts there before a definition too, as cmark does (#260). So is a paragraph made loose given the one after it, and a table
     // that ends an item the one after it that a blank line in the item gives, also where the
-    // list is made loose (exception 4) or a footnote copy before the table goes.
+    // list is made loose (exception 3) or a footnote copy before the table goes.
     let separators = |document: &Document| -> Vec<(String, bool)> {
         document
             .descendants(document.root())
@@ -2311,7 +2299,7 @@ fn an_item_emptied_of_a_copy_after_a_paragraph_goes() {
 
 /// A copy that goes from between a paragraph and an ordered list in an item of a tight list
 /// leaves the list directly after the paragraph, which it can interrupt only starting at 1, so
-/// it is made to start at 1, as after any edit (exception 4).
+/// it is made to start at 1, as after any edit (exception 3).
 #[test]
 fn an_ordered_list_left_after_a_paragraph_by_a_copy_starts_at_one() {
     let source = "[^a]: x\n\n- p\n  [^a]: y\n  2. q\n";
@@ -2684,19 +2672,12 @@ fn render_node_renders_every_back_reference_to_a_call() {
         for id in document.descendants(document.root()) {
             let mut output = String::new();
             document.render_node(id, &options, &mut output).unwrap();
-            // A call in a footnote definition that nothing calls still counts, as it does in the
-            // document, so a subtree holding one may have a back reference to it.
-            let holds_definition = document.descendants(id).skip(1).any(|at| {
-                matches!(
-                    document.node(at).unwrap().kind,
-                    EventKind::Start(Tag::FootnoteDefinition { .. })
-                )
-            });
+            // Only rendered calls count, so every back reference leads to a call written (#225).
             for (at, _) in output.match_indices("href=\"#user-content-fnref-") {
                 let rest = &output[at + 7..];
                 let target = &rest[..rest.find('"').unwrap()];
                 assert!(
-                    output.contains(&format!("id=\"{}\"", target)) || holds_definition,
+                    output.contains(&format!("id=\"{}\"", target)),
                     "{:?} {:?}: {}",
                     source,
                     id,
@@ -2775,9 +2756,11 @@ fn render_node_counts_the_calls_it_renders() {
     );
 }
 
-/// `render_node` of a copy renders it, as asked for, though it renders nothing in its document.
+/// A footnote definition renders only where a call that counts binds it, and in a footnote
+/// definition rendered alone none does, as only rendered calls count, so a copy that calls
+/// itself renders nothing, as it does in its document (#225).
 #[test]
-fn render_node_renders_a_copy_asked_for() {
+fn render_node_renders_a_footnote_definition_only_where_a_call_binds_it() {
     let document = parse("[^n]: first\n\n> [^n]: copy [^n]\n\nx [^n]\n");
     let copy = document
         .descendants(document.root())
@@ -2793,5 +2776,5 @@ fn render_node_renders_a_copy_asked_for() {
     document
         .render_node(copy, &base_markdown::Options::gfm().compile, &mut output)
         .unwrap();
-    assert!(output.contains("copy"), "{}", output);
+    assert_eq!(output, "");
 }

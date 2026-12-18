@@ -1871,3 +1871,49 @@ fn joining_definitions_in_a_spread_item_is_linear() {
         });
     }
 }
+
+/// The calls in footnote definitions are counted once it is known whether the definitions around
+/// them are rendered, each once, and each output is filled in once, so calls in copies and in
+/// definitions nothing calls, which count for nothing, calls in deeply nested definitions and
+/// output held back take linear time (#225).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn counting_calls_in_footnote_definitions_is_linear() {
+    assert_linear("calls in copies", 1 << 9, |count| {
+        let source = "[^a]\n\n".to_owned() + &"[^a]: x [^a] [^b]\n\n".repeat(count) + "[^b]: b\n";
+        timed(|| {
+            black_box(to_html(&source));
+        })
+    });
+    // The output after `a` is held back until `q` calls it, and filled in once.
+    assert_linear("output held back", 1 << 9, |count| {
+        let source =
+            "[^a]: x [^b]\n\n".to_owned() + &"p [^b]\n\n".repeat(count) + "q [^a]\n\n[^b]: b\n";
+        timed(|| {
+            black_box(to_html(&source));
+        })
+    });
+    // A chain of definitions that nothing calls, each calling the next, is rendered by none.
+    assert_linear("definitions nothing calls", 1 << 9, |count| {
+        let source = (0..count)
+            .map(|index| format!("[^{}]: [^{}]\n\n", index, index + 1))
+            .collect::<String>()
+            + &format!("[^{}]: end\n", count);
+        timed(|| {
+            black_box(to_html(&source));
+        })
+    });
+    assert_linear("calls in nested definitions", 1 << 8, |count| {
+        // Each definition is in the one before, and the innermost calls every one.
+        let source = "[^0]\n\n".to_owned()
+            + &(0..count)
+                .map(|index| format!("- [^{}]: ", index))
+                .collect::<String>()
+            + &(0..count)
+                .map(|index| format!("[^{}] ", index))
+                .collect::<String>();
+        timed(|| {
+            black_box(to_html(&source));
+        })
+    });
+}

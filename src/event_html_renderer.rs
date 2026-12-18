@@ -11,7 +11,7 @@ use crate::util::{
 use crate::{CompileOptions, LineEnding};
 use alloc::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     string::{String, ToString},
     vec::Vec,
 };
@@ -55,6 +55,27 @@ struct FootnoteCall {
     count: usize,
     definition: Option<usize>,
 }
+// A footnote call whose number waits on whether footnote definitions are rendered (#225): the
+// innermost definition around it, by the order in which they start, or none for one outside
+// them, while the output is held back, and whether it writes its markup, at the next placeholder
+// in that definition's output or the output held back, which it does but in an image.
+struct PendingCall {
+    key: String,
+    definition: Option<usize>,
+    write: bool,
+}
+// A footnote definition: its place among the notes once it ends, whether it is a copy, a later
+// definition of its identifier, and whether it is rendered, as a call that counts binds it, and
+// the calls in it, as places in the pending calls.
+struct Definition {
+    note: usize,
+    copy: bool,
+    rendered: bool,
+    calls: Vec<usize>,
+}
+// What a footnote call in a footnote definition writes until it is counted. The renderer writes
+// no NUL, as values hold none.
+const PLACEHOLDER: &str = "\0";
 
 /// The identifier of a called footnote, as the key of the index of calls.
 ///
@@ -92,7 +113,7 @@ struct Capture {
 
 /// Render semantic events directly into a caller-owned writer.
 ///
-/// Parser output and [`crate::Document::events`] use exactly this renderer. The renderer retains nesting state and footnote bodies, never the full event stream.
+/// Parser output and [`crate::Document::events`] use exactly this renderer. The renderer retains nesting state and footnote bodies, never the full event stream. As only rendered footnote calls count (#225), and a footnote definition is rendered only where one binds it, the output after a footnote definition that holds calls and that no call has yet bound is held back, as a later call may bind it, and its calls then number footnotes before the calls after it: until a footnote definition ends when no such definition is left, or the document ends.
 // The flags are independent states of one stream, not options.
 #[allow(clippy::struct_excessive_bools)]
 pub struct EventHtmlRenderer<'a, W> {
@@ -128,6 +149,24 @@ pub struct EventHtmlRenderer<'a, W> {
     calls: Vec<FootnoteCall>,
     // The position in `calls` of each identifier called.
     call_index: BTreeMap<CallKey, usize>,
+    // Only the footnote calls that are rendered count (#225): those outside footnote definitions,
+    // and those in a definition that is rendered, as a call that counts binds it; so none in a
+    // copy, a later definition of its identifier, as the first of an identifier to end binds it,
+    // nor in a definition that nothing calls. Footnotes are numbered by those calls in the order
+    // of the stream. These are the footnote definitions started, in order, the open ones,
+    // innermost last, the binding of each identifier defined, the identifiers called, and the
+    // calls not yet counted, with how many definitions that have ended hold some of them and are
+    // not yet known to be rendered. While there are such, the output is held back in a capture
+    // under the others, `holding`, as a later call can render one, whose calls then come before
+    // those after it; once there are none when a definition ends, and at the end of the
+    // document, the calls are counted in order and the output written.
+    definitions: Vec<Definition>,
+    open_definitions: Vec<usize>,
+    bindings: BTreeMap<String, usize>,
+    called: BTreeSet<String>,
+    pending: Vec<PendingCall>,
+    waiting: usize,
+    holding: bool,
     started: bool,
     ended: bool,
     heading: Option<HeadingCapture>,
@@ -175,6 +214,13 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             notes: Vec::new(),
             calls: Vec::new(),
             call_index: BTreeMap::new(),
+            definitions: Vec::new(),
+            open_definitions: Vec::new(),
+            bindings: BTreeMap::new(),
+            called: BTreeSet::new(),
+            pending: Vec::new(),
+            waiting: 0,
+            holding: false,
             started: false,
             ended: false,
             heading: None,
@@ -479,6 +525,13 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                     previous: self.last,
                 });
                 self.last = None;
+                self.open_definitions.push(self.definitions.len());
+                self.definitions.push(Definition {
+                    note: 0,
+                    copy: false,
+                    rendered: false,
+                    calls: Vec::new(),
+                });
             }
         }
         self.stack.push(frame);
@@ -515,6 +568,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
         }
         match kind {
             TagKind::Document => {
+                self.count_pending()?;
                 self.footnotes()?;
                 self.ended = true;
             }
@@ -626,7 +680,27 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             TagKind::FootnoteDefinition => {
                 let capture = self.captures.pop().unwrap();
                 self.last = capture.previous;
+                let definition = self
+                    .open_definitions
+                    .pop()
+                    .expect("a footnote definition is open");
+                let copy = self.bindings.contains_key(&capture.key);
+                let entry = &mut self.definitions[definition];
+                entry.note = self.notes.len();
+                entry.copy = copy;
+                if !copy {
+                    if !entry.calls.is_empty() {
+                        self.waiting += 1;
+                    }
+                    self.bindings.insert(capture.key.clone(), definition);
+                    if self.called.contains(&capture.key) {
+                        self.render_definition(definition);
+                    }
+                }
                 self.notes.push((capture.key, capture.output));
+                if self.open_definitions.is_empty() {
+                    self.settle()?;
+                }
             }
             TagKind::Image => {
                 unreachable!("images were handled before suppressing tags in alt text")
@@ -955,6 +1029,43 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
         if self.skipping {
             return Ok(());
         }
+        let definition = self.open_definitions.last().copied();
+        if definition.is_some() || self.holding {
+            let write = self.images == 0;
+            if let Some(definition) = definition {
+                self.definitions[definition].calls.push(self.pending.len());
+            }
+            self.pending.push(PendingCall {
+                key: key.to_string(),
+                definition,
+                write,
+            });
+            if write {
+                self.write(PLACEHOLDER)
+                    .expect("a capture takes every write while calls wait");
+            }
+            // The output stays held back until a footnote definition ends, or the document does,
+            // as a heading's own output, where this may be, is not yet in it.
+            if definition.is_none() {
+                self.call_counts(key);
+            }
+            return Ok(());
+        }
+        self.call_counts(key);
+        let Some((index, count)) = self.count_call(key) else {
+            return Ok(());
+        };
+        // Temporarily move the cached ID out so writes can borrow the renderer. Restore it even when the caller's writer fails.
+        let call = &mut self.calls[index];
+        let safe = core::mem::take(&mut call.id);
+        let result = self.write_footnote_call(&safe, index + 1, count);
+        self.calls[index].id = safe;
+        result
+    }
+
+    // Count a call of `key`, and give its footnote's place in `calls` and how many calls it has
+    // had, or nothing in an image, which writes no call.
+    fn count_call(&mut self, key: &str) -> Option<(usize, usize)> {
         let index = if let Some(&index) = self.call_index.get(key) {
             index
         } else {
@@ -969,15 +1080,137 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
         };
         let call = &mut self.calls[index];
         call.count += 1;
-        let count = call.count;
-        if self.images != 0 {
-            return Ok(());
+        (self.images == 0).then_some((index, call.count))
+    }
+
+    // Record that a call of `key` counts, which renders its binding, if it has ended, and in
+    // turn what the calls in that binding bind.
+    fn call_counts(&mut self, key: &str) {
+        if !self.called.insert(key.to_string()) {
+            return;
         }
-        // Temporarily move the cached ID out so writes can borrow the renderer. Restore it even when the caller's writer fails.
-        let safe = core::mem::take(&mut call.id);
-        let result = self.write_footnote_call(&safe, index + 1, count);
-        self.calls[index].id = safe;
-        result
+        if let Some(&definition) = self.bindings.get(key) {
+            self.render_definition(definition);
+        }
+    }
+
+    // Render the footnote definition `definition`, which binds its identifier, so that the calls
+    // in it count, once each, as a definition is rendered once.
+    fn render_definition(&mut self, definition: usize) {
+        let mut rendering = Vec::from([definition]);
+        // Each is rendered once, as an identifier is called once, and has one binding.
+        while let Some(definition) = rendering.pop() {
+            let entry = &mut self.definitions[definition];
+            debug_assert!(!entry.rendered, "a definition is rendered once");
+            entry.rendered = true;
+            if !entry.calls.is_empty() {
+                self.waiting -= 1;
+            }
+            for index in 0..self.definitions[definition].calls.len() {
+                let key = &self.pending[self.definitions[definition].calls[index]].key;
+                if self.called.insert(key.clone()) {
+                    rendering.extend(self.bindings.get(key));
+                }
+            }
+        }
+    }
+
+    // Once no footnote definition is open, hold the output back while one that has ended holds
+    // calls and is not yet known to be rendered, and otherwise count the calls waiting.
+    fn settle(&mut self) -> Result<(), StreamError> {
+        if self.waiting == 0 {
+            return self.count_pending();
+        }
+        if !self.holding {
+            // No definition is open, so no capture is either.
+            self.holding = true;
+            self.captures.push(Capture {
+                key: String::new(),
+                output: String::new(),
+                previous: self.last,
+            });
+        }
+        Ok(())
+    }
+
+    // Count the calls waiting, in order, but those in a footnote definition that is a copy or is
+    // not rendered, write each in place of its placeholder, in its definition's output or the
+    // output held back, and write what was held back.
+    fn count_pending(&mut self) -> Result<(), StreamError> {
+        // Where each call is written: the output held back, as `None`, or a definition's note.
+        let mut written: Vec<(Option<usize>, String)> = Vec::new();
+        let images = core::mem::take(&mut self.images);
+        let last = self.last;
+        for pending in core::mem::take(&mut self.pending) {
+            let note = match pending.definition {
+                Some(definition) => {
+                    let definition = &self.definitions[definition];
+                    if definition.copy || !definition.rendered {
+                        continue;
+                    }
+                    Some(definition.note)
+                }
+                None => None,
+            };
+            self.images = usize::from(!pending.write);
+            let Some((index, count)) = self.count_call(&pending.key) else {
+                continue;
+            };
+            // The markup is written to a capture of its own, above any other.
+            self.captures.push(Capture {
+                key: String::new(),
+                output: String::new(),
+                previous: None,
+            });
+            let safe = core::mem::take(&mut self.calls[index].id);
+            self.write_footnote_call(&safe, index + 1, count)
+                .expect("a capture takes every write");
+            self.calls[index].id = safe;
+            let markup = self.captures.pop().expect("pushed above").output;
+            written.push((note, markup));
+        }
+        self.images = images;
+        self.last = last;
+        self.waiting = 0;
+        // Each place's calls are in order, so its placeholders are filled in order.
+        written.sort_by_key(|&(note, _)| note);
+        let mut written = written.into_iter().peekable();
+        let mut held = if self.holding {
+            self.holding = false;
+            Some(self.captures.pop().expect("the output held back").output)
+        } else {
+            None
+        };
+        while let Some((note, first)) = written.next() {
+            let output = match note {
+                Some(note) => core::mem::take(&mut self.notes[note].1),
+                None => held
+                    .take()
+                    .expect("a call outside definitions waits while held"),
+            };
+            let mut filled = String::with_capacity(output.len());
+            let mut parts = output.split(PLACEHOLDER);
+            filled.push_str(parts.next().unwrap_or_default());
+            let mut markup = Some(first);
+            for part in parts {
+                filled.push_str(&markup.take().expect("each placeholder has its call"));
+                filled.push_str(part);
+                markup = written
+                    .next_if(|&(at, _)| at == note)
+                    .map(|(_, markup)| markup);
+            }
+            debug_assert!(markup.is_none(), "each call has its placeholder");
+            match note {
+                Some(note) => self.notes[note].1 = filled,
+                None => held = Some(filled),
+            }
+        }
+        // The placeholders of definitions that are not rendered stay, as nothing of them is
+        // written.
+        if let Some(held) = held {
+            self.output.write_str(&held)?;
+        }
+        Ok(())
     }
 
     fn write_footnote_call(
@@ -1279,6 +1512,35 @@ mod tests {
                 break;
             }
             remaining += 1;
+        }
+    }
+
+    #[test]
+    fn writing_held_back_output_propagates_each_write_failure() {
+        // The output after `a`, which holds a call, waits until `a` is called, and is written
+        // when `b` ends, or at the end when nothing calls `a`; a writer that fails at any write
+        // fails the render, with what it took before.
+        for source in [
+            "p\n\n[^a]: x [^b]\n\nq [^a]\n\n[^b]: b\n",
+            "p\n\n[^a]: x [^b]\n\nq\n\n[^b]: b\n",
+        ] {
+            let options = CompileOptions::default();
+            let html = crate::to_html(source);
+            let mut remaining = 0;
+            loop {
+                let mut writer = Writer {
+                    remaining,
+                    output: String::new(),
+                };
+                let result = EventHtmlRenderer::new(source, &options, &mut writer)
+                    .render_markdown(&crate::ParseOptions::default());
+                assert!(html.starts_with(&writer.output));
+                if result.is_ok() {
+                    assert_eq!(writer.output, html);
+                    break;
+                }
+                remaining += 1;
+            }
         }
     }
 
