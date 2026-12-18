@@ -209,18 +209,18 @@ fn joins_code_and_spread_items_consistently() {
 fn inline_code_is_padded_where_the_parser_strips_spaces() {
     let options = Options::default();
     let mut state = State::new(&options);
-    state.inline_code(" one ", None).unwrap();
+    state.inline_code(" one ", None);
     assert_eq!(core::mem::take(&mut state.output), "`  one  `");
-    state.inline_code(" ", None).unwrap();
+    state.inline_code(" ", None);
     assert_eq!(core::mem::take(&mut state.output), "` `");
     // A tab is not a space, so content of spaces and a tab is padded.
-    state.inline_code(" \t ", None).unwrap();
+    state.inline_code(" \t ", None);
     assert_eq!(core::mem::take(&mut state.output), "`  \t  `");
-    state.inline_code("  ", None).unwrap();
+    state.inline_code("  ", None);
     assert_eq!(core::mem::take(&mut state.output), "`  `");
-    state.inline_code("é ` α", None).unwrap();
+    state.inline_code("é ` α", None);
     assert_eq!(core::mem::take(&mut state.output), "``é ` α``");
-    state.inline_code(" `α` ", None).unwrap();
+    state.inline_code(" `α` ", None);
     assert_eq!(core::mem::take(&mut state.output), "``  `α`  ``");
 }
 

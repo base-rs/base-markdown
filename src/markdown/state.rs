@@ -101,6 +101,12 @@ pub struct State<'a> {
     /// The lists being written whose items' code is fenced, as no bullet reads back with it
     /// indented.
     pub(super) fenced_lists: Vec<NodeId>,
+    /// Lists of children that writing is done with, to collect children into without allocating
+    /// (#304).
+    child_lists: Vec<Vec<NodeId>>,
+    /// The pieces and their nodes that planning attention is done with, to plan into without
+    /// allocating (#304).
+    plan_lists: (Vec<Piece>, Vec<NodeId>),
     pub index_stack: Vec<usize>,
     pub options: &'a Options,
     /// The options of the document being written, which its output reads back under (contract
@@ -667,8 +673,24 @@ impl<'a> State<'a> {
             kind,
             EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::Document { .. })
         );
-        let children: Vec<NodeId> = flow_children(document, parent).collect();
-        self.phrasing_in(document, &children, block, info)
+        let children = self.children(document, parent);
+        let result = self.phrasing_in(document, &children, block, info);
+        self.done_with(children);
+        result
+    }
+
+    /// The children of `parent` that are written, collected into a list that `done_with` takes
+    /// back.
+    fn children<S: AsRef<str>>(&mut self, document: &Document<S>, parent: NodeId) -> Vec<NodeId> {
+        let mut children = self.child_lists.pop().unwrap_or_default();
+        children.extend(flow_children(document, parent));
+        children
+    }
+
+    /// Take back a list of `children`, to collect others into.
+    fn done_with(&mut self, mut children: Vec<NodeId>) {
+        children.clear();
+        self.child_lists.push(children);
     }
 
     /// Write phrasing node `id` on its own (`to_markdown_node`), as the content of an inline
@@ -982,26 +1004,26 @@ impl<'a> State<'a> {
         let opening: usize = levels(false, |spelling| spelling.joined).iter().sum();
         let mut closing = levels(true, |spelling| spelling.closed);
         closing.reverse();
-        let children: Vec<NodeId> = flow_children(document, id).collect();
+        let children = self.children(document, id);
         if let (Previous::Text(start), true) = (previous, tilde) {
             self.escape_tilde_end(*start);
         }
         if !spelling.joined {
-            let run: String = core::iter::repeat_n(marker, opening).collect();
-            self.written_run(&run, Side::Opening);
+            self.written_run(marker, opening, Side::Opening);
         }
         let edge = Edge {
             encode: None,
             tilde: true,
         };
         let last_text =
-            self.phrasing_children(document, &children, &Info::new(sequence, sequence), &edge)?;
-        if let Some(start) = last_text {
+            self.phrasing_children(document, &children, &Info::new(sequence, sequence), &edge);
+        self.done_with(children);
+        if let Some(start) = last_text? {
             self.escape_tilde_end(start);
         }
         if !spelling.closed {
-            let run: String = core::iter::repeat_n(marker, closing.iter().sum()).collect();
-            self.written_run(&run, Side::Closing(closing));
+            let size = closing.iter().sum();
+            self.written_run(marker, size, Side::Closing(closing));
         }
         self.depth -= 1;
         Ok(Edge {
@@ -1016,14 +1038,14 @@ impl<'a> State<'a> {
     }
 
     /// Write an opening or closing sequence of attention, recording where it is so that `check_runs` can check it once its scope is written.
-    fn written_run(&mut self, sequence: &str, side: Side) {
+    fn written_run(&mut self, marker: char, size: usize, side: Side) {
         self.runs.push(WrittenRun {
             start: self.output.len(),
-            marker: sequence.as_bytes()[0],
-            size: sequence.len(),
+            marker: marker as u8,
+            size,
             side,
         });
-        self.output.push_str(sequence);
+        self.output.extend(core::iter::repeat_n(marker, size));
     }
 
     /// Plan the attention in the phrasing `children` of a scope (`attention::plan`): a
@@ -1041,12 +1063,30 @@ impl<'a> State<'a> {
         if !children.iter().any(|&child| is_attention(document, child)) {
             return Ok(true);
         }
-        let mut pieces = Vec::new();
-        let mut ids = Vec::new();
-        let root = self.pieces(document, children, 0, info, &mut pieces, &mut ids)?;
+        let (mut pieces, mut ids) = core::mem::take(&mut self.plan_lists);
+        let root = self.pieces(document, children, 0, info, &mut pieces, &mut ids);
+        let planned = root.map(|root| {
+            self.plan_pieces(document, children, (&pieces, &ids), root, [before, after])
+        });
+        pieces.clear();
+        ids.clear();
+        self.plan_lists = (pieces, ids);
+        planned
+    }
+
+    /// Plan the attention of `children` from their `pieces`, of nodes `ids`, between the
+    /// characters `before` and `after` them, as `plan_attention`.
+    fn plan_pieces<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        children: &[NodeId],
+        (pieces, ids): (&[Piece], &[NodeId]),
+        root: Range<usize>,
+        [before, after]: [Option<char>; 2],
+    ) -> bool {
         let before = before.map_or(Kind::Whitespace, classify);
         let after = after.map_or(Kind::Whitespace, classify);
-        let choices = attention::plan(&pieces, root, before, after);
+        let choices = attention::plan(pieces, root, before, after);
         let Some(choices) = choices else {
             let first = children
                 .iter()
@@ -1059,16 +1099,16 @@ impl<'a> State<'a> {
                     *plan = 0;
                 }
             }
-            return Ok(false);
+            return false;
         };
-        for (id, choice) in ids.into_iter().zip(choices) {
+        for (id, choice) in ids.iter().zip(choices) {
             let index = id.index();
             if self.attention_plan.len() <= index {
                 self.attention_plan.resize(index + 1, 0);
             }
             self.attention_plan[index] = choice;
         }
-        Ok(true)
+        true
     }
 
     /// Add the pieces of `children`, at attention `depth` in the scope, to `pieces`, with their
@@ -1132,19 +1172,20 @@ impl<'a> State<'a> {
         for (position, &child) in children.iter().enumerate() {
             let index = start + position;
             let kind = &document.node(child).unwrap().kind;
-            let leaf = match &pieces[index] {
-                Piece::Attention { sequences, .. } => {
+            let leaf = match (&pieces[index], kind) {
+                (Piece::Attention { sequences, .. }, _) => {
                     // Its children are planned with it, written after its opening run.
-                    let marker = String::from(&sequences[0][..1]);
-                    let children: Vec<NodeId> = flow_children(document, child).collect();
-                    self.output.push_str(&marker);
-                    let info = Info::new(&marker, &marker);
+                    let marker = &sequences[0][..1];
+                    let children = self.children(document, child);
+                    self.output.push_str(marker);
+                    let info = Info::new(marker, marker);
                     let range = self.pieces(document, &children, depth + 1, &info, pieces, ids);
+                    self.done_with(children);
                     let Ok(range) = range else {
                         self.restore(scope);
                         return range;
                     };
-                    self.output.push_str(&marker);
+                    self.output.push_str(marker);
                     let empty = pieces[range.clone()]
                         .iter()
                         .all(|piece| matches!(piece, Piece::Empty));
@@ -1155,7 +1196,23 @@ impl<'a> State<'a> {
                     after_hard_break = false;
                     continue;
                 }
-                Piece::Other { language, .. } => {
+                // Code without a language starts and ends with a grave accent, and writing it
+                // returns no error below the nesting limit (#304). Code without a value has no
+                // spelling, so it takes the path that refuses it (#347).
+                (
+                    Piece::Other { .. },
+                    EventKind::Code {
+                        value,
+                        language: None,
+                    },
+                ) if self.depth + depth + 2 < NESTING_DEPTH_LIMIT
+                    && !value.resolve(document.source()).unwrap().is_empty() =>
+                {
+                    self.inline_code(value.resolve(document.source()).unwrap(), None);
+                    after_hard_break = false;
+                    continue;
+                }
+                (Piece::Other { language, .. }, _) => {
                     let language = *language;
                     if let Some(([first, last], underscore)) = self.link_ends(document, child) {
                         self.output.extend([first, last]);
@@ -1191,6 +1248,13 @@ impl<'a> State<'a> {
                             && matches!(pieces[start + next], Piece::Empty))
                 })
                 .map(|next| children[next]);
+            // Text that is written as it is needs no trial (#304).
+            if let Some(piece) =
+                self.verbatim_text(document, child, next, info, scope.output, depth)
+            {
+                pieces[index] = piece;
+                continue;
+            }
             // The child as the writer writes it, before `after`: text and breaks with the edits
             // the sibling after them makes, and other nodes as they are.
             let write = |state: &mut Self, before: Before, after: &str| {
@@ -1272,6 +1336,96 @@ impl<'a> State<'a> {
         }
         self.restore(scope);
         Ok(start..end)
+    }
+
+    /// The piece of `child` if it is text that `pieces` would write as it is, which it then
+    /// writes, without the trial write that `pieces` would make to learn its edges (#304). Text is
+    /// written as it is where no escape can apply to it, as none of its bytes has a rule, a space or
+    /// tab but at its edges, where it is judged next to what is written before it in the scope
+    /// from `scope`, and `next`, the sibling written after it, or else what `info` says the scope
+    /// is written before, and where no literal autolink can be in it, as it holds no `:`, `@` or
+    /// `.`, nor is it edited for `next`. Text that may be edited otherwise, as in a table cell,
+    /// an ATX heading or a task item's paragraph, or that is near the nesting limit, is written on
+    /// trial.
+    fn verbatim_text<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        child: NodeId,
+        next: Option<NodeId>,
+        info: &Info,
+        scope: usize,
+        depth: usize,
+    ) -> Option<Piece> {
+        let node = document.node(child).unwrap();
+        let EventKind::Text(text) = &node.kind else {
+            return None;
+        };
+        let value = text.resolve(document.source()).unwrap();
+        let first = value.chars().next()?;
+        let last = value.chars().next_back().unwrap_or(first);
+        let blank = |character: char| matches!(character, ' ' | '\t');
+        // A `.` is escaped only after an ASCII digit, as it could end an ordered list marker, so
+        // it is written as it is in text without one, after a character other than a digit.
+        let dots = value.contains('.');
+        let dots_written = dots && !value.bytes().any(|byte| byte.is_ascii_alphanumeric());
+        if self.depth + depth + 2 >= NESTING_DEPTH_LIMIT
+            || !value.bytes().all(|byte| {
+                matches!(byte, b' ' | b'\t')
+                    || byte == b'.' && dots_written
+                    || !super::escape::has_rules(byte) && !matches!(byte, b':' | b'@')
+            })
+            || self
+                .stack
+                .iter()
+                .any(|name| matches!(name, ConstructName::TableCell | ConstructName::HeadingAtx))
+            || node
+                .parent()
+                .is_some_and(|parent| self.is_task_paragraph(document, parent))
+        {
+            return None;
+        }
+        if blank(first) || dots {
+            let previous = if self.output.len() > scope {
+                self.output[scope..].chars().next_back()
+            } else {
+                let [lead, before] = info.before(&self.output);
+                lead.chars().chain(before.chars()).next_back()
+            };
+            if previous.is_none_or(|character| {
+                matches!(character, '\n' | '\r' | ';') || dots && character.is_ascii_digit()
+            }) {
+                return None;
+            }
+        }
+        let following = match next.map(|next| (next, &document.node(next).unwrap().kind)) {
+            None => info.after.chars().next(),
+            Some((next, EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete))) => {
+                self.peek_node(document, next, child)
+            }
+            Some((_, EventKind::Code { language: None, .. })) => Some('`'),
+            Some((next, EventKind::Start(Tag::Link(target))))
+                if !target.destination().is_some_and(|(destination, _)| {
+                    encodes_before(
+                        document,
+                        next,
+                        destination.resolve(document.source()).unwrap(),
+                        value,
+                    )
+                }) =>
+            {
+                self.peek_node(document, next, child)
+            }
+            _ => return None,
+        };
+        if blank(last) && following.is_none_or(|character| matches!(character, '\n' | '\r')) {
+            return None;
+        }
+        self.output.push_str(value);
+        Some(Piece::Text {
+            first: classify(first),
+            last: classify(last),
+            single: first.len_utf8() == value.len(),
+        })
     }
 
     /// The kinds of the characters phrasing node `id`, which is neither text, a break nor attention, is
@@ -1579,9 +1733,9 @@ impl<'a> State<'a> {
     }
 
     /// Put back what was written on trial since `trial`, whether or not it was written without an
-    /// error, which leaves nodes open, and return what was written.
-    fn restore(&mut self, trial: Trial) -> String {
-        let written = self.output.split_off(trial.output);
+    /// error, which leaves nodes open.
+    fn restore(&mut self, trial: Trial) {
+        self.output.truncate(trial.output);
         self.unwritable = trial.unwritable;
         self.label_end = trial.label_end;
         self.definition_colon = trial.definition_colon;
@@ -1597,7 +1751,6 @@ impl<'a> State<'a> {
         // No link is written on trial, as its ends stand for it (`link_ends`), so a trial records
         // no label, and the guards stay those of the labels before it.
         self.drop_labels(trial.open_labels);
-        written
     }
 
     /// What phrasing child `position` of `children` is written before, as escapes judge it: the
@@ -1625,6 +1778,9 @@ impl<'a> State<'a> {
         let start = trial.output;
         let result = current(self).and_then(|()| {
             let end = self.output.len();
+            if let Some(first) = self.blank_start(document, next, start) {
+                return Ok(first);
+            }
             let before = match &context.before {
                 Before::Literal(value) => Before::Output(value, start..end),
                 Before::Output(lead, range) => Before::Output(lead, range.start..end),
@@ -1643,17 +1799,47 @@ impl<'a> State<'a> {
                 after: if closing { context.after } else { "" },
                 text_run: None,
             };
-            self.write_node(document, next, &info).map(|()| end)
+            self.write_node(document, next, &info)
+                .map(|()| self.output[end..].chars().next().unwrap_or_default())
         });
-        let written = self.restore(trial);
-        let first = written[result? - start..]
-            .chars()
-            .next()
-            .unwrap_or_default();
+        self.restore(trial);
+        let first = result?;
         // A line ending there is not the one that ends the block, so the NUL that follows it in
         // the buffer stands for the rest of the next node and after.
         let length = first.encode_utf8(buffer).len();
         Ok(core::str::from_utf8(&buffer[..length + 1]).expect("NUL is a character"))
+    }
+
+    /// The first character of text `next`, written after the output that starts at `start`, if
+    /// it is a space, tab or `.` that is written as it is, which `after_child` then need not write
+    /// it to learn (#304). Text is written with its escapes alone (`text`), and no escape applies
+    /// to a space or tab but before a line ending, after one, written or as `&#xA;`, or at the
+    /// edge of a context, so one before a character other than whitespace, after output that ends
+    /// in none of those, is written as it is, nor to a `.` but after an ASCII digit. Text near the
+    /// nesting limit is written to learn it.
+    fn blank_start<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        next: NodeId,
+        start: usize,
+    ) -> Option<char> {
+        let EventKind::Text(text) = &document.node(next).unwrap().kind else {
+            return None;
+        };
+        let mut characters = text.resolve(document.source()).unwrap().chars();
+        let first = characters.next()?;
+        let last = self.output[start..].chars().next_back()?;
+        let written = match first {
+            ' ' | '\t' => {
+                !matches!(last, '\r' | '\n' | ';')
+                    && characters
+                        .next()
+                        .is_some_and(|second| !matches!(second, ' ' | '\t' | '\r' | '\n'))
+            }
+            '.' => !last.is_ascii_digit(),
+            _ => false,
+        };
+        (written && self.depth + 2 < NESTING_DEPTH_LIMIT).then_some(first)
     }
 
     /// Write phrasing child `child`, text or a soft or hard break, as phrasing writes it: with
@@ -2184,7 +2370,8 @@ impl<'a> State<'a> {
                     language
                         .as_ref()
                         .map(|language| language.resolve(source).unwrap()),
-                )
+                );
+                Ok(())
             }
             EventKind::CodeBlock { value, info, .. } => {
                 let value = value.resolve(source).unwrap();
@@ -2569,6 +2756,8 @@ impl<'a> State<'a> {
             bullet_last_used: None,
             bullet_plan: Vec::new(),
             fenced_lists: Vec::new(),
+            child_lists: Vec::new(),
+            plan_lists: (Vec::new(), Vec::new()),
             index_stack: Vec::new(),
             options,
             parse: ParseOptions::default(),

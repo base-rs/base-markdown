@@ -291,11 +291,7 @@ impl State<'_> {
         Ok(())
     }
 
-    pub(super) fn inline_code(
-        &mut self,
-        content: &str,
-        language: Option<&str>,
-    ) -> Result<(), Message> {
+    pub(super) fn inline_code(&mut self, content: &str, language: Option<&str>) {
         if let Some(language) = language {
             self.output.push_str(language);
             self.output.push(':');
@@ -322,7 +318,6 @@ impl State<'_> {
             self.output.push(' ');
         }
         self.output.extend(core::iter::repeat_n('`', size));
-        Ok(())
     }
 
     pub(super) fn text(&mut self, content: &str, info: &Info) -> Result<(), Message> {
