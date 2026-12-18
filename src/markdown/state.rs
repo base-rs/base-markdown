@@ -4401,13 +4401,16 @@ impl State<'_> {
         shape.blank_terminated() && self.parse.html_block_blank_lines
     }
 
-    /// Whether `node`, a list or item, ends, through the last blocks of the lists and items in it,
-    /// in an HTML block of kinds 1–5 whose last line is blank, which it took waiting for its end
-    /// condition, and which an item holds. The parser reads that line as a blank line at the end
-    /// of the item, so the join after `node`, a single line ending (`takes_blank_line`), shows a
-    /// list loose where a blank line there would, as in cmark, whose HTML block keeps that the
-    /// line it took last was blank, and looks for that through the last blocks of lists and items
-    /// alone (#285).
+    /// Whether `node`, a list, item or footnote definition, ends, through the last blocks of the
+    /// lists, items and footnote definitions in it, in an HTML block of kinds 1–5 whose last line
+    /// is blank, which it took waiting for its end condition, and which an item holds. The parser
+    /// reads that line as a blank line at the end of the item, so the join after `node`, a single
+    /// line ending (`takes_blank_line`), shows a list loose where a blank line there would, as in
+    /// cmark, whose HTML block keeps that the line it took last was blank, and looks for that
+    /// through the last blocks of lists and items (#285). The parser passes it on through a
+    /// footnote definition too, which only a block quote stops, so a footnote definition that ends
+    /// in such an item shows a list loose as well: `2) [^1]:* <!--\n\n   -` (#476). One whose own
+    /// last block is the HTML block does not, as only an item passes the line on.
     pub(super) fn ends_in_blank_line<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -4416,7 +4419,7 @@ impl State<'_> {
         loop {
             let item = match document.node(node).unwrap().kind {
                 EventKind::Start(Tag::Item { .. }) => true,
-                EventKind::Start(Tag::List { .. }) => false,
+                EventKind::Start(Tag::List { .. } | Tag::FootnoteDefinition { .. }) => false,
                 _ => return false,
             };
             let Some(last) = flow_children(document, node).last() else {
