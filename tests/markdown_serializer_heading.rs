@@ -405,3 +405,42 @@ fn heading() {
         "should not need to encode spaces around a line ending in an atx heading (because the line ending is encoded)"
     );
 }
+
+#[test]
+fn a_heading_that_starts_with_block_html_is_written_atx_where_it_can_be() {
+    use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    use support::round_trip::{round_trip, Outcome};
+    // A setext heading's first line starts a block, where `<div>` or a comment would start an
+    // HTML block, so a heading whose only line endings are in text is written ATX, which writes
+    // them as `&#xA;` (#371).
+    for (source, written) in [
+        ("# <div>&#xA;\n", "# <div>&#xA;\n"),
+        ("# <div>&#xA;x\n", "# <div>&#xA;x\n"),
+        ("## <!-- c -->&#xA;\n", "## <!-- c -->&#xA;\n"),
+        ("- # <div>&#xA;\n", "- # <div>&#xA;\n"),
+        ("[^n]: # <div>&#xA;\n", "[^n]: # <div>&#xA;\n"),
+        // Other headings with a line ending are written setext, as one whose complete tag, of
+        // kind 7, the line ending after it written `&#xA;` keeps inline, which reads back the
+        // same, so it is written so again.
+        ("# a&#xA;b\n", "a\nb\n=\n"),
+        ("# <x>&#xA;\n", "<x>&#xA;\n========\n"),
+        ("<x>&#xA;\na\n===\n", "<x>&#xA;&#xA;a\n==============\n"),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        document.normalize();
+        assert_eq!(
+            base_markdown::to_markdown(&document).unwrap(),
+            written,
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
+}
