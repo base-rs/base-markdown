@@ -1271,7 +1271,7 @@ impl Builder<'_> {
             return None;
         }
         let at = next + line.bytes_scanned();
-        if !matches!(bytes.get(at), Some(b'|' | b'-' | b':'))
+        if !matches!(bytes.get(at), Some(b'|' | b'-' | b':' | 0x0b | 0x0c))
             || LineStart::new(&bytes[at..])
                 .scan_list_marker_with_indent(0)
                 .is_some()
@@ -1778,16 +1778,31 @@ fn table_start(header: &[u8], delimiter: &[u8]) -> bool {
     })
 }
 
-/// Whether the row `line`, without its line ending, is only a pipe between spaces and tabs,
+/// Whether the row `line`, without its line ending, is only a pipe after spaces and tabs, and
+/// before spaces, tabs, line tabulations and form feeds,
 /// which has no cell, so it is neither a head nor a row, as in cmark-gfm.
 fn lone_pipe(line: &[u8]) -> bool {
-    &line[table::trim(line, 0..line.len())] == b"|"
+    // After the pipe, a line tabulation or form feed is space too, as cmark-gfm takes
+    // `[|] spacechar*` as a pipe, but not before it, where it starts a cell (#403).
+    let mut content = &line[table::trim(line, 0..line.len())];
+    while let [rest @ .., last] = content {
+        if !table::delimiter_space(*last) {
+            break;
+        }
+        content = rest;
+    }
+    content == b"|"
 }
 
 /// The number of columns of the table whose delimiter row `delimiter` would be, if its cells are
 /// one's.
 fn delimiter_columns(delimiter: &[u8]) -> Option<usize> {
-    if !delimiter.contains(&b'|') && !delimiter.contains(&b':') {
+    // A row of only hyphens is a setext underline, unless a line tabulation or form feed, which
+    // no underline holds, stands among them.
+    if !delimiter.contains(&b'|')
+        && !delimiter.contains(&b':')
+        && !delimiter.iter().any(|&byte| matches!(byte, 0x0b | 0x0c))
+    {
         return None;
     }
     let mut columns = 0;
@@ -1801,7 +1816,7 @@ fn delimiter_columns(delimiter: &[u8]) -> Option<usize> {
 /// Whether the line `delimiter`, without container prefixes, indentation or line ending, would be
 /// a table's delimiter row under a header with as many cells, with the default options.
 pub(crate) fn delimiter_row(delimiter: &[u8]) -> bool {
-    matches!(delimiter.first(), Some(b'|' | b'-' | b':'))
+    matches!(delimiter.first(), Some(b'|' | b'-' | b':' | 0x0b | 0x0c))
         && LineStart::new(delimiter)
             .scan_list_marker_with_indent(0)
             .is_none()
@@ -1812,7 +1827,7 @@ pub(crate) fn delimiter_row(delimiter: &[u8]) -> bool {
 /// endings, would make the two lines start a table, which can interrupt a paragraph.
 pub(crate) fn starts_table(header: &str, delimiter: &str) -> bool {
     let delimiter = delimiter.as_bytes();
-    matches!(delimiter.first(), Some(b'|' | b'-' | b':'))
+    matches!(delimiter.first(), Some(b'|' | b'-' | b':' | 0x0b | 0x0c))
         && LineStart::new(delimiter)
             .scan_list_marker_with_indent(0)
             .is_none()

@@ -264,13 +264,6 @@ impl State<'_> {
         node: NodeId,
         info: &Info,
     ) -> Result<(), Message> {
-        if let Some((task, separator)) = self.task_checkbox(document, node) {
-            let item = document.node(node).unwrap().parent().unwrap();
-            if flow_children(document, item).next() != Some(node) {
-                self.output.push_str(task);
-                self.output.push(separator);
-            }
-        }
         self.enter(ConstructName::Phrasing);
         self.container_phrasing(document, node, info)?;
         self.exit();
@@ -1058,12 +1051,8 @@ impl State<'_> {
         self.output.push(bullet);
         // The checkbox starts the item's content, as in `mdast-util-gfm-task-list-item`, so continuation lines indent to the content start the parser uses, which excludes the checkbox.
         // The text after the marker starts with the space or tab that separates them, which the text writer drops, so the marker is written with that character and a tab reads back as one.
-        // A paragraph after definitions writes its checkbox itself, on its own line, as the
-        // parser reads no definition after a checkbox.
         let item_task = item_task(document, node);
-        let task = item_task
-            .filter(|&(paragraph, _)| flow_children(document, node).next() == Some(paragraph))
-            .map(|(paragraph, checked)| checkbox(document, paragraph, checked));
+        let task = item_task.map(|(paragraph, checked)| checkbox(document, paragraph, checked));
         let marker = marker_width(number);
         debug_assert_eq!(marker, self.output.len() - prefix_start);
         let (plan, fits) = self.item_plan(document, node, position, marker);
@@ -1259,8 +1248,7 @@ impl State<'_> {
 
     /// Whether `node` is the paragraph that a task item's checkbox is written before, in the item
     /// being written, which writes the checkbox: a paragraph or its text written on its own has
-    /// none before it. Finding an item's task paragraph reads past the definitions that start
-    /// the item, so the paragraph of the item being written is found once, as it is written,
+    /// none before it. The paragraph of the item being written is found once, as it is written,
     /// rather than for each node that asks (#161).
     pub(super) fn is_task_paragraph<S: AsRef<str>>(
         &self,
@@ -1376,8 +1364,9 @@ fn checkbox<S: AsRef<str>>(
             EventKind::Text(text) => text.resolve(document.source()).ok(),
             _ => None,
         })
-        .filter(|value| value.starts_with('\t'))
-        .map_or(' ', |_| '\t');
+        .and_then(|value| value.chars().next())
+        .filter(|separator| super::TASK_SEPARATORS.contains(separator))
+        .unwrap_or(' ');
     (if checked { "[x]" } else { "[ ]" }, separator)
 }
 
@@ -1422,12 +1411,8 @@ fn item_task<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> Option<(Nod
     else {
         return None;
     };
-    let paragraph = flow_children(document, item).find(|child| {
-        !matches!(
-            document.node(*child).unwrap().kind,
-            EventKind::Definition { .. }
-        )
-    })?;
+    // The checkbox starts the item's first block, which is a paragraph, as the parser reads it.
+    let paragraph = flow_children(document, item).next()?;
     if !matches!(
         document
             .node(paragraph)

@@ -22,7 +22,8 @@ fn block_boundaries_preserve_source_whitespace() {
         ("a\r\n\n# b\n", "<p>a</p>\n<h1>b</h1>\n"),
         ("#\u{b}x", "<p>#\u{b}x</p>"),
         ("#\u{c}x", "<p>#\u{c}x</p>"),
-        ("a\n---\u{b}\nb", "<p>a\n---\u{b}\nb</p>"),
+        // A line tabulation, as space around hyphens, makes a delimiter row, as in cmark-gfm (#403).
+        ("a\n---\u{b}\nb", "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b</td>\n</tr>\n</tbody>\n</table>"),
         ("\u{c}", "<p>\u{c}</p>"),
         ("- - a\n  ```\n", "<ul>\n<li>\n<ul>\n<li>a</li>\n</ul>\n<pre><code></code></pre>\n</li>\n</ul>\n"),
     ] {

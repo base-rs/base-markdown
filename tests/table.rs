@@ -12,6 +12,7 @@ use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{AlignKind, InlineCode, Node, Root, Table, TableCell, TableRow, Text};
+use support::linear::{assert_linear, timed};
 use support::round_trip::{round_trip, Outcome};
 
 #[test]
@@ -2869,4 +2870,113 @@ fn cell_shortcuts_whose_label_holds_an_escaped_pipe_are_refused() {
     assert!(support::round_trip::refuses_reference_text(
         &document, &error
     ));
+}
+
+#[test]
+fn delimiter_rows_take_line_tabulations_and_form_feeds_as_space() {
+    // As in cmark-gfm, whose `table_marker` takes `[ \t\v\f]` around a delimiter cell's hyphens
+    // and colons, as the GFM spec's whitespace does, a line tabulation or form feed there is space,
+    // and a row of hyphens with one is no setext underline (#403). The HTML is cmark-gfm's, but for
+    // line endings at its end, and for the alignment beside such a character, a listed difference.
+    let head = |align: &str| {
+        format!("<table>\n<thead>\n<tr>\n<th{align}>a</th>\n</tr>\n</thead>\n</table>")
+    };
+    let head_cell =
+        |cell: &str| format!("<table>\n<thead>\n<tr>\n<th>{cell}</th>\n</tr>\n</thead>\n</table>");
+    for (source, expected) in [
+        ("a\n\u{c}-", head("")),
+        ("a\n-\u{c}", head("")),
+        ("a\n\u{b}---", head("")),
+        ("a\n|\u{c}-", head("")),
+        ("a\n \u{c}\u{c}-", head("")),
+        ("> a\n> \u{c}-", format!("<blockquote>\n{}\n</blockquote>", head(""))),
+        ("a\n:-\u{c}", head(" align=\"left\"")),
+        // A colon beside the form feed, which cmark-gfm aligns none before the colon that starts a
+        // row without a leading pipe and after a closing colon, a listed difference.
+        ("a\n\u{c}:-", head(" align=\"left\"")),
+        ("a\n\u{c}:-|", head(" align=\"left\"")),
+        ("a\n\u{b}:-", head(" align=\"left\"")),
+        ("a\n-:\u{c}", head(" align=\"right\"")),
+        ("a\n|-:\u{c}", head(" align=\"right\"")),
+        // With a colon on each side, cmark-gfm aligns to the other side.
+        ("a\n:-:\u{c}", head(" align=\"center\"")),
+        ("a\n|:-:\u{c}|", head(" align=\"center\"")),
+        ("a\n\u{c}:-:", head(" align=\"center\"")),
+        // Which it aligns after a pipe, which takes the form feed, and after an opening colon, as
+        // here.
+        ("a\n|\u{c}:-|", head(" align=\"left\"")),
+        ("a\n|\u{c}-:|", head(" align=\"right\"")),
+        ("a\n|:-\u{c}", head(" align=\"left\"")),
+        ("a\n\u{c}|-", String::from("<p>a\n\u{c}|-</p>")),
+        // A pipe takes the line tabulations and form feeds after it, so a row of a pipe and them
+        // alone is a lone pipe, which no head is and which ends a table, but one before a pipe is
+        // a cell's content.
+        ("|\u{c}\n|-|", String::from("<p>|\u{c}\n|-|</p>")),
+        (
+            "a\n-|\n|\u{b}\u{c}\nb",
+            format!("{}\n<p>|\u{b}\u{c}\nb</p>", head("")),
+        ),
+        // A line tabulation that starts a row's first cell, which no reference spells, is written
+        // with no pipe before it, and a head row shaped like a delimiter row then escapes the
+        // character after it, as does a line of a paragraph.
+        (
+            "\u{b}|\n-:",
+            String::from("<table>\n<thead>\n<tr>\n<th align=\"right\">\u{b}</th>\n</tr>\n</thead>\n</table>"),
+        ),
+        ("\u{b}-\n-\u{b}", head_cell("\u{b}-")),
+        ("a\u{c}\n\t\u{b}-", String::from("<p>a\u{c}\n\u{b}-</p>")),
+        (
+            "\u{c}|\n-|",
+            String::from("<table>\n<thead>\n<tr>\n<th>\u{c}</th>\n</tr>\n</thead>\n</table>"),
+        ),
+        ("a\n-", String::from("<h2>a</h2>")),
+        (
+            "a|b\n-\u{b}|\u{c}-\nc\u{c}|d",
+            String::from("<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>c\u{c}</td>\n<td>d</td>\n</tr>\n</tbody>\n</table>"),
+        ),
+    ] {
+        let html = to_html_with_options(source, &Options::gfm());
+        assert_eq!(html.trim_end(), expected, "{source:?}");
+        let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        let markdown = to_markdown(&document).unwrap();
+        assert_eq!(
+            to_html_with_options(&markdown, &Options::gfm()).trim_end(),
+            expected,
+            "{source:?} reads back from {markdown:?}"
+        );
+    }
+}
+
+#[test]
+fn a_cell_that_starts_with_a_line_tabulation_after_another_has_no_spelling() {
+    // A pipe takes the line tabulation after it, and no reference spells one, so such a cell,
+    // which only an edit gives, is refused (#403).
+    let mut document = Document::parse("a|b\n-|-\n", &ParseOptions::gfm()).unwrap();
+    let cell = document
+        .descendants(document.root())
+        .filter(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                base_markdown::stream::EventKind::Text(_)
+            )
+        })
+        .nth(1)
+        .unwrap();
+    *document.text_mut(cell).unwrap() = String::from("\u{b}b");
+    let error = to_markdown(&document).unwrap_err();
+    assert_eq!(error.rule_id, "unwritable-node");
+}
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn delimiter_rows_with_form_feeds_are_linear() {
+    for unit in ["a\n\u{c}-\n\n", "a|b\n|\u{b}:-\u{c}|-\u{c}|\n\u{c}|\n\n"] {
+        assert_linear(unit, 1 << 9, |size| {
+            let source = unit.repeat(size);
+            timed(|| {
+                let document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
+                to_markdown(&document).unwrap();
+            })
+        });
+    }
 }

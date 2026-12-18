@@ -936,12 +936,19 @@ impl<'a> State<'a> {
         let tail = self.output.split_off(escapes[0]);
         let mut cursor = escapes[0];
         for &position in &escapes {
+            // A line tabulation has no reference that spells it, as `&#xB;` reads as U+FFFD, so
+            // the character after the line tabulations that start the row is escaped (#403).
+            let position = position
+                + tail[position - escapes[0]..]
+                    .bytes()
+                    .take_while(|&byte| byte == 0x0b)
+                    .count();
             self.output
                 .push_str(&tail[cursor - escapes[0]..position - escapes[0]]);
             let character = tail[position - escapes[0]..]
                 .chars()
                 .next()
-                .expect("a delimiter row starts with a character");
+                .expect("a delimiter row holds a character other than line tabulations");
             safe::write_literal(&mut self.output, character, true);
             cursor = position + character.len_utf8();
         }
@@ -2361,7 +2368,7 @@ impl<'a> State<'a> {
                         && self.is_task_paragraph(document, parent)
                     {
                         // The checkbox is written with its separating space, so only the one the parser keeps after it is dropped. Other whitespace is content.
-                        value = value.strip_prefix([' ', '\t']).unwrap_or(value);
+                        value = value.strip_prefix(super::TASK_SEPARATORS).unwrap_or(value);
                     }
                 }
                 self.text(value, info)
@@ -2521,9 +2528,15 @@ impl<'a> State<'a> {
                 // A head row shaped like a delimiter row would read back as the delimiter row of
                 // a table headed by the line before it, which a paragraph or definition can
                 // continue to, so its first cell starts with an escape. Every cell of such a row
-                // is `-` with optional colons, so the first starts after `| `.
+                // is `-` with optional colons, so the first starts after `| `, or after the line
+                // tabulations that start a row written without its first pipe, which no reference
+                // spells (#403).
                 if crate::block_parser::delimiter_row(&self.output.as_bytes()[start..]) {
-                    self.escape_at(start + 2);
+                    let skipped = self.output.as_bytes()[start..]
+                        .iter()
+                        .take_while(|&&byte| matches!(byte, b'|' | b' ' | 0x0b))
+                        .count();
+                    self.escape_at(start + skipped);
                 }
                 self.output.push_str("\n| ");
                 for index in 0..columns {
@@ -2551,6 +2564,7 @@ impl<'a> State<'a> {
         document: &Document<S>,
         row: NodeId,
     ) -> Result<(), Message> {
+        let row_start = self.output.len();
         self.output.push_str("| ");
         // A row of no cells is written as one empty cell, `|  |`.
         for (index, cell) in flow_children(document, row).enumerate() {
@@ -2562,7 +2576,19 @@ impl<'a> State<'a> {
             if !self.open() {
                 return Err(nesting_too_deep());
             }
+            let cell_start = self.output.len();
             self.container_phrasing(document, cell, &Info::new("", ""))?;
+            // A pipe takes the line tabulations after it, as a space, and no reference spells
+            // one, as `&#xB;` reads as U+FFFD, so a cell that starts with one is written first in
+            // its row without a pipe before it, as the parser gives it, and has no spelling
+            // after another (#403).
+            if self.output.as_bytes().get(cell_start) == Some(&0x0b) {
+                if index == 0 {
+                    self.output.replace_range(row_start..cell_start, "");
+                } else {
+                    self.no_spelling_of(cell);
+                }
+            }
             self.depth -= 1;
             self.exit();
             self.exit();

@@ -175,7 +175,7 @@ EOL after:
 <li>[y] What is this even?</li>
 </ul>
 <ul>
-<li><input type="checkbox" disabled="" /> After a definition</li>
+<li>[ ] After a definition</li>
 </ul>
 <ul>
 <li>
@@ -454,6 +454,59 @@ fn reading_task_markers_is_linear() {
     for unit in ["- [ ] a\n", "- [\t] a\n", "- [\n] a\n", "> - [x]\ta\n"] {
         assert_linear(unit, 1 << 9, |size| {
             let source = unit.repeat(size);
+            timed(|| {
+                let document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
+                to_markdown(&document).unwrap();
+            })
+        });
+    }
+}
+
+#[test]
+fn task_markers_follow_whitespace_and_start_the_first_block() {
+    // As the GFM spec and cmark-gfm read them, a line tabulation or form feed after the marker is
+    // whitespace, and the marker starts the item's first block, so one after a definition is text
+    // (#403). The HTML is cmark-gfm's, but for line endings at its end, the space that cmark-gfm
+    // writes after the checkbox, before the line tabulation or form feed, which it keeps as text
+    // (#199), and the looseness of a list with a definition after a blank line, a listed
+    // difference.
+    for (source, expected) in [
+        (
+            "- [ ]\u{b}a",
+            "<ul>\n<li><input type=\"checkbox\" disabled=\"\" />\u{b}a</li>\n</ul>",
+        ),
+        (
+            "- [x]\u{c}a",
+            "<ul>\n<li><input type=\"checkbox\" disabled=\"\" checked=\"\" />\u{c}a</li>\n</ul>",
+        ),
+        ("- [n]: #\n  [ ] a", "<ul>\n<li>[ ] a</li>\n</ul>"),
+        (
+            "- [n]: #\n  [x] a\n- [ ] b",
+            "<ul>\n<li>[x] a</li>\n<li><input type=\"checkbox\" disabled=\"\" /> b</li>\n</ul>",
+        ),
+        (
+            "- [n]: #\n\n  [ ] a",
+            "<ul>\n<li>\n<p>[ ] a</p>\n</li>\n</ul>",
+        ),
+    ] {
+        let html = to_html_with_options(source, &Options::gfm());
+        assert_eq!(html.trim_end(), expected, "{source:?}");
+        let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        let markdown = to_markdown(&document).unwrap();
+        assert_eq!(
+            to_html_with_options(&markdown, &Options::gfm()).trim_end(),
+            expected,
+            "{source:?} reads back from {markdown:?}"
+        );
+    }
+}
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn task_markers_after_definitions_are_linear() {
+    for unit in ["- [r]: /u\n  [ ] a\n", "- [ ]\u{b}a\n", "- [x]\u{c}\n"] {
+        assert_linear(unit, 1 << 9, |size| {
+            let source = unit.repeat(size) + "\n[r]: /v\n";
             timed(|| {
                 let document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
                 to_markdown(&document).unwrap();

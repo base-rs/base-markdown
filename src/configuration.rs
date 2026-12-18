@@ -1217,6 +1217,18 @@ impl Options {
     ///   `[^a\*b]` is `[^a*b]`, where GitHub keeps `[^a\*b]`; `[^a[^n]]` holds a call to `n`, and
     ///   `[^a ![b](u)]` an image, where GitHub keeps them as text; `*[^a*]` holds emphasis, where
     ///   GitHub has none; and `[^a\nb]` keeps its text, where GitHub writes `[^]`.
+    /// * *Inconsistency:* a colon beside a line tabulation or form feed in a delimiter row counts
+    ///   for the alignment, as one beside a space does, where GitHub drops it in two cases: such a
+    ///   character before the colon that starts a row without a leading pipe, and one after a
+    ///   closing colon. A column aligned by that colon alone is aligned here and not on GitHub:
+    ///   `a\n\f:-` and `a\n\f:-|` are left, and `a\n-:\f`, `a|b\n-:\f|-` and `a\n|-:\f` right; one
+    ///   with a colon on each side is centered here and aligned to the other side on GitHub:
+    ///   `a\n:-:\f` and `a\n|:-:\f|` are left there, and `a\n\f:-:` right. cmark-gfm takes those
+    ///   characters as space around the hyphens (`extensions/ext_scanners.re`, line 34) and after
+    ///   a pipe (`scan_table_cell_end`), but reads a cell's alignment from its first and last bytes
+    ///   once `cmark_strbuf_trim` has trimmed it (`extensions/table.c`, line 384), which keeps
+    ///   them, as `cmark_isspace` does not count them; so it aligns `a\n|\f:-|`, `a|b\n-|\f:-`,
+    ///   `a\n|\f-:|` and `a\n|:-\f` as here.
     pub fn gfm() -> Self {
         Self {
             parse: ParseOptions::gfm(),
