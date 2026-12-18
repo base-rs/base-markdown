@@ -2079,6 +2079,50 @@ fn setting_syntax_between_edits_at_the_bottom_of_a_nest_is_linear() {
     );
 }
 
+/// Normalizing closes each HTML block that a copy follows before deciding the copies, and decides
+/// those that a loose list needs on a trial normalized keeping them, so many items of a loose list,
+/// each an HTML block and a copy, take linear time (#467).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn normalizing_html_blocks_before_copies_in_loose_items_is_linear() {
+    assert_linear(
+        "HTML blocks before copies in loose items",
+        1 << 8,
+        |count| {
+            let source = "[x]: /0\n\n".to_owned() + &"- p\n\n  [x]: /1\n\n".repeat(count);
+            let mut document = parse(&source);
+            let html = parse("<pre>\n");
+            let list = document
+                .children(document.root())
+                .find(|&id| {
+                    matches!(
+                        document.node(id).unwrap().kind,
+                        EventKind::Start(Tag::List { .. })
+                    )
+                })
+                .unwrap();
+            let items: Vec<NodeId> = document.children(list).collect();
+            for item in items {
+                let paragraph = document.children(item).next().unwrap();
+                document
+                    .insert_from(
+                        item,
+                        None,
+                        &html,
+                        html.children(html.root()),
+                        &base_markdown::InsertOptions::default(),
+                    )
+                    .unwrap();
+                document.detach(paragraph).unwrap();
+            }
+            timed(|| {
+                document.normalize();
+                black_box(&document);
+            })
+        },
+    );
+}
+
 /// Normalizing finds the copies that a loose list needs to be written loose in one walk of an
 /// item's blocks, so an item of many copies, of which the list needs one, takes linear time
 /// (#273).
