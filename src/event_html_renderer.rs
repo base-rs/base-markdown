@@ -333,10 +333,19 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             }
             Tag::Paragraph => {
                 let tight = self.tight();
+                // A tight paragraph after another block of its item, other than a tight
+                // paragraph, starts a line, as the parser's separator between them makes it do,
+                // and as it reads back once written, where an edit leaves none.
+                let after_block = self
+                    .stack
+                    .last()
+                    .is_some_and(|item| item.kind == TagKind::Item && item.flag);
                 frame.flag = tight;
                 self.ends_item(true, tight);
-                if !tight {
+                if !tight || after_block {
                     self.terminate()?;
+                }
+                if !tight {
                     self.write("<p>")?;
                 }
                 if let Some(checked) = self.task.take() {
