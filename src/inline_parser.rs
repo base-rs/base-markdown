@@ -142,6 +142,9 @@ pub(crate) struct InlineParser {
     // The label ranges of the references and footnote calls resolved in a scan, and the form of
     // each reference, by node, sorted before events are pulled. A footnote call is a shortcut.
     labels: Vec<(usize, Range<usize>, ReferenceKind)>,
+    // Where in `labels` the next label read is expected: events are pulled in document order, in
+    // which the nodes of references and footnote calls are made, so each is usually the next.
+    next_label: usize,
     // What the events of references and footnote calls carry.
     pub(crate) targets: Targets,
     code_info: Vec<CodeInfo>,
@@ -890,6 +893,7 @@ impl InlineParser {
             self.resolve_email(source);
         }
         self.labels.sort_unstable_by_key(|&(node, ..)| node);
+        self.next_label = 0;
         self.cursor = self.nodes[0].next;
         true
     }
@@ -1170,8 +1174,12 @@ impl InlineParser {
                 }
                 Kind::Footnote(footnote) => EventKind::FootnoteReference {
                     identifier: Text::from(definitions.footnote_key(footnote).to_string()),
-                    label: (self.targets != Targets::Destinations)
-                        .then(|| self.read_label(source, index).1),
+                    label: if self.targets == Targets::Destinations {
+                        None
+                    } else {
+                        let at = label_slot(&self.labels, &mut self.next_label, index);
+                        Some(self.read_label(source, at).1)
+                    },
                 },
                 Kind::NamedEntity(index) => EventKind::Text(Text::Literal(
                     crate::util::constant::CHARACTER_REFERENCES[index].1,
@@ -1264,13 +1272,15 @@ impl InlineParser {
                             title: title(),
                         }
                     } else if self.targets == Targets::Names {
-                        let (kind, label) = self.read_label(source, index);
+                        let at = label_slot(&self.labels, &mut self.next_label, index);
+                        let (kind, label) = self.read_label(source, at);
                         Target::Reference(alloc::boxed::Box::new(crate::stream::Reference {
                             kind,
                             label,
                         }))
                     } else {
-                        let (kind, label) = self.read_label(source, index);
+                        let at = label_slot(&self.labels, &mut self.next_label, index);
+                        let (kind, label) = self.read_label(source, at);
                         Target::Resolved(alloc::boxed::Box::new(crate::stream::Resolved {
                             reference: crate::stream::Reference { kind, label },
                             destination: destination(),
@@ -1290,13 +1300,9 @@ impl InlineParser {
         None
     }
 
-    /// The form and label of reference or footnote call node `index`, as the parser read it: in
-    /// a container, without the prefixes of the lines it continues on, which its source holds.
-    fn read_label(&self, source: &str, index: usize) -> (ReferenceKind, Text<'static>) {
-        let at = self
-            .labels
-            .binary_search_by_key(&index, |&(node, ..)| node)
-            .expect("every reference and footnote call has its label");
+    /// The form and label at `at` in `labels` ([`label_slot`]), as the parser read it: in a
+    /// container, without the prefixes of the lines it continues on, which its source holds.
+    fn read_label(&self, source: &str, at: usize) -> (ReferenceKind, Text<'static>) {
         let (_, label, kind) = &self.labels[at];
         (*kind, self.label_text(source, label.clone()))
     }
@@ -1345,6 +1351,27 @@ fn cell_label(table: bool, label: &str) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(label)
     }
+}
+
+/// Where in `labels`, sorted by node, the label of reference or footnote call node `index` is:
+/// the one after the label read last, `next`, found at once, as events are pulled in the order
+/// the nodes of references and footnote calls are made, and otherwise by a search, so that a
+/// block of many labels takes time linear in them (#212). `next` then follows it. The fields are
+/// passed apart from the parser, as the text an event is read from may borrow another of them.
+fn label_slot(
+    labels: &[(usize, Range<usize>, ReferenceKind)],
+    next: &mut usize,
+    index: usize,
+) -> usize {
+    let at = if labels.get(*next).is_some_and(|&(node, ..)| node == index) {
+        *next
+    } else {
+        labels
+            .binary_search_by_key(&index, |&(node, ..)| node)
+            .expect("every reference and footnote call has its label")
+    };
+    *next = at + 1;
+    at
 }
 
 fn resource(bytes: &[u8], start: usize, end: usize) -> Option<(usize, Link)> {
@@ -1536,4 +1563,37 @@ fn label(bytes: &[u8], start: usize, end: usize) -> Result<(usize, Range<usize>)
         at += 1;
     }
     Err(NoLabel::Other)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Labels are read in the order their nodes are made, so each is the one after the last; one
+    // read out of that order is found by a search all the same (#212).
+    #[test]
+    fn labels_read_out_of_order_are_found() {
+        let parser = InlineParser {
+            labels: alloc::vec![
+                (2, 0..1, ReferenceKind::Shortcut),
+                (5, 2..3, ReferenceKind::Full),
+                (9, 4..5, ReferenceKind::Collapsed),
+            ],
+            ..InlineParser::default()
+        };
+        let source = "a b c";
+        let mut next = 0;
+        let mut read = |parser: &InlineParser, index| {
+            let at = label_slot(&parser.labels, &mut next, index);
+            let (kind, label) = parser.read_label(source, at);
+            (
+                kind,
+                alloc::string::String::from(label.resolve(source).unwrap()),
+            )
+        };
+        assert_eq!(read(&parser, 2), (ReferenceKind::Shortcut, "a".into()));
+        assert_eq!(read(&parser, 9), (ReferenceKind::Collapsed, "c".into()));
+        assert_eq!(read(&parser, 5), (ReferenceKind::Full, "b".into()));
+        assert_eq!(read(&parser, 9), (ReferenceKind::Collapsed, "c".into()));
+    }
 }
