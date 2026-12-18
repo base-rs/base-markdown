@@ -11,15 +11,18 @@ use support::fixture::{canonical, InlineCode, Node, Paragraph, Text};
 
 #[test]
 fn text() {
+    // Backticks with nothing between read back as text, so code without a value has no
+    // spelling. Normalizing removes it but for one directly in an inline document (#347).
     assert_eq!(
         to(&Node::InlineCode(InlineCode {
             value: String::new(),
             position: None,
             lang: None,
         }))
-        .unwrap(),
-        "``\n",
-        "should support an empty code text"
+        .unwrap_err()
+        .rule_id,
+        "unwritable-node",
+        "should not write an empty code text"
     );
 
     assert_eq!(

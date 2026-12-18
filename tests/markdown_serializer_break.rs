@@ -9,13 +9,36 @@ use base_markdown::stream::{EventKind, StreamError, Tag};
 use base_markdown::Document;
 use pretty_assertions::assert_eq;
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
-use support::fixture::{Break, Node};
+use support::fixture::{Break, Node, Paragraph, Text};
 
 #[test]
 fn r#break() {
+    // Written on its own, a break ends the inline document that holds it, which is written as a
+    // paragraph's content, and no paragraph ends in a hard break, so it has no spelling (#347).
     assert_eq!(
-        to(&Node::Break(Break { position: None })).unwrap(),
-        "\\\n",
+        to(&Node::Break(Break { position: None }))
+            .unwrap_err()
+            .rule_id,
+        "unwritable-node",
+        "should not write a break on its own"
+    );
+    assert_eq!(
+        to(&Node::Paragraph(Paragraph {
+            children: vec![
+                Node::Text(Text {
+                    value: "a".into(),
+                    position: None
+                }),
+                Node::Break(Break { position: None }),
+                Node::Text(Text {
+                    value: "b".into(),
+                    position: None
+                }),
+            ],
+            position: None
+        }))
+        .unwrap(),
+        "a\\\nb\n",
         "should support a break"
     );
 
