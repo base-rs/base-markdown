@@ -14,14 +14,15 @@ use support::fixture::{Break, Node, Paragraph, Text};
 #[test]
 fn r#break() {
     // Written on its own, a break ends the inline document that holds it, which is written as a
-    // paragraph's content, and no paragraph ends in a hard break, so it has no spelling (#347).
+    // paragraph's content, and no paragraph ends in a hard break, so it has no spelling, and
+    // normalizing removes it, as at the end of a paragraph (#347).
+    let lone = Node::Break(Break { position: None });
     assert_eq!(
-        to(&Node::Break(Break { position: None }))
-            .unwrap_err()
-            .rule_id,
+        to(&lone.document()).unwrap_err().rule_id,
         "unwritable-node",
         "should not write a break on its own"
     );
+    assert_eq!(to(&lone).unwrap(), "", "should remove a lone break");
     assert_eq!(
         to(&Node::Paragraph(Paragraph {
             children: vec![
