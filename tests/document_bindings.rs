@@ -2028,10 +2028,9 @@ fn normalizing_removes_copies() {
         assert_eq!(to_html(&round_trip(document)), normalized, "{:?}", source);
     }
     // Where a copy goes from after a list, the list is written next to what came after the copy,
-    // or at the end of the output, and the parser puts a line ending there that the tree may not
-    // have, or none where it has one (exception 5): the separators the parser puts there are
-    // given instead, so the output reads back as the tree, separators too, and the HTML gains or
-    // loses that line ending. So is a paragraph made loose given the one after it, and a table
+    // or at the end of the output, and the separators the parser puts there are given, so the
+    // output reads back as the tree, separators too, and the HTML keeps the line ending after
+    // the list, which the parser puts there before a definition too, as cmark does (#260). So is a paragraph made loose given the one after it, and a table
     // that ends an item the one after it that a blank line in the item gives, also where the
     // list is made loose (exception 4) or a footnote copy before the table goes.
     let separators = |document: &Document| -> Vec<(String, bool)> {
@@ -2049,8 +2048,8 @@ fn normalizing_removes_copies() {
     for (source, normalized) in [
         ("- [c]: /6\n\n[c]: /6\n", "<ul>\n<li></li>\n</ul>\n"),
         ("- [c]: /6\n\n[c]: /6", "<ul>\n<li></li>\n</ul>\n"),
-        ("* [^n]:\n[^n]: [b]: /3\n", "<ul>\n<li></li>\n</ul>"),
-        ("1. [a]: /5\n\n[c]: /6\n[a]: /1\n\n", "<ol>\n<li></li>\n</ol>"),
+        ("* [^n]:\n[^n]: [b]: /3\n", "<ul>\n<li></li>\n</ul>\n"),
+        ("1. [a]: /5\n\n[c]: /6\n[a]: /1\n\n", "<ol>\n<li></li>\n</ol>\n"),
         (
             "  [^n]:\n* q r\n  [^n]: [a]: /2\n",
             "<ul>\n<li>\n<p>q r</p>\n</li>\n</ul>\n",

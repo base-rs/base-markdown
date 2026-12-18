@@ -187,7 +187,7 @@ fn inline_regions_preserve_document_structure() {
         ("plain *emphasis* and `code`\n\n[id]: /path\n", "<p>plain <em>emphasis</em> and <code>code</code></p>\n"),
         ("plain *emphasis*\n\n[x][id]\n\n[id]: /path 'title'\n", "<p>plain <em>emphasis</em></p>\n<p><a href=\"/path\" title=\"title\">x</a></p>\n"),
         ("plain &copy;\n\n<div>\nraw\n</div>\n", "<p>plain ©</p>\n&lt;div&gt;\nraw\n&lt;/div&gt;\n"),
-        ("[not a definition] *emphasis*\n\n-\t**bold**\n\n[id]: /path\n", "<p>[not a definition] <em>emphasis</em></p>\n<ul>\n<li><strong>bold</strong></li>\n</ul>"),
+        ("[not a definition] *emphasis*\n\n-\t**bold**\n\n[id]: /path\n", "<p>[not a definition] <em>emphasis</em></p>\n<ul>\n<li><strong>bold</strong></li>\n</ul>\n"),
         ("[x](url)\n\n## *heading*\n\n> **a**\n> b\n", "<p><a href=\"url\">x</a></p>\n<h2><em>heading</em></h2>\n<blockquote>\n<p><strong>a</strong>\nb</p>\n</blockquote>\n"),
     ] {
         // The blocks around inline regions are those `CommonMark` reads: an HTML block ends at

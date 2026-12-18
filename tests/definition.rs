@@ -870,3 +870,46 @@ fn inline_regions_share_prepared_references_across_options() {
         assert_eq!(arena, expected);
     }
 }
+
+/// A list's HTML ends with a line ending whatever follows it, a definition too, which renders
+/// nothing, so a tight paragraph after definitions after a list starts on its own line, and a list
+/// that definitions end the document after still ends with one, as in cmark-gfm (#260).
+#[test]
+fn a_list_before_a_definition_ends_with_a_line_ending() {
+    let options = base_markdown::Options::gfm();
+    // cmark-gfm 0.29.0's HTML for each.
+    for (source, html) in [
+        (
+            "- \n  -\n  [a]: /u\n  c\n  > q\n",
+            "<ul>\n<li>\n<ul>\n<li></li>\n</ul>\nc\n<blockquote>\n<p>q</p>\n</blockquote>\n</li>\n</ul>\n",
+        ),
+        (
+            "- [b]: /v \"x|y\"\n  - z\n  -\n  [b]: /v \"x|y\"\n  /w\n- z\n",
+            "<ul>\n<li>\n<ul>\n<li>z</li>\n<li></li>\n</ul>\n/w</li>\n<li>z</li>\n</ul>\n",
+        ),
+        (
+            "[b]: /v \"x|y\"\n===\n\n-\n[b]: /v \"x|y\"\n",
+            "<p>===</p>\n<ul>\n<li></li>\n</ul>\n",
+        ),
+        ("1. a\n   -\n[a]: /u\n", "<ol>\n<li>\n<h2>a</h2>\n</li>\n</ol>\n"),
+        (
+            "* 1. a\n     -\n  [a]: /u\n  /w\n",
+            "<ul>\n<li>\n<ol>\n<li>\n<h2>a</h2>\n</li>\n</ol>\n/w</li>\n</ul>\n",
+        ),
+    ] {
+        assert_eq!(
+            base_markdown::to_html_with_options(source, &options),
+            html,
+            "{:?}",
+            source
+        );
+        // Normalizing, which removes the copy of `[b]`, keeps it.
+        let mut document = base_markdown::Document::parse(source, &options.parse).unwrap();
+        document.normalize();
+        let mut normalized = String::new();
+        document
+            .render_html(&options.compile, &mut normalized)
+            .unwrap();
+        assert_eq!(normalized, html, "{:?}", source);
+    }
+}
