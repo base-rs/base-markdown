@@ -170,6 +170,9 @@ const RULE_LIST: &[Rule] = &[
     // its context.
     rule!(b'\t', Before::Start, A, TRIMMED | bit(HeadingAtx), 0),
     rule!(b'\t', B, After::End, TRIMMED, 0),
+    // A form feed after a cell's pipe goes with the pipe (#403). A line tabulation, which no
+    // reference spells, is written with no pipe before it, first in its row.
+    rule!(0x0c, Before::Start, A, bit(TableCell), 0),
     // Line endings are LF, so a CR in a value is a character reference, and is written as one
     // wherever references are decoded.
     rule!(b'\r', B, A, CARRIAGE_RETURNS, 0),

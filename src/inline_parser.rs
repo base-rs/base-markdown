@@ -1515,8 +1515,10 @@ fn task_marker(bytes: &[u8], start: usize, end: usize) -> Option<(usize, bool)> 
     if bytes.get(close) != Some(&b']') || close + 1 >= end {
         return None;
     }
+    // Whitespace, as the GFM spec defines it, which takes in a line tabulation and form feed,
+    // as cmark-gfm does (#403).
     let after = bytes[close + 1];
-    if !matches!(after, b' ' | b'\t' | b'\r' | b'\n') {
+    if !matches!(after, b' ' | b'\t' | b'\r' | b'\n' | 0x0b | 0x0c) {
         return None;
     }
     Some((close + 1, matches!(value, b'x' | b'X')))

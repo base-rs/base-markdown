@@ -31,6 +31,11 @@ pub(crate) use self::{
 };
 mod util;
 
+/// What separates a task item's checkbox from its text, which the parser keeps at the start of the
+/// text: a space or tab, or a line tabulation or form feed, which the GFM spec counts as whitespace
+/// too, as cmark-gfm does (#403).
+pub(crate) const TASK_SEPARATORS: [char; 4] = [' ', '\t', '\u{b}', '\u{c}'];
+
 /// Normalize a Markdown document.
 ///
 /// Parses with the default options ([`ParseOptions::default`]: `CommonMark`, tables, task list items, footnotes, strikethrough, literal autolinks, frontmatter, inline code languages, HTML blocks that continue across blank lines before more HTML, and namespaced tags), then serializes the result with default formatting and soft source line breaks unwrapped. Explicit hard breaks, code content, and block boundaries are preserved. The output uses LF line endings and ends with one when non-empty. Tools that generate Markdown can pass their output through this function to produce exactly what `bake-markdown`'s `markdown:normalize` task writes. Section 5.5 of [the contract](crate::contract) states what the output reads back as.

@@ -467,10 +467,8 @@ impl Cursor<'_> {
                     && matches!(node.body, Body::Paragraph)
                     && matches!(nodes[node.parent].body, Body::Item(_))
                     && self.source[node.start..node.end].starts_with('[')
-                    && blocks
-                        .children(node.parent)
-                        .take_while(|&(before, _)| before != index)
-                        .all(|(_, child)| matches!(child.body, Body::Definition(_)));
+                    // The item's first block, as `Body::Item` reads its checkbox (#403).
+                    && blocks.children(node.parent).next().map(|(first, _)| first) == Some(index);
                 let table = node.body == Body::TableCell;
                 if self.extensions {
                     self.prepare_inline::<true>(blocks, index, task, table);
@@ -511,15 +509,12 @@ impl Cursor<'_> {
                 start: matches!(marker, b'.' | b')').then_some(start),
             }),
             Body::Item(_) => {
-                // A task item's checkbox starts its first paragraph, after any definitions.
+                // A task item's checkbox starts its first block, a paragraph, as the GFM spec
+                // and cmark-gfm read it, so a marker after a definition is text (#403).
                 let checked = self
                     .options
                     .task_list_item
-                    .then(|| {
-                        blocks
-                            .children(index)
-                            .find(|(_, child)| !matches!(child.body, Body::Definition(_)))
-                    })
+                    .then(|| blocks.children(index).next())
                     .flatten()
                     .filter(|(_, child)| {
                         matches!(child.body, Body::Paragraph)
