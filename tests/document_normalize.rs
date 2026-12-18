@@ -5013,6 +5013,85 @@ fn code_blocks_that_end_a_parsed_document_keep_their_values() {
     assert_eq!(code_block_value(&document, code), "a\n");
 }
 
+fn unclosed(document: &Document<impl AsRef<str>>, id: NodeId) -> bool {
+    matches!(
+        document.node(id).unwrap().kind,
+        EventKind::CodeBlock { unclosed: true, .. }
+    )
+}
+
+/// An unclosed fence runs to the end of its container, so the parser gives no block or separator
+/// after one, and the renderer ends it with a line ending in place of the separator after a closed
+/// one. Where an edit puts a block after one, normalizing closes it, as the writer writes it, so it
+/// renders as it reads back, without a blank line more before the block (#478).
+#[test]
+fn an_unclosed_fence_with_a_block_after_it_is_closed() {
+    let parse = ParseOptions::default();
+    // The source, and how deep the container of its code is.
+    for (source, depth) in [
+        ("```\nx", 0),
+        ("```\nx\n", 0),
+        ("```", 0),
+        ("~~~\nx", 0),
+        ("- ```\n  x", 2),
+        ("> ```\n> x", 1),
+        ("[^1]: ```\n    x", 1),
+    ] {
+        let mut document = Document::parse(source, &parse).unwrap();
+        let mut parent = document.root();
+        for _ in 0..depth {
+            parent = document.children(parent).next().unwrap();
+        }
+        let code = document.children(parent).next().unwrap();
+        assert!(unclosed(&document, code), "{:?}", source);
+        let paragraph = document
+            .append_child(parent, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        document
+            .append_child(paragraph, EventKind::Text(Text::Literal("z")))
+            .unwrap();
+        assert!(!document.is_normalized(), "{:?}", source);
+        let mut normalized = document.clone();
+        normalized.normalize();
+        assert!(!unclosed(&normalized, code), "{:?}", source);
+        assert!(
+            !rendered(&normalized).contains("</pre>\n\n"),
+            "{:?}",
+            source
+        );
+        reads_back(document);
+    }
+    // A separator after it is as foreign to the parser: here the fence is moved out of its item
+    // before the separator after the list, and the block after that is detached.
+    let mut document = Document::parse("- ```\n  x\n\nb\n", &parse).unwrap();
+    let root = document.root();
+    let children: Vec<NodeId> = document.children(root).collect();
+    let code = document.descendants(children[0]).last().unwrap();
+    document.attach(root, code, Some(children[1])).unwrap();
+    document.detach(children[2]).unwrap();
+    document.normalize();
+    assert!(!unclosed(&document, code));
+    assert!(document.is_normalized());
+    assert_eq!(reads_back(document), "-\n\n```\nx\n\n```\n");
+    // Where the parser leaves one unclosed, nothing follows it in its container, and it stays so.
+    for source in [
+        "```\nx",
+        "- ```\n  x\n- b\n",
+        "> ```\n> x\n\nz\n",
+        "```\n\n",
+    ] {
+        let document = Document::parse(source, &parse).unwrap();
+        assert!(document.is_normalized(), "{:?}", source);
+        let code = document
+            .descendants(document.root())
+            .find(|&id| unclosed(&document, id))
+            .unwrap();
+        let mut normalized = document.clone();
+        normalized.normalize();
+        assert!(unclosed(&normalized, code), "{:?}", source);
+    }
+}
+
 fn html_block(value: &'static str) -> Result<Event<'static>, StreamError> {
     event(
         EventKind::Html {
