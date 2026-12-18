@@ -129,26 +129,28 @@ pub(super) fn plan(
     after: Kind,
 ) -> Option<Vec<Choice>> {
     // Pieces not assigned are empty attention, which only empty pieces hold.
-    let choices: Vec<Choice> = pieces
-        .iter()
-        .map(|piece| {
-            if matches!(piece, Piece::Empty) {
-                EMPTY
-            } else {
-                0
-            }
-        })
-        .collect();
-    let mut simplest = choices.clone();
+    let initial = || -> Vec<Choice> {
+        pieces
+            .iter()
+            .map(|piece| {
+                if matches!(piece, Piece::Empty) {
+                    EMPTY
+                } else {
+                    0
+                }
+            })
+            .collect()
+    };
+    let mut simplest = initial();
     if simple(pieces, root.clone(), before, after, &mut simplest) {
         // The stages choose it too.
         debug_assert!(
-            plan_stages(pieces, root, before, after, choices).as_ref() == Some(&simplest),
+            plan_stages(pieces, root, before, after, initial()).as_ref() == Some(&simplest),
             "the simple plan is the planned one"
         );
         return Some(simplest);
     }
-    plan_stages(pieces, root, before, after, choices)
+    plan_stages(pieces, root, before, after, initial())
 }
 
 /// `plan`, by the stages, from `choices` that hold `EMPTY` for empty attention.
@@ -263,7 +265,8 @@ fn simple(
             }
         }
     }
-    let mut written = Vec::new();
+    // Each piece is one token, and attention two.
+    let mut written = Vec::with_capacity(2 * pieces.len());
     tokens(pieces, root, &mut written);
     let sequence = |index: usize, changed: Option<usize>| {
         let Piece::Attention { sequences, .. } = &pieces[index] else {

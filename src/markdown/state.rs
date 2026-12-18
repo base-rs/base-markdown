@@ -1014,16 +1014,17 @@ impl<'a> State<'a> {
         // Attention joined into this node's opening run writes no opening run, and attention
         // closed in its closing run no closing run, as this node writes them in its own: the
         // sizes of a run's levels, the outermost first.
-        let levels = |last: bool, flag: fn(attention::Spelling) -> bool| {
+        // They are only needed for a run that is written (#304).
+        let levels = |state: &Self, last: bool, flag: fn(attention::Spelling) -> bool| {
             let mut sizes = alloc::vec![sequence.len()];
             let mut at = id;
             loop {
                 let mut written =
-                    flow_children(document, at).filter(|&child| self.writes(document, child));
+                    flow_children(document, at).filter(|&child| state.writes(document, child));
                 let child = if last { written.last() } else { written.next() };
                 let Some(child) = child.filter(|&child| {
                     is_attention(document, child)
-                        && flag(attention::Spelling::of(self.planned(child)))
+                        && flag(attention::Spelling::of(state.planned(child)))
                 }) else {
                     break;
                 };
@@ -1035,14 +1036,12 @@ impl<'a> State<'a> {
             }
             sizes
         };
-        let opening: usize = levels(false, |spelling| spelling.joined).iter().sum();
-        let mut closing = levels(true, |spelling| spelling.closed);
-        closing.reverse();
         let children = self.children(document, id);
         if let (Previous::Text(start), true) = (previous, tilde) {
             self.escape_tilde_end(*start);
         }
         if !spelling.joined {
+            let opening = levels(self, false, |spelling| spelling.joined).iter().sum();
             self.written_run(marker, opening, Side::Opening);
         }
         let edge = Edge {
@@ -1056,6 +1055,8 @@ impl<'a> State<'a> {
             self.escape_tilde_end(start);
         }
         if !spelling.closed {
+            let mut closing = levels(self, true, |spelling| spelling.closed);
+            closing.reverse();
             let size = closing.iter().sum();
             self.written_run(marker, size, Side::Closing(closing));
         }
@@ -1324,7 +1325,10 @@ impl<'a> State<'a> {
                         closing_break: false,
                     },
                     &mut buffer,
-                    |state| write(state, before.clone(), "\0"),
+                    (
+                        |_: &mut Self| None,
+                        |state: &mut Self| write(state, before.clone(), "\0"),
+                    ),
                 )
                 .unwrap_or(info.after);
             let trial = self.trial();
@@ -1434,12 +1438,18 @@ impl<'a> State<'a> {
                 return None;
             }
         }
-        let following = match next.map(|next| (next, &document.node(next).unwrap().kind)) {
-            None => info.after.chars().next(),
-            Some((next, EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete))) => {
-                self.peek_node(document, next, child)
-            }
-            Some((_, EventKind::Code { language: None, .. })) => Some('`'),
+        // Whether what is written after the text is a line ending, or nothing, before which a
+        // space or tab is escaped. Attention, code and a link start with a character other than
+        // one, and the next sibling edits no text before them but a link before a letter or digit
+        // that a scheme or email written bare would take (`encodes_before`).
+        let line_end = match next.map(|next| (next, &document.node(next).unwrap().kind)) {
+            None => info
+                .after
+                .chars()
+                .next()
+                .is_none_or(|character| matches!(character, '\n' | '\r')),
+            Some((_, EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete)))
+            | Some((_, EventKind::Code { language: None, .. })) => false,
             Some((next, EventKind::Start(Tag::Link(target))))
                 if !target.destination().is_some_and(|(destination, _)| {
                     encodes_before(
@@ -1450,11 +1460,11 @@ impl<'a> State<'a> {
                     )
                 }) =>
             {
-                self.peek_node(document, next, child)
+                false
             }
             _ => return None,
         };
-        if blank(last) && following.is_none_or(|character| matches!(character, '\n' | '\r')) {
+        if blank(last) && line_end {
             return None;
         }
         self.output.push_str(value);
@@ -1804,7 +1814,10 @@ impl<'a> State<'a> {
         position: usize,
         context: &Info<'b>,
         buffer: &'b mut [u8; 5],
-        current: impl FnOnce(&mut Self) -> Result<(), Message>,
+        (last, current): (
+            impl FnOnce(&mut Self) -> Option<char>,
+            impl FnOnce(&mut Self) -> Result<(), Message>,
+        ),
     ) -> Result<&'b str, Message> {
         let Some(&next) = children.get(position + 1) else {
             return Ok(context.after);
@@ -1812,11 +1825,19 @@ impl<'a> State<'a> {
         if let Some(first) = self.peek_node(document, next, children[position]) {
             return Ok(first.encode_utf8(buffer));
         }
+        // Where the child ends with a character known without writing it, the next one is
+        // judged after it (#304).
+        let known = last(self).and_then(|last| self.blank_start(document, next, last));
+        if let Some(first) = known {
+            let length = first.encode_utf8(buffer).len();
+            return Ok(core::str::from_utf8(&buffer[..length + 1]).expect("NUL is a character"));
+        }
         let trial = self.trial();
         let start = trial.output;
         let result = current(self).and_then(|()| {
             let end = self.output.len();
-            if let Some(first) = self.blank_start(document, next, start) {
+            let written = self.output[start..].chars().next_back();
+            if let Some(first) = written.and_then(|last| self.blank_start(document, next, last)) {
                 return Ok(first);
             }
             let before = match &context.before {
@@ -1849,31 +1870,35 @@ impl<'a> State<'a> {
         Ok(core::str::from_utf8(&buffer[..length + 1]).expect("NUL is a character"))
     }
 
-    /// The first character of text `next`, written after the output that starts at `start`, if
+    /// The first character of text `next`, written after output that ends with `last`, if
     /// it is a space, tab or `.` that is written as it is, which `after_child` then need not write
     /// it to learn (#304). Text is written with its escapes alone (`text`), and no escape applies
     /// to a space or tab but before a line ending, after one, written or as `&#xA;`, or at the
-    /// edge of a context, so one before a character other than whitespace, after output that ends
-    /// in none of those, is written as it is, nor to a `.` but after an ASCII digit. Text near the
-    /// nesting limit is written to learn it.
+    /// edge of a context, so one before a character other than whitespace, or alone, as `text`
+    /// is written before nothing but outside a table cell, after output that ends in none of
+    /// those, is written as it is, nor to a `.` but after an ASCII digit. Text near the nesting
+    /// limit is written to learn it.
     fn blank_start<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         next: NodeId,
-        start: usize,
+        last: char,
     ) -> Option<char> {
         let EventKind::Text(text) = &document.node(next).unwrap().kind else {
             return None;
         };
         let mut characters = text.resolve(document.source()).unwrap().chars();
         let first = characters.next()?;
-        let last = self.output[start..].chars().next_back()?;
         let written = match first {
+            // Text is written on trial before nothing, where one alone is trimmed only at the
+            // end of a table cell.
             ' ' | '\t' => {
                 !matches!(last, '\r' | '\n' | ';')
                     && characters
                         .next()
-                        .is_some_and(|second| !matches!(second, ' ' | '\t' | '\r' | '\n'))
+                        .map_or(!self.stack.contains(&ConstructName::TableCell), |second| {
+                            !matches!(second, ' ' | '\t' | '\r' | '\n')
+                        })
             }
             '.' => !last.is_ascii_digit(),
             _ => false,
@@ -2049,34 +2074,49 @@ impl<'a> State<'a> {
                     closing_break: false,
                 },
                 &mut buffer,
-                |state| {
-                    let info = Info {
-                        before: before.clone(),
-                        after: "\0",
-                        text_run: run.filter(|_| text),
-                        closing_break: false,
-                    };
-                    match sequences {
-                        // Attention that is not the last child writes its own closing run last.
+                (
+                    // The character the child ends with where it is known: attention's closing
+                    // marker, code's grave accent and a link's last character.
+                    |state| match sequences {
                         Some(sequences) => {
                             let spelling = attention::Spelling::of(state.planned(child));
                             let sequence = sequences[spelling.sequence.min(sequences.len() - 1)];
-                            state.output.push(char::from(sequence.as_bytes()[0]));
-                            Ok(())
+                            Some(char::from(sequence.as_bytes()[0]))
                         }
-                        None if leaf => {
-                            let plan = state.planned(child);
-                            state.write_leaf(document, child, &info, &pending, plan, next)
-                        }
-                        None => match state.link_ends(document, child) {
-                            Some((ends, _)) => {
-                                state.output.extend(ends);
+                        None if leaf => None,
+                        None if matches!(kind, EventKind::Code { .. }) => Some('`'),
+                        None => state.link_ends(document, child).map(|([_, last], _)| last),
+                    },
+                    |state| {
+                        let info = Info {
+                            before: before.clone(),
+                            after: "\0",
+                            text_run: run.filter(|_| text),
+                            closing_break: false,
+                        };
+                        match sequences {
+                            // Attention that is not the last child writes its own closing run last.
+                            Some(sequences) => {
+                                let spelling = attention::Spelling::of(state.planned(child));
+                                let sequence =
+                                    sequences[spelling.sequence.min(sequences.len() - 1)];
+                                state.output.push(char::from(sequence.as_bytes()[0]));
                                 Ok(())
                             }
-                            None => state.write_node(document, child, &info),
-                        },
-                    }
-                },
+                            None if leaf => {
+                                let plan = state.planned(child);
+                                state.write_leaf(document, child, &info, &pending, plan, next)
+                            }
+                            None => match state.link_ends(document, child) {
+                                Some((ends, _)) => {
+                                    state.output.extend(ends);
+                                    Ok(())
+                                }
+                                None => state.write_node(document, child, &info),
+                            },
+                        }
+                    },
+                ),
             )?;
             let length = self.output.len();
             let info = Info {

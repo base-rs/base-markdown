@@ -143,6 +143,20 @@ pub(super) fn has_rules(byte: u8) -> bool {
     from < to
 }
 
+/// The set of the bytes that rules escape.
+static RULE_BYTES: [u64; 4] = rule_bytes(RULE_LIST);
+
+const fn rule_bytes(rules: &[Rule]) -> [u64; 4] {
+    let mut set = [0u64; 4];
+    let mut index = 0;
+    while index < rules.len() {
+        let byte = rules[index].byte;
+        set[(byte >> 6) as usize] |= 1 << (byte & 63);
+        index += 1;
+    }
+    set
+}
+
 /// The range of each byte's rules in `rules`, where they are next to each other, as
 /// `rules_of_each_byte_are_found` checks.
 const fn rules_of(rules: &[Rule]) -> [(u8, u8); 256] {
@@ -360,26 +374,104 @@ fn scopes(stack: &[ConstructName]) -> u32 {
     stack.iter().fold(0, |mask, name| mask | bit(*name))
 }
 
+/// The bytes around the candidates of `collect`, the bytes of rules from the one before the
+/// input to its end, which a rule that needs a certain byte next to its own judges (#304).
+struct Near {
+    /// The bytes of the input.
+    input: [u64; 4],
+    /// The bytes of the input, the two before it and the one after it.
+    window: [u64; 4],
+    /// The two bytes before the input, the last second, where the one before it is a candidate.
+    before: [Option<u8>; 2],
+    /// The input's first byte.
+    first: Option<u8>,
+    /// The byte after the input.
+    after: Option<u8>,
+}
+
+impl Near {
+    fn input_has(&self, byte: u8) -> bool {
+        self.input[usize::from(byte >> 6)] & 1 << (byte & 63) != 0
+    }
+    /// Whether `byte` can come just before a candidate `rule`: in the input, or before the input
+    /// or the byte before it where that is the candidate.
+    fn before(&self, byte: u8, rule: u8) -> bool {
+        self.input_has(byte)
+            || self.before[1] == Some(byte) && self.first == Some(rule)
+            || self.before == [Some(byte), Some(rule)]
+    }
+    /// Whether `byte` can come just after a candidate: in the input or after it.
+    fn after(&self, byte: u8) -> bool {
+        self.input_has(byte) || self.after == Some(byte)
+    }
+}
+
 impl Rule {
     fn active(&self, scopes: u32) -> bool {
         (self.include == 0 || self.include & scopes != 0) && self.exclude & scopes == 0
     }
-    /// Whether the rule can match where the bytes from just before its candidates to just after
-    /// them are those that `has` holds: a rule that needs a certain byte next to its own cannot
-    /// match without it (#304). A line start that `mode` lets spaces and tabs come before, and a
-    /// list marker's digits, can be further away, so they are not judged, and a carriage return
-    /// ends a line only where `mode` says it does (#372).
-    fn may_match(&self, mode: Mode, has: impl Fn(u8) -> bool) -> bool {
+    /// The first candidate of the rule from `from`: its byte, which must be next to a certain
+    /// byte where the rule needs one before or after it, so that the scan is for that byte,
+    /// which is rarer than its own, as a line ending is than a space, and which must be at the
+    /// start or near the end of the context where the rule needs it there, so that it is looked
+    /// for only there (#304). The candidates are those of a scan for its byte that can match, in
+    /// the same order.
+    fn find(&self, value: Context<'_>, from: usize) -> Option<usize> {
+        let length = value.0.iter().map(|part| part.len()).sum::<usize>();
+        let at = |position: Option<usize>| {
+            position.filter(|&position| position >= from && value.get(position) == Some(self.byte))
+        };
+        match (self.before, self.after) {
+            (Before::Start, _) => at(Some(0)),
+            (_, After::End) => at(length.checked_sub(1)),
+            // A line ending, or CR LF, closes the context after the candidate.
+            (_, After::Closing) => at(length.checked_sub(3)).or_else(|| at(length.checked_sub(2))),
+            (Before::Previous(previous), _) => self.after_byte(value, previous, from),
+            // A reference ends with `;`.
+            (Before::Encoded, _) => self.after_byte(value, b';', from),
+            (_, After::Set(&[next])) => {
+                let mut at = from + 1;
+                loop {
+                    let found = value.find(next, at)?;
+                    if value.get(found - 1) == Some(self.byte) {
+                        return Some(found - 1);
+                    }
+                    at = found + 1;
+                }
+            }
+            _ => value.find(self.byte, from),
+        }
+    }
+    /// The first of the rule's bytes from `from` that comes after `previous`.
+    fn after_byte(&self, value: Context<'_>, previous: u8, from: usize) -> Option<usize> {
+        let mut at = from.saturating_sub(1);
+        loop {
+            let found = value.find(previous, at)?;
+            if found + 1 >= from && value.get(found + 1) == Some(self.byte) {
+                return Some(found + 1);
+            }
+            at = found + 1;
+        }
+    }
+    /// Whether the rule can match where the bytes around its candidates are those `near` holds: a
+    /// rule that needs a certain byte next to its own cannot match without it (#304). A line start
+    /// that `mode` lets spaces and tabs come before can be further away, so it is not judged, and
+    /// a carriage return ends a line only where `mode` says it does (#372).
+    fn may_match(&self, mode: Mode, near: &Near) -> bool {
+        let has = |byte: u8| near.window[usize::from(byte >> 6)] & 1 << (byte & 63) != 0;
         let before = match self.before {
-            Before::Previous(byte) => has(byte),
-            Before::Encoded => has(b';'),
+            Before::Previous(byte) => near.before(byte, self.byte),
+            // A reference ends with `;`.
+            Before::Encoded => near.before(b';', self.byte),
             Before::Line if !mode.indented => has(b'\n') || mode.carriage_return && has(b'\r'),
             Before::EncodedLine if !mode.indented => has(b';'),
+            // A list marker's digits end just before it.
+            Before::Digits | Before::EncodedDigits => (b'0'..=b'9').any(has),
             _ => true,
         };
         before
             && match self.after {
-                After::Set(set) => set.iter().any(|&byte| has(byte)),
+                After::Set(set) => set.iter().any(|&byte| near.after(byte)),
                 _ => true,
             }
     }
@@ -400,10 +492,11 @@ impl Rule {
                 position - 1
             }
             Before::Encoded => encoded_line_ending(value, position)?,
+            // A rule at the start has only that candidate (`find`), and the walk back from a match
+            // there finds none (`restart`). Were another given, it would only escape a space or
+            // tab that the context does not trim, which reads back the same.
             Before::Start => {
-                if position > 0 {
-                    return None;
-                }
+                debug_assert_eq!(position, 0, "a rule at the start is judged only there");
                 position
             }
             Before::Line | Before::Digits | Before::EncodedLine | Before::EncodedDigits => {
@@ -466,16 +559,27 @@ impl Rule {
     }
     /// Matches as a scan from the start finds them, from `from` on, where `from` is a point that no
     /// candidate before it overlaps.
+    #[cfg(test)]
     fn matches_from<'a>(
         &'a self,
         value: Context<'a>,
         from: usize,
         mode: Mode,
     ) -> impl Iterator<Item = (Range<usize>, usize)> + 'a {
+        self.matches_between(value, from..usize::MAX, mode)
+    }
+    /// The matches of the rule whose candidates are in `range`, walking from its start, where a
+    /// match can start, as at the start of the context or after a match.
+    fn matches_between<'a>(
+        &'a self,
+        value: Context<'a>,
+        Range { start: from, end }: Range<usize>,
+        mode: Mode,
+    ) -> impl Iterator<Item = (Range<usize>, usize)> + 'a {
         let mut search = from;
         let mut minimum = from;
         core::iter::from_fn(move || {
-            while let Some(position) = value.find(self.byte, search) {
+            while let Some(position) = self.find(value, search).filter(|&position| position < end) {
                 if let Some(range) = self
                     .at(value, position, mode)
                     .filter(|range| range.start >= minimum)
@@ -519,7 +623,7 @@ impl Rule {
 /// count from the start of `before`, which is the text a construct written before the output
 /// starts with, such as the line ending before a paragraph, and then the output before `input`.
 pub(super) fn collect(
-    [lead, before]: [&str; 2],
+    [lead, before_text]: [&str; 2],
     input: &str,
     after: &str,
     stack: &[ConstructName],
@@ -527,11 +631,11 @@ pub(super) fn collect(
 ) {
     let value = Context([
         lead.as_bytes(),
-        before.as_bytes(),
+        before_text.as_bytes(),
         input.as_bytes(),
         after.as_bytes(),
     ]);
-    let before = lead.len() + before.len();
+    let before = lead.len() + before_text.len();
     let start = before.saturating_sub(1);
     let end = before + input.len();
     let scopes = scopes(stack);
@@ -540,49 +644,63 @@ pub(super) fn collect(
     // there matches nothing, which the set of the bytes there tells without a scan. A match at
     // the byte before the input is not applied, but can take in an input byte that another
     // match would start at, so where no input byte has a rule, nothing is (#304).
-    if !input.bytes().any(has_rules) {
-        return;
-    }
     let mut present = [0u64; 4];
     let add = |set: &mut [u64; 4], byte: u8| set[usize::from(byte >> 6)] |= 1 << (byte & 63);
-    for byte in input
-        .bytes()
-        .chain(value.get(start).filter(|_| start < before))
-    {
+    for byte in input.bytes() {
         add(&mut present, byte);
     }
-    // The bytes next to where a match can start, which a rule that needs a neighbour judges: the
-    // one before `start` and the one at `end`.
-    let mut near = present;
-    for byte in start
-        .checked_sub(1)
-        .and_then(|at| value.get(at))
-        .into_iter()
-        .chain(value.get(end))
-    {
-        add(&mut near, byte);
+    let has_rules = |set: &[u64; 4]| (0..4).any(|word| set[word] & RULE_BYTES[word] != 0);
+    if !has_rules(&present) {
+        return;
     }
-    let has = |byte: u8| near[usize::from(byte >> 6)] & 1 << (byte & 63) != 0;
-    let present_rules = present
-        .iter()
-        .copied()
-        .enumerate()
-        .flat_map(|(word, mut bits)| {
-            core::iter::from_fn(move || {
-                (bits != 0).then(|| {
-                    let bit = bits.trailing_zeros();
-                    bits &= bits - 1;
-                    (word * 64) as u8 + bit as u8
-                })
-            })
-        });
-    for rule in present_rules
-        .flat_map(|byte| {
+    // A match at the byte before the input is not applied, and ends there, so it changes only
+    // which later matches of its rule, at that byte in the input, are taken, which the input's
+    // bytes bring in. Whether it is escaped is judged only before a `_` that starts the input
+    // (`intraword_underscores`), so only then are its rules looked at for its own sake (#304).
+    // The two bytes before the input, the last second.
+    let mut last = lead.bytes().chain(before_text.bytes()).rev();
+    let previous = last.next();
+    let ahead = [last.next().filter(|_| previous.is_some()), previous];
+    let after_first = after.bytes().next();
+    let mut window = present;
+    for byte in ahead.iter().flatten().chain(&after_first) {
+        add(&mut window, *byte);
+    }
+    let near = Near {
+        input: present,
+        window,
+        before: ahead,
+        first: input.bytes().next(),
+        after: after_first,
+    };
+    if let Some(byte) = previous.filter(|_| input.starts_with('_')) {
+        add(&mut present, byte);
+    }
+    for (word, bits) in present.iter().enumerate() {
+        let mut bits = bits & RULE_BYTES[word];
+        while bits != 0 {
+            let byte = (word * 64) as u8 + bits.trailing_zeros() as u8;
+            bits &= bits - 1;
             let (from, to) = RULES_OF[usize::from(byte)];
-            &RULES[usize::from(from)..usize::from(to)]
-        })
-        .filter(|rule| rule.active(scopes) && rule.may_match(mode, has))
-    {
+            for rule in &RULES[usize::from(from)..usize::from(to)] {
+                if rule.active(scopes) && rule.may_match(mode, &near) {
+                    rule.collect(value, start..end, mode, output);
+                }
+            }
+        }
+    }
+}
+
+impl Rule {
+    /// Add the escapes of this rule's matches whose candidates are in `range` to `output`.
+    fn collect(
+        &self,
+        value: Context<'_>,
+        Range { start, end }: Range<usize>,
+        mode: Mode,
+        output: &mut Vec<(usize, EscapeInfos)>,
+    ) {
+        let rule = self;
         // Only input escapes and the immediately preceding escape can affect output.
         // Find the first match from there, then walk on from a point where the matches
         // before it no longer change which neighbours later matches consume.
@@ -600,7 +718,7 @@ pub(super) fn collect(
         };
         let mut at = start;
         let mut first = None;
-        while let Some(position) = value.find(rule.byte, at).filter(|position| *position < end) {
+        while let Some(position) = rule.find(value, at).filter(|position| *position < end) {
             if let Some(range) = rule.at(value, position, mode) {
                 // An email match consumes `<` and one atext byte, never another `<`, so its
                 // matches cannot overlap and need no restart.
@@ -613,11 +731,20 @@ pub(super) fn collect(
             at = position + 1;
         }
         let Some((range, position)) = first else {
-            continue;
+            return;
         };
-        let restart = rule.restart(value, range, position, mode);
-        for (_, position) in rule.matches_from(value, restart, mode) {
-            if position >= start && position < end {
+        let restart = rule.restart(value, range.clone(), position, mode);
+        // Where no candidate before the first match overlaps it, the walk from the restart
+        // accepts it first, so it is taken as it is (#304).
+        let from = if restart == position {
+            output.push((position, flags()));
+            range.end
+        } else {
+            restart
+        };
+        // Matches are found in order, and those from `end` on are not applied.
+        for (_, position) in rule.matches_between(value, from..end, mode) {
+            if position >= start {
                 output.push((position, flags()));
             }
         }
@@ -747,12 +874,23 @@ mod tests {
             "  \t1) a",
         ] {
             let context = Context([b"", b"", value.as_bytes(), b""]);
-            let has = |byte: u8| value.as_bytes().contains(&byte);
+            // The whole value is the input, with nothing around it.
+            let mut bytes = [0u64; 4];
+            for byte in value.bytes() {
+                bytes[usize::from(byte >> 6)] |= 1 << (byte & 63);
+            }
+            let near = Near {
+                input: bytes,
+                window: bytes,
+                before: [None, None],
+                first: value.bytes().next(),
+                after: None,
+            };
             for rule in RULES {
                 for mode in Mode::ALL {
                     if rule.matches(context, mode).next().is_some() {
                         assert!(
-                            rule.may_match(mode, has),
+                            rule.may_match(mode, &near),
                             "{:?} {:?} {:?}",
                             value,
                             char::from(rule.byte),
@@ -768,6 +906,7 @@ mod tests {
     fn rules_of_each_byte_are_found() {
         // The table is built at compile time, so build it again here to check it.
         assert_eq!(rules_of(RULE_LIST), RULES_OF);
+        assert_eq!(rule_bytes(RULE_LIST), RULE_BYTES);
         for byte in 0..=u8::MAX {
             let (from, to) = RULES_OF[usize::from(byte)];
             let expected: Vec<_> = (0..RULE_LIST.len())
@@ -780,6 +919,12 @@ mod tests {
                 byte
             );
             assert_eq!(has_rules(byte), !expected.is_empty(), "{}", byte);
+            assert_eq!(
+                RULE_BYTES[usize::from(byte >> 6)] & 1 << (byte & 63) != 0,
+                !expected.is_empty(),
+                "{}",
+                byte
+            );
         }
     }
 
@@ -865,6 +1010,17 @@ mod tests {
                             .any(|byte| RULES.iter().any(|rule| rule.byte == byte))
                         {
                             expected.clear();
+                        }
+                        // A match at the byte before the input is collected where the input
+                        // holds that byte, whose matches it can change, or starts with `_`,
+                        // which is judged against it.
+                        if let Some(previous) = start.checked_sub(1) {
+                            let byte = value.as_bytes()[previous];
+                            if !value[start..end].bytes().any(|other| other == byte)
+                                && !value[start..end].starts_with('_')
+                            {
+                                expected.retain(|&(position, ..)| position != previous);
+                            }
                         }
                         let mut actual: Vec<_> = actual
                             .into_iter()
