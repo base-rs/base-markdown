@@ -72,7 +72,7 @@ fn footnote() -> Result<(), message::Message> {
             &Options {
                 parse: ParseOptions::gfm(),
                 compile: CompileOptions {
-                    footnote_label_tag_name: Some("h1".into()),
+                    footnote_label_tag_name: Some(base_markdown::HtmlTagName::new("h1").unwrap()),
                     ..CompileOptions::gfm()
                 }
             }

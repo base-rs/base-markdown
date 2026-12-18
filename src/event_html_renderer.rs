@@ -813,6 +813,9 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                     return Err(StreamError::Unbalanced);
                 }
                 match kind {
+                    // A line ending in an image's alternative text, after a hard break or not, is
+                    // a space in the attribute, as in cmark-gfm.
+                    EventKind::SoftBreak(_) if self.images != 0 => self.write(" "),
                     EventKind::Text(value) | EventKind::SoftBreak(value) => self.escaped(
                         value
                             .resolve(self.source)
@@ -922,7 +925,12 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                                 &crate::block_parser::HtmlBlockShape::any_options(),
                             )
                             .is_some_and(|shape| shape.ends_in_empty_line);
-                        if self.options.allow_dangerous_html && self.options.tagfilter {
+                        // SECURITY: An image's alternative text is plain text in an attribute,
+                        // so HTML in it is escaped whatever the HTML options, as in cmark-gfm:
+                        // written as it is, its quote would end the attribute (#483).
+                        if self.images != 0 {
+                            self.escaped(value, true)
+                        } else if self.options.allow_dangerous_html && self.options.tagfilter {
                             crate::util::tagfilter::write_filtered(value, |part| {
                                 self.escaped(part, false)
                             })
@@ -1276,12 +1284,13 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
         }
         self.terminate()?;
         self.write("<section data-footnotes=\"\" class=\"footnotes\"><")?;
+        // A name that `HtmlTagName` checked, which needs no escaping.
         let tag = self
             .options
             .footnote_label_tag_name
-            .as_deref()
-            .unwrap_or("h2");
-        self.escaped(tag, true)?;
+            .as_ref()
+            .map_or("h2", crate::HtmlTagName::as_str);
+        self.write(tag)?;
         self.write(" id=\"footnote-label\" ")?;
         self.write(
             self.options
@@ -1298,7 +1307,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             true,
         )?;
         self.write("</")?;
-        self.escaped(tag, true)?;
+        self.write(tag)?;
         self.write(">")?;
         self.newline()?;
         self.write("<ol>")?;

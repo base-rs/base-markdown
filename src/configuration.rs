@@ -7,6 +7,8 @@
 
 use crate::util::line_ending::LineEnding;
 use alloc::string::String;
+use core::convert::TryFrom;
+use core::str::FromStr;
 
 /// Configuration that describes how to parse from markdown.
 ///
@@ -521,6 +523,9 @@ pub struct CompileOptions {
     ///
     /// Pass `true` for trusted content to get actual HTML elements.
     ///
+    /// HTML in an image's alternative text is escaped either way, as that text is plain text in
+    /// the `alt` attribute, where a line ending is a space, as in cmark-gfm.
+    ///
     /// When using GFM, make sure to also turn off `tagfilter`.
     /// Otherwise, some dangerous HTML is still ignored.
     ///
@@ -754,6 +759,11 @@ pub struct CompileOptions {
     /// > 👉 **Note**: `id="footnote-label"` is always added, because footnote
     /// > calls use it with `aria-describedby` to provide an accessible label.
     ///
+    /// > ⚠️ **Security**: the value is written into the tag as it is, unescaped,
+    /// > so it is trusted input from the integrator: it can add any attribute,
+    /// > such as an event handler, or end the tag. Never take it from document
+    /// > authors, tenants or anyone else whose HTML you would not write as is.
+    ///
     /// ## Examples
     ///
     /// ```
@@ -790,6 +800,13 @@ pub struct CompileOptions {
     /// The default value is `"h2"`.
     /// Change it to match your document structure.
     ///
+    /// An [`HtmlTagName`] holds only a name, so it adds no attributes.
+    ///
+    /// > ⚠️ **Security**: the name is still trusted input from the integrator.
+    /// > Any element passes, including raw text elements such as `script`,
+    /// > `style`, `textarea` and `title`, which change how a browser reads the
+    /// > footnotes after them. Never take it from document authors or tenants.
+    ///
     /// This label is typically hidden visually (assuming a `sr-only` CSS class
     /// is defined that does that), and thus affects screen readers only.
     /// If you do have such a class, but want to show this section to everyone,
@@ -799,7 +816,7 @@ pub struct CompileOptions {
     /// ## Examples
     ///
     /// ```
-    /// use base_markdown::{to_html_with_options, CompileOptions, Options, ParseOptions};
+    /// use base_markdown::{to_html_with_options, CompileOptions, HtmlTagName, Options, ParseOptions};
     ///
     /// // `"h2"` is used by default:
     /// assert_eq!(
@@ -810,14 +827,15 @@ pub struct CompileOptions {
     ///     "<p><sup><a href=\"#user-content-fn-a\" id=\"user-content-fnref-a\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup></p>\n<section data-footnotes=\"\" class=\"footnotes\"><h2 id=\"footnote-label\" class=\"sr-only\">Footnotes</h2>\n<ol>\n<li id=\"user-content-fn-a\">\n<p>b <a href=\"#user-content-fnref-a\" data-footnote-backref=\"\" aria-label=\"Back to content\" class=\"data-footnote-backref\">↩</a></p>\n</li>\n</ol>\n</section>\n"
     /// );
     ///
-    /// // Pass `footnote_label_tag_name` to use something else:
+    /// // Pass `footnote_label_tag_name` to use something else, a name that
+    /// // `HtmlTagName::new` checks:
     /// assert_eq!(
     ///     to_html_with_options(
     ///         "[^a]\n\n[^a]: b",
     ///         &Options {
     ///             parse: ParseOptions::gfm(),
     ///             compile: CompileOptions {
-    ///               footnote_label_tag_name: Some("h1".into()),
+    ///               footnote_label_tag_name: Some(HtmlTagName::new("h1").unwrap()),
     ///               ..CompileOptions::gfm()
     ///             }
     ///         }
@@ -825,7 +843,7 @@ pub struct CompileOptions {
     ///     "<p><sup><a href=\"#user-content-fn-a\" id=\"user-content-fnref-a\" data-footnote-ref=\"\" aria-describedby=\"footnote-label\">1</a></sup></p>\n<section data-footnotes=\"\" class=\"footnotes\"><h1 id=\"footnote-label\" class=\"sr-only\">Footnotes</h1>\n<ol>\n<li id=\"user-content-fn-a\">\n<p>b <a href=\"#user-content-fnref-a\" data-footnote-backref=\"\" aria-label=\"Back to content\" class=\"data-footnote-backref\">↩</a></p>\n</li>\n</ol>\n</section>\n"
     /// );
     /// ```
-    pub footnote_label_tag_name: Option<String>,
+    pub footnote_label_tag_name: Option<HtmlTagName>,
 
     /// Textual label to use for the footnotes section.
     ///
@@ -995,6 +1013,112 @@ impl CompileOptions {
         }
     }
 }
+
+/// An HTML tag name: an ASCII letter, then ASCII letters, digits and hyphens, as
+/// `h2`, `div` or `my-label`.
+///
+/// A name of any other form is refused when the value is made, by
+/// [`HtmlTagName::new`] or when deserializing, so no value of this type can add
+/// attributes to the tag it names or end it: `h2 onclick=x`, `h2/onclick=x`
+/// and `h2>` are refused. Any element passes, so the name is still trusted
+/// input: see [`CompileOptions::footnote_label_tag_name`].
+///
+/// ## Examples
+///
+/// ```
+/// use base_markdown::HtmlTagName;
+///
+/// assert_eq!(HtmlTagName::new("h3").unwrap().as_str(), "h3");
+/// assert!(HtmlTagName::new("h2 onclick=alert(1)").is_err());
+/// ```
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "serde",
+    derive(serde::Serialize, serde::Deserialize),
+    serde(try_from = "String", into = "String")
+)]
+pub struct HtmlTagName(String);
+
+impl HtmlTagName {
+    /// Check that `name` is an HTML tag name, an ASCII letter then ASCII letters, digits
+    /// and hyphens.
+    ///
+    /// # Errors
+    /// Returns [`InvalidHtmlTagName`] for a name of any other form, such as an empty one or
+    /// one holding a space, `/`, `=`, `>` or a quote.
+    pub fn new(name: impl Into<String>) -> Result<Self, InvalidHtmlTagName> {
+        let name = name.into();
+        let mut bytes = name.bytes();
+        let valid = bytes.next().is_some_and(|byte| byte.is_ascii_alphabetic())
+            && bytes.all(|byte| byte.is_ascii_alphanumeric() || byte == b'-');
+        if valid {
+            Ok(Self(name))
+        } else {
+            Err(InvalidHtmlTagName)
+        }
+    }
+
+    /// The name.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl TryFrom<String> for HtmlTagName {
+    type Error = InvalidHtmlTagName;
+
+    fn try_from(name: String) -> Result<Self, Self::Error> {
+        Self::new(name)
+    }
+}
+
+impl TryFrom<&str> for HtmlTagName {
+    type Error = InvalidHtmlTagName;
+
+    fn try_from(name: &str) -> Result<Self, Self::Error> {
+        Self::new(name)
+    }
+}
+
+impl FromStr for HtmlTagName {
+    type Err = InvalidHtmlTagName;
+
+    /// Check that `name` is an HTML tag name, as [`HtmlTagName::new`] does.
+    fn from_str(name: &str) -> Result<Self, Self::Err> {
+        Self::new(name)
+    }
+}
+
+impl AsRef<str> for HtmlTagName {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl core::fmt::Display for HtmlTagName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl From<HtmlTagName> for String {
+    fn from(name: HtmlTagName) -> Self {
+        name.0
+    }
+}
+
+/// The error of [`HtmlTagName::new`] for a name that is not an HTML tag name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidHtmlTagName;
+
+impl core::fmt::Display for InvalidHtmlTagName {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("an HTML tag name is an ASCII letter, then ASCII letters, digits and hyphens")
+    }
+}
+
+impl core::error::Error for InvalidHtmlTagName {}
 
 /// Configuration that describes how to parse from markdown and compile to
 /// HTML.

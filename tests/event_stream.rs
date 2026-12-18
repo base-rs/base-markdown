@@ -133,7 +133,7 @@ fn extended_metadata_and_rendering_options_roundtrip() {
     options.compile.footnote_back_label = Some("Back & return".into());
     options.compile.footnote_label = Some("Notes & more".into());
     options.compile.footnote_label_attributes = Some("class=\"notes\"".into());
-    options.compile.footnote_label_tag_name = Some("h3".into());
+    options.compile.footnote_label_tag_name = Some(base_markdown::HtmlTagName::new("h3").unwrap());
     for source in [
         "---yaml\nx: y\n---\n# Same\n\n# Same\n\nUse ruby:`puts 1`, $x$ and [note][a].\n\n[a]: /path \"title\"\n\n```math\nx^2\n```",
         "# Image ![a *b*](url \"title\") and <b>c</b>\n",
