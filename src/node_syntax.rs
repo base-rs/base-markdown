@@ -332,7 +332,10 @@ fn link_form(source: &str, raw: &str, destination: &Text<'_>) -> Option<NodeSynt
     let form = if raw.starts_with('[') && raw.ends_with(')') && raw.contains("](") {
         LinkForm::Explicit
     } else if let Some(text) = raw.strip_prefix('<').and_then(|raw| raw.strip_suffix('>')) {
-        if !derives(text) {
+        // In a table cell, the parser takes the backslash of each `\|` out of an autolink, as
+        // cmark-gfm takes it out of the cell (#477).
+        let unpiped = text.contains("\\|") && derives(&text.replace("\\|", "|"));
+        if !(derives(text) || unpiped) {
             return None;
         }
         LinkForm::Angle

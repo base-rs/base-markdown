@@ -255,9 +255,11 @@ impl TagKind {
 /// The containers above a node that restrict what can be below them at any depth, besides the
 /// rule for their children that [`TagKind::holds`] decides: a link holds no footnote reference,
 /// as a link's text cannot hold one, a table cell holds no soft or hard break, as it is one line
-/// of its row, nor inline HTML that holds a line ending or a `|` that would end the cell, as the
-/// parser splits a row at each `|` that an even number of backslashes precedes before it reads
-/// inline content, and HTML is written as it is (#257), and a heading that only an ATX heading can be holds no break either, as an ATX
+/// of its row, nor inline HTML that holds a line ending (#257), nor inline HTML or code that holds
+/// a `|` after an odd number of backslashes, as the parser splits a row at each `|` that an even
+/// number of backslashes precedes before it reads inline content, so both are written there with
+/// a backslash before each `|`, which the parser takes out of them in a cell, as cmark-gfm takes
+/// it out of the cell (#477), and a heading that only an ATX heading can be holds no break either, as an ATX
 /// heading is one line: one of level 3 to 6, which a setext heading cannot be. The parser
 /// produces none of these. They are counted so that checking a node takes constant time where
 /// looking through its ancestors would make a deep nest quadratic.
@@ -329,6 +331,7 @@ impl Reach {
                 | EventKind::SoftBreak(_)
                 | EventKind::HardBreak
                 | EventKind::Html { block: false, .. }
+                | EventKind::Code { .. }
         )
     }
 
@@ -344,26 +347,37 @@ impl Reach {
                     EventKind::Html {
                         value,
                         block: false,
-                    } => match (value, source) {
-                        (Text::Source(_), None) => true,
-                        (value, source) => value
-                            .resolve(source.unwrap_or_default())
-                            .map_or(true, cell_html),
-                    },
+                    } => cell_value(value, source, cell_html),
+                    EventKind::Code { value, .. } => cell_value(
+                        value,
+                        source,
+                        crate::block_parser::table::writable_with_pipes,
+                    ),
                     _ => true,
                 })
     }
 }
 
+/// Whether `value` can be in a table cell, as `allowed` says of it, where it can be resolved: a
+/// range of a source that is not known yet is checked once it is.
+fn cell_value(value: &Text<'_>, source: Option<&str>, allowed: impl Fn(&str) -> bool) -> bool {
+    match (value, source) {
+        (Text::Source(_), None) => true,
+        (value, source) => value
+            .resolve(source.unwrap_or_default())
+            .map_or(true, allowed),
+    }
+}
+
 /// Whether inline HTML of `value` can be in a table cell, which ends at the end of its line and
 /// at each `|` that an even number of backslashes precedes, as the parser splits a row before it
-/// reads inline content: `value` holds neither. HTML starts with `<`, so the backslashes before
-/// a `|` in it are its own.
+/// reads inline content: `value` holds no line ending, and no `|` after an odd number of
+/// backslashes, as HTML is written there with a backslash before each `|`, which the parser takes
+/// out of HTML in a cell, as cmark-gfm takes it out of the cell (#477). HTML starts with `<`, so
+/// the backslashes before a `|` in it are its own.
 pub(crate) fn cell_html(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    memchr::memchr(b'\n', bytes).is_none()
-        && !memchr::memchr_iter(b'|', bytes)
-            .any(|at| !crate::block_parser::table::escaped(bytes, at))
+    memchr::memchr(b'\n', value.as_bytes()).is_none()
+        && crate::block_parser::table::writable_with_pipes(value)
 }
 
 impl Reach {}
@@ -774,7 +788,11 @@ pub enum EventKind<'a> {
     /// The value is raw, so it holds no CR, and no LF either, as the parser reads each line ending
     /// in a code span as a space. It may be empty, which is valid but not normalized, as a run of
     /// backticks with nothing between them is not code: normalizing removes it. Any other value can
-    /// be written, as the writer pads one whose edge spaces the parser would strip.
+    /// be written, as the writer pads one whose edge spaces the parser would strip, but in a table
+    /// cell, which holds no code with a `|` after an odd number of backslashes, as code is written
+    /// there with a backslash before each `|`, which the parser takes out of code in a cell, as
+    /// cmark-gfm takes it out of the cell: such code is rejected there with
+    /// [`StreamError::InvalidNesting`] (#477).
     ///
     /// The language is what [`ParseOptions::inline_code_info`][crate::ParseOptions::inline_code_info]
     /// reads before the span: a nonempty ASCII token whose first character is a letter or digit

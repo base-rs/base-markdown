@@ -391,7 +391,7 @@ fn literal_autolinks_next_to_anything_else_are_written_as_autolinks_or_explicitl
         ),
         (
             "| a |\n| - |\n| www.a\\|b |\n",
-            "| a |\n| --- |\n| [www.a](https://www.a)\\|b |\n",
+            "| a |\n| --- |\n| www.a\\|b |\n",
         ),
         // The node after the one next to the link is looked at without the link beside it.
         (

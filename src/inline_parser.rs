@@ -58,6 +58,9 @@ enum Kind {
     EscapedText,
     // The text of an email literal that holds escapes, whose backslashes it leaves out.
     EmailText,
+    // The text of an autolink, `<…>` or literal, in a table cell, that holds `\|`, whose backslash
+    // it leaves out (#477).
+    Unpiped,
     NamedEntity(usize),
     NumericEntity(char),
     Code(usize),
@@ -502,7 +505,7 @@ impl InlineParser {
         let mut saw_email = false;
         let mut unclosed = Unclosed::default();
         while let Some(range) = fragments.next() {
-            let mut autolink_trail = autolink::Trail::default();
+            let mut autolink_trail = autolink::Trail::in_cell(self.table);
             let mut indexed_ticks = false;
             // Where literals end for the next code span with a language, and where that span
             // opens, found for the literals before it; see `next_language`.
@@ -549,7 +552,8 @@ impl InlineParser {
                         self.append(start, at, Kind::Text);
                     }
                     b'<' => {
-                        let Some((end, kind)) = angle(bytes, at, range.end, options, &mut unclosed)
+                        let Some((end, kind)) =
+                            angle(bytes, at, range.end, options, self.table, &mut unclosed)
                         else {
                             if fragments.peek().is_some() {
                                 return false;
@@ -560,7 +564,12 @@ impl InlineParser {
                         };
                         self.append(at, end, kind);
                         if matches!(kind, Kind::AngleLink(_)) {
-                            self.append(at + 1, end - 1, Kind::Text);
+                            let text = if self.table && unpiped(&bytes[at + 1..end - 1]).is_some() {
+                                Kind::Unpiped
+                            } else {
+                                Kind::Text
+                            };
+                            self.append(at + 1, end - 1, text);
                             self.append(end, end, Kind::End(TagKind::Link));
                         }
                         at = end;
@@ -608,7 +617,14 @@ impl InlineParser {
                             // domain, so no earlier literal ends inside the prefix.
                             self.nodes[self.last].end = found.start;
                             self.append(found.start, found.end, Kind::Autolink(found.prefix));
-                            self.append(found.start, found.end, Kind::Text);
+                            let text = if self.table
+                                && unpiped(&bytes[found.start..found.end]).is_some()
+                            {
+                                Kind::Unpiped
+                            } else {
+                                Kind::Text
+                            };
+                            self.append(found.start, found.end, text);
                             self.append(found.end, found.end, Kind::End(TagKind::Link));
                             at = found.end;
                             continue;
@@ -1117,7 +1133,23 @@ impl InlineParser {
         }
     }
 
+    /// The value of `range` of an autolink or inline HTML in a table cell, where it holds `\|`,
+    /// with the backslash of each taken out, as cmark-gfm takes it out of a cell before it reads
+    /// the cell's inline content, or `None` where it is not in a cell or holds none (#477).
+    fn unpiped(&self, source: &str, range: Range<usize>) -> Option<String> {
+        if !self.table {
+            return None;
+        }
+        let bytes = unpiped(&source.as_bytes()[range])?;
+        Some(String::from_utf8(bytes.collect()).expect("only ASCII backslashes are taken out"))
+    }
+
     fn html_text(&self, source: &str, range: Range<usize>) -> Text<'static> {
+        // In a cell, which holds no line ending, HTML reads `\\|` as `|`, as cmark-gfm takes the
+        // backslash out of the cell before it reads HTML in it (#477).
+        if let Some(value) = self.unpiped(source, range.clone()) {
+            return Text::from(value);
+        }
         match decode_unpadded(source, range, false) {
             Text::Source(range) => self.text(source, range),
             value => value,
@@ -1253,6 +1285,9 @@ impl InlineParser {
                                 "{prefix}{}",
                                 decoded.resolve(source).expect("decoded text is valid")
                             ))
+                        } else if let Some(value) = self.unpiped(source, node.start..node.end) {
+                            // In a cell, `\\|` is read as `|` (#477).
+                            Text::from(alloc::format!("{prefix}{value}"))
                         } else if prefix.is_empty() {
                             self.text(source, node.start..node.end)
                         } else {
@@ -1266,16 +1301,21 @@ impl InlineParser {
                     block: false,
                 },
                 Kind::AngleLink(email) => EventKind::Start(Tag::Link(Target::Resource {
-                    destination: if email {
-                        Text::from(alloc::format!(
+                    destination: match self.unpiped(source, node.start + 1..node.end - 1) {
+                        Some(value) if email => Text::from(alloc::format!("mailto:{value}")),
+                        Some(value) => Text::from(value),
+                        None if email => Text::from(alloc::format!(
                             "mailto:{}",
                             &source[node.start + 1..node.end - 1]
-                        ))
-                    } else {
-                        self.text(source, node.start + 1..node.end - 1)
+                        )),
+                        None => self.text(source, node.start + 1..node.end - 1),
                     },
                     title: None,
                 })),
+                Kind::Unpiped => EventKind::Text(Text::from(
+                    self.unpiped(source, node.start..node.end)
+                        .expect("unpiped text holds `\\|`"),
+                )),
                 Kind::Code(_) | Kind::CodeInfo(_) => {
                     let (count, start, language) = match node.kind {
                         Kind::CodeInfo(index) => {
@@ -1543,15 +1583,55 @@ fn angle(
     start: usize,
     limit: usize,
     options: &crate::ParseOptions,
+    table: bool,
     unclosed: &mut Unclosed,
 ) -> Option<(usize, Kind)> {
-    if let Some((length, email)) =
-        crate::util::autolink::recognize(bytes[start + 1..limit].iter().copied())
-    {
+    let inside = &bytes[start + 1..limit];
+    // In a table cell, an autolink is read as cmark-gfm reads it, from the cell's content with the
+    // backslash of each `\|` taken out, so `<a\|b@c.d>` there is an email (#477). The bytes are
+    // taken out as they are read, as the rest of the cell may be long and hold many a `<`.
+    let found = if table {
+        crate::util::autolink::recognize(unpiped_bytes(inside))
+            .map(|(length, email)| (piped_length(inside, length), email))
+    } else {
+        crate::util::autolink::recognize(inside.iter().copied())
+    };
+    if let Some((length, email)) = found {
         return Some((start + 1 + length, Kind::AngleLink(email)));
     }
     let end = unclosed.scan(bytes, start, limit, options.html_tag_namespaces)?;
     Some((end, Kind::Html))
+}
+
+/// [`unpiped_bytes`] of `bytes`, or `None` where `bytes` hold no `\|`.
+fn unpiped(bytes: &[u8]) -> Option<impl Iterator<Item = u8> + Clone + '_> {
+    memchr::memmem::find(bytes, b"\\|")?;
+    Some(unpiped_bytes(bytes))
+}
+
+/// The bytes of `bytes` with the backslash of each `\|` taken out, as cmark-gfm takes it out of a
+/// table cell before it reads the cell's inline content, whatever is before it (#209, #477), each
+/// read as it is taken.
+fn unpiped_bytes(bytes: &[u8]) -> impl Iterator<Item = u8> + Clone + '_ {
+    bytes
+        .iter()
+        .enumerate()
+        .filter(move |&(at, &byte)| !(byte == b'\\' && bytes.get(at + 1) == Some(&b'|')))
+        .map(|(_, &byte)| byte)
+}
+
+/// How many bytes of `bytes` the first `length` bytes of `unpiped(bytes)` come from, which end
+/// at a byte that is not a backslash taken out.
+fn piped_length(bytes: &[u8], length: usize) -> usize {
+    let mut taken = 0;
+    let mut at = 0;
+    while taken < length {
+        if !(bytes[at] == b'\\' && bytes.get(at + 1) == Some(&b'|')) {
+            taken += 1;
+        }
+        at += 1;
+    }
+    at
 }
 
 /// Whether a paragraph whose inline fragments are `fragments`, and whose first byte is `[`,

@@ -3079,10 +3079,11 @@ fn backslashes_end_literal_autolinks() {
         assert_eq!(canonical(&reparsed), canonical(&tree), "{input:?}");
         assert_eq!(to_markdown(&reparsed).unwrap(), first, "{input:?}");
     }
-    // In a table cell, `\|` is an escaped pipe after the link rather than part of it.
+    // In a table cell, `\|` is a `|` in the link, as cmark-gfm takes the backslash out of the cell
+    // before it reads it (#477).
     assert_eq!(
         to_html_with_options("| a |\n| - |\n| www.a\\|b |\n", &Options::gfm()),
-        "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://www.a\">www.a</a>|b</td>\n</tr>\n</tbody>\n</table>\n"
+        "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><a href=\"https://www.a%7Cb\">www.a|b</a></td>\n</tr>\n</tbody>\n</table>\n"
     );
     // An escaped `@` is no email's, though GitHub links `a@b.c` here, so that an address can be
     // written as text. Text is literal, so the serializer escapes the `@` again.

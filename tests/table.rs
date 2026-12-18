@@ -2832,6 +2832,341 @@ fn labels_in_cells_read_escaped_pipes_as_pipes() {
 }
 
 #[test]
+fn autolinks_and_html_in_cells_read_escaped_pipes_as_pipes() {
+    // cmark-gfm takes the backslash before each pipe out of a cell before reading it, so in a
+    // cell `\|` is a pipe in an autolink, `<…>` or literal, and in inline HTML, as it is in code
+    // and labels (#209). Each is written with its pipes escaped again, so normalizing keeps an
+    // autolink that holds one in link text (#477). The HTML is cmark-gfm's, but for the `www.`
+    // literal, which links to `https://` (see `Options::gfm`). A literal next to punctuation is
+    // written as `<…>`, as it is anywhere.
+    let options = Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            ..CompileOptions::gfm()
+        },
+        ..Options::gfm()
+    };
+    let row = |cell: &str| {
+        format!("<table>\n<thead>\n<tr>\n<th>h</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>{cell}</td>\n</tr>\n</tbody>\n</table>\n")
+    };
+    let html = |document: &Document<String>| {
+        let mut output = String::new();
+        base_markdown::render_events(
+            document.source(),
+            document.events(),
+            &options.compile,
+            &mut output,
+        )
+        .unwrap();
+        output
+    };
+    for (cell, expected, written) in [
+        (
+            "<http://a.b/\\|>",
+            "<a href=\"http://a.b/%7C\">http://a.b/|</a>",
+            None,
+        ),
+        (
+            "a <http://a.b/\\|c> d",
+            "a <a href=\"http://a.b/%7Cc\">http://a.b/|c</a> d",
+            None,
+        ),
+        (
+            "<a\\|b@c.d>",
+            "<a href=\"mailto:a%7Cb@c.d\">a|b@c.d</a>",
+            None,
+        ),
+        (
+            "[<http://a.b/\\|>](m)",
+            "<a href=\"m\"><a href=\"http://a.b/%7C\">http://a.b/|</a></a>",
+            None,
+        ),
+        (
+            "[<a\\|b@c.d>](m)",
+            "<a href=\"m\"><a href=\"mailto:a%7Cb@c.d\">a|b@c.d</a></a>",
+            None,
+        ),
+        (
+            "![<http://a.b/\\|>](m)",
+            "<img src=\"m\" alt=\"http://a.b/|\" />",
+            None,
+        ),
+        (
+            "<http://a.b/\\|\\|>",
+            "<a href=\"http://a.b/%7C%7C\">http://a.b/||</a>",
+            None,
+        ),
+        ("<b title=\"\\|\">x</b>", "<b title=\"|\">x</b>", None),
+        (
+            "[<b title=\"\\|\">x</b>](m)",
+            "<a href=\"m\"><b title=\"|\">x</b></a>",
+            None,
+        ),
+        ("<!-- \\| -->", "<!-- | -->", None),
+        (
+            "http://a.b/c\\|d",
+            "<a href=\"http://a.b/c%7Cd\">http://a.b/c|d</a>",
+            None,
+        ),
+        (
+            "http://a\\|b.c/d",
+            "<a href=\"http://a%7Cb.c/d\">http://a|b.c/d</a>",
+            None,
+        ),
+        (
+            "http://a.b/(c\\|d)",
+            "<a href=\"http://a.b/(c%7Cd)\">http://a.b/(c|d)</a>",
+            None,
+        ),
+        (
+            "http://a.b/c.\\|",
+            "<a href=\"http://a.b/c.%7C\">http://a.b/c.|</a>",
+            None,
+        ),
+        (
+            "http://a.b/c\\|.",
+            "<a href=\"http://a.b/c%7C\">http://a.b/c|</a>.",
+            Some("<http://a.b/c\\|>."),
+        ),
+        (
+            "*http://a.b/c\\|*",
+            "<em><a href=\"http://a.b/c%7C\">http://a.b/c|</a></em>",
+            Some("*<http://a.b/c\\|>*"),
+        ),
+        (
+            "www.a.b/\\|c",
+            "<a href=\"https://www.a.b/%7Cc\">www.a.b/|c</a>",
+            None,
+        ),
+        // An email ends at a pipe, escaped or not, and none starts at one.
+        (
+            "a@b.c\\|d",
+            "<a href=\"mailto:a@b.c\">a@b.c</a>|d",
+            Some("<a@b.c>\\|d"),
+        ),
+        (
+            "x\\|http://a.b",
+            "x|<a href=\"http://a.b\">http://a.b</a>",
+            Some("x\\|<http://a.b>"),
+        ),
+    ] {
+        let source = format!("| h |\n| - |\n| {cell} |\n");
+        let rendered = to_html_with_options(&source, &options);
+        assert_eq!(rendered, row(expected), "{:?}", source);
+        let mut document = Document::parse(source.clone(), &options.parse).unwrap();
+        document.normalize();
+        assert!(document.is_normalized(), "{:?}", source);
+        assert_eq!(html(&document), rendered, "{:?}", source);
+        let markdown = to_markdown(&document).unwrap();
+        assert_eq!(
+            markdown,
+            format!("| h |\n| --- |\n| {} |\n", written.unwrap_or(cell)),
+            "{:?}",
+            source
+        );
+        assert_eq!(to_html_with_options(&markdown, &options), rendered);
+    }
+    // Outside a table, the escape stays, and a backslash ends a literal, where GitHub links
+    // through it (see `Options::gfm`).
+    assert_eq!(
+        to_html_with_options("<http://a.b/\\|> <b title=\"\\|\"> http://a.b/c\\|d\n", &options),
+        "<p><a href=\"http://a.b/%5C%7C\">http://a.b/\\|</a> <b title=\"\\|\"> <a href=\"http://a.b/c\">http://a.b/c</a>|d</p>\n"
+    );
+}
+
+#[test]
+fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
+    use base_markdown::stream::{EventKind, Tag, Target, Text as Value};
+    // In a cell, the parser reads `\|` as `|` in an autolink, so text with a `<` before a local
+    // part that holds a `|` and an address would read back as an email were its `<` not escaped.
+    // A local part that starts with a letter has its `<` escaped anyway, as it could start HTML,
+    // but one that starts with other characters has it escaped only before an email (#477).
+    let cell_of = |document: &Document<String>| {
+        document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::TableCell)
+                )
+            })
+            .last()
+            .unwrap()
+    };
+    for (value, written) in [
+        ("<&|@b>", "\\<&\\|@b>"),
+        ("<-|@b>", "\\<-\\|@b>"),
+        ("<.|.@b>", "\\<.\\|.@b>"),
+        ("<9|b@c>", "\\<9\\|b@c>"),
+        ("<|@b.c>", "\\<\\|@b.c>"),
+    ] {
+        for link in [false, true] {
+            let mut document =
+                Document::parse("| h |\n| - |\n| x |\n".to_owned(), &ParseOptions::gfm()).unwrap();
+            let cell = cell_of(&document);
+            let old = document.children(cell).next().unwrap();
+            document.detach(old).unwrap();
+            let parent = if link {
+                document
+                    .append_child(
+                        cell,
+                        EventKind::Start(Tag::Link(Target::Resource {
+                            destination: Value::Literal("m"),
+                            title: None,
+                        })),
+                    )
+                    .unwrap()
+            } else {
+                cell
+            };
+            document
+                .append_child(parent, EventKind::Text(Value::from(value.to_owned())))
+                .unwrap();
+            let expected = if link {
+                format!("| h |\n| --- |\n| [{written}](m) |\n")
+            } else {
+                format!("| h |\n| --- |\n| {written} |\n")
+            };
+            assert_eq!(to_markdown(&document).unwrap(), expected, "{:?}", value);
+            assert!(
+                matches!(
+                    round_trip(document, &MarkdownOptions::default(), true),
+                    Outcome::Pass
+                ),
+                "{:?}",
+                value
+            );
+        }
+    }
+    // Such text parsed from escapes and character references is written so too.
+    for source in [
+        "| <\\|\\@c> |\n|-|\n",
+        "| <\\|&amp;@b> |\n|-|\n",
+        "| <&amp;\\|@c> |\n|-|\n",
+    ] {
+        let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
+    // A reference's label is written as it is, so its `<` is not escaped, and in a cell
+    // `<mailto:a\|b@c?` in one is an address whose query runs on past the `]` to a `>` after it.
+    // Code that holds one is padded there, so the space after its backticks ends the address,
+    // and the parser strips the padding; in a paragraph, `<mailto:a@c?` runs on so too.
+    for (source, written) in [
+        (
+            "| h |\n| - |\n| [<mailto:a\\|b@c?] |\n\n[<mailto:a|b@c?]: /u\n",
+            "| [<mailto:a\\|b@c?]` > ` |",
+        ),
+        (
+            "[<mailto:a@c?]\n\n[<mailto:a@c?]: /u\n",
+            "[<mailto:a@c?]` > `",
+        ),
+    ] {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+        let parent = document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::TableCell | Tag::Paragraph)
+                )
+            })
+            .last()
+            .unwrap();
+        document
+            .append_child(
+                parent,
+                EventKind::Code {
+                    value: Value::Literal(">"),
+                    language: None,
+                },
+            )
+            .unwrap();
+        let markdown = to_markdown(&document).unwrap();
+        assert!(
+            markdown.lines().any(|line| line == written),
+            "{:?}",
+            markdown
+        );
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), true),
+                Outcome::Pass
+            ),
+            "{:?}",
+            markdown
+        );
+    }
+    // A parsed document whose source is that spelling is written so too.
+    let document = Document::parse(
+        "| h |\n| - |\n| [<mailto:a\\|b@c?]` > ` |\n\n[<mailto:a|b@c?]: /u\n".to_owned(),
+        &ParseOptions::gfm(),
+    )
+    .unwrap();
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), false),
+        Outcome::Pass
+    ));
+}
+
+#[test]
+fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
+    use base_markdown::stream::{EventKind, StreamError, Tag, Text as Value};
+    // Code is written in a cell with a backslash before each pipe, which the parser takes out of
+    // code there, so a pipe after an odd number of backslashes, which reads back as an escaped
+    // pipe or ends the cell, has no spelling there, and an edit is refused (#477).
+    let source = "| h |\n| - |\n| a |\n";
+    let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+    let cell = document
+        .descendants(document.root())
+        .filter(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::TableCell)
+            )
+        })
+        .last()
+        .unwrap();
+    let code = |value: &'static str| EventKind::Code {
+        value: Value::Literal(value),
+        language: None,
+    };
+    for value in ["a\\|b", "a\\\\\\|b"] {
+        let mut edited = document.clone();
+        assert!(
+            matches!(
+                edited.append_child(cell, code(value)),
+                Err(StreamError::InvalidNesting)
+            ),
+            "{:?}",
+            value
+        );
+    }
+    for (value, written) in [("a|b", "`a\\|b`"), ("a\\\\|b", "`a\\\\\\|b`")] {
+        let mut edited = document.clone();
+        edited.append_child(cell, code(value)).unwrap();
+        let markdown = to_markdown(&edited).unwrap();
+        assert_eq!(markdown, format!("| h |\n| --- |\n| a{written} |\n"));
+        let read = Document::parse(markdown.clone(), &ParseOptions::gfm()).unwrap();
+        assert!(
+            read.descendants(read.root()).any(|id| matches!(
+                &read.node(id).unwrap().kind,
+                EventKind::Code { value: read_value, .. }
+                    if read_value.resolve(read.source()).ok() == Some(value)
+            )),
+            "{:?}",
+            markdown
+        );
+    }
+}
+
+#[test]
 fn cell_shortcuts_whose_label_holds_an_escaped_pipe_are_refused() {
     use base_markdown::stream::{EventKind, Reference, Tag, Target, Text as Value};
     // A cell's `\|` is a pipe in a label, so a shortcut reference whose label holds `\|`, which
@@ -2965,6 +3300,29 @@ fn a_cell_that_starts_with_a_line_tabulation_after_another_has_no_spelling() {
     document.set_text(cell, "\u{b}b").unwrap();
     let error = to_markdown(&document).unwrap_err();
     assert_eq!(error.rule_id, "unwritable-node");
+}
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn escaped_pipes_in_cells_after_many_autolink_starts_are_linear() {
+    // Each `<` in a cell is read with the backslash of each `\|` after it taken out as far as an
+    // autolink could run, not to the end of the cell (#477). A search of the rest of the cell for
+    // `\|` is fast, so only a long run of `<` shows it.
+    for (unit, size) in [
+        ("<", 1 << 14),
+        ("<a\\|", 1 << 11),
+        ("<a:\\|", 1 << 11),
+        ("http://a\\|", 1 << 11),
+        ("www.a\\|<b c=\"\\|\">", 1 << 11),
+    ] {
+        assert_linear(unit, size, |size| {
+            let source = format!("| h |\n| - |\n| {} \\| |\n", unit.repeat(size));
+            timed(|| {
+                let document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
+                to_markdown(&document).unwrap();
+            })
+        });
+    }
 }
 
 #[test]

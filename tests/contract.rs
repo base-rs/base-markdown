@@ -5000,11 +5000,12 @@ fn gap_issue_231() {
     assert_eq!(html(&document), "<pre><code>c\n</code></pre>");
 }
 
-/// A table cell holds no inline HTML with a line ending or a `|` that would end the cell, as the
-/// parser splits a row at each `|` that an even number of backslashes precedes before it reads
-/// inline content, and HTML is written as it is, so it would read back as more cells or rows.
-/// Every path that adds a node rejects it there, and an escaped `|`, which reads back as the HTML
-/// it is in, stays (#257).
+/// A table cell holds no inline HTML with a line ending, which would read back as more rows
+/// (#257), or a `|` after an odd number of backslashes: the parser splits a row at each `|` that
+/// an even number of backslashes precedes before it reads inline content, so HTML is written in a
+/// cell with a backslash before each `|`, which the parser takes out of HTML there, as cmark-gfm
+/// takes it out of the cell (#477), and no spelling reads back as a `|` after an odd number.
+/// Every path that adds a node rejects such HTML there, and any other `|` stays.
 #[test]
 fn a_table_cell_holds_no_inline_html_that_would_end_it() {
     let html = |value: &'static str| EventKind::Html {
@@ -5028,7 +5029,7 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
         .children(cell)
         .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
         .unwrap();
-    for value in ["<a b=\"|\">", "<a\nb>", "<a b=\"\\\\|\">"] {
+    for value in ["<a b=\"\\|\">", "<a\nb>", "<a b=\"\\\\\\|\">"] {
         let mut edited = document.clone();
         assert!(
             matches!(
@@ -5052,28 +5053,37 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
         let p = paragraph.children(paragraph.root()).next().unwrap();
         paragraph.append_child(p, html(value)).unwrap();
     }
-    // An escaped `|` stays, and reads back as the HTML it is in.
-    let mut edited = document.clone();
-    edited.set_kind(existing, html("<a b=\"\\|\">")).unwrap();
-    let written = base_markdown::to_markdown(&edited).unwrap();
-    let read = Document::parse(written.clone(), &options).unwrap();
-    assert!(
-        read.descendants(read.root()).any(|id| matches!(
-            &read.node(id).unwrap().kind,
-            EventKind::Html { value, block: false }
-                if value.resolve(read.source()).ok() == Some("<a b=\"\\|\">")
-        )),
-        "{:?}",
-        written
-    );
+    // Any other `|` stays, and reads back as the HTML it is in.
+    for (value, expected) in [
+        ("<a b=\"|\">", "| h |\n| --- |\n| a <a b=\"\\|\"> c |\n"),
+        (
+            "<a b=\"\\\\|\">",
+            "| h |\n| --- |\n| a <a b=\"\\\\\\|\"> c |\n",
+        ),
+    ] {
+        let mut edited = document.clone();
+        edited.set_kind(existing, html(value)).unwrap();
+        let written = base_markdown::to_markdown(&edited).unwrap();
+        assert_eq!(written, expected);
+        let read = Document::parse(written.clone(), &options).unwrap();
+        assert!(
+            read.descendants(read.root()).any(|id| matches!(
+                &read.node(id).unwrap().kind,
+                EventKind::Html { value: read_value, block: false }
+                    if read_value.resolve(read.source()).ok() == Some(value)
+            )),
+            "{:?}",
+            written
+        );
+    }
     // A stream with such HTML in a cell is rejected when built, whether its value is a literal or
     // a range of the source, and when rendered.
-    let built_source = "| h |\n| - |\n| <a b=\"|\"> |\n";
+    let built_source = "| h |\n| - |\n| <a b=\"\\|\"> |\n";
     let parsed = Document::parse(source.to_owned(), &options).unwrap();
     let mut events: Vec<Event<'_>> = parsed.events().map(Result::unwrap).collect();
     for event in &mut events {
         if matches!(event.kind, EventKind::Html { .. }) {
-            event.kind = html("<a b=\"|\">");
+            event.kind = html("<a b=\"\\|\">");
         }
     }
     let mut builder = base_markdown::AstBuilder::with_options(options.clone());
@@ -5085,12 +5095,12 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
     for event in &mut ranged {
         if matches!(event.kind, EventKind::Html { .. }) {
             event.kind = EventKind::Html {
-                value: Text::Source(14..23),
+                value: Text::Source(14..24),
                 block: false,
             };
         }
     }
-    assert_eq!(&built_source[14..23], "<a b=\"|\">");
+    assert_eq!(&built_source[14..24], "<a b=\"\\|\">");
     let mut builder = base_markdown::AstBuilder::with_options(options.clone());
     let built = builder
         .consume(&mut ranged.into_iter().map(Ok), usize::MAX)

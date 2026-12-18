@@ -55,7 +55,6 @@ pub fn written_link<'a, S: AsRef<str>>(
                 && reads_back_bare(text, destination, www_start)
                 && !state.stack.contains(&ConstructName::Label)
                 && !state.stack.contains(&ConstructName::ImageLabel)
-                && !(text.contains('|') && state.stack.contains(&ConstructName::TableCell))
         })
     };
     let bare = || {
@@ -447,9 +446,12 @@ fn auto_link_text<'a, S: AsRef<str>>(
         return None;
     }
     let text = link_text(document, id)?;
-    // GFM splits table cells at `|` before parsing autolinks, so a pipe in a cell keeps the resource form.
+    // GFM splits table cells at `|` before parsing autolinks, so in a cell each `|` is written
+    // escaped, and the parser takes the backslash out again, as cmark-gfm does; a `|` after an odd
+    // number of backslashes cannot be written so, and keeps the resource form (#477).
     (angle_reads_back(text, destination)
-        && !(text.contains('|') && state.stack.contains(&ConstructName::TableCell)))
+        && (!state.stack.contains(&ConstructName::TableCell)
+            || crate::block_parser::table::writable_with_pipes(text)))
     .then_some(text)
 }
 
