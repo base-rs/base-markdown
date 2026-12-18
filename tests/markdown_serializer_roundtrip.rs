@@ -521,8 +521,9 @@ fn text_angle_brackets_escape_only_before_email_autolinks() {
         ..ParseOptions::default()
     };
     // Inputs and their CommonMark serialization, where one is fixed. Every input must keep its tree and serialize stably in each mode.
-    // Only the rest of the same text node is scanned, so an email the parser splits across text
-    // nodes, such as `<#\@b.c>`, `\<&@a.b>` or, with GFM, `\<#@a.b>`, is written unescaped, as on main.
+    // An email that the parser splits across text nodes, as at an escape or a character
+    // reference, is escaped as one in a single node is, as what is written after a text node is
+    // judged with it (#485).
     for (input, expected) in [
         // The `@` is escaped, since the email is a literal autolink with GFM, and that keeps the
         // email autolink from forming too.
@@ -541,6 +542,9 @@ fn text_angle_brackets_escape_only_before_email_autolinks() {
         ("<&amp;#|\\@b-c.d>\n", Some("<\\&#|@b-c.d>\n")),
         ("# <#\\:\n", Some("# <#:\n")),
         ("\\<1@b.c\n", Some("<1\\@b.c\n")),
+        ("<#\\@b.c>\n", Some("\\<#@b.c>\n")),
+        ("\\<&amp;@a.b>\n", Some("\\<&@a.b>\n")),
+        ("\\<#@a.b>\n", Some("\\<#@a.b>\n")),
     ] {
         for options in [
             ParseOptions::commonmark(),
@@ -601,7 +605,8 @@ fn document(doc: Vec<&str>) -> String {
 
 #[test]
 fn text_angle_brackets_ignore_following_nodes() {
-    // Emphasis or code after `<` is another node, so it never makes the `<` an email autolink.
+    // In link text, an email that emphasis or code after `<` goes on with ends at the `]`, which
+    // no email holds, so the `<` is written as it is.
     for (input, expected) in [
         ("[http://a<*b*](u)\n", "[http://a<*b*](u)\n"),
         ("[http://a<1`c`](u)\n", "[http://a<1`c`](u)\n"),
@@ -626,6 +631,103 @@ fn text_angle_brackets_ignore_following_nodes() {
             assert_eq!(canonical(&reparsed), canonical(&tree), "{:?}", input);
             assert_eq!(to(&reparsed).unwrap(), first, "{:?}", input);
         }
+    }
+}
+
+/// A `<` that text writes as it is, where what is written after the text, such as code,
+/// attention, a character reference or more text, completes an email autolink from it, is
+/// escaped: an email's local part holds `` ` ``, `*`, `~` and `&`, so ``<`@c>`` reads back as
+/// an autolink (#485). Where what follows ends the email first, as a space, a line ending, HTML,
+/// a link or the `]` of link text do, or nothing completes it, the `<` is written as it is.
+#[test]
+fn text_angle_brackets_escape_before_emails_that_later_siblings_complete() {
+    for (input, expected) in [
+        ("\\<`@c>`\n", "\\<`@c>`\n"),
+        ("\\<3`x`@b.c>\n", "\\<3`x`@b.c>\n"),
+        ("\\<3*x*@b.c>\n", "\\<3*x*@b.c>\n"),
+        ("\\<3**x**@b.c>\n", "\\<3**x**@b.c>\n"),
+        ("\\<3&amp;`x`@b.c>\n", "\\<3&`x`@b.c>\n"),
+        ("\\<1`a``b`@c.d>\n", "\\<1`a``b`@c.d>\n"),
+        ("# \\<3`x`@b.c>\n", "# \\<3`x`@b.c>\n"),
+        (
+            "[^1]\n\n[^1]: \\<3`x`@b.c>\n",
+            "[^1]\n\n[^1]: \\<3`x`@b.c>\n",
+        ),
+        ("![\\<3`x`@b.c>](u)\n", "![\\<3`x`@b.c>](u)\n"),
+        (
+            "| a |\n| - |\n| \\<3`x`@b.c> |\n",
+            "| a |\n| --- |\n| \\<3`x`@b.c> |\n",
+        ),
+        // In a table cell, `\|` is a `|` in the email (#477).
+        (
+            "| a |\n| - |\n| \\<3\\|`x`@b.c> |\n",
+            "| a |\n| --- |\n| \\<3\\|`x`@b.c> |\n",
+        ),
+        (
+            "| a |\n| - |\n| \\<3`x`\\|@b.c> |\n",
+            "| a |\n| --- |\n| \\<3`x`\\|@b.c> |\n",
+        ),
+        // What ends the email first leaves the `<` as it is.
+        ("[\\<3`x`@b.c](u)>\n", "[<3`x`@b.c](u)>\n"),
+        ("\\<3`x` @b.c>\n", "<3`x` @b.c>\n"),
+        ("\\<3` x`@b.c>\n", "<3` x`@b.c>\n"),
+        ("\\<3`x`\n@b.c>\n", "<3`x`\n@b.c>\n"),
+        ("\\<3`x`<b>@b.c>\n", "<3`x`<b>@b.c>\n"),
+        ("\\<3`x`[l](u)@b.c>\n", "<3`x`[l](u)@b.c>\n"),
+        ("\\<3`x`@b.c\n", "<3`x`@b.c\n"),
+        ("\\<1`a` `b`@c.d>\n", "<1`a` `b`@c.d>\n"),
+        // The offsets that the block is judged by after it are moved with the escape: of a label
+        // that leaves a backtick run open, and of the `:` after a reference that starts it.
+        (
+            "\\<3`x`@b.c> [a`b] ``c``\n\n[a`b]: u\n",
+            "\\<3`x`@b.c> [a`b] ``c``\n\n[a`b]: u\n",
+        ),
+        (
+            "[r]\\: \\<3`x`@b.c>\n\n[r]: u\n",
+            "[r]\\: \\<3`x`@b.c>\n\n[r]: u\n",
+        ),
+        // The escape before the `:` after a footnote call that starts the paragraph, which is
+        // written after the text that holds the `<`, moves it.
+        (
+            "[^1]\\: \\<3`x`@b.c>\n\n[^1]: n\n",
+            "[^1]\\: \\<3`x`@b.c>\n\n[^1]: n\n",
+        ),
+    ] {
+        for options in [
+            ParseOptions::default(),
+            ParseOptions::gfm(),
+            ParseOptions::commonmark(),
+        ] {
+            let tree = Document::parse(input, &options).unwrap();
+            let first = to(&tree).unwrap();
+            // `commonmark()` reads no footnotes or tables, which are text there.
+            if options.footnote || !(input.contains("[^") || input.starts_with('|')) {
+                assert_eq!(first, expected, "{:?}", input);
+            }
+            let reparsed = Document::parse(&first, &options).unwrap();
+            assert_eq!(semantics(&reparsed), semantics(&tree), "{:?}", input);
+            assert_eq!(to(&reparsed).unwrap(), first, "{:?}", input);
+            // Normalized, as its texts are joined.
+            let mut normalized = tree.clone();
+            normalized.normalize();
+            let written = to(&normalized).unwrap();
+            let mut reparsed = Document::parse(written.as_str(), &options).unwrap();
+            reparsed.normalize();
+            assert_eq!(semantics(&reparsed), semantics(&normalized), "{:?}", input);
+        }
+    }
+    // Strikethrough too, where it is parsed, and where it is not, its tildes are escaped, which
+    // ends the email.
+    for (options, expected) in [
+        (ParseOptions::default(), "\\<3~~x~~@b.c>\n"),
+        (ParseOptions::gfm(), "\\<3~~x~~@b.c>\n"),
+        (ParseOptions::commonmark(), "<3\\~\\~x\\~\\~@b.c>\n"),
+    ] {
+        let tree = Document::parse("\\<3~~x~~@b.c>\n", &options).unwrap();
+        let first = to(&tree).unwrap();
+        assert_eq!(first, expected);
+        let reparsed = Document::parse(&first, &options).unwrap();
+        assert_eq!(semantics(&reparsed), semantics(&tree));
     }
 }
 
@@ -665,7 +767,7 @@ fn text_angle_brackets_before_inline_code_stay_stable_with_gfm() {
 }
 
 #[test]
-fn text_angle_brackets_scan_only_their_own_text() {
+fn text_angle_brackets_judge_emails_in_one_text_node() {
     use support::fixture::{to_markdown, Node, Paragraph, Text};
     // Parsed text usually ends at an unescaped `<`, so these shapes come from hand-built trees.
     for (value, expected) in [

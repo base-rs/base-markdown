@@ -1213,7 +1213,7 @@ impl State<'_> {
             padding,
             blank: blank_start,
         } = plan;
-        self.output.insert_str(prefix_start, &" ".repeat(spaces));
+        self.splice(prefix_start..prefix_start, &" ".repeat(spaces));
         let prefix_size = spaces + marker;
         let size = prefix_size + padding;
         self.frames.push(plan.frame(position, marker));

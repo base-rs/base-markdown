@@ -17,17 +17,6 @@ pub fn write_literal(output: &mut String, character: char, backslash: bool) {
     }
 }
 
-/// Escape the character at `position` in place.
-pub fn escape_at(output: &mut String, position: usize) {
-    let character = output[position..]
-        .chars()
-        .next()
-        .expect("an escaped position is a character boundary");
-    let mut written = String::new();
-    write_literal(&mut written, character, true);
-    output.replace_range(position..position + character.len_utf8(), &written);
-}
-
 /// Whether `text` ends in an odd number of backslashes.
 pub fn escapes_next(text: &str) -> bool {
     text.bytes().rev().take_while(|&byte| byte == b'\\').count() % 2 == 1
