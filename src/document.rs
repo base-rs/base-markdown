@@ -4805,7 +4805,7 @@ impl<S: AsRef<str>> Document<S> {
                 continue;
             }
             if let Some(last) = last.filter(|_| touched && parsed && !after_copy) {
-                let wanted = self.parted(last, id);
+                let wanted = self.parted(last);
                 self.settle(parent, settled, from, wanted);
             }
             last_moved = change & MOVED != 0;
@@ -5027,17 +5027,14 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Whether the parser puts a separator between the blocks `previous` and `next`: after every
+    // Whether the parser puts a separator after the block `previous`, before another: after every
     // block but a definition, a footnote definition, an item and a tight paragraph, and after a
-    // list unless a definition follows.
-    fn parted(&self, previous: NodeId, next: NodeId) -> bool {
+    // list too where a definition follows, as cmark ends a list's HTML with a line ending (#260).
+    fn parted(&self, previous: NodeId) -> bool {
         match self.nodes[previous.index()].kind {
             EventKind::Definition { .. }
             | EventKind::Start(Tag::FootnoteDefinition { .. } | Tag::Item { .. }) => false,
             EventKind::Start(Tag::Paragraph) if tight_paragraph(&self.nodes, previous) => false,
-            EventKind::Start(Tag::List { .. }) => {
-                !matches!(self.nodes[next.index()].kind, EventKind::Definition { .. })
-            }
             _ => true,
         }
     }

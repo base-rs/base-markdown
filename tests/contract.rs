@@ -3042,13 +3042,10 @@ fn without_call_numbers(html: &str) -> String {
     call.replace_all(html, "<sup>[^$1]</sup>").into_owned()
 }
 
-/// `html` without attention, which normalizing moves, and without the line ending after a list or at the end, which exception 5 adds or removes.
+/// `html` without attention, which normalizing moves, and without the line ending at the end,
+/// which exception 5 adds or removes.
 fn without_list_line_endings(html: &str) -> String {
-    without_attention(html)
-        .replace("</ul>\n", "</ul>")
-        .replace("</ol>\n", "</ol>")
-        .trim_end()
-        .to_owned()
+    without_attention(html).trim_end().to_owned()
 }
 
 /// Assert that `after`, the HTML of a normalized document, is `expected`, the HTML of the document as parsed with exceptions 1, 3 and 4 applied, but for exception 5 and, when `footnotes`, exception 2: footnote numbers, anchors, back references and the order of entries, and entries no remaining call calls.
@@ -3211,13 +3208,19 @@ fn clause_3_4_exception_4_unwritable_tight_blocks_are_rewritten() {
     assert!(output.contains("- p\n  1. q\n"), "{}", output);
 }
 
+/// A copy removed after a list leaves the HTML as it was: the parser puts a line ending after a
+/// list whatever follows it, a definition too, as cmark does (#260).
 #[test]
-fn clause_3_4_exception_5_separators_after_a_list_follow_the_parser() {
-    let (before, after, output) = html_change("- [c]: /6\n\n[c]: /6\n");
-    assert_eq!(before, "<ul>\n<li></li>\n</ul>");
-    assert_eq!(after, "<ul>\n<li></li>\n</ul>\n");
-    assert_eq!(output, "- [c]: /6\n");
-    assert_eq!(html(&parse(&output)), after);
+fn clause_3_4_removing_a_copy_after_a_list_keeps_its_line_ending() {
+    for source in [
+        "- [c]: /6\n\n[c]: /6\n",
+        "- [c]: /6\n\n[c]: /6",
+        "- a\n\n[c]: /6\n[c]: /7\n",
+    ] {
+        let (before, after, output) = html_change(source);
+        assert_eq!(before, after, "{:?}", source);
+        assert_eq!(html(&parse(&output)), after, "{:?}", source);
+    }
 }
 
 #[test]

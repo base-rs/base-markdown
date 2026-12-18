@@ -450,8 +450,6 @@ impl Cursor<'_> {
                     || matches!(node.body, Body::Table(_))
                         && node.parent != 0
                         && blocks.nodes[node.parent].end > node.end)
-                && !(matches!(node.body, Body::List { .. })
-                    && matches!(blocks.nodes[node.next].body, Body::Definition(_)))
             {
                 self.phase = Phase::Separator(node.end);
             }
