@@ -369,7 +369,7 @@ fn extension_configuration_uses_syntax_names() {
     options.compile.footnote_clobber_prefix = Some("notes-".into());
     options.compile.footnote_label = Some("Notes".into());
     options.compile.footnote_label_attributes = Some("class=\"notes\"".into());
-    options.compile.footnote_label_tag_name = Some("h3".into());
+    options.compile.footnote_label_tag_name = Some(base_markdown::HtmlTagName::new("h3").unwrap());
     options.compile.task_list_item_checkable = true;
     let wire = serde_json::to_value(&options).unwrap();
     for key in ["autolinkLiteral", "footnote", "table", "taskListItem"] {
@@ -726,5 +726,44 @@ fn references_are_stored_by_name() {
         error.to_string().contains("invalid"),
         "{:?}",
         error.to_string()
+    );
+}
+
+/// A footnote label tag name is checked when it is deserialized, so a name that would add an
+/// attribute is refused, and a valid one round trips as a string.
+#[test]
+fn footnote_label_tag_names_are_checked_when_deserialized() {
+    for name in [
+        "h2 onclick=alert(1)",
+        "img src=x onerror=alert(1)",
+        "h2/onmouseover=alert(1)",
+        "",
+    ] {
+        let error = serde_json::from_value::<Options>(json!({
+            "compile": { "footnoteLabelTagName": name }
+        }))
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("an HTML tag name is"),
+            "{:?}: {}",
+            name,
+            error
+        );
+    }
+    let options: Options = serde_json::from_value(json!({
+        "compile": { "footnoteLabelTagName": "my-label" }
+    }))
+    .unwrap();
+    assert_eq!(
+        options
+            .compile
+            .footnote_label_tag_name
+            .as_ref()
+            .map(base_markdown::HtmlTagName::as_str),
+        Some("my-label")
+    );
+    assert_eq!(
+        serde_json::to_value(&options).unwrap()["compile"]["footnoteLabelTagName"],
+        "my-label"
     );
 }

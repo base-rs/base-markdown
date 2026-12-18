@@ -98,7 +98,9 @@ pub use util::line_ending::LineEnding;
 pub use align_kind::AlignKind;
 pub use bindings::Bindings;
 pub use code_fence::CodeFence;
-pub use configuration::{CompileOptions, Options, ParseOptions, Strikethrough};
+pub use configuration::{
+    CompileOptions, HtmlTagName, InvalidHtmlTagName, Options, ParseOptions, Strikethrough,
+};
 pub use document::{
     AstBuilder, BuildProgress, Children, Descendants, Document, DocumentEvents, FootnotePolicy,
     InsertOptions, Inserted, Node as DocumentNode, NodeId,
