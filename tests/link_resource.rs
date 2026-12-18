@@ -580,3 +580,49 @@ fn link_resource() -> Result<(), message::Message> {
 
     Ok(())
 }
+
+#[test]
+fn titles_in_parentheses_end_at_the_first_unescaped_close() {
+    // A title in parentheses ends at the first `)` after it that no backslash escapes, which is
+    // found once for the titles that start before it (#431). The HTML is cmark-gfm's.
+    for (source, expected) in [
+        (
+            "[a](u (b\\) c))",
+            "<p><a href=\"u\" title=\"b) c\">a</a></p>",
+        ),
+        ("[a](u (b\\\\) c)", "<p>[a](u (b\\) c)</p>"),
+        // The second title starts before the `)` that ends the first, which ended no link, and
+        // ends there too, so ends none either.
+        ("[a](u (b [c](v (d)x)", "<p>[a](u (b [c](v (d)x)</p>"),
+        (
+            "[a](u (b [c](v (d)x) [e](w (f))",
+            "<p>[a](u (b [c](v (d)x) <a href=\"w\" title=\"f\">e</a></p>",
+        ),
+        ("[a](u (b) [c](v (d)x)", "<p>[a](u (b) [c](v (d)x)</p>"),
+    ] {
+        assert_eq!(to_html(source), expected, "{source:?}");
+    }
+}
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn unclosed_titles_in_parentheses_are_linear() {
+    use support::linear::{assert_linear, timed};
+    // Each link's title in parentheses looked for its `)` to the end of the paragraph, so
+    // paragraphs of unclosed titles, or of titles that one `)` at the end closes, were quadratic
+    // (#431).
+    for (unit, tail) in [
+        ("[a](u (", ""),
+        ("[a](u (", ")"),
+        ("[a](<u> (", ""),
+        ("[a](u\n(", ""),
+        ("[^n](u (", "\n\n[^n]: note\n"),
+    ] {
+        assert_linear(unit, 1 << 10, |size| {
+            let source = unit.repeat(size) + tail;
+            timed(|| {
+                to_html_with_options(&source, &Options::gfm());
+            })
+        });
+    }
+}
