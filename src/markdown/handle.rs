@@ -443,17 +443,24 @@ impl State<'_> {
         if !matches!(kind, ReferenceKind::Full) && !text.is_empty() {
             let own = &self.output[text.clone()];
             let written = &self.output[reference_start..];
-            if own == written {
+            // In a cell, the writer's spelling binds as the label only where the parser reads
+            // its escaped pipes as the label holds them (#209).
+            let binds = !cell || self.binds_in_cell(own, label, image);
+            if own == written && binds {
                 spelling = Some(None);
             } else {
-                let same = same_label(own, written);
+                let same = binds && same_label(own, written);
                 let unwrap = self.options.line_wrapping == crate::markdown::LineWrapping::Unwrap;
-                spelling =
-                    match self.label_spelling(document, node, (reference_start, cell), unwrap) {
-                        Some((label, false)) => Some(Some((label, false))),
-                        _ if same => Some(None),
-                        label => label.map(Some),
-                    };
+                spelling = match self.label_spelling(
+                    document,
+                    node,
+                    (reference_start, label, cell),
+                    unwrap,
+                ) {
+                    Some((label, false)) => Some(Some((label, false))),
+                    _ if same => Some(None),
+                    label => label.map(Some),
+                };
             }
         }
         let spelled = spelling.is_some();
@@ -481,7 +488,7 @@ impl State<'_> {
                 && self.options.line_wrapping == crate::markdown::LineWrapping::Unwrap
                 && super::util::label_text::unwrapping_changes(document, node)
                 && self
-                    .label_spelling(document, node, (reference_start, cell), false)
+                    .label_spelling(document, node, (reference_start, label, cell), false)
                     .is_some();
             if !fits {
                 self.output.truncate(start);
@@ -492,6 +499,13 @@ impl State<'_> {
             }
             if !fits {
                 return Ok(false);
+            }
+            // In a cell, a full reference's label is written so that it binds there (#209).
+            if cell && bound && matches!(kind, ReferenceKind::Full) {
+                self.output.truncate(reference_start);
+                if !self.write_cell_label(start, label, None) {
+                    self.no_spelling_of(node);
+                }
             }
             // An ATX heading is one line, where a line ending in a label written as a full
             // reference's, which only falls back to one, is written as a space, which it
@@ -559,14 +573,14 @@ impl State<'_> {
         &mut self,
         document: &Document<S>,
         node: NodeId,
-        (label, cell): (usize, bool),
+        (at, label, cell): (usize, &str, bool),
         unwrap: bool,
     ) -> Option<(String, bool)> {
         let image = matches!(
             document.node(node).unwrap().kind,
             EventKind::Start(Tag::Image(_))
         );
-        let written = String::from(&self.output[label..]);
+        let written = String::from(&self.output[at..]);
         if !image && self.parse.footnote {
             if let Some(identifier) = written.strip_prefix('^') {
                 if self.calls_footnote(document, identifier) {
@@ -585,11 +599,20 @@ impl State<'_> {
             candidates.push(Cow::Borrowed(&written));
             candidates.extend(one_line.as_deref().map(Cow::Borrowed));
         }
+        // In a cell, the label with each of its pipes escaped, where the parser takes the escape
+        // out (#209).
+        let every_pipe = (cell && label.contains('|'))
+            .then(|| super::util::label_text::escape_every_pipe(label));
+        candidates.extend(every_pipe.as_deref().map(Cow::Borrowed));
         let mut tried = Vec::new();
         for spelling in candidates {
-            if let Some(found) =
-                self.reads_back(document, node, &spelling, (cell, unwrap), &mut tried)
-            {
+            if let Some(found) = self.reads_back(
+                document,
+                node,
+                (&spelling, label),
+                (cell, unwrap),
+                &mut tried,
+            ) {
                 return Some(found);
             }
         }
@@ -607,9 +630,13 @@ impl State<'_> {
                 .filter(|spelling| same_label(spelling, &written)) else {
                     continue;
                 };
-                if let Some(found) =
-                    self.reads_back(document, node, &spelling, (cell, unwrap), &mut tried)
-                {
+                if let Some(found) = self.reads_back(
+                    document,
+                    node,
+                    (&spelling, label),
+                    (cell, unwrap),
+                    &mut tried,
+                ) {
                     return Some(found);
                 }
             }
@@ -618,15 +645,20 @@ impl State<'_> {
     }
 
     /// `spelling` and whether it may leave something open, if it is no spelling in `tried` and
-    /// reads back as the text of reference `node` (`label_spelling`), which it is added to.
+    /// reads back as the text of reference `node` (`label_spelling`), which it is added to, and,
+    /// in a cell, binds as `label` there.
     fn reads_back<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         node: NodeId,
-        spelling: &str,
+        (spelling, label): (&str, &str),
         (cell, unwrap): (bool, bool),
         tried: &mut Vec<String>,
     ) -> Option<(String, bool)> {
+        let image = matches!(
+            document.node(node).unwrap().kind,
+            EventKind::Start(Tag::Image(_))
+        );
         // An ATX heading is one line, but for the text as it is under `LineWrapping::Unwrap`, as
         // `LineWrapping::Preserve` writes a heading that holds a line ending setext.
         let one_line =
@@ -639,6 +671,9 @@ impl State<'_> {
             return None;
         }
         tried.push(String::from(spelling));
+        if cell && !self.binds_in_cell(spelling, label, image) {
+            return None;
+        }
         let open = super::util::label_text::reads_back_as_text(
             document,
             node,
@@ -648,6 +683,58 @@ impl State<'_> {
             unwrap,
         )?;
         Some((String::from(spelling), open))
+    }
+
+    /// Whether shortcut or collapsed reference text written as `spelling` binds as `label` in
+    /// a table cell: it does where it holds no `|`, and otherwise where the parser reads its
+    /// escaped pipes as the label holds them (`label_text::binds_in_cell`).
+    fn binds_in_cell(&self, spelling: &str, label: &str, image: bool) -> bool {
+        !spelling.contains('|')
+            || super::util::label_text::binds_in_cell(
+                &alloc::format!("{}{spelling}][]", if image { "![" } else { "[" }),
+                label,
+                None,
+                &self.parse,
+            )
+    }
+
+    /// Write `label`, in a table cell, as the label of the full reference or, where `footnote`
+    /// is its identifier, the footnote call written from `start`, and return whether it binds as
+    /// `label`, or with that identifier, there (#209). A `|` would split the cell, so each is written escaped, as text writes one:
+    /// with a backslash before each that does not have one, so that a label that holds an escaped
+    /// pipe as `\|` reads back as itself where the parser keeps the escape, and then, where the
+    /// parser reads that otherwise, with a backslash before each, which cmark-gfm takes out of a
+    /// cell before reading it. Neither binds where the parser keeps every escape and the label
+    /// holds a `|` without one, which no cell then spells.
+    pub(super) fn write_cell_label(
+        &mut self,
+        start: usize,
+        label: &str,
+        footnote: Option<&str>,
+    ) -> bool {
+        let at = self.output.len();
+        self.write_label(label);
+        escape_table_pipes(&mut self.output, at);
+        if !label.contains('|') {
+            return true;
+        }
+        let parity = String::from(&self.output[at..]);
+        let every = super::util::label_text::escape_every_pipe(label);
+        for spelling in [&parity, &every] {
+            self.output.truncate(at);
+            self.output.push_str(spelling);
+            if super::util::label_text::binds_in_cell(
+                &alloc::format!("{}]", &self.output[start..]),
+                label,
+                footnote,
+                &self.parse,
+            ) {
+                return true;
+            }
+        }
+        self.output.truncate(at);
+        self.output.push_str(&parity);
+        false
     }
 
     fn link_label<S: AsRef<str>>(

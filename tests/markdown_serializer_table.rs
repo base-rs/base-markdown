@@ -117,6 +117,9 @@ fn table_cells_escape_pipes_in_reference_labels() {
     }
 }
 
+/// A bare pipe in an edited label is written escaped, so that it does not split the cell, and the
+/// reference is written only where the dialect reads the escaped pipe back as the label holds it,
+/// as cmark-gfm does, and refused where it keeps the escape in the label (#209).
 #[test]
 fn table_cells_escape_bare_pipes_in_edited_reference_labels() {
     let mut document =
@@ -156,10 +159,20 @@ fn table_cells_escape_bare_pipes_in_edited_reference_labels() {
             },
         )
         .unwrap();
-    let markdown = to_markdown(&document).unwrap();
-    assert_eq!(markdown, "| [x][a\\|b] |\n| --- |\n\n[a|b]: c\n");
-    let html = to_html_with_options(&markdown, &Options::gfm());
-    assert!(html.starts_with("<table>"), "{:?}", html);
+    let decodes = to_html_with_options("| [x][a\\|b] |\n| - |\n\n[a|b]: c\n", &Options::gfm())
+        .contains("<a href");
+    match to_markdown(&document) {
+        Ok(markdown) => {
+            assert!(decodes, "{:?}", markdown);
+            assert_eq!(markdown, "| [x][a\\|b] |\n| --- |\n\n[a|b]: c\n");
+            let html = to_html_with_options(&markdown, &Options::gfm());
+            assert!(html.contains("<td><a href=\"c\">x</a></td>"), "{:?}", html);
+        }
+        Err(error) => {
+            assert!(!decodes);
+            assert_eq!(error.rule_id, "unwritable-node");
+        }
+    }
 }
 
 #[test]

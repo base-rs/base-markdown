@@ -293,6 +293,63 @@ pub(crate) fn open_ticks<S: AsRef<str>>(
     sizes
 }
 
+/// `label` with a backslash before each `|`, which cmark-gfm takes out of a table cell before it
+/// reads the cell's content, so that the label reads back as itself there in a dialect that does
+/// so (#209).
+pub(crate) fn escape_every_pipe(label: &str) -> String {
+    label.replace('|', "\\|")
+}
+
+/// Whether `written`, a reference, as written first in a table cell, reads back there as one
+/// whose label is `label` once normalized, which a definition of `label` outside the table then
+/// binds, or, where `footnote` is the identifier of a footnote call, whether `written` reads back
+/// as a call with that identifier, which a footnote definition with it as its label binds: not
+/// with the call's label, which may hold whitespace, as a footnote definition's may not. A `|`
+/// in a label is written escaped, so as not to split the cell, and whether the escape stays in
+/// the label depends on how the dialect reads a cell, which this asks the parser (#209).
+pub(crate) fn binds_in_cell(
+    written: &str,
+    label: &str,
+    footnote: Option<&str>,
+    options: &ParseOptions,
+) -> bool {
+    // A definition after another, indented, is one whatever its label starts with, as a carrier
+    // of a `^` label is (contract 3.1, rule 1).
+    let definition = match footnote {
+        Some(identifier) => alloc::format!("[^{identifier}]: n"),
+        None => alloc::format!("[c]: #\n    [{label}]: #"),
+    };
+    let source = alloc::format!("| {written} |\n| - |\n\n{definition}\n");
+    let parsed = Document::parse(source, options)
+        .expect("the built-in Markdown producer yields a valid document");
+    let mut first = Some(parsed.root());
+    for _ in 0..5 {
+        first = first.and_then(|node| parsed.children(node).next());
+    }
+    first.is_some_and(|node| match &parsed.node(node).unwrap().kind {
+        EventKind::FootnoteReference { identifier, .. } => {
+            footnote == Some(identifier.resolve(parsed.source()).unwrap())
+        }
+        EventKind::Start(Tag::Link(target) | Tag::Image(target)) => {
+            footnote.is_none()
+                && target.reference().is_some_and(|reference| {
+                    let mut key = String::new();
+                    let mut expected = String::new();
+                    crate::util::normalize_identifier::normalize_reference_identifier_into(
+                        reference.label.resolve(parsed.source()).unwrap(),
+                        &mut key,
+                    );
+                    crate::util::normalize_identifier::normalize_reference_identifier_into(
+                        label,
+                        &mut expected,
+                    );
+                    key == expected
+                })
+        }
+        _ => false,
+    })
+}
+
 /// The code under `root`, in document order.
 fn code_nodes<S: AsRef<str>>(document: &Document<S>, root: NodeId) -> Vec<NodeId> {
     document

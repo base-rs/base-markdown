@@ -2158,13 +2158,20 @@ impl<'a> State<'a> {
                 Ok(())
             }
             EventKind::FootnoteReference { identifier, label } => {
+                let identifier = identifier.resolve(source).unwrap();
                 let label = label
                     .as_ref()
-                    .unwrap_or(identifier)
-                    .resolve(source)
-                    .unwrap();
+                    .map_or(identifier, |label| label.resolve(source).unwrap());
+                let start = self.output.len();
                 self.output.push_str("[^");
-                self.output.push_str(label);
+                // In a cell, it is written so that it binds there (#209).
+                if self.stack.contains(&ConstructName::TableCell) {
+                    if !self.write_cell_label(start, label, Some(identifier)) {
+                        self.no_spelling_of(id);
+                    }
+                } else {
+                    self.output.push_str(label);
+                }
                 self.output.push(']');
                 self.label_end = Some((self.output.len(), true));
                 Ok(())
