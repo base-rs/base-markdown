@@ -1554,10 +1554,21 @@ impl Builder<'_> {
     fn finish_html(&mut self, next: usize) -> Next {
         let last = &mut self.state.blocks.nodes[self.state.current];
         let bytes = self.source.as_bytes();
+        // A block of kinds 1–5 takes the blank lines before its end condition, and where its item
+        // ends it after them, the last is a blank line in that item still, which makes a list
+        // loose there, as in cmark, whose HTML block keeps that the line it took last was blank
+        // (#285). The block's first line is never blank.
+        let blank = scan_blank_line(&bytes[last.start..last.end]).is_some();
         last.end = terminal_ending_start(bytes, last.end);
         let end = last.end;
         self.pop(next);
         self.state.blocks.nodes[self.state.current].body = Body::Html(end);
+        // Only an item passes it on, as in cmark, which looks for it through the last children of
+        // lists and items alone, so not in a block quote or footnote definition.
+        let parent = *self.state.open.last().unwrap();
+        if blank && matches!(self.state.blocks.nodes[parent].body, Body::Item(_)) {
+            self.state.blank = true;
+        }
         Next::Line(next)
     }
     fn heading(&mut self, start: usize, level: u8) -> usize {

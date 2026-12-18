@@ -1148,3 +1148,133 @@ fn html_after_a_line_ending_written_as_a_reference_is_not_indented() {
         );
     }
 }
+
+/// An HTML block of kinds 1–5 that its item ends after blank lines it took ends in a blank line
+/// of that item, which makes a list loose where a blank line there would, as in cmark: the list
+/// of the item when another item follows, and the list around it when a block follows the item's
+/// list in an item. Only an item passes that on, not a block quote or a footnote definition. The
+/// join after the block, a single line ending, shows the list loose, so a tight list with one
+/// has no spelling (#285).
+#[test]
+fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
+    let options = base_markdown::Options {
+        compile: CompileOptions {
+            allow_dangerous_html: true,
+            ..CompileOptions::default()
+        },
+        ..base_markdown::Options::default()
+    };
+    // cmark 0.29.0's HTML for each.
+    for (source, html) in [
+        (
+            "- - <pre>\n\n  x\n",
+            "<ul>\n<li>\n<ul>\n<li>\n<pre>\n\n</li>\n</ul>\n<p>x</p>\n</li>\n</ul>\n",
+        ),
+        (
+            "- <pre>\n\n- b\n",
+            "<ul>\n<li>\n<pre>\n\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>\n",
+        ),
+        (
+            "- - <pre>\n\n- b\n",
+            "<ul>\n<li>\n<ul>\n<li>\n<pre>\n\n</li>\n</ul>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>\n",
+        ),
+        (
+            "- - <pre>\n  \n  x\n",
+            "<ul>\n<li>\n<ul>\n<li>\n<pre>\n\n</li>\n</ul>\n<p>x</p>\n</li>\n</ul>\n",
+        ),
+        // Lines after the blank lines in the block leave it no blank line last.
+        (
+            "- a\n- <pre>\n\n  x</pre>\n- b\n",
+            "<ul>\n<li>a</li>\n<li>\n<pre>\n\nx</pre>\n</li>\n<li>b</li>\n</ul>\n",
+        ),
+        // A block quote passes on none, also from an item in it (#421).
+        (
+            "- > <pre>\n  >\n- b\n",
+            "<ul>\n<li>\n<blockquote>\n<pre>\n\n</blockquote>\n</li>\n<li>b</li>\n</ul>\n",
+        ),
+        (
+            "- > - <pre>\n  >\n  q\n",
+            "<ul>\n<li>\n<blockquote>\n<ul>\n<li>\n<pre>\n\n</li>\n</ul>\n</blockquote>\nq</li>\n</ul>\n",
+        ),
+        (
+            "- > - <pre>\n  >\n- b\n",
+            "<ul>\n<li>\n<blockquote>\n<ul>\n<li>\n<pre>\n\n</li>\n</ul>\n</blockquote>\n</li>\n<li>b</li>\n</ul>\n",
+        ),
+        // Nor does a block that its end condition closes, or one that ends at a blank line.
+        (
+            "- - <div>\n\n  x\n",
+            "<ul>\n<li>\n<ul>\n<li>\n<div>\n</li>\n</ul>\n<p>x</p>\n</li>\n</ul>\n",
+        ),
+    ] {
+        assert_eq!(
+            base_markdown::to_html_with_options(source, &options),
+            html,
+            "{:?}",
+            source
+        );
+        for parse in [
+            ParseOptions::default(),
+            ParseOptions::gfm(),
+            ParseOptions::commonmark(),
+        ] {
+            for markdown in [
+                MarkdownOptions::default(),
+                MarkdownOptions {
+                    line_wrapping: base_markdown::LineWrapping::Unwrap,
+                    ..MarkdownOptions::default()
+                },
+            ] {
+                assert_writes(source, &parse, &markdown);
+            }
+        }
+    }
+    // A footnote definition passes on none either, as cmark-gfm reads it.
+    let html = base_markdown::to_html_with_options(
+        "- a\n  [^l]: <!--\n      \n  b",
+        &base_markdown::Options {
+            compile: options.compile.clone(),
+            ..base_markdown::Options::gfm()
+        },
+    );
+    assert!(html.starts_with("<ul>\n<li>ab</li>\n</ul>"), "{:?}", html);
+    // The writer writes the loose list as it is, the join after the block showing it loose.
+    assert_written("- <pre>\n  c\n\n- a\n", "- <pre>\n  c\n  \n- a\n");
+    // A tight list with such a block, which only an edit gives, has no spelling.
+    for source in [
+        "- - <pre>\n\n  x\n",
+        "- <pre>\n\n- b\n",
+        "- - <pre>\n\n- b\n",
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let list = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::List {
+                        tight: false,
+                        ..
+                    })
+                )
+            })
+            .unwrap();
+        let base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::List {
+            start, ..
+        }) = document.node(list).unwrap().kind
+        else {
+            unreachable!("the node is a list");
+        };
+        document
+            .set_kind(
+                list,
+                base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::List {
+                    start,
+                    tight: true,
+                }),
+            )
+            .unwrap();
+        document.normalize();
+        let error = to_markdown(&document).unwrap_err();
+        assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
+    }
+}

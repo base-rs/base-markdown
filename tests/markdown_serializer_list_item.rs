@@ -1105,18 +1105,22 @@ fn escapes_a_delimiter_row_under_a_task_paragraph_headed_with_its_checkbox() {
 fn an_item_of_a_tight_list_writes_no_blank_line_that_a_block_took_in() {
     use base_markdown::MarkdownOptions;
     use support::round_trip::{round_trip, Outcome};
-    // A blank line that an HTML block of kinds 1–5 takes in, at the end of a nested list, makes
-    // the item record spread though the list is tight, so its joins are single line endings,
-    // where a blank line would make the list loose, under any indent option (#287).
+    // A blank line that an HTML block of kinds 1–5 takes in, at the end of a footnote definition
+    // in an item, makes the item record spread though the list is tight, as a footnote definition
+    // passes on no blank line its block took last, as in cmark-gfm (#285), so its joins are single
+    // line endings, where a blank line would make the list loose, under any indent option (#287).
     for (source, written) in [
-        ("- a\n  - <!X\n\n  b\n", "- a\n  - <!X\n    \n  b\n"),
         (
-            "- a\n  > b\n  - <pre>\n\n  <pre>\n- c\n",
-            "- a\n  > b\n  - <pre>\n    \n  <pre>\n- c\n",
+            "- a\n  [^1]: <!X\n\n  b\n",
+            "- a\n  [^1]: <!X\n      \n  b\n",
         ),
         (
-            "- a\n   > 1. a\n   > \n   > 2. b\n  10.   <!X\n\n\t <pre>\n\n",
-            "- a\n  > 1. a\n  >\n  > 2. b\n  10) <!X\n      \n     <pre>\n  \n",
+            "- a\n  > b\n  [^1]: <pre>\n\n  <pre>\n- c\n",
+            "- a\n  > b\n  [^1]: <pre>\n      \n  <pre>\n- c\n",
+        ),
+        (
+            "- a\n   > 1. a\n   > \n   > 2. b\n  [^1]: <!X\n\n\t <pre>\n\n",
+            "- a\n  > 1. a\n  >\n  > 2. b\n  [^1]: <!X\n      \n     <pre>\n  \n",
         ),
     ] {
         for indent in [IndentOptions::One, IndentOptions::Tab, IndentOptions::Mixed] {
@@ -1126,6 +1130,22 @@ fn an_item_of_a_tight_list_writes_no_blank_line_that_a_block_took_in() {
             };
             let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
             document.normalize();
+            let list = document.children(document.root()).next().unwrap();
+            let item = document.children(list).next().unwrap();
+            assert!(
+                matches!(
+                    document.node(list).unwrap().kind,
+                    base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::List {
+                        tight: true,
+                        ..
+                    })
+                ) && matches!(
+                    document.syntax(item),
+                    Some(base_markdown::NodeSyntax::ListItem { spread: true })
+                ),
+                "{:?} is tight with an item that records spread",
+                source
+            );
             if indent == IndentOptions::One {
                 assert_eq!(
                     to_markdown_with_options(&document, &options).unwrap(),
@@ -1141,6 +1161,35 @@ fn an_item_of_a_tight_list_writes_no_blank_line_that_a_block_took_in() {
                 indent
             );
         }
+    }
+    // A nested list whose item ends in such a block passes its blank line on, so the list
+    // around it reads loose, as in cmark (#285), and round trips so.
+    for source in [
+        "- a\n  - <!X\n\n  b\n",
+        "- a\n  > b\n  - <pre>\n\n  <pre>\n- c\n",
+        "- a\n   > 1. a\n   > \n   > 2. b\n  10.   <!X\n\n\t <pre>\n\n",
+    ] {
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let list = document.children(document.root()).next().unwrap();
+        assert!(
+            matches!(
+                document.node(list).unwrap().kind,
+                base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::List {
+                    tight: false,
+                    ..
+                })
+            ),
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
     }
 }
 
