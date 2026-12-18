@@ -1565,7 +1565,8 @@ impl<S: AsRef<str>> Document<S> {
     /// holding it and then those definitions would, numbered and counted by the calls as they
     /// are rendered (#221). As there, only the calls that are rendered count, so a footnote
     /// definition is rendered only where a call outside footnote definitions, or in one that is
-    /// rendered, binds it (#225): a footnote definition rendered alone renders nothing.
+    /// rendered, binds it, but for one in an image's alternative text, which renders only text
+    /// (#225): a footnote definition rendered alone renders nothing.
     ///
     /// So a subtree that is its document's only block beside definitions renders as the
     /// document does when no footnote definition holds a footnote call. When one does, numbers

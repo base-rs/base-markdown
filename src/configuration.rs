@@ -1182,14 +1182,18 @@ impl Options {
     /// * *Inconsistency:* only footnote calls that are rendered count when numbering footnotes and
     ///   making back references: not one in a footnote definition that is not rendered, as it is a
     ///   copy, a later definition of its identifier that binds nothing, or as no rendered call
-    ///   binds it, such as one that only calls itself. cmark-gfm numbers footnotes and back
-    ///   references by walking every call in the tree (`process_footnotes`, `src/blocks.c` line
-    ///   488), before it drops copies (`sort_map`, `src/map.c` line 65) and unlinks definitions
-    ///   that no call reaches (`src/blocks.c` line 535), so it gives a back reference to an anchor
-    ///   that is not rendered, and an entry for a footnote that only such calls call:
+    ///   binds it, such as one that only calls itself, and not one in an image's alternative
+    ///   text, which renders only text. cmark-gfm numbers footnotes and back references in
+    ///   `process_footnotes` (`src/blocks.c`) by every call in the tree: those in a copy, which
+    ///   it drops, as its map keeps the first definition of a label (`sort_map`, `src/map.c`),
+    ///   those in a definition that no call reaches, which it unlinks, and those in alternative
+    ///   text, of which its HTML renderer writes nothing (`S_render_node`, `src/html.c`). So it
+    ///   gives a back reference to an anchor that is not rendered, and an entry for a footnote
+    ///   that only such calls call:
     ///   `[^a]\n\n[^a]: x\n\n[^a]: y [^a]` gives `a` one back reference, where GitHub gives it two,
-    ///   the second to `#fnref-a-2`, which nothing has, and `[^b]: b [^b]` renders nothing, where
-    ///   GitHub renders an entry for `b` (#225).
+    ///   the second to `#fnref-a-2`, which nothing has; `[^b]: b [^b]` renders nothing, where
+    ///   GitHub renders an entry for `b`; and `![i [^c]](/u)\n\n[^c]: c` renders only the image,
+    ///   where GitHub renders an entry for `c` (#225).
     /// * *Requirement, `design/footnote-calls-in-links.md`:* a link holds no footnote call, as its
     ///   HTML would nest an `<a>` in an `<a>`, so the brackets before a call start no link:
     ///   `[x [^n] y][ab]` is text holding a call, then a link `ab`, and `[a [^n]](u)` is text
