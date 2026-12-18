@@ -3573,7 +3573,11 @@ fn a_spread_item_fences_code_after_a_nested_list() {
 
 #[test]
 fn a_spread_item_keeps_tight_definitions() {
-    // With `tight_definitions`, adjacent definitions in a spread item are joined by a line ending, and its other blocks by blank lines, which show its spread. When definitions are its only blocks, nothing else would, so they are joined by blank lines too.
+    // With `tight_definitions`, adjacent definitions in a spread item are joined by a line ending,
+    // and its other blocks by blank lines, which show its spread. Where no other join is a blank
+    // line, as where definitions are its only blocks, or where the others are joined by a line
+    // ending after an HTML block that would take a blank line, the definitions are joined by
+    // blank lines, which show it (#423).
     let options = base_markdown::MarkdownOptions {
         tight_definitions: true,
         ..base_markdown::MarkdownOptions::default()
@@ -3590,6 +3594,10 @@ fn a_spread_item_keeps_tight_definitions() {
         (
             "- [r]: /u\n\n  [s]: /v\n\n  p\n- q\n",
             "- [r]: /u\n  [s]: /v\n\n  p\n\n- q\n",
+        ),
+        (
+            "- - <pre>\n   \n   [r]: /u\n   \n   [s]: /v\n",
+            "- - <pre>\n    \n  [r]: /u\n\n  [s]: /v\n",
         ),
         (
             "- [r]: /u\n\n  [s]: /v\n- q\n",

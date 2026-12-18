@@ -1829,3 +1829,25 @@ fn timing_tests_are_named_for_their_suite() {
     }
     assert!(timing > 0);
 }
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn joining_definitions_in_a_spread_item_is_linear() {
+    // Whether a spread item's other joins show its spread is worked out over its blocks once for
+    // each time its joins are asked for, not once for each join (#423).
+    let options = MarkdownOptions {
+        tight_definitions: true,
+        ..MarkdownOptions::default()
+    };
+    for (label, first) in [
+        ("after a paragraph", "p"),
+        ("after an HTML block", "- <pre>"),
+    ] {
+        assert_writes_linear(label, 1 << 10, &options, |count| {
+            let definitions: String = (0..count)
+                .map(|index| format!("\n  [d{index}]: /u{index}\n"))
+                .collect();
+            format!("- {first}\n{definitions}\n- q\n")
+        });
+    }
+}

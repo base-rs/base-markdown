@@ -586,18 +586,27 @@ impl<'a> State<'a> {
 
     /// Whether adjacent definitions in `parent`, whose joins are blank lines where `spread`, are
     /// joined by a line ending. With `tight_definitions`, they are, and other blocks are joined as
-    /// without it. In an item written spread, the other joins are blank lines, which show its
-    /// spread. When definitions are its only blocks, nothing else would, so they are written
-    /// spread too.
+    /// without it. In an item written spread, a blank line between its other blocks shows its
+    /// spread; where none is, as where its only blocks are definitions, or where the others are
+    /// joined by a line ending, as after an HTML block that would take a blank line, its
+    /// definitions are joined by blank lines, which show it (#423).
     pub(super) fn tight_definitions<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         parent: NodeId,
         spread: bool,
     ) -> bool {
-        self.options.tight_definitions
-            && !(spread
-                && flow_children(document, parent).all(|child| is_definition(document, child)))
+        if !self.options.tight_definitions || !spread {
+            return self.options.tight_definitions;
+        }
+        let mut left = None;
+        flow_children(document, parent).any(|right| {
+            let shown = left.is_some_and(|left| {
+                writes_blank_line(self.join(document, parent, left, right, spread, true))
+            });
+            left = Some(right);
+            shown
+        })
     }
 
     /// How the flow children of `parent` are joined: whether it records spread, whether it is
