@@ -209,24 +209,30 @@ fn insert_source(random: &mut Random, document: &Document) -> Document {
     source
 }
 
+// The seeds each random edit sweep takes, 1,000, enough to catch #336, which 400 did not, and
+// 20,000 under `cargo bake test:fuzz`.
+pub(crate) fn edit_seeds() -> usize {
+    crate::test_sweep::size(1_000, 20_000)
+}
+
 #[test]
 fn random_edits_keep_the_previous_links() {
-    random_edits(400, false);
+    random_edits(edit_seeds(), false);
 }
 
 // Edits mostly inside detached trees move subtrees between them, renumbering whichever side of
 // each move is smaller.
 #[test]
 fn random_edits_inside_detached_trees_keep_the_trees() {
-    random_edits(400, true);
+    random_edits(edit_seeds(), true);
 }
 
-fn random_edits(seeds: u64, inside: bool) {
+fn random_edits(seeds: usize, inside: bool) {
     let node = |random: &mut Random, document: &Document, detached: &[NodeId]| {
         node(random, document, detached, inside)
     };
     // Each seed draws its own edits, so the seeds are taken on a few threads.
-    crate::test_parallel::map(usize::try_from(seeds).unwrap(), |index| {
+    crate::test_parallel::map(seeds, |index| {
         let seed = index as u64 + 1;
         let mut random = Random(seed * 0x9E37_79B9);
         let mut document = parse(random.pick(SOURCES));
@@ -299,20 +305,20 @@ fn random_edits(seeds: u64, inside: bool) {
             }
             assert_linked(&document, &alloc::format!("seed {seed}, step {step}"));
         }
-        // A document built from the edited one's events links its nodes too. Some edited
-        // documents nest what a stream cannot, as they do not read back from JSON either (#336).
+        // A document built from the edited one's events, or read back from its JSON, links its nodes
+        // too, as every edited document is one a stream and JSON give (#336).
         let mut builder = AstBuilder::with_options(ParseOptions::gfm());
-        if builder.consume(&mut document.events(), usize::MAX).is_ok() {
-            let built = builder.finish(document.source().to_owned()).unwrap();
-            assert_linked(&built, &alloc::format!("seed {seed}, built"));
-        }
+        builder
+            .consume(&mut document.events(), usize::MAX)
+            .unwrap_or_else(|error| panic!("seed {}, built: {:?}", seed, error));
+        let built = builder.finish(document.source().to_owned()).unwrap();
+        assert_linked(&built, &alloc::format!("seed {seed}, built"));
         #[cfg(feature = "serde")]
         {
             let json = serde_json::to_string(&document).unwrap();
-            // Some edited documents do not read back (#336).
-            if let Ok(read) = serde_json::from_str::<Document>(&json) {
-                assert_linked(&read, &alloc::format!("seed {seed}, deserialized"));
-            }
+            let read = serde_json::from_str::<Document>(&json)
+                .unwrap_or_else(|error| panic!("seed {}, deserialized: {}", seed, error));
+            assert_linked(&read, &alloc::format!("seed {seed}, deserialized"));
         }
     });
 }

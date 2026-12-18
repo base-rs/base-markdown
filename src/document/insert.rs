@@ -220,6 +220,9 @@ impl<S: AsRef<str>> Document<S> {
     ///   decides what a copy of a taken identifier gets: by default a fresh one, as
     ///   [`FootnotePolicy::Relabel`] describes, and its copied calls are rewritten to match. So
     ///   a call here keeps calling what it called, or nothing.
+    /// - Into a container of phrasing, an inline document's root too, no separator goes, as
+    ///   phrasing holds none, and a separator among the nodes is rejected, as for a paragraph
+    ///   (#336).
     /// - Into a container of blocks, the separators between the copies, and between them and
     ///   the children beside them, are those the parser writes there: one after each block that
     ///   something follows, but for one after a definition, after a paragraph of an item of a
@@ -373,10 +376,22 @@ impl<S: AsRef<str>> Document<S> {
         // it, none after a paragraph of an item of a tight list before a block other than a
         // paragraph, and none after the last block of a container other than the root. A copied
         // separator is kept where one goes, and a new one goes where one goes and none was copied.
-        let top: Vec<Option<NodeId>> = if matches!(
-            tag.kind().content(),
-            crate::stream::Content::Root | crate::stream::Content::Blocks
-        ) {
+        // A root that holds phrasing, an inline document, holds no separator (#336): its first
+        // child is phrasing, or the first copy is where it has none, as phrasing and blocks never
+        // share a parent.
+        let phrasing = |kind: &EventKind<'_>| kind.class() == crate::stream::Class::Phrasing;
+        let inline = match self.nodes[parent.index()].first_child {
+            Some(first) => phrasing(&self.nodes[first.index()].kind),
+            None => pruned
+                .iter()
+                .find(|&&id| !source.separator(id))
+                .is_some_and(|&id| phrasing(&source.nodes[id.index()].kind)),
+        };
+        let top: Vec<Option<NodeId>> = if !inline
+            && matches!(
+                tag.kind().content(),
+                crate::stream::Content::Root | crate::stream::Content::Blocks
+            ) {
             let paragraph =
                 |kind: &EventKind<'_>| matches!(kind, EventKind::Start(Tag::Paragraph { .. }));
             // Whether a separator goes between a block, a paragraph or not, and the next.

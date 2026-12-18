@@ -2246,7 +2246,9 @@ impl<S: AsRef<str>> Document<S> {
     /// binding, so such a move could reorder them and change which one binds. Detaching a
     /// definition first unbinds it, so the only definition of its label can be detached and
     /// attached again, but one that has a copy elsewhere cannot. Moving a subtree out of its
-    /// parent always leaves that parent valid, if not normalized.
+    /// parent always leaves that parent valid, if not normalized. A root emptied of its children
+    /// takes phrasing, which makes it an inline document, as [`Document::append_child`] does,
+    /// and then takes no block or separator.
     pub fn attach(
         &mut self,
         parent: NodeId,

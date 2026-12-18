@@ -149,7 +149,7 @@ fn insert_source(random: &mut Random, document: &Document) -> Document {
 #[test]
 fn random_edits_keep_the_calls_counted() {
     // Each seed draws its own edits, so the seeds are taken on a few threads.
-    crate::test_parallel::map(400, |index| {
+    crate::test_parallel::map(super::edit_tests::edit_seeds(), |index| {
         let seed = index as u64 + 1;
         let mut random = Random(seed * 0x9E37_79B9);
         let mut document = parse(random.pick(SOURCES));
@@ -235,20 +235,20 @@ fn random_edits_keep_the_calls_counted() {
             }
             assert_counted(&document, &alloc::format!("seed {seed}, step {step}"));
         }
-        // A document built from the edited one's events counts its calls too. Some edited
-        // documents nest what a stream cannot, as they do not read back from JSON either (#336).
+        // A document built from the edited one's events, or read back from its JSON, counts its calls
+        // too, as every edited document is one a stream and JSON give (#336).
         let mut builder = AstBuilder::with_options(ParseOptions::gfm());
-        if builder.consume(&mut document.events(), usize::MAX).is_ok() {
-            let built = builder.finish(document.source().to_owned()).unwrap();
-            assert_counted(&built, &alloc::format!("seed {seed}, built"));
-        }
+        builder
+            .consume(&mut document.events(), usize::MAX)
+            .unwrap_or_else(|error| panic!("seed {}, built: {:?}", seed, error));
+        let built = builder.finish(document.source().to_owned()).unwrap();
+        assert_counted(&built, &alloc::format!("seed {seed}, built"));
         #[cfg(feature = "serde")]
         {
             let json = serde_json::to_string(&document).unwrap();
-            // Some edited documents do not read back (#336).
-            if let Ok(read) = serde_json::from_str::<Document>(&json) {
-                assert_counted(&read, &alloc::format!("seed {seed}, deserialized"));
-            }
+            let read = serde_json::from_str::<Document>(&json)
+                .unwrap_or_else(|error| panic!("seed {}, deserialized: {}", seed, error));
+            assert_counted(&read, &alloc::format!("seed {seed}, deserialized"));
         }
     });
 }
