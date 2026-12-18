@@ -82,6 +82,11 @@ mod value_builder;
 #[allow(dead_code)]
 #[path = "../tests/support/parallel.rs"]
 mod test_parallel;
+// The sweeps' sizes, shared with the integration tests, which `cargo bake test:fuzz` runs at full
+// size, as it runs every test binary that includes this file.
+#[cfg(test)]
+#[path = "../tests/support/sweep.rs"]
+mod test_sweep;
 
 pub mod message; // To do: externalize.
 

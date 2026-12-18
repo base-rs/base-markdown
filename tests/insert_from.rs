@@ -1395,3 +1395,128 @@ fn many_inserts_into_one_item_are_linear() {
         |size| time(size, 1),
     );
 }
+
+/// Phrasing copied into an inline document, whose root holds phrasing, gets no separator, which
+/// only goes between blocks, so the document stays one that its own events and its JSON rebuild,
+/// before and after normalizing (#336).
+#[test]
+fn phrasing_copied_into_an_inline_document_gets_no_separator() {
+    let source = parse("b *c*\n");
+    let paragraph = source.children(source.root()).next().unwrap();
+    for after in [false, true] {
+        let mut document = parse("");
+        let root = document.root();
+        let a = document
+            .append_child(root, EventKind::Text(Text::Literal("a")))
+            .unwrap();
+        document
+            .insert_from(
+                root,
+                after.then_some(a),
+                &source,
+                source.children(paragraph),
+                &InsertOptions::default(),
+            )
+            .unwrap();
+        let names: Vec<bool> = document
+            .children(root)
+            .map(|id| matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
+            .collect();
+        assert_eq!(names, [false, false, false], "{after}");
+        assert_eq!(
+            html(&document),
+            if after {
+                "ab <em>c</em>"
+            } else {
+                "b <em>c</em>a"
+            }
+        );
+        for normalize in [false, true] {
+            let mut document = document.clone();
+            if normalize {
+                document.normalize();
+                assert!(document.is_normalized());
+            }
+            let mut builder = base_markdown::AstBuilder::new();
+            let events: Vec<Event<'_>> = document.events().map(Result::unwrap).collect();
+            builder
+                .consume(&mut events.into_iter().map(Ok), usize::MAX)
+                .unwrap();
+            let rebuilt = builder.finish(document.source()).unwrap();
+            assert_eq!(html(&rebuilt), html(&document));
+            #[cfg(feature = "serde")]
+            {
+                let json = serde_json::to_string(&document).unwrap();
+                let read: Document = serde_json::from_str(&json).unwrap();
+                assert_eq!(html(&read), html(&document));
+            }
+        }
+    }
+    // A separator copied there is rejected, as the root holds phrasing, wherever it would go.
+    let mut document = parse("");
+    let root = document.root();
+    document
+        .append_child(root, EventKind::Text(Text::Literal("x")))
+        .unwrap();
+    let blocks = parse("a\n\n[^n]: b\n\nc\n");
+    let separators: Vec<NodeId> = blocks
+        .children(blocks.root())
+        .filter(|&id| matches!(blocks.node(id).unwrap().kind, EventKind::Separator { .. }))
+        .collect();
+    let x = document.children(root).next();
+    for after in [None, x] {
+        assert_eq!(
+            failed(document.insert_from(
+                root,
+                after,
+                &blocks,
+                separators.iter().copied(),
+                &InsertOptions::default()
+            )),
+            "InvalidNesting"
+        );
+    }
+    assert_eq!(html(&document), "x");
+    // A clone's strong after the strong of an inline document: no separator between them, so
+    // detaching the first leaves a root that holds phrasing alone, which takes no block (#231).
+    let mut document = parse("");
+    let root = document.root();
+    let strong = document
+        .append_child(root, EventKind::Start(Tag::Strong))
+        .unwrap();
+    document
+        .append_child(strong, EventKind::Text(Text::Literal("a")))
+        .unwrap();
+    let clone = document.clone();
+    document
+        .insert_from(
+            root,
+            Some(strong),
+            &clone,
+            [strong],
+            &InsertOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(document.children(root).count(), 2);
+    document.detach(strong).unwrap();
+    assert_eq!(
+        failed(document.append_child(root, EventKind::Rule)),
+        "InvalidNesting"
+    );
+    // Into an empty inline document too, where the first copy decides that the root holds
+    // phrasing.
+    let mut document = parse("");
+    let root = document.root();
+    let source = parse("b *c*\n");
+    let paragraph = source.children(source.root()).next().unwrap();
+    document
+        .insert_from(
+            root,
+            None,
+            &source,
+            source.children(paragraph),
+            &InsertOptions::default(),
+        )
+        .unwrap();
+    assert_eq!(html(&document), "b <em>c</em>");
+}

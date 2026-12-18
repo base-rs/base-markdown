@@ -4873,15 +4873,131 @@ fn clause_3_3_an_html_block_keeps_its_container_after_an_edit() {
     }
 }
 
+/// A root emptied of its blocks takes phrasing, which makes it an inline document (1.2), as
+/// `append_child` does; but no path makes a root that mixes phrasing with blocks or
+/// separators, and normalizing removes a separator left first in the root.
 #[test]
-#[ignore = "#231: attach puts phrasing directly under an emptied root"]
 fn gap_issue_231() {
+    let separator = || EventKind::Separator {
+        value: Text::Literal("\n"),
+        conditional: false,
+    };
     let mut document = parse("a\n\nb\n");
     let root = document.root();
     let children = document.extract_children(root).unwrap();
-    let text_id = first(&document, children[0]);
-    document.detach(text_id).unwrap();
-    assert!(document.attach(root, text_id, None).is_err());
+    let text = first(&document, children[0]);
+    document.detach(text).unwrap();
+    document.attach(root, text, None).unwrap();
+    assert_eq!(html(&document), "a");
+    assert!(document.is_normalized());
+    // It holds phrasing alone: no block or separator joins it, by any edit.
+    assert!(matches!(
+        document.append_child(root, EventKind::Rule),
+        Err(StreamError::InvalidNesting)
+    ));
+    assert!(matches!(
+        document.append_child(root, separator()),
+        Err(StreamError::InvalidNesting)
+    ));
+    for &child in &children {
+        assert!(matches!(
+            document.attach(root, child, None),
+            Err(StreamError::InvalidNesting)
+        ));
+        assert!(matches!(
+            document.attach(root, child, Some(text)),
+            Err(StreamError::InvalidNesting)
+        ));
+    }
+    let blocks = parse("x\n\n***\n");
+    for after in [None, Some(text)] {
+        assert!(matches!(
+            document.insert_from(
+                root,
+                after,
+                &blocks,
+                blocks.children(blocks.root()),
+                &InsertOptions::default()
+            ),
+            Err(StreamError::InvalidNesting)
+        ));
+    }
+    // Its events and its JSON rebuild it.
+    let events: Vec<Event<'_>> = document.events().map(Result::unwrap).collect();
+    let mut builder = base_markdown::AstBuilder::new();
+    builder
+        .consume(&mut events.into_iter().map(Ok), usize::MAX)
+        .unwrap();
+    assert_eq!(html(&builder.finish(document.source()).unwrap()), "a");
+    #[cfg(feature = "serde")]
+    {
+        let json = serde_json::to_string(&document).unwrap();
+        let loaded: Document = serde_json::from_str(&json).unwrap();
+        assert_eq!(html(&loaded), "a");
+    }
+    // Copying a clone's strong after the strong of an inline document adds no separator, so
+    // detaching the first leaves phrasing alone, which takes no rule (#336).
+    let mut document = parse("");
+    let root = document.root();
+    let strong = document
+        .append_child(root, EventKind::Start(Tag::Strong))
+        .unwrap();
+    document
+        .append_child(strong, EventKind::Text(Text::Literal("a")))
+        .unwrap();
+    let clone = document.clone();
+    document
+        .insert_from(
+            root,
+            Some(strong),
+            &clone,
+            [strong],
+            &InsertOptions::default(),
+        )
+        .unwrap();
+    document.detach(strong).unwrap();
+    assert!(matches!(
+        document.append_child(root, EventKind::Rule),
+        Err(StreamError::InvalidNesting)
+    ));
+    // A root whose first child is a separator holds blocks, so phrasing cannot go before it.
+    let mut document = parse("");
+    let root = document.root();
+    let first_separator = document.append_child(root, separator()).unwrap();
+    let phrasing = parse("c\n");
+    let paragraph = first(&phrasing, phrasing.root());
+    let c = first(&phrasing, paragraph);
+    assert!(matches!(
+        document.insert_from(root, None, &phrasing, [c], &InsertOptions::default()),
+        Err(StreamError::InvalidNesting)
+    ));
+    assert!(matches!(
+        document.append_child(root, EventKind::Text(Text::Literal("t"))),
+        Err(StreamError::InvalidNesting)
+    ));
+    assert_eq!(
+        document.children(root).collect::<Vec<_>>(),
+        [first_separator]
+    );
+    // The leading separator that the issue's edits leave is removed by normalizing.
+    let mut document = parse("```\nc\n```\n\n[ a ]:/3 \"t\"\n\n[é]: /5\n  \"multi\nline\"\n");
+    let root = document.root();
+    let code = first(&document, root);
+    let definition = document.children(root).nth(2).unwrap();
+    document.detach(definition).unwrap();
+    document.detach(code).unwrap();
+    document.attach(root, code, None).unwrap();
+    assert!(matches!(
+        document.node(first(&document, root)).unwrap().kind,
+        EventKind::Separator { .. }
+    ));
+    assert!(html(&document).starts_with('\n'));
+    document.normalize();
+    assert!(!matches!(
+        document.node(first(&document, root)).unwrap().kind,
+        EventKind::Separator { .. }
+    ));
+    assert_eq!(html(&document), "<pre><code>c\n</code></pre>");
 }
 
 /// A table cell holds no inline HTML with a line ending or a `|` that would end the cell, as the

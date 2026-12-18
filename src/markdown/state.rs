@@ -2372,10 +2372,8 @@ impl<'a> State<'a> {
                 Tag::Emphasis | Tag::Strong | Tag::Delete => {
                     // Attention written on its own (`to_markdown_node`) is written as the inline
                     // document that holds only it is, and opened by `attention`, so it is not
-                    // counted twice. So is attention among blocks, which an edit can still give
-                    // (#231): `insert_from` into an inline document adds a separator before
-                    // what it inserts, and once the attention before it is detached, the root
-                    // starts with a block and takes a rule after the attention.
+                    // counted twice. No edit puts attention among blocks, as a root holds
+                    // phrasing or blocks, never both (#231, #336).
                     self.depth -= 1;
                     let written = self.inline_content(document, id, info);
                     self.depth += 1;
