@@ -2428,12 +2428,13 @@ fn append_block(document: &mut Document<String>, parent: NodeId, block: &Block) 
                 let item = document
                     .append_child(list, EventKind::Start(Tag::Item { checked }))
                     .unwrap();
-                document
-                    .set_syntax(item, Some(NodeSyntax::ListItem { spread: *spread }))
-                    .unwrap();
                 for block in blocks {
                     append_block(document, item, block);
                 }
+                // Recorded once its blocks are in, as adding one disconnects an item's syntax.
+                document
+                    .set_syntax(item, Some(NodeSyntax::ListItem { spread: *spread }))
+                    .unwrap();
             }
         }
         Block::Quote(blocks) => {

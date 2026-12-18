@@ -1339,10 +1339,12 @@ fn copied_paragraphs_stay_apart_in_a_tight_item() {
 }
 
 /// Replacing a section of an item writes what reads back as the same document, loose or tight.
+/// The item's blocks change, so it has no authored syntax, and the writer shows a loose list
+/// loose by the blank line between its items.
 #[test]
 fn replacing_a_section_of_an_item_reads_back() {
     for (text, expected) in [
-        ("- # A\n\n  old\n- x\n", "- # A\n\n  new\n\n- x\n"),
+        ("- # A\n\n  old\n- x\n", "- # A\n  new\n\n- x\n"),
         ("- # A\n  old\n- x\n", "- # A\n  new\n- x\n"),
     ] {
         let mut document = parse(text);
