@@ -1,0 +1,562 @@
+[
+ {
+  "workload": "readme",
+  "profile": "commonmark",
+  "engine": "base-markdown-output",
+  "input_bytes": 9019,
+  "output_bytes": 9019,
+  "identical": true,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "mixed-100k",
+  "profile": "commonmark",
+  "engine": "base-markdown-output",
+  "input_bytes": 100252,
+  "output_bytes": 99477,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "mixed-1m",
+  "profile": "commonmark",
+  "engine": "base-markdown-output",
+  "input_bytes": 1000020,
+  "output_bytes": 992318,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "readme",
+  "profile": "commonmark",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 9019,
+  "output_bytes": 9019,
+  "identical": true,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "mixed-100k",
+  "profile": "commonmark",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 100252,
+  "output_bytes": 99477,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "mixed-1m",
+  "profile": "commonmark",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 1000020,
+  "output_bytes": 992318,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "readme",
+  "profile": "commonmark",
+  "engine": "comrak-output",
+  "input_bytes": 9019,
+  "output_bytes": 8855,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "mixed-100k",
+  "profile": "commonmark",
+  "engine": "comrak-output",
+  "input_bytes": 100252,
+  "output_bytes": 104379,
+  "identical": false,
+  "html_same_comrak": false,
+  "html_same_base": false
+ },
+ {
+  "workload": "mixed-1m",
+  "profile": "commonmark",
+  "engine": "comrak-output",
+  "input_bytes": 1000020,
+  "output_bytes": 1041091,
+  "identical": false,
+  "html_same_comrak": false,
+  "html_same_base": false
+ },
+ {
+  "workload": "readme",
+  "profile": "commonmark",
+  "engine": "inkmark-output",
+  "input_bytes": 9019,
+  "output_bytes": 9027,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "mixed-100k",
+  "profile": "commonmark",
+  "engine": "inkmark-output",
+  "input_bytes": 100252,
+  "output_bytes": 101798,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "mixed-1m",
+  "profile": "commonmark",
+  "engine": "inkmark-output",
+  "input_bytes": 1000020,
+  "output_bytes": 1015420,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "gfm-100k",
+  "profile": "gfm",
+  "engine": "base-markdown-output",
+  "input_bytes": 100130,
+  "output_bytes": 99950,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "gfm-100k",
+  "profile": "gfm",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 100130,
+  "output_bytes": 99950,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "gfm-100k",
+  "profile": "gfm",
+  "engine": "comrak-output",
+  "input_bytes": 100130,
+  "output_bytes": 108005,
+  "identical": false,
+  "html_same_comrak": false,
+  "html_same_base": false
+ },
+ {
+  "workload": "gfm-100k",
+  "profile": "gfm",
+  "engine": "inkmark-output",
+  "input_bytes": 100130,
+  "output_bytes": 99949,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "rust-readme",
+  "profile": "gfm",
+  "engine": "base-markdown-output",
+  "input_bytes": 3304,
+  "output_bytes": 3315,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "clap-readme",
+  "profile": "gfm",
+  "engine": "base-markdown-output",
+  "input_bytes": 1819,
+  "output_bytes": 1825,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "tokio-changelog",
+  "profile": "gfm",
+  "engine": "base-markdown-output",
+  "input_bytes": 195299,
+  "output_bytes": 196535,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "rust-nll-rfc",
+  "profile": "gfm",
+  "engine": "base-markdown-output",
+  "input_bytes": 83823,
+  "output_bytes": 83671,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "awesome-rust-readme",
+  "profile": "gfm",
+  "engine": "base-markdown-output",
+  "input_bytes": 412502,
+  "output_bytes": 413027,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "rust-readme",
+  "profile": "gfm",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 3304,
+  "output_bytes": 3315,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "clap-readme",
+  "profile": "gfm",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 1819,
+  "output_bytes": 1825,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "tokio-changelog",
+  "profile": "gfm",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 195299,
+  "output_bytes": 194501,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "rust-nll-rfc",
+  "profile": "gfm",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 83823,
+  "output_bytes": 83525,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "awesome-rust-readme",
+  "profile": "gfm",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 412502,
+  "output_bytes": 413021,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "rust-readme",
+  "profile": "gfm",
+  "engine": "comrak-output",
+  "input_bytes": 3304,
+  "output_bytes": 3079,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "clap-readme",
+  "profile": "gfm",
+  "engine": "comrak-output",
+  "input_bytes": 1819,
+  "output_bytes": 1824,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "tokio-changelog",
+  "profile": "gfm",
+  "engine": "comrak-output",
+  "input_bytes": 195299,
+  "output_bytes": 186477,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "rust-nll-rfc",
+  "profile": "gfm",
+  "engine": "comrak-output",
+  "input_bytes": 83823,
+  "output_bytes": 84026,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "awesome-rust-readme",
+  "profile": "gfm",
+  "engine": "comrak-output",
+  "input_bytes": 412502,
+  "output_bytes": 413713,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "rust-readme",
+  "profile": "gfm",
+  "engine": "inkmark-output",
+  "input_bytes": 3304,
+  "output_bytes": 3303,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "clap-readme",
+  "profile": "gfm",
+  "engine": "inkmark-output",
+  "input_bytes": 1819,
+  "output_bytes": 1830,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "tokio-changelog",
+  "profile": "gfm",
+  "engine": "inkmark-output",
+  "input_bytes": 195299,
+  "output_bytes": 194199,
+  "identical": false,
+  "html_same_comrak": false,
+  "html_same_base": false
+ },
+ {
+  "workload": "rust-nll-rfc",
+  "profile": "gfm",
+  "engine": "inkmark-output",
+  "input_bytes": 83823,
+  "output_bytes": 83819,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "awesome-rust-readme",
+  "profile": "gfm",
+  "engine": "inkmark-output",
+  "input_bytes": 412502,
+  "output_bytes": 413604,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "commonmark-spec",
+  "profile": "commonmark",
+  "engine": "base-markdown-output",
+  "input_bytes": 204857,
+  "output_bytes": 165988,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "commonmark-spec",
+  "profile": "commonmark",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 204857,
+  "output_bytes": 165167,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "commonmark-spec",
+  "profile": "commonmark",
+  "engine": "comrak-output",
+  "input_bytes": 204857,
+  "output_bytes": 166541,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "commonmark-spec",
+  "profile": "commonmark",
+  "engine": "inkmark-output",
+  "input_bytes": 204857,
+  "output_bytes": 167690,
+  "identical": false,
+  "html_same_comrak": false,
+  "html_same_base": false
+ },
+ {
+  "workload": "light",
+  "profile": "commonmark",
+  "engine": "base-markdown-output",
+  "input_bytes": 132000,
+  "output_bytes": 131999,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "light-plain",
+  "profile": "commonmark",
+  "engine": "base-markdown-output",
+  "input_bytes": 120000,
+  "output_bytes": 119999,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "stara",
+  "profile": "commonmark",
+  "engine": "base-markdown-output",
+  "input_bytes": 40000,
+  "output_bytes": 40000,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "stara-plain",
+  "profile": "commonmark",
+  "engine": "base-markdown-output",
+  "input_bytes": 20000,
+  "output_bytes": 20000,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "light",
+  "profile": "commonmark",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 132000,
+  "output_bytes": 131999,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "light-plain",
+  "profile": "commonmark",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 120000,
+  "output_bytes": 119999,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "stara",
+  "profile": "commonmark",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 40000,
+  "output_bytes": 40000,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "stara-plain",
+  "profile": "commonmark",
+  "engine": "base-markdown-normalize",
+  "input_bytes": 20000,
+  "output_bytes": 20000,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "light",
+  "profile": "commonmark",
+  "engine": "comrak-output",
+  "input_bytes": 132000,
+  "output_bytes": 131999,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "light-plain",
+  "profile": "commonmark",
+  "engine": "comrak-output",
+  "input_bytes": 120000,
+  "output_bytes": 119999,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "stara",
+  "profile": "commonmark",
+  "engine": "comrak-output",
+  "input_bytes": 40000,
+  "output_bytes": 40000,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "stara-plain",
+  "profile": "commonmark",
+  "engine": "comrak-output",
+  "input_bytes": 20000,
+  "output_bytes": 20000,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "light",
+  "profile": "commonmark",
+  "engine": "inkmark-output",
+  "input_bytes": 132000,
+  "output_bytes": 131998,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "light-plain",
+  "profile": "commonmark",
+  "engine": "inkmark-output",
+  "input_bytes": 120000,
+  "output_bytes": 119998,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "stara",
+  "profile": "commonmark",
+  "engine": "inkmark-output",
+  "input_bytes": 40000,
+  "output_bytes": 39999,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ },
+ {
+  "workload": "stara-plain",
+  "profile": "commonmark",
+  "engine": "inkmark-output",
+  "input_bytes": 20000,
+  "output_bytes": 19999,
+  "identical": false,
+  "html_same_comrak": true,
+  "html_same_base": true
+ }
+]
