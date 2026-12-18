@@ -1920,3 +1920,48 @@ fn counting_calls_in_footnote_definitions_is_linear() {
         })
     });
 }
+
+/// What normalizing removes from a tree before it in the arena is normalized as a tree of its own
+/// once, so many lists of an empty task item, each removed from after a paragraph in a tight item
+/// of a detached list that comes after them, take linear time (#452).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn normalizing_what_it_removes_before_the_tree_is_linear() {
+    assert_linear("removed before the tree", 1 << 8, |count| {
+        let source = (0..count)
+            .map(|index| {
+                if index % 2 == 0 {
+                    "- [x] q\n\n"
+                } else {
+                    "* [x] q\n\n"
+                }
+            })
+            .collect::<String>()
+            + &"1. a\n".repeat(count);
+        let mut document = parse(&source);
+        let root = document.root();
+        let lists: Vec<NodeId> = document
+            .children(root)
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::List { .. })
+                )
+            })
+            .collect();
+        let (tasks, last) = (&lists[..count], lists[count]);
+        let items: Vec<NodeId> = document.children(last).collect();
+        document.detach(last).unwrap();
+        for (&list, &item) in tasks.iter().zip(&items) {
+            let task = document.children(list).next().unwrap();
+            let paragraph = document.children(task).next().unwrap();
+            document.detach(paragraph).unwrap();
+            document.detach(list).unwrap();
+            document.attach(item, list, None).unwrap();
+        }
+        timed(|| {
+            document.normalize();
+            black_box(&document);
+        })
+    });
+}

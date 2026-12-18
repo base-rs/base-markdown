@@ -772,6 +772,45 @@ b
     ));
 }
 
+/// What normalizing removes from a tree, wherever it is in the arena, is normalized as a tree of
+/// its own, so that the document is normalized once `normalize` returns: here an empty task item,
+/// left first in a list after a paragraph in a tight item, goes, with its list, from a detached
+/// tree whose root comes after them in the arena, and stops being a task item (#452).
+#[test]
+fn normalizing_normalizes_what_it_removes_before_the_tree() {
+    let mut document =
+        Document::parse("- [x] q\n\n* a\n".to_owned(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let lists: Vec<NodeId> = document
+        .children(root)
+        .filter(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::List { .. })
+            )
+        })
+        .collect();
+    let (first, second) = (lists[0], lists[1]);
+    let task = document.children(first).next().unwrap();
+    let paragraph = document.children(task).next().unwrap();
+    let item = document.children(second).next().unwrap();
+    document.detach(second).unwrap();
+    document.detach(paragraph).unwrap();
+    document.detach(first).unwrap();
+    document.attach(item, first, None).unwrap();
+    assert!(first < second && task < second);
+    document.normalize();
+    assert!(document.is_normalized());
+    assert!(document.node(task).unwrap().parent().is_none());
+    assert!(matches!(
+        document.node(task).unwrap().kind,
+        EventKind::Start(Tag::Item { checked: None })
+    ));
+    let once = format!("{:?}", document.nodes());
+    document.normalize();
+    assert_eq!(format!("{:?}", document.nodes()), once);
+}
+
 #[test]
 fn normalizes_detached_subtrees() {
     let mut document = build(vec![text("a"), text("b")]);

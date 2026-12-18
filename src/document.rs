@@ -4171,11 +4171,40 @@ impl<S: AsRef<str>> Document<S> {
     // first line would start an HTML block.
     fn normalize_pass(&mut self, carry: Carry<'_>) {
         let mut scratch = Scratch::default();
+        // The trees are normalized in the order of their roots in the arena, and what normalizing
+        // one removes is left without a parent, a tree of its own, which the walk reaches later
+        // where its slot comes after that root, and is normalized at once where it comes before,
+        // so that every tree is normalized when this returns (#452). The nodes of each tree whose
+        // slots come before the walk's are listed before it is normalized, so this takes time
+        // linear in those trees; the document's root comes first, so its tree lists none.
+        let mut before = Vec::new();
+        let mut pending = Vec::new();
         for index in 0..self.nodes.len() {
             if self.nodes[index].parent.is_some() {
                 continue;
             }
-            self.normalize_tree(NodeId::new(index), !self.settled, carry, &mut scratch);
+            let mut root = NodeId::new(index);
+            loop {
+                before.clear();
+                if index > 0 {
+                    before.extend(
+                        self.descendants(root)
+                            .skip(1)
+                            .filter(|id| id.index() < index),
+                    );
+                }
+                self.normalize_tree(root, !self.settled, carry, &mut scratch);
+                pending.extend(
+                    before
+                        .iter()
+                        .copied()
+                        .filter(|&id| self.nodes[id.index()].parent.is_none()),
+                );
+                match pending.pop() {
+                    Some(next) => root = next,
+                    None => break,
+                }
+            }
         }
         self.write_values();
         relink(&mut self.nodes);
