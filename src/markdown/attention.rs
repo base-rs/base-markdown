@@ -1353,33 +1353,37 @@ pub(super) struct Edge {
     pub tilde: bool,
 }
 
-/// Apply `edge` to text written at `output[start..]`.
+/// Apply `edge` to text written at `output[start..]`, and give how many bytes at `start` it
+/// replaced with how many, if any.
 ///
 /// Underscores between letters are written unescaped, but next to a reference they can form attention, so they are escaped here.
-pub(super) fn edit_start(output: &mut String, start: usize, edge: &Edge) {
+pub(super) fn edit_start(output: &mut String, start: usize, edge: &Edge) -> Option<(usize, usize)> {
     let text = &output[start..];
     let mut result = String::new();
-    if edge.tilde && text.starts_with('~') {
+    let removed = if edge.tilde && text.starts_with('~') {
         let run = text.bytes().take_while(|&byte| byte == b'~').count();
         write_run(&mut result, '~', run);
-        result.push_str(&text[run..]);
-    } else if let Some(character) = edge.encode.filter(|&character| text.starts_with(character)) {
+        run
+    } else {
+        let character = edge
+            .encode
+            .filter(|&character| text.starts_with(character))?;
         safe::write_literal(&mut result, character, false);
         let rest = &text[character.len_utf8()..];
         let run = rest.bytes().take_while(|&byte| byte == b'_').count();
         write_run(&mut result, '_', run);
-        result.push_str(&rest[run..]);
-    } else {
-        return;
-    }
-    output.truncate(start);
-    output.push_str(&result);
+        character.len_utf8() + run
+    };
+    let added = result.len();
+    output.replace_range(start..start + removed, &result);
+    Some((removed, added))
 }
 
-/// Escape tildes at the end of text written at `output[start..]`, as a sequence follows it.
+/// Escape tildes at the end of text written at `output[start..]`, as a sequence follows it, and
+/// give where it replaced how many bytes with how many, if it did.
 ///
 /// The whole run is escaped, as part of a run would still pair.
-pub(super) fn escape_tilde_end(output: &mut String, start: usize) {
+pub(super) fn escape_tilde_end(output: &mut String, start: usize) -> Option<(usize, usize, usize)> {
     let text = &output[start..];
     let run = text.bytes().rev().take_while(|&byte| byte == b'~').count();
     let before = &text[..text.len() - run];
@@ -1390,21 +1394,25 @@ pub(super) fn escape_tilde_end(output: &mut String, start: usize) {
         run
     };
     if run == 0 {
-        return;
+        return None;
     }
-    output.truncate(output.len() - run);
-    write_run(output, '~', run)
+    let at = output.len() - run;
+    output.truncate(at);
+    write_run(output, '~', run);
+    Some((at, run, output.len() - at))
 }
 
 /// Encode the last character of text written at `output[start..]` if it is `character`, as a
-/// sequence follows it.
+/// sequence follows it, and give where it replaced how many bytes with how many, if it did.
 ///
 /// It is not if it was encoded already, as the first character of the same text.
-pub(super) fn encode_end(output: &mut String, start: usize, character: char) {
+pub(super) fn encode_end(
+    output: &mut String,
+    start: usize,
+    character: char,
+) -> Option<(usize, usize, usize)> {
     let text = &output[start..];
-    let Some(rest) = text.strip_suffix(character) else {
-        return;
-    };
+    let rest = text.strip_suffix(character)?;
     let run = rest.bytes().rev().take_while(|&byte| byte == b'_').count();
     let before = &rest[..rest.len() - run];
     // Escaped underscores alternate with backslashes, so an escaped one ends any run.
@@ -1416,12 +1424,14 @@ pub(super) fn encode_end(output: &mut String, start: usize, character: char) {
     };
     // An odd number of backslashes would escape the `&`.
     let backslash = run == 0 && safe::escapes_next(rest);
-    output.truncate(output.len() - character.len_utf8() - run);
+    let at = output.len() - character.len_utf8() - run;
+    output.truncate(at);
     if backslash {
         output.push('\\');
     }
     write_run(output, '_', run);
     safe::write_literal(output, character, false);
+    Some((at, character.len_utf8() + run, output.len() - at))
 }
 
 // Run by `cargo bake test:linear-time` (design/linear-time.md).

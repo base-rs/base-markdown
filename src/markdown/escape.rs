@@ -758,6 +758,14 @@ pub(super) fn strikethrough(stack: &[ConstructName]) -> bool {
     scopes & PHRASING != 0 && scopes & FULL_SPANS == 0
 }
 
+/// Whether text in `stack` keeps `<` from opening an email autolink (`After::Email`).
+pub(super) fn emails(stack: &[ConstructName]) -> bool {
+    let scopes = scopes(stack);
+    RULES
+        .iter()
+        .any(|rule| matches!(rule.after, After::Email) && rule.active(scopes))
+}
+
 /// Whether every line ending in text in `stack` is written as a character reference, as in a
 /// table cell, whose row is one line, or an ATX heading.
 pub(super) fn line_endings_encoded(stack: &[ConstructName]) -> bool {

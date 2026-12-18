@@ -64,6 +64,7 @@ struct Trial {
     index_stack: (usize, Option<usize>),
     runs: usize,
     open_labels: usize,
+    open_emails: usize,
 }
 
 /// The bindings of the tree that holds what is being written, the document when it is
@@ -85,6 +86,10 @@ pub struct State<'a> {
     applied: Vec<usize>,
     /// Output offsets of the escapes written before `<` that would start an email autolink.
     email_escapes: Vec<usize>,
+    /// Where text in the phrasing of the scopes being written left an email autolink open, in
+    /// order: the offset of each `<` it wrote as it is, which what is written after the text,
+    /// such as code, attention or more text, could complete (`open_email`).
+    open_emails: Vec<usize>,
     /// Output offsets that make GFM literal autolinks of the text being written.
     literal_markers: Vec<usize>,
     /// Whether the text being written leaves literal autolinks to its caller, which edits its
@@ -856,6 +861,9 @@ impl<'a> State<'a> {
         };
         if block {
             self.definition_colon = None;
+            // A reference ends no label of an earlier block that the block's own phrasing
+            // reads, and `indent_lines` moves earlier blocks without it.
+            self.label_end = None;
         }
         let open_labels = self.open_labels.len();
         let written = self.phrasing(document, children, info);
@@ -892,7 +900,7 @@ impl<'a> State<'a> {
                 if let Some(&first) = children.first().filter(|_| !task) {
                     if joined_definition.is_some() && self.starts_html_block(start) {
                         // Indented, the line continues the definition's paragraph (#193).
-                        self.output.insert_str(start, "    ");
+                        self.splice(start..start, "    ");
                     } else {
                         self.separate_html_start(document, first, start);
                         // Read where a block starts, a first line that starts an HTML block
@@ -950,7 +958,7 @@ impl<'a> State<'a> {
             // the indentation that the phrasing writes before such HTML.
             let indented = self.output[end + 1..].starts_with("    <");
             let line_ending = end..end + 1 + if indented { 4 } else { 0 };
-            self.output.replace_range(line_ending, "&#xA;");
+            self.splice(line_ending, "&#xA;");
         }
     }
 
@@ -1675,12 +1683,11 @@ impl<'a> State<'a> {
     /// `attention::encode_end` does. The reference is punctuation, so tildes before it that were
     /// judged against the character could now pair, and they are escaped.
     fn encode_end(&mut self, start: usize, character: char) {
-        let length = self.output.len();
-        attention::encode_end(&mut self.output, start, character);
-        // A reference is longer than the character it encodes.
-        if self.output.len() == length {
+        let Some((at, removed, added)) = attention::encode_end(&mut self.output, start, character)
+        else {
             return;
-        }
+        };
+        self.moved_output(at, removed, added);
         let reference = self
             .output
             .rfind('&')
@@ -1695,14 +1702,28 @@ impl<'a> State<'a> {
         if run > 0 && safe::escapes_next(&self.output[..end - run]) {
             run -= 1;
         }
-        attention::escape_each(&mut self.output, end - run..end);
+        self.escape_each(end - run..end);
         self.output.push_str(&tail);
+    }
+
+    /// Escape each character of `output[range]` with a backslash, as `attention::escape_each`
+    /// does.
+    fn escape_each(&mut self, range: core::ops::Range<usize>) {
+        let length = self.output.len();
+        attention::escape_each(&mut self.output, range.clone());
+        self.moved_output(
+            range.start,
+            range.len(),
+            range.len() + self.output.len() - length,
+        );
     }
 
     /// Escape tildes at the end of text written at `output[start..]`, as
     /// `attention::escape_tilde_end` does.
     fn escape_tilde_end(&mut self, start: usize) {
-        attention::escape_tilde_end(&mut self.output, start);
+        if let Some((at, removed, added)) = attention::escape_tilde_end(&mut self.output, start) {
+            self.moved_output(at, removed, added);
+        }
     }
 
     /// End text written at `output[start..]` so that a language prefix written after it reads
@@ -1726,7 +1747,7 @@ impl<'a> State<'a> {
     fn encode_last(&mut self, start: usize, last: char) {
         let end = self.output.len() - last.len_utf8();
         if last.is_ascii_punctuation() && safe::escapes_next(&self.output[start..end]) {
-            self.output.remove(end - 1);
+            self.splice(end - 1..end, "");
         }
         self.encode_end(start, last);
     }
@@ -1786,7 +1807,9 @@ impl<'a> State<'a> {
         let encodes = edge
             .encode
             .is_some_and(|character| self.output[start..].starts_with(character));
-        attention::edit_start(&mut self.output, start, edge);
+        if let Some((removed, added)) = attention::edit_start(&mut self.output, start, edge) {
+            self.moved_output(start, removed, added);
+        }
         if !encodes {
             return;
         }
@@ -1799,7 +1822,7 @@ impl<'a> State<'a> {
             .bytes()
             .take_while(|&byte| byte == b'~')
             .count();
-        attention::escape_each(&mut self.output, reference..reference + run);
+        self.escape_each(reference..reference + run);
     }
 
     /// Serialize the phrasing children of a scope, whose attention pairs within it: a paragraph,
@@ -1822,11 +1845,13 @@ impl<'a> State<'a> {
         let outer = core::mem::replace(&mut self.phrasing_start, start);
         let planned = self.plan_attention(document, children, info, before, after);
         let first = self.runs.len();
+        let emails = self.open_emails.len();
         let written = planned.and_then(|planned| {
             self.phrasing_children(document, children, info, &Edge::default())?;
             debug_assert!(!planned || self.check_runs(first, start, before, after));
             Ok(())
         });
+        self.close_emails(emails);
         self.phrasing_start = outer;
         self.runs.truncate(first);
         written
@@ -1845,6 +1870,7 @@ impl<'a> State<'a> {
             index_stack: (self.index_stack.len(), self.index_stack.last().copied()),
             runs: self.runs.len(),
             open_labels: self.open_labels.len(),
+            open_emails: self.open_emails.len(),
         }
     }
 
@@ -1867,6 +1893,7 @@ impl<'a> State<'a> {
         // No link is written on trial, as its ends stand for it (`link_ends`), so a trial records
         // no label, and the guards stay those of the labels before it.
         self.drop_labels(trial.open_labels);
+        self.open_emails.truncate(trial.open_emails);
     }
 
     /// What phrasing child `position` of `children` is written before, as escapes judge it: the
@@ -2044,7 +2071,85 @@ impl<'a> State<'a> {
         if text && self.literals() {
             self.escape_literals(start, info);
         }
+        if text {
+            self.open_email(start);
+        }
         Ok(())
+    }
+
+    /// Record the `<` of text written at `output[start..]`, its last, that leaves an email
+    /// autolink open, if any: one written as it is, after which each byte the text writes goes on
+    /// with an email that it does not complete. What is written after the text can complete it,
+    /// as code, attention, a character reference or other text can, as in ``<3`x`@b.c>``, which
+    /// `write_safe` cannot see, so it is judged once the phrasing of its scope is written
+    /// (`close_emails`). Only the last `<` can be open, as no email holds a `<`. The scan reads
+    /// the text after it and the backslashes before it once, which takes time linear in the text.
+    fn open_email(&mut self, start: usize) {
+        if !super::escape::emails(&self.stack) {
+            return;
+        }
+        let output = self.output.as_bytes();
+        let Some(at) = memchr::memrchr(b'<', &output[start..]).map(|at| start + at) else {
+            return;
+        };
+        let backslashes = output[..at]
+            .iter()
+            .rev()
+            .take_while(|&&byte| byte == b'\\')
+            .count();
+        if backslashes % 2 == 1 {
+            return;
+        }
+        let cell = self.stack.contains(&ConstructName::TableCell);
+        if email_from(&output[at + 1..], cell) == Some(false) {
+            self.open_emails.push(at);
+        }
+    }
+
+    /// Escape each `<` of `open_emails[first..]` that the output after it, the rest of the
+    /// phrasing of the scope written, completes as an email autolink, and drop them: what follows
+    /// the scope, such as the line ending after a paragraph or the `]` after link text, completes
+    /// none. The scan from each stops at the `<` of the next, which no email holds, so the scans
+    /// read the output once, and the escapes are written in one pass, which takes time linear in
+    /// the output. The offsets after an escape that the writer still reads are moved with it
+    /// (`move_offsets`).
+    fn close_emails(&mut self, first: usize) {
+        if self.open_emails.len() == first {
+            return;
+        }
+        let output = self.output.as_bytes();
+        let cell = self.stack.contains(&ConstructName::TableCell);
+        let mut escaped = Vec::new();
+        for &at in &self.open_emails[first..] {
+            debug_assert_eq!(
+                output.get(at),
+                Some(&b'<'),
+                "an open email starts at its `<`"
+            );
+            // A `<` written as it is is before no letter, which a scheme would start with, so
+            // what completes from it is an email.
+            if email_from(&output[at + 1..], cell) == Some(true) {
+                escaped.push(at);
+            }
+        }
+        self.open_emails.truncate(first);
+        if let Some(&from) = escaped.first() {
+            self.rewrite(from, |value, output| {
+                let mut cursor = 0;
+                for &at in &escaped {
+                    output.push_str(&value[cursor..at - from]);
+                    output.push('\\');
+                    cursor = at - from;
+                }
+                output.push_str(&value[cursor..]);
+            });
+            // A backslash goes before each `<`, which moves with it, as what is after it does.
+            self.move_offsets(
+                from,
+                |offset| offset + escaped.partition_point(|&at| at <= offset),
+                |offset| offset + escaped.partition_point(|&at| at < offset),
+            );
+        }
     }
 
     /// Serialize phrasing children, returning where the last one begins if it is text.
@@ -2306,8 +2411,100 @@ impl<'a> State<'a> {
         self.unwritable.get_or_insert(id);
     }
 
+    /// Escape the character at `position` in place, with a backslash or as a reference, moving the
+    /// offsets after it (`moved_output`).
     pub(super) fn escape_at(&mut self, position: usize) {
-        safe::escape_at(&mut self.output, position);
+        let character = self.output[position..]
+            .chars()
+            .next()
+            .expect("an escaped position is a character boundary");
+        let mut written = String::new();
+        safe::write_literal(&mut written, character, true);
+        self.splice(position..position + character.len_utf8(), &written);
+    }
+
+    /// Replace `output[range]` with `replacement`, moving the offsets after it (`moved_output`).
+    pub(super) fn splice(&mut self, range: core::ops::Range<usize>, replacement: &str) {
+        let (at, removed) = (range.start, range.len());
+        self.output.replace_range(range, replacement);
+        self.moved_output(at, removed, replacement.len());
+    }
+
+    /// Move the offsets into the output that the writer has recorded and reads later, after an
+    /// edit replaced `removed` bytes at `at` with `added`, so that no edit leaves one where it
+    /// no longer is: what is after the edit moves with it, a byte or start at `at` moves with an
+    /// insertion there and is where a replacement starts, and an open email whose `<` it
+    /// replaced is dropped. No other offset is inside what an edit replaces, as each replaces a
+    /// character, or a run of markers or tildes, that no recorded offset is at. Each list of them
+    /// is in output order, so only its entries after `at` are visited, which edits near the end
+    /// of the output, as those of the text being written are, reach at once.
+    pub(super) fn moved_output(&mut self, at: usize, removed: usize, added: usize) {
+        if removed == 0 && added == 0 {
+            return;
+        }
+        let end = at + removed;
+        let open = self.open_emails.partition_point(|&offset| offset < at);
+        let kept = self.open_emails.partition_point(|&offset| offset < end);
+        self.open_emails.drain(open..kept);
+        // A position of a byte, or the start of what is written: one at `at` moves with an
+        // insertion, and is where a replacement starts.
+        let start = |offset: usize| {
+            if offset < at || offset == at && removed > 0 {
+                offset
+            } else {
+                debug_assert!(offset >= end, "no offset is inside what an edit replaces");
+                offset - removed + added
+            }
+        };
+        // The end of what is written, which an insertion at it does not move.
+        let finish = |offset: usize| {
+            if offset <= at {
+                offset
+            } else {
+                debug_assert!(offset >= end, "no offset is inside what an edit replaces");
+                offset - removed + added
+            }
+        };
+        self.move_offsets(at, start, finish);
+    }
+
+    /// Move the recorded offsets after `from` (`moved_output`), positions and starts with
+    /// `start` and ends with `finish`. The lines of block quotes (`quote_lines`), which start HTML
+    /// blocks, and the definition a paragraph follows (`joined_definition`) are before every
+    /// edit made while they are recorded, and `indent_lines`, which moves output before them,
+    /// moves the lines itself.
+    fn move_offsets(
+        &mut self,
+        from: usize,
+        start: impl Fn(usize) -> usize,
+        finish: impl Fn(usize) -> usize,
+    ) {
+        let first = self.open_emails.partition_point(|&offset| offset < from);
+        for offset in &mut self.open_emails[first..] {
+            *offset = start(*offset);
+        }
+        let first = self.email_escapes.partition_point(|&offset| offset < from);
+        for offset in &mut self.email_escapes[first..] {
+            *offset = start(*offset);
+        }
+        let first = self.open_labels.partition_point(|label| label.end < from);
+        for label in &mut self.open_labels[first..] {
+            label.start = start(label.start);
+            label.text_end = finish(label.text_end);
+            label.end = finish(label.end);
+        }
+        let first = self.runs.partition_point(|run| run.start < from);
+        for run in &mut self.runs[first..] {
+            run.start = start(run.start);
+        }
+        if let Some((end, _)) = &mut self.label_end {
+            *end = finish(*end);
+        }
+        if let Some(colon) = &mut self.definition_colon {
+            *colon = start(*colon);
+        }
+        self.line_start = start(self.line_start);
+        self.phrasing_start = start(self.phrasing_start);
     }
 
     fn write_node<S: AsRef<str>>(
@@ -2375,9 +2572,9 @@ impl<'a> State<'a> {
                         if first.is_some_and(|first| {
                             matches!(document.node(first).unwrap().kind, EventKind::Rule)
                         }) {
-                            self.output.replace_range(start..start + 3, "***");
+                            self.splice(start..start + 3, "***");
                         } else if self.parse.frontmatter {
-                            self.output.insert(start, '\\');
+                            self.splice(start..start, "\\");
                         }
                     }
                     Ok(())
@@ -2697,7 +2894,7 @@ impl<'a> State<'a> {
             // after another (#403).
             if self.output.as_bytes().get(cell_start) == Some(&0x0b) {
                 if index == 0 {
-                    self.output.replace_range(row_start..cell_start, "");
+                    self.splice(row_start..cell_start, "");
                 } else {
                     self.no_spelling_of(cell);
                 }
@@ -2954,6 +3151,7 @@ impl<'a> State<'a> {
             email_candidates: Vec::new(),
             applied: Vec::new(),
             email_escapes: Vec::new(),
+            open_emails: Vec::new(),
             literal_markers: Vec::new(),
             defer_literals: false,
             attention_plan: Vec::new(),
@@ -3469,7 +3667,7 @@ impl<'a> State<'a> {
                 && !(character.is_ascii() && guarded(character as u8))
             {
                 if self.email_candidates.binary_search(&position).is_ok() {
-                    self.email_escapes.push(self.output.len() - written);
+                    self.email_escapes.push(self.output.len());
                 }
                 self.output.push('\\');
             } else {
@@ -3520,6 +3718,12 @@ impl<'a> State<'a> {
             }
             let output = &self.output[start..];
             let mut dropped = core::mem::take(&mut self.email_escapes);
+            // The escapes are where they are in the output, as edits to the text since it was
+            // written move them (`moved_output`), and are judged from `start` here.
+            dropped.retain(|&escape| escape >= start);
+            for escape in &mut dropped {
+                *escape -= start;
+            }
             // Drop the escapes before autolinks that a marker is in. The autolink holds no other
             // escapes, so it runs to the next `>`.
             let mut next = 0;
@@ -3547,6 +3751,7 @@ impl<'a> State<'a> {
                 }
                 output.push_str(&value[cursor..]);
             });
+            dropped.clear();
             self.email_escapes = dropped;
         }
         self.literal_markers = markers;
@@ -3558,6 +3763,24 @@ impl<'a> State<'a> {
     pub(super) fn write_label(&mut self, label: &str) {
         self.output.push_str(label);
     }
+}
+
+/// How the output after a `<`, `bytes`, goes on with an email autolink from it: `Some(true)` where
+/// it completes one, `None` where it ends it first, and `Some(false)` where it goes on with one to
+/// its end. In a table cell (`cell`), the parser reads `\|` as `|` in an autolink, as cmark-gfm
+/// takes the backslash before each `|` out of the cell (#477). The scan stops at the first byte
+/// that ends the email, at the latest the next `<`, which no email holds.
+fn email_from(bytes: &[u8], cell: bool) -> Option<bool> {
+    let mut link = crate::util::autolink::Autolink::default();
+    for (index, &byte) in bytes.iter().enumerate() {
+        if cell && byte == b'\\' && bytes.get(index + 1) == Some(&b'|') {
+            continue;
+        }
+        if link.advance(byte)? {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 /// Whether the `<` that starts `rest`, at output `position`, opens an email autolink within this

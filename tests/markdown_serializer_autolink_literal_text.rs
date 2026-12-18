@@ -538,3 +538,38 @@ fn escapes_after_www_change_no_email() {
         ("x a@b.c_www.d.ef", "x a@b.c_www\\.d.ef"),
     ]);
 }
+
+/// The escape before the `<` of an email autolink that a literal's escape keeps from forming is
+/// dropped where the output holds it, which edits to the text since it was written move, as
+/// attention encoding its first character does, so the text keeps every character (#489).
+#[test]
+fn dropped_email_escapes_move_with_edits_to_the_start_of_text() {
+    for (source, expected) in [
+        (
+            "*]*&#97;@b.c&gt;&lt;-x@b.c&gt;\n",
+            "*]*&#x61;\\@b.c><-x\\@b.c>\n",
+        ),
+        (
+            "*]*&#97;bcdefg:hij&lt;-x@b.c&gt;\n",
+            "*]*&#x61;bcdefg:hij<-x\\@b.c>\n",
+        ),
+        ("*]*&#97;b:c&lt;-x@b.c&gt;\n", "*]*&#x61;b:c<-x\\@b.c>\n"),
+        (
+            "*]*&#97;_b@c.d \\<1@e.f>\n",
+            "*]*&#x61;\\_b\\@c.d <1\\@e.f>\n",
+        ),
+        (
+            "**]**&#97;www.b.c \\<-x@b.c>\n",
+            "**]**&#x61;www.b.c <-x\\@b.c>\n",
+        ),
+    ] {
+        let options = ParseOptions::commonmark();
+        let mut document = Document::parse(source.to_owned(), &options).unwrap();
+        document.normalize();
+        let markdown = to_markdown(&document).unwrap();
+        assert_eq!(markdown, expected, "{:?}", source);
+        let mut reparsed = Document::parse(markdown.clone(), &options).unwrap();
+        reparsed.normalize();
+        assert_eq!(canonical(&reparsed), canonical(&document), "{:?}", source);
+    }
+}

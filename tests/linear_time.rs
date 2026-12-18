@@ -1073,6 +1073,43 @@ fn writing_blank_lines_that_html_blocks_take_last_is_linear() {
     });
 }
 
+/// A `<` that text leaves an email autolink open from is judged once the phrasing of its scope
+/// is written, by a scan of what follows it that stops at the next `<`, so emails that later
+/// siblings complete, emails left open, one open across many siblings, and a long one write in
+/// linear time (#485).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_emails_that_later_siblings_complete_is_linear() {
+    assert_document_linear("completed", 1 << 8, |count| "\\<3`x`@b.c> ".repeat(count));
+    assert_document_linear("open", 1 << 8, |count| "\\<3`x` ".repeat(count));
+    assert_document_linear("across siblings", 1 << 8, |count| {
+        format!("\\<3{}@b.c>", "`x`*y*".repeat(count))
+    });
+    assert_document_linear("long", 1 << 10, |count| {
+        format!("\\<{}`x`@b.c>", "3".repeat(count))
+    });
+}
+
+/// Edits to the output move the offsets the writer recorded after them, each list of which is
+/// visited from where the edit is, so texts whose first character attention encodes before the
+/// escapes of emails, and labels left open after escaped `<`, write in linear time (#485, #489).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn moving_recorded_offsets_is_linear() {
+    let commonmark = base_markdown::ParseOptions::commonmark();
+    assert_linear("encoded starts", 1 << 7, |count| {
+        let source = "*]*&#97;@b.c&gt;&lt;-x@b.c&gt; ".repeat(count);
+        timed(|| {
+            let mut document = Document::parse(source.as_str(), &commonmark).unwrap();
+            document.normalize();
+            black_box(to_markdown(&document).ok());
+        })
+    });
+    assert_document_linear("open labels", 1 << 7, |count| {
+        "\\<3`x`@b.c> [a`b] ".repeat(count) + "\n\n[a`b]: u\n"
+    });
+}
+
 /// A shortcut reference whose text the writer spells otherwise is written as its label, which it
 /// parses to check (#211), and one that leaves a comment or backtick open is checked against the
 /// rest of its block, which a block of many reads once for all of them.
