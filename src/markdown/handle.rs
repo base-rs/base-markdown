@@ -1158,7 +1158,7 @@ impl State<'_> {
     /// in order of preference: up to `marker_spaces` spaces before its marker, fewest first, each
     /// with the preferred padding (`preferred_padding`) then the least, and then starting with a
     /// blank line. An empty item has a padding of one, which is not written, and one that starts
-    /// with code its preferred padding, after which an indented line is written. One that starts
+    /// with code its preferred padding, or one before indented code, which is written after it. One that starts
     /// with an indented HTML block starts with a blank line so the padding does not consume
     /// the indentation. The first item of a list after a paragraph or definition does
     /// not start with a blank line unless it must, as it would not interrupt them, nor a task item,
@@ -1193,7 +1193,15 @@ impl State<'_> {
         let blank = item_starts_blank(document, node);
         match &document.node(first).unwrap().kind {
             EventKind::CodeBlock { .. } => {
-                plans(&mut result, &[preferred], false);
+                // Indented code that starts an item puts its content one column after the
+                // marker, whatever the padding before the code, so it has a padding of one
+                // (#277).
+                let padding = if self.indented_code(document, node, false, None, first) {
+                    1
+                } else {
+                    preferred
+                };
+                plans(&mut result, &[padding], false);
                 return result;
             }
             _ if !blank => plans(&mut result, &[preferred, 1, 2, 3, 4], false),
