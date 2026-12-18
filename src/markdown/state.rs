@@ -346,8 +346,8 @@ impl<'a> State<'a> {
     /// item but the last that ends in an HTML block that takes the blank line after it
     /// (`takes_blank_line`) cannot write, or between two blocks of an item. Where no join does,
     /// as for the only item of a loose list, the first item of two blocks or more is written
-    /// spread (`spread_to_show_loose`): `1. <pre>\n2. >     a\n   >\n   b`, loose as its quote
-    /// ends in a line of `>` after code, is written with a blank line before `b`.
+    /// spread (`spread_to_show_loose`): `1. <pre>\n2. >     a\n   >\n   b`, made loose by an edit,
+    /// is written with a blank line before `b`.
     ///
     /// `spread` is what `records_spread` gives for `item`.
     pub(super) fn spreads_item<S: AsRef<str>>(
@@ -2731,8 +2731,9 @@ impl<'a> State<'a> {
             if needs_blank_line(document, left, right, setext) {
                 return "\n\n";
             }
-            // A line of `>` alone ends a block quote's last paragraph without a blank line in the
-            // item, so the item stays tight: `- > p\n  >\n  p` (#154). In a loose list, a blank
+            // A line of `>` alone ends a block quote's last paragraph, through any lists and
+            // footnote definitions in the quote, without a blank line in the item, so the item
+            // stays tight: `- > p\n  >\n  p` (#154) and `- > - p\n  >\n  p` (#421). In a loose list, a blank
             // line is written after any list that a block which cannot interrupt a paragraph
             // follows.
             let continues = || {
@@ -3708,21 +3709,6 @@ fn ends_in_paragraph<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> b
     false
 }
 
-/// Whether the last flow child of block quote `quote` is a list or footnote definition. A line of
-/// `>` alone after it is a blank line in that list's last item or in the definition, which reads
-/// back as a blank line at the end of the quote's item (#157), so the join is a blank line instead.
-fn ends_in_list_or_footnote_definition<S: AsRef<str>>(
-    document: &Document<S>,
-    quote: NodeId,
-) -> bool {
-    flow_children(document, quote).last().is_some_and(|last| {
-        matches!(
-            document.node(last).unwrap().kind,
-            EventKind::Start(Tag::List { .. } | Tag::FootnoteDefinition { .. })
-        )
-    })
-}
-
 /// Whether flow children `left` and `right` of an item, in a row, can be kept apart only by a blank
 /// line between them, which makes the item read back spread and so its list loose. `setext` is
 /// whether a heading is written as a setext heading after `left`.
@@ -3752,9 +3738,10 @@ fn ends_in_list_or_footnote_definition<S: AsRef<str>>(
 ///   after it as more of its lines (#191).
 /// - After a nested list or footnote definition that ends in a paragraph or definition, through
 ///   the last blocks of any containers in it, any of those or a table would continue that
-///   paragraph lazily, as a table's rows cannot interrupt a lazy paragraph. So would one after a
-///   block quote whose last block is such a list or definition, where the line of `>` alone that
-///   ends a quote's paragraph (`QUOTE_END`) is a blank line in that list or definition.
+///   paragraph lazily, as a table's rows cannot interrupt a lazy paragraph. After a block quote
+///   that ends in one, through lists and footnote definitions too, a line of `>` alone
+///   (`QUOTE_END`) ends it instead: a blank line in a block quote makes no list outside the quote
+///   loose, as in cmark (#421).
 ///
 /// A list or definition that ends in anything else, such as a heading, is ended by the next line,
 /// so the block after it is written on that line: `- a\n  - # h\n  b` (#157).
@@ -3802,7 +3789,6 @@ pub(crate) fn needs_blank_line<S: AsRef<str>>(
         .is_some_and(HtmlBlockShape::ends_on_last_line),
         EventKind::Start(Tag::BlockQuote) => {
             matches!(right_kind, EventKind::Start(Tag::BlockQuote))
-                || ends_in_list_or_footnote_definition(document, left) && lazy()
         }
         EventKind::Start(Tag::List { .. } | Tag::FootnoteDefinition { .. }) => lazy(),
         _ => false,
