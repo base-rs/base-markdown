@@ -608,8 +608,8 @@ fn text_angle_brackets_ignore_following_nodes() {
         ("[www.a.b<=*c*](u)\n", "[www.a.b<=*c*](u)\n"),
         // Accepted escapes keep the applied list sorted for later scans.
         (
-            "\\<1@b.c> \\* \\* \\* \\* \\* \\* \\* \\<2\\*@d.e>\n",
-            "<1\\@b.c> \\* \\* \\* \\* \\* \\* \\* <2\\*@d.e>\n",
+            "\\<1@b.c> \\*a \\*a \\*a \\*a \\*a \\*a \\*a \\<2\\*@d.e>\n",
+            "<1\\@b.c> \\*a \\*a \\*a \\*a \\*a \\*a \\*a <2\\*@d.e>\n",
         ),
     ] {
         for (options, gfm) in [

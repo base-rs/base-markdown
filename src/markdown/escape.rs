@@ -591,6 +591,9 @@ pub(super) fn collect(
                 After::Any | After::Closing | After::End | After::Reference
             ),
             email: matches!(rule.after, After::Email),
+            attention: matches!(rule.byte, b'*' | b'_')
+                && matches!(rule.before, Before::Any)
+                && matches!(rule.after, After::Any),
         };
         let mut at = start;
         let mut first = None;
@@ -653,10 +656,14 @@ pub(super) fn autolink_literals(stack: &[ConstructName]) -> bool {
 /// sequences of strikethrough are two tildes and can also close. A single tilde that can only open
 /// is written as it is, since every run that could close it is escaped. A longer run never pairs,
 /// unless an escape such as the one at the start of a line splits it, so then it escapes whole.
+/// A single tilde between letters or digits, as in `a~b`, pairs only where one tilde forms
+/// strikethrough (`single`, [`crate::Strikethrough::SingleOrDouble`]), so it is written as it is
+/// elsewhere (#293).
 pub(super) fn tildes(
     input: &str,
     start: usize,
     [before, after]: [Option<char>; 2],
+    single: bool,
     applied: &mut Vec<usize>,
 ) {
     use crate::util::char::{classify, Kind};
@@ -697,7 +704,8 @@ pub(super) fn tildes(
         let right =
             previous != Kind::Whitespace && !(previous == Kind::Punctuation && next == Kind::Other);
         let length = run.len();
-        if split || (length <= 2 && (right || (length == 2 && left))) {
+        let inert = length == 1 && !single && previous == Kind::Other && next == Kind::Other;
+        if split || !inert && (length <= 2 && (right || (length == 2 && left))) {
             let mut cursor = first;
             for at in run {
                 if !contains(applied, &mut cursor, start + at) {

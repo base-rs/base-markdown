@@ -192,7 +192,8 @@ fn www_starts_a_literal_only_after_whitespace_or_some_punctuation() {
         ("(www.a.b)", "(www\\.a.b)"),
         ("x*www.a.b", "x\\*www\\.a.b"),
         ("x_www.a.b", "x_www\\.a.b"),
-        ("x~www.a.b", "x\\~www\\.a.b"),
+        // A single `~` in a word pairs with no other where `~~` forms strikethrough (#293).
+        ("x~www.a.b", "x~www\\.a.b"),
         ("x\twww.a.b", "x\twww\\.a.b"),
         // Not after `]` or an escaped `[`, as in cmark-gfm (#298).
         ("x]www.a.b", "x]www.a.b"),

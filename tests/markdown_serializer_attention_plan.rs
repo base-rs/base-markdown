@@ -560,7 +560,8 @@ fn the_next_child_is_judged_after_this_one() {
         ..unwrap
     };
     parsed_writes_as("\\\\\na\n===", &unwrap, "# \\ a\n");
-    parsed_writes_as("_\\\\\n_\n===", &unwrap, "# \\_\\ \\_\n");
+    // The last `_`, between a space and the end of the line, can neither open nor close (#293).
+    parsed_writes_as("_\\\\\n_\n===", &unwrap, "# \\_\\ _\n");
     let heading = |depth, value: &str| {
         Node::Heading(Heading {
             depth,

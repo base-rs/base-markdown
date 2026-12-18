@@ -951,6 +951,26 @@ fn assert_run_escaped_linear(
     );
 }
 
+/// A run of `*` or `_` between whitespace, which can neither open nor close, and a single `~` in
+/// a word where `~~` forms strikethrough, are written as they are, judged from their neighbours
+/// once each (#293): many in a paragraph, and one long run, which grows as the same markers do
+/// split into paragraphs, and a long run before a letter, which is escaped once judged.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn judging_runs_that_cannot_open_or_close_is_linear() {
+    assert_repeated_writes_linear("runs between whitespace", 1 << 7, "", "a * b __ c a~b ");
+    for (label, marker, shape) in [
+        (
+            "a long run between spaces",
+            "*",
+            (|run| format!("a {run} b")) as fn(&str) -> String,
+        ),
+        ("a long run before a letter", "_", |run| format!("a {run}b")),
+    ] {
+        assert_run_escaped_linear(label, &MarkdownOptions::default(), marker, shape);
+    }
+}
+
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn escaping_runs_next_to_an_encoded_letter_is_linear() {
