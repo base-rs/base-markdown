@@ -144,6 +144,8 @@ Every open issue, classified: those where the implementation breaks a clause, wi
 | Issue | Clause | Gap |
 | --- | --- | --- |
 | #231 | 1.2 | `attach` puts phrasing directly under an emptied root. `insert_from` into an inline document adds a separator before what it inserts, so detaching the phrasing before it leaves a root that starts with a block and takes blocks after its phrasing. |
+| #336 | 1.2 | `insert_from` into an inline document adds a separator between the copies, which a root that holds phrasing cannot hold, so the document neither deserializes nor rebuilds from its events, and `normalize` keeps the separator and reports the tree normalized. |
 | #347 | 3.1 | An inline document keeps the breaks at its edges and empty inline code through normalizing, which normalizing removes from a paragraph. The writer returns `unwritable-node` for a hard break that ends it and for empty code, which have no spelling there (3.3), and writes a soft break at its edges as `&#xA;`, which reads back as text that holds the line ending, and is compared as one. |
+| #436 | parser | An inline link's parenthesized title is read through an unescaped `(`, so `[a](u (b(c))` is a link titled `b(c`, where the spec, cmark-gfm and this parser's definitions end the title there and read text. |
 | #201 | enhancement | Bring the test suite toward 1–2 s. |
 | #212 | enhancement | `Document::parse` is about 2x slower on label-dense input since labels moved into events; still linear. |

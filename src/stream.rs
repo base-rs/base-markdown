@@ -440,9 +440,9 @@ pub enum Tag<'a> {
     /// its items follow: they render without `<p>` when it is tight.
     List { start: Option<u32>, tight: bool },
     /// A list item. Whether its closing tag needs a preceding line break is decided by its
-    /// children, as each starts: it does unless it has no child other than a definition, a
-    /// footnote definition or a separator, or the last such child is a paragraph whose `tight`
-    /// is set, which renders without `<p>`, whatever its list's `tight`.
+    /// children, as each starts, and not stored: it does unless it has no child other than a
+    /// definition, a footnote definition or a separator, or the last such child is a paragraph
+    /// and its list is tight, as the paragraph then renders without `<p>`.
     Item {
         /// Whether it is a task item, checked or not, or `None` for an ordinary item. The checkbox
         /// is written before the item's first paragraph, which must be its first child other than
