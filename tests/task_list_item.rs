@@ -6,10 +6,13 @@
 
 mod support;
 use base_markdown::markdown::to_markdown;
+use base_markdown::stream::{self, EventKind, Tag};
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Document, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Document, MarkdownOptions, NodeId,
+    Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
+use support::corpus::Random;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{Emphasis, List, ListItem, Node, Paragraph, Root, Text};
@@ -728,5 +731,238 @@ fn task_markers_that_github_reads_otherwise() {
             expected,
             "{source:?}"
         );
+    }
+}
+
+/// `- [ ]`, or `- [x]`, with a paragraph of each of `paragraphs`, parsed as phrasing, after its
+/// empty task paragraph, which only an edit or the removal of a copy between them gives in a tight
+/// item.
+fn empty_task_then(paragraphs: &[&str], checked: bool) -> Document<String> {
+    let source = if checked { "- [x]\n" } else { "- [ ]\n" };
+    let mut document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+    let item = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Item { .. })
+            )
+        })
+        .unwrap();
+    for phrasing in paragraphs {
+        let paragraph = document
+            .append_child(item, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        document.parse_children(paragraph, phrasing).unwrap();
+    }
+    document
+}
+
+#[test]
+fn an_empty_task_takes_the_paragraph_after_it_in_a_tight_item() {
+    // Normalizing joins paragraphs in a row in a tight item, and an empty task's paragraph, the
+    // one empty paragraph it keeps, takes the children of the next without a soft break, as
+    // nothing comes before them, so they are written on the checkbox's line and render as they
+    // did, after the checkbox and its space; it panicked before (#448). A paragraph after that
+    // joins with a soft break, as any does.
+    for (paragraphs, checked, written, same_html) in [
+        (&["a"][..], false, "- [ ] a\n", true),
+        (&["a"][..], true, "- [x] a\n", true),
+        (&["*a* b"][..], false, "- [ ] *a* b\n", true),
+        (&["a", "b"][..], false, "- [ ] a\n  b\n", false),
+        (&["[ ] a"][..], false, "- [ ] \\[ ] a\n", true),
+    ] {
+        let mut document = empty_task_then(paragraphs, checked);
+        let before = support::round_trip::html(&document);
+        document.normalize();
+        assert!(document.is_normalized(), "{:?}", paragraphs);
+        if same_html {
+            assert_eq!(
+                support::round_trip::html(&document),
+                before,
+                "{paragraphs:?}"
+            );
+        }
+        assert_eq!(to_markdown(&document).unwrap(), written, "{paragraphs:?}");
+        assert!(
+            matches!(
+                support::round_trip::round_trip(document, &MarkdownOptions::default(), false),
+                support::round_trip::Outcome::Pass
+            ),
+            "{:?} reads back as itself",
+            paragraphs
+        );
+    }
+    // A copy of a definition between the empty task and the paragraph, which normalizing removes,
+    // leaves them in a row in a parsed document.
+    for parse in [ParseOptions::gfm(), ParseOptions::default()] {
+        let source = "[^m]:\n- [ ]\n  [^m]:\n  a";
+        let mut document = Document::parse(source, &parse).unwrap();
+        let before = support::round_trip::html(&document);
+        document.normalize();
+        assert!(document.is_normalized(), "{:?}", source);
+        assert_eq!(support::round_trip::html(&document), before, "{source:?}");
+        assert_eq!(to_markdown(&document).unwrap(), "[^m]:\n\n- [ ] a\n");
+        assert!(matches!(
+            support::round_trip::round_trip(document, &MarkdownOptions::default(), false),
+            support::round_trip::Outcome::Pass
+        ));
+    }
+}
+
+/// Task-heavy sources: checkboxes alone and before text, in items, nested, quoted and after
+/// definitions, with definitions and footnote definitions and their copies, and continuation lines.
+const TASK_PIECES: &[&str] = &[
+    "- [ ]",
+    "- [x]",
+    "* [X] a",
+    "1. [ ] b",
+    "- [ ] ",
+    "  - [ ]",
+    "  [^m]:",
+    "[^m]:",
+    "[x]: /d",
+    "  [x]: /d",
+    "  a",
+    "a",
+    "b *c*",
+    "\n",
+    "\n",
+    "\n",
+    "\n\n",
+    "> ",
+    "  ",
+    "    ",
+    "\t",
+    "- ",
+    "[ ]",
+    "[x]",
+    "\\",
+    "  \n",
+    "- [ ] a",
+    "  [ ]",
+    "[^m]",
+    "[x]",
+];
+
+/// Blocks and phrasing an edit appends.
+fn task_leaf(random: &mut Random) -> EventKind<'static> {
+    match random.below(9) {
+        0 => EventKind::Start(Tag::Paragraph),
+        1 => EventKind::Text(stream::Text::Literal("a")),
+        2 => EventKind::Text(stream::Text::Literal(" ")),
+        3 => EventKind::SoftBreak(stream::Text::Literal("\n")),
+        4 => EventKind::HardBreak,
+        5 => EventKind::Start(Tag::Item {
+            checked: Some(false),
+        }),
+        6 => EventKind::Start(Tag::Item { checked: None }),
+        7 => EventKind::Start(Tag::List {
+            start: None,
+            tight: true,
+        }),
+        _ => EventKind::Definition {
+            label: stream::Text::Literal("x"),
+            destination: stream::Text::Literal("/x"),
+            title: None,
+        },
+    }
+}
+
+/// One random edit of `document`, which may be refused: half the time of a node in or of a task
+/// item, so that tasks are detached, moved, emptied and filled, and given blocks around them.
+fn task_edit(document: &mut Document<String>, random: &mut Random) {
+    let ids: Vec<NodeId> = document.descendants(document.root()).collect();
+    let in_tasks: Vec<NodeId> = ids
+        .iter()
+        .copied()
+        .filter(|&id| {
+            core::iter::successors(Some(id), |&id| document.node(id).unwrap().parent()).any(|id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Item { checked: Some(_) })
+                )
+            })
+        })
+        .collect();
+    let pick = |random: &mut Random| {
+        if !in_tasks.is_empty() && random.below(2) == 0 {
+            in_tasks[random.below(in_tasks.len())]
+        } else {
+            ids[random.below(ids.len())]
+        }
+    };
+    let (id, other) = (pick(random), pick(random));
+    let fragments = [
+        "- [ ]\n",
+        "- [x] a\n  b\n",
+        "[^m]:\n",
+        "a\n",
+        "- [ ]\n  [^m]:\n  a\n",
+        "[ ]",
+    ];
+    let _ = match random.below(10) {
+        0 | 1 => document.detach(id),
+        2..=4 => {
+            // Move `id` under `other`, before one of its children or last.
+            let children: Vec<NodeId> = document.children(other).collect();
+            let before = (!children.is_empty() && random.below(2) == 0)
+                .then(|| children[random.below(children.len())])
+                .filter(|&before| before != id);
+            document
+                .detach(id)
+                .and_then(|()| document.attach(other, id, before))
+        }
+        5 => document.append_child(id, task_leaf(random)).map(|_| ()),
+        6 => {
+            let checked = [None, Some(false), Some(true)][random.below(3)];
+            document.set_kind(id, EventKind::Start(Tag::Item { checked }))
+        }
+        7 => document.extract_children(id).map(|_| ()),
+        _ => document
+            .parse_children(id, fragments[random.below(fragments.len())])
+            .map(|_| ()),
+    };
+}
+
+#[test]
+fn normalizing_edited_tasks_never_panics() {
+    // Random edits of task-heavy documents, detaching and moving tasks, their paragraphs and the
+    // blocks around them most: whatever valid tree they leave, normalizing neither panics nor
+    // leaves it unnormalized, normalizing again changes nothing, and writing does not panic. An
+    // empty task's paragraph with a paragraph after it in a tight item panicked (#448).
+    // `TASK_EDITS` sets the runs.
+    let runs: u64 = std::env::var("TASK_EDITS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(3_000);
+    let options = [ParseOptions::gfm(), ParseOptions::default()];
+    for run in 0..runs {
+        let mut random = Random((run + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let count = 1 + random.below(12);
+        let source: String = (0..count)
+            .map(|_| TASK_PIECES[random.below(TASK_PIECES.len())])
+            .collect();
+        let mut document = Document::parse(source.clone(), &options[random.below(2)]).unwrap();
+        for _ in 0..random.below(7) {
+            task_edit(&mut document, &mut random);
+        }
+        let edited = format!("{:?}", support::fixture::canonical(&document));
+        document.normalize();
+        assert!(
+            document.is_normalized(),
+            "run {}, {:?} edited to {}",
+            run,
+            source,
+            edited
+        );
+        let once = format!("{document:?}");
+        document.normalize();
+        assert_eq!(
+            format!("{document:?}"),
+            once,
+            "run {run}, {source:?} edited to {edited}"
+        );
+        let _ = to_markdown(&document);
     }
 }
