@@ -5917,3 +5917,70 @@ fn an_inline_document_is_normalized_as_a_paragraph_is() {
         }
     }
 }
+
+/// Normalize `document` once, and assert that the result is normalized, that normalizing it
+/// again changes nothing, and that it reads back. Returns the Markdown.
+fn normalizes_once<S: AsRef<str> + Clone>(mut document: Document<S>) -> String {
+    document.normalize();
+    assert!(document.is_normalized(), "{:?}", to_markdown(&document));
+    let mut again = document.clone();
+    again.normalize();
+    assert_eq!(canonical(&again), canonical(&document));
+    assert_eq!(
+        to_markdown(&again).unwrap(),
+        to_markdown(&document).unwrap()
+    );
+    reads_back(document)
+}
+
+// The children of `id` but separators.
+fn flow_of(document: &Document<String>, id: NodeId) -> Vec<NodeId> {
+    document
+        .children(id)
+        .filter(|&id| !matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
+        .collect()
+}
+
+/// Which copies a loose list needs to be written loose is decided on the shape that normalizing
+/// gives the blocks around them, so one call reaches the fixed point (#467). An HTML block that a
+/// copy follows is closed whether or not the copy stays, so here the join between the items shows
+/// the list loose and the copy goes.
+#[test]
+fn an_html_block_before_a_copy_is_closed_whether_the_copy_stays() {
+    let parse = |source: &str| Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+    let mut document = parse("[x]: /0\n\n- p\n\n  [x]: /2\n\n- <pre>\n");
+    let list = flow_of(&document, document.root())[1];
+    let item = flow_of(&document, list)[0];
+    let paragraph = flow_of(&document, item)[0];
+    let html = parse("<pre>\n\n-\n");
+    document
+        .insert_from(
+            item,
+            None,
+            &html,
+            html.children(html.root()),
+            &base_markdown::InsertOptions::default(),
+        )
+        .unwrap();
+    document.detach(paragraph).unwrap();
+    assert_eq!(
+        normalizes_once(document),
+        "[x]: /0\n\n- <pre>\n\n  -\n  </pre>\n\n- <pre>\n"
+    );
+}
+
+/// An empty list that normalizing removes shows no join, so the copies a loose list needs are
+/// decided without it: a lone item left with one block besides a copy makes its list tight, and
+/// the copy goes, in one call (#467).
+#[test]
+fn the_copies_a_loose_list_needs_are_decided_without_what_normalizing_removes() {
+    let parse = |source: &str| Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+    let mut document = parse("1. [^n]: <pre>\n\n   - a\n\n   [^n]: q\n");
+    let list = flow_of(&document, document.root())[0];
+    let item = flow_of(&document, list)[0];
+    let inner = flow_of(&document, item)[1];
+    let emptied = flow_of(&document, inner)[0];
+    document.detach(emptied).unwrap();
+    let written = normalizes_once(document);
+    assert!(!written.contains('q'), "{:?}", written);
+}
