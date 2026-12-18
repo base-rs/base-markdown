@@ -395,14 +395,14 @@ fn clause_1_2_inline_html_is_one_construct() {
         builder.finish(document.source()),
         Err(StreamError::InvalidValue)
     ));
-    // A `String` cannot be checked, so `text_mut` edits no HTML.
+    // `set_text` sets only the values of text and soft breaks, so no HTML.
     assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.text_mut(tag).map(|_| ())
+        document.set_text(tag, "x")
     });
     let mut block = parse("<div>\n");
     let block_id = first(&block, block.root());
     assert_rejected(&mut block, StreamError::InvalidRange, |document| {
-        document.text_mut(block_id).map(|_| ())
+        document.set_text(block_id, "x")
     });
     // The empty value is valid, not normalized: normalizing removes it.
     let mut empty = document.clone();
@@ -1030,7 +1030,8 @@ fn clause_1_4_values_are_source_ranges_with_lf_line_endings() {
     let source = "```\r\na\r\n```\r\n\r\nb\r\nc\r\n";
     let mut document = parse(source);
     let text_id = find(&document, |kind| matches!(kind, EventKind::Text(_)));
-    document.text_mut(text_id).unwrap().push('!');
+    let value = format!("{}!", document.text_content(text_id));
+    document.set_text(text_id, value).unwrap();
     assert_eq!(document.source(), source, "the source stays immutable");
     let output = to_markdown(&document).unwrap();
     assert!(!output.contains('\r'));
@@ -3739,7 +3740,7 @@ fn clause_4_1_settled_is_not_normalized() {
 fn clause_4_2_what_keeps_and_clears_settled() {
     let source = parse("Para[^n]\n\n[^n]: note\n");
     let fresh = || parse("a\n\n- b\n");
-    // Kept: insert_from, failed edits, text_mut, set_syntax and cloning.
+    // Kept: insert_from, failed edits, set_text, set_syntax and cloning.
     let mut document = fresh();
     let root = document.root();
     document
@@ -3761,7 +3762,8 @@ fn clause_4_2_what_keeps_and_clears_settled() {
     let _ = document.append_child(root, text("x"));
     assert!(settled(&document));
     let text_id = find(&document, |kind| matches!(kind, EventKind::Text(_)));
-    document.text_mut(text_id).unwrap().push('!');
+    let value = format!("{}!", document.text_content(text_id));
+    document.set_text(text_id, value).unwrap();
     assert!(settled(&document));
     let item = find(&document, is_item);
     document
@@ -4026,7 +4028,7 @@ fn clause_6_1_failed_edits_change_nothing() {
         )
     });
     assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.text_mut(paragraph_id).map(|_| ())
+        document.set_text(paragraph_id, "x")
     });
 }
 
@@ -4067,7 +4069,7 @@ fn clause_6_2_error_kinds() {
             document.attach(id, paragraph_id, None)
         },
         |document, id, _| document.extract_children(id).map(|_| ()),
-        |document, id, _| document.text_mut(id).map(|_| ()),
+        |document, id, _| document.set_text(id, "x"),
         |document, id, _| document.set_syntax(id, None),
         |document, id, _| document.parse_children(id, "x").map(|_| ()),
         |document, id, source| {
@@ -4143,9 +4145,9 @@ fn clause_6_2_error_kinds() {
             &InsertOptions::default(),
         )
     });
-    // text_mut of a node that is not text, and syntax for an incompatible node.
+    // set_text of a node that is not text, and syntax for an incompatible node.
     assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.text_mut(paragraph_id).map(|_| ())
+        document.set_text(paragraph_id, "x")
     });
     assert_rejected(&mut document, StreamError::InvalidRange, |document| {
         document.set_syntax(paragraph_id, Some(NodeSyntax::ListItem { spread: false }))

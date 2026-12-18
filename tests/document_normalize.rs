@@ -486,7 +486,8 @@ fn unwraps_links_in_links_that_are_not_autolinks() {
     let outer = document.children(paragraph).next().unwrap();
     let inner = document.children(outer).next().unwrap();
     let text_id = document.children(inner).next().unwrap();
-    document.text_mut(text_id).unwrap().push('x');
+    let value = format!("{}x", document.text_content(text_id));
+    document.set_text(text_id, value).unwrap();
     assert!(!document.is_normalized());
     document.normalize();
     assert_eq!(to_markdown(&document).unwrap(), "[http://a.bx](m)\n");

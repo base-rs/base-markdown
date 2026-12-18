@@ -30,7 +30,7 @@ fn edit(source: &str, placeholder: &str, value: &str) -> Document<String> {
         .into_iter()
         .find(|&id| matches!(&document.node(id).unwrap().kind, EventKind::Text(text) if text.resolve(document.source()).ok() == Some(placeholder)))
         .unwrap_or_else(|| panic!("{:?} has the text {:?}", source, placeholder));
-    *document.text_mut(id).unwrap() = value.to_owned();
+    document.set_text(id, value).unwrap();
     document.normalize();
     document
 }

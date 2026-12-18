@@ -790,7 +790,7 @@ fn encode_after_cleared_text() {
             )
         })
         .unwrap();
-    document.text_mut(cleared).unwrap().clear();
+    document.set_text(cleared, "").unwrap();
     document.normalize();
     let markdown = to_markdown(&document, &Options::default());
     assert_eq!(markdown, "see *old.*&#x65;w text\n");

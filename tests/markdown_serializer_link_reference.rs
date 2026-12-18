@@ -1209,7 +1209,7 @@ fn shortcut_text_under_unwrap_is_the_text_as_written() {
             .unwrap();
         if let Some(value) = value {
             let text = document.children(link).next().unwrap();
-            *document.text_mut(text).unwrap() = value.to_string();
+            document.set_text(text, value.to_string()).unwrap();
         } else {
             let children: Vec<_> = document.children(link).collect();
             for child in children {

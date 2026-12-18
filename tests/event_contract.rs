@@ -590,23 +590,32 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
         let mut ast = builder.finish("x").unwrap();
         let root = ast.root();
         assert!(ast.node(root).unwrap().parent().is_none());
-        assert!(ast.text_mut(root).is_err());
+        assert!(ast.set_text(root, "").is_err());
         let mut id = ast.node(root).unwrap().first_child();
         while let Some(current) = id {
             let node = ast.node(current).unwrap();
             assert_eq!(node.parent(), Some(root));
             id = node.next_sibling();
-            ast.text_mut(current).unwrap().push('!');
-            ast.text_mut(current).unwrap().push('?');
+            if matches!(ast.node(current).unwrap().kind, EventKind::Text(_)) {
+                let value = format!("{}!", ast.text_content(current));
+                ast.set_text(current, value).unwrap();
+            } else {
+                ast.set_text(current, "\n").unwrap();
+            }
         }
         for event in ast.events() {
-            if let EventKind::Text(value) | EventKind::SoftBreak(value) = event.unwrap().kind {
-                assert!(value.resolve(ast.source()).unwrap().ends_with("!?"));
+            match event.unwrap().kind {
+                EventKind::Text(value) => {
+                    assert!(value.resolve(ast.source()).unwrap().ends_with('!'))
+                }
+                EventKind::SoftBreak(value) => {
+                    assert_eq!(value.resolve(ast.source()).unwrap(), "\n")
+                }
+                _ => {}
             }
         }
     }
-    // Other values keep the form the parser stores, which an edit through a `String` could not
-    // check, so they are not edited here.
+    // Other values keep the form the parser stores, so they are set through `set_kind`.
     let mut ast =
         Document::parse("`x`\n\n```\nx\n```\n\n<div>\n", &Options::default().parse).unwrap();
     for id in ast.descendants(ast.root()).collect::<Vec<_>>() {
@@ -614,7 +623,10 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
             ast.node(id).unwrap().kind,
             EventKind::Code { .. } | EventKind::CodeBlock { .. } | EventKind::Html { .. }
         ) {
-            assert!(matches!(ast.text_mut(id), Err(StreamError::InvalidRange)));
+            assert!(matches!(
+                ast.set_text(id, "x"),
+                Err(StreamError::InvalidRange)
+            ));
         }
     }
     // IDs from another arena are checked before indexing.
@@ -626,7 +638,7 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
     }
     let mut tiny = Document::parse("", &Options::default().parse).unwrap();
     assert!(tiny.node(id).is_none());
-    assert!(tiny.text_mut(id).is_err());
+    assert!(tiny.set_text(id, "x").is_err());
     assert!(tiny.set_kind(id, EventKind::Rule).is_err());
 }
 
@@ -1145,8 +1157,10 @@ fn synthetic_consumers_terminate_blocks_and_propagate_write_errors() {
     .is_err());
 }
 
+/// `set_text` reads nothing of the value it replaces, so a buffer that changes under the document
+/// does not stop it.
 #[test]
-fn source_detachment_checks_buffers_with_interior_mutability() {
+fn set_text_reads_nothing_of_a_buffer_with_interior_mutability() {
     use std::{cell::Cell, rc::Rc};
     struct Source(Rc<Cell<bool>>);
     impl AsRef<str> for Source {
@@ -1163,7 +1177,11 @@ fn source_detachment_checks_buffers_with_interior_mutability() {
     let paragraph = ast.node(ast.root()).unwrap().first_child().unwrap();
     let text = ast.node(paragraph).unwrap().first_child().unwrap();
     changed.set(true);
-    assert!(matches!(ast.text_mut(text), Err(StreamError::InvalidRange)));
+    ast.set_text(text, "x").unwrap();
+    assert!(matches!(
+        &ast.node(text).unwrap().kind,
+        EventKind::Text(value) if value.resolve("").unwrap() == "x"
+    ));
 }
 
 #[test]

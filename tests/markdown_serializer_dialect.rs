@@ -1042,7 +1042,7 @@ fn text_an_email_would_take_before_a_language_is_refused() {
                     if text.resolve(document.source()).ok() == Some(from))
             })
             .unwrap();
-        *document.text_mut(text).unwrap() = to.to_owned();
+        document.set_text(text, to).unwrap();
         match written {
             Some(expected) => {
                 let markdown = to_markdown(&document).unwrap();

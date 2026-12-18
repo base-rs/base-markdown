@@ -163,8 +163,8 @@ pub fn unwrapped<S: AsRef<str> + Clone>(document: &Document<S>) -> Document<S> {
             EventKind::Text(value) => {
                 let value = value.resolve(document.source()).unwrap();
                 if value.contains('\n') {
-                    *unwrapped.text_mut(id).unwrap() =
-                        line_endings.replace_all(value, " ").into_owned();
+                    let value = line_endings.replace_all(value, " ").into_owned();
+                    unwrapped.set_text(id, value).unwrap();
                 }
             }
             _ => {}

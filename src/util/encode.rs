@@ -6,8 +6,7 @@
 use core::fmt::{self, Write};
 
 // Raw HTML is written as it is, as no value holds NUL. Encoded text replaces NUL too, as some of
-// it can still hold one: the compile options' strings, and text edited through
-// `Document::text_mut`, which cannot check its `String`.
+// it can still hold one: the compile options' strings.
 #[inline]
 pub(crate) fn find_escape(bytes: &[u8]) -> usize {
     static ESCAPES: crate::byte_scan::AsciiSet = crate::byte_scan::AsciiSet::new(b"\0&\"<>");

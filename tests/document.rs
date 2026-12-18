@@ -39,7 +39,7 @@ fn empty() -> Document {
 }
 
 #[test]
-fn text_edits_materialize_source_and_literals_once() {
+fn set_text_replaces_source_backed_constant_and_owned_values() {
     let source = "source";
     let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
     let paragraph = document.children(document.root()).next().unwrap();
@@ -54,14 +54,9 @@ fn text_edits_materialize_source_and_literals_once() {
         )
         .unwrap();
     for (id, original) in [(parsed, "source"), (literal, "literal"), (owned, "owned")] {
-        let text = document.text_mut(id).unwrap();
-        assert_eq!(text, original);
-        text.reserve(16);
-        let allocation = text.as_ptr();
-        text.push('!');
-        let text = document.text_mut(id).unwrap();
-        assert_eq!(text.as_ptr(), allocation);
-        text.push('?');
+        assert_eq!(document.text_content(id), original);
+        let value = format!("{}!?", document.text_content(id));
+        document.set_text(id, value).unwrap();
     }
     assert_eq!(document.source(), source);
     assert_eq!(html(&document), "<p>source!?literal!?owned!?</p>");
@@ -574,7 +569,8 @@ fn heading_anchors_follow_the_shared_html_writer_after_edits() {
     }
     let heading = filtered[0].node;
     let text = document.children(heading).next().unwrap();
-    document.text_mut(text).unwrap().push_str(" edited");
+    let value = format!("{} edited", document.text_content(text));
+    document.set_text(text, value).unwrap();
     assert_eq!(
         document.headings(&HeadingOptions::default())[1].anchor,
         "same-edited"
@@ -926,7 +922,8 @@ fn copied_sections_materialize_frontmatter_footnotes_and_edited_values() {
         .descendants(replacement.root())
         .find(|id| matches!(replacement.node(*id).unwrap().kind, EventKind::Text(_)))
         .unwrap();
-    replacement.text_mut(text).unwrap().push('!');
+    let value = format!("{}!", replacement.text_content(text));
+    replacement.set_text(text, value).unwrap();
     let mut document = Document::parse("# Old".to_owned(), &options.parse).unwrap();
     document
         .replace_heading_section(document.root(), 0, &replacement, true, true)
@@ -1421,4 +1418,62 @@ fn every_parser_path_builds_the_document_that_parsing_does() {
         assert_eq!(nodes(&built), nodes(&parsed), "{:?}", source);
         assert_eq!(to_markdown(&built).unwrap(), source);
     }
+}
+
+/// `set_text` checks a value as every path that adds a value checks one: text holds any text but
+/// NUL, and a soft break `\n`, the line ending the parser stores for one, as the writer writes it
+/// as a line ending whatever it holds. Any other is rejected with `StreamError::InvalidValue`, and
+/// the node left as it was, whether a range of the source, a constant or a value set before, so a
+/// failed edit changes nothing (#257).
+#[test]
+fn set_text_rejects_an_invalid_value_and_changes_nothing() {
+    use base_markdown::stream::StreamError;
+    let mut document = Document::parse("a\nb\n".to_owned(), &ParseOptions::default()).unwrap();
+    let paragraph = document.children(document.root()).next().unwrap();
+    let children: Vec<_> = document.children(paragraph).collect();
+    let (parsed, soft_break) = (children[0], children[1]);
+    let literal = document
+        .append_child(paragraph, EventKind::Text(Text::Literal("c")))
+        .unwrap();
+    let set = document
+        .append_child(paragraph, EventKind::Text(Text::Literal("d")))
+        .unwrap();
+    document.set_text(set, "de").unwrap();
+    document.set_text(soft_break, "\n").unwrap();
+    // The arena, as it shows whether each value is still a range of the source.
+    let state = |document: &Document<String>| format!("{:?}", document.nodes());
+    let before = state(&document);
+    for id in [parsed, soft_break, literal, set] {
+        assert!(matches!(
+            document.set_text(id, "x\0y"),
+            Err(StreamError::InvalidValue)
+        ));
+        assert_eq!(state(&document), before);
+    }
+    for value in ["", " ", "\r\n", "\r", "\n\n", "x"] {
+        assert!(
+            matches!(
+                document.set_text(soft_break, value),
+                Err(StreamError::InvalidValue)
+            ),
+            "{:?}",
+            value
+        );
+        assert!(
+            matches!(
+                document.set_kind(soft_break, EventKind::SoftBreak(Text::Literal(value))),
+                Err(StreamError::InvalidValue)
+            ),
+            "{:?}",
+            value
+        );
+        assert_eq!(state(&document), before);
+    }
+    assert_eq!(html(&document), "<p>a\nbcde</p>\n");
+    // A node that is not text or a soft break is rejected.
+    assert!(matches!(
+        document.set_text(paragraph, "x"),
+        Err(StreamError::InvalidRange)
+    ));
+    assert_eq!(state(&document), before);
 }

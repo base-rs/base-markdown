@@ -64,12 +64,14 @@ impl Text<'_> {
         }
     }
 
-    pub(crate) fn to_mut(&mut self, source: &str) -> Result<&mut String, StreamError> {
+    // The value as an owned `String`, copied out of `source`, where it is valid, or a constant.
+    pub(crate) fn to_mut(&mut self, source: &str) -> &mut String {
         if !matches!(self, Self::Value(_)) {
-            *self = Self::Value(Cow::Owned(self.resolve(source)?.into()));
+            let value = self.resolve(source).expect("document text is validated");
+            *self = Self::Value(Cow::Owned(value.into()));
         }
         match self {
-            Self::Value(value) => Ok(value.to_mut()),
+            Self::Value(value) => value.to_mut(),
             _ => unreachable!("source and literal text were materialized above"),
         }
     }
@@ -755,7 +757,9 @@ pub enum EventKind<'a> {
     End(TagKind),
     /// Ordinary decoded text, which holds anything but NUL.
     Text(Text<'a>),
-    /// A soft source line break within inline content.
+    /// A soft source line break within inline content. Its value is `\n`, as the parser stores
+    /// each line ending as LF: the renderer renders the value, and the writer writes a line
+    /// ending, which reads back as `\n`.
     SoftBreak(Text<'a>),
     /// A block separator; conditional separators only terminate nonempty output.
     Separator { value: Text<'a>, conditional: bool },
@@ -997,9 +1001,10 @@ impl<'s> EventKind<'s> {
             }) => check(value, &|value| {
                 raw(value) && (value.is_empty() || value.ends_with('\n'))
             }),
-            Self::Text(value) | Self::SoftBreak(value) | Self::Separator { value, .. } => {
-                text(value)
-            }
+            Self::Text(value) | Self::Separator { value, .. } => text(value),
+            // The parser stores each line ending as LF, and the writer writes a soft break as a
+            // line ending, whatever its value, so any other would render as it does not read back.
+            Self::SoftBreak(value) => check(value, &|value| value == "\n"),
             Self::Definition {
                 label,
                 destination,
