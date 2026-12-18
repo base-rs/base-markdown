@@ -142,7 +142,6 @@ Every open issue, classified: those where the implementation breaks a clause, wi
 
 | Issue | Clause | Gap |
 | --- | --- | --- |
-| #228 | parser, 3.3 | A paragraph after a quote ending in an empty item leaves the outer list, unlike comrak and markdown-rs, and the writer's output for it does not read back. |
 | #231 | 1.2 | `attach` puts phrasing directly under an emptied root. `insert_from` into an inline document adds a separator before what it inserts, so detaching the phrasing before it leaves a root that starts with a block and takes blocks after its phrasing. |
 | #347 | 3.1 | An inline document keeps the breaks at its edges and empty inline code through normalizing, which normalizing removes from a paragraph. The writer returns `unwritable-node` for a hard break that ends it and for empty code, which have no spelling there (3.3), and writes a soft break at its edges as `&#xA;`, which reads back as text that holds the line ending, and is compared as one. |
 | #201 | enhancement | Bring the test suite toward 1–2 s. |
