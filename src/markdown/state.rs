@@ -418,12 +418,21 @@ impl<'a> State<'a> {
         let mut chosen = None;
         let mut shown = false;
         while let Some(item) = items.next() {
-            if items.peek().is_some() && !self.takes_blank_line(document, item) {
+            if items.peek().is_some()
+                && (!self.takes_blank_line(document, item)
+                    || self.ends_in_blank_line(document, item))
+            {
                 shown = true;
                 break;
             }
             let (shows, joined) =
                 self.item_joins(document, item, self.records_spread(document, item));
+            // A block of the item but its last that ends in a blank line shows the list loose
+            // as one after it would (`ends_in_blank_line`).
+            let mut blocks = flow_children(document, item).peekable();
+            while let Some(block) = blocks.next() {
+                shown |= blocks.peek().is_some() && self.ends_in_blank_line(document, block);
+            }
             shown |= shows;
             if joined && chosen.is_none() {
                 chosen = Some(item);
@@ -544,15 +553,33 @@ impl<'a> State<'a> {
                 blank = writes_blank_line(separator);
                 // A blank line that an HTML block of kinds 1–5 that no line closes would take at
                 // the end of an item or nested list does not show the list loose
-                // (`takes_blank_line`).
+                // (`takes_blank_line`), but one that it has taken does (`ends_in_blank_line`),
+                // which a tight list then cannot be written with.
                 if in_list(document, parent) {
-                    let shown = writes_blank_line(separator);
+                    let taken = self.ends_in_blank_line(document, child);
+                    let shown = writes_blank_line(separator) || taken;
                     let lost = !shown
                         && (records_spread || spread)
                         && self.takes_blank_line(document, child);
                     if let Some(looseness) = self.looseness.last_mut() {
                         looseness.0 |= shown;
                         looseness.1 |= lost;
+                    }
+                    let list = match document.node(parent).unwrap().kind {
+                        EventKind::Start(Tag::Item { .. }) => {
+                            document.node(parent).unwrap().parent()
+                        }
+                        _ => Some(parent),
+                    };
+                    if taken
+                        && list.is_some_and(|list| {
+                            matches!(
+                                document.node(list).unwrap().kind,
+                                EventKind::Start(Tag::List { tight: true, .. })
+                            )
+                        })
+                    {
+                        self.no_spelling_of(child);
                     }
                 }
                 // A list whose first item starts with a blank line before an HTML block with
@@ -4176,6 +4203,38 @@ impl State<'_> {
     /// (`block_parser::continues_html`).
     pub(super) fn continues_over_blank_lines(&self, shape: HtmlBlockShape) -> bool {
         shape.blank_terminated() && self.parse.html_block_blank_lines
+    }
+
+    /// Whether `node`, a list or item, ends, through the last blocks of the lists and items in it,
+    /// in an HTML block of kinds 1–5 whose last line is blank, which it took waiting for its end
+    /// condition, and which an item holds. The parser reads that line as a blank line at the end
+    /// of the item, so the join after `node`, a single line ending (`takes_blank_line`), shows a
+    /// list loose where a blank line there would, as in cmark, whose HTML block keeps that the
+    /// line it took last was blank, and looks for that through the last blocks of lists and items
+    /// alone (#285).
+    pub(super) fn ends_in_blank_line<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        mut node: NodeId,
+    ) -> bool {
+        loop {
+            let item = match document.node(node).unwrap().kind {
+                EventKind::Start(Tag::Item { .. }) => true,
+                EventKind::Start(Tag::List { .. }) => false,
+                _ => return false,
+            };
+            let Some(last) = flow_children(document, node).last() else {
+                return false;
+            };
+            if let Some((value, shape)) = self.html_parts(document, last) {
+                return item
+                    && shape.unclosed
+                    && value.rsplit_once('\n').is_some_and(|(_, line)| {
+                        line.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
+                    });
+            }
+            node = last;
+        }
     }
 
     fn takes_blank_line<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {

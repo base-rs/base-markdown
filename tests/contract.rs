@@ -532,11 +532,13 @@ fn clause_1_2_html_block_values_keep_what_the_parser_reads() {
             vec!["<!-- c\n"],
             "<ul>\n<li>\n<!-- c\n\n</li>\n</ul>\n",
         ),
+        // The blank lines that it takes at the end of an item make its list loose, as in cmark
+        // (#285).
         (
             "- <pre>\n  a\n\n  \n- b",
             false,
             vec!["<pre>\na\n\n"],
-            "<ul>\n<li>\n<pre>\na\n\n\n</li>\n<li>b</li>\n</ul>",
+            "<ul>\n<li>\n<pre>\na\n\n\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>",
         ),
         // The spaces and tab before a block that does not start with a tab are kept.
         (
