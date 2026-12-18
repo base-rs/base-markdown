@@ -420,7 +420,9 @@ pub enum Tag<'a> {
     },
     /// A paragraph. Events do not say whether it is tight: it is exactly when its parent is an
     /// item of a tight list, so take it from the enclosing [`Tag::List`]'s `tight`. The renderer
-    /// applies that rule, writing such a paragraph without `<p>`, whatever produced the events.
+    /// applies that rule, writing such a paragraph without `<p>`, whatever produced the events,
+    /// and on a line of its own after a block of its item other than a tight paragraph, as
+    /// cmark-gfm does, whether a separator comes between them or not.
     /// Serialized, it is `{"Paragraph":{}}`, and the older form with a `tight` field reads as
     /// it, the field ignored.
     #[cfg_attr(feature = "serde", serde(with = "paragraph_fields"))]

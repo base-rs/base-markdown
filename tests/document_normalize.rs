@@ -1230,12 +1230,78 @@ fn an_item_ends_as_its_last_block_does() {
     document
         .append_child(paragraph, EventKind::Text(Text::Literal("b")))
         .unwrap();
-    assert_eq!(html(&document), "<ul>\n<li>a\n<hr />b</li>\n</ul>\n");
+    // The paragraph after the rule starts a line, as it would after the parser's separator.
+    assert_eq!(html(&document), "<ul>\n<li>a\n<hr />\nb</li>\n</ul>\n");
     // Moving the rule after the paragraph makes it the item's last block again.
     document.attach(item, rule, None).unwrap();
     assert_eq!(html(&document), "<ul>\n<li>ab\n<hr />\n</li>\n</ul>\n");
     document.detach(rule).unwrap();
     assert_eq!(html(&document), "<ul>\n<li>ab</li>\n</ul>\n");
+}
+
+// A tight paragraph after a leaf block and a definition in an item renders on a line of its own,
+// as the parser renders those blocks, and as the item reads back once written, though no
+// separator follows the block once it is moved in, as the parser would put one there.
+#[test]
+fn a_tight_paragraph_after_a_block_and_a_definition_starts_a_line() {
+    let html = |document: &Document<String>| {
+        let mut output = String::new();
+        document
+            .render_html(&CompileOptions::default(), &mut output)
+            .unwrap();
+        output
+    };
+    let options = ParseOptions::gfm();
+    for (block, rendered) in [
+        ("***", "<hr />"),
+        ("# h", "<h1>h</h1>"),
+        ("h\n=", "<h1>h</h1>"),
+        ("```\nc\n```", "<pre><code>c\n</code></pre>"),
+        ("    c", "<pre><code>c\n</code></pre>"),
+        ("<!-- x -->", "&lt;!-- x --&gt;"),
+        (
+            "| a |\n| - |\n| b |",
+            "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>b</td>\n</tr>\n</tbody>\n</table>",
+        ),
+    ] {
+        let mut document =
+            Document::parse(format!("{block}\n\n- q\n- z\n"), &options).unwrap();
+        let mut children = document.children(document.root());
+        let (moved, separator, list) = (
+            children.next().unwrap(),
+            children.next().unwrap(),
+            children.next().unwrap(),
+        );
+        document.detach(separator).unwrap();
+        let item = document.children(list).next().unwrap();
+        let paragraph = document.children(item).next().unwrap();
+        document.attach(item, moved, Some(paragraph)).unwrap();
+        let definition = document
+            .append_child(
+                item,
+                EventKind::Definition {
+                    label: Text::Literal("d"),
+                    destination: Text::Literal("/d"),
+                    title: None,
+                },
+            )
+            .unwrap();
+        document.attach(item, definition, Some(paragraph)).unwrap();
+        let expected = format!("<ul>\n<li>\n{rendered}\nq</li>\n<li>z</li>\n</ul>\n");
+        assert_eq!(html(&document), expected, "{block:?}");
+        // A table cannot be followed by a definition in a tight item, which would read as its
+        // row, so only the other blocks are parsed there.
+        if !block.starts_with('|') {
+            let indented = block.replace('\n', "\n  ");
+            let parsed =
+                Document::parse(format!("- {indented}\n  [d]: /d\n  q\n- z\n"), &options).unwrap();
+            assert_eq!(html(&parsed), expected, "{block:?}");
+        }
+        document.normalize();
+        let written = to_markdown(&document).unwrap();
+        let read = Document::parse(written.clone(), &options).unwrap();
+        assert_eq!(html(&read), html(&document), "{block:?} {written:?}");
+    }
 }
 
 #[test]
