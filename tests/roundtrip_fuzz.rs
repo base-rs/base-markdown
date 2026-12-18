@@ -10,7 +10,7 @@
 //! Environment variables:
 //!
 //! - `FULL_SWEEPS=1` runs the full size, 10,000 inputs per corpus.
-//! - `FUZZ_INPUTS=1000000` sets the inputs per corpus. A baseline is only checked at the default and the full size. Run large sizes in release.
+//! - `FUZZ_INPUTS=1000000` sets the inputs per corpus. A baseline is only checked at the default and the full size. Run large sizes in release with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`: a parsed document's values are trusted as the parser's output and checked only with debug assertions (#212), so a release build without them would not catch a parser that gives an invalid one.
 //! - `FUZZ_OUTPUT=directory` writes `<corpus>.txt`, the sorted, deduplicated failing inputs of each corpus, one Rust string literal per line, and `<corpus>-details.txt`, each failure with its kind, class, output and both HTML renderings or canonical trees. The files are largest for the tree corpora at 1,000,000 inputs: about 45 MB of details and 30 MB of inputs each.
 //! - `FUZZ_BLESS=1` rewrites the baseline of this run's size from it and prints what changed. It fails at any size without a baseline.
 //!

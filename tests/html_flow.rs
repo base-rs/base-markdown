@@ -1692,8 +1692,9 @@ fn continued_html_of_kinds_1_to_5_runs_to_its_end() {
 /// so a difference where `CommonMark` reads indented code hides no other in the same file. It
 /// reads the `.md` files under the directories in `MARKDOWN_CORPUS`, divided by `:`, or
 /// `~/.cargo/registry/src`, and commits none. Run it with
-/// `MARKDOWN_CORPUS=~/.cargo/registry/src:~/Developer cargo test --release --test html_flow --
-/// --ignored local_markdown`.
+/// `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true MARKDOWN_CORPUS=~/.cargo/registry/src:~/Developer
+/// cargo test --release --test html_flow -- --ignored local_markdown`, with debug assertions so
+/// that each parsed document's values are still checked, which release builds trust (#212).
 #[test]
 #[ignore = "reads Markdown files outside the repository"]
 fn local_markdown_renders_as_commonmark() {
