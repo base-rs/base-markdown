@@ -49,8 +49,8 @@ fn linear_time(context: &mut bake::Context) -> bake::Result<String> {
 /// Run the random sweeps at their full size, as `FULL_SWEEPS=1` asks (`tests/support/sweep.rs`),
 /// which `cargo test` runs small so that the suite takes seconds: the round-trip fuzz at 10,000
 /// inputs per corpus against its full baseline, the dialect round trip at 20,000 inputs, the
-/// incremental parser's 2,000 random documents and every variant of each sample of contract clause
-/// 1.2. CI runs it in a job of its own, which pull
+/// incremental parser's 2,000 random documents, the contract's 3,000 samples of each corpus and
+/// every variant of each sample of contract clause 1.2. CI runs it in a job of its own, which pull
 /// requests and the merge queue require (#201).
 ///
 /// The test binaries to run are not listed, so none can be left out: after building them, each

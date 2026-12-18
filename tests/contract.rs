@@ -25,7 +25,7 @@ use support::linear::{assert_linear, timed};
 use support::parallel;
 use support::round_trip::{self, round_trip, unwrapped, Failure, Outcome};
 
-/// How many inputs each corpus test takes from each corpus; the fuzz in `roundtrip_fuzz.rs` takes many more.
+/// How many inputs each corpus test takes from each corpus, and the sweeps of `INPUTS` where they run at their full size; the fuzz in `roundtrip_fuzz.rs` takes many more.
 const SAMPLES: usize = 3000;
 
 type Generator = fn(&mut Random) -> String;
@@ -40,16 +40,21 @@ const CORPORA: [(&str, u64, Generator); 7] = [
     ("html blocks", 7, corpus::html_blocks),
 ];
 
-/// Each input of each corpus.
-/// The inputs the sweeps share: `SAMPLES` of each corpus, with its name, generated once, in order.
-static INPUTS: LazyLock<Vec<(&str, String)>> = LazyLock::new(|| {
-    let mut inputs = Vec::with_capacity(CORPORA.len() * SAMPLES);
+/// The inputs the sweeps share: of each corpus, with its name, generated once, in order, the first
+/// 1,000 samples, or `SAMPLES` where the sweeps run at their full size, as `cargo bake test:fuzz`
+/// runs them (#201).
+static INPUTS: LazyLock<Vec<(&str, String)>> =
+    LazyLock::new(|| inputs(sweep::size(1_000, SAMPLES)));
+
+/// The first `samples` inputs of each corpus, with its name, in order.
+fn inputs(samples: usize) -> Vec<(&'static str, String)> {
+    let mut inputs = Vec::with_capacity(CORPORA.len() * samples);
     for (name, seed, generate) in CORPORA {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        inputs.extend((0..SAMPLES).map(|_| (name, generate(&mut random))));
+        inputs.extend((0..samples).map(|_| (name, generate(&mut random))));
     }
     inputs
-});
+}
 
 /// Each of `INPUTS` parsed with the default options and normalized, which the sweeps that start
 /// from that share (`normalized_input`), or the message of the panic that parsing or normalizing
@@ -91,14 +96,6 @@ fn each_input_map<T: Send>(check: impl Fn(&str, &str, usize) -> T + Sync) -> Vec
 /// `check` applied to each of `INPUTS`, with its corpus's name and its source (`each_input_map`).
 fn each_input(check: impl Fn(&str, &str) + Sync) {
     each_input_map(|name, source, _| check(name, source));
-}
-
-/// `check` applied to each of `INPUTS` in order, on this thread, for a check that carries state
-/// from one input to the next.
-fn each_input_in_order(mut check: impl FnMut(&str, &str)) {
-    for (name, source) in INPUTS.iter() {
-        check(name, source);
-    }
 }
 
 fn parse(source: &str) -> Document<&str> {
@@ -1837,9 +1834,13 @@ fn random_edit(document: &mut Document<&str>, random: &mut Random) {
 
 #[test]
 fn clause_3_2_normalize_is_idempotent_after_edits() {
-    let mut random = Random(0x5EED_5EED);
-    // Each input's edits draw on the same generator, so they are made in order.
-    each_input_in_order(|name, source| {
+    // Each input's edits draw on a generator of their own, seeded by the input's corpus and its
+    // place in it, so that each input gets the same edits whatever the number of samples.
+    let samples = INPUTS.len() / CORPORA.len();
+    each_input_map(|name, source, index| {
+        let (corpus, place) = (index / samples, index % samples);
+        let seed = (corpus as u64) << 32 | place as u64;
+        let mut random = Random((0x5EED_5EED ^ seed).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         let mut document = parse(source);
         for _ in 0..4 {
             random_edit(&mut document, &mut random);
@@ -3163,8 +3164,12 @@ fn assert_html_but_for_exceptions(expected: &str, after: &str, context: &str) {
 
 #[test]
 fn clause_3_4_copy_removal_keeps_html_but_for_four_exceptions() {
-    // For each input with a copy, whether a removed copy held a footnote call.
-    let found = each_input_map(|name, source, _| {
+    // For each input with a copy, whether a removed copy held a footnote call. Of the first 1,000
+    // samples of each corpus, which the other sweeps take, one input has a removed copy that holds
+    // a call, so this takes all 3,000, which is quick.
+    let inputs = inputs(SAMPLES);
+    let found = parallel::map(inputs.len(), |index| {
+        let (name, source) = (inputs[index].0, inputs[index].1.as_str());
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         let before = html(&document);
         let parsed = document.clone();
