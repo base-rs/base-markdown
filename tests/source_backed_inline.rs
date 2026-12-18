@@ -124,17 +124,13 @@ fn reference_labels_handle_continuation_padding_tabs_and_escaped_brackets() {
 }
 
 #[test]
-fn task_markers_accept_authored_crlf_and_incomplete_markers_remain_literal() {
+fn task_markers_hold_no_line_ending_and_incomplete_markers_remain_literal() {
+    // As in cmark-gfm, a line ending in the brackets is no marker, whatever its spelling.
     for (source, expected) in [
         ("- [", "<ul>\n<li>[</li>\n</ul>"),
-        (
-            "- [\r\n] done",
-            "<ul>\n<li><input type=\"checkbox\" disabled=\"\" /> done</li>\n</ul>",
-        ),
-        (
-            "- [\r] done",
-            "<ul>\n<li><input type=\"checkbox\" disabled=\"\" /> done</li>\n</ul>",
-        ),
+        ("- [\r\n] done", "<ul>\n<li>[\n] done</li>\n</ul>"),
+        ("- [\r] done", "<ul>\n<li>[\n] done</li>\n</ul>"),
+        ("- [\n] done", "<ul>\n<li>[\n] done</li>\n</ul>"),
     ] {
         assert_paths(source, &Options::gfm(), expected);
     }
