@@ -808,6 +808,23 @@ fn assert_repeated_writes_linear(label: &str, size: usize, prefix: &str, unit: &
     });
 }
 
+/// Unwrapped, whether a literal autolink is followed by a boundary is judged over the soft breaks
+/// and the text of spaces after it, up to the next node that is neither, which the next literal
+/// is (#207, #245).
+#[test]
+fn judging_what_follows_unwrapped_literals_is_linear() {
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    assert_writes_linear("literals before soft breaks", 1 << 7, &unwrap, |count| {
+        "x@y.z\n&#x20;\n&#x20;\nwww.a.b\n&#x20;\n".repeat(count)
+    });
+    assert_writes_linear("soft breaks after a literal", 1 << 7, &unwrap, |count| {
+        format!("x@y.z{}b\n", "\n&#x20;".repeat(count))
+    });
+}
+
 #[test]
 fn writing_attention_is_linear() {
     assert_repeated_writes_linear("chain", 32, "", "***a* b** c ");

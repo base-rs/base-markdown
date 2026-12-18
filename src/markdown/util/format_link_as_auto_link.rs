@@ -14,7 +14,7 @@ use crate::{
         char::{classify, Kind},
         scheme::{scheme, SchemeKind},
     },
-    Document, LinkForm, NodeId, NodeSyntax,
+    Document, LineWrapping, LinkForm, NodeId, NodeSyntax,
 };
 
 /// How the serializer writes a link that is not a reference.
@@ -67,7 +67,13 @@ pub fn written_link<'a, S: AsRef<str>>(
             // whitespace, which only what is before the literal, as `_` is, keeps from being one.
             literal(true).filter(|text| {
                 after_boundary
-                    && boundary_after(document, id)
+                    && boundary_after(
+                        document,
+                        id,
+                        state.options.line_wrapping == LineWrapping::Unwrap,
+                        !is_email(destination, text),
+                        crate::markdown::escape::line_endings_encoded(&state.stack),
+                    )
                     && !(is_email(destination, text) && underscores(text, Kind::Whitespace).0)
                     && !(state.parse.inline_code_info && text.contains(":`"))
             })
@@ -125,36 +131,79 @@ pub fn ends_at_boundary<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> 
 /// Whether what follows the link starts at a boundary: whitespace before more content, a line
 /// ending, or the end of a paragraph, heading or table cell. Spaces and tabs before a line ending
 /// or the end of a block are written as references, which a link would take, so they do not count,
-/// and neither does a node whose first character is only known once written.
-fn boundary_after<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
+/// and neither does a node whose first character is only known once written. Unwrapped
+/// (`unwrap`), a soft break is written as a space, and so is each run of line endings, spaces and
+/// tabs in text that holds a line ending, so they count as spaces, as the text that a soft break
+/// reads back as does (#207, #245). A line ending written as `&#xA;` is taken by a `www.` or
+/// scheme literal before it (`references`), though not by an email, so it does not count before
+/// one: every line ending where they are all written so (`encoded`), as in a table cell or an ATX
+/// heading, and one that ends a paragraph, heading or inline document, as a soft break at the end
+/// of an inline document, which normalizing keeps, or text that ends in one, which only an edit
+/// gives (#347).
+fn boundary_after<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeId,
+    unwrap: bool,
+    references: bool,
+    encoded: bool,
+) -> bool {
     let node = document.node(id).expect("link exists");
     let kind = |sibling: NodeId| &document.node(sibling).unwrap().kind;
+    // Whether the line ending that starts `sibling`, which it ends with when `last`, is written
+    // as a reference that the link takes.
+    let taken = |sibling: NodeId, last: bool| {
+        references
+            && (encoded
+                || last
+                    && document.node(sibling).unwrap().next_sibling().is_none()
+                    && node.parent().is_some_and(|parent| {
+                        matches!(
+                            document.node(parent).unwrap().kind,
+                            EventKind::Start(
+                                Tag::Paragraph { .. } | Tag::Heading(_) | Tag::Document { .. }
+                            )
+                        )
+                    }))
+    };
+    let whitespace: &[char] = if unwrap {
+        &[' ', '\t', '\n']
+    } else {
+        &[' ', '\t']
+    };
     let mut next = node.next_sibling();
     // Whether spaces or tabs come first. Normalized text is not followed by more text, so after
-    // text of only spaces and tabs comes another kind of node, or the end.
+    // text of only spaces and tabs comes another kind of node, or the end; unwrapped, soft breaks
+    // and such text can alternate, and text that is not normalized is split at escapes and
+    // references.
     let mut spaces = false;
-    if let Some(EventKind::Text(value)) = next.map(kind) {
-        let value = value.resolve(document.source()).unwrap();
-        let rest = value.trim_start_matches([' ', '\t']);
-        spaces = rest.len() < value.len();
-        match rest.chars().next() {
-            Some('\n') => return !spaces,
-            Some(_) => return spaces,
-            None => next = document.node(next.unwrap()).unwrap().next_sibling(),
-        }
-    }
-    match next.map(kind) {
-        Some(EventKind::SoftBreak(_)) => !spaces,
-        Some(EventKind::HardBreak) => false,
-        Some(_) => spaces,
-        None => node
-            .parent()
-            .is_some_and(|parent| match document.node(parent).unwrap().kind {
-                EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::TableCell) => {
-                    !spaces
+    loop {
+        match next.map(kind) {
+            Some(EventKind::Text(value)) => {
+                let value = value.resolve(document.source()).unwrap();
+                let rest = value.trim_start_matches(whitespace);
+                spaces |= rest.len() < value.len();
+                match rest.chars().next() {
+                    Some('\n') => return !spaces && !taken(next.unwrap(), rest == "\n"),
+                    Some(_) => return spaces,
+                    None => {}
                 }
-                _ => false,
-            }),
+            }
+            Some(EventKind::SoftBreak(_)) if unwrap => spaces = true,
+            Some(EventKind::SoftBreak(_)) => return !spaces && !taken(next.unwrap(), true),
+            Some(EventKind::HardBreak) => return false,
+            Some(_) => return spaces,
+            None => {
+                return node.parent().is_some_and(|parent| {
+                    match document.node(parent).unwrap().kind {
+                        EventKind::Start(
+                            Tag::Paragraph { .. } | Tag::Heading(_) | Tag::TableCell,
+                        ) => !spaces,
+                        _ => false,
+                    }
+                })
+            }
+        }
+        next = document.node(next.unwrap()).unwrap().next_sibling();
     }
 }
 
