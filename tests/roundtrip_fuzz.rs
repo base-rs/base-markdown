@@ -811,6 +811,7 @@ fn baseline_rejects_malformed_lines() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn incremental_parsing_is_linear() {
     // Each push completes a line, so each prepares the source again from the last clean block, which must not scan the accumulated source for a CR. With CRLF and CR endings, that scan finds one at once, so only LF endings are timed.
     for unit in ["word\n\n"] {

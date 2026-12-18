@@ -330,6 +330,7 @@ fn emails_no_www_literal_takes_are_written_bare() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn literal_scans_stay_linear() {
     // Eight times the input takes about eight times as long, whether the text is one node or,
     // without normalizing, many nodes split at escapes. A domain that starts inside one already

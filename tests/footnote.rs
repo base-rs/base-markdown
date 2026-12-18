@@ -1681,6 +1681,7 @@ multi-paragraph list items. <a href="#user-content-fnref-longnote" data-footnote
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn nesting_footnote_definitions_is_linear() {
     // A footnote definition cannot start in a heading or an image. The HTML renderer and the document builder count the open headings and images rather than looking through every open container at each start, which made a deep nest of footnote definitions quadratic (#171).
     assert_linear("to_html", 1 << 9, |size| {

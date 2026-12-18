@@ -563,6 +563,7 @@ fn label_lines_that_would_be_delimiter_rows_read_back() {
 /// ratio of the two growths shows only work that depends on the length of the line: scanning
 /// back over the line for each call grew 1.7 times the control's growth here.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_many_labels_on_a_line_is_linear() {
     let _timing = support::linear::TIMING
         .lock()

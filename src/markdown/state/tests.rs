@@ -320,6 +320,8 @@ fn html_block_shapes_record_the_columns_their_other_lines_start_at() {
 // the time as much as 8 times as many blocks of 64 do. Rebuilding the guards from every open
 // label at each, as the writer once did, grows it 8 times more, which dominates at these sizes
 // in a debug build too, as the work of writing the labels does not count here (#211).
+// Run by `cargo bake test:linear-time` (design/linear-time.md).
+#[cfg(linear_time)]
 #[test]
 fn opening_labels_takes_linear_time() {
     extern crate std;
@@ -329,6 +331,8 @@ fn opening_labels_takes_linear_time() {
         (0..5)
             .map(|_| {
                 let mut state = State::new(&options);
+                // Only the timing tests time code (design/linear-time.md).
+                const { assert!(cfg!(linear_time)) };
                 let start = std::time::Instant::now();
                 for _ in 0..blocks {
                     for index in 0..labels {

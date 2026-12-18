@@ -10,6 +10,19 @@ use std::time::{Duration, Instant};
 /// Held while a scaling check times, so that only one times at once in a test binary, as large allocations in parallel tests contend with each other. Other tests that load the machine heavily, such as the fuzz run, can take it too.
 pub static TIMING: Mutex<()> = Mutex::new(());
 
+/// Fail unless the tests run under `--cfg linear_time`, as `cargo bake test:linear-time` runs them,
+/// so that a test that times code but is not marked to run only there fails in the other tests,
+/// where load on the machine would make it fail now and then (design/linear-time.md).
+pub fn timing() {
+    if !cfg!(linear_time) {
+        panic!(
+            "a test that times code runs only in `cargo bake test:linear-time`: mark it \
+             `#[cfg_attr(not(linear_time), ignore = \"timing\")]` and name it for the linear time \
+             it checks (design/linear-time.md)"
+        );
+    }
+}
+
 /// How many times larger the large input is than the small one.
 pub const SCALE: usize = 8;
 
@@ -24,6 +37,7 @@ pub const BOUND: f64 = 20.0;
 ///
 /// The ratios are written to standard error, which `--nocapture` shows.
 pub fn assert_linear(label: impl Debug, size: usize, mut time: impl FnMut(usize) -> Duration) {
+    timing();
     let _timing = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     time(size);
     let mut ratios = Vec::new();
@@ -57,6 +71,7 @@ pub fn assert_linear(label: impl Debug, size: usize, mut time: impl FnMut(usize)
 
 /// How long `run` takes.
 pub fn timed(run: impl FnOnce()) -> Duration {
+    timing();
     let started = Instant::now();
     run();
     started.elapsed()
@@ -76,6 +91,7 @@ pub fn assert_against_control(
     mut subject: impl FnMut(usize) -> Duration,
     mut control: impl FnMut(usize) -> Duration,
 ) {
+    timing();
     let _timing = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
     subject(size);
     control(size);

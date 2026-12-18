@@ -578,6 +578,7 @@ fn replacing_a_section_unbinds_what_its_definitions_bound() {
 /// Many inserts of a document with footnotes into one document, each after the last, take time
 /// linear in the inserts, against the same inserts into many documents.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn many_inserts_are_linear() {
     let other = parse("# h\n\nText [r] [^n].\n\n[^n]: Note.\n\n[r]: /r\n");
     let time = |documents: usize, inserts: usize| {
@@ -612,6 +613,7 @@ fn many_inserts_are_linear() {
 /// Many footnotes that clash, each relabelled, take time linear in their number, whether they
 /// are of many identifiers or one identifier inserted again and again.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn many_clashing_footnotes_are_linear() {
     let source = |count: usize| {
         let mut source = String::new();
@@ -1203,6 +1205,18 @@ fn copied_definitions_capture_no_unbound_call() {
         to_markdown(&document).unwrap(),
         "Mine[^y]\n\nTheirs[^y-2]\n\n[^y-2]: Theirs.\n"
     );
+    // Calls are counted by identifier once a tree has more than a few, which counts them too.
+    let mut document = target(&format!("{}\n\n[^y]: Mine.\n", "[^y]".repeat(9)), "Y");
+    insert(
+        &mut document,
+        "Theirs[^y]\n\n[^y]: Theirs.\n",
+        FootnotePolicy::Relabel,
+    )
+    .unwrap();
+    assert_eq!(
+        to_markdown(&document).unwrap(),
+        format!("{}\n\nTheirs[^y-2]\n\n[^y-2]: Theirs.\n", "[^y]".repeat(9))
+    );
     // With `Reject`, a call that nothing binds clashes, and nothing changes.
     let mut document = target("Mine[^y]\n\n[^y]: Mine.\n", "Y");
     let before = format!("{:?}", document);
@@ -1347,6 +1361,7 @@ fn replacing_a_section_of_an_item_reads_back() {
 /// Many inserts into one item, each after the last, take time linear in the inserts, against the
 /// same inserts into many items, though the footnote definitions each brings collect after them.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn many_inserts_into_one_item_are_linear() {
     let other = parse("x [^n]\n\n[^n]: n\n");
     let time = |items: usize, inserts: usize| {

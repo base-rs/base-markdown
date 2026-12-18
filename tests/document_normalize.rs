@@ -463,6 +463,16 @@ fn unwraps_links_in_links_that_are_not_autolinks() {
         r#"paragraph(link "http://a.b"("ab" emphasis("c") "d"))"#
     );
     assert!(!build(link(link(vec![text("x")]))).is_normalized());
+    // Moved out of a link, a node is outside it, but a link in it stays in one, so the nodes
+    // in that link keep their reach.
+    let mut document = Document::parse("[*<http://a.b>*](m)", &ParseOptions::gfm()).unwrap();
+    let paragraph = document.children(document.root()).next().unwrap();
+    let outer = document.children(paragraph).next().unwrap();
+    let emphasis = document.children(outer).next().unwrap();
+    document.detach(emphasis).unwrap();
+    document.attach(paragraph, emphasis, None).unwrap();
+    assert!(document.is_normalized());
+    assert_eq!(to_markdown(&document).unwrap(), "[](m)*<http://a.b>*\n");
     // A parsed autolink in a link stays, and reads back.
     for source in ["[<http://a.b>](m)\n", "[x <a@b.c> y](m)\n"] {
         let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
@@ -999,6 +1009,7 @@ fn assert_normalize_linear(label: &str, size: usize, build: impl Fn(usize) -> Do
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn joining_text_is_linear() {
     // Joining copies each text once. Copying what was joined so far on each join is cheap at small sizes, so this one is larger. The spaces that hard breaks in a table cell become are joined the same way.
     assert_normalize_linear("text", 1 << 14, |size| {
@@ -1007,6 +1018,7 @@ fn joining_text_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn joining_code_is_linear() {
     // Code joins like text, but takes its own arm of the join.
     assert_normalize_linear("code", 1 << 10, |size| {
@@ -1015,6 +1027,7 @@ fn joining_code_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn merging_attention_is_linear() {
     assert_normalize_linear("attention", 1 << 11, |size| {
         build(concat(
@@ -1024,6 +1037,7 @@ fn merging_attention_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn merging_nested_attention_is_linear() {
     // Each merge exposes another pair to merge one level down. The serializer recurses per level, so only normalizing is timed.
     let nested = |depth: usize| {
@@ -1052,6 +1066,7 @@ fn merging_nested_attention_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn removing_empty_attention_is_linear() {
     assert_normalize_linear("empty attention", 1 << 11, |size| {
         build(concat([
@@ -1069,6 +1084,7 @@ fn removing_empty_attention_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn removing_empty_children_between_kept_ones_is_linear() {
     // Removing continues from the child kept before what was removed, not from the first child.
     assert_normalize_linear("empty text after text", 1 << 10, |size| {
@@ -1082,6 +1098,7 @@ fn removing_empty_children_between_kept_ones_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn removing_nested_empty_attention_is_linear() {
     // The serializer recurses per level, so only normalizing is timed.
     assert_linear("nested empty attention", 1 << 11, |size| {
@@ -1101,6 +1118,7 @@ fn removing_nested_empty_attention_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn unwrapping_nested_strikethrough_is_linear() {
     // Whether a node is inside strikethrough, emphasis or strong is counted on the way down, not found by searching its ancestors, so a deep chain of them in turn is unwrapped to one of each in linear time. Only normalizing is timed, as the serializer recurses per level.
     assert_linear(
@@ -1132,6 +1150,7 @@ fn unwrapping_nested_strikethrough_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn unwrapping_nested_emphasis_is_linear() {
     // Each unwrapping links the children in place and passes over them once more, as they would
     // have been at their own level.
@@ -1154,6 +1173,7 @@ fn unwrapping_nested_emphasis_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn appending_to_an_item_is_linear() {
     // Appending finds the parent's last child from the child appended before, rather than walking its children, and refreshes an item's ending from the appended child alone. An item takes both paths.
     assert_linear("appending to an item", 1 << 11, |size| {
@@ -2095,6 +2115,7 @@ fn nested_edges(
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn moving_whitespace_out_of_deep_attention_is_linear() {
     // Each level starts and ends with whitespace, which moves out through every level outside it. Attention already holds no whitespace at its edges once its parent has moved it out, so it is not searched again. Hard breaks at the end of each level take the same path.
     assert_normalize_only_linear(
@@ -2163,6 +2184,7 @@ fn moving_whitespace_out_of_deep_attention_is_linear() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn removing_break_chains_is_linear() {
     // At the end of a block, where the whole run is cut off at once.
     assert_normalize_linear("breaks at the end of a block", 1 << 9, |size| {
@@ -2703,6 +2725,7 @@ fn parsed_lone_loose_items_keep_their_output() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn tightening_lone_loose_items_is_linear() {
     // Lone loose items nested in each other, each left with one block once its empty paragraph is removed. Appending nests in time linear in the depth, and serializing nests too deeply for the stack, so the tree is built from events and only normalizing is timed.
     assert_linear("nested lone loose items", 1 << 8, |size| {
@@ -4506,6 +4529,7 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn joining_paragraphs_and_loosening_lists_in_tight_items_is_linear() {
     use Block::{List, Paragraph, Quote, Separator};
     let text = || EventKind::Text(Text::from("a".to_owned()));
@@ -5049,6 +5073,7 @@ fn serializing_html_without_a_value_after_a_line_ending_does_not_panic() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn removing_unwritable_html_and_lists_is_linear() {
     // Each is removed with one separator in one pass over its parent's children, and inline HTML in the pass over its paragraph's.
     assert_linear("unwritable blocks", 1 << 10, |size| {
@@ -5228,6 +5253,7 @@ fn shapes_tables_as_the_parser_does() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn shaping_tables_is_linear() {
     use base_markdown::AlignKind::None as Plain;
     assert_normalize_linear("unshaped tables", 1 << 10, |size| {

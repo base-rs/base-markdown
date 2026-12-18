@@ -653,6 +653,7 @@ fn a_detached_parent_resolves_against_the_trees_definitions() {
 /// the two growths shows only work that depends on the size of the document: searching the
 /// document's blocks in each parse grew 2.7 times the control's growth here.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn parsing_into_every_paragraph_of_a_document_is_linear() {
     let _timing = support::linear::TIMING
         .lock()
@@ -718,6 +719,7 @@ fn parsing_into_every_paragraph_of_a_document_is_linear() {
 /// definitions, without searching the document. Timed against the same sections, one in each of as
 /// many small documents.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn parsing_into_every_section_of_a_document_is_linear() {
     let section = |index: usize| format!("> [d{index}]: /old\n>\n> [d{index}] [r]\n\n");
     let build = |sections: usize, first: usize| {
@@ -781,6 +783,7 @@ fn parsing_into_every_section_of_a_document_is_linear() {
 /// below no link or cell they could be in, so nothing looks at the quotes around them. Timed
 /// against the same parses into a nest of one.
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn parsing_deep_into_a_nest_is_linear() {
     let time = |depth: usize, parses: usize| {
         let mut source = String::from("[r]: /u\n\n");

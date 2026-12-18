@@ -869,6 +869,7 @@ fn attention() -> Result<(), message::Message> {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn searching_for_openers_is_linear() {
     // Each `_` closer finds no `_` opener among the `*` openers left open before it, and the search starts where the last failed search for that marker stopped.
     assert_linear("*a b_ ", 1 << 9, |size| {

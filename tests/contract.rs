@@ -1698,6 +1698,7 @@ fn clause_3_1_a_reference_that_roots_a_detached_tree_stays_a_reference() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn clause_3_1_normalize_is_linear() {
     assert_linear("normalize", 400, |size| {
         let source = "a\\*b *c* _d_ [e][f] [^g]\n\n- h\n\n  [f]: /i\n".repeat(size);
@@ -4304,6 +4305,7 @@ fn clause_6_3_same_document_moves_keep_names() {
 // 7. Costs.
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn clause_7_1_write_and_render_are_linear() {
     assert_linear("write and render", 300, |size| {
         let source = "# h\n\na *b* [c][d] `e`\n\n- f\n  > g\n\n[d]: /u\n".repeat(size);
@@ -4317,7 +4319,8 @@ fn clause_7_1_write_and_render_are_linear() {
 }
 
 #[test]
-fn clause_7_2_issue_226_detached_lookups() {
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn clause_7_2_issue_226_detached_lookups_are_linear() {
     assert_linear("text_content in a detached tree", 500, |size| {
         let source = "> [a]\n>\n".repeat(size) + "\n[a]: /u\n";
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
@@ -4333,6 +4336,7 @@ fn clause_7_2_issue_226_detached_lookups() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn clause_7_1_edits_deep_in_phrasing_are_linear() {
     assert_linear("append_child deep in phrasing", 200, |size| {
         let mut document = parse("a\n");

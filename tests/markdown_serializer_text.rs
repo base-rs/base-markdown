@@ -882,6 +882,7 @@ fn a_tilde_in_constructed_text_that_could_pair_is_escaped() {
 }
 
 #[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn escaping_tildes_is_linear() {
     let options = base_markdown::ParseOptions::gfm();
     // Escaped tildes are added to the list of escapes, and each run is checked against the list without searching it from the start: `\~` adds many escapes, and in `\* ~~a` escapes of `*` are already in the list. Runs of `~`, `a~` and `~~a ` take no path that rescans (a run of `~` is a code fence), so they are not timed.
