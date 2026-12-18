@@ -631,18 +631,17 @@ impl<'s> Target<'s> {
 /// bracket without a backslash before it, and does not end in a backslash that would escape the
 /// closing bracket. An edited label may have a line after the first that looks like the start
 /// of a block, such as `# b`. `Document::normalize` indents it so it reads back as part of the
-/// label. A full
-/// reference's label is also at most 999 characters, counting a tab as the columns it spans, but
-/// not line endings and the spaces and tabs after them; the parser reads a shortcut or collapsed
-/// one at any size. A label that is not is rejected with [`StreamError::InvalidValue`] wherever
-/// an event enters a document or renderer. A shortcut or collapsed reference takes its label from
-/// its text as written, so the serializer writes its text with a spelling that reads back as the
-/// text and is the label once normalized, with whitespace collapsed and case folded: its own
-/// spelling of the text where that is one, and otherwise the label as authored where it reads
-/// back as the text, as the label of a parsed reference does. One whose text an edit changed so
-/// that no spelling of it is its label, as `[b]` for the label `a`, or `[]`, which is no link, is
-/// refused with `unwritable-node`, rather than written full, which would read back as another
-/// kind of reference.
+/// label. A full reference's label is also at most 1,000 bytes, counting a line ending as one,
+/// but not the spaces and tabs after line endings, as cmark-gfm counts it; the parser reads a
+/// shortcut or collapsed one at any size. A label that is not is rejected with
+/// [`StreamError::InvalidValue`] wherever an event enters a document or renderer. A shortcut or
+/// collapsed reference takes its label from its text as written, so the serializer writes its text
+/// with a spelling that reads back as the text and is the label once normalized, with whitespace
+/// collapsed and case folded: its own spelling of the text where that is one, and otherwise the
+/// label as authored where it reads back as the text, as the label of a parsed reference does. One
+/// whose text an edit changed so that no spelling of it is its label, as `[b]` for the label `a`,
+/// or `[]`, which is no link, is refused with `unwritable-node`, rather than written full, which
+/// would read back as another kind of reference.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Reference<'a> {

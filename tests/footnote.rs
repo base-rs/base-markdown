@@ -336,8 +336,8 @@ b <a href=\"#user-content-fnref-1\" data-footnote-backref=\"\" aria-label=\"Back
         "should support lazyness (4)"
     );
 
-    // 999 `x` characters.
-    let longest_label = "x".repeat(999);
+    // 1,000 `x` characters, as cmark-gfm allows, where the spec says 999 for a label.
+    let longest_label = "x".repeat(1000);
 
     assert_eq!(
         to_html_with_options(format!("Call.[^{}].\n\n[^{}]: y", longest_label, longest_label).as_str(), &Options::gfm()),
@@ -350,7 +350,7 @@ b <a href=\"#user-content-fnref-1\" data-footnote-backref=\"\" aria-label=\"Back
 </ol>
 </section>
 ", longest_label, longest_label, longest_label, longest_label),
-        "should support 999 characters in a call / definition"
+        "should support 1000 characters in a call / definition"
     );
 
     assert_eq!(
@@ -362,7 +362,7 @@ b <a href=\"#user-content-fnref-1\" data-footnote-backref=\"\" aria-label=\"Back
             "<p>Call.[^a{}].</p>\n<p>[^a{}]: y</p>",
             longest_label, longest_label
         ),
-        "should not support 1000 characters in a call / definition"
+        "should not support 1001 characters in a call / definition"
     );
 
     assert_eq!(

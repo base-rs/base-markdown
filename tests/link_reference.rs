@@ -75,11 +75,11 @@ fn compact_references_preserve_resolution_and_event_roundtrips() {
         "[a][\tlabel\t]\n\n[label]: /label".to_string(),
         "[a][unfinished\n\n[a]: /a".to_string(),
     ];
-    for length in [998, 999, 1000] {
+    for length in [999, 1000, 1001] {
         let label = "x".repeat(length);
         sources.push(format!("[text][{label}]\n\n[{label}]: /length\n[a]: /a"));
     }
-    for count in [248, 249, 250, 251] {
+    for count in [997, 998, 999] {
         let tabs = "\t".repeat(count);
         for prefix in ["", "!", "> ", "> !", "- ", "- !"] {
             sources.push(format!("{prefix}[text][a{tabs}b]\n\n[a b]: /tabs"));
@@ -101,6 +101,59 @@ fn compact_references_preserve_resolution_and_event_roundtrips() {
         let mut arena = String::new();
         render_events(&source, document.events(), &options.compile, &mut arena).unwrap();
         assert_eq!(arena, expected, "arena: {source:?}");
+    }
+}
+
+#[test]
+fn shortcut_reference_before_a_bracket_that_starts_no_label() {
+    // A `[` after a reference's `]` that starts no label, as it has no `]`, holds a `[` or a blank
+    // line or is too long, more than 1,000 bytes, leaves the shortcut reference before it, as in
+    // cmark-gfm, comrak and the spec (#299). The HTML is cmark-gfm's.
+    let long = format!("[r][{}]", "x".repeat(1001));
+    let long_html = format!("<p><a href=\"/r\">r</a>[{}]</p>\n", "x".repeat(1001));
+    for (input, html) in [
+        ("[r][x", "<p><a href=\"/r\">r</a>[x</p>\n"),
+        ("[r][", "<p><a href=\"/r\">r</a>[</p>\n"),
+        ("![r][x", "<p><img src=\"/r\" alt=\"r\" />[x</p>\n"),
+        ("[r][x[y]", "<p><a href=\"/r\">r</a>[x[y]</p>\n"),
+        ("[r][\\\\[x]", "<p><a href=\"/r\">r</a>[\\[x]</p>\n"),
+        ("[r][^x", "<p><a href=\"/r\">r</a>[^x</p>\n"),
+        (
+            "[(**)[r][~(**~",
+            "<p>[(<strong>)<a href=\"/r\">r</a>[~(</strong>~</p>\n",
+        ),
+        (
+            "[.>>http://http://[r][c.a.b(__(",
+            "<p>[.&gt;&gt;http://http://<a href=\"/r\">r</a>[c.a.b(__(</p>\n",
+        ),
+        // A label that reads but matches no definition makes no reference.
+        ("[r][x]", "<p>[r][x]</p>\n"),
+        ("[r][x\ny]", "<p>[r][x\ny]</p>\n"),
+        // A bracket in the link text keeps it from being a shortcut label.
+        ("[a[r]][x", "<p>[a<a href=\"/r\">r</a>][x</p>\n"),
+        // Brackets of only whitespace are read as `[]`, a collapsed reference, as in cmark-gfm.
+        ("[r][ ]", "<p><a href=\"/r\">r</a></p>\n"),
+        ("[r][  \n ]", "<p><a href=\"/r\">r</a></p>\n"),
+        ("[r][\t]", "<p><a href=\"/r\">r</a></p>\n"),
+        ("![r][ ]", "<p><img src=\"/r\" alt=\"r\" /></p>\n"),
+        ("[x][ ]", "<p>[x][ ]</p>\n"),
+        ("[a[r]][ ]", "<p>[a<a href=\"/r\">r</a>][ ]</p>\n"),
+        (long.as_str(), long_html.as_str()),
+    ] {
+        let source = format!("{input}\n\n[r]: /r\n");
+        for options in [Options::commonmark(), Options::gfm()] {
+            assert_eq!(to_html_with_options(&source, &options), html, "{:?}", input);
+        }
+        let document =
+            base_markdown::Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+        let markdown = base_markdown::to_markdown(&document).unwrap();
+        assert_eq!(
+            to_html(&markdown),
+            html,
+            "{:?} reads back from {:?}",
+            input,
+            markdown
+        );
     }
 }
 
@@ -392,12 +445,13 @@ fn link_reference() -> Result<(), message::Message> {
     );
 
     // Extra
-    // This matches most implimentations, but is not strictly according to spec.
-    // See: <https://github.com/commonmark/commonmark-spec/issues/653>
+    // As in cmark and cmark-gfm, which trim a label before they find it empty, brackets of only
+    // whitespace are read as `[]`, a collapsed reference, though the spec gives a label no such
+    // content. See: <https://github.com/commonmark/commonmark-spec/issues/653>
     assert_eq!(
         to_html("[x]: /url\n\n[x][ ], [x][\t], [x][\n], [x][]"),
-        "<p>[x][ ], [x][\t], [x][\n], <a href=\"/url\">x</a></p>",
-        "should not support whitespace-only full references"
+        "<p><a href=\"/url\">x</a>, <a href=\"/url\">x</a>, <a href=\"/url\">x</a>, <a href=\"/url\">x</a></p>",
+        "should read whitespace-only brackets as a collapsed reference"
     );
 
     // See also: <https://github.com/commonmark/commonmark-spec/issues/616>
@@ -466,19 +520,19 @@ fn link_reference() -> Result<(), message::Message> {
         "should properly handle labels w/ character references and -escapes, and phrasing"
     );
 
-    // 999 `x` characters.
-    let longest_label = "x".repeat(999);
+    // 1,000 `x` characters, as cmark-gfm allows, where the spec says 999.
+    let longest_label = "x".repeat(1000);
 
     assert_eq!(
         to_html(format!("[{}]: a\n[y][{}]", longest_label, longest_label).as_str()),
         "<p><a href=\"a\">y</a></p>",
-        "should support 999 characters in a reference"
+        "should support 1000 characters in a reference"
     );
 
     assert_eq!(
         to_html(format!("[{}x]: a\n[y][{}x]", longest_label, longest_label).as_str()),
         format!("<p>[{}x]: a\n[y][{}x]</p>", longest_label, longest_label),
-        "should not support 1000 characters in a reference"
+        "should not support 1001 characters in a reference"
     );
 
     assert_eq!(

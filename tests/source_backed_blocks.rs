@@ -156,7 +156,7 @@ fn invalid_definitions_leave_their_authored_text_visible() {
 }
 
 #[test]
-fn definition_label_limits_include_expanded_tabs_and_escaped_brackets() {
+fn definition_label_limits_count_tabs_and_escaped_brackets() {
     let options = Options::default();
     for prefix in ["", "   ", "> \t"] {
         let label = "a\t\\]\\\\b";
@@ -168,10 +168,11 @@ fn definition_label_limits_include_expanded_tabs_and_escaped_brackets() {
         };
         assert_html(&source, &options, expected);
     }
-    for count in [998, 999, 1000] {
-        let label = "a".repeat(count);
+    // At most 1,000 bytes, as cmark-gfm reads them, a tab one.
+    for count in [999, 1000, 1001] {
+        let label = "\t".repeat(count - 1) + "a";
         let source = format!("[{label}]: /d\n\n[{label}]");
         let output = to_html_with_options(&source, &Options::default());
-        assert_eq!(output.contains("href=\"/d\""), count <= 999);
+        assert_eq!(output.contains("href=\"/d\""), count <= 1000);
     }
 }

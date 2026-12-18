@@ -170,8 +170,10 @@ pub const HTML_BLOCK_NAMES: [&str; 62] = [
 /// [html_flow]: crate::block_parser
 pub const HTML_RAW_NAMES: [&str; 4] = ["pre", "script", "style", "textarea"];
 
-/// To safeguard performance, labels are capped at a large number: `999`.
-pub const LINK_LABEL_LENGTH_LIMIT: usize = 999;
+/// To safeguard performance, labels are capped at a large number: `1000` bytes, as cmark-gfm caps
+/// them, where `CommonMark` says 999 characters. A line ending counts as one, and the spaces and
+/// tabs that start the line after it as none.
+pub const LINK_LABEL_LENGTH_LIMIT: usize = 1000;
 
 /// List of protocols allowed, when operating safely, as `href` on `a`.
 ///

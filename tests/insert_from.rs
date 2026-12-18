@@ -982,7 +982,7 @@ fn inserting_into_an_empty_document() {
 
 #[test]
 fn a_fresh_identifier_too_long_to_be_one_is_rejected() {
-    let long = "x".repeat(998);
+    let long = "x".repeat(999);
     let text = format!("a[^{long}]\n\n[^{long}]: b\n");
     let mut document = parse(&text);
     let source = parse(&text);
