@@ -143,6 +143,10 @@ pub struct State<'a> {
     /// definition, which a `---` rule would underline as a setext heading, so `thematic_break`
     /// writes it with `*` (#236). Set before each flow child is written.
     pub(super) rule_after_text: bool,
+    /// The block quotes that `blockquote` ends with a line of `>` alone, innermost last, as
+    /// `quote_end_within` finds for the flow children being written. `container_flow` pushes one
+    /// before it writes the child that holds it and truncates to what it found after.
+    pub(super) quote_ends: Vec<NodeId>,
     /// Where the definition that the paragraph or setext heading being written follows across a
     /// single line ending starts, if it does, and whether it has no title. Without a title, a
     /// `"`, `'` or `(` starting the block could read back as the definition's title, and with or
@@ -543,7 +547,15 @@ impl<'a> State<'a> {
                     Position::after(frame, before, left_width(document, before, width, blank))
                 }
             };
-            self.write_node(document, child, &Info::new("\n", "\n"))?;
+            let quote_ends = self.quote_ends.len();
+            if let Some(quote) = children.peek().and_then(|&next| {
+                self.quote_end_within(document, parent, child, next, records_spread || spread)
+            }) {
+                self.quote_ends.push(quote);
+            }
+            let written = self.write_node(document, child, &Info::new("\n", "\n"));
+            self.quote_ends.truncate(quote_ends);
+            written?;
             self.joined_definition = None;
             if let Some(&next) = children.peek() {
                 // An HTML block of kinds 1–5 that its last line does not close, or of kind 6 or 7
@@ -2799,7 +2811,9 @@ impl<'a> State<'a> {
             }
             // A line of `>` alone ends a block quote's last paragraph, through any lists and
             // footnote definitions in the quote, without a blank line in the item, so the item
-            // stays tight: `- > p\n  >\n  p` (#154) and `- > - p\n  >\n  p` (#421). In a loose list, a blank
+            // stays tight: `- > p\n  >\n  p` (#154) and `- > - p\n  >\n  p` (#421). After a list
+            // or footnote definition whose last blocks lead to such a quote, `blockquote` writes
+            // that line as the quote's last (`quote_end_within`, #474). In a loose list, a blank
             // line is written after any list that a block which cannot interrupt a paragraph
             // follows.
             let continues = || continues_lazily(document, right, setext);
@@ -2819,6 +2833,36 @@ impl<'a> State<'a> {
             return if spread { "\n\n" } else { "\n" };
         }
         "\n\n"
+    }
+
+    /// The block quote that flow child `left` of `parent` ends with, through its last blocks
+    /// (`quote_ending`), which is written with a line of `>` alone as its last line where
+    /// `default_separator` joins `left` to flow child `right` with a single line ending though
+    /// `right` would lazily continue the quote's paragraph: `left` is a list, of a tight list's
+    /// item, or a footnote definition, in an item whose blocks are not joined by blank lines
+    /// (`spread` is false). That line ends the paragraph within the quote, so `right` follows on
+    /// the next line, and `needs_blank_line` finds no blank line needed. It is found before `left`
+    /// is written, which the line is part of.
+    fn quote_end_within<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        parent: NodeId,
+        left: NodeId,
+        right: NodeId,
+        spread: bool,
+    ) -> Option<NodeId> {
+        let fits = match document.node(left).unwrap().kind {
+            EventKind::Start(Tag::List { .. }) => in_tight_list(document, parent),
+            EventKind::Start(Tag::FootnoteDefinition { .. }) => true,
+            _ => false,
+        };
+        if !fits || spread || !in_list(document, parent) || self.takes_blank_line(document, left) {
+            return None;
+        }
+        let setext = |heading| self.setext_heading(document, parent, Some(left), heading);
+        continues_lazily(document, right, setext)
+            .then(|| quote_ending(document, left))
+            .flatten()
     }
 
     /// Whether heading `heading`, a flow child of `parent` after flow child `before`, if any, is
@@ -2928,6 +2972,7 @@ impl<'a> State<'a> {
             fence_code: false,
             atx_heading: false,
             rule_after_text: false,
+            quote_ends: Vec::new(),
             joined_definition: None,
             task_item: None,
             depth: 0,
@@ -3837,6 +3882,29 @@ fn ends_in_paragraph<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> b
     false
 }
 
+/// The first block quote on the chain of last blocks of container `id`, through lists, items and
+/// footnote definitions, if the chain reaches one and the quote ends in a paragraph or link
+/// reference definition (`ends_in_paragraph`). A line of `>` alone written as the quote's last
+/// line ends that paragraph inside the quote and continues each container around it, so the line
+/// after it continues no paragraph and holds no blank line (#421, #474). Like `ends_in_paragraph`,
+/// it visits only last children.
+fn quote_ending<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> Option<NodeId> {
+    loop {
+        let last = flow_children(document, id).last()?;
+        match document.node(last).unwrap().kind {
+            EventKind::Start(Tag::BlockQuote) => {
+                return ends_in_paragraph(document, last).then_some(last);
+            }
+            EventKind::Start(
+                Tag::List { .. } | Tag::Item { .. } | Tag::FootnoteDefinition { .. },
+            ) => {
+                id = last;
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// Whether flow children `left` and `right` of an item, in a row, can be kept apart only by a blank
 /// line between them, which makes the item read back spread and so its list loose. `setext` is
 /// whether a heading is written as a setext heading after `left`.
@@ -3870,7 +3938,8 @@ fn ends_in_paragraph<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> b
 ///   interrupt a lazy paragraph (`continues_lazily`, #420). After a block quote that ends in
 ///   one, through lists and footnote definitions too, a line of `>` alone (`QUOTE_END`) ends it
 ///   instead: a blank line in a block quote makes no list outside the quote loose, as in cmark
-///   (#421).
+///   (#421). So does one written as the last line of the first block quote on the way to it
+///   from a list or footnote definition (`quote_ending`), as in `- - > a\n    >\n  b` (#474).
 ///
 /// A list or definition that ends in anything else, such as a heading, is ended by the next line,
 /// so the block after it is written on that line: `- a\n  - # h\n  b` (#157).
@@ -3881,7 +3950,11 @@ pub(crate) fn needs_blank_line<S: AsRef<str>>(
     setext: impl Fn(NodeId) -> bool,
 ) -> bool {
     let right_kind = &document.node(right).unwrap().kind;
-    let lazy = || continues_lazily(document, right, &setext) && ends_in_paragraph(document, left);
+    let lazy = || {
+        continues_lazily(document, right, &setext)
+            && ends_in_paragraph(document, left)
+            && quote_ending(document, left).is_none()
+    };
     match &document.node(left).unwrap().kind {
         EventKind::Start(Tag::Paragraph { .. }) => {
             continues_text(document, right, &setext)

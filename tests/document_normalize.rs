@@ -3338,10 +3338,6 @@ fn a_built_footnote_definition_in_a_list_item_keeps_a_paragraph_after_it() {
                 "- [^1]: a\n\n      d\n\n  b\n\n- c\n",
             ),
             (
-                vec![Footnote(vec![Quote(vec![p("a")])]), p("b")],
-                "- [^1]: > a\n\n  b\n\n- c\n",
-            ),
-            (
                 vec![
                     Footnote(vec![List(None, true, vec![(false, vec![p("a")])])]),
                     p("b"),
@@ -3351,6 +3347,17 @@ fn a_built_footnote_definition_in_a_list_item_keeps_a_paragraph_after_it() {
         ] {
             assert_eq!(reads_back(build_list(&list(blocks))), expected);
         }
+        // Where the definition ends in a block quote that ends in one, a line of `>` alone ends
+        // it instead, unless the item is written spread (#474).
+        let blocks = vec![Footnote(vec![Quote(vec![p("a")])]), p("b")];
+        assert_eq!(
+            reads_back(build_list(&list(blocks))),
+            if spread {
+                "- [^1]: > a\n\n  b\n\n- c\n"
+            } else {
+                "- [^1]: > a\n      >\n  b\n\n- c\n"
+            }
+        );
     }
     // A definition that ends in a code block, or is empty, is ended by the paragraph's line, so no blank line is needed between them.
     for (blocks, expected) in [
@@ -4190,14 +4197,6 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
             "- q\n\n- > a\n\n  > b\n",
         ),
         (
-            tight(vec![vec![
-                tight(vec![vec![p("a")], vec![Quote(vec![p("b")])]]),
-                Separator,
-                p("p"),
-            ]]),
-            "- - a\n  - > b\n\n  p\n",
-        ),
-        (
             tight(vec![vec![Footnote(vec![p("a")]), Separator, p("p")]]),
             "- [^1]: a\n\n  p\n",
         ),
@@ -4420,6 +4419,82 @@ fn a_paragraph_after_a_block_quote_in_an_item_is_written_after_a_line_of_quote_m
         reads_back_with(document, &ParseOptions::default(), &options),
         "- > a\n\n  p\n"
     );
+}
+
+/// A nested list or footnote definition whose last blocks lead to a block quote that ends in a
+/// paragraph is ended by a line of `>` alone as that quote's last line, which ends its paragraph,
+/// continues each container around it and is no blank line in the item, so a tight list stays
+/// tight, as the parser reads it and as after a block quote itself (#421). Normalizing made the
+/// list loose, which changed the HTML of a parsed document (#474).
+#[test]
+fn a_block_after_a_list_that_ends_in_a_block_quote_keeps_a_tight_list_tight() {
+    use Block::{Footnote, List, Paragraph, Quote, Separator};
+    for source in [
+        "- - > a\n    >\n  b\n",
+        "- - > a\n    >\n  b\n- q\n",
+        "- - - > a\n      >\n  b\n",
+        "- - > - a\n    >\n  b\n",
+        "- - > > a\n    >\n  b\n",
+        "- - a\n  - > b\n    >\n  c\n",
+        "- [^1]: > a\n      >\n  b\n",
+        "- - [^1]: > a\n        >\n  b\n",
+        "- - > a\n    >\n  | a |\n  | --- |\n",
+        "- - > a\n    >\n  [x]: y\n",
+        "1. - > a\n     >\n   b\n",
+        "> - - > a\n>     >\n>   b\n",
+        // In a loose list, an item that does not record spread is written the same after a
+        // footnote definition, which needs no blank line otherwise.
+        "- [^1]: > a\n      >\n  b\n\n- q\n",
+    ] {
+        let parsed = Document::parse(source, &ParseOptions::default()).unwrap();
+        let mut document = parsed.clone();
+        document.normalize();
+        assert_eq!(rendered(&document), rendered(&parsed), "{:?}", source);
+        assert!(parsed.is_normalized(), "{:?}", source);
+        assert_eq!(reads_back(parsed), source);
+    }
+    // After a list in a loose list, the item is written spread, as after any list there.
+    let source = "- - > a\n    >\n  b\n\n- q\n";
+    let parsed = Document::parse(source, &ParseOptions::default()).unwrap();
+    assert!(parsed.is_normalized());
+    assert_eq!(reads_back(parsed), "- - > a\n\n  b\n\n- q\n");
+    // A heading of one line is written ATX, which is not continued, so nothing is written between
+    // them, and one with a line ending setext after the line of `>`.
+    for (source, expected) in [
+        ("- - > a\n    >\n  b\n  -\n", "- - > a\n  ## b\n"),
+        (
+            "- - > a\n  # x&#10;y\n- q\n",
+            "- - > a\n    >\n  x\n  y\n  =\n- q\n",
+        ),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        document.normalize();
+        assert!(tight_of_first_list(&document), "{:?}", source);
+        assert_eq!(reads_back(document), expected);
+    }
+    // The same for a tree an edit gives.
+    let p = |value: &str| Paragraph(vec![EventKind::Text(Text::from(value.to_owned()))]);
+    let tight = |blocks: Vec<Block>| List(None, true, vec![(false, blocks)]);
+    for (left, before) in [
+        (tight(vec![Quote(vec![p("a")])]), "- > a\n    >"),
+        (
+            tight(vec![tight(vec![Quote(vec![tight(vec![p("a")])])])]),
+            "- - > - a\n      >",
+        ),
+        (Footnote(vec![Quote(vec![p("a")])]), "[^1]: > a\n      >"),
+        (
+            List(
+                None,
+                true,
+                vec![(false, vec![p("a")]), (false, vec![Quote(vec![p("x")])])],
+            ),
+            "- a\n  - > x\n    >",
+        ),
+    ] {
+        let document = build_list(&tight_before_q(vec![left, Separator, p("b")]));
+        assert!(normalized_but_separators(&document), "{}", before);
+        assert_eq!(reads_back(document), format!("- {before}\n  b\n- q\n"));
+    }
 }
 
 #[test]
