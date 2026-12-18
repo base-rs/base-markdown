@@ -30,7 +30,7 @@ name = "base-markdown"
 readme = "readme.md"
 repository = "https://github.com/base-rs/base-markdown"
 rust-version = "1.88"
-version = "0.2.0"
+version = "0.3.0"
 
 [workspace]
 members = ["generate", "bake"]
