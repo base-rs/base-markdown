@@ -1,0 +1,84 @@
+== events: largest regressions (geomean over workloads)
+  c-c5f0842c x1.012 (worst x1.018 readme) Encode line endings in text that a raw line ending would change (#119)
+  c-0015b1d1 x1.007 (worst x1.009 tokio-changelog) Store references by name and bind them to definitions on demand (#220)
+  c-c05b656b x1.006 (worst x1.016 gfm-100k) Enable inline code languages by default as `Constructs::inline_code_info`. (#314)
+  c-53f05752 x1.004 (worst x1.007 light) Update the private task package to base-project 0.1.8, raise the minimum supported Rust to 1.87, and
+  c-8779f094 x1.004 (worst x1.005 mixed-100k) Render a tight paragraph after another block of its item on a line of its own, as cmark-gfm does, se
+  c-591e5339 x1.004 (worst x1.021 readme) Read a hard break where a tab comes among the trailing spaces before a line ending, as the CommonMar
+  c-407a0c75 x1.004 (worst x1.006 mixed-100k) Reject code block languages and info strings that cannot be written, and encode metadata edges (#186
+  c-b3fdc365 x1.004 (worst x1.006 gfm-100k) Read `[^n][ab]` as a reference with the text `^n` when `[ab]` is defined, as cmark-gfm does, and wri
+   largest improvements
+  c-bd87ed19 x0.958 Simplify parser ownership and consolidate event delivery. (#55)
+  c-4a9084aa x0.989 Make CommonMark constructs unconditional. (#311)
+  c-e222e438 x0.991 Write references, delimiter rows and leading tags so they read back (#146) (#189)
+  c-e968682e x0.994 Carry reference and footnote labels in their events (#204)
+== document: largest regressions (geomean over workloads)
+  c-68e64e94 x1.067 (worst x1.082 light) Reject inline HTML in a table cell that holds a line ending or an unescaped pipe, as the cell would 
+  c-74403738 x1.060 (worst x1.073 light) Enforce one content model on every path (#198)
+  c-1eb72584 x1.056 (worst x1.078 readme) Accept values only in the form the parser stores them (#259)
+  c-80c9f8c4 x1.050 (worst x1.060 light) Validate values under the document's recorded parse options (#269)
+  c-866e4b52 x1.034 (worst x1.039 light) Escape text where GFM would read a literal autolink (#120)
+  c-c5f0842c x1.018 (worst x1.022 readme) Encode line endings in text that a raw line ending would change (#119)
+  c-e968682e x1.018 (worst x1.066 tokio-changelog) Carry reference and footnote labels in their events (#204)
+  c-bd87ed19 x1.017 (worst x1.020 mixed-100k) Simplify parser ownership and consolidate event delivery. (#55)
+   largest improvements
+  c-124d5442 x0.865 Trust a parsed document's values in release builds and check them with debug assertions, so that par
+  c-0015b1d1 x0.922 Store references by name and bind them to definitions on demand (#220)
+  c-aa2cebe4 x0.970 Write image text as phrasing so it reads back as the same tree (#202)
+  c-828ab1b0 x0.973 Normalize document trees in place, and serialize Markdown from normalized trees without coping code.
+== html: largest regressions (geomean over workloads)
+  c-c5f0842c x1.008 (worst x1.013 readme) Encode line endings in text that a raw line ending would change (#119)
+  c-27c53693 x1.007 (worst x1.018 gfm-100k) Read an email literal through escapes and character references, as cmark-gfm does. (#416)
+  c-82e2b9a0 x1.007 (worst x1.034 readme) Read an escaped pipe in a table cell as a pipe in autolinks, inline HTML and literals, as cmark-gfm 
+  c-8779f094 x1.006 (worst x1.007 tokio-changelog) Render a tight paragraph after another block of its item on a line of its own, as cmark-gfm does, se
+  c-ec7945d2 x1.006 (worst x1.017 commonmark-spec) Store the whole code info string on code blocks and derive the language from it (#188) (#197)
+  c-b3fdc365 x1.005 (worst x1.007 gfm-100k) Read `[^n][ab]` as a reference with the text `^n` when `[ab]` is defined, as cmark-gfm does, and wri
+  c-c05b656b x1.005 (worst x1.015 tokio-changelog) Enable inline code languages by default as `Constructs::inline_code_info`. (#314)
+  c-41b41afd x1.004 (worst x1.008 light) Join adjacent inline code with a space between where what encloses it does not hold the joined value
+   largest improvements
+  c-828ab1b0 x0.990 Normalize document trees in place, and serialize Markdown from normalized trees without coping code.
+  c-4a9084aa x0.992 Make CommonMark constructs unconditional. (#311)
+  c-1eb72584 x0.992 Accept values only in the form the parser stores them (#259)
+  c-0015b1d1 x0.992 Store references by name and bind them to definitions on demand (#220)
+== normalize: largest regressions (geomean over workloads)
+  c-b73ec65a x1.960 (worst x2.270 light) Normalize attention edges, block-edge breaks and adjacent code; encode table-cell edge whitespace (#
+  c-983e9eea x1.605 (worst x1.678 light) Remove empty attention and unwrap nested strikethrough when normalizing (#113)
+  c-15bc9316 x1.283 (worst x1.329 readme) Write every line ending in inline code and math as a space (#137)
+  c-74403738 x1.251 (worst x1.264 tokio-changelog) Enforce one content model on every path (#198)
+  c-e968682e x1.139 (worst x1.187 tokio-changelog) Carry reference and footnote labels in their events (#204)
+  c-10efba4c x1.107 (worst x1.126 tokio-changelog) Write blocks in a row in a tight list item so they read back the same (#167)
+  c-b167cd07 x1.072 (worst x1.099 commonmark-spec) Normalize code and math block values the parser cannot produce (#178)
+  c-7d834b4d x1.069 (worst x1.090 readme) Trim breaks after task content, stabilize whitespace after encoded soft breaks, fix docs, fuzz trail
+   largest improvements
+  c-4ce94ebf x0.941 Remove unwritable task markers when normalizing; escape line starts after an encoded soft break (#12
+  c-1eb72584 x0.974 Accept values only in the form the parser stores them (#259)
+  c-e09bb5a6 x0.978 Keep every copy of a definition when normalizing, so that normalize canonicalizes without deciding w
+  c-d364e9c4 x0.986 Count a `^` definition written as another definition's continuation line as part of it when deciding
+== write: largest regressions (geomean over workloads)
+  c-76f52a71 x1.531 (worst x2.089 mixed-100k) Plan attention spelling by dynamic programming over the tree (#294)
+  c-4ce94ebf x1.272 (worst x1.313 tokio-changelog) Remove unwritable task markers when normalizing; escape line starts after an encoded soft break (#12
+  c-a0173bae x1.093 (worst x1.122 light) Stop escaping text to prevent GFM literal autolinks when serializing Markdown. (#85)
+  c-7239ef22 x1.074 (worst x1.086 light) Escape a `<` where later siblings complete an email autolink, and move recorded offsets with every e
+  c-7d834b4d x1.066 (worst x1.122 readme) Trim breaks after task content, stabilize whitespace after encoded soft breaks, fix docs, fuzz trail
+  c-0ff352fa x1.046 (worst x1.057 mixed-100k) Stop escaping a literal `*`, `_` or `~` where it cannot be read as emphasis or strikethrough. (#434)
+  c-866e4b52 x1.046 (worst x1.052 gfm-100k) Escape text where GFM would read a literal autolink (#120)
+  c-1cf1813b x1.033 (worst x1.053 light) Merge adjacent attention of the same kind and choose sequences locally when serializing Markdown. (#
+   largest improvements
+  c-3301a07a x0.340 Skip escape rules that text cannot match and learn the edges of verbatim text without trial writes, 
+  c-ca280ec4 x0.699 Learn what follows a child without writing it on trial and scan for escape-rule neighbours only wher
+  c-828ab1b0 x0.926 Normalize document trees in place, and serialize Markdown from normalized trees without coping code.
+  c-c474387e x0.933 Consolidate Markdown scratch rewrites, marker scans, and literal lookahead (#58).
+== write-normalized: largest regressions (geomean over workloads)
+  c-76f52a71 x1.450 (worst x1.875 light) Plan attention spelling by dynamic programming over the tree (#294)
+  c-4ce94ebf x1.270 (worst x1.313 tokio-changelog) Remove unwritable task markers when normalizing; escape line starts after an encoded soft break (#12
+  c-7239ef22 x1.070 (worst x1.086 light) Escape a `<` where later siblings complete an email autolink, and move recorded offsets with every e
+  c-7d834b4d x1.065 (worst x1.123 readme) Trim breaks after task content, stabilize whitespace after encoded soft breaks, fix docs, fuzz trail
+  c-866e4b52 x1.045 (worst x1.049 gfm-100k) Escape text where GFM would read a literal autolink (#120)
+  c-0ff352fa x1.043 (worst x1.050 light) Stop escaping a literal `*`, `_` or `~` where it cannot be read as emphasis or strikethrough. (#434)
+  c-8c9a37c9 x1.035 (worst x1.051 gfm-100k) Write HTML blocks at planned container columns (#275) (#282)
+  c-d5c3b763 x1.028 (worst x1.031 commonmark-spec) Judge line starts in phrasing after the encoded first space (#237) (#242)
+   largest improvements
+  c-3301a07a x0.356 Skip escape rules that text cannot match and learn the edges of verbatim text without trial writes, 
+  c-ca280ec4 x0.692 Learn what follows a child without writing it on trial and scan for escape-rule neighbours only wher
+  c-5a0daf55 x0.928 Take a soft break to start with a line ending without writing it on trial. (#507)
+  c-f2948633 x0.949 Remove math and the `setext` serializer option (#195)
