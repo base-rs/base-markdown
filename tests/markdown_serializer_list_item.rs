@@ -1568,3 +1568,159 @@ fn an_item_after_a_blank_line_after_a_paragraph_can_start_with_one() {
         }
     }
 }
+
+/// An item whose first block is a list whose first item must start with a blank line, before an
+/// HTML block with as much indentation as that item's content, must start with one too: on its own
+/// first line, that item's content would take the HTML block's line, as in `- -\n    <b>`. So it
+/// cannot interrupt a paragraph, and the first item of a loose list that holds just a paragraph and
+/// such a list is spread, which `Document::normalize` settles as the writer writes it, rather than
+/// refused, as it was where the item recorded no spread.
+#[test]
+fn an_item_whose_list_takes_its_html_starts_with_a_blank_line() {
+    use base_markdown::InsertOptions;
+    use support::round_trip::{round_trip, Outcome};
+    let gfm = ParseOptions::gfm();
+    let first = |document: &Document<String>| {
+        document
+            .children(document.root())
+            .find(|&child| {
+                !matches!(
+                    document.node(child).unwrap().kind,
+                    EventKind::Separator { .. }
+                )
+            })
+            .unwrap()
+    };
+    for before in ["x", "x\ny", "<b>x</b>"] {
+        for list in [
+            "-\n   -\n    <b>",
+            "*\n   *\n    <b>",
+            "+\n   +\n    <b>",
+            "-\n   -\n    <b>\n-\n   -\n    <b>",
+        ] {
+            for target in ["- q\n\n- r\n", "- - q\n\n  - r\n"] {
+                // The first item of the target's loose list, holding the paragraph and the list.
+                let before = Document::parse(before.to_owned(), &gfm).unwrap();
+                let list = Document::parse(list.to_owned(), &gfm).unwrap();
+                let mut document = Document::parse(target.to_owned(), &gfm).unwrap();
+                let paragraph = document
+                    .descendants(document.root())
+                    .find(|&id| {
+                        matches!(
+                            document.node(id).unwrap().kind,
+                            EventKind::Start(Tag::Paragraph)
+                        )
+                    })
+                    .unwrap();
+                let item = document.node(paragraph).unwrap().parent().unwrap();
+                document.extract_children(item).unwrap();
+                let inserted = document
+                    .insert_from(
+                        item,
+                        None,
+                        &before,
+                        [first(&before)],
+                        &InsertOptions::default(),
+                    )
+                    .unwrap();
+                document
+                    .insert_from(
+                        item,
+                        inserted.nodes.last().copied(),
+                        &list,
+                        [first(&list)],
+                        &InsertOptions::default(),
+                    )
+                    .unwrap();
+                document.normalize();
+                assert!(
+                    matches!(
+                        document.node(item).unwrap().kind,
+                        EventKind::Start(Tag::Item { spread: true, .. })
+                    ),
+                    "{:?}",
+                    target
+                );
+                for options in [
+                    Options::default(),
+                    Options {
+                        tight_definitions: true,
+                        list_item_indent: IndentOptions::Tab,
+                        ..Options::default()
+                    },
+                ] {
+                    assert!(
+                        matches!(round_trip(document.clone(), &options, true), Outcome::Pass),
+                        "{:?}",
+                        to_markdown_with_options(&document, &options)
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Whether an item must start with a blank line follows the first items of the lists that start
+/// it down only as far as content can be nested and written, so normalizing and writing a chain
+/// of items, each holding a list and an HTML block with indentation, whose first items it would
+/// follow to the bottom, takes time linear in the chain, after a paragraph in an item of a loose
+/// list, where `normalize` and the writer ask it of each item.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn whether_a_chain_of_items_starts_with_a_blank_line_is_linear() {
+    assert_linear(
+        "items each holding a list and indented HTML",
+        1 << 9,
+        |size| {
+            let mut document =
+                Document::parse("- q\n\n- r\n".to_owned(), &ParseOptions::gfm()).unwrap();
+            let paragraph = document
+                .descendants(document.root())
+                .find(|&id| {
+                    matches!(
+                        document.node(id).unwrap().kind,
+                        EventKind::Start(Tag::Paragraph)
+                    )
+                })
+                .unwrap();
+            let mut parent = document.node(paragraph).unwrap().parent().unwrap();
+            let mut items = Vec::new();
+            for _ in 0..size {
+                let list = document
+                    .append_child(
+                        parent,
+                        EventKind::Start(Tag::List {
+                            start: None,
+                            tight: true,
+                        }),
+                    )
+                    .unwrap();
+                parent = document
+                    .append_child(
+                        list,
+                        EventKind::Start(Tag::Item {
+                            checked: None,
+                            spread: false,
+                        }),
+                    )
+                    .unwrap();
+                items.push(parent);
+            }
+            for &item in items.iter().rev().skip(1) {
+                document
+                    .append_child(
+                        item,
+                        EventKind::Html {
+                            value: Value::Literal("  <b>"),
+                            block: true,
+                        },
+                    )
+                    .unwrap();
+            }
+            timed(|| {
+                document.normalize();
+                let _ = base_markdown::to_markdown(&document);
+            })
+        },
+    );
+}
