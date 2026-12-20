@@ -1959,3 +1959,50 @@ fn references_after_footnote_calls_are_refused_whatever_spells_their_text() {
         Outcome::Pass
     ));
 }
+
+/// Under `LineWrapping::Unwrap`, a shortcut or collapsed reference whose label holds an encoded
+/// line ending is written full, as its unwrapped text, where the line ending is a space, is no
+/// spelling of the label, and it reads back so, as contract 3.3 compares the round trip (#504).
+/// One whose text holds a soft break stays a shortcut, as the label holds a line ending there.
+#[test]
+fn a_reference_whose_label_holds_an_encoded_line_ending_is_written_full_when_unwrapped() {
+    use support::round_trip::{round_trip, Outcome};
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for (source, written) in [
+        (
+            "![a&#10;b]\n\n[a&#10;b]: /u\n",
+            "![a b][a&#10;b]\n\n[a&#10;b]: /u\n",
+        ),
+        (
+            "[a&#10;b]\n\n[a&#10;b]: /u\n",
+            "[a b][a&#10;b]\n\n[a&#10;b]: /u\n",
+        ),
+        (
+            "![a&#10;b][]\n\n[a&#10;b]: /u\n",
+            "![a b][a&#10;b]\n\n[a&#10;b]: /u\n",
+        ),
+        (
+            "*![a&#10;b]*\n\n[a&#10;b]: /u\n",
+            "*![a b][a&#10;b]*\n\n[a&#10;b]: /u\n",
+        ),
+        ("![a\nb]\n\n[a b]: /u\n", "![a b]\n\n[a b]: /u\n"),
+        ("[a\nb]\n\n[a b]: /u\n", "[a b]\n\n[a b]: /u\n"),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        assert!(
+            matches!(round_trip(document.clone(), &unwrap, false), Outcome::Pass),
+            "{:?}",
+            source
+        );
+        document.normalize();
+        assert_eq!(
+            to_markdown_with_options(&document, &unwrap).unwrap(),
+            written,
+            "{:?}",
+            source
+        );
+    }
+}
