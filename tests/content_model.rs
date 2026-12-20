@@ -3,12 +3,14 @@
 
 // Each path that builds or edits a tree checks the one content model (#194).
 
+mod support;
 use base_markdown::stream::Target;
 use base_markdown::{
     render_events,
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    to_markdown, to_markdown_node, CompileOptions, Document, NodeId, Options, ParseOptions,
+    CompileOptions, Document, NodeId, Options, ParseOptions,
 };
+use support::fixture::{to_markdown, to_markdown_node};
 
 fn empty() -> Document {
     Document::parse(String::new(), &ParseOptions::default()).unwrap()

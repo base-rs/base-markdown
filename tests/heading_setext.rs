@@ -362,7 +362,7 @@ fn thematic_break_between_setext_headings() {
 
         let mut document = base_markdown::Document::parse(source, &options.parse).unwrap();
         document.normalize();
-        let markdown = base_markdown::markdown::to_markdown(&document).unwrap();
+        let markdown = support::fixture::to_markdown(&document).unwrap();
         assert_eq!(to_html_with_options(&markdown, &options), expected);
     }
 }

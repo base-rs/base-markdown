@@ -911,6 +911,35 @@ fn writing_attention_is_linear() {
     });
 }
 
+/// Checking the runs of attention written against their plan, which the tests ask of every
+/// normalized tree they write (`markdown::runs_as_planned`, #512), takes time linear in a long
+/// paragraph of attention, as writing it does.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn checking_the_runs_of_attention_is_linear() {
+    for (label, size, unit) in [
+        ("chain", 32, "***a* b** c "),
+        ("emphasis in emphasis", 64, "*a *b* c* "),
+        ("runs between dots", 1 << 9, "***.___.___***"),
+    ] {
+        assert_linear(label, size, |count| {
+            let mut document = parse(&unit.repeat(count));
+            document.normalize();
+            let options = MarkdownOptions::default();
+            let mut planned = None;
+            let time = timed(|| {
+                planned = Some(base_markdown::markdown::runs_as_planned(
+                    &document,
+                    document.root(),
+                    &options,
+                ));
+            });
+            assert_eq!(planned, Some(Ok(true)), "{label}");
+            time
+        });
+    }
+}
+
 /// A run of siblings that write nothing, which only an edit leaves, is passed over once for the
 /// run as each child before it looks for the sibling written after it, not once for each child
 /// (#473): empty text in a paragraph, with and without attention to plan, in emphasis, a heading,

@@ -4,9 +4,10 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::{to_markdown, Document, ParseOptions};
+use base_markdown::{Document, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::to_markdown as to;
+use support::fixture::to_markdown;
 use support::fixture::{canonical, InlineCode, Node, Paragraph, Text};
 
 #[test]

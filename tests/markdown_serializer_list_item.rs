@@ -7,9 +7,10 @@ mod support;
 use base_markdown::markdown::{IndentOptions, Options};
 use base_markdown::{
     stream::{EventKind, Tag, Text as Value},
-    to_markdown_with_options, Document, ParseOptions,
+    Document, ParseOptions,
 };
 use pretty_assertions::assert_eq;
+use support::fixture::to_markdown_with_options;
 use support::fixture::{canonical, List, ListItem, Node, Paragraph, Root, Text, ThematicBreak};
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
 use support::linear::{assert_linear, timed, SCALE};
@@ -621,7 +622,7 @@ fn writes_task_markers_outside_the_item_being_written() {
         })
         .unwrap();
     assert_eq!(
-        base_markdown::to_markdown_node(&document, paragraph, &options).unwrap(),
+        support::fixture::to_markdown_node(&document, paragraph, &options).unwrap(),
         "a\n"
     );
 }
@@ -673,12 +674,12 @@ fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
         let id = first_paragraph(&document);
         let first = document.children(id).next().unwrap();
         assert_eq!(
-            base_markdown::to_markdown_node(&document, id, &options).unwrap(),
+            support::fixture::to_markdown_node(&document, id, &options).unwrap(),
             paragraph,
             "{source:?}"
         );
         assert_eq!(
-            base_markdown::to_markdown_node(&document, first, &options).unwrap(),
+            support::fixture::to_markdown_node(&document, first, &options).unwrap(),
             text,
             "{source:?}"
         );
@@ -713,7 +714,7 @@ fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
             },
         )
         .unwrap();
-    let output = base_markdown::to_markdown_node(&document, id, &options).unwrap();
+    let output = support::fixture::to_markdown_node(&document, id, &options).unwrap();
     let read = Document::parse(output.as_str(), &parse).unwrap();
     assert_eq!(
         rendered(&read, first_paragraph(&read)),
@@ -1084,7 +1085,7 @@ fn escapes_a_delimiter_row_under_a_task_paragraph_headed_with_its_checkbox() {
             let mut document = Document::parse(source, &options).unwrap();
             document.normalize();
             assert_eq!(
-                base_markdown::to_markdown(&document).unwrap(),
+                support::fixture::to_markdown(&document).unwrap(),
                 written,
                 "{:?}",
                 source
@@ -1273,7 +1274,7 @@ fn task_items_round_trip_whatever_follows_the_checkbox() {
         ..Options::default()
     };
     assert_eq!(
-        base_markdown::to_markdown_with_options(&document, &unwrap).unwrap(),
+        support::fixture::to_markdown_with_options(&document, &unwrap).unwrap(),
         "- [ ] &#x20;\n"
     );
     // Built, a task paragraph of whitespace keeps its checkbox, and one of breaks alone loses it,
@@ -1327,7 +1328,7 @@ fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_inferred_spread(
     document.detach(b).unwrap();
     document.normalize();
     assert_eq!(
-        base_markdown::to_markdown(&document).unwrap(),
+        support::fixture::to_markdown(&document).unwrap(),
         "- - c\n    <div>\n  > d\n"
     );
     assert!(matches!(
@@ -1359,7 +1360,7 @@ fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_inferred_spread(
     document.attach(item, definition, Some(paragraph)).unwrap();
     document.normalize();
     assert_eq!(
-        base_markdown::to_markdown(&document).unwrap(),
+        support::fixture::to_markdown(&document).unwrap(),
         "a\n\n- [b]: /m \"t\"\n  \\[n]\n- x\n"
     );
     assert!(matches!(

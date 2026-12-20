@@ -620,6 +620,36 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
     id
 }
 
+/// Assert, where `document` is normalized, that writing `node` writes each run of attention as
+/// its plan chose it, as the writer guarantees for a normalized tree (#512). A write that fails
+/// is the caller's to judge, and a tree that is not normalized is written as best it can.
+pub fn assert_runs_as_planned<S: AsRef<str>>(
+    document: &Document<S>,
+    node: NodeId,
+    options: &base_markdown::MarkdownOptions,
+) {
+    if document.is_normalized() {
+        if let Ok(planned) = base_markdown::markdown::runs_as_planned(document, node, options) {
+            assert!(
+                planned,
+                "the runs of attention of a normalized tree are its plan's"
+            );
+        }
+    }
+}
+
+/// `to_markdown_node`, checking the runs of attention where the document is normalized
+/// (`assert_runs_as_planned`).
+pub fn to_markdown_node<S: AsRef<str>>(
+    document: &Document<S>,
+    node: NodeId,
+    options: &base_markdown::MarkdownOptions,
+) -> Result<String, base_markdown::message::Message> {
+    let written = base_markdown::to_markdown_node(document, node, options);
+    assert_runs_as_planned(document, node, options);
+    written
+}
+
 pub trait MarkdownFixture {
     fn markdown(
         &self,
@@ -644,7 +674,9 @@ impl MarkdownFixture for Node {
         if !unbound {
             document.normalize();
         }
-        base_markdown::to_markdown_with_options(&document, options)
+        let written = base_markdown::to_markdown_with_options(&document, options);
+        assert_runs_as_planned(&document, document.root(), options);
+        written
     }
 }
 impl<S: AsRef<str>> MarkdownFixture for Document<S> {
@@ -652,7 +684,9 @@ impl<S: AsRef<str>> MarkdownFixture for Document<S> {
         &self,
         options: &base_markdown::MarkdownOptions,
     ) -> Result<String, base_markdown::message::Message> {
-        base_markdown::to_markdown_with_options(self, options)
+        let written = base_markdown::to_markdown_with_options(self, options);
+        assert_runs_as_planned(self, self.root(), options);
+        written
     }
 }
 /// The fixture's document with every link given `form`, as a parser records it.

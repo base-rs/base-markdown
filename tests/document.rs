@@ -1,11 +1,13 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
+mod support;
 use base_markdown::{
     stream::{EventKind, Reference, Tag, Target, Text},
     CompileOptions, Document, HeadingOptions, LinkForm, NodeSyntax, Options, ParseOptions,
     ReferenceKind,
 };
+use support::fixture::to_markdown;
 
 fn html<S: AsRef<str>>(document: &Document<S>) -> String {
     let mut output = String::new();
@@ -423,7 +425,7 @@ fn frontmatter_edits_detach_the_body_and_keep_fence_metadata() {
             Some(NodeSyntax::Frontmatter { .. })
         ));
         assert_eq!(html(&document), "");
-        let output = base_markdown::to_markdown(&document).unwrap();
+        let output = support::fixture::to_markdown(&document).unwrap();
         let reparsed = Document::parse(output.as_str(), &options).unwrap();
         assert_eq!(
             reparsed.frontmatter(),
@@ -454,7 +456,10 @@ fn frontmatter_edits_detach_the_body_and_keep_fence_metadata() {
     };
     document.set_syntax(root, Some(syntax)).unwrap();
     assert_eq!(document.frontmatter(), Some(""));
-    assert_eq!(base_markdown::to_markdown(&document).unwrap(), "---\n---\n");
+    assert_eq!(
+        support::fixture::to_markdown(&document).unwrap(),
+        "---\n---\n"
+    );
 }
 
 #[test]
@@ -514,10 +519,10 @@ fn section_replacement_copies_values_without_retaining_another_source_buffer() {
     document
         .replace_heading_section(root, 0, &replacement, true, true)
         .unwrap();
-    assert!(base_markdown::to_markdown(&document)
+    assert!(support::fixture::to_markdown(&document)
         .unwrap()
         .contains("[link](/u)"));
-    assert!(base_markdown::to_markdown(&document)
+    assert!(support::fixture::to_markdown(&document)
         .unwrap()
         .contains("rust meta"));
 }
@@ -825,7 +830,7 @@ fn escaped_footnote_labels_and_nul_code_info_roundtrip() {
     let options = Options::gfm();
     let source = "Call.[^a\\]b].\n\n[^a\\]b]: y\n";
     let document = Document::parse(source, &options.parse).unwrap();
-    let markdown = base_markdown::to_markdown(&document).unwrap();
+    let markdown = support::fixture::to_markdown(&document).unwrap();
     assert!(markdown.contains("[^a\\]b]"));
     assert_eq!(
         html(&document),
@@ -842,7 +847,7 @@ fn escaped_footnote_labels_and_nul_code_info_roundtrip() {
     };
     // NUL is replaced in the info string, and so in the language (#144).
     assert_eq!(info.resolve(source).unwrap(), "r\u{FFFD}ust extra &");
-    let markdown = base_markdown::to_markdown(&document).unwrap();
+    let markdown = support::fixture::to_markdown(&document).unwrap();
     assert!(
         markdown.contains("extra &"),
         "{:?}; {:?}",
@@ -888,7 +893,7 @@ fn copied_references_keep_bound_targets_and_unbound_text() {
             .replace_heading_section(root, index, &replacement, true, true)
             .unwrap();
         drop(replacement);
-        let markdown = base_markdown::to_markdown(&document).unwrap();
+        let markdown = support::fixture::to_markdown(&document).unwrap();
         // A bound reference leads where it did, whatever this document defines; an unbound one
         // is copied as the text it rendered as, which this document's definition does not bind.
         if missing {
@@ -928,7 +933,7 @@ fn copied_sections_materialize_frontmatter_footnotes_and_edited_values() {
     document
         .replace_heading_section(document.root(), 0, &replacement, true, true)
         .unwrap();
-    let markdown = base_markdown::to_markdown(&document).unwrap();
+    let markdown = support::fixture::to_markdown(&document).unwrap();
     drop(replacement);
     // The frontmatter belongs to the replacement's root, not to its content, so it is not copied.
     assert!(!markdown.contains("custom"));
@@ -1451,7 +1456,7 @@ fn a_loose_list_is_written_loose_whatever_its_items_record() {
         let list = document.children(document.root()).next().unwrap();
         let item = document.children(list).next().unwrap();
         document.set_syntax(item, syntax).unwrap();
-        let written = base_markdown::to_markdown(&document).unwrap();
+        let written = support::fixture::to_markdown(&document).unwrap();
         assert_eq!(written, "- a\n\n  - x\n");
     }
 }
@@ -1729,7 +1734,7 @@ fn code_info_is_decoded_under_every_preset() {
             panic!("{:?}", source);
         };
         assert_eq!(parsed.resolve(source).unwrap(), info, "{:?}", source);
-        let written = base_markdown::markdown::to_markdown(&document).unwrap();
+        let written = support::fixture::to_markdown(&document).unwrap();
         assert_eq!(written, markdown, "{:?}", source);
         let reread = Document::parse(written.as_str(), options).unwrap();
         let id = reread.children(reread.root()).next().unwrap();
@@ -1746,7 +1751,7 @@ fn code_info_is_decoded_under_every_preset() {
 
 #[test]
 fn every_parser_path_builds_the_document_that_parsing_does() {
-    use base_markdown::{markdown::to_markdown, AstBuilder, EventParser, IncrementalParser};
+    use base_markdown::{AstBuilder, EventParser, IncrementalParser};
     let options = ParseOptions::default();
     let label = "a".repeat(997);
     for source in [

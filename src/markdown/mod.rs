@@ -116,6 +116,35 @@ pub fn to_markdown_node<S: AsRef<str>>(
     node: NodeId,
     options: &Options,
 ) -> Result<String, Message> {
+    write_node(document, node, options, false).map(|(output, _)| output)
+}
+
+/// Whether writing `node` of `document`, as [`to_markdown_node`] does, writes each run of
+/// attention as its plan chose it, for the tests
+/// and fuzz sweeps, which ask it of every normalized tree they write: the plan models every
+/// character next to a run, so this holds for a normalized tree, whose round trip the writer
+/// guarantees, while a tree that is not normalized is written as best it can, and its runs need
+/// not be the plan's (#512).
+///
+/// # Errors
+/// As [`to_markdown_node`].
+#[doc(hidden)]
+pub fn runs_as_planned<S: AsRef<str>>(
+    document: &Document<S>,
+    node: NodeId,
+    options: &Options,
+) -> Result<bool, Message> {
+    write_node(document, node, options, true).map(|(_, planned)| planned)
+}
+
+/// Write `node` of `document`, and whether its runs of attention are the ones their plans chose,
+/// where they are checked (`check`).
+fn write_node<S: AsRef<str>>(
+    document: &Document<S>,
+    node: NodeId,
+    options: &Options,
+    check: bool,
+) -> Result<(String, bool), Message> {
     if document.node(node).is_none() {
         return Err(state::invalid_node());
     }
@@ -124,6 +153,7 @@ pub fn to_markdown_node<S: AsRef<str>>(
     let mut state = State::new(options);
     state.parse = document.parse_options().clone();
     state.serialization_root = Some(node);
+    state.runs_planned = check.then_some(true);
     // A table cell written on its own is written as in a table, between nothing, as a row writes
     // it, so its content is escaped as there, the whitespace at its edges with it, and the runs
     // of its attention are planned and checked for that.
@@ -166,5 +196,5 @@ pub fn to_markdown_node<S: AsRef<str>>(
     if let Some(id) = state.unwritable {
         return Err(state::unwritable_node(document, id));
     }
-    Ok(result)
+    Ok((result, state.runs_planned != Some(false)))
 }

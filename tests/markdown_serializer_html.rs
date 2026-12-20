@@ -5,9 +5,10 @@
 
 mod support;
 use base_markdown::stream::{EventKind, Tag};
-use base_markdown::{to_markdown, CompileOptions, Document, MarkdownOptions, ParseOptions};
+use base_markdown::{CompileOptions, Document, MarkdownOptions, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::to_markdown as to;
+use support::fixture::to_markdown;
 use support::fixture::{Break, Html, Node, Paragraph, Text};
 use support::round_trip::{round_trip, Outcome};
 
@@ -763,24 +764,24 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
     let list = document.children(document.root()).next().unwrap();
     let item = document.children(list).next().unwrap();
     assert_eq!(
-        base_markdown::to_markdown_node(&document, item, &options).unwrap(),
+        support::fixture::to_markdown_node(&document, item, &options).unwrap(),
         "- <div>\n\n  a\n"
     );
     assert_eq!(
-        base_markdown::to_markdown_node(&document, list, &options).unwrap(),
+        support::fixture::to_markdown_node(&document, list, &options).unwrap(),
         "- <div>\n\n  a\n\n- b\n"
     );
     // The last item's width reaches no block after the serialized list.
     let document = Document::parse("- <div>\n\n<div>\n", &parse).unwrap();
     let list = document.children(document.root()).next().unwrap();
     assert_eq!(
-        base_markdown::to_markdown_node(&document, list, &options).unwrap(),
+        support::fixture::to_markdown_node(&document, list, &options).unwrap(),
         "- <div>\n"
     );
     let document = Document::parse("> <div>\n\nc\n", &parse).unwrap();
     let quote = document.children(document.root()).next().unwrap();
     assert_eq!(
-        base_markdown::to_markdown_node(&document, quote, &options).unwrap(),
+        support::fixture::to_markdown_node(&document, quote, &options).unwrap(),
         "> <div>\n"
     );
     // A node moved after its parent was made sits past the parent in the arena, and its plan
@@ -793,11 +794,11 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
     document.attach(item, quote, None).unwrap();
     document.normalize();
     assert_eq!(
-        base_markdown::to_markdown(&document).unwrap(),
+        support::fixture::to_markdown(&document).unwrap(),
         "- x\n  > <div>\n"
     );
     assert_eq!(
-        base_markdown::to_markdown_node(&document, quote, &options).unwrap(),
+        support::fixture::to_markdown_node(&document, quote, &options).unwrap(),
         "> <div>\n"
     );
 }

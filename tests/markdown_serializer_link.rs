@@ -552,7 +552,7 @@ fn table_cells_keep_links_with_pipes_out_of_autolinks() {
         }
         let reparsed = Document::parse(&first, &ParseOptions::gfm()).unwrap();
         assert_eq!(
-            base_markdown::to_markdown(&reparsed).unwrap(),
+            support::fixture::to_markdown(&reparsed).unwrap(),
             first,
             "{:?}",
             text
@@ -589,7 +589,7 @@ fn resource_link_keeps_autolinks_in_link_text() {
         for parse in [ParseOptions::default(), ParseOptions::gfm()] {
             let mut document = Document::parse(source, &parse).unwrap();
             document.normalize();
-            let markdown = base_markdown::to_markdown_with_options(&document, &options).unwrap();
+            let markdown = support::fixture::to_markdown_with_options(&document, &options).unwrap();
             assert_eq!(markdown, expected);
             let html = HtmlOptions {
                 parse: parse.clone(),

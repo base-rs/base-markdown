@@ -3,13 +3,12 @@
 // Copyright, 2024, by Titus Wormer.
 // Copyright, 2026, by Samuel Williams.
 
-use base_markdown::markdown::{
-    to_markdown as to, to_markdown_with_options as to_md_with_opts, Options,
-};
 mod support;
+use base_markdown::markdown::Options;
 use base_markdown::{Document, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::canonical;
+use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
 use support::linear::{assert_linear, timed};
 
 #[test]

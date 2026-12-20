@@ -1030,7 +1030,9 @@ fn serializing_unnormalized_trees_does_not_panic() {
         }
         let document = build_blocks(events);
         for options in &options {
-            written(base_markdown::to_markdown_with_options(&document, options));
+            written(support::fixture::to_markdown_with_options(
+                &document, options,
+            ));
         }
     }
 }
@@ -2560,13 +2562,13 @@ fn rendered<S: AsRef<str>>(document: &Document<S>) -> String {
 fn reads_back<S: AsRef<str> + Clone>(mut document: Document<S>) -> String {
     document.normalize();
     assert!(document.is_normalized());
-    let markdown = to_markdown(&document).unwrap();
+    let markdown = support::fixture::to_markdown(&document).unwrap();
     let mut reparsed = Document::parse(markdown.as_str(), &ParseOptions::default()).unwrap();
     reparsed.normalize();
     assert!(reparsed.is_normalized());
     assert_eq!(rendered(&reparsed), rendered(&document), "{markdown:?}");
     assert_eq!(canonical(&reparsed), canonical(&document), "{markdown:?}");
-    assert_eq!(to_markdown(&reparsed).unwrap(), markdown);
+    assert_eq!(support::fixture::to_markdown(&reparsed).unwrap(), markdown);
     markdown
 }
 
@@ -3058,7 +3060,7 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
     document.normalize();
     assert!(document.is_normalized());
     assert_eq!(
-        base_markdown::to_markdown_node(
+        support::fixture::to_markdown_node(
             &document,
             list,
             &base_markdown::MarkdownOptions::default()
@@ -3673,7 +3675,7 @@ fn a_spread_item_fences_code_after_a_nested_list() {
         };
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         document.normalize();
-        let markdown = base_markdown::to_markdown_with_options(&document, &options).unwrap();
+        let markdown = support::fixture::to_markdown_with_options(&document, &options).unwrap();
         assert_eq!(markdown, expected, "{:?}", source);
         let reparsed = Document::parse(markdown.as_str(), &ParseOptions::default()).unwrap();
         assert_eq!(rendered(&reparsed), rendered(&document), "{:?}", source);
@@ -3775,7 +3777,7 @@ fn tight_definitions_joins_other_blocks_as_without_it() {
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
     for options in [without_fences(), tight] {
         assert_eq!(
-            base_markdown::to_markdown_with_options(
+            support::fixture::to_markdown_with_options(
                 &document,
                 &base_markdown::MarkdownOptions {
                     fences: false,
@@ -3796,14 +3798,14 @@ fn reads_back_with<S: AsRef<str> + Clone>(
 ) -> String {
     document.normalize();
     assert!(document.is_normalized());
-    let markdown = base_markdown::to_markdown_with_options(&document, options).unwrap();
+    let markdown = support::fixture::to_markdown_with_options(&document, options).unwrap();
     let mut reparsed = Document::parse(markdown.as_str(), parse).unwrap();
     reparsed.normalize();
     assert!(reparsed.is_normalized());
     assert_eq!(rendered(&reparsed), rendered(&document), "{markdown:?}");
     assert_eq!(canonical(&reparsed), canonical(&document), "{markdown:?}");
     assert_eq!(
-        base_markdown::to_markdown_with_options(&reparsed, options).unwrap(),
+        support::fixture::to_markdown_with_options(&reparsed, options).unwrap(),
         markdown
     );
     markdown
@@ -3871,7 +3873,8 @@ fn two_code_blocks_that_start_a_footnote_definition_are_kept_apart_without_fence
     let expected = "[^1]: ```\n    x\n    ```\n\n        y\n";
     let mut document = Document::parse(source, &parse).unwrap();
     document.normalize();
-    let markdown = base_markdown::to_markdown_with_options(&document, &without_fences()).unwrap();
+    let markdown =
+        support::fixture::to_markdown_with_options(&document, &without_fences()).unwrap();
     assert_eq!(markdown, expected);
     let reparsed = Document::parse(markdown.as_str(), &parse).unwrap();
     assert_eq!(rendered(&reparsed), rendered(&document));
@@ -6021,13 +6024,17 @@ fn an_inline_document_is_normalized_as_a_paragraph_is() {
 /// again changes nothing, and that it reads back. Returns the Markdown.
 fn normalizes_once<S: AsRef<str> + Clone>(mut document: Document<S>) -> String {
     document.normalize();
-    assert!(document.is_normalized(), "{:?}", to_markdown(&document));
+    assert!(
+        document.is_normalized(),
+        "{:?}",
+        support::fixture::to_markdown(&document)
+    );
     let mut again = document.clone();
     again.normalize();
     assert_eq!(canonical(&again), canonical(&document));
     assert_eq!(
-        to_markdown(&again).unwrap(),
-        to_markdown(&document).unwrap()
+        support::fixture::to_markdown(&again).unwrap(),
+        support::fixture::to_markdown(&document).unwrap()
     );
     reads_back(document)
 }
@@ -6228,4 +6235,90 @@ fn a_soft_break_after_a_soft_break_joins_it() {
             (source, container)
         );
     }
+}
+
+/// Append to `parent` a paragraph whose runs of attention are not the ones their plan chose, a
+/// tree that is not normalized: empty strikethrough and an empty link beside nested emphasis that
+/// holds soft breaks in a row.
+fn append_unplanned_runs(document: &mut Document<String>, parent: NodeId) {
+    let paragraph = document
+        .append_child(parent, EventKind::Start(Tag::Paragraph))
+        .unwrap();
+    let link = || {
+        EventKind::Start(Tag::Link(Target::Resource {
+            destination: Text::Literal("u"),
+            title: None,
+        }))
+    };
+    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
+    document
+        .append_child(paragraph, EventKind::Start(Tag::Delete))
+        .unwrap();
+    document
+        .append_child(paragraph, EventKind::Text(Text::Literal(" ")))
+        .unwrap();
+    let outer = document
+        .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+        .unwrap();
+    let middle = document
+        .append_child(outer, EventKind::Start(Tag::Emphasis))
+        .unwrap();
+    let inner = document
+        .append_child(middle, EventKind::Start(Tag::Emphasis))
+        .unwrap();
+    document
+        .append_child(
+            inner,
+            EventKind::Code {
+                value: Text::Literal("c"),
+                language: None,
+            },
+        )
+        .unwrap();
+    document.append_child(inner, soft()).unwrap();
+    document.append_child(inner, soft()).unwrap();
+    let text_link = document.append_child(middle, link()).unwrap();
+    document
+        .append_child(text_link, EventKind::Text(Text::Literal("_")))
+        .unwrap();
+    document
+        .append_child(middle, EventKind::Text(Text::Literal("a")))
+        .unwrap();
+    document.append_child(outer, link()).unwrap();
+}
+
+/// The runs of attention written in a tree that is not normalized need not be the plan's, which
+/// the writer checks only where the tests ask it of a normalized tree, so writing such a tree
+/// does not panic, in debug builds either (#512).
+#[test]
+fn writing_attention_that_is_not_normalized_does_not_panic() {
+    let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    append_unplanned_runs(&mut document, root);
+    let options = base_markdown::MarkdownOptions::default();
+    assert!(!base_markdown::markdown::runs_as_planned(&document, root, &options).unwrap());
+    to_markdown(&document).unwrap();
+    document.normalize();
+    assert!(base_markdown::markdown::runs_as_planned(&document, root, &options).unwrap());
+}
+
+/// Writing each node of a document that is not normalized, whose runs are not the plan's, one at
+/// a time takes time linear in the document: no write walks more than the subtree it writes,
+/// in debug builds either (#512).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_each_node_of_unplanned_runs_is_linear() {
+    assert_linear("to_markdown_node on each node", 64, |count| {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        for _ in 0..count {
+            append_unplanned_runs(&mut document, root);
+        }
+        let nodes: Vec<NodeId> = document.descendants(root).collect();
+        timed(|| {
+            for &node in &nodes {
+                let _ = base_markdown::to_markdown_node(&document, node, &Default::default());
+            }
+        })
+    });
 }

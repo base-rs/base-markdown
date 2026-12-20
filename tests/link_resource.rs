@@ -650,8 +650,8 @@ fn an_unescaped_open_parenthesis_makes_no_title() {
 
 #[test]
 fn titles_holding_parentheses_round_trip() {
-    use base_markdown::markdown::to_markdown;
     use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    use support::fixture::to_markdown;
     // The writer writes a title in quotes, so one holding parentheses, escaped in the source,
     // reads back as itself (#436).
     for (source, written) in [

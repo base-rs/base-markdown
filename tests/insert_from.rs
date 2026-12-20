@@ -7,10 +7,10 @@ mod support;
 
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    to_markdown, to_markdown_node, CompileOptions, Document, FootnotePolicy, HeadingOptions,
-    InsertOptions, NodeId, ParseOptions,
+    CompileOptions, Document, FootnotePolicy, HeadingOptions, InsertOptions, NodeId, ParseOptions,
 };
 use support::fixture::canonical;
+use support::fixture::{to_markdown, to_markdown_node};
 use support::linear::timed;
 
 fn parse(source: &str) -> Document {

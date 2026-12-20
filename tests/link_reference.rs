@@ -146,7 +146,7 @@ fn shortcut_reference_before_a_bracket_that_starts_no_label() {
         }
         let document =
             base_markdown::Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
-        let markdown = base_markdown::to_markdown(&document).unwrap();
+        let markdown = support::fixture::to_markdown(&document).unwrap();
         assert_eq!(
             to_html(&markdown),
             html,

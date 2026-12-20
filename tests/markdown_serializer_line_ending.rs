@@ -766,7 +766,7 @@ fn encodes_a_line_ending_in_text_after_a_soft_break_that_starts_a_task_paragraph
             let mut normalized = document.clone();
             normalized.normalize();
             assert_eq!(
-                base_markdown::to_markdown(&normalized).unwrap(),
+                support::fixture::to_markdown(&normalized).unwrap(),
                 written,
                 "{:?}",
                 source

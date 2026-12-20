@@ -6,16 +6,17 @@
 //! the stack. 128 levels fit in a test thread's 2 MiB stack in a debug build, so these run on test
 //! threads.
 
-#[path = "support/parallel.rs"]
-mod parallel;
+mod support;
+use support::parallel;
 
 use base_markdown::stream::Target;
 use base_markdown::{
     message::Message,
     normalize_markdown,
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    to_markdown, to_markdown_node, AstBuilder, Document, NodeId, ParseOptions,
+    AstBuilder, Document, NodeId, ParseOptions,
 };
+use support::fixture::{to_markdown, to_markdown_node};
 
 const LIMIT: usize = 128;
 

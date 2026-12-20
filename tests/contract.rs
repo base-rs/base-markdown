@@ -10,17 +10,16 @@ mod support;
 mod sweep;
 
 use base_markdown::{
-    markdown::to_markdown_node,
     normalize_markdown, render_events,
     stream::{Event, EventKind, Reference, StreamError, Tag, TagKind, Target, Text},
-    to_html_with_options, to_markdown, to_markdown_with_options, CompileOptions, Document,
-    FootnotePolicy, InsertOptions, LineWrapping, MarkdownOptions, NodeId, NodeSyntax, Options,
-    ParseOptions, ReferenceKind,
+    to_html_with_options, to_markdown, CompileOptions, Document, FootnotePolicy, InsertOptions,
+    LineWrapping, MarkdownOptions, NodeId, NodeSyntax, Options, ParseOptions, ReferenceKind,
 };
 use regex::Regex;
 use std::sync::LazyLock;
 use support::corpus::{self, Random};
 use support::fixture::canonical;
+use support::fixture::{to_markdown_node, to_markdown_with_options};
 use support::linear::{assert_linear, timed};
 use support::parallel;
 use support::round_trip::{self, round_trip, unwrapped, Failure, Outcome};
@@ -4637,7 +4636,7 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
     ] {
         let mut edited = document.clone();
         edited.set_kind(existing, html(value)).unwrap();
-        let written = base_markdown::to_markdown(&edited).unwrap();
+        let written = support::fixture::to_markdown(&edited).unwrap();
         assert_eq!(written, expected);
         let read = Document::parse(written.clone(), &options).unwrap();
         assert!(

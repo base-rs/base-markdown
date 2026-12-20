@@ -9,9 +9,10 @@ mod support;
 
 use base_markdown::{
     stream::{EventKind, Tag, Text},
-    to_markdown, to_markdown_with_options, Document, MarkdownOptions, ParseOptions,
+    Document, MarkdownOptions, ParseOptions,
 };
 use pretty_assertions::assert_eq;
+use support::fixture::{to_markdown, to_markdown_with_options};
 use support::round_trip::{round_trip, Outcome};
 
 /// Options from a list of changes to the defaults: `!name` turns a construct off, and `name` turns
@@ -449,7 +450,7 @@ fn attention_next_to_a_language() {
         let mut document = Document::parse(source, &options).unwrap();
         document.normalize();
         assert_eq!(
-            base_markdown::to_markdown_with_options(&document, &markdown).unwrap(),
+            support::fixture::to_markdown_with_options(&document, &markdown).unwrap(),
             expected,
             "{:?}",
             source
@@ -483,7 +484,7 @@ fn code_after_html_block_blank_lines() {
     ] {
         let mut document = Document::parse(source, &options).unwrap();
         document.normalize();
-        let output = base_markdown::to_markdown_with_options(&document, &markdown).unwrap();
+        let output = support::fixture::to_markdown_with_options(&document, &markdown).unwrap();
         assert_eq!(output, written, "{:?}", source);
         assert!(matches!(
             round_trip(document, &markdown, false),
@@ -719,11 +720,8 @@ fn caret_definitions_alone() {
                 if label.resolve(document.source()).unwrap().starts_with('^'))
         };
         for id in document.descendants(document.root()) {
-            let written = base_markdown::markdown::to_markdown_node(
-                &document,
-                id,
-                &MarkdownOptions::default(),
-            );
+            let written =
+                support::fixture::to_markdown_node(&document, id, &MarkdownOptions::default());
             let label = match &document.node(id).unwrap().kind {
                 EventKind::Definition { label, .. } => label.resolve(document.source()).unwrap(),
                 // The definitions' container writes them both, as `caret_definitions` checks.

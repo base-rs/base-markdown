@@ -7,9 +7,10 @@ mod support;
 
 use base_markdown::{
     stream::{EventKind, StreamError, Tag, Target, Text},
-    to_markdown, CompileOptions, Document, NodeId, NodeSyntax, ParseOptions, ReferenceKind,
+    CompileOptions, Document, NodeId, NodeSyntax, ParseOptions, ReferenceKind,
 };
 use support::fixture::canonical;
+use support::fixture::to_markdown;
 use support::linear::timed;
 
 fn gfm() -> ParseOptions {
