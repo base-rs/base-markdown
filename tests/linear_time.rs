@@ -615,6 +615,8 @@ fn rendering_many_footnotes_is_linear() {
 
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
+// The queries of a node take time in the subtree they read, given a `Resolution`, which one
+// linear pass over the document builds, and which every query of an unchanged document shares.
 fn per_node_queries_and_edits_on_a_wide_document_are_linear() {
     let source = |count: usize| "# h [a]\n\n[a] *b*\n\n".repeat(count) + "[a]: /u\n";
     assert_linear("queries", 1 << 4, |count| {
@@ -623,14 +625,15 @@ fn per_node_queries_and_edits_on_a_wide_document_are_linear() {
         let options = CompileOptions::default();
         let markdown = MarkdownOptions::default();
         timed(|| {
+            let resolution = document.resolve();
             for &id in &nodes {
-                black_box(document.subtree_events(id).count());
-                black_box(document.text_content(id));
-                black_box(document.destination(id));
+                black_box(resolution.subtree_events(id).count());
+                black_box(resolution.text_content(id));
+                black_box(resolution.destination(id));
                 black_box(document.syntax(id));
                 let mut html = String::new();
-                black_box(document.render_node(id, &options, &mut html).is_ok());
-                black_box(base_markdown::to_markdown_node(&document, id, &markdown).is_ok());
+                black_box(resolution.render_node(id, &options, &mut html).is_ok());
+                black_box(base_markdown::to_markdown_node(&resolution, id, &markdown).is_ok());
             }
         })
     });
@@ -643,8 +646,8 @@ fn per_node_queries_and_edits_on_a_wide_document_are_linear() {
                     EventKind::Start(Tag::Heading(_)) => document
                         .set_kind(id, EventKind::Start(Tag::Heading(2)))
                         .unwrap(),
-                    EventKind::Text(_) => {
-                        let value = format!("{}x", document.text_content(id));
+                    EventKind::Text(ref text) => {
+                        let value = format!("{}x", text.resolve(document.source()).unwrap());
                         document.set_text(id, value).unwrap()
                     }
                     _ => {}
@@ -667,8 +670,7 @@ fn whole_document_operations_are_linear() {
         timed(|| {
             black_box(document.is_normalized());
             document.set_parse_options(ParseOptions::gfm()).unwrap();
-            black_box(document.headings(&HeadingOptions::default()));
-            black_box(document.bindings());
+            black_box(document.resolve().headings(&HeadingOptions::default()));
             black_box(document.events().count());
             black_box(document.extract_children(root).unwrap());
         })
@@ -699,9 +701,10 @@ fn per_call_lookups_sections_and_syntax_are_linear() {
             })
             .collect();
         timed(|| {
+            let resolution = document.resolve();
             for index in 0..count {
-                black_box(document.definition(&format!("A{index}")));
-                black_box(document.footnote_definition(&format!("F{index}")));
+                black_box(resolution.definition(&format!("A{index}")));
+                black_box(resolution.footnote_definition(&format!("F{index}")));
             }
             for &heading in &headings {
                 black_box(document.heading_section_last(heading, true));
@@ -1343,8 +1346,8 @@ fn wrap_attached_quotes(mut document: Document, quotes: &[NodeId], count: usize)
     })
 }
 
-/// Moving a subtree within a tree that holds no copy of a definition checks nothing below it,
-/// as its index says it has none (#357).
+/// Moving a subtree within the attached document checks nothing below it, as no move looks a
+/// definition up or keeps a record of bindings (#357).
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn wrapping_an_attached_nest_of_block_quotes_is_linear() {
@@ -1354,10 +1357,11 @@ fn wrapping_an_attached_nest_of_block_quotes_is_linear() {
     });
 }
 
-/// In a tree that holds a copy, each definition moved is checked for one, by a walk of the
-/// containers of blocks moved, so wrapping a nest again and again walks it each time.
+/// A tree that holds a copy of a definition is moved in as one without: a moved definition binds
+/// as the first of its label in document order wherever it lands, so nothing walks the blocks
+/// moved for copies, which wrapping a nest again and again would walk each time (#357).
 #[test]
-#[ignore = "#357: moving a subtree within a tree that holds copies walks its blocks for them"]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn wrapping_an_attached_nest_of_block_quotes_beside_a_copy_is_linear() {
     assert_linear("wrap an attached nest beside a copy", 1 << 7, |count| {
         let (nest, _) = quote_nest(count);
@@ -1416,7 +1420,7 @@ fn detaching_and_attaching_among_many_siblings_is_linear() {
 }
 
 /// A paragraph of `depth` links that nothing binds, each holding emphasis that holds the next,
-/// under a heading, built through the API as a parse would bind or drop such references.
+/// under a heading, built through the API, as a parse gives no link in a link.
 fn nested_unbound_links(depth: usize) -> (Document, NodeId) {
     use base_markdown::stream::{Reference, Target, Text};
     let mut document = parse("# r\n\np\n");
@@ -1444,9 +1448,10 @@ fn nested_unbound_links(depth: usize) -> (Document, NodeId) {
 
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
-fn copying_nested_unbound_links_is_linear() {
-    // Copying a reference that nothing binds makes it text, and its children move out of it, so
-    // the emphasis below each link leaves it, which must not walk what is below each again.
+fn copying_a_nest_of_links_is_linear() {
+    // A copy is checked against its parent alone (contract 1.2), so copying a nest of links, each
+    // in emphasis in the one before, takes time linear in its depth: a check that looked at a
+    // node's ancestors, such as whether it is below a link, would walk the nest for each node.
     assert_linear("insert_from", 1 << 9, |depth| {
         let (source, paragraph) = nested_unbound_links(depth);
         let mut document = parse("a\n");
@@ -1494,11 +1499,36 @@ fn editing_deep_in_phrasing_is_linear() {
         }
         (document, innermost)
     };
+    // Reading a fragment deep in phrasing takes time in the fragment, given a `Resolution`, which
+    // takes time in the document to build, once for every read of an unchanged document. An edit
+    // ends the borrow, so a read after one builds a fresh `Resolution`, in time in the document.
     assert_linear("parse_children deep in phrasing", 1 << 9, |depth| {
+        let (document, innermost) = nest(depth);
+        timed(|| {
+            let resolution = document.resolve();
+            for _ in 0..depth {
+                black_box(resolution.parse_children(innermost, "[r]").unwrap());
+            }
+        })
+    });
+    // Copying each fragment in, in place of the children, takes time in the fragment.
+    assert_linear("replacing children deep in phrasing", 1 << 9, |depth| {
         let (mut document, innermost) = nest(depth);
+        let fragment = document.resolve().parse_children(innermost, "[r]").unwrap();
+        let children: Vec<NodeId> = fragment.children(fragment.root()).collect();
+        let options = base_markdown::InsertOptions::default();
         timed(|| {
             for _ in 0..depth {
-                document.parse_children(innermost, "[r]").unwrap();
+                document.extract_children(innermost).unwrap();
+                document
+                    .insert_from(
+                        innermost,
+                        None,
+                        &fragment,
+                        children.iter().copied(),
+                        &options,
+                    )
+                    .unwrap();
             }
         })
     });
@@ -1788,9 +1818,8 @@ fn replacing_sections_with_footnotes_is_linear() {
             }
         })
     });
-    // Whether the document is settled does not matter: after an edit that changes no binding,
-    // and after a replacement that leaves a call outside the section without its definition,
-    // each copied definition is looked up among the calls by identifier, not walked for.
+    // After an edit, and after a replacement that leaves a call outside the section without its
+    // definition, a replacement looks nothing up, as its copies keep their names.
     assert_linear("replace after an unrelated edit", 1 << 7, |count| {
         let mut document = parse(&"# a\n\nb\n\n".repeat(count));
         let root = document.root();
@@ -1835,7 +1864,6 @@ fn inserting_footnotes_into_a_deserialized_document_is_linear() {
     let source = parse("c[^z]\n\n[^z]: w\n");
     assert_linear("insert", 1 << 7, |count| {
         let json = serde_json::to_string(&parse(&"# a\n\nb\n\n".repeat(count))).unwrap();
-        // A deserialized document is not settled.
         let mut document: Document = serde_json::from_str(&json).unwrap();
         let root = document.root();
         timed(|| {

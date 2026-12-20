@@ -256,7 +256,7 @@ pub fn unwrapped<S: AsRef<str> + Clone>(document: &Document<S>) -> Document<S> {
                         matches!(&document.node(node).unwrap().kind,
                             EventKind::Text(value) if value.resolve(source).unwrap().contains('\n'))
                     })
-                    && label_key(&unwrapped.text_content(id))
+                    && label_key(&unwrapped.resolve().text_content(id))
                         != label_key(reference.label.resolve(source).unwrap())
             })
         })

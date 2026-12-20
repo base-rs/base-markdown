@@ -6382,8 +6382,9 @@ fn writing_each_node_of_unplanned_runs_is_linear() {
         }
         let nodes: Vec<NodeId> = document.descendants(root).collect();
         timed(|| {
+            let resolution = document.resolve();
             for &node in &nodes {
-                let _ = base_markdown::to_markdown_node(&document, node, &Default::default());
+                let _ = base_markdown::to_markdown_node(&resolution, node, &Default::default());
             }
         })
     });

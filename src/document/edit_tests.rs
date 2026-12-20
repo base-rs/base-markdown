@@ -2,15 +2,15 @@
 // Copyright, 2026, by Samuel Williams.
 
 // Random sequences of edits keep each node's `previous` link what the other links make it, as a
-// naive recomputation from the parent and sibling links finds it, and the footnote calls counted
-// and each node's reach what walks of the document find.
+// naive recomputation from the parent and sibling links finds it, and a `Resolution` built after
+// each binds every reference and footnote call as a naive walk of its tree does.
 
 extern crate std;
 
 use super::{Document, NodeId};
 use crate::stream::{EventKind, Tag, Target, Text};
-use crate::{AstBuilder, FootnotePolicy, InsertOptions, ParseOptions};
-use alloc::{borrow::ToOwned, vec, vec::Vec};
+use crate::{AstBuilder, InsertOptions, ParseOptions};
+use alloc::{borrow::ToOwned, collections::BTreeMap, string::String, vec, vec::Vec};
 use core::convert::TryFrom;
 
 const SOURCES: &[&str] = &[
@@ -91,15 +91,89 @@ fn recomputed(document: &Document) -> Vec<Option<NodeId>> {
     previous
 }
 
-// The `previous` links agree with the other links, and the tree of each node, the index of each
-// tree's definitions and the count of its footnote calls, which the same edits keep, with those
-// found again by walks of the document.
+// The binding of each reference by name and footnote call in the arena, as a naive walk of the
+// tree that holds it finds it: the first definition of its label in preorder, and the first
+// footnote definition of its identifier to end, the order in which a traversal closes nodes.
+fn bindings_recomputed(document: &Document) -> BTreeMap<NodeId, Option<NodeId>> {
+    let (nodes, source) = (&document.nodes, document.source());
+    let resolve = |value: &Text<'_>| String::from(value.resolve(source).unwrap());
+    let key = |label: &str| {
+        let mut scratch = String::new();
+        String::from(crate::definitions::scratch_reference_key(
+            label,
+            &mut scratch,
+        ))
+    };
+    let mut bindings = BTreeMap::new();
+    for (index, node) in nodes.iter().enumerate() {
+        if node.parent.is_some() {
+            continue;
+        }
+        let root = NodeId::new(index);
+        let mut definitions = BTreeMap::new();
+        let mut footnotes = BTreeMap::new();
+        let mut names = Vec::new();
+        // Each node, opened and then closed, as a traversal meets them.
+        let mut stack = vec![(root, false)];
+        while let Some((id, closing)) = stack.pop() {
+            let kind = &nodes[id.index()].kind;
+            if closing {
+                if let EventKind::Start(Tag::FootnoteDefinition { identifier, .. }) = kind {
+                    footnotes.entry(resolve(identifier)).or_insert(id);
+                }
+                continue;
+            }
+            match kind {
+                EventKind::Definition { label, .. } => {
+                    definitions.entry(key(&resolve(label))).or_insert(id);
+                }
+                EventKind::Start(
+                    Tag::Link(Target::Reference(_)) | Tag::Image(Target::Reference(_)),
+                )
+                | EventKind::FootnoteReference { .. } => names.push(id),
+                _ => {}
+            }
+            stack.push((id, true));
+            let children: Vec<NodeId> = document.children(id).collect();
+            stack.extend(children.into_iter().rev().map(|child| (child, false)));
+        }
+        for id in names {
+            let binding = match &nodes[id.index()].kind {
+                EventKind::FootnoteReference { identifier, .. } => {
+                    footnotes.get(&resolve(identifier)).copied()
+                }
+                EventKind::Start(Tag::Link(target) | Tag::Image(target)) => definitions
+                    .get(&key(&resolve(&target.reference().unwrap().label)))
+                    .copied(),
+                _ => unreachable!("only names are bound"),
+            };
+            bindings.insert(id, binding);
+        }
+    }
+    bindings
+}
+
+// The `previous` links agree with the other links, and a resolution binds each reference and
+// footnote call as `bindings_recomputed` finds it.
 fn assert_linked(document: &Document, context: &str) {
     let stored: Vec<Option<NodeId>> = document.nodes.iter().map(|node| node.previous).collect();
     assert_eq!(stored, recomputed(document), "{context}");
-    document
-        .trees
-        .assert_matches(document.source(), &document.nodes, context);
+    let resolution = document.resolve();
+    let cx = document.context();
+    let mut scratch = crate::bindings::Scratch::default();
+    for (id, expected) in bindings_recomputed(document) {
+        let kind = &document.nodes[id.index()].kind;
+        let lookup = resolution.lookup(id);
+        let binding = match kind {
+            EventKind::FootnoteReference { identifier, .. } => lookup.footnote_definition(
+                cx,
+                identifier.resolve(document.source()).unwrap(),
+                &mut scratch,
+            ),
+            kind => lookup.definition_of(cx, kind, &mut scratch),
+        };
+        assert_eq!(binding, expected, "{context}: {id:?}");
+    }
 }
 
 fn kind(random: &mut Random) -> EventKind<'static> {
@@ -156,7 +230,7 @@ fn node(random: &mut Random, document: &Document, detached: &[NodeId], inside: b
         if !inside {
             return id;
         }
-        let tree: Vec<NodeId> = document.descendants(document.tree_of(id)).collect();
+        let tree: Vec<NodeId> = document.descendants(document.tree_root(id)).collect();
         return tree[random.below(tree.len())];
     }
     let attached: Vec<NodeId> = document.descendants(document.root()).collect();
@@ -170,7 +244,7 @@ fn child(random: &mut Random, document: &Document, parent: NodeId) -> Option<Nod
 }
 
 // What to copy from: a parsed source, or, now and then, the edited document with a link
-// reference definition detached, so that the references it bound are copied as text.
+// reference definition detached, so that the references it bound are copied without it.
 fn insert_source(random: &mut Random, document: &Document) -> Document {
     if random.below(3) != 0 {
         return parse(random.pick(SOURCES));
@@ -198,10 +272,10 @@ fn random_edits_keep_the_previous_links() {
     random_edits(edit_seeds(), false);
 }
 
-// Edits mostly inside detached trees move subtrees between them, renumbering whichever side of
-// each move is smaller.
+// Edits mostly inside detached trees move subtrees between them, whose definitions bind in the
+// tree they land in.
 #[test]
-fn random_edits_inside_detached_trees_keep_the_trees() {
+fn random_edits_inside_detached_trees_keep_the_bindings() {
     random_edits(edit_seeds(), true);
 }
 
@@ -250,10 +324,7 @@ fn random_edits(seeds: usize, inside: bool) {
                         .children(source.root())
                         .filter(|_| random.below(4) != 0)
                         .collect();
-                    let options = InsertOptions {
-                        footnotes: FootnotePolicy::Relabel,
-                        heading_shift: 0,
-                    };
+                    let options = InsertOptions { heading_shift: 0 };
                     let _ = document.insert_from(parent, after, &source, nodes, &options);
                 }
                 9 => {
@@ -271,7 +342,20 @@ fn random_edits(seeds: usize, inside: bool) {
                 }
                 10 => {
                     let parent = node(&mut random, &document, &detached);
-                    let _ = document.parse_children(parent, random.pick(FRAGMENTS));
+                    let fragment = document
+                        .resolve()
+                        .parse_children(parent, random.pick(FRAGMENTS));
+                    if let Ok(fragment) = fragment {
+                        detached.extend(document.extract_children(parent).unwrap());
+                        let children = fragment.children(fragment.root());
+                        let _ = document.insert_from(
+                            parent,
+                            None,
+                            &fragment,
+                            children,
+                            &InsertOptions::default(),
+                        );
+                    }
                 }
                 _ if inside && random.below(4) != 0 => {
                     let id = node(&mut random, &document, &detached);
@@ -299,171 +383,4 @@ fn random_edits(seeds: usize, inside: bool) {
             assert_linked(&read, &alloc::format!("seed {seed}, deserialized"));
         }
     });
-}
-
-// Taking a detached tree apart, one node at a time in a random order, renumbers each node only
-// when it ends in a tree at most half as large, so the nodes walked and renumbered are at most a
-// few times `n log n`: of a wide tree of shallow blocks, and of a deep nest, of which renumbering
-// each subtree detached would take time quadratic in its depth.
-#[test]
-fn taking_a_tree_apart_in_any_order_takes_n_log_n() {
-    let mut wide = alloc::string::String::new();
-    for index in 0..300 {
-        wide.push_str(match index % 4 {
-            0 => "- a *b* [^n]\n  > c\n  > - d\n",
-            1 => "> e **f** g\n>\n> 1. h\n",
-            2 => "\n[^n]: i *j*\n\n",
-            _ => "k\n\n",
-        });
-    }
-    let deep = "*a [^n] ".repeat(800) + "b" + &"*".repeat(800) + "\n\n[^n]: x\n";
-    for (source, container) in [(wide.as_str(), true), (deep.as_str(), false)] {
-        // Seed 0 takes the tree apart in preorder, from the outside in.
-        for seed in 0..=4 {
-            let mut random = Random(seed * 0x9E37_79B9);
-            let mut document = parse(source);
-            let root = document.root();
-            // The tree to take apart: a block quote holding the document's blocks, or the
-            // outermost emphasis of the nest.
-            let tree = if container {
-                let quote = document
-                    .append_child(root, EventKind::Start(Tag::BlockQuote))
-                    .unwrap();
-                for child in document.children(root).collect::<Vec<_>>() {
-                    if child != quote && document.attach(quote, child, None).is_err() {
-                        document.detach(child).unwrap();
-                    }
-                }
-                quote
-            } else {
-                let paragraph = document.children(root).next().unwrap();
-                document.children(paragraph).next().unwrap()
-            };
-            document.detach(tree).unwrap();
-            let mut ids: Vec<NodeId> = document.descendants(tree).skip(1).collect();
-            let n = ids.len() + 1;
-            if seed != 0 {
-                for at in (1..ids.len()).rev() {
-                    ids.swap(at, random.below(at + 1));
-                }
-            }
-            document.trees.work = 0;
-            for id in ids {
-                document.detach(id).unwrap();
-            }
-            assert_linked(&document, "taken apart");
-            let log = usize::try_from(usize::BITS - n.leading_zeros()).unwrap();
-            let work = document.trees.work;
-            std::eprintln!(
-                "{n} nodes: {work} walked and renumbered, n log n = {}",
-                n * log
-            );
-            assert!(work <= 3 * n * log, "{} for {} nodes", work, n);
-        }
-    }
-}
-
-// A footnote definition that becomes the root of its tree binds its identifier there, before the
-// definitions of it nested in it, which ended first while it was not the root: so when it is
-// detached as the larger side, the rest of its tree renumbered, it is put first of its key, as a
-// fresh index puts it.
-#[test]
-fn a_footnote_definition_detached_as_the_larger_side_binds_its_identifier() {
-    let source = "> x\n>\n> [^n]: outer [^n]\n>\n>     [^n]: inner\n>\n>     more\n";
-    let mut document = parse(source);
-    let quote = document.children(document.root()).next().unwrap();
-    document.detach(quote).unwrap();
-    let outer = document
-        .descendants(quote)
-        .find(|&id| {
-            matches!(
-                document.nodes[id.index()].kind,
-                EventKind::Start(Tag::FootnoteDefinition { .. })
-            )
-        })
-        .unwrap();
-    // The outer definition and what it holds outnumber the rest of the quote.
-    assert!(document.descendants(outer).count() * 2 > document.descendants(quote).count());
-    document.detach(outer).unwrap();
-    assert_linked(&document, "detached");
-    assert_eq!(document.tree_of(outer), outer);
-    let mut html = alloc::string::String::new();
-    document
-        .render_node(outer, &crate::CompileOptions::default(), &mut html)
-        .unwrap();
-    document.normalize();
-    assert_linked(&document, "normalized");
-    let kept = document
-        .descendants(outer)
-        .filter(|&id| {
-            matches!(
-                document.nodes[id.index()].kind,
-                EventKind::Start(Tag::FootnoteDefinition { .. })
-            )
-        })
-        .collect::<Vec<_>>();
-    // The root binds, and the nested definition stays as its copy.
-    assert_eq!(kept.len(), 2);
-    assert_eq!(kept[0], outer);
-}
-
-// Attaching part of a detached tree to another detached tree, when the part is larger than the
-// tree it joins and the rest of the tree it leaves, renumbers those two and keeps the part's
-// number, so its references and calls stay bound to what binds them in its new tree.
-#[test]
-fn a_larger_part_of_a_detached_tree_attached_to_another_keeps_its_number() {
-    let source = "> a\n>\n> b *c* *d* *e* *f* [r] [^n]\n\n[r]: /u\n\n[^n]: note\n";
-    let mut document = parse(source);
-    let root = document.root();
-    let quote = document.children(root).next().unwrap();
-    document.detach(quote).unwrap();
-    let part = document.children(quote).nth(2).unwrap();
-    let target = document
-        .append_child(root, EventKind::Start(Tag::BlockQuote))
-        .unwrap();
-    document.detach(target).unwrap();
-    // The part outnumbers the tree it joins and the rest of the quote together.
-    assert!(
-        document.descendants(part).count()
-            > document.descendants(target).count() + document.descendants(quote).count()
-                - document.descendants(part).count()
-    );
-    document.attach(target, part, None).unwrap();
-    assert_linked(&document, "attached");
-    assert_eq!(document.tree_of(part), target);
-    assert_eq!(document.tree_of(quote), quote);
-    // Its tree defines neither name, so they read back as text.
-    let mut html = alloc::string::String::new();
-    document
-        .render_node(target, &crate::CompileOptions::default(), &mut html)
-        .unwrap();
-    assert!(html.contains("[r]"), "{}", html);
-    document.normalize();
-    assert_linked(&document, "normalized");
-}
-
-// The names that detached trees empty are kept for reuse, but only so many, so that moving many
-// subtrees with calls out and back allocates no more than once each, and keeps little.
-#[test]
-fn emptied_names_are_kept_for_reuse_up_to_a_bound() {
-    let mut document = parse(&("p [^n]\n\n".repeat(40) + "[^n]: note\n"));
-    let root = document.root();
-    let paragraphs: Vec<NodeId> = document
-        .children(root)
-        .filter(|&id| {
-            matches!(
-                document.nodes[id.index()].kind,
-                EventKind::Start(Tag::Paragraph { .. })
-            )
-        })
-        .collect();
-    for &id in &paragraphs {
-        document.detach(id).unwrap();
-    }
-    assert!(document.trees.pool.is_empty());
-    for &id in &paragraphs {
-        document.attach(root, id, None).unwrap();
-    }
-    assert_eq!(document.trees.pool.len(), crate::bindings::POOLED);
-    assert_linked(&document, "reattached");
 }

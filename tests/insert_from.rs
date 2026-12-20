@@ -7,10 +7,10 @@ mod support;
 
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    CompileOptions, Document, FootnotePolicy, HeadingOptions, InsertOptions, NodeId, ParseOptions,
+    CompileOptions, Document, HeadingOptions, InsertOptions, NodeId, ParseOptions,
 };
 use support::fixture::canonical;
-use support::fixture::{to_markdown, to_markdown_node};
+use support::fixture::to_markdown;
 use support::linear::timed;
 
 fn parse(source: &str) -> Document {
@@ -69,47 +69,9 @@ fn insert_under(
     )
 }
 
-// Every footnote identifier and link label that `document` defines or names, attached or not.
-fn names(document: &Document) -> (Vec<String>, Vec<String>) {
-    let source = document.source();
-    let mut labels = Vec::new();
-    let mut identifiers = Vec::new();
-    for node in document.nodes() {
-        match &node.kind {
-            EventKind::Definition { label, .. } => {
-                labels.push(label.resolve(source).unwrap().to_owned());
-            }
-            EventKind::Start(Tag::FootnoteDefinition { identifier, .. })
-            | EventKind::FootnoteReference { identifier, .. } => {
-                identifiers.push(identifier.resolve(source).unwrap().to_owned());
-            }
-            _ => {}
-        }
-    }
-    (labels, identifiers)
-}
-
-// Check the invariants an edit keeps: the index binds as a fresh walk does, and normalizing
-// reads back as it is written and is idempotent.
+// Check the invariants an edit keeps: normalizing reads back as it is written and is
+// idempotent.
 fn check(document: &Document, context: &str) {
-    let bindings = document.bindings();
-    let (labels, identifiers) = names(document);
-    for label in &labels {
-        assert_eq!(
-            document.definition(label),
-            bindings.definition(label),
-            "{}",
-            context
-        );
-    }
-    for identifier in &identifiers {
-        assert_eq!(
-            document.footnote_definition(identifier),
-            bindings.footnote_definition(identifier),
-            "{}",
-            context
-        );
-    }
     let mut normalized = document.clone();
     normalized.normalize();
     assert!(normalized.is_normalized(), "{}", context);
@@ -160,120 +122,71 @@ fn words(html: &str) -> String {
         .replace(" <", "<")
 }
 
+/// Inserting is pasting, for names: the copies keep the names and definitions written in them,
+/// and each binds here as the first of its label in document order (contract 2.2, 6.3), so a
+/// copied footnote definition of an identifier defined before it is a copy, which renders
+/// nothing, and the calls copied with it call the one defined here.
 #[test]
-fn inserting_under_a_heading_relabels_clashing_footnotes() {
+fn inserted_names_and_definitions_bind_as_pasted() {
     let mut document = parse("# A\n\nText.[^n]\n\n# B\n\nMore.\n\n[^n]: Mine.\n");
-    let other = parse("New.[^n] [^m]\n\n[^n]: Theirs.\n\n[^m]: Also.\n\n[^u]: Unused.\n");
+    let other = parse("New.[^n] [^m]\n\n[^n]: Theirs.\n\n[^m]: Also.\n");
     let inserted = insert_under(&mut document, "A", &other, &InsertOptions::default()).unwrap();
-    assert_eq!(inserted.nodes.len(), 2);
-    assert_eq!(inserted.footnote_definitions.len(), 2);
+    // The paragraph, its separator and the two footnote definitions, which hold the blank line
+    // after them, so no separator follows them.
+    assert_eq!(inserted.nodes.len(), 4);
     assert_eq!(
         to_markdown(&document).unwrap(),
-        "# A\n\nText.[^n]\n\nNew.[^n-2] [^m]\n\n[^n-2]: Theirs.\n\n[^m]: Also.\n\n# B\n\nMore.\n\n[^n]: Mine.\n"
+        "# A\n\nText.[^n]\n\nNew.[^n] [^m]\n\n[^n]: Theirs.\n\n[^m]: Also.\n\n# B\n\nMore.\n\n\
+         [^n]: Mine.\n"
     );
-    assert_eq!(
-        document.footnote_definition("N-2"),
-        Some(inserted.footnote_definitions[0])
-    );
-    check(&document, "relabel");
-    // Each insert of the same content takes the next fresh identifier.
-    for expected in ["N-3", "N-4", "N-5"] {
-        let inserted = insert_under(&mut document, "B", &other, &InsertOptions::default()).unwrap();
-        let EventKind::Start(Tag::FootnoteDefinition { identifier, .. }) = &document
-            .node(inserted.footnote_definitions[0])
-            .unwrap()
-            .kind
-        else {
-            panic!("a footnote definition")
-        };
-        assert_eq!(identifier.resolve(document.source()).unwrap(), expected);
-    }
-    // `m` clashes once it is here, and takes `M-2`, then `M-3`.
-    assert!(document.footnote_definition("M-3").is_some());
-    check(&document, "repeated");
+    // The copy of `n` comes first in document order, so it binds; `m` is new.
+    let resolution = document.resolve();
+    let theirs = inserted.nodes[2];
+    assert_eq!(resolution.footnote_definition("N"), Some(theirs));
+    assert_eq!(resolution.footnote_definition("M"), Some(inserted.nodes[3]));
+    check(&document, "pasted");
+    // Inserted after the definition here, it is a copy, and `n` keeps calling `Mine.`.
+    let mut document = parse("# A\n\nText.[^n]\n\n[^n]: Mine.\n\n# B\n");
+    let mine = document.resolve().footnote_definition("N").unwrap();
+    insert_under(&mut document, "B", &other, &InsertOptions::default()).unwrap();
+    assert_eq!(document.resolve().footnote_definition("N"), Some(mine));
+    check(&document, "a copy");
 }
 
+/// A reference is copied as a name, which binds here as this document's definitions bind its
+/// label, whatever the definition it was bound to in the source: one already here, or none, when
+/// it renders as its text, as an unbound reference does (2.5), and is written as it was.
 #[test]
-fn fresh_identifiers_skip_those_bound_and_those_copied() {
-    // `a-2` is copied as it is, so `a` takes `a-3`; `b-2` is bound here, so `b` takes `b-3`.
-    let mut document = parse("[^a] [^b] [^b-2]\n\n[^a]: 1\n\n[^b]: 2\n\n[^b-2]: 3\n");
-    let other = parse("[^a] [^a-2] [^b]\n\n[^a]: x\n\n[^a-2]: y\n\n[^b]: z\n");
-    let root = document.root();
-    let last = document.children(root).last();
-    document
-        .insert_from(
-            root,
-            last,
-            &other,
-            other.children(other.root()),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    let markdown = to_markdown(&document).unwrap();
-    assert!(
-        markdown.ends_with("[^a-3] [^a-2] [^b-3]\n\n[^a-3]: x\n\n[^a-2]: y\n\n[^b-3]: z\n"),
-        "{:?}",
-        markdown
-    );
-    check(&document, "fresh");
-}
-
-#[test]
-fn calls_bring_the_definitions_they_call_once_and_transitively() {
-    let mut document = parse("# A\n");
-    // `a` calls `b`, which is nested in a block quote and calls itself; `c` is never called.
-    let other = parse(
-        "[^a] [^a] [^z]\n\n[^a]: See [^b].\n\n> [^b]: Again [^b].\n>\n> [^c]: Never.\n\n[x]: /x\n",
-    );
-    let inserted = insert_under(&mut document, "A", &other, &InsertOptions::default()).unwrap();
-    let markdown = to_markdown(&document).unwrap();
-    // The block quote held only definitions, so it is empty, and the unbound call is text.
-    assert_eq!(
-        markdown,
-        "# A\n\n[^a] [^a] \\[^z]\n\n>\n\n[^a]: See [^b].\n\n[^b]: Again [^b].\n"
-    );
-    assert_eq!(inserted.footnote_definitions.len(), 2);
-    check(&document, "transitive");
-}
-
-#[test]
-fn link_definitions_are_not_copied_and_bound_references_become_resources() {
+fn a_copied_reference_binds_as_this_document_binds_it() {
     let mut document = parse("# A\n\n[x]: /mine\n");
     let other = parse("[x] [y][] [z]\n\n[x]: /theirs \"t\"\n\n[y]: /y\n");
-    insert_under(&mut document, "A", &other, &InsertOptions::default()).unwrap();
+    let paragraph = other.children(other.root()).next().unwrap();
+    let last = document.children(document.root()).last();
+    let root = document.root();
+    let inserted = document
+        .insert_from(root, last, &other, [paragraph], &InsertOptions::default())
+        .unwrap();
+    assert_eq!(inserted.nodes.len(), 1);
+    let copy = inserted.nodes[0];
+    let resolution = document.resolve();
+    let links: Vec<NodeId> = document
+        .descendants(copy)
+        .filter(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Link(_))
+            )
+        })
+        .collect();
+    // `[z]`, which nothing binds in the source, is text there, and so here.
+    assert_eq!(links.len(), 2);
+    assert_eq!(resolution.destination(links[0]), Some(("/mine", None)));
+    assert_eq!(resolution.destination(links[1]), None);
     assert_eq!(
         to_markdown(&document).unwrap(),
-        "# A\n\n[x]: /mine\n\n[x](/theirs \"t\") [y](/y) \\[z]\n"
+        "# A\n\n[x]: /mine\n\n[x] [y][] \\[z]\n"
     );
-    check(&document, "links");
-}
-
-#[test]
-fn rejecting_clashes_changes_nothing() {
-    let mut document = parse("# A\n\n[^n]\n\n[^n]: Mine.\n");
-    let other = parse("[^n]\n\n[^n]: Theirs.\n");
-    let before = format!("{:?}", document);
-    let options = InsertOptions {
-        footnotes: FootnotePolicy::Reject,
-        ..InsertOptions::default()
-    };
-    assert_eq!(
-        failed(insert_under(&mut document, "A", &other, &options)),
-        "InvalidValue"
-    );
-    assert_eq!(format!("{:?}", document), before);
-    // A settled document stays settled when an insert is rejected.
-    document.normalize();
-    let before = format!("{:?}", document);
-    assert_eq!(
-        failed(insert_under(&mut document, "A", &other, &options)),
-        "InvalidValue"
-    );
-    assert_eq!(format!("{:?}", document), before);
-    // Without a clash, it is copied.
-    let other = parse("[^m]\n\n[^m]: Theirs.\n");
-    insert_under(&mut document, "A", &other, &options).unwrap();
-    assert!(document.footnote_definition("M").is_some());
+    check(&document, "names");
 }
 
 #[test]
@@ -292,7 +205,6 @@ fn headings_shift_and_a_level_out_of_range_is_rejected() {
         let before = format!("{:?}", document);
         let options = InsertOptions {
             heading_shift: shift,
-            ..InsertOptions::default()
         };
         let inserted = insert_under(&mut document, "A", &other, &options);
         match result {
@@ -372,21 +284,23 @@ fn copies_follow_the_content_model() {
         )
         .unwrap();
     support::round_trip::assert_refused_and_rendered(&edited);
-    // `after` must be a child of the parent, and the nodes in the source's attached document.
+    // `after` must be a child of the parent.
     assert_eq!(
         failed(document.insert_from(target, Some(list), &other, vec![], &options)),
         "InvalidRange"
     );
+    assert_eq!(format!("{:?}", document), before);
+    // A node of a detached tree of the source is copied as one of its attached document is.
     let mut detached = other.clone();
     detached.detach(paragraph).unwrap();
-    let root = document.root();
-    assert_eq!(
-        failed(document.insert_from(root, None, &detached, vec![paragraph], &options)),
-        "InvalidRange"
-    );
-    assert_eq!(format!("{:?}", document), before);
-    // Phrasing goes into a paragraph, and its footnote definitions after the paragraph.
-    let inserted = document
+    let mut from_detached = document.clone();
+    let root = from_detached.root();
+    from_detached
+        .insert_from(root, None, &detached, vec![paragraph], &options)
+        .unwrap();
+    check(&from_detached, "detached source");
+    // Phrasing goes into a paragraph; its call is copied as a name, which nothing defines here.
+    document
         .insert_from(
             target,
             Some(text),
@@ -396,15 +310,8 @@ fn copies_follow_the_content_model() {
         )
         .unwrap();
     assert_eq!(
-        document
-            .node(inserted.footnote_definitions[0])
-            .unwrap()
-            .parent(),
-        Some(document.root())
-    );
-    assert_eq!(
         to_markdown(&document).unwrap(),
-        "Before Some *text*[^n].[link](/u) after.\n\n[^n]: Note.\n\n- item\n"
+        "Before Some *text*[^n].[link](/u) after.\n\n- item\n"
     );
     check(&document, "phrasing");
 }
@@ -427,17 +334,18 @@ fn copies_into_containers_keep_separators_and_spread() {
             &InsertOptions::default(),
         )
         .unwrap();
-    // The separators the definitions leave are dropped, and those after the last block, as the
-    // parser writes none at the end of an item, and one goes between the item's paragraph and
-    // the first copy, as the parser writes one there.
+    // The definitions are copied, holding the blank line after them, so no separator follows
+    // them; those after the last block are dropped, as the parser writes none at the end of an
+    // item, and one goes between the item's paragraph and the first copy, as the parser writes
+    // one there.
     let kinds: Vec<bool> = document
         .children(item)
         .map(|id| matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
         .collect();
-    assert_eq!(kinds, [false, true, false, true, false]);
+    assert_eq!(kinds, [false, true, false, true, false, false, true, false]);
     assert_eq!(
         to_markdown(&document).unwrap(),
-        "- a\n\n  One.\n\n  Two.\n\n- b\n"
+        "- a\n\n  One.\n\n  [x]: /x\n\n  Two.\n\n  [^n]: n\n\n- b\n"
     );
     check(&document, "loose item");
     // Into an item of a tight list, paragraphs are joined only by a separator between them.
@@ -479,56 +387,89 @@ fn copies_into_containers_keep_separators_and_spread() {
     check(&document, "quote");
 }
 
+/// Copies into a detached tree bind there, by document order, as in any tree, and the tree can
+/// then be attached where its labels are defined too: its definitions bind as the first of
+/// their labels in the document they join.
 #[test]
-fn inserting_into_a_detached_tree_relabels_against_it() {
+fn inserting_into_a_detached_tree_binds_in_it() {
     let mut document = parse("> [^n]\n>\n> [^n]: Mine.\n\n[^m]\n\n[^m]: Other.\n");
     let quote = document.children(document.root()).next().unwrap();
     document.detach(quote).unwrap();
     let other = parse("[^n] [^m]\n\n[^n]: Theirs.\n\n[^m]: Theirs too.\n");
+    let last = document.children(quote).last();
     let inserted = document
         .insert_from(
             quote,
-            None,
+            last,
             &other,
             other.children(other.root()),
             &InsertOptions::default(),
         )
         .unwrap();
-    // Only the detached tree's `n` clashes; the attached document's `m` is not in it.
-    for (copy, identifier) in inserted.footnote_definitions.iter().zip(["N-2", "M"]) {
-        let EventKind::Start(Tag::FootnoteDefinition {
-            identifier: found, ..
-        }) = &document.node(*copy).unwrap().kind
-        else {
-            panic!("a footnote definition")
-        };
-        assert_eq!(found.resolve(document.source()).unwrap(), identifier);
-    }
-    assert_eq!(document.footnote_definition("N-2"), None);
-    document.attach(document.root(), quote, None).unwrap_err();
+    let calls: Vec<NodeId> = document
+        .descendants(quote)
+        .filter(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::FootnoteReference { .. }
+            )
+        })
+        .collect();
+    let mine = document
+        .descendants(quote)
+        .find(|&id| document.resolve().text_content(id) == "Mine.")
+        .unwrap();
+    // In the detached tree, `n` is bound by `Mine.`, which comes first, and `m` by the copy.
+    let resolution = document.resolve();
+    let html = |id: NodeId| {
+        let mut output = String::new();
+        resolution
+            .render_node(id, &CompileOptions::default(), &mut output)
+            .unwrap();
+        output
+    };
+    assert!(html(quote).contains("Mine."));
+    assert!(!html(quote).contains("Theirs.<"));
+    assert_eq!(calls.len(), 3);
+    assert!(document
+        .descendants(inserted.nodes[inserted.nodes.len() - 1])
+        .any(|id| document.resolve().text_content(id) == "Theirs too."));
+    let _ = mine;
+    // Attached before the document's `m`, its copy of `m` binds it there.
+    let root = document.root();
+    let first = document.children(root).next();
+    document.attach(root, quote, first).unwrap();
+    let resolution = document.resolve();
+    let bound = resolution.footnote_definition("M").unwrap();
+    assert!(document.descendants(quote).any(|id| id == bound));
     check(&document, "detached");
 }
 
+/// Replacing a section copies the replacement's root children as they are, its definitions
+/// too, which bind as the first of their labels in document order, so here `m` is bound by the
+/// copy, which comes first.
 #[test]
-fn replacing_a_section_relabels_and_drops_definitions() {
+fn replacing_a_section_copies_its_definitions() {
     let mut document = parse("# A\n\nOld.[^n]\n\n[^n]: Old.\n\n# B\n\n[^m]\n\n[^m]: Keep.\n");
     let replacement = parse("# A\n\nNew.[^n] [^m]\n\n[^n]: New.\n\n[^m]: Clash.\n\n[r]: /r\n");
     let root = document.root();
     assert!(document
         .replace_heading_section(root, 0, &replacement, true, false)
         .unwrap());
-    // `n` was only the section's, so it is kept; `m` is bound after it, so it is relabelled.
     assert_eq!(
         to_markdown(&document).unwrap(),
-        "# A\n\nNew.[^n] [^m-2]\n\n[^n]: New.\n\n[^m-2]: Clash.\n\n# B\n\n[^m]\n\n[^m]: Keep.\n"
+        "# A\n\nNew.[^n] [^m]\n\n[^n]: New.\n\n[^m]: Clash.\n\n[r]: /r\n\n# B\n\n[^m]\n\n[^m]: Keep.\n"
     );
+    let resolution = document.resolve();
+    let clash = resolution.footnote_definition("M").unwrap();
+    assert_eq!(resolution.text_content(clash), "Clash.");
+    assert!(resolution.definition("r").is_some());
     check(&document, "replace");
 }
 
 // Replacing a section leaves the references outside it bound when what it defined is still
-// bound, and makes text, on normalizing, of those whose definition left with it, a link reference
-// definition, which is never copied, or a footnote definition that no copy replaces, and of those
-// in the replaced section that its own definitions bound.
+// bound, and makes text, on normalizing, of those whose definition left with it and that no copy
+// defines again, and of those in the replaced section that its own definitions bound.
 #[test]
 fn replacing_a_section_unbinds_what_its_definitions_bound() {
     // The text of the document once its first section is replaced, and its Markdown once
@@ -605,7 +546,7 @@ fn many_inserts_are_linear() {
                             &InsertOptions::default(),
                         )
                         .unwrap();
-                    last = inserted.footnote_definitions.last().copied();
+                    last = inserted.nodes.last().copied();
                 }
             }
         })
@@ -618,61 +559,40 @@ fn many_inserts_are_linear() {
     );
 }
 
-/// Many footnotes that clash, each relabelled, take time linear in their number, whether they
-/// are of many identifiers or one identifier inserted again and again.
+/// Copying the text of a deep nest of emphasis, whose parents differ from one text to the next,
+/// takes time linear in the nest, as does selecting deep and shallow nodes in turn: nothing
+/// climbs from the selected nodes to their root (the review of #539).
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
-fn many_clashing_footnotes_are_linear() {
-    let source = |count: usize| {
-        let mut source = String::new();
-        for index in 0..count {
-            source.push_str(&format!("[^f{}] ", index));
-        }
-        source.push_str("\n\n");
-        for index in 0..count {
-            source.push_str(&format!("[^f{}]: n\n\n", index));
-        }
+fn copying_the_text_of_a_deep_nest_is_linear() {
+    let nest = |depth: usize| parse(&("*a ".repeat(depth) + "z" + &"* c".repeat(depth) + "\n"));
+    let texts = |source: &Document| -> Vec<NodeId> {
         source
+            .descendants(source.root())
+            .filter(|&id| matches!(source.node(id).unwrap().kind, EventKind::Text(_)))
+            .collect()
     };
-    // `documents` documents, each with `count` footnotes, or none unless `clash`, into each of
-    // which `inserts` copies of `count` footnotes are inserted.
-    let time = |documents: usize, count: usize, inserts: usize, clash: bool| {
-        let other = parse(&source(count));
-        let target = if clash {
-            source(count)
-        } else {
-            String::from("x\n")
-        };
-        let mut documents: Vec<Document> = (0..documents).map(|_| parse(&target)).collect();
+    let insert = |source: &Document, nodes: Vec<NodeId>| {
+        let mut document = parse("x\n");
+        let paragraph = document.children(document.root()).next().unwrap();
         timed(|| {
-            for document in &mut documents {
-                let root = document.root();
-                for _ in 0..inserts {
-                    document
-                        .insert_from(
-                            root,
-                            None,
-                            &other,
-                            other.children(other.root()),
-                            &InsertOptions::default(),
-                        )
-                        .unwrap();
-                }
-            }
+            document
+                .insert_from(paragraph, None, source, nodes, &InsertOptions::default())
+                .unwrap();
         })
     };
-    support::linear::assert_against_control(
-        "many clashing footnotes",
-        1 << 9,
-        |size| time(1, size, 1, true),
-        |size| time(1, size, 1, false),
-    );
-    support::linear::assert_against_control(
-        "one footnote clashing again and again",
-        1 << 8,
-        |size| time(1, 1, size, true),
-        |size| time(size, 1, 1, true),
-    );
+    support::linear::assert_linear("insert_from of every text of a nest", 1 << 11, |depth| {
+        let source = nest(depth);
+        let nodes = texts(&source);
+        insert(&source, nodes)
+    });
+    // The innermost text and the outermost, in turn, as many times as the nest is deep.
+    support::linear::assert_linear("insert_from of deep and shallow texts", 1 << 11, |depth| {
+        let source = nest(depth);
+        let nodes = texts(&source);
+        let (shallow, deep) = (nodes[0], nodes[nodes.len() / 2]);
+        insert(&source, (0..depth).flat_map(|_| [deep, shallow]).collect())
+    });
 }
 
 // The containers of `document`'s attached tree.
@@ -684,9 +604,9 @@ fn containers(document: &Document) -> Vec<NodeId> {
 }
 
 // `id` rendered alone, with each footnote call, whose number and anchor are the document's, as
-// the text `<call>`, without the definitions and footnote definitions it holds, which a copy
-// leaves out, and the footnote definition it is, if it is one, and without the paragraphs that a
-// tight list leaves out, with whitespace collapsed.
+// the text `<call>`, without the definitions and footnote definitions it holds, which render
+// nothing where they are, and the footnote definition it is, if it is one, and without the
+// paragraphs that a tight list leaves out, with whitespace collapsed.
 fn rendered_alone(document: &Document, id: NodeId) -> String {
     let document_tag = |start: bool| Event {
         kind: if start {
@@ -747,12 +667,32 @@ fn rendered_alone(document: &Document, id: NodeId) -> String {
         .join(" ")
 }
 
+// The shape of the subtree under `id`: each node's kind in preorder, with each value as the text
+// it holds, wherever it is stored, so that a copy, whose values are its own, has its original's.
+fn shape(document: &Document, id: NodeId) -> Vec<String> {
+    let source = document.source();
+    let ranges = regex::Regex::new(r"Source\((\d+)\.\.(\d+)\)").unwrap();
+    let values = regex::Regex::new(r#"(?:Value|Literal)\(("(?:[^"\\]|\\.)*")\)"#).unwrap();
+    document
+        .descendants(id)
+        .map(|id| {
+            let kind = format!("{:?}", document.node(id).unwrap().kind);
+            let kind = ranges.replace_all(&kind, |found: &regex::Captures<'_>| {
+                let (start, end): (usize, usize) =
+                    (found[1].parse().unwrap(), found[2].parse().unwrap());
+                format!("{:?}", &source[start..end])
+            });
+            values.replace_all(&kind, "$1").into_owned()
+        })
+        .collect()
+}
+
 /// Random inserts of random runs of nodes from documents of footnotes, references, lists, quotes
-/// and tables into random places of others: after each, the index binds as a fresh walk does,
-/// normalizing reads back and is idempotent, each copy renders as its original does, but for
-/// footnote identifiers and numbers, and a rejected insert changes nothing.
+/// and tables into random places of others: after each, normalizing reads back and is
+/// idempotent, each copy has its original's shape, as pasting gives it, the parent renders as
+/// its children do apart, and a rejected insert changes nothing.
 #[test]
-fn random_inserts_render_as_their_sources() {
+fn random_inserts_copy_their_sources() {
     let sources = [
         "# H\n\nPara [^a] and [r] and *em [^b]*.\n\n[^a]: A [^b].\n\n[^b]: B.\n\n[r]: /r\n",
         "> # Q\n>\n> q [^a] [x][]\n>\n> [^a]: qa\n\n[x]: /x \"t\"\n\n- l1 [^c]\n- l2\n\n[^c]: c\n",
@@ -828,11 +768,6 @@ fn random_inserts_render_as_their_sources() {
                 index => Some(siblings[index - 1]),
             };
             let options = InsertOptions {
-                footnotes: if next(4) == 0 {
-                    FootnotePolicy::Reject
-                } else {
-                    FootnotePolicy::Relabel
-                },
                 heading_shift: [0, 0, 0, 1, -1][next(5)],
             };
             let before = format!("{:?}", document);
@@ -850,28 +785,19 @@ fn random_inserts_render_as_their_sources() {
                         continue;
                     }
                     let originals = selected.iter().copied().filter(|&id| {
-                        !matches!(
-                            source.node(id).unwrap().kind,
-                            EventKind::Separator { .. }
-                                | EventKind::Definition { .. }
-                                | EventKind::Start(Tag::FootnoteDefinition { .. })
-                        )
+                        !matches!(source.node(id).unwrap().kind, EventKind::Separator { .. })
                     });
                     let copies = inserted.nodes.iter().copied().filter(|&id| {
                         !matches!(document.node(id).unwrap().kind, EventKind::Separator { .. })
                     });
-                    // A reference that nothing binds is copied as the text around its children,
-                    // which render as it does together.
-                    let joined = |document: &Document, ids: &mut dyn Iterator<Item = NodeId>| {
-                        ids.map(|id| rendered_alone(document, id).replace(' ', ""))
-                            .collect::<String>()
-                    };
-                    assert_eq!(
-                        joined(&document, &mut copies.clone()),
-                        joined(source, &mut originals.clone()),
-                        "{}",
-                        context
-                    );
+                    for (copy, original) in copies.zip(originals) {
+                        assert_eq!(
+                            shape(&document, copy),
+                            shape(source, original),
+                            "{}",
+                            context
+                        );
+                    }
                     // The parent renders as its children do apart: no copy runs into a child
                     // beside it.
                     if matches!(
@@ -918,29 +844,11 @@ fn random_inserts_render_as_their_sources() {
                             })
                             .flat_map(|id| text(rendered_alone(&document, id)))
                             .collect();
-                        let whole = text(rendered_alone(&document, container));
-                        assert_eq!(whole, apart, "{}", context);
-                    }
-                    // Each copied footnote definition renders as one of the source's.
-                    let definitions: Vec<String> = source
-                        .descendants(source.root())
-                        .filter(|&id| {
-                            matches!(
-                                source.node(id).unwrap().kind,
-                                EventKind::Start(Tag::FootnoteDefinition { .. })
-                            )
-                        })
-                        .map(|id| rendered_alone(source, id))
-                        .collect();
-                    for &copy in &inserted.footnote_definitions {
-                        let rendered = rendered_alone(&document, copy);
-                        assert!(
-                            definitions.contains(&rendered),
-                            "{}: {:?} in {:?}",
-                            context,
-                            rendered,
-                            definitions
-                        );
+                        // A definition, which renders nothing where it is, can now stand between
+                        // two paragraphs of a tight item, which render with nothing between
+                        // them, as cmark renders them, so the words are compared joined.
+                        let whole = text(rendered_alone(&document, container)).concat();
+                        assert_eq!(whole, apart.concat(), "{}", context);
                     }
                 }
             }
@@ -991,27 +899,6 @@ fn inserting_into_an_empty_document() {
 }
 
 #[test]
-fn a_fresh_identifier_too_long_to_be_one_is_rejected() {
-    let long = "x".repeat(999);
-    let text = format!("a[^{long}]\n\n[^{long}]: b\n");
-    let mut document = parse(&text);
-    let source = parse(&text);
-    let before = to_markdown(&document).unwrap();
-    let root = document.root();
-    assert_eq!(
-        failed(document.insert_from(
-            root,
-            None,
-            &source,
-            source.children(source.root()),
-            &InsertOptions::default(),
-        )),
-        "InvalidValue"
-    );
-    assert_eq!(to_markdown(&document).unwrap(), before);
-}
-
-#[test]
 fn an_unbound_call_is_copied_as_written() {
     // A call that binds nothing in its own document renders as its text there, and so here.
     let mut source = parse("a\n");
@@ -1037,29 +924,6 @@ fn an_unbound_call_is_copied_as_written() {
         )
         .unwrap();
     assert_eq!(html(&document), "<p>a[^NONE]</p>\n<p>b</p>\n");
-}
-
-#[test]
-fn a_call_cannot_be_copied_where_its_definition_cannot_go() {
-    // An inline document, whose root holds phrasing, holds no footnote definition.
-    let mut document = parse("");
-    let root = document.root();
-    document
-        .append_child(root, EventKind::Text(Text::Literal("c")))
-        .unwrap();
-    let source = parse("a[^1]\n\n[^1]: b\n");
-    let paragraph = source.children(source.root()).next().unwrap();
-    assert_eq!(
-        failed(document.insert_from(
-            root,
-            None,
-            &source,
-            source.children(paragraph),
-            &InsertOptions::default(),
-        )),
-        "InvalidNesting"
-    );
-    assert_eq!(html(&document), "c");
 }
 
 #[test]
@@ -1121,8 +985,8 @@ fn unbound(source: &str) -> Document {
     document
 }
 
-/// A selected reference that nothing binds becomes the text around its children, all of which
-/// are inserted, in order, and listed.
+/// A selected reference that nothing binds is copied as it is, a name, which nothing binds here
+/// either, so it renders as its text around its children, and is listed.
 #[test]
 fn an_unbound_reference_is_copied_whole() {
     for (text, twice, expected) in [
@@ -1151,171 +1015,6 @@ fn an_unbound_reference_is_copied_whole() {
         assert_eq!(inserted.nodes, children);
         check(&document, text);
     }
-}
-
-/// A copied footnote definition takes no identifier that a call here names that nothing binds,
-/// as it would make the call call it: neither its own nor a fresh one, and with
-/// `FootnotePolicy::Reject` such a call is a clash.
-#[test]
-fn copied_definitions_capture_no_unbound_call() {
-    let target = |text: &str, unbound: &str| {
-        let mut document = parse(text);
-        let definition = find(&document, |kind| {
-            matches!(kind, EventKind::Start(Tag::FootnoteDefinition { identifier, .. })
-                if identifier.resolve("").ok() == Some(unbound))
-        });
-        document.detach(definition).unwrap();
-        document
-    };
-    let insert = |document: &mut Document, text: &str, footnotes: FootnotePolicy| {
-        let source = parse(text);
-        let root = document.root();
-        let last = document.children(root).last();
-        let options = InsertOptions {
-            footnotes,
-            ..InsertOptions::default()
-        };
-        document
-            .insert_from(
-                root,
-                last,
-                &source,
-                source.children(source.root()),
-                &options,
-            )
-            .map(|_| ())
-    };
-    // A fresh identifier skips one that a call names unbound.
-    let mut document = target(
-        "Mine[^x] and [^x-2]\n\n[^x]: Mine.\n\n[^x-2]: Other.\n",
-        "X-2",
-    );
-    insert(
-        &mut document,
-        "Theirs[^x]\n\n[^x]: Theirs.\n",
-        FootnotePolicy::Relabel,
-    )
-    .unwrap();
-    assert_eq!(
-        to_markdown(&document).unwrap(),
-        "Mine[^x] and [^x-2]\n\n[^x]: Mine.\n\nTheirs[^x-3]\n\n[^x-3]: Theirs.\n"
-    );
-    check(&document, "fresh");
-    // So does a copy's own identifier.
-    let mut document = target("Mine[^y]\n\n[^y]: Mine.\n", "Y");
-    insert(
-        &mut document,
-        "Theirs[^y]\n\n[^y]: Theirs.\n",
-        FootnotePolicy::Relabel,
-    )
-    .unwrap();
-    assert_eq!(
-        to_markdown(&document).unwrap(),
-        "Mine[^y]\n\nTheirs[^y-2]\n\n[^y-2]: Theirs.\n"
-    );
-    // Calls are counted by identifier once a tree has more than a few, which counts them too.
-    let mut document = target(&format!("{}\n\n[^y]: Mine.\n", "[^y]".repeat(9)), "Y");
-    insert(
-        &mut document,
-        "Theirs[^y]\n\n[^y]: Theirs.\n",
-        FootnotePolicy::Relabel,
-    )
-    .unwrap();
-    assert_eq!(
-        to_markdown(&document).unwrap(),
-        format!("{}\n\nTheirs[^y-2]\n\n[^y-2]: Theirs.\n", "[^y]".repeat(9))
-    );
-    // With `Reject`, a call that nothing binds clashes, and nothing changes.
-    let mut document = target("Mine[^y]\n\n[^y]: Mine.\n", "Y");
-    let before = format!("{:?}", document);
-    assert_eq!(
-        failed(insert(
-            &mut document,
-            "Theirs[^y]\n\n[^y]: Theirs.\n",
-            FootnotePolicy::Reject
-        )),
-        "InvalidValue"
-    );
-    assert_eq!(format!("{:?}", document), before);
-    // A call in the section that a replacement replaces is gone, so it clashes with nothing.
-    let mut document = target("# s\n\nMine[^y]\n\n# t\n\n[^y]: Mine.\n", "Y");
-    let root = document.root();
-    let replacement = parse("# s\n\nTheirs[^y]\n\n[^y]: Theirs.\n");
-    assert!(document
-        .replace_heading_section(root, 0, &replacement, true, false)
-        .unwrap());
-    assert_eq!(
-        to_markdown(&document).unwrap(),
-        "# s\n\nTheirs[^y]\n\n[^y]: Theirs.\n\n# t\n"
-    );
-    // A call after the section bound only by a definition the section held calls the copy that
-    // takes its identifier, as it called the definition replaced.
-    let mut document = target(
-        "# s\n\nMine[^y]\n\n[^y]: Mine.\n\n# t\n\nAfter[^y]\n\n[^z]: Z.\n",
-        "Z",
-    );
-    let root = document.root();
-    assert!(document
-        .replace_heading_section(root, 0, &replacement, true, false)
-        .unwrap());
-    assert_eq!(
-        to_markdown(&document).unwrap(),
-        "# s\n\nTheirs[^y]\n\n[^y]: Theirs.\n\n# t\n\nAfter[^y]\n"
-    );
-    // A call after the section bound by a copy of the definition the section held stays bound
-    // to it, so the copied definition is relabelled.
-    let mut document = parse("# s\n\nMine[^y]\n\n[^y]: Mine.\n\n# t\n\nAfter[^y]\n\n[^y]: Copy.\n");
-    let root = document.root();
-    assert!(document
-        .replace_heading_section(root, 0, &replacement, true, false)
-        .unwrap());
-    assert_eq!(
-        to_markdown(&document).unwrap(),
-        "# s\n\nTheirs[^y-2]\n\n[^y-2]: Theirs.\n\n# t\n\nAfter[^y]\n\n[^y]: Copy.\n"
-    );
-    // A call that nothing binds is counted out of the section as well as in it, so the one after
-    // the section still clashes.
-    let mut document = target("# s\n\nMine[^y]\n\n# t\n\nAfter[^y]\n\n[^y]: Gone.\n", "Y");
-    let root = document.root();
-    assert!(document
-        .replace_heading_section(root, 0, &replacement, true, false)
-        .unwrap());
-    assert_eq!(
-        to_markdown(&document).unwrap(),
-        "# s\n\nTheirs[^y-2]\n\n[^y-2]: Theirs.\n\n# t\n\nAfter[^y]\n"
-    );
-    // A reference to a link reference definition of the same name is not a footnote call.
-    let mut document = parse("# s\n\nMine\n\n# t\n\nAfter [y]\n");
-    let root = document.root();
-    assert!(document
-        .replace_heading_section(root, 0, &replacement, true, false)
-        .unwrap());
-    assert_eq!(
-        to_markdown(&document).unwrap(),
-        "# s\n\nTheirs[^y]\n\n[^y]: Theirs.\n\n# t\n\nAfter \\[y]\n"
-    );
-    // A detached tree, which the document does not count the calls of, is walked for those that
-    // nothing binds there, such as a call whose definition stayed attached.
-    let mut document = parse("> Mine[^y]\n\n[^y]: Mine.\n");
-    let quote = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
-    document.detach(quote).unwrap();
-    let last = document.children(quote).last();
-    let source = parse("Theirs[^y]\n\n[^y]: Theirs.\n");
-    document
-        .insert_from(
-            quote,
-            last,
-            &source,
-            source.children(source.root()),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    assert_eq!(
-        to_markdown_node(&document, quote, &base_markdown::MarkdownOptions::default()).unwrap(),
-        "> Mine[^y]\n>\n> Theirs[^y-2]\n>\n> [^y-2]: Theirs.\n"
-    );
 }
 
 /// Into an item of a tight list, a copied paragraph beside one of the item's gets the separator

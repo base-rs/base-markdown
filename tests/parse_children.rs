@@ -1,7 +1,8 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-// `Document::parse_children` parses Markdown into a node's children (#121).
+// `Resolution::parse_children` reads Markdown as a node's children, which `insert_from` copies in
+// (#121).
 
 mod support;
 
@@ -40,6 +41,43 @@ fn reads_back(mut document: Document) -> String {
     assert_eq!(rendered(&reparsed), rendered(&document), "{markdown:?}");
     assert_eq!(to_markdown(&reparsed).unwrap(), markdown);
     markdown
+}
+
+/// Replace the children of each parent with what its Markdown reads as there, as pasting over
+/// them would: every parent's children are extracted first, then every fragment is read with one
+/// `Resolution`, as the edits that copy them in end its borrow, so the fragments read against the
+/// document without any of the replaced children. A `Resolution` takes time linear in the
+/// document to build, so the per-call bound that the timing tests check is the parse given one,
+/// and the copy.
+fn replace_each(document: &mut Document, edits: &[(NodeId, &str)]) {
+    for &(parent, _) in edits {
+        document.extract_children(parent).unwrap();
+    }
+    let fragments: Vec<Document> = {
+        let resolution = document.resolve();
+        edits
+            .iter()
+            .map(|&(parent, markdown)| resolution.parse_children(parent, markdown).unwrap())
+            .collect()
+    };
+    for (&(parent, _), fragment) in edits.iter().zip(&fragments) {
+        copy_in(document, parent, fragment);
+    }
+}
+
+/// Replace the children of `parent` with a copy of `fragment`'s.
+fn copy_in(document: &mut Document, parent: NodeId, fragment: &Document) {
+    document.extract_children(parent).unwrap();
+    let children: Vec<NodeId> = fragment.children(fragment.root()).collect();
+    document
+        .insert_from(
+            parent,
+            None,
+            fragment,
+            children,
+            &base_markdown::InsertOptions::default(),
+        )
+        .unwrap();
 }
 
 /// The first node in document order whose kind `matches` accepts.
@@ -400,42 +438,41 @@ fn a_block_fragments_definitions_bind_for_the_rest_of_the_document() {
     reads_back(document);
 }
 
-/// As an edit adds no copy of a binding, a fragment that defines a label or footnote identifier
-/// that the attached document outside the replaced children defines, or that defines one twice,
-/// is rejected, and nothing changes, not even whether the document is known to be settled.
+/// A fragment can define a label or footnote identifier that the document defines outside the
+/// replaced children, or define one twice, in an attached tree or a detached one: the first
+/// definition in document order binds it (contract 2.2), and the others are copies.
 #[test]
-fn a_fragment_that_would_add_a_copy_of_a_binding_is_rejected_and_changes_nothing() {
+fn a_fragment_can_define_a_label_again_and_the_first_binds() {
     let source = "[r]: /before\n\n> Old.\n>\n> [old]: /old\n\n[^n]: After.\n";
-    for fragment in [
-        "[r]: /own\n",
-        "[R]: /own\n",
-        "Call.[^n]\n\n[^n]: Own.\n",
-        "[s]: /one\n[s]: /two\n",
-        "[^m]: One.\n\n[^m]: Two.\n",
-        "> [r]: /deep\n",
+    for (fragment, label, footnote, bound) in [
+        ("[r]: /own\n", "r", false, "/before"),
+        ("[R]: /own\n", "r", false, "/before"),
+        ("Call.[^n]\n\n[^n]: Own.\n", "N", true, "Own."),
+        ("[s]: /one\n[s]: /two\n", "s", false, "/one"),
+        ("[^m]: One.\n\n[^m]: Two.\n", "M", true, "One."),
+        ("> [r]: /deep\n", "r", false, "/before"),
     ] {
         let mut document = parse(source);
         let quote = find(&document, |kind| {
             matches!(kind, EventKind::Start(Tag::BlockQuote))
         });
-        let before = canonical(&document);
-        let children: Vec<_> = document.children(quote).collect();
-        assert!(
-            matches!(
-                document.parse_children(quote, fragment),
-                Err(StreamError::InvalidValue)
-            ),
-            "{:?}",
-            fragment
-        );
-        assert_eq!(canonical(&document), before, "{fragment:?}");
-        assert_eq!(document.children(quote).collect::<Vec<_>>(), children);
-        // The document is still settled, so normalizing it changes nothing and looks nothing up.
-        assert!(document.is_normalized());
-        assert_eq!(document.definition("old"), children.last().copied());
+        document.replace_children(quote, fragment).unwrap();
+        let resolution = document.resolve();
+        let found = if footnote {
+            let id = resolution.footnote_definition(label).unwrap();
+            resolution.text_content(id)
+        } else {
+            let id = resolution.definition(label).unwrap();
+            match &document.node(id).unwrap().kind {
+                EventKind::Definition { destination, .. } => {
+                    destination.resolve(document.source()).unwrap().to_owned()
+                }
+                _ => unreachable!(),
+            }
+        };
+        assert_eq!(found, bound, "{:?}", fragment);
+        reads_back(document);
     }
-    // The replaced children's own labels can be defined again, and a detached tree takes no
-    // copy either, of its own definitions or of a fragment's, but one of the attached document.
     let mut document = parse(source);
     let quote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
@@ -445,13 +482,10 @@ fn a_fragment_that_would_add_a_copy_of_a_binding_is_rejected_and_changes_nothing
     let inner = document
         .append_child(quote, EventKind::Start(Tag::BlockQuote))
         .unwrap();
-    for fragment in ["[old]: /one\n\n[old]: /two\n", "[old]: /three\n"] {
-        assert!(matches!(
-            document.parse_children(inner, fragment),
-            Err(StreamError::InvalidValue)
-        ));
-    }
-    document.parse_children(inner, "[r]: /mine\n").unwrap();
+    document
+        .replace_children(inner, "[old]: /one\n\n[old]: /two\n")
+        .unwrap();
+    assert_eq!(document.descendants(quote).count(), 5);
 }
 
 #[test]
@@ -679,8 +713,9 @@ fn a_detached_parent_resolves_against_the_trees_definitions() {
     assert_eq!(document.text_content(quote), "[r] [s]");
 }
 
-/// Parsing into every paragraph of a document takes time linear in the document: each parse
-/// looks up the definitions its fragment refers to, without searching the document (#121). The
+/// Parsing into every paragraph of a document takes time linear in the document, given one
+/// `Resolution`: each parse looks up the definitions its fragment refers to, without searching
+/// the document (#121), and copying each fragment in takes time in it. The
 /// paragraphs of one large document are timed against the same paragraphs, one in each of as
 /// many small documents, a control of the same work whose documents are short, so the ratio of
 /// the two growths shows only work that depends on the size of the document: searching the
@@ -716,11 +751,11 @@ fn parsing_into_every_paragraph_of_a_document_is_linear() {
             .collect();
         timed(|| {
             for (document, paragraphs) in documents.iter_mut().zip(&paragraphs) {
-                for &paragraph in paragraphs {
-                    document
-                        .parse_children(paragraph, "q [r] *s* [^n]")
-                        .unwrap();
-                }
+                let edits: Vec<(NodeId, &str)> = paragraphs
+                    .iter()
+                    .map(|&paragraph| (paragraph, "q [r] *s* [^n]"))
+                    .collect();
+                replace_each(document, &edits);
             }
         })
         .as_secs_f64()
@@ -747,9 +782,9 @@ fn parsing_into_every_paragraph_of_a_document_is_linear() {
 }
 
 /// Parsing into each of many sections, each a block quote that defines a label of its own, which
-/// the fragment defines again and refers to, takes time linear in the sections: each parse asks
-/// the index about the labels its fragment uses and passes over the replaced children's own
-/// definitions, without searching the document. Timed against the same sections, one in each of as
+/// the fragment defines again and refers to, takes time linear in the sections, given one
+/// `Resolution`: each parse looks up the labels its fragment uses, without searching the
+/// document, and copying each fragment in takes time in it. Timed against the same sections, one in each of as
 /// many small documents.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
@@ -797,9 +832,12 @@ fn parsing_into_every_section_of_a_document_is_linear() {
         timed(|| {
             for ((document, quotes), fragments) in documents.iter_mut().zip(&quotes).zip(&fragments)
             {
-                for ((quote, _), fragment) in quotes.iter().zip(fragments) {
-                    document.parse_children(*quote, fragment).unwrap();
-                }
+                let edits: Vec<(NodeId, &str)> = quotes
+                    .iter()
+                    .zip(fragments)
+                    .map(|((quote, _), fragment)| (*quote, fragment.as_str()))
+                    .collect();
+                replace_each(document, &edits);
             }
         })
     };
@@ -812,8 +850,9 @@ fn parsing_into_every_section_of_a_document_is_linear() {
 }
 
 /// Parsing into the innermost paragraph and block quote of a deep nest of block quotes, again and
-/// again, takes time linear in the parses whatever the depth: a block quote and a paragraph are
-/// below no link or cell they could be in, so nothing looks at the quotes around them. Timed
+/// again, given one `Resolution`, and copying each fragment in, takes time linear in the parses
+/// whatever the depth: the parent's kind alone decides how a fragment reads, so nothing looks at
+/// the quotes around it. Timed
 /// against the same parses into a nest of one.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
@@ -828,12 +867,23 @@ fn parsing_deep_into_a_nest_is_linear() {
         });
         let quote = document.node(paragraph).unwrap().parent().unwrap();
         timed(|| {
-            for _ in 0..parses {
-                document
-                    .parse_children(quote, "q [r] [d]\n\n[d]: /d\n")
-                    .unwrap();
+            let fragments: Vec<(Document, Document)> = {
+                let resolution = document.resolve();
+                (0..parses)
+                    .map(|_| {
+                        (
+                            resolution
+                                .parse_children(quote, "q [r] [d]\n\n[d]: /d\n")
+                                .unwrap(),
+                            resolution.parse_children(paragraph, "s [r] [d]").unwrap(),
+                        )
+                    })
+                    .collect()
+            };
+            for (blocks, phrasing) in &fragments {
+                copy_in(&mut document, quote, blocks);
                 let paragraph = document.children(quote).next().unwrap();
-                document.parse_children(paragraph, "s [r] [d]").unwrap();
+                copy_in(&mut document, paragraph, phrasing);
             }
         })
     };
@@ -1009,4 +1059,72 @@ fn a_cell_reads_a_fragment_as_written_in_a_cell() {
     document.parse_children(emphasis, "a\\|b").unwrap();
     assert_eq!(document.text_content(emphasis), "a|b");
     reads_back(document);
+}
+
+/// A fragment read at the end of a document and copied there gives, for names, the tree that
+/// parsing the two texts joined gives, once both are normalized: its references read against the
+/// document's definitions and its own, and its definitions join the document's, the first in
+/// document order binding. No fragment here defines a label that text already in the document
+/// names without binding, which the joined text would read again (`design/names.md`).
+#[test]
+fn a_fragment_copied_at_the_end_binds_as_the_joined_text() {
+    let target = "a [x] [^n]\n\n[x]: /1\n\n[^n]: note\n";
+    for fragment in [
+        "b [x] [y]\n\n[y]: /2\n",
+        "[x]: /3\n\nc [x] [X][]\n",
+        "[^n]: other\n\nd [^n] [^m]\n\n[^m]: m\n",
+        "> [^m]\n>\n> [^m]: m\n\n- [x]\n",
+        "e\n\n[y]: /4\n\n[y]: /5\n\n[y]\n",
+    ] {
+        let mut document = parse(target);
+        let root = document.root();
+        let read = document.resolve().parse_children(root, fragment).unwrap();
+        let last = document.children(root).last();
+        let children: Vec<NodeId> = read.children(read.root()).collect();
+        document
+            .insert_from(
+                root,
+                last,
+                &read,
+                children,
+                &base_markdown::InsertOptions::default(),
+            )
+            .unwrap();
+        document.normalize();
+        let mut joined = parse(&format!("{target}\n{fragment}"));
+        joined.normalize();
+        assert_eq!(canonical(&document), canonical(&joined), "{fragment:?}");
+        assert_eq!(rendered(&document), rendered(&joined), "{fragment:?}");
+        assert_eq!(
+            to_markdown(&document).unwrap(),
+            to_markdown(&joined).unwrap(),
+            "{fragment:?}"
+        );
+    }
+}
+
+/// Replacing children is pasting over them: they are gone before the fragment is read, so the
+/// definitions they held bind nothing in it, and bracket shapes that only those definitions made
+/// references read as text, with the emphasis that the brackets no longer take (the review of
+/// #539).
+#[test]
+fn a_replacement_reads_without_the_definitions_it_replaces() {
+    let mut document = parse("[a *b]: /u\n");
+    let root = document.root();
+    document.replace_children(root, "[a *b]* c\n").unwrap();
+    assert_eq!(rendered(&document), "<p>[a <em>b]</em> c</p>\n");
+    reads_back(document);
+    // A block quote's own definition binds nothing in what replaces the quote's children.
+    let mut document = parse("> [r]: /old\n\n[r]\n");
+    let quote = find(&document, |kind| {
+        matches!(kind, EventKind::Start(Tag::BlockQuote))
+    });
+    document.replace_children(quote, "[r] x\n").unwrap();
+    // The fragment's `[r]` is text; the one after the quote, read as a reference when parsed,
+    // is unbound now, and normalizing makes it text.
+    assert!(document.descendants(quote).all(|id| !matches!(
+        document.node(id).unwrap().kind,
+        EventKind::Start(Tag::Link(_))
+    )));
+    assert_eq!(reads_back(document), "> \\[r] x\n\n\\[r]\n");
 }

@@ -519,9 +519,9 @@ fn section_replacement_copies_values_without_retaining_another_source_buffer() {
     document
         .replace_heading_section(root, 0, &replacement, true, true)
         .unwrap();
-    assert!(support::fixture::to_markdown(&document)
-        .unwrap()
-        .contains("[link](/u)"));
+    let markdown = support::fixture::to_markdown(&document).unwrap();
+    assert!(markdown.contains("[link][Ref]"), "{:?}", markdown);
+    assert!(markdown.contains("[Ref]: /u"), "{:?}", markdown);
     assert!(support::fixture::to_markdown(&document)
         .unwrap()
         .contains("rust meta"));
@@ -858,7 +858,7 @@ fn escaped_footnote_labels_and_nul_code_info_roundtrip() {
 }
 
 #[test]
-fn copied_references_keep_bound_targets_and_unbound_text() {
+fn copied_references_keep_their_names() {
     for missing in [false, true] {
         let mut document = Document::parse(
             "# Keep\n\n[ref]: /old\n\n# Replace\n\nold\n",
@@ -894,20 +894,18 @@ fn copied_references_keep_bound_targets_and_unbound_text() {
             .unwrap();
         drop(replacement);
         let markdown = support::fixture::to_markdown(&document).unwrap();
-        // A bound reference leads where it did, whatever this document defines; an unbound one
-        // is copied as the text it rendered as, which this document's definition does not bind.
-        if missing {
-            assert!(!markdown.contains("[x][ref]"), "{:?}", markdown);
-            assert!(html(&document).contains("<p>[x][ref] ![y][ref] <a"));
-            assert!(!html(&document).contains("/old\">x"));
-        } else {
-            assert!(markdown.contains("[x](/new \"title\") ![y](/new \"title\")"));
-            assert!(html(&document).contains("<a href=\"/new\" title=\"title\">x</a>"));
-        }
-        // The replacement's definition is not copied, as nothing copied names it, so this
-        // document's stays the only one.
+        // A reference is copied as its name, bound in the replacement or not, which binds here as
+        // this document binds it: to its own definition, which comes before any copy of the
+        // replacement's.
+        assert!(markdown.contains("[x][ref] ![y][ref]"), "{:?}", markdown);
+        assert!(html(&document).contains("<a href=\"/old\">x</a>"));
+        assert_eq!(
+            markdown.contains("[ref]: /new \"title\"\n"),
+            !missing,
+            "{:?}",
+            markdown
+        );
         assert!(markdown.contains("[ref]: /old\n"), "{:?}", markdown);
-        assert!(!markdown.contains("[ref]: /new"), "{:?}", markdown);
         // A link's form is its own, so it is copied.
         assert!(markdown.contains("<https://a.b>"));
         assert_eq!(
