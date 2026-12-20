@@ -2084,10 +2084,9 @@ impl<'a> State<'a> {
     /// `write_safe` cannot see, so it is judged once the phrasing of its scope is written
     /// (`close_emails`). Only the last `<` can be open, as no email holds a `<`. The scan reads
     /// the text after it and the backslashes before it once, which takes time linear in the text.
+    /// Text is written in phrasing, outside the literal spans of destinations, titles and
+    /// autolinks, which hold no text, so the `<` escape rule (`After::Email`) applies to it.
     fn open_email(&mut self, start: usize) {
-        if !super::escape::emails(&self.stack) {
-            return;
-        }
         let output = self.output.as_bytes();
         let Some(at) = memchr::memrchr(b'<', &output[start..]).map(|at| start + at) else {
             return;
