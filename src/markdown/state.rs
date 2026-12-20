@@ -4097,17 +4097,73 @@ fn list_interrupts_paragraph<S: AsRef<str>>(document: &Document<S>, id: NodeId) 
         })
 }
 
-/// Whether item `item` must start with a blank line: it is empty, or starts with an HTML block
-/// with indentation that the marker's padding would take. Its content then starts one column
-/// after the marker.
+/// Whether item `item` must start with a blank line: whether its first line cannot hold its first
+/// block where that block starts. On the first line, the spaces after the marker are its padding,
+/// so the first block starts at the item's content; after a blank line, it can start up to three
+/// columns further in, and keeps its indentation. Its content then starts one column after the
+/// marker. An item must, then, where it is empty, or where its first block needs columns after
+/// the content to start in:
+///
+/// - an HTML block with indentation, which the padding would take;
+/// - a list whose first item's content would take the line of the block after the list: on the
+///   item's first line, that item's marker is at the item's content, and a line indented as far as
+///   that item's content continues it. That item's content is as far after its marker as its
+///   padding, which the writer widens to as much as four columns, further than any block after the
+///   list is indented, but for an item that must start with a blank line itself, whose content is
+///   one column after its marker. One that starts with indented code is written with a fence there,
+///   which takes any padding. After the list, only an HTML block is written with indentation of its
+///   own. So the item must start blank where that list's first item must, by this rule, and the
+///   HTML block's indentation reaches that item's content, as in `- -\n    <b>`; after a blank
+///   line, the list's marker takes spaces before it, which puts that content past the HTML block.
+///   An empty item ends at a blank line, so it takes the HTML block only where nothing but a line
+///   ending is written between them, as in an item of a tight list, which `normalize` settles
+///   before the spread of any item; one with content goes on after a blank line.
+///
+/// The HTML block's indentation counts a tab as one column, the fewest it takes, as where its stop
+/// falls depends on the columns the containers are written at. The first items are followed down
+/// no further than content can be nested and written (`NESTING_DEPTH_LIMIT`), so each call takes
+/// constant time.
 pub(super) fn item_starts_blank<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
-    let Some(first) = flow_children(document, item).next() else {
+    starts_blank_within(document, item, NESTING_DEPTH_LIMIT)
+}
+
+/// Whether item `item` must start with a blank line (`item_starts_blank`), following first items
+/// down at most `levels` more.
+fn starts_blank_within<S: AsRef<str>>(document: &Document<S>, item: NodeId, levels: usize) -> bool {
+    let mut blocks = flow_children(document, item);
+    let Some(first) = blocks.next() else {
         return true;
     };
-    match &document.node(first).unwrap().kind {
+    // The columns an HTML block's value starts with, the only block written with its own
+    // indentation.
+    let indentation = |block: NodeId| match &document.node(block).unwrap().kind {
         EventKind::Html { value, block: true } => {
             let value = value.resolve(document.source()).unwrap().as_bytes();
-            matches!(value.first(), Some(b' ' | b'\t'))
+            value
+                .iter()
+                .take_while(|&&byte| matches!(byte, b' ' | b'\t'))
+                .count()
+        }
+        _ => 0,
+    };
+    match &document.node(first).unwrap().kind {
+        EventKind::Html { block: true, .. } => indentation(first) > 0,
+        EventKind::Start(Tag::List { start, .. }) if levels > 0 => {
+            // The marker, and the one column after it where its content starts.
+            let content = start.map_or(1, |start| {
+                start
+                    .checked_ilog10()
+                    .map_or(1, |digits| digits as usize + 1)
+                    + 1
+            }) + 1;
+            blocks
+                .next()
+                .is_some_and(|next| indentation(next) >= content)
+                && flow_children(document, first).next().is_some_and(|inner| {
+                    let empty = flow_children(document, inner).next().is_none();
+                    (!empty || in_tight_list(document, item))
+                        && starts_blank_within(document, inner, levels - 1)
+                })
         }
         _ => false,
     }
