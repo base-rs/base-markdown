@@ -35,6 +35,7 @@
 //! let heading = document.headings(&HeadingOptions::default())[0].node;
 //! let text = document.children(heading).next().unwrap();
 //! document.set_text(text, "Introduction updated").unwrap();
+//! document.normalize();
 //! assert!(to_markdown(&document).unwrap().starts_with("# Introduction updated"));
 //! ```
 //!

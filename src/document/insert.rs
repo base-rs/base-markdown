@@ -274,6 +274,7 @@ impl<S: AsRef<str>> Document<S> {
     /// document
     ///     .insert_from(document.root(), Some(last), &other, other.children(other.root()), &options)
     ///     .unwrap();
+    /// document.normalize();
     /// assert_eq!(
     ///     to_markdown(&document).unwrap(),
     ///     "# Guide\n\n## Install\n\nRun it.[^1]\n\n### Upgrade\n\nRun it again.[^1-2]\n\n\

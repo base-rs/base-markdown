@@ -75,12 +75,12 @@ pub fn normalize_markdown_with_options(
 /// Output is written for the options the document records, [`Document::parse_options`].
 /// For example, the writer escapes a table delimiter row in text only when
 /// [`crate::ParseOptions::table`] is enabled. Reading with other options may give a
-/// different document. If no spelling reads back under the recorded options, the
-/// writer returns an error.
+/// different document. Where the writer finds no spelling that reads back under the
+/// recorded options, it returns an error.
 ///
 /// The output uses LF line endings. The parser stores every source line ending as LF in node values, so a CR in a value is a character: it is written as `&#xD;` where character references are decoded, such as in text and titles, and as it is in code, HTML and frontmatter, where a parsed value never has one.
 ///
-/// Call [`Document::normalize`] on a parsed or edited tree first: a normalized tree serializes correctly and stably, and other trees are written without panicking, but possibly incorrectly or unstably, as [the contract](crate::contract), section 5, states.
+/// Call [`Document::normalize`] on a tree first, a parsed one too: a normalized tree serializes correctly and stably, or is refused (`unwritable-node`), and writing any other tree is best effort, whose output may read back as a different tree, as [the contract](crate::contract), section 5, states.
 ///
 /// # Errors
 /// Returns invalid formatting options, unsupported syntax metadata, content nested too deeply, a list item number that is too long, or a node that has no spelling under the document's options. Serializing recurses once per level of nesting, so content nested more than 128 levels below the serialized node is an error rather than a stack overflow. Every block and inline node counts one level, including those in an image's text. CommonMark limits an ordered list marker to 9 digits, so an item whose number would have more, which would read back as text, is an error with the rule id `list-number-too-long`. An item's number is its list's start plus, when [`Options::increment_list_marker`] is on, its position among the list's items, so with it off only the start must fit. A node that no Markdown reads back as under [`Document::parse_options`] is an error with the rule id `unwritable-node`, whose span is the first such node's and whose reason names it by its `Debug` form, `NodeId(n)`, where `n` counts from 1 as in its serialized form, as [the contract](crate::contract), section 3.3, lists. For example, a heading ending in a hard break has no spelling because the parser drops that break.
@@ -90,7 +90,7 @@ pub fn to_markdown<S: AsRef<str>>(document: &Document<S>) -> Result<String, Mess
 
 /// Serialize an arena document with formatting options.
 ///
-/// Call [`Document::normalize`] on a parsed or edited tree first: a normalized tree serializes correctly and stably, and other trees are written without panicking, but possibly incorrectly or unstably, as [the contract](crate::contract), section 5, states.
+/// Call [`Document::normalize`] on a tree first, a parsed one too: a normalized tree serializes correctly and stably, or is refused (`unwritable-node`), and writing any other tree is best effort, whose output may read back as a different tree, as [the contract](crate::contract), section 5, states.
 ///
 /// # Errors
 /// Returns invalid formatting options, unsupported syntax metadata, content nested more than 128 levels deep, list item numbers of more than 9 digits, or a node without a spelling under the document's options (`unwritable-node`), as for [`to_markdown`].
@@ -107,7 +107,7 @@ pub fn to_markdown_with_options<S: AsRef<str>>(
 ///
 /// A phrasing subtree is written as [`to_markdown`] writes the inline document that holds only it, without the line ending that [`to_markdown`] ends the output with, so it is escaped as a paragraph's content and reads back on its own as that node in a paragraph: text `a ` is written `a&#x20;`, as a paragraph would drop its space. A reference or footnote call reads back so only beside its definition, a soft break, which no paragraph starts or ends with, reads back as text that holds its line ending, and inline HTML that a line holds alone, which starts an HTML block, does not read back, as [the contract](crate::contract), section 3.3, states. A hard break, which no paragraph ends with, and inline code without a value have no spelling on their own, and return `unwritable-node`. So does a definition whose label starts with `^` and would read as a footnote definition's, which is written only as a continuation line of the definition before it. A table cell is written as its content is in a table.
 ///
-/// Call [`Document::normalize`] on a parsed or edited tree first: a normalized tree serializes correctly and stably, and other trees are written without panicking, but possibly incorrectly or unstably, as [the contract](crate::contract), section 5, states.
+/// Call [`Document::normalize`] on a tree first, a parsed one too: a normalized tree serializes correctly and stably, or is refused (`unwritable-node`), and writing any other tree is best effort, whose output may read back as a different tree, as [the contract](crate::contract), section 5, states.
 ///
 /// # Errors
 /// Returns an invalid node index, invalid formatting options, unsupported syntax metadata, content nested more than 128 levels below `node`, list item numbers of more than 9 digits, or a node without a spelling under the document's options (`unwritable-node`), as for [`to_markdown`]. An item serialized on its own is numbered by its position in its list.
