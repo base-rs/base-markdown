@@ -894,6 +894,22 @@ impl<'a> State<'a> {
                     .and_then(|&first| document.node(first).unwrap().parent())
                     .is_some_and(|parent| self.is_task_paragraph(document, parent));
                 if let Some(&first) = children.first().filter(|_| !task) {
+                    // Link text can hold the `]:` that makes the block start with a definition,
+                    // or a footnote definition, which no escape keeps from it in code or inline
+                    // HTML, as in ``[`]:x`](u)``, a `]` in text being escaped already, so the
+                    // link has no spelling there (#493).
+                    if matches!(
+                        document.node(first).unwrap().kind,
+                        EventKind::Start(Tag::Link(_))
+                    ) && self.output[start..].starts_with('[')
+                        && (crate::block_parser::starts_definition(&self.output[start..])
+                            || self.parse.footnote
+                                && crate::block_parser::starts_footnote_definition(
+                                    &self.output.as_bytes()[start..],
+                                ))
+                    {
+                        self.no_spelling_of(first);
+                    }
                     if joined_definition.is_some() && self.starts_html_block(start) {
                         // Indented, the line continues the definition's paragraph (#193).
                         self.splice(start..start, "    ");
