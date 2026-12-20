@@ -84,7 +84,7 @@ fn construction_pulls_only_its_budget_and_detaches_edits() {
         .first_child()
         .unwrap();
     let text = document.node(paragraph).unwrap().first_child().unwrap();
-    let value = format!("{}edited ", document.text_content(text));
+    let value = format!("{}edited ", document.resolve().text_content(text));
     document.set_text(text, value).unwrap();
     assert_eq!(document.source(), "one **two** three");
     let mut output = String::new();
@@ -306,7 +306,7 @@ fn edits_and_consumers_validate_the_same_contract() {
     document
         .set_kind(text, EventKind::Text(Text::Literal("new")))
         .unwrap();
-    let value = format!("{}!", document.text_content(text));
+    let value = format!("{}!", document.resolve().text_content(text));
     document.set_text(text, value).unwrap();
     let mut output = String::new();
     render_events(

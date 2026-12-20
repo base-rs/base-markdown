@@ -99,10 +99,11 @@ pub fn to_markdown_with_options<S: AsRef<str>>(
     document: &Document<S>,
     options: &Options,
 ) -> Result<String, Message> {
-    to_markdown_node(document, document.root(), options)
+    write_node(document, document.root(), options, false, None).map(|(output, _)| output)
 }
 
-/// Serialize a document subtree with formatting options.
+/// Serialize a document subtree with formatting options, its references bound as `resolution`,
+/// the [`Document::resolve`] of its document, binds them.
 ///
 /// The output always uses LF line endings. Non-empty block subtrees end with a line ending; inline (phrasing) subtrees, such as text, emphasis, or a link, are returned without an added line ending.
 ///
@@ -113,11 +114,13 @@ pub fn to_markdown_with_options<S: AsRef<str>>(
 /// # Errors
 /// Returns an invalid node index, invalid formatting options, unsupported syntax metadata, content nested more than 128 levels below `node`, or a node without a spelling under the document's options (`unwritable-node`), as for [`to_markdown`]. An item serialized on its own is numbered by its position in its list, as in it, so one that incrementing would number past 9 digits is numbered 999999999.
 pub fn to_markdown_node<S: AsRef<str>>(
-    document: &Document<S>,
+    resolution: &crate::Resolution<'_, S>,
     node: NodeId,
     options: &Options,
 ) -> Result<String, Message> {
-    write_node(document, node, options, false).map(|(output, _)| output)
+    let document = resolution.document();
+    let lookup = document.node(node).map(|_| resolution.lookup(node));
+    write_node(document, node, options, false, lookup).map(|(output, _)| output)
 }
 
 /// Whether writing `node` of `document`, as [`to_markdown_node`] does, writes each run of
@@ -135,16 +138,18 @@ pub fn runs_as_planned<S: AsRef<str>>(
     node: NodeId,
     options: &Options,
 ) -> Result<bool, Message> {
-    write_node(document, node, options, true).map(|(_, planned)| planned)
+    write_node(document, node, options, true, None).map(|(_, planned)| planned)
 }
 
 /// Write `node` of `document`, and whether its runs of attention are the ones their plans chose,
-/// where they are checked (`check`).
-fn write_node<S: AsRef<str>>(
-    document: &Document<S>,
+/// where they are checked (`check`), looking its references up with `tree`, the lookup of the
+/// tree that holds it, or, where none is given, one made on first use.
+pub(crate) fn write_node<'a, S: AsRef<str>>(
+    document: &'a Document<S>,
     node: NodeId,
-    options: &Options,
+    options: &'a Options,
     check: bool,
+    tree: Option<crate::bindings::Lookup<'a>>,
 ) -> Result<(String, bool), Message> {
     if document.node(node).is_none() {
         return Err(state::invalid_node());
@@ -154,6 +159,7 @@ fn write_node<S: AsRef<str>>(
     let mut state = State::new(options);
     state.parse = document.parse_options().clone();
     state.serialization_root = Some(node);
+    state.tree = tree;
     state.runs_planned = check.then_some(true);
     // A table cell written on its own is written as in a table, between nothing, as a row writes
     // it, so its content is escaped as there, the whitespace at its edges with it, and the runs

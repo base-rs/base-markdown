@@ -370,7 +370,7 @@ fn association(label: Option<&str>, identifier: &str) -> EventText<'static> {
             return escaped.as_str().to_owned();
         }
         let document = Document::parse(captures[0].to_owned(), &ParseOptions::default()).unwrap();
-        document.text_content(document.root())
+        document.resolve().text_content(document.root())
     });
     value(&escape_label(&decoded))
 }
@@ -638,7 +638,7 @@ pub fn to_markdown_node<S: AsRef<str>>(
     node: NodeId,
     options: &base_markdown::MarkdownOptions,
 ) -> Result<String, base_markdown::message::Message> {
-    let written = base_markdown::to_markdown_node(document, node, options);
+    let written = base_markdown::to_markdown_node(&document.resolve(), node, options);
     assert_runs_as_planned(document, node, options);
     written
 }
@@ -658,7 +658,7 @@ impl MarkdownFixture for Node {
         // it holds a reference that no definition binds: these fixtures, from mdast, write one as
         // a reference, which reads back as text, and normalizing would make it that text first.
         let mut document = self.document();
-        let bindings = document.bindings();
+        let bindings = document.resolve();
         let unbound = document.descendants(document.root()).any(|id| {
             matches!(&document.node(id).unwrap().kind,
                 EventKind::Start(Tag::Link(target) | Tag::Image(target))
@@ -960,4 +960,44 @@ pub fn set_reference<S: AsRef<str>>(
         ref kind => panic!("not a link or image: {:?}", kind),
     };
     document.set_kind(id, EventKind::Start(kind))
+}
+
+/// Replace the children of a node with what Markdown reads as there, as pasting over them
+/// would: the old children are detached first, as they are left, so that the fragment that
+/// [`base_markdown::Resolution::parse_children`] reads is read against the document without
+/// them, and it is copied in with [`Document::insert_from`]. Nothing changes when the fragment
+/// is refused, as reading it before detaching them refuses what reading it after would: a parent
+/// of blocks is refused only for its kind, and a parent of phrasing, which is refused for the
+/// fragment's shape too, holds no definition, so detaching its children changes nothing that
+/// the fragment reads against.
+pub trait ReplaceChildren {
+    fn replace_children(
+        &mut self,
+        parent: NodeId,
+        markdown: &str,
+    ) -> Result<(), base_markdown::stream::StreamError>;
+}
+
+impl<S: AsRef<str>> ReplaceChildren for Document<S> {
+    fn replace_children(
+        &mut self,
+        parent: NodeId,
+        markdown: &str,
+    ) -> Result<(), base_markdown::stream::StreamError> {
+        self.resolve().parse_children(parent, markdown)?;
+        self.extract_children(parent)?;
+        let fragment = self
+            .resolve()
+            .parse_children(parent, markdown)
+            .expect("a fragment read once is read again without the old children");
+        let children: Vec<NodeId> = fragment.children(fragment.root()).collect();
+        self.insert_from(
+            parent,
+            None,
+            &fragment,
+            children,
+            &base_markdown::InsertOptions::default(),
+        )
+        .map(|_| ())
+    }
 }

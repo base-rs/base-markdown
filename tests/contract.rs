@@ -4,6 +4,7 @@
 //! The clauses of `context/normalize-serialize.md`, the `base_markdown::contract` module, one or more tests each, named `clause_<section>_<clause>_…`. The known gaps of section 8 have ignored repros, named after their issue, with the issue in the reason.
 
 mod support;
+use support::fixture::ReplaceChildren;
 // The sweep sizes, compiled only into the tests that size sweeps, which `cargo bake test:fuzz` finds
 // by it and runs at their full size.
 #[path = "support/sweep.rs"]
@@ -12,8 +13,8 @@ mod sweep;
 use base_markdown::{
     normalize_markdown, render_events,
     stream::{Event, EventKind, Reference, StreamError, Tag, TagKind, Target, Text},
-    to_html_with_options, to_markdown, CompileOptions, Document, FootnotePolicy, InsertOptions,
-    LineWrapping, MarkdownOptions, NodeId, NodeSyntax, Options, ParseOptions, ReferenceKind,
+    to_html_with_options, to_markdown, CompileOptions, Document, InsertOptions, LineWrapping,
+    MarkdownOptions, NodeId, NodeSyntax, Options, ParseOptions, ReferenceKind,
 };
 use regex::Regex;
 use std::sync::LazyLock;
@@ -124,13 +125,9 @@ fn normalized(source: &str) -> Document<&str> {
     document
 }
 
-/// Everything about a document, IDs, values, the index and whether it is settled, for comparing before and after.
+/// Everything about a document, its IDs and values, for comparing before and after.
 fn snapshot<S: AsRef<str> + core::fmt::Debug>(document: &Document<S>) -> String {
     format!("{:?}", document)
-}
-
-fn settled<S: AsRef<str> + core::fmt::Debug>(document: &Document<S>) -> bool {
-    snapshot(document).contains("settled: true")
 }
 
 fn first<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> NodeId {
@@ -222,6 +219,7 @@ fn clause_1_1_detached_trees_render_write_and_attach_again() {
     assert!(document.node(second).unwrap().parent().is_none());
     let mut fragment = String::new();
     document
+        .resolve()
         .render_node(second, &CompileOptions::default(), &mut fragment)
         .unwrap();
     assert_eq!(fragment, "<p><em>b</em></p>");
@@ -245,14 +243,14 @@ fn clause_1_1_detached_trees_bind_their_own_definitions() {
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    assert_eq!(document.destination(link).unwrap().0, "/inner");
+    assert_eq!(document.resolve().destination(link).unwrap().0, "/inner");
     document.detach(quote).unwrap();
-    assert_eq!(document.destination(link).unwrap().0, "/inner");
+    assert_eq!(document.resolve().destination(link).unwrap().0, "/inner");
     let outer = parse("[a]\n\n[a]: /outer\n");
     let link = find(&outer, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    assert_eq!(outer.destination(link).unwrap().0, "/outer");
+    assert_eq!(outer.resolve().destination(link).unwrap().0, "/outer");
 }
 
 #[test]
@@ -1115,7 +1113,7 @@ fn clause_1_4_values_are_source_ranges_with_lf_line_endings() {
     let source = "```\r\na\r\n```\r\n\r\nb\r\nc\r\n";
     let mut document = parse(source);
     let text_id = find(&document, |kind| matches!(kind, EventKind::Text(_)));
-    let value = format!("{}!", document.text_content(text_id));
+    let value = format!("{}!", document.resolve().text_content(text_id));
     document.set_text(text_id, value).unwrap();
     assert_eq!(document.source(), source, "the source stays immutable");
     let output = to_markdown(&document).unwrap();
@@ -1331,12 +1329,12 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
     // A fragment is read into the heading as a paragraph's phrasing, its breaks with it.
     for (parent, fragment) in [(heading, "a\nb"), (emphasis, "a\\\nb")] {
         let mut edited = document.clone();
-        edited.parse_children(parent, fragment).unwrap();
+        edited.replace_children(parent, fragment).unwrap();
         round_trip::assert_refused_and_rendered(&edited);
     }
     let mut document = document;
-    document.parse_children(setext, "a\\\nb").unwrap();
-    document.parse_children(heading, "a *b*").unwrap();
+    document.replace_children(setext, "a\\\nb").unwrap();
+    document.replace_children(heading, "a *b*").unwrap();
     document
         .set_parse_options(ParseOptions::commonmark())
         .unwrap();
@@ -1353,7 +1351,6 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
         let root = document.root();
         let options = InsertOptions {
             heading_shift: shift,
-            ..InsertOptions::default()
         };
         document
             .insert_from(root, None, source, source.children(source.root()), &options)
@@ -1364,17 +1361,19 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
     assert_rejected(&mut document, StreamError::InvalidValue, |document| {
         insert(document, &source, 0)
     });
-    // A call that nothing binds is text.
+    // A call is copied as it is, bound or not, which these options do not read.
     let mut source = Document::parse("a [^1]\n\n[^1]: b\n", &gfm).unwrap();
     let definition = find(&source, |kind| {
         matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
     });
     source.detach(definition).unwrap();
-    insert(&mut document, &source, 0).unwrap();
-    // A bound reference becomes a resource under every preset.
+    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+        insert(document, &source, 0)
+    });
+    // A reference is copied as a name, which every preset reads.
     let source = Document::parse("[a]\n\n[a]: /u\n", &gfm).unwrap();
     let mut other = Document::parse("a\n", &commonmark).unwrap();
-    // One that nothing binds becomes text.
+    // So is one that nothing binds.
     let mut unbound = source.clone();
     let definition = find(&unbound, |kind| {
         matches!(kind, EventKind::Definition { .. })
@@ -1415,7 +1414,7 @@ fn clause_2_1_references_store_names_and_follow_edits() {
     document
         .set_kind(definition_id, definition("a", "/2"))
         .unwrap();
-    assert_eq!(document.destination(link).unwrap().0, "/2");
+    assert_eq!(document.resolve().destination(link).unwrap().0, "/2");
     assert_eq!(html(&document), "<p><a href=\"/2\">a</a></p>\n");
 }
 
@@ -1425,7 +1424,7 @@ fn clause_2_2_the_first_definition_binds() {
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    assert_eq!(document.destination(link).unwrap().0, "/1");
+    assert_eq!(document.resolve().destination(link).unwrap().0, "/1");
 }
 
 #[test]
@@ -1468,218 +1467,105 @@ fn copies<S: AsRef<str> + Clone>(document: &Document<S>) -> usize {
     all(document, is_definition).len() - all(&normalized, is_definition).len()
 }
 
+// The destination that the first link of `document`'s tree under `root` leads to.
+fn first_link_destination(document: &Document<&str>, root: NodeId) -> Option<String> {
+    let link = document.descendants(root).find(|&id| {
+        matches!(
+            document.node(id).unwrap().kind,
+            EventKind::Start(Tag::Link(_))
+        )
+    })?;
+    let resolution = document.resolve();
+    resolution
+        .destination(link)
+        .map(|(destination, _)| destination.to_owned())
+}
+
 #[test]
-fn clause_2_4_no_edit_adds_a_copy_to_the_attached_document() {
-    let mut document = parse(
-        "[a]: /1\n\n[b]: /3\n\n[^n]: one\n\n[^m]: two\n\nx [^n] [^m]\n\n> q\n\n- [z]: /1\n\n  [z]: /2\n",
-    );
+fn clause_2_4_edits_add_definitions_freely() {
+    for detached in [false, true] {
+        let mut document = parse("> [a]: /1\n>\n> [^n]: one\n>\n> x [a] [^n]\n>\n> > q\n");
+        let root = document.root();
+        let tree = first(&document, root);
+        if detached {
+            document.detach(tree).unwrap();
+        }
+        let quote = document
+            .descendants(tree)
+            .skip(1)
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::BlockQuote)
+                )
+            })
+            .unwrap();
+        // Each edit adds a definition of a label the tree defines, after the binding: a copy.
+        document.append_child(tree, definition("A", "/2")).unwrap();
+        document.append_child(quote, note("N", "n")).unwrap();
+        let other = document.append_child(quote, definition("C", "/3")).unwrap();
+        document.set_kind(other, definition("A", "/3")).unwrap();
+        document
+            .replace_children(quote, "[a]: /4\n\n[a]: /5\n")
+            .unwrap();
+        let source = parse("s [r][a] [^n]\n\n[a]: /9\n\n[^n]: other\n");
+        let last = document.children(tree).last();
+        document
+            .insert_from(
+                tree,
+                last,
+                &source,
+                source.children(source.root()),
+                &InsertOptions::default(),
+            )
+            .unwrap();
+        // The first in document order still binds, and the copies render nothing.
+        assert_eq!(
+            first_link_destination(&document, tree).as_deref(),
+            Some("/1")
+        );
+        let mut html = String::new();
+        document
+            .resolve()
+            .render_node(tree, &CompileOptions::default(), &mut html)
+            .unwrap();
+        assert!(html.contains("one") && !html.contains("other"), "{}", html);
+        assert!(copies(&document) == 0, "normalizing keeps every copy (2.3)");
+    }
+}
+
+#[test]
+fn clause_2_4_a_moved_definition_binds_where_it_lands() {
+    let mut document = parse("[a]: /1\n\n> q\n\n[a]: /2\n\n[a]\n");
     let root = document.root();
     let quote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
     let definitions = all(&document, is_definition);
-    // append_child, of a definition and of a footnote definition.
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.append_child(root, definition("A", "/2"))
-    });
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.append_child(quote, note("N", "n"))
-    });
-    // set_kind, giving a definition a label that another has.
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.set_kind(definitions[1], definition("A", "/3"))
-    });
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.set_kind(definitions[3], note("N", "n"))
-    });
-    // parse_children, of a label defined outside the replaced children, or defined twice.
-    for fragment in [
-        "[a]: /2\n",
-        "[^n]: two\n",
-        "[c]: /1\n\n[c]: /2\n",
-        "[^c]: 1\n\n[^c]: 2\n",
-    ] {
-        assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-            document.parse_children(quote, fragment)
-        });
-    }
-    // attach, of a detached tree that defines what the document defines, or holds a copy, which
-    // a subtree that held one detaches as.
-    for fragment in ["[a]: /2\n", "[^n]: two\n"] {
-        let tree = document
-            .append_child(root, EventKind::Start(Tag::BlockQuote))
-            .unwrap();
-        document.detach(tree).unwrap();
-        document.parse_children(tree, fragment).unwrap();
-        assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-            document.attach(root, tree, None)
-        });
-    }
-    let list = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::List { .. }))
-    });
-    document.detach(list).unwrap();
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.attach(root, list, None)
-    });
-    // insert_from and replace_heading_section copy no link reference definition, and relabel a
-    // footnote definition or, under Reject, reject it.
-    let source = parse("s [r][a] [^n]\n\n[a]: /9\n\n[^n]: other\n");
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.insert_from(
-            root,
-            None,
-            &source,
-            source.children(source.root()),
-            &InsertOptions {
-                footnotes: FootnotePolicy::Reject,
-                ..InsertOptions::default()
-            },
-        )
-    });
-    document
-        .insert_from(
-            root,
-            None,
-            &source,
-            source.children(source.root()),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    assert_eq!(copies(&document), 0);
-    let mut sectioned = parse("[a]: /1\n\nx [^n]\n\n[^n]: one\n\n# h\n\ny\n");
-    let root = sectioned.root();
-    let heading = sectioned
-        .children(root)
-        .position(|id| {
-            matches!(
-                sectioned.node(id).unwrap().kind,
-                EventKind::Start(Tag::Heading(_))
-            )
-        })
-        .unwrap();
-    let replacement = parse("# r\n\n[a]: /2\n\n[^n]\n\n[^n]: three\n");
-    assert!(sectioned
-        .replace_heading_section(root, heading, &replacement, true, true)
-        .unwrap());
-    assert_eq!(copies(&sectioned), 0);
-}
-
-#[test]
-fn clause_2_4_no_edit_adds_a_copy_to_a_detached_tree() {
-    let mut document = parse("> [a]: /1\n>\n> [^n]: one\n>\n> x [^n]\n>\n> > q\n\n[b]: /2\n");
-    let root = document.root();
-    let tree = first(&document, root);
-    document.detach(tree).unwrap();
-    let quote = document
-        .descendants(tree)
-        .skip(1)
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::BlockQuote)
-            )
-        })
-        .unwrap();
-    let definitions: Vec<NodeId> = document
-        .descendants(tree)
-        .filter(|&id| is_definition(&document.node(id).unwrap().kind))
-        .collect();
-    // append_child, set_kind and parse_children, as into the attached document.
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.append_child(tree, definition("A", "/2"))
-    });
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.append_child(quote, note("N", "n"))
-    });
-    let other = document.append_child(quote, definition("C", "/3")).unwrap();
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.set_kind(other, definition("A", "/3"))
-    });
-    for fragment in ["[a]: /2\n", "[^n]: two\n", "[c]: /1\n\n[c]: /2\n"] {
-        assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-            document.parse_children(quote, fragment)
-        });
-    }
-    // attach, from another tree, of what the tree defines, which the attached document's own
-    // definition of a label does not stop.
-    let b = find(&document, is_definition);
-    let one = document.append_child(root, definition("A", "/4")).unwrap();
-    document.detach(one).unwrap();
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.attach(quote, one, None)
-    });
-    document.attach(quote, b, None).unwrap();
-    assert_eq!(document.destination(definitions[0]), None);
-    // A tree that a subtree holding a copy was detached as keeps the copy, which binds nothing,
-    // and its binding cannot move within it, as for the attached document.
-    let mut document = parse("> [a]: /1\n>\n> > q\n>\n> [a]: /2\n>\n> [a]\n");
-    let tree = first(&document, document.root());
-    document.detach(tree).unwrap();
-    let inner = document
-        .descendants(tree)
-        .skip(1)
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::BlockQuote)
-            )
-        })
-        .unwrap();
-    let binding = document
-        .descendants(tree)
-        .find(|&id| is_definition(&document.node(id).unwrap().kind))
-        .unwrap();
-    let link = document
-        .descendants(tree)
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::Link(_))
-            )
-        })
-        .unwrap();
-    assert_eq!(document.destination(link).unwrap().0, "/1");
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.attach(inner, binding, None)
-    });
-    // Detached on its own, it unbinds, and the copy binds.
-    document.detach(binding).unwrap();
-    assert_eq!(document.destination(link).unwrap().0, "/2");
-}
-
-#[test]
-fn clause_2_4_a_detached_copy_cannot_be_attached() {
-    let mut document = parse("[a]: /1\n\n[a]: /2\n");
-    let root = document.root();
-    let copy = all(&document, is_definition)[1];
-    document.detach(copy).unwrap();
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.attach(root, copy, None)
-    });
-    // The only definition of a label can be detached and attached again.
-    let mut document = parse("[a]: /1\n\nx\n");
-    let root = document.root();
-    let only = find(&document, is_definition);
-    document.detach(only).unwrap();
-    document.attach(root, only, None).unwrap();
-}
-
-#[test]
-fn clause_2_4_a_definition_whose_label_has_a_copy_cannot_move() {
-    let mut document = parse("[a]: /1\n\n> q\n\n[a]: /2\n");
-    let quote = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
-    let binding = find(&document, is_definition);
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.attach(quote, binding, None)
-    });
-    // Normalizing keeps the copy, so only detaching it frees the move.
-    document.normalize();
-    let copy = all(&document, is_definition)[1];
-    document.detach(copy).unwrap();
-    document.attach(quote, binding, None).unwrap();
+    // Moved into the block quote after it, the binding still comes first.
+    document.attach(quote, definitions[0], None).unwrap();
+    assert_eq!(
+        first_link_destination(&document, root).as_deref(),
+        Some("/1")
+    );
+    // Moved before it, the copy binds.
+    let first_child = document.children(root).next();
+    document.attach(root, definitions[1], first_child).unwrap();
+    assert_eq!(
+        first_link_destination(&document, root).as_deref(),
+        Some("/2")
+    );
+    // Detached, a definition binds in its own tree, and attached again, where it lands.
+    document.detach(definitions[1]).unwrap();
+    assert_eq!(
+        first_link_destination(&document, root).as_deref(),
+        Some("/1")
+    );
+    document.attach(root, definitions[1], None).unwrap();
+    assert_eq!(
+        first_link_destination(&document, root).as_deref(),
+        Some("/1")
+    );
 }
 
 #[test]
@@ -1823,7 +1709,7 @@ fn random_edit(document: &mut Document<&str>, random: &mut Random) {
         3 => document.set_kind(id, text("b")),
         4 => document.extract_children(id).map(|_| ()),
         _ => document
-            .parse_children(id, fragments[random.below(fragments.len())])
+            .replace_children(id, fragments[random.below(fragments.len())])
             .map(|_| ()),
     };
 }
@@ -2590,6 +2476,7 @@ fn clause_3_3_a_link_image_or_cell_written_alone_escapes_its_content() {
     let content = |document: &Document<&str>, id: NodeId| {
         let mut output = String::new();
         document
+            .resolve()
             .render_node(id, &CompileOptions::default(), &mut output)
             .unwrap();
         let output = output.trim_end();
@@ -2725,6 +2612,7 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
         let paragraph = find(&read, is_paragraph);
         let mut node = String::new();
         document
+            .resolve()
             .render_node(id, &CompileOptions::default(), &mut node)
             .unwrap();
         assert_eq!(
@@ -3166,7 +3054,7 @@ fn parsed_into(context: &'static str, fragment: &str) -> (Document<&'static str>
         .into_iter()
         .find(|&item| is_paragraph(&document.node(first(&document, item)).unwrap().kind))
         .unwrap();
-    document.parse_children(item, fragment).unwrap();
+    document.replace_children(item, fragment).unwrap();
     (document, item)
 }
 
@@ -3409,7 +3297,7 @@ fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
         for options in [blank_line_html_blocks(), ParseOptions::default()] {
             let mut document = Document::parse("- p\n- q\n", &options).unwrap();
             let item = find(&document, is_item);
-            document.parse_children(item, fragment).unwrap();
+            document.replace_children(item, fragment).unwrap();
             let mut normalized = document.clone();
             normalized.normalize();
             let loose = html(&with_lists_of(&document, &normalized));
@@ -3510,111 +3398,6 @@ fn clause_3_6_other_ids_stay_valid() {
 }
 
 // 4. Settled.
-
-#[test]
-fn clause_4_1_settled_is_not_normalized() {
-    let mut document = parse("a\\*b\n");
-    assert!(settled(&document));
-    assert!(!document.is_normalized());
-    let root = document.root();
-    document.append_child(root, paragraph()).unwrap();
-    assert!(!settled(&document));
-    document.normalize();
-    assert!(settled(&document));
-    assert!(document.is_normalized());
-}
-
-#[test]
-fn clause_4_2_what_keeps_and_clears_settled() {
-    let source = parse("Para[^n]\n\n[^n]: note\n");
-    let fresh = || parse("a\n\n- b\n");
-    // Kept: insert_from, failed edits, set_text, set_syntax and cloning.
-    let mut document = fresh();
-    let root = document.root();
-    document
-        .insert_from(
-            root,
-            None,
-            &source,
-            source.children(source.root()),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    assert!(settled(&document));
-    // Selecting a child that is not a heading replaces nothing.
-    let unchanged = fresh();
-    assert!(!document
-        .replace_heading_section(root, 0, &unchanged, true, false)
-        .unwrap());
-    assert!(settled(&document));
-    let _ = document.append_child(root, text("x"));
-    assert!(settled(&document));
-    let text_id = find(&document, |kind| matches!(kind, EventKind::Text(_)));
-    let value = format!("{}!", document.text_content(text_id));
-    document.set_text(text_id, value).unwrap();
-    assert!(settled(&document));
-    // An item has no syntax, so setting it is refused, and a refused edit keeps it settled.
-    let item = find(&document, is_item);
-    assert!(document.set_syntax(item, None).is_err());
-    assert!(settled(&document));
-    assert!(settled(&document.clone()));
-    // Cleared by every other successful edit.
-    type Edit = fn(&mut Document<&'static str>);
-    let edits: [(&str, Edit); 7] = [
-        ("set_kind", |document| {
-            let id = find(document, |kind| matches!(kind, EventKind::Text(_)));
-            document.set_kind(id, text("z")).unwrap();
-        }),
-        ("append_child", |document| {
-            let root = document.root();
-            document.append_child(root, paragraph()).unwrap();
-        }),
-        ("detach", |document| {
-            let id = find(document, is_paragraph);
-            document.detach(id).unwrap();
-        }),
-        ("attach", |document| {
-            let id = find(document, is_paragraph);
-            document.detach(id).unwrap();
-            document.normalize();
-            let root = document.root();
-            document.attach(root, id, None).unwrap();
-        }),
-        ("extract_children", |document| {
-            let root = document.root();
-            document.extract_children(root).unwrap();
-        }),
-        ("parse_children", |document| {
-            let root = document.root();
-            document.parse_children(root, "x").unwrap();
-        }),
-        ("replace_heading_section", |document| {
-            let root = document.root();
-            document.parse_children(root, "# h\n\nx\n").unwrap();
-            document.normalize();
-            let replacement = Document::parse("y\n", &ParseOptions::default()).unwrap();
-            assert!(document
-                .replace_heading_section(root, 0, &replacement, false, true)
-                .unwrap());
-        }),
-    ];
-    for (name, edit) in edits {
-        let mut document = Document::parse("a\n\n- b\n", &ParseOptions::default()).unwrap();
-        edit(&mut document);
-        assert!(!settled(&document), "{}", name);
-    }
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn clause_4_2_a_deserialized_document_is_not_settled() {
-    let document = parse("a\n");
-    let json = serde_json::to_string(&document).unwrap();
-    let loaded: Document = serde_json::from_str(&json).unwrap();
-    assert!(!settled(&loaded));
-}
-
-// 5. Output.
 
 #[test]
 fn clause_5_1_output_is_lf_terminated_and_deterministic() {
@@ -3778,6 +3561,7 @@ fn clause_5_4_trees_that_break_an_ancestor_rule_render() {
         .unwrap();
     let mut alone = String::new();
     document
+        .resolve()
         .render_node(emphasis, &CompileOptions::default(), &mut alone)
         .unwrap();
     assert!(
@@ -3849,6 +3633,7 @@ fn clause_5_4_render_node_renders_a_fragment_with_the_documents_bindings() {
     let document = parse("[a]\n\n[a]: /u\n");
     let mut output = String::new();
     document
+        .resolve()
         .render_node(
             first(&document, document.root()),
             &CompileOptions::default(),
@@ -3895,7 +3680,7 @@ fn clause_6_1_failed_edits_change_nothing() {
         document.detach(root)
     });
     assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.parse_children(paragraph_id, "# x")
+        document.replace_children(paragraph_id, "# x")
     });
     assert_rejected(&mut document, StreamError::InvalidValue, |document| {
         document.insert_from(
@@ -3903,10 +3688,7 @@ fn clause_6_1_failed_edits_change_nothing() {
             None,
             &source,
             source.children(source.root()),
-            &InsertOptions {
-                heading_shift: 6,
-                ..InsertOptions::default()
-            },
+            &InsertOptions { heading_shift: 6 },
         )
     });
     assert_rejected(&mut document, StreamError::InvalidRange, |document| {
@@ -3927,7 +3709,6 @@ fn clause_6_2_error_kinds() {
     let quote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
-    let binding = find(&document, is_definition);
     let loose = document.append_child(root, paragraph()).unwrap();
     document.detach(loose).unwrap();
     let larger_source = "a\n\n".repeat(100);
@@ -3935,8 +3716,6 @@ fn clause_6_2_error_kinds() {
     let outside = larger.descendants(larger.root()).last().unwrap();
     let source = parse("s[^n]\n\n[^n]: other\n\n# t\n");
     let nodes: Vec<NodeId> = source.children(source.root()).collect();
-    let mut with_note = parse("x[^n]\n\n[^n]: mine\n");
-    let note_root = with_note.root();
     let far = Text::Source(0..10_000);
 
     // InvalidRange: an ID that is not in the arena, as a node or a parent.
@@ -3953,7 +3732,7 @@ fn clause_6_2_error_kinds() {
         |document, id, _| document.extract_children(id).map(|_| ()),
         |document, id, _| document.set_text(id, "x"),
         |document, id, _| document.set_syntax(id, None),
-        |document, id, _| document.parse_children(id, "x").map(|_| ()),
+        |document, id, _| document.replace_children(id, "x").map(|_| ()),
         |document, id, source| {
             document
                 .insert_from(
@@ -4014,19 +3793,22 @@ fn clause_6_2_error_kinds() {
     assert_rejected(&mut document, StreamError::InvalidRange, |document| {
         document.insert_from(root, None, &source, [outside], &InsertOptions::default())
     });
-    // A node outside the source's attached document.
+    // A node of a detached tree of the source is copied as any other, as nothing of the source
+    // is resolved.
     let mut detached_source = parse("s\n\nt\n");
     let detached = all(&detached_source, is_paragraph)[1];
     detached_source.detach(detached).unwrap();
-    assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.insert_from(
-            root,
+    let mut copied = document.clone();
+    let copied_root = copied.root();
+    copied
+        .insert_from(
+            copied_root,
             None,
             &detached_source,
             [detached],
             &InsertOptions::default(),
         )
-    });
+        .unwrap();
     // set_text of a node that is not text, and syntax for an incompatible node.
     assert_rejected(&mut document, StreamError::InvalidRange, |document| {
         document.set_text(paragraph_id, "x")
@@ -4048,7 +3830,7 @@ fn clause_6_2_error_kinds() {
         document.attach(text_id, loose, None)
     });
     assert_rejected(&mut document, StreamError::Unbalanced, |document| {
-        document.parse_children(text_id, "x")
+        document.replace_children(text_id, "x")
     });
     assert_rejected(&mut document, StreamError::Unbalanced, |document| {
         document.append_child(paragraph_id, EventKind::End(TagKind::Paragraph))
@@ -4075,103 +3857,44 @@ fn clause_6_2_error_kinds() {
         document.set_kind(paragraph_id, EventKind::Start(Tag::Heading(1)))
     });
     assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.parse_children(paragraph_id, "# x")
+        document.replace_children(paragraph_id, "# x")
     });
 
-    // InvalidValue: an invalid value, a copy, a move of a definition whose label has a copy, a
-    // footnote clash under Reject, a fresh identifier too long to be one.
+    // InvalidValue: an invalid value. A copy, and a move of a binding, are accepted.
     assert_rejected(&mut document, StreamError::InvalidValue, |document| {
         document.append_child(root, EventKind::Start(Tag::Heading(7)))
     });
     assert_rejected(&mut document, StreamError::InvalidValue, |document| {
         document.append_child(root, definition("", "/x"))
     });
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.append_child(root, definition("D", "/w"))
-    });
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.attach(quote, binding, None)
-    });
-    assert_rejected(&mut with_note, StreamError::InvalidValue, |document| {
-        document.insert_from(
-            note_root,
-            None,
-            &source,
-            nodes.iter().copied(),
-            &InsertOptions {
-                footnotes: FootnotePolicy::Reject,
-                ..InsertOptions::default()
-            },
-        )
-    });
-    let long = "a".repeat(999);
-    let long_source = format!("x[^{0}]\n\n[^{0}]: n\n", long);
-    let mut long_note = parse(&long_source);
-    let long_copy = parse(&long_source);
-    let long_root = long_note.root();
-    assert_rejected(&mut long_note, StreamError::InvalidValue, |document| {
-        document.insert_from(
-            long_root,
-            None,
-            &long_copy,
-            long_copy.children(long_copy.root()),
-            &InsertOptions::default(),
-        )
-    });
 }
 
 #[test]
-fn clause_6_3_insert_from_copies_render_as_their_originals() {
+fn clause_6_3_insert_from_copies_as_pasting() {
     let source = parse("# s\n\n[l][r] x[^n]\n\n[r]: /r\n\n[^n]: note\n");
     let mut document = parse("a[^n]\n\n[^n]: mine\n");
     let root = document.root();
     let nodes: Vec<NodeId> = source.children(source.root()).collect();
-    let inserted = document
+    document
         .insert_from(
             root,
             None,
             &source,
             nodes.iter().copied(),
-            &InsertOptions {
-                heading_shift: 1,
-                ..InsertOptions::default()
-            },
+            &InsertOptions { heading_shift: 1 },
         )
         .unwrap();
-    assert_eq!(
-        inserted.footnote_definitions.len(),
-        1,
-        "the call brings its note"
-    );
+    // The copies keep their names and definitions, which come first, so they bind; `mine` is a
+    // copy now, which renders nothing.
+    let resolution = document.resolve();
+    let note = resolution.footnote_definition("N").unwrap();
+    assert_eq!(resolution.text_content(note), "note");
+    assert!(resolution.definition("r").is_some());
     document.normalize();
-    let output = to_markdown(&document).unwrap();
-    assert!(output.starts_with("## s\n"), "{}", output);
-    assert!(
-        output.contains("[l](/r)"),
-        "a reference becomes a resource: {}",
-        output
+    assert_eq!(
+        to_markdown(&document).unwrap(),
+        "## s\n\n[l][r] x[^n]\n\n[r]: /r\n\n[^n]: note\n\na[^n]\n\n[^n]: mine\n"
     );
-    assert!(
-        !output.contains("[r]:"),
-        "no definition is copied: {}",
-        output
-    );
-    assert!(output.contains("[^n-2]: note"), "relabelled: {}", output);
-    assert!(output.contains("[^n]: mine"), "{}", output);
-    let mut document = parse("a[^n]\n\n[^n]: mine\n");
-    let root = document.root();
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.insert_from(
-            root,
-            None,
-            &source,
-            nodes.iter().copied(),
-            &InsertOptions {
-                footnotes: FootnotePolicy::Reject,
-                ..InsertOptions::default()
-            },
-        )
-    });
 }
 
 #[test]
@@ -4189,7 +3912,7 @@ fn clause_6_3_same_document_moves_keep_names() {
         document.node(link).unwrap().kind,
         EventKind::Start(Tag::Link(Target::Reference(_)))
     ));
-    assert_eq!(document.destination(link).unwrap().0, "/1");
+    assert_eq!(document.resolve().destination(link).unwrap().0, "/1");
 }
 
 // 7. Costs.
@@ -4218,8 +3941,9 @@ fn clause_7_2_issue_226_detached_lookups_are_linear() {
         document.detach(quote).unwrap();
         let paragraphs: Vec<NodeId> = document.children(quote).collect();
         timed(|| {
+            let resolution = document.resolve();
             for &paragraph_id in &paragraphs {
-                document.text_content(paragraph_id);
+                resolution.text_content(paragraph_id);
             }
         })
     });

@@ -4,10 +4,9 @@
 //! A source-backed arena document and its incremental pull consumer.
 use crate::stream::{Event, EventKind, Resolved, StreamError, Target, Text};
 use crate::{
-    bindings::Bindings,
     markdown::{angle_reads_back, heading_as_setext, needs_blank_line, Spreads},
     stream::{Tag, TagKind},
-    NodeSyntax,
+    NodeSyntax, Resolution,
 };
 use alloc::{
     borrow::Cow,
@@ -18,11 +17,9 @@ use alloc::{
 use core::{num::NonZeroUsize, ops::Range};
 
 #[cfg(test)]
-mod call_tests;
-#[cfg(test)]
 mod edit_tests;
 mod insert;
-pub use insert::{FootnotePolicy, InsertOptions, Inserted};
+pub use insert::{InsertOptions, Inserted};
 
 /// A stable index into a document's contiguous node arena.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -87,9 +84,6 @@ pub struct AstBuilder {
     open: Vec<NodeId>,
     // Only the active container needs a tail. Opening a child resets it; closing that child makes the child the parent's new tail.
     last_child: Option<NodeId>,
-    // The definitions and footnote definitions built, in the order they end, which the document
-    // indexes.
-    definitions: Vec<NodeId>,
     complete: bool,
     failed: bool,
     // The options that the document is valid under, which it records.
@@ -205,11 +199,6 @@ impl AstBuilder {
                 return Err(StreamError::InvalidRange);
             }
             node.span.end = event.span.end;
-            // A footnote definition is in the order definitions end, as the renderer shows the
-            // first to end of an identifier's, which is one nested in another before it.
-            if matches!(node.kind, EventKind::Start(Tag::FootnoteDefinition { .. })) {
-                self.definitions.push(id);
-            }
             // The first child leads to the last, which is only known once the container closes.
             if let (Some(first), Some(last)) = (node.first_child, self.last_child) {
                 self.nodes[first.index()].previous = Some(last);
@@ -236,9 +225,6 @@ impl AstBuilder {
             }
         }
         self.last_child = if start { None } else { Some(id) };
-        if matches!(self.nodes[id.index()].kind, EventKind::Definition { .. }) {
-            self.definitions.push(id);
-        }
         if start {
             self.open.push(id);
         }
@@ -280,8 +266,8 @@ impl AstBuilder {
         self.build(source, false)
     }
 
-    // Finish a document from the stream of the built-in parser when `parsed` is set, which binds
-    // every name it gives.
+    // Finish a document from the stream of the built-in parser when `parsed` is set, whose values
+    // are trusted as its output.
     fn build<S: AsRef<str>>(self, source: S, parsed: bool) -> Result<Document<S>, StreamError> {
         if self.failed || !self.complete {
             return Err(StreamError::Unbalanced);
@@ -290,8 +276,6 @@ impl AstBuilder {
             source,
             nodes: self.nodes,
             syntax: BTreeMap::new(),
-            trees: crate::bindings::Trees::default(),
-            settled: false,
             options: self.options,
         };
         // Public producers can supply arbitrary offsets. Validate their contract once before
@@ -305,8 +289,6 @@ impl AstBuilder {
         let options = &document.options;
         let check_values = |node: &Node| node.kind.validate(Some(source), Some(options));
         let mut resolved = Vec::new();
-        // The references by name and footnote calls, which may be unbound.
-        let mut names = Vec::new();
         for (index, node) in document.nodes.iter().enumerate() {
             if node.span.start > node.span.end || source.get(node.span.clone()).is_none() {
                 return Err(StreamError::InvalidRange);
@@ -317,34 +299,16 @@ impl AstBuilder {
             if !parsed {
                 check_values(node)?;
             }
+            #[cfg(debug_assertions)]
+            let _ = parsed;
             if matches!(
                 node.kind,
                 EventKind::Start(Tag::Link(Target::Resolved(_)) | Tag::Image(Target::Resolved(_)))
             ) {
                 resolved.push(index);
             }
-            if matches!(
-                node.kind,
-                EventKind::Start(
-                    Tag::Link(Target::Reference(_)) | Tag::Image(Target::Reference(_))
-                ) | EventKind::FootnoteReference { .. }
-            ) {
-                names.push(index);
-            }
         }
-        // A built document is one tree, all attached, whose calls are among its names.
-        let mut tree = crate::bindings::Tree {
-            index: crate::bindings::Index::new(source, &document.nodes, &self.definitions),
-            calls: crate::bindings::Calls::default(),
-        };
-        for &index in &names {
-            tree.calls
-                .insert(&document.nodes, NodeId::new(index), source);
-        }
-        document.trees = crate::bindings::Trees::attached(document.nodes.len(), tree);
         document.store_resolved(&resolved);
-        // The parser gives a name only when a definition binds it.
-        document.settled = parsed || document.bound(&names);
         Ok(document)
     }
 
@@ -372,18 +336,6 @@ pub struct Document<S = String> {
     source: S,
     nodes: Vec<Node>,
     syntax: BTreeMap<NodeId, Option<NodeSyntax<'static>>>,
-    // Which tree each node is in, and every definition and footnote definition of each tree, by
-    // key, and every footnote call of each tree, counted by identifier, kept as the document is
-    // edited, wherever a node is added, moved, detached or changed, and made again by
-    // normalizing, so that neither a lookup nor finding whether a call names an identifier walks
-    // a tree, attached or detached.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    trees: crate::bindings::Trees,
-    // Whether every reference and footnote call, in every tree, is known to be bound: set for a
-    // built document whose references all came resolved and bound, and by normalizing, and
-    // cleared by any edit of the tree, so that normalizing an unedited document looks up none.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    settled: bool,
     // The options the document is valid under: what some parse with them could produce.
     options: crate::ParseOptions,
 }
@@ -408,7 +360,7 @@ impl<S: AsRef<str>> Document<S> {
     /// with them could produce in its place. [`Document::parse`] records the options it parses
     /// with, [`AstBuilder::with_options`] those it is given, and a document deserialized without
     /// them [`ParseOptions::default`](crate::ParseOptions::default). Edits keep the document valid
-    /// under them, [`Document::parse_children`] reads with them, and [`Document::insert_from`]
+    /// under them, [`Resolution::parse_children`] reads with them, and [`Document::insert_from`]
     /// and [`Document::replace_heading_section`] check each copy against them.
     pub fn parse_options(&self) -> &crate::ParseOptions {
         &self.options
@@ -504,20 +456,10 @@ impl<S: AsRef<str>> Document<S> {
     /// including a value that the document's [`Document::parse_options`] do not read, with
     /// [`StreamError::InvalidValue`], a heading level whose headings cannot hold the soft or hard
     /// break that the heading holds (see [`Tag::Heading`]), and any other change of kind, with
-    /// [`StreamError::InvalidNesting`]. Giving a definition or footnote definition a label or
-    /// identifier that another definition of its kind in its tree, the attached document or a
-    /// detached tree, already has is rejected with [`StreamError::InvalidValue`] too, as an edit
-    /// adds no copy of a binding to a tree. Nothing is changed when an error is returned.
+    /// [`StreamError::InvalidNesting`]. A definition or footnote definition may take a label or
+    /// identifier that another of its kind has: the first in document order binds (contract
+    /// 2.2). Nothing is changed when an error is returned.
     pub fn set_kind(&mut self, id: NodeId, kind: EventKind<'static>) -> Result<(), StreamError> {
-        self.edit(|document| document.set_kind_unsettled(id, kind))
-    }
-
-    // [`Document::set_kind`], which `edit` marks unsettled.
-    fn set_kind_unsettled(
-        &mut self,
-        id: NodeId,
-        kind: EventKind<'static>,
-    ) -> Result<(), StreamError> {
         let kind = stored(kind);
         kind.validate(Some(self.source()), Some(&self.options))?;
         let node = self
@@ -533,42 +475,7 @@ impl<S: AsRef<str>> Document<S> {
                 return Err(StreamError::InvalidNesting);
             }
         }
-        // A definition's key is indexed in its tree, and an edit adds no copy of a key to a tree.
-        // A definition stays one, as only interchangeable kinds replace each other.
-        let tree = self.trees.root(id);
-        let rekeyed = defines(&kind) && {
-            let source = self.source.as_ref();
-            let new = crate::bindings::kind_key(&kind, source);
-            if crate::bindings::kind_key(&node.kind, source) == new {
-                false
-            } else if self
-                .trees
-                .index(tree)
-                .is_none_or(|index| index.admits(&[new], |_| false))
-            {
-                true
-            } else {
-                return Err(StreamError::InvalidValue);
-            }
-        };
-        let (source, nodes) = (self.source.as_ref(), &mut self.nodes);
-        // A call keeps its variant, but may change its identifier.
-        let named = rekeyed || calls(&nodes[id.index()].kind) || calls(&kind);
-        if named {
-            self.trees.edit(tree, |names| {
-                if rekeyed {
-                    names.index.remove(source, nodes, id);
-                }
-                names.calls.remove(nodes, id, source);
-                nodes[id.index()].kind = kind;
-                names.calls.insert(nodes, id, source);
-                if rekeyed {
-                    names.index.insert(source, nodes, id);
-                }
-            });
-        } else {
-            nodes[id.index()].kind = kind;
-        }
+        self.nodes[id.index()].kind = kind;
         // An item has no syntax: its new kind records its spread.
         if id != self.root()
             && !matches!(
@@ -654,55 +561,32 @@ impl<S: AsRef<str>> Document<S> {
         DocumentEvents::new(self, Some(self.root()), None)
     }
 
-    /// The bindings of the attached document's references: which definition each label names.
-    /// This takes time linear in the size of the document; see [`Bindings`], which covers the
-    /// attached document only.
-    pub fn bindings(&self) -> Bindings<'_> {
-        Bindings::new(self.source(), &self.nodes, self.root())
+    /// The bindings of the document's references, in each of its trees: a [`Resolution`], built
+    /// in one pass over the arena, which the queries that need bindings are methods of. It
+    /// borrows the document, so the document cannot be edited while it lives, and a resolution
+    /// cannot be stale.
+    ///
+    /// ```compile_fail
+    /// use base_markdown::{stream::{EventKind, Tag}, Document, ParseOptions};
+    ///
+    /// let mut document = Document::parse("[a]\n\n[a]: /u\n".to_owned(), &ParseOptions::default()).unwrap();
+    /// let resolution = document.resolve();
+    /// let root = document.root();
+    /// // An edit needs the document mutably, which the resolution borrows.
+    /// document.append_child(root, EventKind::Start(Tag::Paragraph)).unwrap();
+    /// resolution.definition("a");
+    /// ```
+    pub fn resolve(&self) -> Resolution<'_, S> {
+        Resolution::new(self)
     }
 
-    /// The link reference definition that a reference labelled `label` leads to in the attached
-    /// document: the first in document order whose label matches, as the parser matches labels.
-    /// A document keeps an index of its definitions by label as it is edited, with the binding
-    /// of each label first, filed by a hash of the label with an overflow ordered by label, so
-    /// this takes constant time usually and at most time logarithmic in the number of labels,
-    /// whatever they are and whatever copies of a binding there are.
-    pub fn definition(&self, label: &str) -> Option<NodeId> {
-        crate::bindings::Lookup::Tree(self.root()).definition(
-            self.context(),
-            label,
-            &mut crate::bindings::Scratch::default(),
-        )
-    }
-
-    /// The footnote definition that a footnote call with the normalized identifier `identifier`
-    /// calls in the attached document: the first with that identifier to end, which is the
-    /// first in document order unless one is nested in another of its identifier, as that one
-    /// is the one rendered. This takes time like [`Document::definition`].
-    pub fn footnote_definition(&self, identifier: &str) -> Option<NodeId> {
-        crate::bindings::Lookup::Tree(self.root()).footnote_definition(
-            self.context(),
-            identifier,
-            &mut crate::bindings::Scratch::default(),
-        )
-    }
-
-    /// The destination and title that link or image `id` leads to: its own for a resource, and
-    /// for a reference those of the definition it is bound to, in the tree that holds it, which
-    /// is the document when it is attached and the detached subtree otherwise, as it renders.
-    /// `None` for an unbound reference or a node that is not a link or image. This takes time
-    /// like [`Document::definition`], whatever the depth of `id`, in the attached document or a
-    /// detached tree, as the document keeps an index of the definitions of each tree.
-    pub fn destination(&self, id: NodeId) -> Option<(&str, Option<&str>)> {
-        let kind = &self.node(id)?.kind;
-        let cx = self.context();
-        crate::bindings::destination(self.source(), &self.nodes, kind, |label| {
-            crate::bindings::Lookup::Tree(self.tree_of(id)).definition(
-                cx,
-                label,
-                &mut crate::bindings::Scratch::default(),
-            )
-        })
+    // The root of the tree that holds `id`, the document's or that of its detached subtree, found
+    // by climbing its ancestors, in time linear in its depth.
+    pub(crate) fn tree_root(&self, mut id: NodeId) -> NodeId {
+        while let Some(parent) = self.nodes[id.index()].parent {
+            id = parent;
+        }
+        id
     }
 
     // What a lookup of this document reads.
@@ -710,45 +594,8 @@ impl<S: AsRef<str>> Document<S> {
         crate::bindings::Context {
             source: self.source(),
             nodes: &self.nodes,
-            trees: &self.trees,
             root: self.root(),
         }
-    }
-
-    // Whether `id` is in the attached document.
-    fn attached(&self, id: NodeId) -> bool {
-        self.trees.is_attached(id)
-    }
-
-    // The root of the tree that holds `id`, the document's or that of its detached subtree, at
-    // once.
-    pub(crate) fn tree_of(&self, id: NodeId) -> NodeId {
-        self.trees.root(id)
-    }
-
-    // Put each node added to the arena since the last mark in its parent's tree, in arena order,
-    // as a node is added after its parent, and count its footnote call.
-    fn mark_added(&mut self) {
-        for index in self.trees.len()..self.nodes.len() {
-            self.trees
-                .add(self.source.as_ref(), &self.nodes, NodeId::new(index));
-        }
-    }
-
-    // Make the subtree under `id`, which has just been unlinked from its parent, a tree of its
-    // own.
-    fn detached(&mut self, id: NodeId) {
-        self.trees.detached(self.source.as_ref(), &self.nodes, id);
-    }
-
-    // Whether each reference by name and footnote call at `names` in the arena, all attached, is bound.
-    fn bound(&self, names: &[usize]) -> bool {
-        let cx = self.context();
-        let mut lookup = crate::bindings::Lookup::new(cx, cx.root);
-        let mut scratch = crate::bindings::Scratch::default();
-        names
-            .iter()
-            .all(|&index| !lookup.unbound(cx, &self.nodes[index].kind, &mut scratch))
     }
 
     // Store each resolved reference that a builder was given, at `resolved` in the arena, by its
@@ -763,7 +610,7 @@ impl<S: AsRef<str>> Document<S> {
         let names: Vec<bool> = {
             let nodes = &self.nodes;
             let cx = self.context();
-            let mut lookup = crate::bindings::Lookup::new(cx, self.root());
+            let lookup = crate::bindings::Lookup::new(cx, self.root());
             let mut scratch = crate::bindings::Scratch::default();
             resolved
                 .iter()
@@ -806,12 +653,7 @@ impl<S: AsRef<str>> Document<S> {
     }
 }
 
-// Whether `kind` is a footnote call, which the calls of its tree count.
-fn calls(kind: &EventKind<'_>) -> bool {
-    matches!(kind, EventKind::FootnoteReference { .. })
-}
-
-// Whether `kind` is a definition or footnote definition, which the index of a document holds.
+// Whether `kind` is a definition or footnote definition.
 fn defines(kind: &EventKind<'_>) -> bool {
     matches!(
         kind,
@@ -880,7 +722,7 @@ pub struct DocumentEvents<'a, S> {
     current: Option<NodeId>,
     root: NodeId,
     closing: bool,
-    names: Names,
+    names: Names<'a>,
     // Nodes below the root left out with what they hold, sorted.
     skipped: &'a [NodeId],
     // Footnote definitions whose calls are given as text, as unbound ones are, sorted.
@@ -889,10 +731,10 @@ pub struct DocumentEvents<'a, S> {
 
 // What a traversal knows of the references and footnote calls it meets.
 #[derive(Default)]
-struct Names {
-    // Where the tree that holds the traversal looks bindings up, from the first reference or
-    // footnote call.
-    lookup: Option<crate::bindings::Lookup>,
+struct Names<'a> {
+    // Where the tree that holds the traversal looks bindings up: the one given, or one built at
+    // the first reference or footnote call for the tree under the traversal's root.
+    lookup: Option<crate::bindings::Lookup<'a>>,
     scratch: crate::bindings::Scratch,
     // Whether each reference open in the traversal is unbound, innermost last.
     open: Vec<bool>,
@@ -966,11 +808,12 @@ fn borrow_kind<'a>(kind: &'a EventKind<'_>) -> EventKind<'a> {
 
 impl<'a, S: AsRef<str>> DocumentEvents<'a, S> {
     // The events of the subtree under `current`, if any, looking references up with `lookup`,
-    // that of the tree that holds it, once made.
+    // that of the tree that holds it, or, where none is given, one of the tree under `current`,
+    // which is a tree's root.
     fn new(
         document: &'a Document<S>,
         current: Option<NodeId>,
-        lookup: Option<crate::bindings::Lookup>,
+        lookup: Option<crate::bindings::Lookup<'a>>,
     ) -> Self {
         Self {
             document,
@@ -994,7 +837,7 @@ impl<'a, S: AsRef<str>> DocumentEvents<'a, S> {
         let names = &mut self.names;
         let lookup = names
             .lookup
-            .get_or_insert_with(|| crate::bindings::Lookup::new(cx, document.tree_of(root)));
+            .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root));
         match kind {
             EventKind::FootnoteReference { identifier, .. } => {
                 lookup.footnote_definition(cx, text(identifier, cx.source), &mut names.scratch)
@@ -1119,7 +962,7 @@ impl<'a, S: AsRef<str>> DocumentEvents<'a, S> {
     }
 
     // Where this traversal looked bindings up, to look up the next with.
-    fn into_lookup(self) -> Option<crate::bindings::Lookup> {
+    fn into_lookup(self) -> Option<crate::bindings::Lookup<'a>> {
         self.names.lookup
     }
 }
@@ -1251,36 +1094,24 @@ impl<S: AsRef<str>> Document<S> {
             current: self.node(id).map(|_| id),
         }
     }
-    /// A subtree's events, without surrounding document events unless `id` is the root.
-    pub fn subtree_events(&self, id: NodeId) -> DocumentEvents<'_, S> {
-        DocumentEvents::new(self, self.node(id).map(|_| id), None)
-    }
-    /// Plain semantic text, including image alternative text, code and raw HTML, with each
-    /// reference or footnote call that nothing binds as the text it renders as, as
-    /// [`Document::subtree_events`] gives it.
-    pub fn text_content(&self, id: NodeId) -> String {
-        self.collect_text::<false>(id, &mut None)
+    // The events of the subtree under `id`, without surrounding document events unless `id` is
+    // the root, looking references up with `lookup`, that of the tree that holds it
+    // (`Resolution::subtree_events`).
+    pub(crate) fn events_with<'a>(
+        &'a self,
+        id: NodeId,
+        lookup: crate::bindings::Lookup<'a>,
+    ) -> DocumentEvents<'a, S> {
+        DocumentEvents::new(self, self.node(id).map(|_| id), Some(lookup))
     }
     // The text of the subtree under `id`, looking references up with `lookup`, that of the tree
-    // that holds it, once made.
-    fn collect_text<const HEADING: bool>(
-        &self,
+    // that holds it (`Resolution::text_content`).
+    pub(crate) fn collect_text<'a, const HEADING: bool>(
+        &'a self,
         id: NodeId,
-        lookup: &mut Option<crate::bindings::Lookup>,
+        lookup: &mut Option<crate::bindings::Lookup<'a>>,
     ) -> String {
         let mut text = String::new();
-        // In a settled document every reference is bound, so its text is that of its nodes, as
-        // it would be given as an event, and no lookup is needed.
-        if self.settled && self.node(id).is_some() && self.attached(id) {
-            for child in self.descendants(id) {
-                crate::headings::append_text::<HEADING>(
-                    &self.nodes[child.index()].kind,
-                    self.source(),
-                    &mut text,
-                );
-            }
-            return text;
-        }
         let mut events = DocumentEvents::new(self, self.node(id).map(|_| id), lookup.take());
         for event in events.by_ref() {
             crate::headings::append_text::<HEADING>(
@@ -1292,12 +1123,17 @@ impl<S: AsRef<str>> Document<S> {
         *lookup = events.into_lookup();
         text
     }
-    /// Extract headings and anchors using the HTML writer's rules. Filtered headings still reserve their anchors.
-    pub fn headings(&self, options: &crate::HeadingOptions) -> Vec<crate::HeadingEntry> {
+    // The headings of the attached document, whose references `lookup` looks up
+    // (`Resolution::headings`).
+    pub(crate) fn headings_with<'a>(
+        &'a self,
+        options: crate::HeadingOptions,
+        lookup: crate::bindings::Lookup<'a>,
+    ) -> Vec<crate::HeadingEntry> {
         let mut anchors = crate::headings::AnchorGenerator::default();
         let mut entries = Vec::new();
         // Every heading is in the attached document, so they share its lookup.
-        let mut lookup = None;
+        let mut lookup = Some(lookup);
         for id in self.descendants(self.root()) {
             if let EventKind::Start(Tag::Heading(level)) = self.nodes[id.index()].kind {
                 let mut text = self.collect_text::<true>(id, &mut lookup);
@@ -1364,57 +1200,22 @@ impl<S: AsRef<str>> Document<S> {
     ) -> Result<(), StreamError> {
         crate::render_events(self.source(), self.events(), options, output)
     }
-    /// Render one subtree through the shared event HTML writer.
-    ///
-    /// A row, or a table's head or body, is rendered by its table's columns, which its head row,
-    /// the first row of its first part, defines, and which finding takes constant time and
-    /// counting time linear in them: padded with an empty cell for each column it lacks, aligned
-    /// as its column, and without its cells after the last column, or as written where the table
-    /// declares no columns. The bound on the cells the renderer adds to a table's rows counts from the
-    /// subtree's first row, so a row past it is padded alone where rendering its table gives it
-    /// one cell (see [`Tag::Table`]). A cell alone has no column, as finding its place in its row
-    /// would walk the cells before it, so it is rendered without an alignment, and with its
-    /// content even when it is after the last column, which rendering its table or row leaves
-    /// out. It is a header cell in a head.
-    ///
-    /// A footnote call is bound in the subtree's tree, as a reference is, so the footnote
-    /// definitions that the subtree's calls bind outside it, and those that the calls in those
-    /// bind in turn, are rendered as its own, after it, in the footnotes section, each alone, and
-    /// left out where another of them holds it, so that none renders twice; a copy in the
-    /// subtree of a definition bound outside it renders nothing, and the binding
-    /// renders, but for the subtree's root, which is never left out: a root that is a
-    /// footnote definition stands for its identifier, so the calls bound to that identifier's
-    /// binding go to it, and no other definition of it renders. A call whose binding
-    /// holds the subtree is rendered as its text, as an unbound one is, since its definition
-    /// cannot follow the subtree without rendering it twice. The subtree renders as a document
-    /// holding it and then those definitions would, numbered and counted by the calls as they
-    /// are rendered (#221). As there, only the calls that are rendered count, so a footnote
-    /// definition is rendered only where a call outside footnote definitions, or in one that is
-    /// rendered, binds it, but for one in an image's alternative text, which renders only text
-    /// (#225): a footnote definition rendered alone renders nothing.
-    ///
-    /// So a subtree that is its document's only block beside definitions renders as the
-    /// document does when no footnote definition holds a footnote call. When one does, numbers
-    /// can differ: the document numbers the calls in footnote definitions in its order, and
-    /// `render_node` in the order in which it renders those definitions, by their first calls.
-    ///
-    /// Finding the definitions walks the subtree and each of them once, and takes time linear in
-    /// the nodes passed, times a logarithmic factor for the sets of nodes it keeps, with a lookup
-    /// in the tree's index for each call and footnote definition passed.
-    ///
-    /// # Errors
-    /// Rejects invalid node IDs, before writing anything, and propagates output writer errors.
-    pub fn render_node(
-        &self,
+    // Render the subtree under `id`, a node of the document, looking references up with
+    // `lookup`, that of the tree that holds it (`Resolution::render_node`).
+    pub(crate) fn render_node_with<'a>(
+        &'a self,
         id: NodeId,
         options: &crate::CompileOptions,
         output: &mut impl core::fmt::Write,
+        lookup: crate::bindings::Lookup<'a>,
     ) -> Result<(), StreamError> {
-        if self.node(id).is_none() {
-            return Err(StreamError::InvalidRange);
-        }
         if id == self.root() {
-            return self.render_html(options, output);
+            return crate::render_events(
+                self.source(),
+                self.events_with(id, lookup),
+                options,
+                output,
+            );
         }
         let start = Event {
             kind: EventKind::Start(Tag::Document {
@@ -1435,9 +1236,9 @@ impl<S: AsRef<str>> Document<S> {
         };
         // The footnote definitions that calls in the subtree, and in those, bind outside it, which
         // render as the subtree's own, after it, so that each call has its entry.
-        let plan = self.called_outside(id);
+        let plan = self.called_outside(id, &lookup);
         let events = |root: NodeId| {
-            let mut events = self.subtree_events(root);
+            let mut events = self.events_with(root, lookup.clone());
             events.skipped = &plan.skipped;
             events.as_text = &plan.as_text;
             events
@@ -1471,8 +1272,8 @@ impl<S: AsRef<str>> Document<S> {
     // subtree without rendering it again. This walks the subtree and each definition appended
     // once, as one held by another walked is not walked again, so it takes time linear in the
     // nodes passed, times a logarithmic factor for the sets of nodes it keeps, and a lookup in
-    // the tree's index for each call and each footnote definition passed.
-    fn called_outside(&self, id: NodeId) -> FootnoteNotes {
+    // the tree's table for each call and each footnote definition passed.
+    fn called_outside(&self, id: NodeId, lookup: &crate::bindings::Lookup<'_>) -> FootnoteNotes {
         let nodes = &self.nodes;
         let calls =
             |id: NodeId| matches!(nodes[id.index()].kind, EventKind::FootnoteReference { .. });
@@ -1486,7 +1287,6 @@ impl<S: AsRef<str>> Document<S> {
             EventKind::Start(Tag::FootnoteDefinition { identifier, .. }) => Some(identifier),
             _ => None,
         };
-        let mut lookup = crate::bindings::Lookup::new(cx, self.tree_of(id));
         let mut scratch = crate::bindings::Scratch::default();
         let mut binding = |identifier: &Text<'_>| {
             lookup.footnote_definition(cx, text(identifier, source), &mut scratch)
@@ -1617,20 +1417,6 @@ impl<S: AsRef<str>> Document<S> {
             first_row: is_first_row,
         }
     }
-    // Run the edit `edit`, after which an edit may have unbound a reference, or added one that
-    // nothing binds, so the document is no longer settled, unless it is rejected, which changes
-    // nothing at all.
-    fn edit<T>(
-        &mut self,
-        edit: impl FnOnce(&mut Self) -> Result<T, StreamError>,
-    ) -> Result<T, StreamError> {
-        let settled = core::mem::replace(&mut self.settled, false);
-        let result = edit(self);
-        if result.is_err() {
-            self.settled = settled;
-        }
-        result
-    }
     // The sibling before the child `id`, or `None` for a first child.
     fn previous_sibling(&self, id: NodeId) -> Option<NodeId> {
         let node = &self.nodes[id.index()];
@@ -1666,7 +1452,7 @@ impl<S: AsRef<str>> Document<S> {
     }
     /// Append a new semantic node. Its source provenance is empty; values may still reference the source buffer.
     ///
-    /// Appending to any parent, in any order, finds the parent's last child without scanning its children, as its first child leads to it, so it takes constant time per node, besides one lookup in the document's index of definitions for a definition or footnote definition. It checks the node against its parent alone, so a footnote reference below a link, or a break below a table cell or a heading of level 3 to 6, is added, and the writer refuses it (contract 1.2).
+    /// Appending to any parent, in any order, finds the parent's last child without scanning its children, as its first child leads to it, so it takes constant time per node. It checks the node against its parent alone, so a footnote reference below a link, or a break below a table cell or a heading of level 3 to 6, is added, and the writer refuses it (contract 1.2).
     ///
     /// # Errors
     /// Rejects a parent that is not in the arena, and invalid source ranges, with
@@ -1678,21 +1464,10 @@ impl<S: AsRef<str>> Document<S> {
     /// [`StreamError::InvalidNesting`]. A node that a container above the parent cannot spell,
     /// such as a footnote reference inside a link, or a soft or hard break inside a table cell or
     /// a heading of level 3 to 6 (see [`Tag::Heading`]), is added, and the writer refuses it
-    /// (contract 1.2). Appending a
-    /// definition or footnote definition to a tree, the attached document or a detached tree,
-    /// whose label or identifier another definition of its kind there already has is rejected
-    /// with [`StreamError::InvalidValue`], as an edit adds no copy of a binding to a tree. Nothing
+    /// (contract 1.2). A definition or footnote definition whose label or identifier another of its
+    /// kind in its tree has is added: the first in document order binds (contract 2.2). Nothing
     /// is changed when an error is returned.
     pub fn append_child(
-        &mut self,
-        parent: NodeId,
-        kind: EventKind<'static>,
-    ) -> Result<NodeId, StreamError> {
-        self.edit(|document| document.append_child_unsettled(parent, kind))
-    }
-
-    // [`Document::append_child`], which `edit` marks unsettled.
-    fn append_child_unsettled(
         &mut self,
         parent: NodeId,
         kind: EventKind<'static>,
@@ -1707,27 +1482,8 @@ impl<S: AsRef<str>> Document<S> {
             return Err(StreamError::Unbalanced);
         }
         self.check_nesting(parent, self.nodes[parent.index()].first_child, &kind)?;
-        // An edit adds no copy of a binding to a tree.
-        let tree = self.trees.root(parent);
-        let indexed = defines(&kind);
-        if indexed
-            && self.trees.index(tree).is_some_and(|index| {
-                !index.admits(
-                    &[crate::bindings::kind_key(&kind, self.source.as_ref())],
-                    |_| false,
-                )
-            })
-        {
-            return Err(StreamError::InvalidValue);
-        }
         let last = self.last_child(parent);
-        let id = self.insert_child(parent, kind, last, None);
-        if indexed {
-            let (source, nodes) = (self.source.as_ref(), &self.nodes);
-            self.trees
-                .edit(tree, |names| names.index.insert(source, nodes, id));
-        }
-        Ok(id)
+        Ok(self.insert_child(parent, kind, last, None))
     }
     // Link `id` into `parent` between `previous` and `next`, which are adjacent children of it,
     // or the ends of its list. Callers validate the semantic content and insertion position
@@ -1776,28 +1532,15 @@ impl<S: AsRef<str>> Document<S> {
             previous: None,
         });
         self.link_child(parent, id, previous, next);
-        self.mark_added();
         id
     }
     /// Detach a subtree without moving its arena slots or invalidating IDs, as a tree of its own,
-    /// which keeps the definitions, and copies of them, that it holds. This takes time linear in
-    /// the subtree when it was attached, to mark its nodes and move its definitions and footnote
-    /// calls from the attached document's index and counts to its own, and, from a detached
-    /// tree, time linear in the smaller of the subtree and the rest of that tree, whichever it
-    /// renumbers, so detaching each node of a nest from the outside in takes linear time, and
-    /// taking a tree apart in any order time `n log n` for the renumbering. When the subtree
-    /// leaves a link, a table cell or a heading of level 3 to 6, what may go below each of its
-    /// nodes is made again too, in time linear in the nodes whose containers that changes,
-    /// whether it was attached or not.
+    /// which keeps the definitions, and copies of them, that it holds, and whose references they
+    /// bind. This takes constant time.
     ///
     /// # Errors
     /// Rejects invalid IDs and detaching the document root.
     pub fn detach(&mut self, id: NodeId) -> Result<(), StreamError> {
-        self.edit(|document| document.detach_unsettled(id))
-    }
-
-    // [`Document::detach`], which `edit` marks unsettled.
-    fn detach_unsettled(&mut self, id: NodeId) -> Result<(), StreamError> {
         if id == self.root() {
             return Err(StreamError::Unbalanced);
         }
@@ -1806,7 +1549,6 @@ impl<S: AsRef<str>> Document<S> {
             return Ok(());
         };
         self.unlink_child(id, parent);
-        self.detached(id);
         Ok(())
     }
 
@@ -1835,7 +1577,7 @@ impl<S: AsRef<str>> Document<S> {
         node.next_sibling = None;
         node.previous = None;
     }
-    /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Ruling out a cycle walks up from the new parent and through the subtree in turns, in time linear in the smaller of the parent's depth and the subtree's size, so attaching many nodes deep in a nest does not walk the nest each time. Moving a subtree into or out of the attached document takes time linear in the subtree too, to mark its nodes and to move its definitions and footnote calls between the trees' indexes and counts, and moving one between detached trees takes time linear in the smaller of the subtree, and the tree it joins with the rest of the tree it leaves, whichever it renumbers, so wrapping a tree in one new container after another takes constant time a move. Moving a subtree within its tree walks none of it, unless the tree holds a copy of a definition: then it checks each definition moved for copies, which would reorder, by a walk of the containers of blocks in the subtree, so re-wrapping a nest of block quotes in such a tree again and again takes quadratic time while the copies are there, a known gap (#357). Whether a link, a table cell or a heading of level 3 to 6 is above the new parent is kept for each node, so it takes constant time to find however deep the parent is in phrasing; when one is, the move scans the subtree, and where the containers above the subtree's nodes change, what may go below them is made again, in time linear in those nodes.
+    /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Ruling out a cycle walks up from the new parent and through the subtree in turns, in time linear in the smaller of the parent's depth and the subtree's size, so attaching many nodes deep in a nest does not walk the nest each time. Nothing else is walked: a moved definition binds as the first of its label in document order wherever it lands (contract 2.2), and the subtree is checked against its new parent alone (contract 1.2).
     ///
     /// # Errors
     /// Rejects IDs that are not in the arena and positions that are not children of `parent`
@@ -1843,32 +1585,11 @@ impl<S: AsRef<str>> Document<S> {
     /// [`StreamError::Unbalanced`], and a subtree that the parent cannot
     /// hold, as for [`Document::append_child`], or that holds a footnote reference when the parent
     /// is in a link, or a soft or hard break when it is in a table cell, with
-    /// [`StreamError::InvalidNesting`], before modifying the tree. As an edit
-    /// adds no copy of a binding, it rejects with [`StreamError::InvalidValue`], before modifying
-    /// the tree, moving a subtree into another tree, the attached document or a detached tree,
-    /// when the subtree holds two definitions, or footnote definitions, of one label or
-    /// identifier, or one whose label or identifier a definition of its kind in that tree already
-    /// has, and moving a subtree within its tree when it holds a definition or footnote
-    /// definition of a label or identifier that the tree defines more than once, until the copies
-    /// are detached, as [`Document::normalize`] keeps them: each tree's index keeps a label's
-    /// definitions in document order, the first
-    /// binding, so such a move could reorder them and change which one binds. Detaching a
-    /// definition first unbinds it, so the only definition of its label can be detached and
-    /// attached again, but one that has a copy elsewhere cannot. Moving a subtree out of its
+    /// [`StreamError::InvalidNesting`], before modifying the tree. Moving a subtree out of its
     /// parent always leaves that parent valid, if not normalized. A root emptied of its children
     /// takes phrasing, which makes it an inline document, as [`Document::append_child`] does,
     /// and then takes no block or separator.
     pub fn attach(
-        &mut self,
-        parent: NodeId,
-        id: NodeId,
-        before: Option<NodeId>,
-    ) -> Result<(), StreamError> {
-        self.edit(|document| document.attach_unsettled(parent, id, before))
-    }
-
-    // [`Document::attach`], which `edit` marks unsettled.
-    fn attach_unsettled(
         &mut self,
         parent: NodeId,
         id: NodeId,
@@ -1896,42 +1617,9 @@ impl<S: AsRef<str>> Document<S> {
         if before == Some(id) {
             return Ok(());
         }
-        let former_parent = self.nodes[id.index()].parent;
-        // Its definitions are indexed in its tree, wherever in the tree it is, and an edit adds no
-        // copy of a binding to a tree, nor moves one within it, which would reorder it.
-        let (from, to) = (self.trees.root(id), self.trees.root(parent));
-        let source = self.source.as_ref();
-        let trees = &self.trees;
-        let admitted = if from == to {
-            trees
-                .index(to)
-                .is_none_or(|index| index.movable(source, &self.nodes, id))
-        } else {
-            match trees.index(from) {
-                // A tree without definitions moves none.
-                None => true,
-                Some(own) if own.is_empty() => true,
-                // A whole tree without copies brings the keys of its own index.
-                Some(own) if from == id && !own.has_copies() => {
-                    trees.index(to).is_none_or(|index| index.admits_index(own))
-                }
-                Some(_) => {
-                    crate::bindings::tree_keys(source, &self.nodes, id).is_some_and(|keys| {
-                        trees
-                            .index(to)
-                            .is_none_or(|index| index.admits(&keys, |_| false))
-                    })
-                }
-            }
-        };
-        if !admitted {
-            return Err(StreamError::InvalidValue);
+        if let Some(former) = self.nodes[id.index()].parent {
+            self.unlink_child(id, former);
         }
-        if let Some(parent) = former_parent {
-            self.unlink_child(id, parent);
-        }
-        self.trees
-            .attaching(self.source.as_ref(), &self.nodes, id, parent);
         let previous = match before {
             Some(before) => self.previous_sibling(before),
             None => self.last_child(parent),
@@ -1960,26 +1648,15 @@ impl<S: AsRef<str>> Document<S> {
         false
     }
     /// Detach all direct children, returning their stable IDs in order, each a tree of its own, as
-    /// [`Document::detach`] leaves it, in time linear in their subtrees when `parent` is attached,
-    /// and otherwise in time linear in the smaller of each child's subtree and the rest of its
-    /// tree, so extracting the children down a nest takes linear time, and, when `parent` is or is
-    /// in a link, a table cell or a heading of level 3 to 6, which the children leave, in time
-    /// linear in the nodes below them whose containers that changes.
+    /// [`Document::detach`] leaves it, in time linear in the children.
     ///
     /// # Errors
     /// Rejects invalid node IDs.
     pub fn extract_children(&mut self, parent: NodeId) -> Result<Vec<NodeId>, StreamError> {
-        self.edit(|document| document.extract_children_unsettled(parent))
-    }
-
-    // [`Document::extract_children`], which `edit` marks unsettled.
-    fn extract_children_unsettled(&mut self, parent: NodeId) -> Result<Vec<NodeId>, StreamError> {
         self.node(parent).ok_or(StreamError::InvalidRange)?;
         let children: Vec<_> = self.children(parent).collect();
-        // Each child leaves in turn, so the rest of the tree is what its parent still holds.
         for &id in &children {
             self.unlink_child(id, parent);
-            self.detached(id);
         }
         Ok(children)
     }
@@ -1988,17 +1665,14 @@ impl<S: AsRef<str>> Document<S> {
     /// `heading_index` counts direct children, including separator nodes. With `remove_subsections`, the section extends through headings deeper than the selected heading. Detached original nodes retain their IDs and can still be inspected or reattached.
     ///
     /// The replacement's root children are copied as [`Document::insert_from`] copies them with
-    /// the default [`InsertOptions`]: they render as they render in the replacement, so its link
-    /// reference definitions are not copied, as a reference bound there becomes a resource to
-    /// where it leads, and its footnote definitions are copied only when the copies call them,
-    /// after them, with a fresh identifier when one outside the replaced section binds theirs.
-    /// The section's own definitions no longer bind once it is replaced. Frontmatter is not
-    /// copied.
+    /// the default [`InsertOptions`], as pasting its text would put them there: its references
+    /// keep their names and its definitions are copied, which bind here as the first of their
+    /// labels in document order (contract 2.2). The section's own definitions no longer bind once
+    /// it is replaced. Frontmatter is not copied.
     ///
     /// # Errors
     /// Rejects invalid parent IDs with [`StreamError::InvalidRange`], and an inline replacement
-    /// document, whose root holds phrasing, with [`StreamError::InvalidNesting`], and a fresh
-    /// footnote identifier too long to be one with [`StreamError::InvalidValue`]. Returns `false`
+    /// document, whose root holds phrasing, with [`StreamError::InvalidNesting`]. Returns `false`
     /// when the selected child is not a heading. Nothing is changed when an error is returned.
     pub fn replace_heading_section<T: AsRef<str>>(
         &mut self,
@@ -2007,30 +1681,6 @@ impl<S: AsRef<str>> Document<S> {
         replacement: &Document<T>,
         replace_heading: bool,
         remove_subsections: bool,
-    ) -> Result<bool, StreamError> {
-        let settled = self.settled;
-        let replaced = self.edit(|document| {
-            document.replace_heading_section_unsettled(
-                parent,
-                heading_index,
-                replacement,
-                (replace_heading, remove_subsections),
-            )
-        })?;
-        // A child that is not a heading is not replaced, which changes nothing.
-        if !replaced {
-            self.settled = settled;
-        }
-        Ok(replaced)
-    }
-
-    // [`Document::replace_heading_section`], which `edit` marks unsettled.
-    fn replace_heading_section_unsettled<T: AsRef<str>>(
-        &mut self,
-        parent: NodeId,
-        heading_index: usize,
-        replacement: &Document<T>,
-        (replace_heading, remove_subsections): (bool, bool),
     ) -> Result<bool, StreamError> {
         self.node(parent).ok_or(StreamError::InvalidRange)?;
         let mut children = self.children(parent);
@@ -2054,19 +1704,6 @@ impl<S: AsRef<str>> Document<S> {
             }
             end = self.nodes[id.index()].next_sibling;
         }
-        // The section's definitions no longer bind once it is replaced, so a copied footnote
-        // definition may take an identifier that only the section had.
-        let mut leaving = Vec::new();
-        let mut replacing = Vec::new();
-        let mut at = first;
-        while at != end {
-            let id = at.expect("the section ends in the selected sibling chain");
-            leaving.extend(crate::bindings::definitions(&self.nodes, id));
-            replacing.push(id);
-            at = self.nodes[id.index()].next_sibling;
-        }
-        leaving.sort_unstable();
-        replacing.sort_unstable();
         if !replace_heading {
             previous = Some(heading);
         }
@@ -2076,118 +1713,29 @@ impl<S: AsRef<str>> Document<S> {
             replacement,
             replacement.children(replacement.root()),
             &InsertOptions::default(),
-            (&replacing, &leaving),
         )?;
-        // Each child of the section leaves in turn, keeping its ID, as an independent detached
-        // subtree, so the rest of the tree is what the parent still holds.
+        // Each child of the section leaves, keeping its ID, as an independent detached subtree.
         let mut at = first;
         while at != end {
             let id = at.expect("the section ends in the selected sibling chain");
             at = self.nodes[id.index()].next_sibling;
             self.unlink_child(id, parent);
-            self.detached(id);
         }
         self.apply(&plan, parent, previous, end, replacement);
         Ok(true)
     }
-    /// Parse Markdown into a node's children, replacing all of them.
-    ///
-    /// `markdown` is read with the document's [`Document::parse_options`], so the children are
-    /// what a parse of the document could produce, but for frontmatter, as below.
-    ///
-    /// The parent decides how `markdown` is read, as it would be read written there. A paragraph,
-    /// heading, table cell, emphasis, strong, strikethrough, link or image holds phrasing, so
-    /// `markdown` is read as the content of one paragraph: it must parse into one paragraph, or
-    /// into nothing, such as an empty or blank fragment, which leaves the parent empty. In a table
-    /// cell, or phrasing inside one, it is read as the content of a cell, which is one line and
-    /// ends at a `|` that is not escaped, and in a link, or phrasing inside one, as the text of a
-    /// link, where literal autolinks do not form and whitespace at the edges stays, so `a\|b` in
-    /// a cell is `a|b`, and `www.a.com` and `# h` in a link are text, as they read back. It must
-    /// then parse into the content of one cell or link: a fragment such as `a | b` or `a\nb` in a
-    /// cell, or one that holds a link, such as `[b](/u)` or a reference, or whose brackets would
-    /// take the link's own, such as `[a` or `a\`, in a link, which the parser would read as ending
-    /// the cell or the link, or as a link in place of the one around it, is rejected. The document
-    /// root, a block quote, an item or a footnote definition holds blocks, so `markdown` is read as
-    /// a document's blocks. The parser writes some separators only at the root, so in a container
-    /// other than the root, the separators after the fragment's last block are left out, and so
-    /// are those after a paragraph that an item of a tight list makes tight, except before
-    /// another paragraph. An item then has no authored syntax, as after any edit of its blocks
-    /// ([`Document::syntax`]).
-    ///
-    /// A reference or footnote call in `markdown` is a name, as in a parsed document, which the
-    /// parser reads as one where a definition binds its label: one of the fragment's own, or one
-    /// of this document's outside the replaced children, in the tree that holds `parent`, the
-    /// attached document or a detached subtree, as it will when the document is written and read
-    /// back. One that nothing binds stays text. Inside a link, which cannot hold a footnote
-    /// reference, a footnote call stays text. A block fragment's own definitions become nodes of
-    /// this document, binding their labels for the rest of it, and the definitions among the
-    /// replaced children no longer bind theirs.
-    ///
-    /// `markdown` is read as though it were not at the start of a document, so frontmatter is
-    /// never read: `---` fences read as thematic breaks or setext underlines, as they would
-    /// anywhere else, and the document's own frontmatter is kept. Parsed values are owned, so
-    /// `markdown` can be dropped afterwards. The replaced children are detached, keeping their
-    /// IDs, as [`Document::extract_children`] leaves them.
-    ///
-    /// `markdown` is parsed once, in time linear in its size and in the size of the replaced
-    /// children, plus, for each label of a reference or footnote call in it that the fragment
-    /// does not define, one lookup in the index of the tree that holds `parent`, attached or
-    /// detached, which passes over the replaced children's definitions of that label. Into a
-    /// phrasing parent, whether a link, a table cell or a heading of level 3 to 6 is above, which
-    /// decides how the fragment is read, is kept for each node, so it takes constant time to
-    /// find however deep the parent is.
-    ///
-    /// ```
-    /// use base_markdown::{stream::{EventKind, Tag, Target}, to_markdown, Document, ParseOptions};
-    ///
-    /// let options = ParseOptions::gfm();
-    /// let mut document = Document::parse("Old text.\n".to_owned(), &options).unwrap();
-    /// let paragraph = document.children(document.root()).next().unwrap();
-    /// document
-    ///     .parse_children(paragraph, "Visit www.google.com for more details.")
-    ///     .unwrap();
-    ///
-    /// // The literal autolink is parsed into a link.
-    /// let link = document.children(paragraph).nth(1).unwrap();
-    /// assert!(matches!(
-    ///     &document.node(link).unwrap().kind,
-    ///     EventKind::Start(Tag::Link(Target::Resource { destination, .. }))
-    ///         if destination.resolve(document.source()).ok() == Some("https://www.google.com")
-    /// ));
-    /// document.normalize();
-    /// assert_eq!(
-    ///     to_markdown(&document).unwrap(),
-    ///     "Visit www.google.com for more details.\n"
-    /// );
-    /// ```
-    ///
-    /// # Errors
-    /// Rejects an invalid parent ID with [`StreamError::InvalidRange`] and a leaf parent with
-    /// [`StreamError::Unbalanced`]. Rejects with [`StreamError::InvalidNesting`] a list, table,
-    /// table head, table body or table row parent, which holds no Markdown that parses on its own,
-    /// and, for a parent that holds phrasing, a fragment that parses into anything other than one
-    /// paragraph, such as `# h`, `a\n\nb`, `- x`, a setext heading or a definition, as its
-    /// blocks cannot be in the parent, or, in a table cell or link, into anything other than the
-    /// content of one cell or link, as above. The parent alone decides how the fragment is read:
-    /// deeper in a cell or link it is read as a paragraph's phrasing, and what it holds that a
-    /// container above the parent cannot spell, such as a break in a heading of level 3 to 6 (see
-    /// [`Tag::Heading`]), is added, and the writer refuses it (contract 1.2). As an edit adds no copy of a binding, it rejects with
-    /// [`StreamError::InvalidValue`], into any tree, a fragment that defines a label, or footnote
-    /// identifier, twice, or one that a definition of its kind in the tree outside the replaced
-    /// children already has, such as `[a]: /x` into a block quote when `[a]: /y` is
-    /// after it. Nothing is changed when an error is returned.
-    pub fn parse_children(&mut self, parent: NodeId, markdown: &str) -> Result<(), StreamError> {
-        self.edit(|document| document.parse_children_unsettled(parent, markdown))
-    }
-
-    // [`Document::parse_children`], which `edit` marks unsettled.
-    fn parse_children_unsettled(
-        &mut self,
+    // Read `markdown` as the children of `parent` would be read written there, by the parent's
+    // kind alone, into a fragment of its own whose root holds them, binding its references and
+    // footnote calls against its own definitions and those of `table`, the table of the tree that
+    // holds `parent` (`Resolution::parse_children`).
+    pub(crate) fn parse_fragment_into(
+        &self,
         parent: NodeId,
         markdown: &str,
-    ) -> Result<(), StreamError> {
-        let EventKind::Start(tag) = &self.node(parent).ok_or(StreamError::InvalidRange)?.kind
-        else {
+        table: &crate::bindings::Table,
+    ) -> Result<Document<String>, StreamError> {
+        // Callers check that the parent is a node of this document.
+        let EventKind::Start(tag) = &self.nodes[parent.index()].kind else {
             return Err(StreamError::Unbalanced);
         };
         let phrasing = match tag.kind().content() {
@@ -2231,96 +1779,41 @@ impl<S: AsRef<str>> Document<S> {
         } else {
             markdown
         };
-        // The definitions of the replaced children, which a parent that holds phrasing has none
-        // of, no longer bind.
-        let mut leaving = Vec::new();
-        if !phrasing {
-            for child in self.children(parent) {
-                leaving.extend(crate::bindings::definitions(&self.nodes, child));
-            }
-            leaving.sort_unstable();
-        }
-        let tree = self.trees.root(parent);
-        let fragment = {
+        let mut fragment = {
             let mut outside = Around {
-                index: self.trees.index(tree),
-                leaving: &leaving,
+                table,
                 footnotes: !link,
             };
-            Document::parse_fragment(text, &options, &mut outside)
+            Document::parse_fragment(String::from(text), &options, &mut outside)
         };
-        // A block quote, an item and a footnote definition hold the blocks and separators that a
-        // document's root holds, so a flow parent holds every child of the fragment's root.
-        let from = if phrasing {
-            fragment
-                .phrasing_content(cell, link)
-                .ok_or(StreamError::InvalidNesting)?
-        } else {
-            Some(fragment.root())
-        };
-        // An edit adds no copy of a binding to a tree: the fragment's definitions may have only
-        // keys that no definition of the tree outside the replaced children has.
-        let keys = crate::bindings::tree_keys(fragment.source(), &fragment.nodes, fragment.root())
-            .ok_or(StreamError::InvalidValue)?;
-        if self
-            .trees
-            .index(tree)
-            .is_some_and(|index| !index.admits(&keys, |id| leaving.binary_search(&id).is_ok()))
-        {
-            return Err(StreamError::InvalidValue);
+        // It is valid under the document's options, which only add frontmatter, so copying it
+        // checks nothing again.
+        fragment.options = self.options.clone();
+        if !phrasing {
+            return Ok(fragment);
         }
-        self.extract_children_unsettled(parent)
-            .expect("the parent is a node of this document");
-        let nested = parent != self.root();
-        let tight = nested && self.tight_item(parent);
-        let last = from.and_then(|from| {
+        // A parent that holds phrasing takes one paragraph's content, or a cell's or link's, which
+        // becomes the content of the fragment's root, an inline document.
+        let content = fragment
+            .phrasing_content(cell, link)
+            .ok_or(StreamError::InvalidNesting)?;
+        let root = fragment.root();
+        let children: Vec<NodeId> = content
+            .map(|content| fragment.children(content).collect())
+            .unwrap_or_default();
+        fragment
+            .extract_children(root)
+            .expect("the root is a node of the fragment");
+        for child in children {
             fragment
-                .children(from)
-                .filter(|&id| !fragment.separator(id))
-                .last()
-        });
-        let mut previous = None;
-        let mut copying = last.is_some();
-        let mut after_paragraph = false;
-        for child in from.into_iter().flat_map(|from| fragment.children(from)) {
-            let separator = fragment.separator(child);
-            // Two paragraphs are apart only with a separator between them, as in a loose list.
-            let skip = separator
-                && nested
-                && (!copying || tight && after_paragraph && !fragment.before_paragraph(child));
-            copying &= Some(child) != last;
-            after_paragraph = matches!(
-                fragment.nodes[child.index()].kind,
-                EventKind::Start(Tag::Paragraph { .. })
-            );
-            if skip {
-                continue;
-            }
-            // The fragment's references keep their names, which bind here as they were read.
-            let copy = self.copy_subtree(&fragment, child, parent, previous, None);
-            let (source, nodes) = (self.source.as_ref(), &self.nodes);
-            self.trees
-                .edit(tree, |names| names.index.insert_tree(source, nodes, copy));
-            previous = Some(copy);
+                .attach(root, child, None)
+                .expect("an empty root takes phrasing");
         }
-        Ok(())
+        Ok(fragment)
     }
     // Whether a node is a separator.
     fn separator(&self, id: NodeId) -> bool {
         matches!(self.nodes[id.index()].kind, EventKind::Separator { .. })
-    }
-    // Whether the next sibling of `id` other than separators is a paragraph.
-    fn before_paragraph(&self, id: NodeId) -> bool {
-        core::iter::successors(self.nodes[id.index()].next_sibling, |next| {
-            self.nodes[next.index()].next_sibling
-        })
-        .find(|&next| !self.separator(next))
-        .is_some_and(|next| {
-            matches!(
-                self.nodes[next.index()].kind,
-                EventKind::Start(Tag::Paragraph { .. })
-            )
-        })
     }
     // Whether a node is an item of a tight list.
     fn tight_item(&self, id: NodeId) -> bool {
@@ -2372,74 +1865,21 @@ impl<S: AsRef<str>> Document<S> {
         }
         Some(Some(content))
     }
-    // Copy the subtree at `root` of `source` into `parent`, after `previous` and before `before`,
-    // owning its values and syntax. Its references keep their names, which the caller has read
-    // as this document binds them.
-    fn copy_subtree<T: AsRef<str>>(
-        &mut self,
-        source: &Document<T>,
-        root: NodeId,
-        mut parent: NodeId,
-        mut previous: Option<NodeId>,
-        before: Option<NodeId>,
-    ) -> NodeId {
-        let copied_root = NodeId::new(self.nodes.len());
-        let mut original_parent = source.nodes[root.index()].parent;
-        for original in source.descendants(root) {
-            let node = &source.nodes[original.index()];
-            // Source and destination parent links describe the same copied path; ascending them together needs no mapping stack.
-            while original_parent != node.parent {
-                previous = Some(parent);
-                parent = self.nodes[parent.index()]
-                    .parent
-                    .expect("a copied descendant has a copied parent");
-                original_parent = source.nodes[original_parent
-                    .expect("subtree traversal stays below its original parent")
-                    .index()]
-                .parent;
-            }
-            let kind =
-                borrow_kind(&node.kind).map_text(|value| value.materialized(source.source()));
-            let next = if original == root { before } else { None };
-            let id = self.insert_child(parent, kind, previous, next);
-            // A link's form describes only the copied node, so it survives; an item's spread is
-            // in its kind. Frontmatter is on the root, which is never copied.
-            if let Some(NodeSyntax::Link { form }) = source.syntax(original) {
-                self.syntax.insert(id, Some(NodeSyntax::Link { form }));
-            }
-            if node.first_child.is_some() {
-                original_parent = Some(original);
-                parent = id;
-                previous = None;
-            } else {
-                previous = Some(id);
-            }
-        }
-        self.mark_added();
-        copied_root
-    }
 }
 
-// The definitions of a document outside the children of a parent, which a fragment parsed into
-// it replaces, for the fragment's references and footnote calls: those of `index`, that of the
-// tree that holds the parent, if it has any, but for `leaving`, the definitions of the replaced
-// children, sorted, and but for footnote definitions when not `footnotes`, as the parent is a
-// link, whose text the parser reads no footnote call in.
+// The definitions of the document that a fragment is read into, for the fragment's references and
+// footnote calls: those of `table`, that of the tree that holds the parent, but for footnote
+// definitions when not `footnotes`, as the parent is a link, whose text the parser reads no
+// footnote call in. This is the one place a fragment's names are read against the document.
 #[derive(Debug)]
 struct Around<'d> {
-    index: Option<&'d crate::bindings::Index>,
-    leaving: &'d [NodeId],
+    table: &'d crate::bindings::Table,
     footnotes: bool,
 }
 
 impl crate::definitions::Outside for Around<'_> {
     fn binds(&mut self, footnote: bool, key: &str) -> bool {
-        if footnote && !self.footnotes {
-            return false;
-        }
-        let leaving = |id: NodeId| self.leaving.binary_search(&id).is_ok();
-        self.index
-            .is_some_and(|index| index.binds(footnote, key, leaving))
+        (self.footnotes || !footnote) && self.table.defines(footnote, key)
     }
 }
 
@@ -3460,14 +2900,13 @@ fn label_change(kind: &EventKind<'_>, source: &str, one_line: bool) -> Option<La
 }
 
 // Apply `label_change` to node `id`. A reference that becomes a resource takes the destination
-// and title of the definition it is bound to in the tree under `root`, looked up with `lookup`
-// once the first such reference makes it, in `trees`, those of the document.
+// and title of the definition it is bound to in the tree under `root`, looked up with `lookup`,
+// made once the first such reference needs it.
 fn normalize_label(
     nodes: &mut [Node],
-    trees: &crate::bindings::Trees,
     root: NodeId,
     id: NodeId,
-    lookup: &mut Option<crate::bindings::Lookup>,
+    lookup: &mut Option<crate::bindings::Lookup<'static>>,
     source: &str,
     one_line: bool,
 ) {
@@ -3480,7 +2919,6 @@ fn normalize_label(
             let cx = crate::bindings::Context {
                 source,
                 nodes: &*nodes,
-                trees,
                 root: NodeId::new(0),
             };
             let definition = lookup
@@ -3833,7 +3271,7 @@ impl<S: AsRef<str>> Document<S> {
                             .filter(|id| id.index() < index),
                     );
                 }
-                self.normalize_tree(root, !self.settled, &mut scratch);
+                self.normalize_tree(root, &mut scratch);
                 pending.extend(
                     before
                         .iter()
@@ -3848,17 +3286,12 @@ impl<S: AsRef<str>> Document<S> {
         }
         self.write_values();
         relink(&mut self.nodes);
-        self.trees.retree(self.source.as_ref(), &self.nodes);
-        // What normalizing leaves of a tree binds its references, and what it removes holds none.
-        self.settled = true;
     }
 
     // Normalize the tree under `root`, making each reference in it that its tree does not bind
-    // text when `unbind` holds.
-    fn normalize_tree(&mut self, root: NodeId, unbind: bool, scratch: &mut Scratch) {
-        if unbind {
-            self.unbind(root);
-        }
+    // text.
+    fn normalize_tree(&mut self, root: NodeId, scratch: &mut Scratch) {
+        self.unbind(root);
         self.unwrap_links(root);
         self.remove_subtree(root, &mut scratch.blocks);
         self.normalize_subtree(root, &mut scratch.trailing);
@@ -3960,7 +3393,7 @@ impl<S: AsRef<str>> Document<S> {
     // Give code block values the final line ending they need where they are, and labels the shape that reads back wherever they are written, and close a fence that has a sibling after it (`close_code`), in every subtree, attached or detached, once its child lists are normalized.
     fn write_values(&mut self) {
         let source = self.source.as_ref();
-        let (nodes, trees) = (&mut self.nodes, &self.trees);
+        let nodes = &mut self.nodes;
         for index in 0..nodes.len() {
             if nodes[index].parent.is_some() {
                 continue;
@@ -3972,15 +3405,7 @@ impl<S: AsRef<str>> Document<S> {
             let mut enclosing = Enclosing::default();
             let mut current = Some(root);
             while let Some(id) = current {
-                normalize_label(
-                    nodes,
-                    trees,
-                    root,
-                    id,
-                    &mut lookup,
-                    source,
-                    enclosing.one_line(),
-                );
+                normalize_label(nodes, root, id, &mut lookup, source, enclosing.one_line());
                 current = next_enclosed(nodes, root, id, &mut enclosing);
                 let last = current.is_none() && index == 0;
                 write_block_value(&mut nodes[id.index()].kind, source, last);
@@ -4024,8 +3449,7 @@ impl<S: AsRef<str>> Document<S> {
                             None => return false,
                         }
                     }
-                    if (!self.settled
-                        && id != root
+                    if (id != root
                         && names(&node.kind)
                         && lookup
                             .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
@@ -5027,15 +4451,12 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
             source: stored.source,
             nodes: stored.nodes,
             syntax: stored.syntax,
-            trees: crate::bindings::Trees::default(),
-            settled: false,
             options: stored.options,
         };
         document
             .validate_storage()
             .map_err(serde::de::Error::custom)?;
         relink(&mut document.nodes);
-        document.trees = crate::bindings::Trees::of_arena(&document.source, &document.nodes);
         Ok(document)
     }
 }
@@ -5119,10 +4540,8 @@ impl<S: AsRef<str>> Document<S> {
 
 #[cfg(test)]
 mod tests {
-    use super::{Document, NodeId};
     use crate::stream::{EventKind, StreamError, Tag, Text};
     use crate::ParseOptions;
-    use alloc::borrow::ToOwned;
 
     // The values of a document built from the parser's own events are trusted as its output in
     // release builds and checked against the source in debug builds, where an invalid one, here
@@ -5177,43 +4596,5 @@ mod tests {
             alloc::format!("{document:?}")
         };
         assert_eq!(build(false), build(true));
-    }
-
-    // A rejected edit changes nothing at all, so a settled document stays settled, while an edit
-    // that succeeds makes it unsettled.
-    #[test]
-    fn rejected_edits_keep_the_document_settled() {
-        let mut document =
-            Document::parse("[a]\n\n[a]: /1\n\n> q\n".to_owned(), &ParseOptions::gfm()).unwrap();
-        let root = document.root();
-        let paragraph = document.children(root).next().unwrap();
-        let missing = NodeId::new(document.nodes.len());
-        let definition = || EventKind::Definition {
-            label: Text::Literal("a"),
-            destination: Text::Literal("/2"),
-            title: None,
-        };
-        assert!(document.settled);
-        let rejected: [&dyn Fn(&mut Document) -> StreamError; 6] = [
-            &|document| document.set_kind(paragraph, EventKind::Rule).unwrap_err(),
-            &|document| document.append_child(root, definition()).unwrap_err(),
-            &|document| document.detach(root).unwrap_err(),
-            &|document| document.attach(root, root, None).unwrap_err(),
-            &|document| document.extract_children(missing).unwrap_err(),
-            &|document| {
-                let replacement = document.clone();
-                document
-                    .replace_heading_section(missing, 0, &replacement, true, true)
-                    .unwrap_err()
-            },
-        ];
-        for edit in rejected {
-            edit(&mut document);
-            assert!(document.settled);
-        }
-        document
-            .append_child(root, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        assert!(!document.settled);
     }
 }

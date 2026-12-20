@@ -34,7 +34,7 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
         })
         .unwrap();
     let text = document.children(paragraph).next().unwrap();
-    let value = format!("{}edited ", document.text_content(text));
+    let value = format!("{}edited ", document.resolve().text_content(text));
     document.set_text(text, value).unwrap();
     let detached = document
         .append_child(document.root(), EventKind::Start(Tag::Paragraph))
@@ -76,7 +76,7 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
     assert_eq!(restored.source(), source);
     assert_eq!(restored.nodes().len(), document.nodes().len());
     assert_eq!(html(&restored), html(&document));
-    assert_eq!(restored.text_content(detached), "detached");
+    assert_eq!(restored.resolve().text_content(detached), "detached");
     assert_eq!(
         support::fixture::to_markdown(&restored).unwrap(),
         support::fixture::to_markdown(&document).unwrap()
@@ -85,6 +85,7 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
     assert!(restored.syntax(code).is_none());
     let mut detached_html = String::new();
     restored
+        .resolve()
         .render_node(detached, &Options::default().compile, &mut detached_html)
         .unwrap();
     assert_eq!(detached_html, "<p>detached</p>");

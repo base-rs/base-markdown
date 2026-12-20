@@ -19,6 +19,7 @@
 //! See `context/roundtrip-fuzz.md` for comparing a branch with main.
 
 mod support;
+use support::fixture::ReplaceChildren;
 // The sweep sizes, compiled only into the tests that size sweeps, which `cargo bake test:fuzz` finds
 // by it and runs at their full size.
 #[path = "support/sweep.rs"]
@@ -925,7 +926,7 @@ fn html_edit_once<S: AsRef<str>>(
         2 => document.append_child(id, kind).map(|_| ()),
         3 => document.set_kind(id, kind),
         4 => document.extract_children(id).map(|_| ()),
-        _ => document.parse_children(id, HTML_FRAGMENTS[random.below(HTML_FRAGMENTS.len())]),
+        _ => document.replace_children(id, HTML_FRAGMENTS[random.below(HTML_FRAGMENTS.len())]),
     }
 }
 

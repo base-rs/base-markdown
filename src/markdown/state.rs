@@ -67,9 +67,9 @@ struct Trial {
 /// attached, and of the subtree being written when it is not that whole tree: a reference is
 /// written as one only when the definition it is bound to is the one it would read back bound to.
 #[derive(Debug)]
-struct WrittenBindings {
-    tree: Lookup,
-    written: Option<Lookup>,
+struct WrittenBindings<'a> {
+    tree: Lookup<'a>,
+    written: Option<Lookup<'a>>,
 }
 
 pub struct State<'a> {
@@ -127,7 +127,10 @@ pub struct State<'a> {
     open: [usize; 3],
     pub serialization_root: Option<NodeId>,
     /// The bindings of what is being written, built at the first reference written.
-    bindings: Option<WrittenBindings>,
+    bindings: Option<WrittenBindings<'a>>,
+    /// The lookup of the tree that holds what is written, where the caller has one: a
+    /// `Resolution`'s. Without one, a table of that tree is made on first use.
+    pub(super) tree: Option<Lookup<'a>>,
     /// Room for a reference key that is not the label itself.
     key: Scratch,
     /// Where the phrasing of the paragraph, heading or table cell being written starts. A prefix
@@ -3314,6 +3317,7 @@ impl<'a> State<'a> {
             open: [0; 3],
             serialization_root: None,
             bindings: None,
+            tree: None,
             key: Scratch::default(),
             line_start: 0,
             tag_line: None,
@@ -3470,16 +3474,19 @@ impl<'a> State<'a> {
     fn written_bindings<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-    ) -> (&mut WrittenBindings, &mut Scratch) {
+    ) -> (&mut WrittenBindings<'a>, &mut Scratch) {
         let cx = document.context();
         let root = self.serialization_root.unwrap_or(cx.root);
+        let given = &mut self.tree;
         let bindings = self.bindings.get_or_insert_with(|| {
-            // At once for an attached subtree, so writing a deep one stays linear.
-            let tree = document.tree_of(root);
+            // A subtree that is not a whole tree, whose root has a parent, is written with the
+            // references that the first definitions of their labels in it bind.
+            let whole = document.node(root).unwrap().parent().is_none();
             WrittenBindings {
-                // Writing all of a tree looks up every reference in it.
-                tree: Lookup::new(cx, tree),
-                written: (root != tree).then(|| Lookup::new(cx, root)),
+                tree: given
+                    .take()
+                    .unwrap_or_else(|| Lookup::new(cx, document.tree_root(root))),
+                written: (!whole).then(|| Lookup::new(cx, root)),
             }
         });
         (bindings, &mut self.key)

@@ -4,7 +4,7 @@
 
 A link holds no footnote call, at any depth. The parser reads a footnote call only where it is in no link: once it reads one, the brackets before it start no link, as after a link. So `[x [^n] y][ab]` is the text `[x `, a call, the text ` y]` and a link `ab`, and `[a [^n]](u)` is text with a call, where GitHub links `x [^n] y` and `a [^n]` around the call. An image may hold one, as its text is its alternative text, not markup.
 
-Other trees keep the rule as one of spellability, as it looks at ancestors (`design/layers.md`): `append_child`, `attach`, `AstBuilder` and deserialization accept a footnote reference below a link, the writer refuses the tree with `unwritable-node`, and the renderer renders the call as its text, so no link nests in a link. `parse_children` reads a footnote call in a link's own children as text, as the parser leaves it, and deeper in a link, which it reads by the parent alone, as a call (`context/document.md`, *Parsing into a node*).
+Other trees keep the rule as one of spellability, as it looks at ancestors (`design/layers.md`): `append_child`, `attach`, `AstBuilder` and deserialization accept a footnote reference below a link, the writer refuses the tree with `unwritable-node`, and the renderer renders the call as its text, so no link nests in a link. `Resolution::parse_children` reads a footnote call in a link's own children as text, as the parser leaves it, and deeper in a link, which it reads by the parent alone, as a call (`context/document.md`, *Parsing into a node*).
 
 ## Rationale
 
@@ -16,7 +16,7 @@ The difference from GitHub is listed under "Differences from GitHub" in the rust
 
 ## Scope
 
-The inline parser's reading of footnote calls and link openers, the writer's refusal of a call below a link and the renderer's text for it, `Document::parse_children`, and the entry in `Options::gfm`.
+The inline parser's reading of footnote calls and link openers, the writer's refusal of a call below a link and the renderer's text for it, `Resolution::parse_children`, and the entry in `Options::gfm`.
 
 ## Validation
 

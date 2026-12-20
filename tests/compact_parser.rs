@@ -232,8 +232,8 @@ fn arena_preserves_empty_container_structure() {
             .unwrap();
         let items: Vec<_> = document.children(list).collect();
         assert_eq!(items.len(), 2, "{source:?}");
-        assert_eq!(document.text_content(items[0]), "", "{source:?}");
-        assert_eq!(document.text_content(items[1]), "a", "{source:?}");
+        assert_eq!(document.resolve().text_content(items[0]), "", "{source:?}");
+        assert_eq!(document.resolve().text_content(items[1]), "a", "{source:?}");
     }
     let document = Document::parse("- a\n \n  b", &Default::default()).unwrap();
     let list = document.children(document.root()).next().unwrap();
@@ -248,7 +248,7 @@ fn arena_preserves_empty_container_structure() {
         })
         .collect();
     assert_eq!(blocks.len(), 2);
-    assert_eq!(document.text_content(item), "ab");
+    assert_eq!(document.resolve().text_content(item), "ab");
     let document = Document::parse("- \n  \n  a", &Default::default()).unwrap();
     let children: Vec<_> = document
         .children(document.root())
@@ -260,8 +260,8 @@ fn arena_preserves_empty_container_structure() {
         })
         .collect();
     assert_eq!(document.children(children[0]).count(), 1);
-    assert_eq!(document.text_content(children[0]), "");
-    assert_eq!(document.text_content(children[1]), "a");
+    assert_eq!(document.resolve().text_content(children[0]), "");
+    assert_eq!(document.resolve().text_content(children[1]), "a");
 }
 
 #[test]

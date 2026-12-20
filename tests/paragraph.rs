@@ -39,7 +39,7 @@ fn paragraphs_preserve_container_chunks_and_source_positions() {
         .unwrap();
     assert_eq!(tree.node(emphasis).unwrap().span, 9..12);
     assert_eq!(tree.node(children[1]).unwrap().span, 16..26);
-    assert_eq!(tree.text_content(paragraph), "a\tb\nc");
+    assert_eq!(tree.resolve().text_content(paragraph), "a\tb\nc");
 }
 
 #[test]

@@ -27,14 +27,11 @@ Other changes went the same way: the renderer starts a tight paragraph after ano
 
 The values of `EventKind`, `Tag` and `TagKind` in `stream.rs`, `DocumentNode` and `NodeSyntax`, and the serialized form of a document; the HTML renderer, the writer and `Document::normalize`, which work out what is not stored; and the private state of `Document`.
 
-Differences still to remove. The arena keeps values derived from the tree today, each private, not serialized, rebuilt when a document is built or deserialized, and kept current by every edit in time linear in what the edit touches, as `design/linear-time.md` requires. An inventory found:
-
-- the binding index and `Trees`: each tree's index of definitions by label (contract 2.4), its counts of footnote calls, and the number of the tree each node is in, which a resolution replaces (`design/resolution.md`);
-- `settled`, whether every reference and footnote call is known to be bound, which lets `normalize` look up none in an unedited document; removing it removes contract 4 (*Settled*);
+No difference is left to remove: the document holds only the source, the arena, the syntax overrides and the options. The last values derived from the tree that it kept, each private and kept current by every edit, were the binding index and `Trees`, each tree's index of definitions by label, its counts of footnote calls and the number of the tree each node is in, and `settled`, whether every reference and footnote call was known to be bound, which let `normalize` look up none in an unedited document. A resolution replaced them (`design/resolution.md`), with contract 4, *Settled*, which became contract 4, *Resolution*.
 
 ## Validation
 
 - A change that adds a field to an event, a tag, a node, `NodeSyntax` or `Document` states which fact of the source the field records and why no other value gives it. A value that other values give is worked out by its reader instead.
-- A private index, until it is removed, and the previous-sibling links, which stay, are checked against a recomputation from the tree after random edits, as `random_edits_keep_the_previous_links` in `src/document/edit_tests.rs` checks the links, and are rebuilt by deserialization rather than read from it.
+- The previous-sibling links, which are structure, are checked against a recomputation from the tree after random edits, as `random_edits_keep_the_previous_links` in `src/document/edit_tests.rs` checks them, and are rebuilt by deserialization rather than read from it.
 - The edits that a stored value would make walk the tree are timed in `tests/linear_time.rs`, such as `editing_an_item_that_ends_in_many_definitions_is_linear`, `detaching_a_nest_of_block_quotes_outside_in_is_linear` and `wrapping_an_attached_nest_of_block_quotes_is_linear`, which `cargo bake test:linear-time` runs.
 - An edit that moves a block into or out of an item leaves the spread that it records (`an_items_spread_is_recorded_and_edits_leave_it_alone` in `tests/document.rs`).

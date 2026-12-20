@@ -32,14 +32,14 @@
 //! use base_markdown::{to_markdown, Document, HeadingOptions, ParseOptions};
 //!
 //! let mut document = Document::parse(String::from("# Introduction\n\nHello"), &ParseOptions::default()).unwrap();
-//! let heading = document.headings(&HeadingOptions::default())[0].node;
+//! let heading = document.resolve().headings(&HeadingOptions::default())[0].node;
 //! let text = document.children(heading).next().unwrap();
 //! document.set_text(text, "Introduction updated").unwrap();
 //! document.normalize();
 //! assert!(to_markdown(&document).unwrap().starts_with("# Introduction updated"));
 //! ```
 //!
-//! [`Document::append_child`], [`Document::detach`], and [`Document::attach`] edit structure without rebuilding the tree, and [`Document::replace_heading_section`] copies replacement content from another document. [`Document::render_node`] and [`to_markdown_node`] render individual subtrees. [`NodeSyntax`] carries optional authored formatting, such as reference style and frontmatter fences, so Markdown serialization can preserve it.
+//! [`Document::append_child`], [`Document::detach`], and [`Document::attach`] edit structure without rebuilding the tree, and [`Document::replace_heading_section`] copies replacement content from another document. [`Document::resolve`] gives a [`Resolution`], which binds each tree's references once, in time linear in the document; its queries, such as [`Resolution::render_node`], [`Resolution::text_content`] and [`to_markdown_node`], read individual subtrees in time linear in what they read. [`NodeSyntax`] carries optional authored formatting, such as reference style and frontmatter fences, so Markdown serialization can preserve it.
 //!
 //! The [`contract`] module states, as numbered clauses, what a document holds and what [`Document::normalize`], [`to_markdown`] and HTML rendering guarantee, with the known gaps.
 //!
@@ -75,6 +75,7 @@ mod inline_parser;
 pub mod markdown;
 mod node_syntax;
 mod reference_kind;
+mod resolution;
 pub mod stream;
 mod util;
 mod value_builder;
@@ -97,14 +98,13 @@ pub use util::sanitize_uri::sanitize;
 pub use util::line_ending::LineEnding;
 
 pub use align_kind::AlignKind;
-pub use bindings::Bindings;
 pub use code_fence::CodeFence;
 pub use configuration::{
     CompileOptions, HtmlTagName, InvalidHtmlTagName, Options, ParseOptions, Strikethrough,
 };
 pub use document::{
-    AstBuilder, BuildProgress, Children, Descendants, Document, DocumentEvents, FootnotePolicy,
-    InsertOptions, Inserted, Node as DocumentNode, NodeId,
+    AstBuilder, BuildProgress, Children, Descendants, Document, DocumentEvents, InsertOptions,
+    Inserted, Node as DocumentNode, NodeId,
 };
 pub use event_html_renderer::{render_events, EventHtmlRenderer};
 pub use event_parser::EventParser;
@@ -116,6 +116,7 @@ pub use markdown::{to_markdown, to_markdown_with_options};
 pub use markdown::{IndentOptions, LineWrapping, Options as MarkdownOptions};
 pub use node_syntax::{LinkForm, NodeSyntax};
 pub use reference_kind::ReferenceKind;
+pub use resolution::Resolution;
 
 use alloc::string::String;
 

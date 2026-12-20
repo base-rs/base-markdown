@@ -2339,7 +2339,7 @@ fn rows_hold_the_cells_written_in_them() {
             alignments: Box::new([AlignKind::Left, AlignKind::Right]),
         })
     );
-    assert_eq!(document.text_content(table), "abcdef");
+    assert_eq!(document.resolve().text_content(table), "abcdef");
     let expected = "<table>\n<thead>\n<tr>\n<th align=\"left\">a</th>\n<th align=\"right\">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"left\">c</td>\n<td align=\"right\"></td>\n</tr>\n<tr>\n<td align=\"left\">d</td>\n<td align=\"right\">e</td>\n</tr>\n<tr>\n<td align=\"left\"></td>\n<td align=\"right\"></td>\n</tr>\n</tbody>\n</table>\n";
     assert_eq!(to_html(source), expected);
     let mut html = String::new();
@@ -2538,6 +2538,7 @@ fn built_table(
 fn node_html(document: &Document, id: base_markdown::NodeId) -> String {
     let mut html = String::new();
     document
+        .resolve()
         .render_node(id, &CompileOptions::default(), &mut html)
         .unwrap();
     html

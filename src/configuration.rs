@@ -978,7 +978,7 @@ pub struct CompileOptions {
     /// and tables of contents.
     ///
     /// IDs use the same text normalization and duplicate suffixes as
-    /// [`Document::headings`][crate::Document::headings].
+    /// [`Resolution::headings`][crate::Resolution::headings].
     ///
     /// The default is `false`.
     pub heading_ids: bool,

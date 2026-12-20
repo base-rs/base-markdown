@@ -10,6 +10,7 @@ use base_markdown::{Document, LineWrapping, MarkdownOptions, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::rejected;
 use support::fixture::to_markdown as to;
+use support::fixture::ReplaceChildren;
 use support::fixture::{
     canonical, Break, Definition, Emphasis, FootnoteDefinition, FootnoteReference, Fragment,
     Heading, Html, ImageReference, InlineCode, Link, LinkReference, Node, Paragraph, ReferenceKind,
@@ -1256,7 +1257,7 @@ fn shortcut_whose_text_an_edit_changed_is_unwritable() {
         .unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "[c][a] b\n");
     let link = first(&document, false);
-    assert!(document.destination(link).is_none());
+    assert!(document.resolve().destination(link).is_none());
 }
 
 /// Under `LineWrapping::Unwrap`, the label's line endings are written as spaces, as the text's
@@ -1369,7 +1370,7 @@ fn shortcut_text_under_unwrap_is_the_text_as_written() {
             for child in children {
                 document.detach(child).unwrap();
             }
-            document.parse_children(link, markdown).unwrap();
+            document.replace_children(link, markdown).unwrap();
         }
         document.normalize();
         document
@@ -1841,7 +1842,7 @@ fn reference_text_with_a_hard_break_is_written_as_its_label() {
         for child in children {
             document.detach(child).unwrap();
         }
-        document.parse_children(link, edited).unwrap();
+        document.replace_children(link, edited).unwrap();
         document.normalize();
         for options in [
             MarkdownOptions::default(),
