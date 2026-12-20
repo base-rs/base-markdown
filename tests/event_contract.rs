@@ -945,7 +945,8 @@ fn custom_phrasing_inside_images_contributes_only_alt_text() {
         &mut output,
     )
     .unwrap();
-    assert_eq!(output, "<img src=\"x\" alt=\"&lt;&amp;code&quot;\" />");
+    // A hard break is a space there, as a parsed one is, whatever made it (#528).
+    assert_eq!(output, "<img src=\"x\" alt=\"&lt;&amp;code&quot; \" />");
     // Blocks inside an image are rejected, as by the builder.
     for block in [
         vec![
