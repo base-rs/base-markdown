@@ -131,3 +131,47 @@ fn fuzz() {
         "12: incomplete HTML without panic (GH-26)"
     );
 }
+
+/// An email literal that holds an escape, on a line that the paragraph runs across container
+/// prefixes onto, as an unclosed backtick before it in a list item or block quote gives, is
+/// decoded in the text its offsets index: its destination panicked, or named other bytes of the
+/// paragraph, as `mailto:z%20and` (#506). The HTML is cmark-gfm's.
+#[test]
+fn emails_with_escapes_after_container_prefixes() {
+    for (source, html) in [
+        (
+            "- `\n  \\-@y.z\n",
+            "<ul>\n<li>`\n<a href=\"mailto:-@y.z\">-@y.z</a></li>\n</ul>\n",
+        ),
+        (
+            "> `\n> \\-@y.z\n",
+            "<blockquote>\n<p>`\n<a href=\"mailto:-@y.z\">-@y.z</a></p>\n</blockquote>\n",
+        ),
+        (
+            "1. `\n   \\.@y.z\n",
+            "<ol>\n<li>`\n<a href=\"mailto:.@y.z\">.@y.z</a></li>\n</ol>\n",
+        ),
+        (
+            "- `\n  \\_@y.z and more\n",
+            "<ul>\n<li>`\n<a href=\"mailto:_@y.z\">_@y.z</a> and more</li>\n</ul>\n",
+        ),
+        (
+            "> `\n> a&amp;b@c.d x\n",
+            "<blockquote>\n<p>`\na&amp;<a href=\"mailto:b@c.d\">b@c.d</a> x</p>\n</blockquote>\n",
+        ),
+    ] {
+        assert_eq!(
+            to_html_with_options(source, &Options::gfm()),
+            html,
+            "{:?}",
+            source
+        );
+        for options in [
+            base_markdown::ParseOptions::default(),
+            base_markdown::ParseOptions::gfm(),
+            base_markdown::ParseOptions::commonmark(),
+        ] {
+            assert!(Document::parse(source, &options).is_ok(), "{:?}", source);
+        }
+    }
+}

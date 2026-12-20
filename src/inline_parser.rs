@@ -1278,9 +1278,13 @@ impl InlineParser {
                     let prefix = prefix.as_str();
                     EventKind::Start(Tag::Link(Target::Resource {
                         // An email that holds escapes or character references, whose text is so
-                        // marked, is decoded, as a URL's or `www.` literal's never is.
+                        // marked, is decoded, as a URL's or `www.` literal's never is. It is
+                        // decoded in the text that the node's offsets index, which is the logical
+                        // text where lines run across container prefixes: `decoded` maps a range
+                        // that needs no decoding back to the source, as an event's value, which
+                        // this text does not index (#506).
                         destination: if matches!(self.nodes[node.next].kind, Kind::EmailText) {
-                            let decoded = self.decoded(source, node.start..node.end);
+                            let decoded = decode_string(source, node.start..node.end);
                             Text::from(alloc::format!(
                                 "{prefix}{}",
                                 decoded.resolve(source).expect("decoded text is valid")
