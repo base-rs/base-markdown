@@ -4,10 +4,10 @@
 //! The round trip that the fuzz and the contract tests check: normalize, serialize, parse, normalize, compare.
 
 use super::fixture::canonical;
-use base_markdown::stream::{EventKind, Text};
+use base_markdown::stream::{EventKind, Reference, Resolved, Tag, Target, Text};
 use base_markdown::{
     render_events, to_markdown_with_options, CompileOptions, Document, LineWrapping,
-    MarkdownOptions,
+    MarkdownOptions, NodeId, ReferenceKind,
 };
 use regex::Regex;
 
@@ -151,7 +151,7 @@ pub fn round_trip<S: AsRef<str> + Clone>(
     }
 }
 
-/// `document` with each soft break but the line ending of a hard break, and each run of line endings, spaces and tabs in a text value that holds a line ending, one space, as `LineWrapping::Unwrap` writes them (3.3). A hard break's line ending is the soft break that is its next sibling, as `html` and `canonical` read it from the events: one after a link, image or attention whose text ends in a hard break is not, and is written as a space (#495).
+/// `document` with each soft break but the line ending of a hard break, and each run of line endings, spaces and tabs in a text value that holds a line ending, one space, as `LineWrapping::Unwrap` writes them (3.3). A hard break's line ending is the soft break that is its next sibling, as `html` and `canonical` read it from the events: one after a link, image or attention whose text ends in a hard break is not, and is written as a space (#495). A shortcut or collapsed reference whose text unwrapping makes no spelling of its label, as where an encoded line ending in it becomes a space, is full, as 3.3 has the writer write it (#504).
 pub fn unwrapped<S: AsRef<str> + Clone>(document: &Document<S>) -> Document<S> {
     let line_endings = Regex::new(r"[ \t]*\n[ \t\n]*").unwrap();
     let mut unwrapped = document.clone();
@@ -183,6 +183,61 @@ pub fn unwrapped<S: AsRef<str> + Clone>(document: &Document<S>) -> Document<S> {
             _ => {}
         }
     }
+    // A line ending in a text value is an encoded one, which a label holds as its reference, so
+    // the text unwrapped no longer normalizes to the label; a soft break is a line ending there.
+    let source = document.source();
+    let full: Vec<NodeId> = document
+        .descendants(document.root())
+        .filter(|&id| {
+            let (EventKind::Start(Tag::Link(target)) | EventKind::Start(Tag::Image(target))) =
+                &document.node(id).unwrap().kind
+            else {
+                return false;
+            };
+            target.reference().is_some_and(|reference| {
+                reference.kind != ReferenceKind::Full
+                    && document.descendants(id).any(|node| {
+                        matches!(&document.node(node).unwrap().kind,
+                            EventKind::Text(value) if value.resolve(source).unwrap().contains('\n'))
+                    })
+                    && label_key(&unwrapped.text_content(id))
+                        != label_key(reference.label.resolve(source).unwrap())
+            })
+        })
+        .collect();
+    for id in full {
+        let owned =
+            |value: &Text<'_>| Text::Value(value.resolve(source).unwrap().to_owned().into());
+        let full = |reference: &Reference<'_>| Reference {
+            kind: ReferenceKind::Full,
+            label: owned(&reference.label),
+        };
+        let target = |target: &Target<'_>| match target {
+            Target::Reference(reference) => Target::Reference(Box::new(full(reference))),
+            Target::Resolved(resolved) => Target::Resolved(Box::new(Resolved {
+                reference: full(&resolved.reference),
+                destination: owned(&resolved.destination),
+                title: resolved.title.as_ref().map(owned),
+            })),
+            Target::Resource { .. } => unreachable!("a reference"),
+        };
+        let kind = match &document.node(id).unwrap().kind {
+            EventKind::Start(Tag::Link(link)) => EventKind::Start(Tag::Link(target(link))),
+            EventKind::Start(Tag::Image(image)) => EventKind::Start(Tag::Image(target(image))),
+            _ => unreachable!("a link or image"),
+        };
+        unwrapped.set_kind(id, kind).unwrap();
+    }
     unwrapped.normalize();
     unwrapped
+}
+
+/// What a label matches as: its whitespace collapsed and its case folded, as `fixture`'s
+/// `canonical` compares labels.
+fn label_key(label: &str) -> String {
+    label
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_uppercase()
 }
