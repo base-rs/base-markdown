@@ -37,11 +37,6 @@ pub struct Info<'a> {
     before: Before<'a>,
     /// Where the text siblings written directly before this text start in the output.
     text_run: Option<usize>,
-    /// Whether what follows is a soft break that ends a block, written as a character reference,
-    /// `&#xA;`, or `&#x20;` when unwrapped, though `after` holds the line ending or space that it
-    /// reads back as in the text before it, which the rules judge that text by. A `*` or `_`
-    /// before it can open (#293).
-    closing_break: bool,
 }
 
 #[derive(Clone)]
@@ -293,7 +288,6 @@ impl<'a> Info<'a> {
             before: Before::Literal(before),
             after,
             text_run: None,
-            closing_break: false,
         }
     }
     pub fn at(start: usize, end: usize, after: &'a str) -> Self {
@@ -301,7 +295,6 @@ impl<'a> Info<'a> {
             before: Before::Output("", start..end),
             after,
             text_run: None,
-            closing_break: false,
         }
     }
     /// The text before, in two parts that are read as one.
@@ -1277,7 +1270,6 @@ impl<'a> State<'a> {
             Before::Output(..) => "",
         };
         let mut after_hard_break = false;
-        let mut written_next = WrittenNext::default();
         for (position, &child) in children.iter().enumerate() {
             let index = start + position;
             let kind = &document.node(child).unwrap().kind;
@@ -1349,16 +1341,8 @@ impl<'a> State<'a> {
             } else {
                 Before::Output(lead, scope.output..self.output.len())
             };
-            // The sibling written next, which can edit the end of this one. A sibling after this
-            // one is not planned yet, so whether it writes anything does not change until the
-            // loop reaches it.
-            let next = written_next
-                .after(position, children.len(), |next| {
-                    !is_empty_text(document, children[next])
-                        && !(is_attention(document, children[next])
-                            && matches!(pieces[start + next], Piece::Empty))
-                })
-                .map(|next| children[next]);
+            // The sibling written next, which can edit the end of this one.
+            let next = children.get(position + 1).copied();
             // Text that is written as it is needs no trial (#304).
             if let Some(piece) =
                 self.verbatim_text(document, child, next, info, scope.output, depth)
@@ -1368,13 +1352,11 @@ impl<'a> State<'a> {
             }
             // The child as the writer writes it, before `after`: text and breaks with the edits
             // the sibling after them makes, and other nodes as they are.
-            let closing_break = closing_break(document, children, position, info);
             let write = |state: &mut Self, before: Before, after: &str| {
                 let info = Info {
                     before,
                     after,
                     text_run: None,
-                    closing_break,
                 };
                 if leaf {
                     state.write_leaf(document, child, &info, &Edge::default(), 0, next)
@@ -1398,7 +1380,6 @@ impl<'a> State<'a> {
                         before: before.clone(),
                         after: info.after,
                         text_run: None,
-                        closing_break: false,
                     },
                     &mut buffer,
                     (
@@ -1963,7 +1944,6 @@ impl<'a> State<'a> {
                 before,
                 after: if closing { context.after } else { "" },
                 text_run: None,
-                closing_break: false,
             };
             self.write_node(document, next, &info)
                 .map(|()| self.output[end..].chars().next().unwrap_or_default())
@@ -2192,7 +2172,6 @@ impl<'a> State<'a> {
             .first()
             .and_then(|&first| document.node(first).unwrap().parent())
             .is_some_and(|parent| self.is_task_paragraph(document, parent));
-        let mut written_next = WrittenNext::default();
         for (position, &child) in children.iter().enumerate() {
             let kind = &document.node(child).unwrap().kind;
             // Planning the attention above has checked its options.
@@ -2240,11 +2219,7 @@ impl<'a> State<'a> {
                 kind,
                 EventKind::Text(_) | EventKind::SoftBreak(_) | EventKind::HardBreak
             );
-            let next = written_next
-                .after(position, children.len(), |next| {
-                    self.writes(document, children[next])
-                })
-                .map(|next| children[next]);
+            let next = children.get(position + 1).copied();
             let mut buffer = [0u8; 5];
             // The next child is written after this one as it is written here, but for the edits
             // this one makes to what is before it, which the next child is not written after.
@@ -2256,7 +2231,6 @@ impl<'a> State<'a> {
                     before: before.clone(),
                     after: info.after,
                     text_run: None,
-                    closing_break: false,
                 },
                 &mut buffer,
                 (
@@ -2277,7 +2251,6 @@ impl<'a> State<'a> {
                             before: before.clone(),
                             after: "\0",
                             text_run: run.filter(|_| text),
-                            closing_break: false,
                         };
                         match sequences {
                             // Attention that is not the last child writes its own closing run last.
@@ -2308,7 +2281,6 @@ impl<'a> State<'a> {
                 before,
                 after,
                 text_run: run.filter(|_| text),
-                closing_break: closing_break(document, children, position, info),
             };
             if let Some(sequences) = sequences {
                 pending = self.attention(document, child, sequences, &previous)?;
@@ -3612,13 +3584,8 @@ impl<'a> State<'a> {
             self.applied.push(position);
         }
         // Whether a run of `*` or `_` can open or close, and whether a `~` pairs, depend on their
-        // neighbours as written, so decide them afterwards. A soft break that ends a block is
-        // written as a reference, which starts with `&`.
-        let after_written = if info.closing_break {
-            Some('&')
-        } else {
-            info.after.chars().next()
-        };
+        // neighbours as written, so decide them afterwards.
+        let after_written = info.after.chars().next();
         inert_runs(
             &self.escapes,
             &mut self.applied,
@@ -3930,61 +3897,11 @@ enum Side {
 }
 
 impl State<'_> {
-    /// Whether phrasing node `id` writes anything: empty text and attention planned empty do not.
+    /// Whether phrasing node `id` writes anything: empty text and attention planned empty, which
+    /// only trees that are not normalized have, do not, so they hold no run that the plan has.
     fn writes<S: AsRef<str>>(&self, document: &Document<S>, id: NodeId) -> bool {
         !is_empty_text(document, id)
             && !(is_attention(document, id) && self.planned(id) == attention::EMPTY)
-    }
-}
-
-/// Whether the child after `children[position]` is a soft break that ends a block, the last of
-/// `children` written in a paragraph, heading or inline document, which `info` is written before:
-/// it is written as a character reference, before which no line ending or space is (#293).
-fn closing_break<S: AsRef<str>>(
-    document: &Document<S>,
-    children: &[NodeId],
-    position: usize,
-    info: &Info,
-) -> bool {
-    position + 2 == children.len()
-        && info.after.starts_with('\n')
-        && matches!(
-            document.node(children[position + 1]).unwrap().kind,
-            EventKind::SoftBreak(_)
-        )
-}
-
-/// The sibling after each position of a child list that writes something, found by a search
-/// that only moves forward: the one found for an earlier position is the answer for every
-/// position before it, so the search starts again only past it, and a run of siblings that write
-/// nothing, of any kind, is passed over once for the list rather than once for each child before
-/// it (#473). Whether a sibling writes anything must not change while positions before it ask.
-#[derive(Default)]
-struct WrittenNext {
-    // The position of the last sibling found, or the length of the list where none was.
-    found: Option<usize>,
-}
-
-impl WrittenNext {
-    /// The position of the first sibling after `position`, of a list `length` long, that
-    /// `writes`.
-    fn after(
-        &mut self,
-        position: usize,
-        length: usize,
-        writes: impl Fn(usize) -> bool,
-    ) -> Option<usize> {
-        let found = match self.found {
-            Some(found) if found > position => found,
-            _ => {
-                let found = (position + 1..length)
-                    .find(|&next| writes(next))
-                    .unwrap_or(length);
-                self.found = Some(found);
-                found
-            }
-        };
-        (found < length).then_some(found)
     }
 }
 

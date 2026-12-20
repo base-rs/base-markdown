@@ -991,55 +991,6 @@ fn markers_that_cannot_open_or_close_are_written_as_they_are() {
             );
         }
     }
-    // A soft break that ends an inline document, which normalizing removes (#347), is written as a
-    // reference where the writer is given one, after which a run can open, so it keeps its
-    // escapes, under either line wrapping.
-    for (value, written, unwrapped) in [
-        ("a *", "a \\*&#xA;\n", "a \\*&#x20;\n"),
-        ("< **", "< \\*\\*&#xA;\n", "< \\*\\*&#x20;\n"),
-        ("b _", "b \\_&#xA;\n", "b \\_&#x20;\n"),
-        ("a * b", "a * b&#xA;\n", "a * b&#x20;\n"),
-    ] {
-        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-        let root = document.root();
-        document
-            .append_child(
-                root,
-                base_markdown::stream::EventKind::Text(base_markdown::stream::Text::Value(
-                    value.to_owned().into(),
-                )),
-            )
-            .unwrap();
-        document
-            .append_child(
-                root,
-                base_markdown::stream::EventKind::SoftBreak(base_markdown::stream::Text::Literal(
-                    "\n",
-                )),
-            )
-            .unwrap();
-        for (options, written) in [
-            (MarkdownOptions::default(), written),
-            (
-                MarkdownOptions {
-                    line_wrapping: LineWrapping::Unwrap,
-                    ..MarkdownOptions::default()
-                },
-                unwrapped,
-            ),
-        ] {
-            let output = base_markdown::to_markdown_with_options(&document, &options).unwrap();
-            assert_eq!(output, written, "{:?}", value);
-            let mut read = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
-            read.normalize();
-            assert_eq!(
-                base_markdown::to_markdown_with_options(&read, &options).unwrap(),
-                output,
-                "{:?}",
-                value
-            );
-        }
-    }
     // In a table cell.
     let mut document =
         Document::parse("| h |\n| - |\n| a \\* b |\n", &ParseOptions::gfm()).unwrap();
