@@ -211,9 +211,11 @@ impl TagKind {
     /// child, so phrasing and flow never share a parent. Separators sit where the parser writes
     /// them: between blocks in a container of blocks, and between the parts and rows of a table.
     ///
-    /// Some containers also restrict what can be below them at any depth, which [`Reach`]
-    /// decides. That rule is on ancestors rather than the parent, so each path that adds nodes
-    /// checks it alongside this one.
+    /// Some containers also restrict what can be below them at any depth: a link holds no
+    /// footnote call, a table cell or a heading of level 3 to 6 no break, and a cell no inline
+    /// HTML or code that it cannot spell. Those rules look at ancestors, so they are rules of
+    /// spellability, not of this model: the writer refuses a tree that breaks one, and the
+    /// renderer gives each a defined output (contract 1.2 and 5.4).
     pub(crate) fn holds(self, child: Class, first: Option<Class>) -> bool {
         match self.content() {
             Content::Root => match first {
@@ -252,140 +254,20 @@ impl TagKind {
     }
 }
 
-/// The containers above a node that restrict what can be below them at any depth, besides the
-/// rule for their children that [`TagKind::holds`] decides: a link holds no footnote reference,
-/// as a link's text cannot hold one, a table cell holds no soft or hard break, as it is one line
-/// of its row, nor inline HTML that holds a line ending (#257), nor inline HTML or code that holds
-/// a `|` after an odd number of backslashes, as the parser splits a row at each `|` that an even
-/// number of backslashes precedes before it reads inline content, so both are written there with
-/// a backslash before each `|`, which the parser takes out of them in a cell, as cmark-gfm takes
-/// it out of the cell (#477), and a heading that only an ATX heading can be holds no break either, as an ATX
-/// heading is one line: one of level 3 to 6, which a setext heading cannot be. The parser
-/// produces none of these. They are counted so that checking a node takes constant time where
-/// looking through its ancestors would make a deep nest quadratic.
-#[derive(Clone, Copy, Debug, Default)]
-pub(crate) struct Reach {
-    links: usize,
-    cells: usize,
-    // Headings hold phrasing only, so no heading is below another, and one flag counts them.
-    heading: bool,
-}
-
-impl Reach {
-    /// Count a container as above the nodes that follow, until it is left.
-    pub(crate) fn enter(&mut self, tag: &Tag<'_>) {
-        match tag {
-            Tag::Link(_) => self.links += 1,
-            Tag::TableCell => self.cells += 1,
-            Tag::Heading(level) => self.heading = *level > 2,
-            _ => {}
-        }
-    }
-
-    /// Stop counting a container entered before.
-    pub(crate) fn leave(&mut self, kind: TagKind) {
-        match kind {
-            TagKind::Link => self.links -= 1,
-            TagKind::TableCell => self.cells -= 1,
-            TagKind::Heading => self.heading = false,
-            _ => {}
-        }
-    }
-
-    /// The reach of containers of which some are links when `link` holds, some table cells when
-    /// `cell` holds, and one a heading of level 3 to 6 when `heading` holds.
-    pub(crate) fn of(link: bool, cell: bool, heading: bool) -> Self {
-        Self {
-            links: usize::from(link),
-            cells: usize::from(cell),
-            heading,
-        }
-    }
-
-    /// Whether none of the containers counted restricts anything.
-    pub(crate) fn is_empty(self) -> bool {
-        self.links == 0 && self.cells == 0 && !self.heading
-    }
-
-    /// Whether a link is counted.
-    pub(crate) fn link(self) -> bool {
-        self.links != 0
-    }
-
-    /// Whether a table cell is counted.
-    pub(crate) fn cell(self) -> bool {
-        self.cells != 0
-    }
-
-    /// Whether a heading of level 3 to 6 is counted.
-    pub(crate) fn heading(self) -> bool {
-        self.heading
-    }
-
-    /// Whether some container may not have `kind` below it, so that adding it checks the
-    /// containers above it.
-    pub(crate) fn restricted(kind: &EventKind<'_>) -> bool {
-        matches!(
-            kind,
-            EventKind::FootnoteReference { .. }
-                | EventKind::SoftBreak(_)
-                | EventKind::HardBreak
-                | EventKind::Html { block: false, .. }
-                | EventKind::Code { .. }
-        )
-    }
-
-    /// Whether every container counted can have `kind` below it, its value read from `source`.
-    /// Without a source, a value that is a range of one, which a stream may give before its
-    /// source is known, is not checked, and the caller checks it once the source is known.
-    pub(crate) fn allows(self, kind: &EventKind<'_>, source: Option<&str>) -> bool {
-        (self.links == 0 || !matches!(kind, EventKind::FootnoteReference { .. }))
-            && (self.cells == 0 && !self.heading
-                || !matches!(kind, EventKind::SoftBreak(_) | EventKind::HardBreak))
-            && (self.cells == 0
-                || match kind {
-                    EventKind::Html {
-                        value,
-                        block: false,
-                    } => cell_value(value, source, cell_html),
-                    EventKind::Code { value, .. } => cell_value(
-                        value,
-                        source,
-                        crate::block_parser::table::writable_with_pipes,
-                    ),
-                    _ => true,
-                })
-    }
-
-    /// Whether every container counted can have inline code whose value is `joined`, two
-    /// values that each can have joined at `at`. Each holds no `|` after an odd number of
-    /// backslashes, so the join gives one only where the second starts with backslashes, maybe
-    /// none, and a `|`, which the backslashes ending the first then precede too: `\` and `\\|`
-    /// give `\\\|` (#494). That run and the `|` are judged without looking through the rest of
-    /// `joined`, and a `|` ends the run of the first that it counts, so joining many takes time
-    /// linear in their values.
-    pub(crate) fn allows_join(self, joined: &str, at: usize) -> bool {
-        let bytes = joined.as_bytes();
-        self.cells == 0 || {
-            let pipe = at
-                + bytes[at..]
-                    .iter()
-                    .take_while(|&&byte| byte == b'\\')
-                    .count();
-            bytes.get(pipe) != Some(&b'|') || !crate::block_parser::table::escaped(bytes, pipe)
-        }
-    }
-}
-
-/// Whether `value` can be in a table cell, as `allowed` says of it, where it can be resolved: a
-/// range of a source that is not known yet is checked once it is.
-fn cell_value(value: &Text<'_>, source: Option<&str>, allowed: impl Fn(&str) -> bool) -> bool {
-    match (value, source) {
-        (Text::Source(_), None) => true,
-        (value, source) => value
-            .resolve(source.unwrap_or_default())
-            .map_or(true, allowed),
-    }
+/// Whether inline code whose value is `joined`, two values that a table cell can hold joined at
+/// `at`, can be in one. Each holds no `|` after an odd number of backslashes, so the join gives
+/// one only where the second starts with backslashes, maybe none, and a `|`, which the
+/// backslashes ending the first then precede too: `\` and `\\|` give `\\\|` (#494). That run and the
+/// `|` are judged without looking through the rest of `joined`, and a `|` ends the run of the
+/// first that it counts, so joining many takes time linear in their values.
+pub(crate) fn cell_join(joined: &str, at: usize) -> bool {
+    let bytes = joined.as_bytes();
+    let pipe = at
+        + bytes[at..]
+            .iter()
+            .take_while(|&&byte| byte == b'\\')
+            .count();
+    bytes.get(pipe) != Some(&b'|') || !crate::block_parser::table::escaped(bytes, pipe)
 }
 
 /// Whether inline HTML of `value` can be in a table cell, which ends at the end of its line and
@@ -398,8 +280,6 @@ pub(crate) fn cell_html(value: &str) -> bool {
     memchr::memchr(b'\n', value.as_bytes()).is_none()
         && crate::block_parser::table::writable_with_pipes(value)
 }
-
-impl Reach {}
 
 /// What a container holds. See [`TagKind::holds`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -464,8 +344,9 @@ pub enum Tag<'a> {
     Paragraph,
     /// A heading level from one through six. Any other level is rejected with
     /// [`StreamError::InvalidValue`] wherever an event enters a document or renderer. Only a
-    /// setext heading, of level 1 or 2, spans lines, so a heading of level 3 to 6 holds no soft or hard
-    /// break at any depth, which is rejected with [`StreamError::InvalidNesting`].
+    /// setext heading, of level 1 or 2, spans lines, so a soft or hard break at any depth in a
+    /// heading of level 3 to 6 has no spelling: such a tree can be built, renders the break as
+    /// anywhere else, and is refused by the Markdown writer.
     Heading(u8),
     /// A block quote.
     BlockQuote,
@@ -808,10 +689,9 @@ pub enum EventKind<'a> {
     /// in a code span as a space. It may be empty, which is valid but not normalized, as a run of
     /// backticks with nothing between them is not code: normalizing removes it. Any other value can
     /// be written, as the writer pads one whose edge spaces the parser would strip, but in a table
-    /// cell, which holds no code with a `|` after an odd number of backslashes, as code is written
-    /// there with a backslash before each `|`, which the parser takes out of code in a cell, as
-    /// cmark-gfm takes it out of the cell: such code is rejected there with
-    /// [`StreamError::InvalidNesting`] (#477).
+    /// cell, which has no spelling for code with a `|` after an odd number of backslashes, as code
+    /// is written there with a backslash before each `|`, which the parser takes out of code in a
+    /// cell, as cmark-gfm takes it out of the cell: the writer refuses such code there (#477).
     ///
     /// The language is what [`ParseOptions::inline_code_info`][crate::ParseOptions::inline_code_info]
     /// reads before the span: a nonempty ASCII token whose first character is a letter or digit

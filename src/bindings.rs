@@ -1039,12 +1039,11 @@ impl Trees {
         }
     }
 
-    // The trees of `nodes`, found by a walk of each, with the names of each, visiting each node
-    // after its parent.
+    // The trees of `nodes`, found by a walk of each, with the names of each.
     #[cfg(any(test, feature = "serde"))]
-    pub(crate) fn of_arena(source: &str, nodes: &[Node], visit: impl FnMut(NodeId)) -> Self {
+    pub(crate) fn of_arena(source: &str, nodes: &[Node]) -> Self {
         let mut trees = Self::default();
-        trees.number(source, nodes, visit, |_, root| Tree {
+        trees.number(source, nodes, |_, root| Tree {
             index: Index::of_tree(source, nodes, root),
             calls: Calls::default(),
         });
@@ -1053,9 +1052,8 @@ impl Trees {
 
     // Keep the definitions of each tree, but find which tree each node is in, and the calls of
     // each tree, again with a walk of each tree, which normalizing, which moves and removes
-    // calls and makes trees of what it removes, but moves no definition between trees, needs,
-    // visiting each node after its parent.
-    pub(crate) fn retree(&mut self, source: &str, nodes: &[Node], visit: impl FnMut(NodeId)) {
+    // calls and makes trees of what it removes, but moves no definition between trees, needs.
+    pub(crate) fn retree(&mut self, source: &str, nodes: &[Node]) {
         let mut kept = BTreeMap::new();
         for record in core::mem::take(&mut self.records) {
             if let Some(names) = record.names {
@@ -1064,7 +1062,7 @@ impl Trees {
         }
         let mut attached = Some(core::mem::take(&mut self.attached));
         self.free.clear();
-        self.number(source, nodes, visit, |at, _| {
+        self.number(source, nodes, |at, _| {
             let mut tree = if at == 0 {
                 attached.take().unwrap_or_default()
             } else {
@@ -1078,13 +1076,11 @@ impl Trees {
     }
 
     // Number each tree of `nodes` in arena order of its root, with the names `names` gives it
-    // from the index of its root and the root, to which the calls of a walk of it are added,
-    // visiting each node after its parent.
+    // from the index of its root and the root, to which the calls of a walk of it are added.
     fn number(
         &mut self,
         source: &str,
         nodes: &[Node],
-        mut visit: impl FnMut(NodeId),
         mut names: impl FnMut(usize, NodeId) -> Tree,
     ) {
         self.numbers.clear();
@@ -1102,7 +1098,6 @@ impl Trees {
             let root = NodeId::new(at);
             let mut tree = names(at, root);
             if at != 0 && lone(nodes, root) && tree.is_empty() {
-                visit(root);
                 continue;
             }
             let number = if at == 0 { 0 } else { self.allocate(root) };
@@ -1112,7 +1107,6 @@ impl Trees {
                 self.numbers[id.index()] = number;
                 size += 1;
                 tree.calls.insert(nodes, id, source);
-                visit(id);
                 current = next_descendant(nodes, root, id);
             }
             self.records[number as usize].size = size;
@@ -1403,7 +1397,7 @@ impl Trees {
     // found again, for tests.
     #[cfg(test)]
     pub(crate) fn assert_matches(&self, source: &str, nodes: &[Node], context: &str) {
-        let found = Self::of_arena(source, nodes, |_| {});
+        let found = Self::of_arena(source, nodes);
         let roots = |trees: &Self| -> Vec<NodeId> {
             (0..nodes.len())
                 .map(|at| trees.root(NodeId::new(at)))

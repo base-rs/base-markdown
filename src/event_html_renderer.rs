@@ -125,8 +125,10 @@ pub struct EventHtmlRenderer<'a, W> {
     // final one, a separator where the parser gives one, follows.
     html_ending: bool,
     stack: Vec<Frame>,
-    // The frames of `stack` that restrict what is below them at any depth.
-    reach: crate::stream::Reach,
+    // How many frames of `stack` are links, in which a footnote call renders as its text, as a
+    // link cannot hold another (contract 5.4). Counted only for events that are checked, as the
+    // parser gives no call in a link.
+    links: usize,
     images: usize,
     // The checkbox of the task item just opened, written at the start of its first paragraph.
     task: Option<bool>,
@@ -203,7 +205,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             last: None,
             html_ending: false,
             stack: Vec::new(),
-            reach: crate::stream::Reach::default(),
+            links: 0,
             images: 0,
             task: None,
             checkbox_space: false,
@@ -939,6 +941,17 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                         }
                     }
                     EventKind::Definition { .. } => Ok(()),
+                    // A call in a link renders as the text of the call, as one that nothing binds
+                    // does, and counts for nothing, as a link cannot hold the link it renders.
+                    EventKind::FootnoteReference { identifier, label } if self.links != 0 => {
+                        let label = label.as_ref().unwrap_or(identifier);
+                        let text = crate::bindings::unbound_footnote_text(
+                            label
+                                .resolve(self.source)
+                                .expect("event values are source-valid"),
+                        );
+                        self.escaped(&text, true)
+                    }
                     EventKind::FootnoteReference { identifier, .. } => self.footnote_call(
                         identifier
                             .resolve(self.source)
@@ -978,21 +991,20 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
         }
     }
 
-    // Check a node against the one content model: its parent must hold it, and its ancestors
-    // must allow it. Balance is checked where tags open and close.
+    // Check a node against the one content model: its parent must hold it. Balance is checked
+    // where tags open and close.
     fn check_nesting(&mut self, kind: &EventKind<'_>) -> Result<(), StreamError> {
         match kind {
             EventKind::End(kind) => {
-                if self.stack.last().is_some_and(|frame| frame.kind == *kind) {
-                    self.reach.leave(*kind);
+                if *kind == TagKind::Link
+                    && self.stack.last().is_some_and(|frame| frame.kind == *kind)
+                {
+                    self.links -= 1;
                 }
                 return Ok(());
             }
             EventKind::Start(Tag::Document { .. }) => return Ok(()),
-            _ if !self.reach.allows(kind, Some(self.source)) => {
-                return Err(StreamError::InvalidNesting)
-            }
-            EventKind::Start(tag) => self.reach.enter(tag),
+            EventKind::Start(Tag::Link(_)) => self.links += 1,
             _ => {}
         }
         let fragment = self.fragment && self.stack.len() == 1;

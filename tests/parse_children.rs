@@ -318,18 +318,54 @@ fn a_footnote_call_inside_a_link_stays_text_as_the_parser_leaves_it() {
     assert_eq!(footnote_references(&whole), 1);
     assert!(destinations(&whole).is_empty());
     let mut document = parse("[a *b*](/u)\n\n[^n]: Note.\n");
-    let emphasis = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Emphasis))
-    });
-    document.parse_children(emphasis, "c [^n]").unwrap();
-    assert_eq!(footnote_references(&document), 0);
-    assert_eq!(document.text_content(emphasis), "c [^n]");
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link { .. }))
     });
     document.parse_children(link, "[^n] d").unwrap();
     assert_eq!(footnote_references(&document), 0);
     reads_back(document);
+    // Deeper in a link, the parent alone decides how the fragment is read, so that the edit climbs
+    // no ancestors: the call is read, which the writer refuses and the renderer writes as text
+    // (contract 1.2, 5.4).
+    let mut document = parse("[a *b*](/u)\n\n[^n]: Note.\n");
+    let emphasis = find(&document, |kind| {
+        matches!(kind, EventKind::Start(Tag::Emphasis))
+    });
+    document.parse_children(emphasis, "c [^n]").unwrap();
+    assert_eq!(footnote_references(&document), 1);
+    assert!(support::round_trip::assert_refused_and_rendered(&document)
+        .starts_with("<p><a href=\"/u\">a <em>c [^n]</em></a></p>"));
+}
+
+/// The parent alone decides how a fragment is read in a cell too: deeper in a cell, as in its
+/// emphasis, it is read as a paragraph's phrasing, so `` `a\|b` `` gives code `a\|b`, which a
+/// cell has no spelling for, and the writer refuses it (contract 1.2).
+#[test]
+fn a_fragment_deeper_in_a_cell_is_read_as_a_paragraphs() {
+    let mut document =
+        Document::parse("| *x* |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
+    let emphasis = find(&document, |kind| {
+        matches!(kind, EventKind::Start(Tag::Emphasis))
+    });
+    document.parse_children(emphasis, "`a\\|b`").unwrap();
+    let code = document.children(emphasis).next().unwrap();
+    assert!(matches!(
+        &document.node(code).unwrap().kind,
+        EventKind::Code { value, .. } if value.resolve(document.source()).ok() == Some("a\\|b")
+    ));
+    support::round_trip::assert_refused_and_rendered(&document);
+    // Read in the cell itself, the same fragment is the cell's code `a|b`.
+    let mut document =
+        Document::parse("| *x* |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
+    let cell = find(&document, |kind| {
+        matches!(kind, EventKind::Start(Tag::TableCell))
+    });
+    document.parse_children(cell, "`a\\|b`").unwrap();
+    let code = document.children(cell).next().unwrap();
+    assert!(matches!(
+        &document.node(code).unwrap().kind,
+        EventKind::Code { value, .. } if value.resolve(document.source()).ok() == Some("a|b")
+    ));
     // An image outside a link can hold a call.
     let mut document = parse("![a](/u)\n\n[^n]: Note.\n");
     let image = find(&document, |kind| {
@@ -873,10 +909,10 @@ fn a_fragment_read_in_an_item_adds_no_separator_the_parser_would_not() {
 }
 
 /// Phrasing in a link is read as the text of a link, so a fragment that the parser would read as a
-/// link in place of the one around it is rejected, wherever it is in the link, as is one whose
-/// brackets would take the link's own, such as `[a` or `a\`, and literal
-/// autolinks do not form there; an angle autolink is not a link the parser reads as ending the one
-/// around it, so it stays.
+/// link in place of the one around it is rejected, as is one whose brackets would take the link's
+/// own, such as `[a` or `a\`, and literal autolinks do not form there; an angle autolink is not a
+/// link the parser reads as ending the one around it, so it stays. The parent alone decides, so
+/// deeper in a link, as in its emphasis, a fragment is read as a paragraph's (contract 1.2).
 #[test]
 fn a_link_rejects_a_fragment_that_holds_a_link() {
     let source = "[*t*](/u)\n\n[a]: /a\n\n[^n]: Note.\n";
@@ -892,19 +928,24 @@ fn a_link_rejects_a_fragment_that_holds_a_link() {
         "\\[a]",
         "a\\",
     ] {
-        for parent in [link, emphasis] {
-            let mut document = parse(source);
-            let id = find(&document, parent);
-            assert!(
-                matches!(
-                    document.parse_children(id, fragment),
-                    Err(StreamError::InvalidNesting)
-                ),
-                "{:?}",
-                fragment
-            );
-            assert_eq!(to_markdown(&document).unwrap(), source);
-        }
+        let mut document = parse(source);
+        let id = find(&document, link);
+        assert!(
+            matches!(
+                document.parse_children(id, fragment),
+                Err(StreamError::InvalidNesting)
+            ),
+            "{:?}",
+            fragment
+        );
+        assert_eq!(to_markdown(&document).unwrap(), source);
+        let mut document = parse(source);
+        let id = find(&document, emphasis);
+        assert!(
+            document.parse_children(id, fragment).is_ok(),
+            "{:?}",
+            fragment
+        );
     }
     let source = "[PLACEHOLDER](/u)\n\n[a]: /a\n\n[^n]: Note.\n";
     for fragment in ["<http://a>", "www.a.com", "`[a]`", "\\[a\\]", "![i](/i)"] {

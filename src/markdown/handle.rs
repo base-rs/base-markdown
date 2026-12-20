@@ -98,9 +98,9 @@ impl State<'_> {
     }
 
     /// A break is written as a backslash and a line ending. Of the headings, only a setext one
-    /// holds a break ([`crate::stream::Tag::Heading`]), and a heading of rank 1 or 2 that holds one
-    /// is written setext (`format_heading_as_setext`), so a break is never written in an ATX
-    /// heading, where a line ending would end it.
+    /// can hold a break, and a heading of rank 1 or 2 that holds one is written setext
+    /// (`format_heading_as_setext`); in an ATX heading, where a line ending would end it, a break
+    /// has no spelling (`State::spells_here`).
     pub(super) fn hard_break(&mut self) {
         self.output.push_str("\\\n");
     }

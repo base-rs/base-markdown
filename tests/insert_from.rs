@@ -119,7 +119,8 @@ fn check(document: &Document, context: &str) {
         Ok(written) => written,
         Err(error) => {
             assert!(
-                support::round_trip::refuses_reference_text(&normalized, &error),
+                support::round_trip::refuses_reference_text(&normalized, &error)
+                    || support::round_trip::refuses_ancestor_rule(&normalized, &error),
                 "{}: {}",
                 context,
                 error
@@ -337,12 +338,6 @@ fn copies_follow_the_content_model() {
         (target, vec![paragraph], StreamError::InvalidNesting),
         // A paragraph in a list.
         (list, vec![paragraph], StreamError::InvalidNesting),
-        // A footnote call in a link.
-        (
-            link,
-            other.children(paragraph).collect(),
-            StreamError::InvalidNesting,
-        ),
         // The root.
         (
             document.root(),
@@ -364,6 +359,19 @@ fn copies_follow_the_content_model() {
         );
         assert_eq!(format!("{:?}", document), before);
     }
+    // A footnote call in a link breaks a rule that looks at ancestors, which is spellability: the
+    // copy is made, and the writer refuses it (contract 1.2).
+    let mut edited = document.clone();
+    edited
+        .insert_from(
+            link,
+            None,
+            &other,
+            other.children(paragraph).collect::<Vec<_>>(),
+            &options,
+        )
+        .unwrap();
+    support::round_trip::assert_refused_and_rendered(&edited);
     // `after` must be a child of the parent, and the nodes in the source's attached document.
     assert_eq!(
         failed(document.insert_from(target, Some(list), &other, vec![], &options)),

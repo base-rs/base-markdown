@@ -1521,6 +1521,78 @@ fn editing_deep_in_phrasing_is_linear() {
     });
 }
 
+// The rules that look at ancestors, no footnote call in a link and no break in a table cell or a
+// heading of level 3 to 6, are spellability (contract 1.2), so an edit at the bottom of a nest
+// under one checks the parent alone and climbs nothing: adding what the rule is about, moving a
+// node there and changing the heading's level take constant time each.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn editing_the_bottom_of_a_nest_under_an_ancestor_rule_is_linear() {
+    let nest = |depth: usize, open: &str, close: &str| {
+        let source = format!(
+            "{open}{}x{}{close}",
+            "*a ".repeat(depth),
+            " a*".repeat(depth)
+        );
+        let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        let mut innermost = document.root();
+        while let Some(child) = document.children(innermost).find(|&child| {
+            matches!(document.node(child).unwrap().kind, EventKind::Start(_))
+                && !matches!(
+                    document.node(child).unwrap().kind,
+                    EventKind::Start(Tag::Image(_))
+                )
+        }) {
+            innermost = child;
+        }
+        (document, innermost)
+    };
+    let call = || EventKind::FootnoteReference {
+        identifier: Text::Literal("N"),
+        label: None,
+    };
+    for (open, close, kind) in [
+        ("[", "](/u)\n", call()),
+        ("| ", " |\n| - |\n", EventKind::HardBreak),
+        ("### ", "\n", EventKind::HardBreak),
+    ] {
+        assert_linear(("append_child at the bottom of", open), 1 << 9, |depth| {
+            let (mut document, innermost) = nest(depth, open, close);
+            timed(|| {
+                for _ in 0..depth {
+                    document.append_child(innermost, kind.clone()).unwrap();
+                }
+            })
+        });
+        assert_linear(("attach at the bottom of", open), 1 << 9, |depth| {
+            let (mut document, innermost) = nest(depth, open, close);
+            let added = document.append_child(innermost, kind.clone()).unwrap();
+            timed(|| {
+                for _ in 0..depth {
+                    document.attach(innermost, added, None).unwrap();
+                }
+            })
+        });
+    }
+    assert_linear("set_kind of a heading over a nest", 1 << 9, |depth| {
+        let (mut document, innermost) = nest(depth, "### ", "\n");
+        document
+            .append_child(innermost, EventKind::HardBreak)
+            .unwrap();
+        let heading = document.children(document.root()).next().unwrap();
+        timed(|| {
+            for level in 0..depth {
+                document
+                    .set_kind(
+                        heading,
+                        EventKind::Start(Tag::Heading(2 + (level % 2) as u8)),
+                    )
+                    .unwrap();
+            }
+        })
+    });
+}
+
 /// A detached nest of `depth` emphasis nodes, each holding text, a footnote call and the next, in
 /// a paragraph, so that each tree a move makes has names to move too; and the emphasis nodes,
 /// outermost first. Phrasing, as detaching a container of blocks refreshes the paragraphs in it

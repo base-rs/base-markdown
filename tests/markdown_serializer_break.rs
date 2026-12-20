@@ -5,7 +5,7 @@
 
 mod support;
 use base_markdown::markdown::Options;
-use base_markdown::stream::{EventKind, StreamError, Tag};
+use base_markdown::stream::{EventKind, Tag};
 use base_markdown::Document;
 use pretty_assertions::assert_eq;
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
@@ -43,17 +43,23 @@ fn r#break() {
         "should support a break"
     );
 
-    // A heading of level 3 to 6 is ATX, which holds no break, so none can be built.
+    // A heading of level 3 to 6 is ATX, one line, so a break in one has no spelling: it can be
+    // built, and the writer refuses it (contract 1.2).
     let mut document = Document::parse(String::new(), &Default::default()).unwrap();
     let heading = document
         .append_child(document.root(), EventKind::Start(Tag::Heading(3)))
         .unwrap();
-    assert!(
-        matches!(
-            document.append_child(heading, EventKind::HardBreak),
-            Err(StreamError::InvalidNesting)
-        ),
-        "should reject breaks in heading (atx)"
+    for kind in [
+        EventKind::Text(base_markdown::stream::Text::Literal("a")),
+        EventKind::HardBreak,
+        EventKind::Text(base_markdown::stream::Text::Literal("b")),
+    ] {
+        document.append_child(heading, kind).unwrap();
+    }
+    let error = to(&document).unwrap_err();
+    assert_eq!(
+        error.rule_id, "unwritable-node",
+        "should refuse breaks in heading (atx)"
     );
 
     assert_eq!(

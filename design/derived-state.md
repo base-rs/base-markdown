@@ -31,7 +31,6 @@ Differences still to remove. The arena keeps values derived from the tree today,
 
 - the binding index and `Trees`: each tree's index of definitions by label (contract 2.4), its counts of footnote calls, and the number of the tree each node is in, which a resolution replaces (`design/resolution.md`);
 - `settled`, whether every reference and footnote call is known to be bound, which lets `normalize` look up none in an unedited document; removing it removes contract 4 (*Settled*);
-- `reaches`, whether a link, a table cell or a heading of level 3 to 6 is above each node (#233), which goes because the rules that look at ancestors are spellability (`design/layers.md`), with contract 7.1's promise that an edit finds what the containers above its parent rule out in constant time, which `reaches` is;
 - `chained` and `pinned`, #466's marks of the items whose chain of last blocks an edit need not climb, and of the spreads pinned by copying;
 - the derived entries in the syntax map of items: the spreads that `normalize` and copying pin, and the disconnections that edits make, which a recorded spread does not need;
 - the rule of `context/document.md`, under *Content model*, that an edit that changes an item's blocks resets the item's syntax to disconnected, which a recorded spread that edits leave alone replaces.
