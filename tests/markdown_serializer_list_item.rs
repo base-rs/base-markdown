@@ -1367,3 +1367,79 @@ fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_inferred_spread(
         Outcome::Pass
     ));
 }
+
+/// A shortcut reference whose text is `x` or `X`, written first in the paragraph that starts an
+/// item before whitespace or the paragraph's end, would read back as the item's checkbox, so it is
+/// written collapsed there (#508). Before other text, after a task item's own checkbox, or under
+/// CommonMark, it is written as a shortcut.
+#[test]
+fn writes_a_reference_that_would_read_as_a_checkbox_collapsed() {
+    use support::round_trip::{round_trip, Outcome};
+    for (source, options, written) in [
+        (
+            "[x]: /0\n\n- b [x]\n",
+            ParseOptions::gfm(),
+            "[x]: /0\n\n- [x][]\n",
+        ),
+        (
+            "[X]: /0\n\n- b [X] c\n",
+            ParseOptions::gfm(),
+            "[X]: /0\n\n- [X][] c\n",
+        ),
+        (
+            "[x]: /0\n\n1. b [x] c\n",
+            ParseOptions::default(),
+            "[x]: /0\n\n1. [x][] c\n",
+        ),
+        (
+            "[x]: /0\n\n- [ ] b [x]\n",
+            ParseOptions::gfm(),
+            "[x]: /0\n\n- [ ] [x]\n",
+        ),
+        (
+            "[x]: /0\n\n- b [x]a\n",
+            ParseOptions::gfm(),
+            "[x]: /0\n\n- [x]a\n",
+        ),
+        (
+            "[x]: /0\n\n- b [x].\n",
+            ParseOptions::gfm(),
+            "[x]: /0\n\n- [x].\n",
+        ),
+        (
+            "[x]: /0\n\n- b [x]\tc\n",
+            ParseOptions::gfm(),
+            "[x]: /0\n\n- [x][]\tc\n",
+        ),
+        (
+            "[x]: /0\n\n- b [x]\n",
+            ParseOptions::commonmark(),
+            "[x]: /0\n\n- [x]\n",
+        ),
+    ] {
+        let mut document = Document::parse(source.to_string(), &options).unwrap();
+        let text = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(&document.node(id).unwrap().kind,
+                    EventKind::Text(value) if value.resolve(document.source()).unwrap() == "b ")
+            })
+            .unwrap();
+        document.detach(text).unwrap();
+        document.normalize();
+        assert_eq!(
+            to_markdown_with_options(&document, &Options::default()).unwrap(),
+            written,
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(
+                round_trip(document, &Options::default(), true),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
+}

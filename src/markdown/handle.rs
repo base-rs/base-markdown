@@ -529,8 +529,12 @@ impl State<'_> {
         } else {
             self.output.truncate(reference_start);
             // A shortcut reference followed by `[`, such as another reference, would read back
-            // as a full reference with what follows as its label, so it is written collapsed.
-            if matches!(kind, ReferenceKind::Shortcut) && !after.starts_with('[') {
+            // as a full reference with what follows as its label, so it is written collapsed, as
+            // is one that would read back as a task item's checkbox (#508).
+            if matches!(kind, ReferenceKind::Shortcut)
+                && !after.starts_with('[')
+                && !(!image && self.checkbox_at(document, node, &self.output[text.clone()], after))
+            {
                 self.output.pop();
                 if !image {
                     // Written `[^…]`, it reads as a footnote definition's label before a `:` at
@@ -1415,6 +1419,38 @@ impl State<'_> {
         let item = document.node(node).unwrap().parent();
         matches!(self.task_item, Some((written, paragraph))
             if Some(written) == item && paragraph == Some(node))
+    }
+
+    /// Whether `[text]` written for phrasing `node` before `after` reads as a task item's
+    /// checkbox: `node` starts the paragraph that starts the item being written, which has no
+    /// checkbox of its own written before it, and the parser reads `[text]` and the character after
+    /// it as one (`task_checked`), as it does `[x]` before whitespace or the end of the paragraph.
+    fn checkbox_at<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        node: NodeId,
+        text: &str,
+        after: &str,
+    ) -> bool {
+        let paragraph = document.node(node).unwrap().parent();
+        let item = paragraph.and_then(|paragraph| document.node(paragraph).unwrap().parent());
+        self.parse.task_list_item
+            && matches!(self.task_item, Some((written, None)) if Some(written) == item)
+            && item.is_some_and(|item| flow_children(document, item).next() == paragraph)
+            && paragraph.is_some_and(|paragraph| {
+                matches!(
+                    document.node(paragraph).unwrap().kind,
+                    EventKind::Start(Tag::Paragraph)
+                ) && document.node(paragraph).unwrap().first_child() == Some(node)
+            })
+            // A checkbox holds one character, which saves writing out most labels to ask.
+            && text.len() == 1
+            && {
+                let next = &after[..after.chars().next().map_or(0, char::len_utf8)];
+                let written = alloc::format!("[{text}]{next}");
+                crate::inline_parser::task_checked(&written, core::iter::once(0..written.len()))
+                    .is_some()
+            }
     }
 
     /// The checkbox written before paragraph `node`, which a space follows, if `node` is the
