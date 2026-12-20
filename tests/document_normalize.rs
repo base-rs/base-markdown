@@ -6117,3 +6117,55 @@ fn a_table_that_ends_an_item_gets_its_separator_when_its_list_changes() {
         assert_eq!(normalizes_once(document), written, "{:?}", source);
     }
 }
+
+/// Inline code in a table cell holds no `|` after an odd number of backslashes (contract 1.2), so
+/// adjacent code that normalizing joins there, which cannot be written apart, is joined with a
+/// space between where the join would give one: `\` and `|` become `\ |`, which is written
+/// `` `\ \|` ``, and `\` and `\\|`, whose `|` the three backslashes would then precede, become
+/// `\ \\|` (#494). Elsewhere, and where no such `|` results, it is joined as it is.
+#[test]
+fn adjacent_code_in_a_table_cell_is_joined_into_a_value_the_cell_holds() {
+    for (first, second, written) in [
+        ("\\", "|", "| h |\n| --- |\n| `\\ \\|` |\n"),
+        ("\\\\\\", "|a", "| h |\n| --- |\n| `\\\\\\ \\|a` |\n"),
+        ("\\\\", "|", "| h |\n| --- |\n| `\\\\\\|` |\n"),
+        ("\\", "x", "| h |\n| --- |\n| `\\x` |\n"),
+        ("\\", "\\\\|", "| h |\n| --- |\n| `\\ \\\\\\|` |\n"),
+        (
+            "\\\\\\",
+            "\\\\|a",
+            "| h |\n| --- |\n| `\\\\\\ \\\\\\|a` |\n",
+        ),
+        ("\\\\", "\\\\|", "| h |\n| --- |\n| `\\\\\\\\\\|` |\n"),
+        ("\\", "\\\\a", "| h |\n| --- |\n| `\\\\\\a` |\n"),
+    ] {
+        let mut document =
+            Document::parse("| h |\n| - |\n| `x` |\n".to_owned(), &ParseOptions::gfm()).unwrap();
+        let code = document
+            .descendants(document.root())
+            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Code { .. }))
+            .unwrap();
+        let cell = document.node(code).unwrap().parent().unwrap();
+        let value = |value: &str| EventKind::Code {
+            value: Text::Value(value.to_owned().into()),
+            language: None,
+        };
+        document.set_kind(code, value(first)).unwrap();
+        document.append_child(cell, value(second)).unwrap();
+        assert_eq!(normalizes_once(document), written, "{:?}", (first, second));
+    }
+    // In a paragraph, the join gives `\|` as it is.
+    let mut document = Document::parse("`x`\n".to_owned(), &ParseOptions::gfm()).unwrap();
+    let code = document
+        .descendants(document.root())
+        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Code { .. }))
+        .unwrap();
+    let paragraph = document.node(code).unwrap().parent().unwrap();
+    let value = |value: &'static str| EventKind::Code {
+        value: Text::Literal(value),
+        language: None,
+    };
+    document.set_kind(code, value("\\")).unwrap();
+    document.append_child(paragraph, value("|")).unwrap();
+    assert_eq!(normalizes_once(document), "`\\|`\n");
+}

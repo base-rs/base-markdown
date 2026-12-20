@@ -356,6 +356,25 @@ impl Reach {
                     _ => true,
                 })
     }
+
+    /// Whether every container counted can have inline code whose value is `joined`, two
+    /// values that each can have joined at `at`. Each holds no `|` after an odd number of
+    /// backslashes, so the join gives one only where the second starts with backslashes, maybe
+    /// none, and a `|`, which the backslashes ending the first then precede too: `\` and `\\|`
+    /// give `\\\|` (#494). That run and the `|` are judged without looking through the rest of
+    /// `joined`, and a `|` ends the run of the first that it counts, so joining many takes time
+    /// linear in their values.
+    pub(crate) fn allows_join(self, joined: &str, at: usize) -> bool {
+        let bytes = joined.as_bytes();
+        self.cells == 0 || {
+            let pipe = at
+                + bytes[at..]
+                    .iter()
+                    .take_while(|&&byte| byte == b'\\')
+                    .count();
+            bytes.get(pipe) != Some(&b'|') || !crate::block_parser::table::escaped(bytes, pipe)
+        }
+    }
 }
 
 /// Whether `value` can be in a table cell, as `allowed` says of it, where it can be resolved: a
