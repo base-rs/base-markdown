@@ -604,3 +604,115 @@ fn resource_link_keeps_autolinks_in_link_text() {
         }
     }
 }
+
+/// A link whose text starts with code or inline HTML that holds `]:`, at the start of a
+/// paragraph or setext heading, would read back as a definition, or as a footnote definition, as
+/// no escape keeps the `]:` from one there, so it has no spelling (#493, contract 3.3). Only an
+/// edit gives one, as the parser reads no such link there; text `]:` is escaped, and a link that
+/// starts no block, or starts an ATX heading or follows a task's checkbox, reads back as it is.
+#[test]
+fn a_link_whose_text_would_start_a_definition_has_no_spelling() {
+    use base_markdown::stream::{EventKind, Text as Value};
+    use base_markdown::{Document, ParseOptions};
+    use support::round_trip::{round_trip, Outcome};
+    let code = |value: &'static str| EventKind::Code {
+        value: Value::Literal(value),
+        language: None,
+    };
+    let text = |value: &'static str| EventKind::Text(Value::Literal(value));
+    let html = |value: &'static str| EventKind::Html {
+        value: Value::Literal(value),
+        block: false,
+    };
+    // A document, its parse options, the link's text, and whether it has a spelling.
+    let cases = [
+        (
+            "[x](u)\n",
+            ParseOptions::default(),
+            vec![code("]:x")],
+            false,
+        ),
+        (
+            "> [x](u)\n",
+            ParseOptions::default(),
+            vec![code("]:x")],
+            false,
+        ),
+        (
+            "- [x](u)\n",
+            ParseOptions::default(),
+            vec![code("]:x")],
+            false,
+        ),
+        (
+            "[x](u)\n",
+            ParseOptions::default(),
+            vec![html("<b t=\"]:x\">")],
+            false,
+        ),
+        (
+            "[x](u)\nb\n===\n",
+            ParseOptions::commonmark(),
+            vec![code("]:x")],
+            false,
+        ),
+        (
+            "[x](u)\n",
+            ParseOptions::default(),
+            vec![text("^"), code("]:")],
+            false,
+        ),
+        ("[x](u)\n", ParseOptions::default(), vec![text("]:x")], true),
+        (
+            "# [x](u)\n",
+            ParseOptions::default(),
+            vec![code("]:x")],
+            true,
+        ),
+        (
+            "a [x](u)\n",
+            ParseOptions::default(),
+            vec![code("]:x")],
+            true,
+        ),
+        (
+            "- [ ] [x](u)\n",
+            ParseOptions::default(),
+            vec![code("]:x")],
+            true,
+        ),
+    ];
+    for (source, options, children, written) in cases {
+        let mut document = Document::parse(source.to_owned(), &options).unwrap();
+        let x = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(&document.node(id).unwrap().kind,
+                    EventKind::Text(value) if value.resolve(document.source()).unwrap() == "x")
+            })
+            .unwrap();
+        let link = document.node(x).unwrap().parent().unwrap();
+        for child in children {
+            document.append_child(link, child).unwrap();
+        }
+        document.detach(x).unwrap();
+        document.normalize();
+        if written {
+            assert!(
+                matches!(
+                    round_trip(document, &Default::default(), true),
+                    Outcome::Pass
+                ),
+                "{:?}",
+                source
+            );
+        } else {
+            assert_eq!(
+                base_markdown::to_markdown(&document).map_err(|error| error.rule_id),
+                Err("unwritable-node"),
+                "{:?}",
+                source
+            );
+        }
+    }
+}
