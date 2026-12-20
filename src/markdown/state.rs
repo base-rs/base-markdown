@@ -2690,6 +2690,21 @@ impl<'a> State<'a> {
                 self.output.push('\n');
                 Ok(())
             }
+            // In image text, where a line ending in text is written as a reference, a soft break
+            // is written as a line ending (`ImageBreak`). It is in the image's label or in link
+            // text in it, the innermost context.
+            EventKind::SoftBreak(_)
+                if match self.stack.last() {
+                    Some(ConstructName::ImageLabel) => true,
+                    Some(ConstructName::Label) => self.stack.contains(&ConstructName::ImageLabel),
+                    _ => false,
+                } =>
+            {
+                self.enter(ConstructName::ImageBreak);
+                let written = self.text("\n", info);
+                self.exit();
+                written
+            }
             EventKind::SoftBreak(_) => self.text("\n", info),
             EventKind::HardBreak => {
                 self.hard_break();

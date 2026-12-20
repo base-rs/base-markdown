@@ -217,3 +217,43 @@ fn image_text_is_linear() {
         timed(|| check(&source))
     });
 }
+
+/// A line ending in text in image text is written as a character reference, which reads back as
+/// that text: the alternative text renders it as a line ending, and renders a soft break, which a
+/// line ending written as it is reads back as, as a space (#483). A soft break is written as a line
+/// ending, as is a line ending in text in link text, which renders the two alike.
+#[test]
+fn line_endings_in_image_text_are_written_as_references() {
+    for (source, expected) in [
+        ("![a&#10;b](u)\n", "![a&#xA;b](u)\n"),
+        ("![*a&#10;b*](u)\n", "![*a&#xA;b*](u)\n"),
+        ("[![a&#10;b](v)](u)\n", "[![a&#xA;b](v)](u)\n"),
+        ("![a&#10;&#10;b](u)\n", "![a&#xA;&#xA;b](u)\n"),
+        ("![a&#10;\nb](u)\n", "![a&#xA;\nb](u)\n"),
+        ("![a\\\n&#10;b](u)\n", "![a\\\n&#xA;b](u)\n"),
+        ("![a&#10;b][r]\n\n[r]: u\n", "![a&#xA;b][r]\n\n[r]: u\n"),
+        ("![a\nb](u)\n", "![a\nb](u)\n"),
+        ("[a&#10;b](u)\n", "[a\nb](u)\n"),
+    ] {
+        assert_eq!(round_trip(source), expected, "{source:?}");
+        for parse in [ParseOptions::default(), ParseOptions::commonmark()] {
+            for options in [
+                base_markdown::MarkdownOptions::default(),
+                base_markdown::MarkdownOptions {
+                    line_wrapping: base_markdown::LineWrapping::Unwrap,
+                    ..base_markdown::MarkdownOptions::default()
+                },
+            ] {
+                let document = Document::parse(source, &parse).unwrap();
+                assert!(
+                    matches!(
+                        support::round_trip::round_trip(document, &options, false),
+                        support::round_trip::Outcome::Pass
+                    ),
+                    "{:?}",
+                    source
+                );
+            }
+        }
+    }
+}

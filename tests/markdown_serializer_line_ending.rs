@@ -152,7 +152,9 @@ fn line_endings_in_containers_and_phrasing() {
         ("- [ ] a&#xA;&#xA;", "- [ ] a\n  &#xA;\n"),
         // Links, image text and attention in the middle of a paragraph.
         ("x [a&#xA;&#xA;b](u) y", "x [a\n&#xA;b](u) y\n"),
-        ("x ![a&#xA;&#xA;b](u) y", "x ![a\n&#xA;b](u) y\n"),
+        // In image text every line ending in text is a reference, as one written as it is reads
+        // back as a soft break, which the alternative text renders otherwise (#483).
+        ("x ![a&#xA;&#xA;b](u) y", "x ![a&#xA;&#xA;b](u) y\n"),
         ("x *a&#xA;&#xA;b* y", "x *a\n&#xA;b* y\n"),
         ("x **a&#xA;&#xA;b** y", "x **a\n&#xA;b** y\n"),
         ("x *a\\\n&#xA;b*", "x *a\\\n&#xA;b*\n"),
