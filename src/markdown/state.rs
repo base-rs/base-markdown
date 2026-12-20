@@ -133,9 +133,9 @@ pub struct State<'a> {
     /// Where the phrasing of the paragraph, heading or table cell being written starts. A prefix
     /// added later, such as a list item's indent, puts it at the start of a line.
     pub(super) line_start: usize,
-    /// Where the block being written starts, while its phrasing is written, where it starts with
-    /// inline HTML whose line ending, if a complete tag is alone on the first line, is written
-    /// `&#xA;` once the block is written (`separate_html_start`).
+    /// Where the block being written starts, while its phrasing is written, where
+    /// `separate_html_start` judges its first line, whose line ending is written `&#xA;` once the
+    /// block is written if a complete tag is alone on it (`starts_first_line`).
     pub(super) tag_line: Option<usize>,
     /// Where the last label written as a whole reference ends, and whether it is a footnote
     /// reference, such as `[^1]`, rather than a shortcut reference, such as `[r]`. Followed by
@@ -916,19 +916,11 @@ impl<'a> State<'a> {
             self.label_end = None;
         }
         let open_labels = self.open_labels.len();
-        // As `separate_html_start` is chosen below.
-        let tag_line = children
-            .first()
-            .map(|&first| document.node(first).unwrap())
-            .filter(|first| {
-                block
-                    && matches!(first.kind, EventKind::Html { .. })
-                    && joined_definition.is_none()
-                    && !self.stack.contains(&ConstructName::HeadingAtx)
-                    && !first
-                        .parent()
-                        .is_some_and(|parent| self.is_task_paragraph(document, parent))
-            })
+        // Where `separate_html_start` is called below, as the line ending after a tag is written
+        // `&#xA;` only there.
+        let tag_line = (block && joined_definition.is_none())
+            .then(|| self.starts_first_line(document, children))
+            .flatten()
             .map(|_| start);
         let outer_tag_line = core::mem::replace(&mut self.tag_line, tag_line);
         let written = self.phrasing(document, children, info);
@@ -958,12 +950,7 @@ impl<'a> State<'a> {
                 }
             }
             if !self.stack.contains(&ConstructName::HeadingAtx) {
-                // A task item's checkbox is written before its paragraph's first line.
-                let task = children
-                    .first()
-                    .and_then(|&first| document.node(first).unwrap().parent())
-                    .is_some_and(|parent| self.is_task_paragraph(document, parent));
-                if let Some(&first) = children.first().filter(|_| !task) {
+                if let Some(first) = self.starts_first_line(document, children) {
                     // Link text can hold the `]:` that makes the block start with a definition,
                     // or a footnote definition, which no escape keeps from it in code or inline
                     // HTML, as in ``[`]:x`](u)``, a `]` in text being escaped already, so the
@@ -1013,6 +1000,24 @@ impl<'a> State<'a> {
     /// read where a block starts.
     fn starts_html_block(&self, start: usize) -> bool {
         crate::block_parser::starts_html_block(&self.output.as_bytes()[start..], &self.parse)
+    }
+
+    /// The first of `children`, the phrasing of a block, where it starts the block's first line: in
+    /// a task item's paragraph, the checkbox is written before it. Both `separate_html_start` and
+    /// the `www.` literals it would keep from starting (`tag_line`) judge the line from it, so that
+    /// the two agree (#531).
+    fn starts_first_line<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        children: &[NodeId],
+    ) -> Option<NodeId> {
+        children.first().copied().filter(|&first| {
+            !document
+                .node(first)
+                .unwrap()
+                .parent()
+                .is_some_and(|parent| self.is_task_paragraph(document, parent))
+        })
     }
 
     /// Write the line ending after inline HTML that starts the block written at `output[start..]`
