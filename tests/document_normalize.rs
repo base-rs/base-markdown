@@ -3139,7 +3139,7 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
         (after_p(ordered(0, vec![vec![p("a")]])), "- p\n  1. a\n"),
         (after_p(ordered(2, vec![vec![p("a")]])), "- p\n  1. a\n"),
         (
-            after_p(ordered(u32::MAX, vec![vec![p("a")]])),
+            after_p(ordered(999_999_999, vec![vec![p("a")]])),
             "- p\n  1. a\n",
         ),
         (

@@ -871,6 +871,11 @@ impl<'s> EventKind<'s> {
             Self::Start(Tag::Heading(level)) if !(1..=6).contains(level) => {
                 Err(StreamError::InvalidValue)
             }
+            Self::Start(Tag::List {
+                start: Some(start), ..
+            }) if *start > crate::util::constant::LIST_START_LIMIT => {
+                Err(StreamError::InvalidValue)
+            }
             Self::Start(Tag::Link(target) | Tag::Image(target)) => {
                 if let Some((destination, title)) = target.destination() {
                     text(destination)?;

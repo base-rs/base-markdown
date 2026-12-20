@@ -175,6 +175,10 @@ pub const HTML_RAW_NAMES: [&str; 4] = ["pre", "script", "style", "textarea"];
 /// tabs that start the line after it as none.
 pub const LINK_LABEL_LENGTH_LIMIT: usize = 1000;
 
+/// The largest start an ordered list has: `CommonMark` reads at most 9 digits as a list marker's
+/// number, so the parser stores no larger one, and a list's start is a value of that form.
+pub const LIST_START_LIMIT: u32 = 999_999_999;
+
 /// List of protocols allowed, when operating safely, as `href` on `a`.
 ///
 /// These are the link schemes in [`SCHEMES`][crate::util::scheme::SCHEMES], so every autolink keeps its `href`.

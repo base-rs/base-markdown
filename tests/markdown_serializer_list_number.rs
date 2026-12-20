@@ -1,14 +1,15 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! CommonMark limits an ordered list marker to 9 digits, so the serializer returns an error for a
-//! list item whose number would have more (#155). The number is the list's start plus, when
-//! `increment_list_marker` is on, the item's position among the list's items.
+//! CommonMark limits an ordered list marker to 9 digits, so a list's start has at most 9, as the
+//! parser stores it, and a longer one is an invalid value (#155, #496). An item's number is the
+//! list's start plus, when `increment_list_marker` is on, the item's position among the list's
+//! items, but for an item that would be numbered past 9 digits, which keeps the last number that
+//! fits, as only the first item's number is the list's start (#496).
 
 mod support;
 use base_markdown::{
     markdown::Options,
-    message::Message,
     stream::{EventKind, Tag, Text as EventText},
     Document, NodeId, ParseOptions,
 };
@@ -50,25 +51,50 @@ fn fixed() -> Options {
     }
 }
 
-fn assert_too_long(result: Result<String, Message>, number: u64) {
-    let error = result.unwrap_err();
-    assert_eq!(error.rule_id, "list-number-too-long");
-    assert_eq!(error.source, "markdown");
-    assert_eq!(
-        error.reason.to_string(),
-        format!(
-            "List item number {number} has more than 9 digits, so it cannot be written as a list marker"
-        )
-    );
-}
-
+/// A start of more than 9 digits, which the parser never stores, is an invalid value wherever a
+/// value is checked: editing, and building or rendering from events; `serde.rs` reads a stored one.
 #[test]
-fn start_with_ten_digits_is_an_error() {
-    assert_too_long(to(&ordered(1_000_000_000, &["a"])), 1_000_000_000);
-    assert_too_long(
-        to_with(&ordered(1_000_000_000, &["a"]), &fixed()),
-        1_000_000_000,
-    );
+fn a_start_of_ten_digits_is_an_invalid_value() {
+    let list = |start| {
+        EventKind::Start(Tag::List {
+            start: Some(start),
+            tight: true,
+        })
+    };
+    let mut document = Document::parse("1. a\n", &ParseOptions::default()).unwrap();
+    let id = document.children(document.root()).next().unwrap();
+    for start in [1_000_000_000, u32::MAX] {
+        assert!(matches!(
+            document.set_kind(id, list(start)),
+            Err(base_markdown::stream::StreamError::InvalidValue)
+        ));
+    }
+    document.set_kind(id, list(999_999_999)).unwrap();
+    let event = |kind| base_markdown::stream::Event { kind, span: 0..0 };
+    for (start, valid) in [(999_999_999, true), (1_000_000_000, false)] {
+        let events = vec![
+            event(EventKind::Start(Tag::Document {
+                line_ending: None,
+                frontmatter: None,
+            })),
+            event(list(start)),
+            event(EventKind::End(base_markdown::stream::TagKind::List)),
+            event(EventKind::End(base_markdown::stream::TagKind::Document)),
+        ];
+        let mut html = String::new();
+        let rendered = base_markdown::render_events(
+            "",
+            events.clone().into_iter().map(Ok),
+            &Default::default(),
+            &mut html,
+        );
+        assert_eq!(rendered.is_ok(), valid, "{start}");
+        let mut builder = base_markdown::AstBuilder::new();
+        let built = builder
+            .consume(&mut events.into_iter().map(Ok), usize::MAX)
+            .and_then(|_| builder.finish(String::new()));
+        assert_eq!(built.is_ok(), valid, "{start}");
+    }
 }
 
 #[test]
@@ -78,16 +104,14 @@ fn start_with_nine_digits_is_written() {
 }
 
 #[test]
-fn incremented_number_with_ten_digits_is_an_error() {
-    assert_too_long(to(&ordered(999_999_999, &["a", "b"])), 1_000_000_000);
-    assert_too_long(to(&ordered(999_999_990, &["a"; 11])), 1_000_000_000);
+fn an_item_incremented_past_nine_digits_keeps_the_last_number_that_fits() {
     assert_eq!(
-        to(&ordered(999_999_990, &["a"; 10]))
-            .unwrap()
-            .lines()
-            .last(),
-        Some("999999999. a")
+        to(&ordered(999_999_999, &["a", "b"])).unwrap(),
+        "999999999. a\n999999999. b\n"
     );
+    let written = to(&ordered(999_999_990, &["a"; 12])).unwrap();
+    let lines: Vec<&str> = written.lines().collect();
+    assert_eq!(lines[9..], ["999999999. a"; 3]);
 }
 
 #[test]
@@ -99,22 +123,13 @@ fn without_increment_only_start_must_fit() {
 }
 
 #[test]
-fn largest_start_does_not_overflow() {
-    assert_too_long(to(&ordered(u32::MAX, &["a", "b"])), u64::from(u32::MAX));
-    assert_too_long(
-        to_with(&ordered(u32::MAX, &["a"]), &fixed()),
-        u64::from(u32::MAX),
-    );
-}
-
-#[test]
 fn empty_list_is_written() {
-    assert_eq!(to(&ordered(u32::MAX, &[])).unwrap(), "");
+    assert_eq!(to(&ordered(999_999_999, &[])).unwrap(), "");
 }
 
 #[test]
 fn non_item_child_is_rejected() {
-    let mut document = ordered(u32::MAX, &["a"]).document();
+    let mut document = ordered(1, &["a"]).document();
     let (list, _) = built_items(&document);
     assert!(matches!(
         document.append_child(list, EventKind::Rule),
@@ -149,15 +164,37 @@ fn parsed_ten_digit_line_is_a_lazy_continuation() {
 }
 
 /// A parsed list that starts at 999999999 with a second item would number it 1000000000, which
-/// reads back as the first item's text, so it is an error unless numbers are not incremented.
+/// reads back as the first item's text, so the second keeps 999999999, which reads back as the
+/// same list, tight or loose (#496).
 #[test]
 fn parsed_list_that_would_number_past_nine_digits() {
-    let document = parse("999999999. a\n999999999. b\n");
-    assert_too_long(to_markdown(&document), 1_000_000_000);
-    assert_eq!(
-        to_markdown_with_options(&document, &fixed()).unwrap(),
-        "999999999. a\n999999999. b\n"
-    );
+    use support::round_trip::{round_trip, Outcome};
+    for (source, written) in [
+        (
+            "999999999. a\n999999999. b\n",
+            "999999999. a\n999999999. b\n",
+        ),
+        (
+            "999999998. a\n\n999999998. b\n\n999999998. c\n",
+            "999999998. a\n\n999999999. b\n\n999999999. c\n",
+        ),
+    ] {
+        let document = parse(source);
+        assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
+        assert_eq!(
+            to_markdown_with_options(&document, &fixed()).unwrap(),
+            source,
+            "{:?}",
+            source
+        );
+        for options in [Options::default(), fixed()] {
+            assert!(
+                matches!(round_trip(document.clone(), &options, false), Outcome::Pass),
+                "{:?}",
+                source
+            );
+        }
+    }
 }
 
 /// An item serialized on its own keeps its position, and its number, in its list.
@@ -171,9 +208,9 @@ fn item_serialized_alone() {
         to_markdown_node(&document, items[1], &options).unwrap(),
         "999999999. b\n"
     );
-    assert_too_long(
-        to_markdown_node(&document, items[2], &options),
-        1_000_000_000,
+    assert_eq!(
+        to_markdown_node(&document, items[2], &options).unwrap(),
+        "999999999. c\n"
     );
     assert_eq!(
         to_markdown_node(&document, items[2], &fixed()).unwrap(),
@@ -194,19 +231,6 @@ fn built_items(document: &Document<String>) -> (NodeId, Vec<NodeId>) {
         })
         .collect();
     (list, items)
-}
-
-/// The number of the second item of a list that starts at `u32::MAX` is past `u32::MAX`, rather
-/// than wrapping to 0. Serializing the whole list fails at its first item, so the second is
-/// serialized alone.
-#[test]
-fn item_past_largest_start_does_not_wrap() {
-    let document = ordered(u32::MAX, &["a", "b"]).document();
-    let (_, items) = built_items(&document);
-    assert_too_long(
-        to_markdown_node(&document, items[1], &Options::default()),
-        1 << 32,
-    );
 }
 
 /// A list holds only items: the parser writes no separator between them, so none can be added.

@@ -3660,21 +3660,24 @@ fn clause_5_3_writing_errors_are_errors() {
     let document = parse(&deep);
     let error = to_markdown(&document).unwrap_err();
     assert!(format!("{:?}", error).contains("nesting-too-deep"));
+    // A list's start has at most 9 digits, as the parser stores it (1.2), so a longer one is
+    // refused where the value is set, and no list has a number too long to write (#496).
     let mut document = parse("1. a\n");
     let list = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::List { .. }))
     });
-    document
-        .set_kind(
-            list,
-            EventKind::Start(Tag::List {
-                start: Some(1_000_000_000),
-                tight: true,
-            }),
-        )
-        .unwrap();
-    let error = to_markdown(&document).unwrap_err();
-    assert!(format!("{:?}", error).contains("list-number-too-long"));
+    let start = |start| {
+        EventKind::Start(Tag::List {
+            start: Some(start),
+            tight: true,
+        })
+    };
+    assert!(matches!(
+        document.set_kind(list, start(1_000_000_000)),
+        Err(StreamError::InvalidValue)
+    ));
+    document.set_kind(list, start(999_999_999)).unwrap();
+    assert_eq!(to_markdown(&document).unwrap(), "999999999. a\n");
 }
 
 #[test]
