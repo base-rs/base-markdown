@@ -2,6 +2,28 @@
 
 Earlier history, from before the package was renamed from `socketry-markdown`, is in [releases/socketry-markdown.md](releases/socketry-markdown.md).
 
+## v0.6.0
+
+**Breaking changes**
+
+- `Document::normalize` keeps duplicate definitions, which it removed, so normalized trees, their JSON and their written Markdown hold them, and `is_normalized` accepts a tree with copies. A definition whose label has a copy cannot be moved with `attach` while the copy stays (§2.4). ([#509](https://github.com/base-rs/base-markdown/pull/509))
+
+**Changes**
+
+- Check that attention runs are the planned ones from the tests on normalized trees, so that writing never panics in a debug build. ([#518](https://github.com/base-rs/base-markdown/pull/518))
+- Accept a definition whose label would read as a footnote definition's wherever an edit puts it, and leave the refusal to the writer. ([#517](https://github.com/base-rs/base-markdown/pull/517))
+- Join a soft break into the soft break before it, as the parser never gives two in a row. ([#516](https://github.com/base-rs/base-markdown/pull/516))
+- Join adjacent inline code with a space between where what encloses it does not hold the joined value, so that a table cell can hold it. ([#515](https://github.com/base-rs/base-markdown/pull/515))
+- Decode an email literal's destination in the text the inline parser reads, so that one across container prefixes neither panics nor misreads. ([#514](https://github.com/base-rs/base-markdown/pull/514))
+- Write a shortcut reference that would read as a task checkbox at the start of a list item as a collapsed reference. ([#513](https://github.com/base-rs/base-markdown/pull/513))
+- Delete the writer's handling of two shapes that neither the parser nor normalize gives. ([#511](https://github.com/base-rs/base-markdown/pull/511))
+- Look for a `<` in written text without first asking whether email autolinks form in its scope. ([#510](https://github.com/base-rs/base-markdown/pull/510))
+- Keep every copy of a definition when normalizing, so that normalize canonicalizes without deciding which copies the writer needs. ([#509](https://github.com/base-rs/base-markdown/pull/509))
+- Take a soft break to start with a line ending without writing it on trial. ([#507](https://github.com/base-rs/base-markdown/pull/507))
+- Check in debug builds that `normalize` leaves a valid tree. ([#505](https://github.com/base-rs/base-markdown/pull/505))
+- Write a line ending in text in image text as a character reference, so that it reads back as text. ([#503](https://github.com/base-rs/base-markdown/pull/503))
+- Record the library's layers: the tree, normalize, the two writes and the semantic editing API. ([#501](https://github.com/base-rs/base-markdown/pull/501))
+
 ## v0.5.0
 
 **Breaking changes**
