@@ -446,6 +446,7 @@ fn parse_options_serialize_flat() {
             "inlineCodeInfo": true,
             "htmlBlockBlankLines": true,
             "htmlTagNamespaces": true,
+            "unboundReferences": true,
             "table": true,
             "taskListItem": true,
         })

@@ -265,9 +265,15 @@ impl Node {
         }
     }
     /// The tree as a document, under the default options, which read the inline code languages
-    /// that a fixture can hold.
+    /// that a fixture can hold, but with references read by their definitions, as mdast, which
+    /// the fixtures come from, reads them: an unbound reference reads back as text
+    /// (`ParseOptions::unbound_references`).
     pub fn document(&self) -> Document {
-        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let options = ParseOptions {
+            unbound_references: false,
+            ..ParseOptions::default()
+        };
+        let mut document = Document::parse(String::new(), &options).unwrap();
         let root = document.root();
         if matches!(self, Self::Root(_) | Self::Fragment(_)) {
             let children = self.children().unwrap();

@@ -22,7 +22,7 @@ Users write Markdown to be read on GitHub and preview it with this crate, so a c
 
 ## Scope
 
-Parsing with the GFM extensions on, as `Options::gfm` and `Options::default` enable them: tables, strikethrough, literal autolinks, task list items and footnotes, and the CommonMark constructs they interact with, such as references, emphasis and paragraphs. The reference is cmark-gfm 0.29.0.gfm.13 with the `table`, `strikethrough`, `autolink`, `tagfilter` and `tasklist` extensions and footnotes. HTML that differs only in how a construct is rendered, such as attributes or the markup of footnotes, is out of scope; what each construct is and holds is in scope.
+Parsing with the GFM extensions on, as `Options::gfm` and `Options::default` enable them: tables, strikethrough, literal autolinks, task list items and footnotes, and the CommonMark constructs they interact with, such as references, emphasis and paragraphs. `Options::gfm` keeps `ParseOptions::unbound_references` off; `Options::default` turns it on, and reads references as `design/unbound-references.md` says rather than as GitHub does. The reference is cmark-gfm 0.29.0.gfm.13 with the `table`, `strikethrough`, `autolink`, `tagfilter` and `tasklist` extensions and footnotes. HTML that differs only in how a construct is rendered, such as attributes or the markup of footnotes, is out of scope; what each construct is and holds is in scope.
 
 ## Validation
 

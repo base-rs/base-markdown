@@ -2716,12 +2716,27 @@ impl<'a> State<'a> {
                             let label = reference.label.resolve(source).unwrap();
                             // An unbound reference reads back as text however it is written, so
                             // one whose label does not fit its form is written as a full one.
-                            let kind =
-                                if definition.is_none() && !crate::node_syntax::label_fits(label) {
-                                    ReferenceKind::Full
-                                } else {
-                                    reference.kind
-                                };
+                            // With `ParseOptions::unbound_references`, it reads back as a
+                            // reference, so it is written as a bound one is, and one whose label
+                            // is too long to make one has no spelling.
+                            let unbound_references = self.parse.unbound_references;
+                            let unfit =
+                                definition.is_none() && !crate::node_syntax::label_fits(label);
+                            // With unbound references and footnotes, a label that is a footnote
+                            // call's makes no full reference after a `]`
+                            // (`InlineParser::call_label`).
+                            let call = unbound_references
+                                && self.parse.footnote
+                                && reference.kind == ReferenceKind::Full
+                                && call_label(label);
+                            if unfit && unbound_references || call {
+                                self.no_spelling_of(id);
+                            }
+                            let kind = if unfit {
+                                ReferenceKind::Full
+                            } else {
+                                reference.kind
+                            };
                             if self.reference(
                                 document,
                                 id,
@@ -2729,7 +2744,7 @@ impl<'a> State<'a> {
                                 label,
                                 image,
                                 info.after,
-                                definition.is_some(),
+                                definition.is_some() || unbound_references,
                             )? {
                                 self.depth -= 1;
                                 return Ok(());
@@ -3466,7 +3481,9 @@ impl<'a> State<'a> {
     }
 
     /// Whether `label`, written as a full reference's label, binds once written: it is a label,
-    /// and a definition written with it has that label.
+    /// and a definition written with it has that label. With
+    /// `ParseOptions::unbound_references`, every label makes a reference, bound or not, but,
+    /// with footnotes, a footnote call's, which is the call (`InlineParser::call_label`).
     pub(super) fn label_binds<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
@@ -3474,6 +3491,9 @@ impl<'a> State<'a> {
     ) -> bool {
         if !crate::node_syntax::valid_label(label, true) {
             return false;
+        }
+        if self.parse.unbound_references {
+            return !(self.parse.footnote && call_label(label));
         }
         let cx = document.context();
         let (bindings, key) = self.written_bindings(document);
@@ -3486,14 +3506,19 @@ impl<'a> State<'a> {
     }
 
     /// Whether a footnote call labelled `label`, as written, would read back calling a footnote
-    /// definition: one that what is written binds it to.
+    /// definition: one that what is written binds it to, or, with
+    /// `ParseOptions::unbound_references`, any whose identifier, which drops the whitespace at
+    /// the label's ends, is not empty and holds none, as the parser reads one.
     pub(super) fn calls_footnote<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
         label: &str,
     ) -> bool {
-        let cx = document.context();
         let identifier = crate::util::normalize_identifier::normalize_identifier(label);
+        if self.parse.unbound_references {
+            return crate::inline_parser::identifies(&identifier);
+        }
+        let cx = document.context();
         let bindings = self
             .bindings
             .as_mut()
@@ -4949,4 +4974,15 @@ fn code_starts_html<S: AsRef<str>>(
         .is_some_and(|line| {
             crate::block_parser::continues_html(line.as_bytes(), true, options.html_tag_namespaces)
         })
+}
+
+/// Whether `label` is a footnote call's, with `ParseOptions::unbound_references`: `^` and an
+/// identifier that holds something and no whitespace, which after a `]` the parser reads as the
+/// call, not a full reference's label (`InlineParser::call_label`).
+pub(super) fn call_label(label: &str) -> bool {
+    label.strip_prefix('^').is_some_and(|call| {
+        crate::inline_parser::identifies(&crate::util::normalize_identifier::normalize_identifier(
+            call,
+        ))
+    })
 }

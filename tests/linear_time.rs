@@ -281,6 +281,57 @@ fn shortcut_references_before_brackets_that_start_no_label_are_linear() {
 
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
+fn references_that_wait_inside_pending_openers_are_linear() {
+    // With unbound references, a reference closed while link openers before it are pending waits
+    // until they close: each waits once, the openers are counted rather than walked, and the
+    // references inside a link that forms are made text once, whether a link forms around them, an
+    // image waits with them, or no opener that could is left.
+    for (open, unit, close) in [
+        ("[", "[a *b] ", "](/u)"),
+        ("[", "[a][b *c] ", "]"),
+        ("[p ", "![i [a* b] *c](/i) ", "](/u)"),
+        ("[p ", "[x [a] y][c] ", ""),
+        ("[", "[a] [b](/v) ", "](/u)"),
+    ] {
+        assert_linear((open, unit), 1 << 9, |count| {
+            let source = open.repeat(count) + &unit.repeat(count) + &close.repeat(count);
+            timed(|| {
+                black_box(to_html(&source));
+            })
+        });
+        assert_document_linear(unit, 1 << 8, |count| {
+            open.repeat(count) + &unit.repeat(count) + &close.repeat(count)
+        });
+    }
+}
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn images_that_wait_inside_a_pending_opener_are_linear() {
+    // With unbound references, images formed around a reference that waits inside a pending link
+    // opener wait with it, each with the delimiters of its text, which hold those of the images
+    // inside it: each delimiter is paired and turned off once, whether the opener stays open, a
+    // link forms around them, or the images are references.
+    for (unit, close, last) in [
+        ("![*", "*](u)", ""),
+        ("![*", "*](u)", "](v)"),
+        ("![*", "*][r]", ""),
+    ] {
+        let source = |count: usize| {
+            String::from("[") + &unit.repeat(count) + "[a]" + &close.repeat(count) + last
+        };
+        assert_linear((unit, close), 1 << 9, |count| {
+            let source = source(count);
+            timed(|| {
+                black_box(to_html(&source));
+            })
+        });
+        assert_document_linear(close, 1 << 8, source);
+    }
+}
+
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
 fn blank_lines_in_deep_containers_are_linear() {
     for opener in ["- ", "1. ", "[^a]: "] {
         assert_linear(opener, 1 << 9, |count| {

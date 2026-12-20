@@ -210,6 +210,33 @@ fn assert_round_trip(mut document: Document<String>, options: &ParseOptions, exp
     assert_eq!(to_markdown(&reparsed).unwrap(), markdown, "{markdown:?}");
 }
 
+/// The default options, but with references read by their definitions, as the fixtures are
+/// (`ParseOptions::unbound_references`).
+fn by_definitions() -> ParseOptions {
+    ParseOptions {
+        unbound_references: false,
+        ..ParseOptions::default()
+    }
+}
+
+/// `document`, a fixture, read by its definitions, round-trips as `expected`, and with
+/// `ParseOptions::unbound_references` as `unbound`, or has no spelling where that is `None`.
+fn by_definitions_and_unbound(document: Document<String>, expected: &str, unbound: Option<&str>) {
+    let mut unbound_document = document.clone();
+    unbound_document
+        .set_parse_options(ParseOptions::default())
+        .unwrap();
+    match unbound {
+        Some(unbound) => assert_round_trip(unbound_document, &ParseOptions::default(), unbound),
+        None => {
+            unbound_document.normalize();
+            let error = to_markdown(&unbound_document).unwrap_err();
+            assert_eq!(error.rule_id, "unwritable-node", "{expected:?}");
+        }
+    }
+    assert_round_trip(document, &by_definitions(), expected);
+}
+
 fn text(value: &str) -> Node {
     Node::Text(Text {
         value: value.to_string(),
@@ -687,7 +714,10 @@ fn shortcut_references_before_a_bracket_round_trip() {
         if expected.contains("[^1]: n") {
             tree.push(footnote_definition.clone());
         }
-        assert_round_trip(root(tree), &ParseOptions::default(), expected);
+        // With unbound references, a footnote call before a link makes it a full reference,
+        // whatever its text.
+        let unbound = (!expected.starts_with("[^1][")).then_some(expected);
+        by_definitions_and_unbound(root(tree), expected, unbound);
     }
     // A shortcut reference, whose text is its label, has no other spelling after a footnote call.
     let tree = root(vec![
@@ -706,7 +736,9 @@ fn shortcut_references_before_a_bracket_round_trip() {
 /// so the text of a link after one is spelled otherwise where it binds as written, with an escape
 /// or a hexadecimal reference written as a decimal one, or a character as one, as checked to read
 /// back. A link whose text is no label is written as it is, and one whose text binds however it is
-/// spelled, such as text that is only HTML, is refused.
+/// spelled, such as text that is only HTML, is refused. With
+/// `ParseOptions::unbound_references`, every label makes one, so a link there is written only
+/// where a spelling of its text is no label, as one too long to be.
 #[test]
 fn links_after_footnote_calls_spell_their_text_otherwise() {
     let footnote = Node::FootnoteReference(FootnoteReference {
@@ -741,6 +773,9 @@ fn links_after_footnote_calls_spell_their_text_otherwise() {
     };
     let long = "r".repeat(1000);
     let long_expected = format!("[^1][{long}](/l)\n\n[^1]: n\n");
+    // With unbound references, a label as long as the parser reads, which a reference to it makes,
+    // is spelled longer.
+    let long_unbound = format!("[^1][&#114;{}](/l)\n\n[^1]: n\n", &long[1..]);
     for (child, labels, expected) in [
         (
             link_to("*", "/l"),
@@ -754,7 +789,10 @@ fn links_after_footnote_calls_spell_their_text_otherwise() {
         ),
         (link_to(&long, "/l"), &[][..], long_expected.as_str()),
     ] {
-        assert_round_trip(tree(child, labels), &ParseOptions::default(), expected);
+        // With unbound references, a footnote call before a link makes it a full reference,
+        // whatever its text.
+        let unbound = (expected == long_expected).then_some(long_unbound.as_str());
+        by_definitions_and_unbound(tree(child, labels), expected, unbound);
     }
     let link = |children: Vec<Node>| {
         Node::Link(Link {
@@ -803,7 +841,7 @@ fn links_after_footnote_calls_spell_their_text_otherwise() {
             "[^1][*&#114;*](/l)\n\n[*r*]: /v\n\n[^1]: n\n",
         ),
     ] {
-        assert_round_trip(tree(child, labels), &ParseOptions::default(), expected);
+        by_definitions_and_unbound(tree(child, labels), expected, None);
     }
     // HTML alone has no other spelling.
     let html = link(vec![Node::Html(Html {
@@ -909,12 +947,27 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
     // One left unbound, by an edit that is not normalized, reads back as text however it is
     // written, so it is written as a full reference, which the parser does not read as one.
     let source = format!("[a{tabs}b] x\n\n[a b]: /u");
-    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let mut document = Document::parse(source.clone(), &by_definitions()).unwrap();
     let definition = document.children(document.root()).last().unwrap();
     document.detach(definition).unwrap();
     assert_eq!(
         to_markdown(&document).unwrap(),
         format!("[a{tabs}b][a{tabs}b] x\n")
+    );
+    // With `ParseOptions::unbound_references`, a reference reads back unbound only where
+    // its label is one, so it has no spelling, and normalizing makes it text.
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let definition = document.children(document.root()).last().unwrap();
+    document.detach(definition).unwrap();
+    assert_eq!(
+        to_markdown(&document).unwrap_err().rule_id,
+        "unwritable-node"
+    );
+    assert!(!document.is_normalized());
+    assert_round_trip(
+        document,
+        &ParseOptions::default(),
+        &format!("\\[a{tabs}b] x\n"),
     );
 }
 
@@ -995,11 +1048,14 @@ fn shortcut_text_is_written_as_its_label() {
         ),
     ] {
         let markdown = MarkdownOptions::default();
-        assert_eq!(
-            written(source, &ParseOptions::default(), &markdown),
-            expected
-        );
-        for options in [ParseOptions::gfm(), ParseOptions::commonmark()] {
+        assert_eq!(written(source, &by_definitions(), &markdown), expected);
+        // With `ParseOptions::unbound_references`, `[^b]` is a footnote call, so the last
+        // is written otherwise, but reads back all the same.
+        for options in [
+            ParseOptions::default(),
+            ParseOptions::gfm(),
+            ParseOptions::commonmark(),
+        ] {
             written(source, &options, &markdown);
         }
         let unwrap = MarkdownOptions {
@@ -1117,7 +1173,8 @@ fn shortcut_text_closed_by_a_later_label_is_unwritable() {
 /// An edit can leave a shortcut or collapsed reference's text without a spelling that is its
 /// label, as `[b]` binds as `b` and `[]` is no link, and the writer then refuses it rather than
 /// write a full reference, which reads back as another tree (#211). An unbound one reads back as
-/// text whatever it is written as, and is written full.
+/// text whatever it is written as, and is written full, but with
+/// `ParseOptions::unbound_references`, where it reads back as a reference, it is refused too.
 #[test]
 fn shortcut_whose_text_an_edit_changed_is_unwritable() {
     use base_markdown::stream::{EventKind, Tag, Text as Value};
@@ -1215,10 +1272,11 @@ fn shortcut_whose_text_an_edit_changed_is_unwritable() {
     assert!(support::round_trip::refuses_reference_text(
         &document, &error
     ));
-    // A footnote definition that binds what follows `^` would make `[^b]` a call.
+    // A footnote definition that binds what follows `^` would make `[^b]` a call. With
+    // `ParseOptions::unbound_references`, it is one already.
     let mut document = Document::parse(
         "[^b] x\n\n[a]: u\n    [^b]: #\n".to_string(),
-        &ParseOptions::default(),
+        &by_definitions(),
     )
     .unwrap();
     let root = document.root();
@@ -1238,26 +1296,35 @@ fn shortcut_whose_text_an_edit_changed_is_unwritable() {
     assert!(support::round_trip::refuses_reference_text(
         &document, &error
     ));
-    // Unbound, it reads back as text.
-    let mut document =
-        Document::parse("[a] b\n\n[a]: /u\n".to_string(), &ParseOptions::default()).unwrap();
-    let definition = document
-        .descendants(document.root())
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Definition { .. }
-            )
-        })
-        .unwrap();
-    document.detach(definition).unwrap();
-    let text = first(&document, true);
-    document
-        .set_kind(text, EventKind::Text(Value::Literal("c")))
-        .unwrap();
-    assert_eq!(to_markdown(&document).unwrap(), "[c][a] b\n");
-    let link = first(&document, false);
-    assert!(document.resolve().destination(link).is_none());
+    // Unbound, it reads back as text, but with unbound references as a reference, which has no
+    // spelling, as a bound one has none.
+    for options in [by_definitions(), ParseOptions::default()] {
+        let mut document = Document::parse("[a] b\n\n[a]: /u\n".to_string(), &options).unwrap();
+        let definition = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Definition { .. }
+                )
+            })
+            .unwrap();
+        document.detach(definition).unwrap();
+        let text = first(&document, true);
+        document
+            .set_kind(text, EventKind::Text(Value::Literal("c")))
+            .unwrap();
+        let link = first(&document, false);
+        assert!(document.resolve().destination(link).is_none());
+        if options.unbound_references {
+            let error = to_markdown(&document).unwrap_err();
+            assert!(support::round_trip::refuses_reference_text(
+                &document, &error
+            ));
+        } else {
+            assert_eq!(to_markdown(&document).unwrap(), "[c][a] b\n");
+        }
+    }
 }
 
 /// Under `LineWrapping::Unwrap`, the label's line endings are written as spaces, as the text's
@@ -1537,7 +1604,8 @@ fn shortcut_whose_text_an_edit_respelled_keeps_its_kind() {
 /// writer's own spelling escapes the `^` (#215): with footnotes, `[^b]` reads as a footnote call
 /// only where a footnote definition binds it, which none written does here, so it reads back as
 /// the same reference, and written full, as `[\^b][^b]`, it would read back as another kind
-/// (#388).
+/// (#388). With `ParseOptions::unbound_references`, `[^b]` is a footnote call whatever the
+/// definitions, so this holds only by definitions.
 #[test]
 fn shortcut_text_that_starts_with_a_caret_keeps_its_kind() {
     use support::round_trip::{round_trip, Outcome};
@@ -1557,7 +1625,7 @@ fn shortcut_text_that_starts_with_a_caret_keeps_its_kind() {
         let source = format!("{}{}", body, definitions);
         for options in [
             ParseOptions::gfm(),
-            ParseOptions::default(),
+            by_definitions(),
             ParseOptions::commonmark(),
             without_footnotes.clone(),
         ] {
@@ -1896,10 +1964,10 @@ fn links_after_footnote_calls_respell_text_after_html_and_autolinks() {
     }
 }
 
-/// `source` with every text `X` detached, so that what was on either side of it meets, as an edit
-/// leaves it.
-fn without_x(source: &str) -> Document<String> {
-    let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+/// `source`, parsed with `options`, with every text `X` detached, so that what was on either side
+/// of it meets, as an edit leaves it.
+fn without_x(source: &str, options: &ParseOptions) -> Document<String> {
+    let mut document = Document::parse(source.to_string(), options).unwrap();
     let xs: Vec<_> = document
         .descendants(document.root())
         .filter(|&id| {
@@ -1940,7 +2008,7 @@ fn references_after_footnote_calls_are_refused_whatever_spells_their_text() {
     ] {
         let source = format!("[^n]X{reference}\n\n[{label}]: /d\n\n[^n]: note\n");
         for options in [&MarkdownOptions::default(), &unwrap, &underscore] {
-            let outcome = round_trip(without_x(&source), options, false);
+            let outcome = round_trip(without_x(&source, &ParseOptions::default()), options, false);
             assert!(
                 matches!(outcome, Outcome::Rejected | Outcome::Unwritable(_)),
                 "{:?} {:?}",
@@ -1950,14 +2018,20 @@ fn references_after_footnote_calls_are_refused_whatever_spells_their_text() {
         }
     }
     // Text that only a decimal reference to one of its characters spells as another bound label
-    // is spelled with a hexadecimal one.
+    // is spelled with a hexadecimal one. With `ParseOptions::unbound_references`, every
+    // label makes a reference there, so the link is refused.
     let source = "[^n]X[r](/u)\n\n[r]: /r\n\n[&#114;]: /d\n\n[^n]: note\n";
-    let document = without_x(source);
+    let document = without_x(source, &by_definitions());
     let written = to_markdown(&document).unwrap();
     assert!(written.starts_with("[^n][&#x72;](/u)"), "{:?}", written);
     assert!(matches!(
         round_trip(document, &MarkdownOptions::default(), false),
         Outcome::Pass
+    ));
+    let document = without_x(source, &ParseOptions::default());
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), false),
+        Outcome::Unwritable(_)
     ));
 }
 

@@ -105,6 +105,38 @@ pub struct ParseOptions {
     /// Without footnotes, `[^b]: c` is a link reference definition whose
     /// label starts with `^`, and `a[^b]` refers to it.
     pub footnote: bool,
+    /// Unbound references: every reference is one whether or not its label is defined, and one
+    /// that no definition binds renders as its text.
+    ///
+    /// ```markdown
+    /// > | [a] and [b][c], [^d]
+    ///     ^^^     ^^^^^^  ^^^^
+    /// ```
+    ///
+    /// A shortcut `[t]`, a collapsed reference `[t][]` and a full one `[t][l]` are references to
+    /// their labels, and, with [`ParseOptions::footnote`], `[^d]` is a footnote call where `d`
+    /// holds no whitespace but at its ends. One that no definition binds is unbound: a
+    /// [`Document`](crate::Document) keeps it by name, so a definition added later binds it, and it
+    /// renders as its text, so `[a]` alone renders `[a]`, as without this option.
+    ///
+    /// Definitions then decide only where a link leads, never how text is read, so reading text
+    /// never depends on them: a fragment that
+    /// [`Resolution::parse_children`](crate::Resolution::parse_children) reads, text read before
+    /// the definitions that follow it, and definitions supplied from outside the document all
+    /// leave the same text read the same way, bound by name afterwards. Without this option,
+    /// `CommonMark` reads brackets as a reference only where a definition anywhere in the document
+    /// binds the label, and that changes what emphasis pairs with and which brackets are text.
+    ///
+    /// An inline link `[t](d)` still wins where it is one. A reference inside the text of another
+    /// link is text, so only an inline link, or a footnote call, keeps the brackets around it
+    /// from being a link: `[[Bug #17268]](https://bugs.ruby-lang.org/issues/17268)` is a link
+    /// whose text is `[Bug #17268]`, where `CommonMark` reads that text as a reference when
+    /// `Bug #17268` is defined. `design/unbound-references.md` gives the rule and what it changes.
+    ///
+    /// [`ParseOptions::default`] turns this on; [`ParseOptions::commonmark`] and
+    /// [`ParseOptions::gfm`] keep it off, as the `CommonMark` spec and GitHub read brackets as a
+    /// reference only where its label is defined.
+    pub unbound_references: bool,
     /// Strikethrough, and which runs of tildes form it.
     ///
     /// ```markdown
@@ -336,9 +368,9 @@ pub struct ParseOptions {
 impl Default for ParseOptions {
     /// `CommonMark` with the extensions most documents expect: tables, task
     /// list items, footnotes, strikethrough with two tildes, literal
-    /// autolinks, frontmatter, inline code languages, and HTML blocks that
+    /// autolinks, frontmatter, inline code languages, HTML blocks that
     /// continue across blank lines before more HTML, with namespaced tag
-    /// names. Single-tilde strikethrough is off.
+    /// names, and unbound references. Single-tilde strikethrough is off.
     ///
     /// [`Options`] lists what each preset enables.
     fn default() -> Self {
@@ -348,6 +380,7 @@ impl Default for ParseOptions {
             inline_code_info: true,
             html_block_blank_lines: true,
             html_tag_namespaces: true,
+            unbound_references: true,
             ..Self::gfm()
         }
     }
@@ -399,6 +432,7 @@ impl ParseOptions {
             inline_code_info: false,
             html_block_blank_lines: false,
             html_tag_namespaces: false,
+            unbound_references: false,
             table: false,
             task_list_item: false,
         }
@@ -424,6 +458,7 @@ impl ParseOptions {
             inline_code_info: false,
             html_block_blank_lines: false,
             html_tag_namespaces: false,
+            unbound_references: false,
             table: true,
             task_list_item: true,
             frontmatter: false,
@@ -1135,6 +1170,7 @@ impl core::error::Error for InvalidHtmlTagName {}
 /// | `frontmatter` | yes | no | no |
 /// | `inline_code_info` | yes | no | no |
 /// | `html_block_blank_lines`, `html_tag_namespaces` | yes | no | no |
+/// | `unbound_references` | yes | no | no |
 /// | `CompileOptions::tagfilter` | no | yes | no |
 ///
 /// * [`Options::default`] is what most documents expect: `CommonMark` and
