@@ -127,7 +127,8 @@ pub const STRIKE: &[&str] = &[
 /// characters that decide where a literal or a language starts and ends, under the default
 /// options, which read languages: emails before `_` and references, literals that attention
 /// closes before a language, what may come before them, such as `\`, `/` and `é`, and emails
-/// that start with or hold `_`, which attention next to them could join.
+/// that start with or hold `_`, which attention next to them could join, and `www.` after a
+/// complete tag and an encoded line ending, which no `www.` literal starts after (#531).
 pub const LANGUAGE: &[&str] = &[
     "*",
     "**",
@@ -172,6 +173,8 @@ pub const LANGUAGE: &[&str] = &[
     ":",
     "-",
     "\n",
+    "<b>&#xA;",
+    "www.",
 ];
 
 /// Block starts, list and task markers, definitions and footnotes, which make copies, and blank lines, for the block shapes that normalizing rewrites.

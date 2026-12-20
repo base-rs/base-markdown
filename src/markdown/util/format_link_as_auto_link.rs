@@ -60,11 +60,11 @@ pub fn written_link<'a, S: AsRef<str>>(
     let bare = || {
         if before_language(document, id) {
             let before = before_link(document, id, destination);
-            literal(before.www_start()).filter(|text| before.starts(text))
+            literal(before.www_start() && state.www_starts()).filter(|text| before.starts(text))
         } else {
             // A `:` and a backtick in the literal would read as a language and code after
             // whitespace, which only what is before the literal, as `_` is, keeps from being one.
-            literal(true).filter(|text| {
+            literal(state.www_starts()).filter(|text| {
                 after_boundary
                     && boundary_after(
                         document,
