@@ -142,5 +142,4 @@ Every open issue, classified: those where the implementation breaks a clause, wi
 
 | Issue | Clause | Gap |
 | --- | --- | --- |
-| #493 | 3.3 | Link text that starts with `]:` at the start of a block is written as the start of a definition, which reads back as one. |
 | #201 | enhancement | Bring the test suite toward 1–2 s. |
