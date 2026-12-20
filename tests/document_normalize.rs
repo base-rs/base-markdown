@@ -5667,61 +5667,6 @@ fn shaping_tables_is_linear() {
     });
 }
 
-/// Where `normalize` removes a copy from an item, the paragraph before it gets the separator the
-/// parser puts after it: none in an item of a tight list, where the paragraph is tight, and one in
-/// a loose list, as a paragraph's tightness follows its list.
-#[test]
-fn a_removed_copy_after_a_paragraph_leaves_the_separator_its_list_gives() {
-    for (source, separated) in [
-        ("[x]: /1\n\n- a\n  ***\n", false),
-        ("[x]: /1\n\n- a\n\n  ***\n", true),
-    ] {
-        let parsed = Document::parse(source, &ParseOptions::default()).unwrap();
-        // The parser's events with a copy of `[x]` after the item's paragraph.
-        let mut events: Vec<Event<'_>> = parsed.events().map(Result::unwrap).collect();
-        let at = events
-            .iter()
-            .position(|event| event.kind == EventKind::End(TagKind::Paragraph))
-            .unwrap();
-        let copy = Event {
-            kind: EventKind::Definition {
-                label: Text::Literal("x"),
-                destination: Text::Literal("/2"),
-                title: None,
-            },
-            span: 0..0,
-        };
-        events.insert(at + 1, copy);
-        let mut builder = AstBuilder::new();
-        builder
-            .consume(&mut events.into_iter().map(Ok), usize::MAX)
-            .unwrap();
-        let mut document = builder.finish(source).unwrap();
-        document.normalize();
-        let list = document
-            .children(document.root())
-            .find(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Start(Tag::List { .. })
-                )
-            })
-            .unwrap();
-        let item = document.children(list).next().unwrap();
-        let kinds: Vec<bool> = document
-            .children(item)
-            .map(|id| matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
-            .collect();
-        let expected = if separated {
-            vec![false, true, false]
-        } else {
-            vec![false, false]
-        };
-        assert_eq!(kinds, expected, "{source:?}");
-        assert_eq!(rendered(&document), rendered(&parsed), "{source:?}");
-    }
-}
-
 /// A definition whose label would read as a footnote definition's is written as a continuation
 /// line of the definition before it, so the two are one block to the writer, and a loose list
 /// whose only item holds them and nothing else is made tight, as it reads back (#281).
@@ -6095,10 +6040,8 @@ fn flow_of(document: &Document<String>, id: NodeId) -> Vec<NodeId> {
         .collect()
 }
 
-/// Which copies a loose list needs to be written loose is decided on the shape that normalizing
-/// gives the blocks around them, so one call reaches the fixed point (#467). An HTML block that a
-/// copy follows is closed whether or not the copy stays, so here the join between the items shows
-/// the list loose and the copy goes.
+/// An HTML block that a copy follows is closed, as the copy is a block after it (#467), so here the
+/// join between the items shows the list loose.
 #[test]
 fn an_html_block_before_a_copy_is_closed_whether_the_copy_stays() {
     let parse = |source: &str| Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
@@ -6119,22 +6062,58 @@ fn an_html_block_before_a_copy_is_closed_whether_the_copy_stays() {
     document.detach(paragraph).unwrap();
     assert_eq!(
         normalizes_once(document),
-        "[x]: /0\n\n- <pre>\n\n  -\n  </pre>\n\n- <pre>\n"
+        "[x]: /0\n\n- <pre>\n\n  -\n  </pre>\n  [x]: /2\n\n- <pre>\n"
     );
 }
 
-/// An empty list that normalizing removes shows no join, so the copies a loose list needs are
-/// decided without it: a lone item left with one block besides a copy makes its list tight, and
-/// the copy goes, in one call (#467).
+/// A table that ends an item or footnote definition gets the separator the parser puts after it
+/// once an edit makes the list it ends in tight or loose: one only where a blank line follows it
+/// in its container, before the next item of a loose list or a block after its list in a
+/// container that writes one, and none where nothing follows it there (rules 8 and 11). Here
+/// detaching the item `x` leaves a loose list of one item of one block, which is made tight.
 #[test]
-fn the_copies_a_loose_list_needs_are_decided_without_what_normalizing_removes() {
-    let parse = |source: &str| Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-    let mut document = parse("1. [^n]: <pre>\n\n   - a\n\n   [^n]: q\n");
-    let list = flow_of(&document, document.root())[0];
-    let item = flow_of(&document, list)[0];
-    let inner = flow_of(&document, item)[1];
-    let emptied = flow_of(&document, inner)[0];
-    document.detach(emptied).unwrap();
-    let written = normalizes_once(document);
-    assert!(!written.contains('q'), "{:?}", written);
+fn a_table_that_ends_an_item_gets_its_separator_when_its_list_changes() {
+    for (source, written) in [
+        // At the end of the document, and beside a list that nothing changes.
+        (
+            "- | a |\n  | - |\n\n- x\n\n***\n\n- | c |\n  | - |\n",
+            "- | a |\n  | --- |\n\n***\n\n- | c |\n  | --- |\n",
+        ),
+        // Before the next item of a tight list, and of a loose one.
+        (
+            "- - | a |\n    | - |\n\n  - x\n- b\n",
+            "- - | a |\n    | --- |\n- b\n",
+        ),
+        (
+            "- - | a |\n    | - |\n\n  - x\n\n- b\n",
+            "- - | a |\n    | --- |\n\n- b\n",
+        ),
+        // Before a paragraph after the list, in an item and in a footnote definition.
+        (
+            "- - | a |\n    | - |\n\n  - x\n\n  p\n",
+            "- - | a |\n    | --- |\n\n  p\n",
+        ),
+        (
+            "[^f]\n\n[^f]:\n    - | a |\n      | - |\n\n    - x\n\n    p\n",
+            "[^f]\n\n[^f]: - | a |\n      | --- |\n\n    p\n",
+        ),
+        // At the end of a block quote, which ends the chain.
+        (
+            "> - | a |\n>   | - |\n>\n> - x\n",
+            "> - | a |\n>   | --- |\n",
+        ),
+    ] {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+        let x = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Item { .. })
+                ) && document.text_content(id) == "x"
+            })
+            .unwrap();
+        document.detach(x).unwrap();
+        assert_eq!(normalizes_once(document), written, "{:?}", source);
+    }
 }

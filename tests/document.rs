@@ -1202,8 +1202,7 @@ fn edits_of_an_items_blocks_disconnect_its_syntax() {
             assert_eq!(read.syntax(items[0]), expected, "{name}");
         }
     }
-    // Normalizing a parsed document keeps its items' spread, though it removes a copy from an item
-    // or puts a definition that a copy held in its place.
+    // Normalizing a parsed document keeps its items' spread, with copies in an item too.
     for source in [
         "- a\n\n  [x]: /u\n  [x]: /v\n\n  b\n",
         "- a\n\n  [^f]: x\n\n  [^f]:\n      [d]: /u\n\n  b\n",
@@ -1211,7 +1210,6 @@ fn edits_of_an_items_blocks_disconnect_its_syntax() {
         let mut document = parse(source);
         let item = items(&document)[0];
         assert_eq!(document.syntax(item), spread, "{source:?}");
-        assert!(!document.is_normalized());
         document.normalize();
         assert_eq!(document.syntax(item), spread, "{source:?}");
     }
@@ -1230,13 +1228,29 @@ fn edits_of_an_items_blocks_disconnect_its_syntax() {
 /// An item's spread reads whether each block but its last ends with a blank line through the
 /// last blocks of the lists, items and footnote definitions that block ends in, so an edit that
 /// changes the last block of one of them disconnects the item whose spread reads through it,
-/// where that spread is read from the source: inferred, or pinned by normalizing or copying.
+/// where that spread is read from the source: inferred, or pinned by copying.
 /// Syntax set by hand stays. An edit of a block before the last changes no such chain, and the
 /// item keeps what was read.
 #[test]
 fn edits_of_a_chain_of_last_blocks_disconnect_the_item_above_it() {
     let spread = Some(NodeSyntax::ListItem { spread: true });
     let parse = |source: &str| Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+    // A document of a copy of `source`'s blocks, whose items' spread copying pins.
+    let copied = |source: &str| {
+        let source = parse(source);
+        let mut document = parse("");
+        let root = document.root();
+        document
+            .insert_from(
+                root,
+                None,
+                &source,
+                source.children(source.root()),
+                &base_markdown::InsertOptions::default(),
+            )
+            .unwrap();
+        document
+    };
     let items = |document: &Document<String>| -> Vec<base_markdown::NodeId> {
         document
             .descendants(document.root())
@@ -1316,12 +1330,11 @@ fn edits_of_a_chain_of_last_blocks_disconnect_the_item_above_it() {
     // But an edit of the item's own blocks disconnects it.
     paragraph(&mut document, outer);
     assert_eq!(document.syntax(outer), None);
-    // So does the spread that normalizing pins on an item above a copy that it removes.
-    let mut document = parse("- - a\n\n    [x]: /1\n    [x]: /2\n\n  b\n");
+    // So does the spread that copying pins on a copied item, read from its source.
+    let mut document = copied("- - a\n\n  b\n");
     let [outer, inner, ..] = items(&document)[..] else {
         panic!("two items");
     };
-    document.normalize();
     assert_eq!(document.syntax(outer), spread);
     // Read back from JSON, which holds no pins, the spread is as if set by hand, and stays.
     #[cfg(feature = "serde")]
@@ -1351,33 +1364,14 @@ fn edits_of_a_chain_of_last_blocks_disconnect_the_item_above_it() {
     paragraph(&mut document, inner);
     assert_eq!(document.syntax(outer), None);
     // Set by hand over a pin, it stays.
-    let mut document = parse("- - a\n\n    [x]: /1\n    [x]: /2\n\n  b\n");
+    let mut document = copied("- - a\n\n  b\n");
     let [outer, inner, ..] = items(&document)[..] else {
         panic!("two items");
     };
-    document.normalize();
     document.set_syntax(outer, spread.clone()).unwrap();
     paragraph(&mut document, inner);
     assert_eq!(document.syntax(outer), spread);
-    // So does the spread that copying pins on a copied item, read from its source.
-    let source = parse("- - a\n\n  b\n");
-    let mut document = parse("");
-    let root = document.root();
-    document
-        .insert_from(
-            root,
-            None,
-            &source,
-            source.children(source.root()),
-            &base_markdown::InsertOptions::default(),
-        )
-        .unwrap();
-    let [outer, inner, ..] = items(&document)[..] else {
-        panic!("two items");
-    };
-    assert_eq!(document.syntax(outer), spread);
-    paragraph(&mut document, inner);
-    assert_eq!(document.syntax(outer), None);
+
     // A copy of an item whose syntax was set by hand has it as set by hand, and keeps it.
     let mut source = parse("- - a\n\n  b\n");
     let source_outer = items(&source)[0];
@@ -1424,8 +1418,8 @@ fn edits_of_a_chain_of_last_blocks_disconnect_the_item_above_it() {
     assert_eq!(document.syntax(outer), spread);
     document.normalize();
     assert_eq!(document.syntax(outer), None);
-    // Normalizing that removes a copy that ends the chain keeps the spread the item had, as a
-    // copy renders nothing, so a parsed document keeps its own.
+    // A copy that ends the chain stays through normalizing, as every copy does, so the item
+    // keeps the spread it had.
     let mut document = parse("- - a\n\n    [x]: /1\n    [x]: /2\n\n  b\n");
     let [outer, ..] = items(&document)[..] else {
         panic!("two items");

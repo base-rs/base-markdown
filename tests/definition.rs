@@ -904,7 +904,7 @@ fn a_list_before_a_definition_ends_with_a_line_ending() {
             "{:?}",
             source
         );
-        // Normalizing, which removes the copy of `[b]`, keeps it.
+        // Normalizing keeps the copy of `[b]`, and the HTML.
         let mut document = base_markdown::Document::parse(source, &options.parse).unwrap();
         document.normalize();
         let mut normalized = String::new();

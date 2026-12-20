@@ -767,3 +767,35 @@ fn footnote_label_tag_names_are_checked_when_deserialized() {
         "my-label"
     );
 }
+
+/// An item's spread is read from the source between its blocks, so where JSON gives blocks whose
+/// spans do not follow each other, as the parser never does, no source lies between them and the
+/// item reads no blank line there.
+#[test]
+fn an_item_whose_blocks_do_not_follow_each_other_in_the_source_reads_no_blank_line() {
+    let parsed = Document::parse("- a\n\n  b\n".to_owned(), &Options::gfm().parse).unwrap();
+    let mut value = serde_json::to_value(&parsed).unwrap();
+    let nodes = value["nodes"].as_array_mut().unwrap();
+    let second = nodes
+        .iter()
+        .enumerate()
+        .filter(|(_, node)| node["kind"]["Start"]["Paragraph"].is_object())
+        .map(|(index, _)| index)
+        .nth(1)
+        .unwrap();
+    nodes[second]["span"] = json!({"start": 0, "end": 1});
+    let document: Document<String> = serde_json::from_value(value).unwrap();
+    let item = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Item { .. })
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        document.syntax(item),
+        Some(NodeSyntax::ListItem { spread: false })
+    );
+}

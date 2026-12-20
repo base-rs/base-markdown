@@ -759,11 +759,10 @@ fn caret_definitions_alone() {
     }
 }
 
-/// `normalize` keeps a copy of a definition that a definition whose label starts with `^`
-/// follows, its only carrier, so the normalized document is still written (#208), and drops one
-/// whose `^` definition is a copy that goes too.
+/// A definition whose label starts with `^` is written as the continuation line of the definition
+/// before it, and `normalize` keeps every copy, so a copy before one keeps it written (#208).
 #[test]
-fn caret_definition_carriers() {
+fn a_caret_definition_after_a_copy_stays_written() {
     for (source, expected) in [
         (
             "[a]: /u\n\nx\n\n[a]: /u\n    [^b]: #\n",
@@ -775,11 +774,11 @@ fn caret_definition_carriers() {
         ),
         (
             "[a]: /u\n    [^b]: #\n\n[a]: /v\n    [^b]: #\n",
-            "[a]: /u\n    [^b]: #\n",
+            "[a]: /u\n    [^b]: #\n\n[a]: /v\n    [^b]: #\n",
         ),
         (
             "[x]: /u\n    [^b]: #\n\n[a]: /1\n\n[a]: /2\n    [^b]: #\n",
-            "[x]: /u\n    [^b]: #\n\n[a]: /1\n",
+            "[x]: /u\n    [^b]: #\n\n[a]: /1\n\n[a]: /2\n    [^b]: #\n",
         ),
         (
             "[x]: /u\n    [^b]: #\n\n[a]: /1\n\n[a]: /2\n    [^b]: #\n    [^c]: #\n",
@@ -800,7 +799,7 @@ fn caret_definition_carriers() {
         "[a]: /u\n\nx\n\n[a]: /u\n    [^b]: #\n",
         "[a]: /u\n\nx\n\n[a]: /u\n    [^b]: #\n",
     )]);
-    // A detached tree keeps its carriers too.
+    // So does a detached tree.
     let mut document = Document::parse(
         "> [a]: /u\n>\n> [a]: /v\n>     [^b]: #\n\n[c]: /w\n",
         &ParseOptions::default(),

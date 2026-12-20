@@ -60,10 +60,10 @@ const SOURCE: &str =
 /// document is written as a tree that reads back as itself.
 #[test]
 fn references_follow_edits_to_definitions() {
-    // Nothing edited: everything is bound, and normalizing drops the copy of `a`.
+    // Nothing edited: everything is bound, and the copy of `a` stays.
     let document = parse(SOURCE);
-    assert!(!document.is_normalized());
-    assert_eq!(round_trip(document), SOURCE.replace("[A]: /4\n\n", ""));
+    assert!(document.is_normalized());
+    assert_eq!(round_trip(document), SOURCE);
 
     // Removing a definition unbinds its references.
     let mut document = parse(SOURCE);
@@ -111,40 +111,32 @@ fn references_follow_edits_to_definitions() {
     );
 
     // Moving a definition of a label defined more than once would reorder the binding, so it is
-    // rejected, and once normalizing drops the copy, the one left moves.
+    // rejected, and once the copy is detached, the one left moves.
     let mut document = parse(SOURCE);
     let first = document.children(document.root()).next().unwrap();
     let before = to_markdown(&document).unwrap();
-    for id in [definition(&document, "a"), {
-        let ids: Vec<_> = document.descendants(document.root()).collect();
-        ids.into_iter()
-            .rev()
-            .find(|&id| {
+    let last = |document: &Document| {
+        document
+            .descendants(document.root())
+            .filter(|&id| {
                 matches!(
                     document.node(id).unwrap().kind,
                     EventKind::Definition { .. }
                 )
             })
+            .last()
             .unwrap()
-    }] {
+    };
+    let copy = last(&document);
+    for id in [definition(&document, "a"), copy] {
         assert!(matches!(
             document.attach(document.root(), id, Some(first)),
             Err(StreamError::InvalidValue)
         ));
     }
     assert_eq!(to_markdown(&document).unwrap(), before);
-    document.normalize();
-    let upper = document
-        .descendants(document.root())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Definition { .. }
-            )
-        })
-        .last()
-        .unwrap();
-    let first = document.children(document.root()).next().unwrap();
+    document.detach(copy).unwrap();
+    let upper = last(&document);
     document
         .attach(document.root(), upper, Some(first))
         .unwrap();
@@ -1821,333 +1813,6 @@ fn detaching_a_definition_keeps_the_others_bound() {
     assert_eq!(destination(links[1]).as_deref(), Some("/1"));
 }
 
-/// Normalizing removes each copy of a binding, which renders nothing, so every label is defined
-/// once, the document renders as it did, and normalizing again changes nothing.
-#[test]
-fn normalizing_removes_copies() {
-    for source in [
-        "[a]\n\n[a]: /1\n\n[a]: /2\n\n[A]: /3\n",
-        "[a]\n\n[a]: /1\n[a]: /2\n\np\n",
-        "[x]\n\n> [x]: /1\n\n[x]: /2\n\n> [x]: /3\n",
-        "[x]\n\n[x]: /1\n\n- a\n\n  [x]: /2\n- b\n",
-        "[^a]\n\n[^a]: one\n\n[^a]: two\n",
-        "[^a]\n\n[^a]: x\n\n    [^a]: y\n",
-        // The separator before a copy that ends a document without a line ending ends the
-        // output, so it stays, while in a container, the container's end ends it.
-        "[a]: /1\n[a]\n\n[a]: /2",
-        // So does the one before copies that are the last children of a document kept, or that
-        // only definitions follow, which render nothing, whether parsed after the copy or
-        // hoisted out of a footnote definition that is one.
-        "[b]: /1\n\na\n\n[b]: /2\n\n[b]: /3\n",
-        "[a]: /1\n\np\n\n[a]: /2\n[b]: /3\n",
-        "[^x]: c\n\n[a]: /1\n\np\n\n[a]: /2\n[^x]:\n    [l]: /3",
-        // The separator after a copy ends the output when none comes before it.
-        "- [b]: /7\n\n[B]: /4\n\n",
-        "> [a]: /1\n> [a]\n>\n> [a]: /2\n",
-        // A definition in a copy of a footnote definition can be the binding of its own label,
-        // which stays where it is in document order.
-        "[^a] [x] [y]\n\n[^a]: one\n\n[^a]: two [x]\n\n    [x]: /in\n    [y]: /y\n    [x]: /no\n\n[x]: /out\n",
-        "[^a] [x]\n\n[^a]: one\n\n[^a]: [x]: /in\n\n[x]: /out\n\n[^a]: > [x]: /3\n",
-    ] {
-        let mut document = parse(source);
-        assert!(!document.is_normalized(), "{:?}", source);
-        let rendered = html(&document);
-        document.normalize();
-        assert!(document.is_normalized(), "{:?}", source);
-        assert_eq!(html(&document), rendered, "{:?}", source);
-        let once = state(&document);
-        document.normalize();
-        assert_eq!(state(&document), once, "{:?}", source);
-        let written = round_trip(document);
-        assert_eq!(to_html(&written), rendered, "{:?}: {:?}", source, written);
-        let reparsed = parse(&written);
-        assert!(reparsed.is_normalized(), "{:?}", written);
-    }
-    // The renderer counts no call in a copy of a footnote definition, which renders nothing, so
-    // removing one leaves the HTML as it was (#225): a copy that only calls itself calls nothing.
-    let mut document = parse("[^a]: x\n\n[^a]: y [^a]\n");
-    assert_eq!(html(&document), "");
-    document.normalize();
-    assert_eq!(html(&document), "");
-    // Footnotes are numbered by their first call in document order, that call in a copy not
-    // counting, so `[^c] [^b]` reads 1 2, with `c`'s entry first, before and after the copy goes.
-    let mut document =
-        parse("[^a]: first\n\n[^a]: copy [^b]\n\n[^c] [^b]\n\n[^b]: bee\n[^c]: cee\n");
-    let calls = |html: &str| -> Vec<String> {
-        html.split("data-footnote-ref=\"\" aria-describedby=\"footnote-label\">")
-            .skip(1)
-            .map(|rest| rest[..rest.find('<').unwrap()].to_owned())
-            .collect()
-    };
-    let entries = |html: &str| -> Vec<String> {
-        html.split("<li id=\"user-content-fn-")
-            .skip(1)
-            .map(|rest| rest[..rest.find('"').unwrap()].to_owned())
-            .collect()
-    };
-    let parsed = html(&document);
-    assert_eq!(
-        (calls(&parsed), entries(&parsed)),
-        (
-            vec!["1".to_owned(), "2".to_owned()],
-            vec!["c".to_owned(), "b".to_owned()]
-        )
-    );
-    assert!(!parsed.contains("fnref-b-2"));
-    document.normalize();
-    assert_eq!(html(&document), parsed);
-    // Separators that the parser could not have given, as an edit leaves them, are settled too:
-    // the place between two blocks gets the one the parser puts there, so the HTML loses the
-    // blank line that two rendered there, and reads back as the written output does. The end of
-    // the document, whose separator the move took away, is left without one, as the parser
-    // leaves a source that does not end in a line ending.
-    let kinds = |document: &Document| -> Vec<String> {
-        document
-            .children(document.root())
-            .map(|id| {
-                let kind = format!("{:?}", document.node(id).unwrap().kind);
-                kind[..kind.find(|c: char| !c.is_alphanumeric()).unwrap()].to_owned()
-            })
-            .collect()
-    };
-    for (source, left) in [
-        (
-            "[a]: /1\n\np\n\n[a]: /2\n\n> q\n",
-            &["Definition", "Start", "Separator", "Start"][..],
-        ),
-        (
-            "p\n\n[a]: /1\n\n[a]: /2\n\n> q\n",
-            &["Start", "Separator", "Definition", "Start"][..],
-        ),
-    ] {
-        let mut document = parse(source);
-        let root = document.root();
-        let children: Vec<NodeId> = document.children(root).collect();
-        let (last, quote) = (children[children.len() - 1], children[children.len() - 2]);
-        document.detach(last).unwrap();
-        document.attach(root, last, Some(quote)).unwrap();
-        document.normalize();
-        assert_eq!(kinds(&document), left, "{:?}", source);
-        assert!(document.is_normalized(), "{:?}", source);
-        let written = to_markdown(&document).unwrap();
-        assert_eq!(
-            html(&parse(&written)).trim_end(),
-            html(&document).trim_end(),
-            "{:?}",
-            source
-        );
-    }
-    // A separator on each side of a copy, which detaching the list between them leaves, renders
-    // twice; once the copy goes, the place between the rule and the paragraph gets the one the
-    // parser puts there.
-    let source = "[a]: /1\n***\n[a]: /2\n- x\n\np\n";
-    let mut document = parse(source);
-    let list = document.children(document.root()).nth(4).unwrap();
-    assert!(matches!(
-        document.node(list).unwrap().kind,
-        EventKind::Start(Tag::List { .. })
-    ));
-    document.detach(list).unwrap();
-    assert_eq!(html(&document), "<hr />\n\n<p>p</p>\n");
-    document.normalize();
-    assert_eq!(html(&document), "<hr />\n<p>p</p>\n");
-    assert_eq!(round_trip(document), "[a]: /1\n\n***\n\np\n");
-    // In a container, the separator before a copy may be the line ending after a heading or code
-    // block in a tight item, which renders, so it stays there too.
-    for source in [
-        "[a]: /1\n- # h\n  [a]: /2\n  [a]\n",
-        "[a]: /1\n- ```\n  c\n  ```\n  [a]: /2\n  [a]\n",
-        "[a]: /1\n> # h\n> [a]: /2\n> [a]\n",
-        "[a]: /1\n\n[^n]: # h\n    [a]: /2\n    [a]\n\n[^n]\n",
-    ] {
-        let mut document = parse(source);
-        let rendered = html(&document);
-        normalizes_soundly(&mut document, source);
-        assert_eq!(html(&document), rendered, "{:?}", source);
-        assert_eq!(to_html(&round_trip(document)), rendered, "{:?}", source);
-    }
-    // An item's spread is read from the source between its blocks, where a removed copy's lines
-    // would count as blank, so an item above a copy keeps the spread it had, and its list reads
-    // back tight.
-    for (source, written) in [
-        (
-            "- [a]: /1\n  [a]: /5\n  [b]: /6\n",
-            "- [a]: /1\n  [b]: /6\n",
-        ),
-        (
-            "- [^x]:\n      [a]: /8\n  [^x]:\n      [^y]: g\n",
-            "- [^x]: [a]: /8\n  [^y]: g\n",
-        ),
-        ("- > - [a]: /1\n  >   [a]: /5\n  >   [b]: /6\n  > - c\n", ""),
-    ] {
-        let mut document = parse(source);
-        let rendered = html(&document);
-        normalizes_soundly(&mut document, source);
-        assert_eq!(html(&document), rendered, "{:?}", source);
-        let output = round_trip(document);
-        if !written.is_empty() {
-            assert_eq!(output, written, "{:?}", source);
-        }
-        assert_eq!(to_html(&output), rendered, "{:?}", source);
-        let mut again = parse(&output);
-        again.normalize();
-        assert_eq!(to_markdown(&again).unwrap(), output, "{:?}", source);
-    }
-    // A loose list whose only item a copy leaves with one block is made tight (exception 1),
-    // and the separator after its paragraph goes, as the parser puts none after a tight one.
-    let source = "[a]: /1\n- x\n\n  [a]: /7\n";
-    let mut document = parse(source);
-    assert_eq!(html(&document), "<ul>\n<li>\n<p>x</p>\n</li>\n</ul>\n");
-    normalizes_soundly(&mut document, source);
-    assert_eq!(html(&document), "<ul>\n<li>x</li>\n</ul>\n");
-    assert_eq!(round_trip(document), "[a]: /1\n\n- x\n");
-    // A definition hoisted out of a copy right after a table in a tight item would be read as
-    // one of its rows, so the two are written apart, which renders the same as no paragraph is
-    // there.
-    let source = "[^n]: x\n\n- | a |\n  | - |\n  [^n]:\n      [a]: /2\n";
-    let mut document = parse(source);
-    let rendered = html(&document);
-    normalizes_soundly(&mut document, source);
-    assert_eq!(html(&document), rendered);
-    assert_eq!(to_html(&round_trip(document)), rendered);
-    // Removing a copy can leave two blocks in a row in a tight item that can be written apart
-    // only with a blank line (exception 3): two paragraphs are joined, and otherwise the list is
-    // made loose.
-    for (source, normalized) in [
-        (
-            "[^n]: x\n\n- p\n  [^n]:\n  q\n",
-            "<ul>\n<li>p\nq</li>\n</ul>\n",
-        ),
-        (
-            "[^n]: x\n\n- p\n  [^n]:\n      [a]: /1\n",
-            "<ul>\n<li>\n<p>p</p>\n</li>\n</ul>\n",
-        ),
-    ] {
-        let mut document = parse(source);
-        normalizes_soundly(&mut document, source);
-        assert_eq!(html(&document), normalized, "{:?}", source);
-        assert_eq!(to_html(&round_trip(document)), normalized, "{:?}", source);
-    }
-    // Where a copy goes from after a list, the list is written next to what came after the copy,
-    // or at the end of the output, and the separators the parser puts there are given, so the
-    // output reads back as the tree, separators too, and the HTML keeps the line ending after
-    // the list, which the parser puts there before a definition too, as cmark does (#260). So is a paragraph made loose given the one after it, and a table
-    // that ends an item the one after it that a blank line in the item gives, also where the
-    // list is made loose (exception 3) or a footnote copy before the table goes.
-    let separators = |document: &Document| -> Vec<(String, bool)> {
-        document
-            .descendants(document.root())
-            .filter_map(|id| match &document.node(id).unwrap().kind {
-                EventKind::Separator { value, conditional } => Some((
-                    value.resolve(document.source()).unwrap().to_owned(),
-                    *conditional,
-                )),
-                _ => None,
-            })
-            .collect()
-    };
-    for (source, normalized) in [
-        ("- [c]: /6\n\n[c]: /6\n", "<ul>\n<li></li>\n</ul>\n"),
-        ("- [c]: /6\n\n[c]: /6", "<ul>\n<li></li>\n</ul>\n"),
-        ("* [^n]:\n[^n]: [b]: /3\n", "<ul>\n<li></li>\n</ul>\n"),
-        ("1. [a]: /5\n\n[c]: /6\n[a]: /1\n\n", "<ol>\n<li></li>\n</ol>\n"),
-        (
-            "  [^n]:\n* q r\n  [^n]: [a]: /2\n",
-            "<ul>\n<li>\n<p>q r</p>\n</li>\n</ul>\n",
-        ),
-        (
-            "- [a]: /1\n  | a |\n  | - |\n\n[a]: /1\n",
-            "<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</li>\n</ul>\n",
-        ),
-        (
-            "> - [b]: /3\n>   | a |\n>   | - |\n>\n> [b]: /3\n\n[a]: /2\n",
-            "<blockquote>\n<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</li>\n</ul>\n</blockquote>\n",
-        ),
-        (
-            "[a]: /1\n\n- - | a |\n    | - |\n  [a]: /2\n\n  p\n",
-            "<ul>\n<li>\n<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</li>\n</ul>\n<p>p</p>\n</li>\n</ul>\n",
-        ),
-        (
-            "[b]: /3\n\n> | a |\n> | - |\n>\n> [b]: /3\n",
-            "<blockquote>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</blockquote>\n",
-        ),
-        (
-            "- - [a]: /1\n    | a |\n    | - |\n  [a]: /2\n- b\n",
-            "<ul>\n<li>\n<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</li>\n</ul>\n</li>\n<li>b</li>\n</ul>\n",
-        ),
-        (
-            "- | a |\n  | - |\n- [^n]: x\n  [^n]:\n  p\n",
-            "<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</li>\n<li>\n<p>p</p>\n</li>\n</ul>\n",
-        ),
-        (
-            "* [^n]: x\n  [^n]:\n  | a |\n  | - |\n*\n",
-            "<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</li>\n<li></li>\n</ul>\n",
-        ),
-        (
-            "- [^n]: [^n]: e\n      - [b]: /3\n- | a |\n  | - |\n-\n",
-            "<ul>\n<li></li>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</li>\n<li></li>\n</ul>\n",
-        ),
-        (
-            "> * [^n]: x\n>   [^n]:\n>   | a |\n>   | - |\n> *\n",
-            "<blockquote>\n<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</li>\n<li></li>\n</ul>\n</blockquote>\n",
-        ),
-        (
-            "- - | a |\n    | - |\n- [^n]: x\n  [^n]:\n  p\n",
-            "<ul>\n<li>\n<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</li>\n</ul>\n</li>\n<li>\n<p>p</p>\n</li>\n</ul>\n",
-        ),
-        (
-            "- - | a |\n    | - |\n  - b\n- [^n]: x\n  [^n]:\n  p\n",
-            "<ul>\n<li>\n<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</li>\n<li>b</li>\n</ul>\n</li>\n<li>\n<p>p</p>\n</li>\n</ul>\n",
-        ),
-        (
-            "- [^m]: | a |\n      | - |\n- [^n]: x\n  [^n]:\n  p\n",
-            "<ul>\n<li></li>\n<li>\n<p>p</p>\n</li>\n</ul>\n",
-        ),
-        (
-            "> - | a |\n>   | - |\n\n- [^n]: x\n  [^n]:\n  p\n",
-            "<blockquote>\n<ul>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</li>\n</ul>\n</blockquote>\n<ul>\n<li>\n<p>p</p>\n</li>\n</ul>\n",
-        ),
-        (
-            "[^n]:\n1. | a |\n   | - |\n1. >\n   [^n]:\n   >\n",
-            "<ol>\n<li>\n<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n</table>\n</li>\n<li>\n<blockquote>\n</blockquote>\n<blockquote>\n</blockquote>\n</li>\n</ol>\n",
-        ),
-    ] {
-        let mut document = parse(source);
-        normalizes_soundly(&mut document, source);
-        assert_eq!(html(&document), normalized, "{:?}", source);
-        let written = round_trip(document.clone());
-        let reparsed = parse(&written);
-        assert_eq!(separators(&reparsed), separators(&document), "{:?}", written);
-        let mut again = reparsed;
-        again.normalize();
-        assert_eq!(to_markdown(&again).unwrap(), written, "{:?}", source);
-    }
-    // Removing copies changes no item's ending, as one never ends an item.
-    for source in [
-        "- a\n\n  [x]: /1\n  [x]: /2\n- b\n",
-        "- a\n  [x]: /1\n\n  [x]: /2\n",
-        "[x]: /0\n\n1. > a\n   [^x]: b\n\n   [x]: /2\n",
-    ] {
-        let mut document = parse(source);
-        let rendered = html(&document);
-        normalizes_soundly(&mut document, source);
-        assert_eq!(html(&document), rendered, "{:?}", source);
-        assert_eq!(to_html(&round_trip(document)), rendered, "{:?}", source);
-    }
-    // A detached tree's copies are its own, removed as well, so it can then be attached.
-    let mut document = parse("[a]\n\n> [b]: /1\n>\n> [b]: /2\n");
-    let root = document.root();
-    let quote = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
-    document.detach(quote).unwrap();
-    assert!(!document.is_normalized());
-    document.normalize();
-    assert!(document.is_normalized());
-    document.attach(root, quote, None).unwrap();
-    assert_eq!(document.descendants(quote).count(), 2);
-}
-
 /// Whether each lookup of `document`, through its index, finds what a walk of it from scratch
 /// does, for each label and identifier it has.
 fn lookups_match_a_walk(document: &Document, context: &str) {
@@ -2223,104 +1888,6 @@ fn normalizes_soundly(document: &mut Document, context: &str) {
         assert!(detached.is_normalized(), "{}: {:?}", context, id);
         lookups_match_a_walk(&detached, context);
     }
-}
-
-/// Footnote definitions that are copies, nested in each other and holding definitions that
-/// bind, are removed in one pass whose result depends on the tree alone: what binds in a copy
-/// takes its place, the copies in that go too, and a detached footnote definition is the first
-/// of its identifier in its own tree, so a copy in it goes and it stays.
-#[test]
-fn normalizing_removes_nested_copies() {
-    for (source, written) in [
-        (
-            "[^x]:\n    [^x]: inner\n[^x]:\n    [^x]: inner\n",
-            "[^x]: inner\n",
-        ),
-        (
-            "[l]: /1\n[l]: /3\n\n[^x]: a\n\n[^x]: b\n\n    [^y]: c\n\n        [l]: /2\n",
-            "[l]: /1\n\n[^x]: a\n\n[^y]: c\n",
-        ),
-        (
-            "[^b]: z1\n\n[^a]: x1\n\n[^a]: x2\n\n    [^y]: y1\n\n        [^b]: z2\n\n[^a] [^y] [^b]\n",
-            "[^b]: z1\n\n[^a]: x1\n\n[^y]: y1\n\n[^a] [^y] [^b]\n",
-        ),
-        (
-            "[a]: /q\n[c]: /qb\n[c]: /5\n[d]: /qb\n[d]: /5\n\n[^z]:\n    [^z]:\n        [a]: /n\n",
-            "[a]: /q\n\n[c]: /qb\n\n[d]: /qb\n\n[^z]:\n",
-        ),
-    ] {
-        let mut document = parse(source);
-        let rendered = html(&document);
-        normalizes_soundly(&mut document, source);
-        assert_eq!(html(&document), rendered, "{:?}", source);
-        assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
-    }
-    // With the copy of `b` gone, detaching its binding unbinds the call, which reads back as
-    // text, and a new definition of `b` can be added.
-    let mut document = parse(
-        "[^b]: z1\n\n[^a]: x1\n\n[^a]: x2\n\n    [^y]: y1\n\n        [^b]: z2\n\n[^a] [^y] [^b]\n",
-    );
-    document.normalize();
-    let root = document.root();
-    let first = document.children(root).next().unwrap();
-    document.detach(first).unwrap();
-    assert_eq!(document.footnote_definition("B"), None);
-    assert!(html(&document).contains("[^b]"));
-    let reparsed = parse(&to_markdown(&document).unwrap());
-    assert_eq!(reparsed.footnote_definition("B"), None);
-    document
-        .append_child(root, footnote_definition("B"))
-        .unwrap();
-    assert!(document.footnote_definition("B").is_some());
-    lookups_match_a_walk(&document, "b");
-    // Detaching any node of a footnote definition that holds a copy of itself leaves a tree
-    // that normalizes, the outer one as a root that stays.
-    let source = "[^x]:\n    [^x]: inner\n";
-    let parsed = parse(source);
-    for id in parsed.descendants(parsed.root()).skip(1) {
-        let mut document = parsed.clone();
-        document.detach(id).unwrap();
-        normalizes_soundly(&mut document, source);
-        assert!(document.node(id).is_some());
-    }
-}
-
-/// An item whose only block is a copy is empty once the copy goes, and an empty item cannot
-/// start a list directly after a paragraph in an item of a tight list, as `- p\n  -` reads
-/// back as a heading, so it goes as well, as `normalize` removes such an item whatever left it
-/// empty.
-#[test]
-fn an_item_emptied_of_a_copy_after_a_paragraph_goes() {
-    let mut document = parse("[b]: /0\n\n- x\n  - [b]: /l\n  - item\n");
-    assert!(html(&document).contains("<li></li>"));
-    normalizes_soundly(&mut document, "item");
-    assert_eq!(
-        html(&document),
-        "<ul>\n<li>x\n<ul>\n<li>item</li>\n</ul>\n</li>\n</ul>\n"
-    );
-    assert_eq!(round_trip(document), "[b]: /0\n\n- x\n  - item\n");
-    // Elsewhere an item emptied of a copy stays, empty.
-    let mut document = parse("[b]: /0\n\n- [b]: /l\n- item\n");
-    normalizes_soundly(&mut document, "list");
-    assert_eq!(html(&document), "<ul>\n<li></li>\n<li>item</li>\n</ul>\n");
-}
-
-/// A copy that goes from between a paragraph and an ordered list in an item of a tight list
-/// leaves the list directly after the paragraph, which it can interrupt only starting at 1, so
-/// it is made to start at 1, as after any edit (exception 3).
-#[test]
-fn an_ordered_list_left_after_a_paragraph_by_a_copy_starts_at_one() {
-    let source = "[^a]: x\n\n- p\n  [^a]: y\n  2. q\n";
-    let mut document = parse(source);
-    assert!(html(&document).contains("<ol start=\"2\">"));
-    normalizes_soundly(&mut document, source);
-    let rendered = html(&document);
-    assert!(
-        rendered.contains("<ol>") && !rendered.contains("start="),
-        "{}",
-        rendered
-    );
-    assert_eq!(round_trip(document), "[^a]: x\n\n- p\n  1. q\n");
 }
 
 /// Random documents of footnote definitions nested in each other, copies of each other or
@@ -2417,13 +1984,13 @@ fn reloaded(document: &Document) -> Document {
     document.clone()
 }
 
-/// Removing many copies of one label, and detaching its binding again and again, takes time
+/// Normalizing many copies of one label, and detaching its binding again and again, takes time
 /// linear in them: against a control of as many distinct labels. Footnote definitions are
 /// indexed by the same code, keyed by identifier instead.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn copies_of_one_key_go_in_linear_time() {
-    // The quadratic part of removing copies one at a time shows only from thousands of them.
+    // A quadratic part of handling copies one at a time would show only from thousands of them.
     let small = 1 << 12;
     let source = |count: usize, control: bool| {
         let mut source = String::new();
@@ -2499,124 +2066,6 @@ fn many_trees_with_copies_normalize_in_linear_time() {
             document.clone().normalize();
         });
     }
-}
-
-/// A copy that `normalize` removes keeps only its ID: what binds in it is hoisted, and every
-/// other node in it is left a detached root without children, so nothing in it is normalized,
-/// looked up or a copy of its own.
-#[test]
-fn copies_removed_from_a_tree_are_dismantled() {
-    let source = "[a]: /0\n\n[^x]: y\n\n[^x]: [a] [^z]\n\n    [^z]: z [a]\n\n    [^x]: w\n\n[a]\n";
-    let mut document = parse(source);
-    let copy = document
-        .children(document.root())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::FootnoteDefinition { .. })
-            )
-        })
-        .nth(1)
-        .unwrap();
-    let held: Vec<NodeId> = document.descendants(copy).skip(1).collect();
-    let hoisted = document.footnote_definition("Z").unwrap();
-    normalizes_soundly(&mut document, source);
-    assert_eq!(document.footnote_definition("Z"), Some(hoisted));
-    assert_eq!(
-        document.node(hoisted).unwrap().parent(),
-        Some(document.root())
-    );
-    for id in held.into_iter().chain([copy]) {
-        if document.descendants(hoisted).any(|inner| inner == id) {
-            continue;
-        }
-        let node = document.node(id).unwrap();
-        assert_eq!(node.parent(), None);
-        assert_eq!(document.children(id).count(), 0);
-    }
-    assert_eq!(
-        to_markdown(&document).unwrap(),
-        "[a]: /0\n\n[^x]: y\n\n[^z]: z [a]\n\n[a]\n"
-    );
-}
-
-/// Normalizing copies nested in copies, each holding the next, and a copy at the bottom of
-/// deep lists or footnote definitions, whose containers each settle what ends them, takes time
-/// linear in the depth: against a control of a copy at the bottom of block quotes as deep,
-/// which settle nothing below them.
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn deeply_nested_copies_normalize_in_linear_time() {
-    let identifiers = |depth: usize, cycle: &[&str]| {
-        (0..depth)
-            .map(|index| cycle[index % cycle.len()])
-            .collect::<String>()
-            + "y\n"
-    };
-    let chains: [(&str, &dyn Fn(usize) -> String); 4] = [
-        ("one identifier", &|depth| identifiers(depth, &["[^x]: "])),
-        ("two identifiers", &|depth| {
-            identifiers(depth, &["[^a]: ", "[^b]: "])
-        }),
-        ("lists", &|depth| {
-            format!("[a]: /0\n\n{}[a]: /1\n", "- ".repeat(depth))
-        }),
-        ("footnote definitions", &|depth| {
-            let containers = (0..depth).map(|index| format!("[^x{index}]: "));
-            format!("[a]: /0\n\n{}[a]: /1\n", containers.collect::<String>())
-        }),
-    ];
-    let control = |depth: usize| format!("[a]: /0\n\n{}[a]: /1\n", "> ".repeat(depth));
-    for (label, chain) in chains {
-        let mut document = parse(&chain(5));
-        document.normalize();
-        assert!(document.is_normalized(), "{}", label);
-        let make = |depth: usize, is_control: bool| {
-            parse(&if is_control {
-                control(depth)
-            } else {
-                chain(depth)
-            })
-        };
-        growth_against_control_from(1 << 8, label, make, |document| {
-            document.clone().normalize();
-        });
-    }
-    // Only the innermost of one identifier binds, and every other is a copy of its own, empty.
-    let mut document = parse(&identifiers(3, &["[^x]: "]));
-    document.normalize();
-    assert_eq!(to_markdown(&document).unwrap(), "[^x]: y\n");
-    let roots = document
-        .descendants(document.root())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::FootnoteDefinition { .. })
-            )
-        })
-        .count();
-    assert_eq!(roots, 1);
-}
-
-/// Moving the definitions out of a copy of a footnote definition takes time linear in them:
-/// against a control whose footnote definition is not a copy.
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn definitions_move_out_of_a_copy_in_linear_time() {
-    let make = |count: usize, control: bool| {
-        let mut source = String::from(if control {
-            "[^x]: a\n\n[^y]: b\n"
-        } else {
-            "[^x]: a\n\n[^x]: b\n"
-        });
-        for index in 0..count {
-            source.push_str(&format!("\n    [l{index}]: /u\n\n    p\n"));
-        }
-        parse(&source)
-    };
-    growth_against_control_from(1 << 7, "normalize", make, |document| {
-        document.clone().normalize();
-    });
 }
 
 /// `render_node` renders a footnote call bound outside the subtree as it resolves a reference

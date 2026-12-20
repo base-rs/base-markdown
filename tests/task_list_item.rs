@@ -793,21 +793,6 @@ fn an_empty_task_takes_the_paragraph_after_it_in_a_tight_item() {
             paragraphs
         );
     }
-    // A copy of a definition between the empty task and the paragraph, which normalizing removes,
-    // leaves them in a row in a parsed document.
-    for parse in [ParseOptions::gfm(), ParseOptions::default()] {
-        let source = "[^m]:\n- [ ]\n  [^m]:\n  a";
-        let mut document = Document::parse(source, &parse).unwrap();
-        let before = support::round_trip::html(&document);
-        document.normalize();
-        assert!(document.is_normalized(), "{:?}", source);
-        assert_eq!(support::round_trip::html(&document), before, "{source:?}");
-        assert_eq!(to_markdown(&document).unwrap(), "[^m]:\n\n- [ ] a\n");
-        assert!(matches!(
-            support::round_trip::round_trip(document, &MarkdownOptions::default(), false),
-            support::round_trip::Outcome::Pass
-        ));
-    }
 }
 
 /// Task-heavy sources: checkboxes alone and before text, in items, nested, quoted and after
