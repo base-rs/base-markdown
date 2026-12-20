@@ -1831,53 +1831,6 @@ fn writing_lazy_lines_in_deep_quotes_is_linear() {
     });
 }
 
-/// Appending separators one after another, and nodes after them, looks back through none: only a
-/// definition whose label reads as a footnote definition's looks for the block before it,
-/// through the separators right before it, so turning footnotes on passes each run once (#281).
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn appending_separators_in_a_row_is_linear() {
-    let separator = || EventKind::Separator {
-        value: base_markdown::stream::Text::Literal("\n"),
-        conditional: false,
-    };
-    let caret = || EventKind::Definition {
-        label: base_markdown::stream::Text::Literal("^b"),
-        destination: base_markdown::stream::Text::Literal("#"),
-        title: None,
-    };
-    let commonmark = || base_markdown::ParseOptions {
-        footnote: false,
-        ..base_markdown::ParseOptions::default()
-    };
-    assert_linear("separators appended in a row", 1 << 11, |count| {
-        let mut document =
-            Document::parse(String::new(), &base_markdown::ParseOptions::default()).unwrap();
-        let root = document.root();
-        timed(|| {
-            for _ in 0..count {
-                document.append_child(root, separator()).unwrap();
-            }
-        })
-    });
-    assert_linear("footnotes on over runs of separators", 1 << 11, |count| {
-        let mut document = Document::parse("[a]: /u\n".to_owned(), &commonmark()).unwrap();
-        let root = document.root();
-        for _ in 0..count {
-            document.append_child(root, separator()).unwrap();
-        }
-        document.append_child(root, caret()).unwrap();
-        timed(|| {
-            black_box(
-                document
-                    .clone()
-                    .set_parse_options(base_markdown::ParseOptions::default()),
-            )
-            .unwrap();
-        })
-    });
-}
-
 #[test]
 fn timing_tests_are_named_for_their_suite() {
     // `cargo bake test:linear-time` runs the tests whose names hold `linear` under

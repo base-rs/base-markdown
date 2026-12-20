@@ -21,7 +21,6 @@ The tree, `Document` and its edits; `normalize`; `to_markdown`, `to_markdown_wit
 
 Implemented: the tree and its local checks, `normalize`, and the canonical write. Against the layers above:
 
-- Edits and `set_parse_options` refuse a definition whose label would read as a footnote definition's where no definition comes before it (contract 6.2, #281), a check that depends on siblings. Being removed.
 - `normalize`'s rules that make edited shapes writable (contract 3.4, *Edited trees*: rules 4, 7, 8 and the others it names) stay, as the rule for edited trees needs them; they belong to layer 2.
 - Edits refuse to add a copy (contract 2.4). This stays, as a cheap rule of binding.
 
