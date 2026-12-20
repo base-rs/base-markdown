@@ -26,8 +26,9 @@ The **canonical write** is implemented: `normalize`, then `to_markdown`, as `nor
 
 ## What is planned
 
-- **The preserving write** (`design/preserving-write.md`), which recognizes untouched blocks when it writes: a block is untouched if its values are still ranges of the source and its structure still matches what its span parses to. Whether that catches every edit, including a moved block, a definition added or removed elsewhere, and a `set_syntax` override, is open, and must be proven before it is built.
+- **The preserving write** (`design/preserving-write.md`); the writer is purely canonical for now. It would recognize untouched blocks when it writes: a block is untouched if its values are still ranges of the source and its structure still matches what its span parses to. Whether that catches every edit, including a moved block, a definition added or removed elsewhere, and a `set_syntax` override, is open, and must be proven before it is built.
 - **A resolution context** (`design/resolution.md`): rendering, writing and `normalize` borrow a `Resolution` for bindings, instead of reading the document's index.
+- **Ancestor rules as spellability** (`design/layers.md`): the writer refuses a tree that breaks one, and the renderer gives each a defined output, such as a footnote call in a link as its text.
 
 ## Governing documents
 
