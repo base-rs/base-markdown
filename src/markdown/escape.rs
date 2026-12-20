@@ -197,6 +197,10 @@ const RULE_LIST: &[Rule] = &[
     rule!(b'\n', B, After::Closing, PHRASING, 0),
     // A table row is one line.
     rule!(b'\n', B, A, bit(TableCell), 0),
+    // A line ending in text in image text reads back as text only as a reference, as one written
+    // as it is is a soft break, which the alternative text renders as a space (#483). A soft break
+    // there is a line ending.
+    rule!(b'\n', B, A, bit(ImageLabel), bit(ImageBreak)),
     rule!(b' ', B, Set(b"\n"), PHRASING, bit(TableCell)),
     rule!(b' ', Previous(b'\n'), A, PHRASING | TITLES, bit(TableCell)),
     rule!(b' ', Encoded, A, PHRASING, bit(TableCell)),

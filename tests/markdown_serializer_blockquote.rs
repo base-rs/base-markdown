@@ -393,7 +393,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a\n> ![d\n> e](<b&#xA;c> \"f\n> g\")\n> h\n",
+        "> a\n> ![d&#xA;e](<b&#xA;c> \"f\n> g\")\n> h\n",
         "should support an image (resource) in a block quote"
     );
 
@@ -422,7 +422,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a\n> ![b\n> c][d\n> e]\n> g\n",
+        "> a\n> ![b&#xA;c][d\n> e]\n> g\n",
         "should support an image (reference) in a block quote"
     );
 
