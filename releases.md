@@ -2,6 +2,26 @@
 
 Earlier history, from before the package was renamed from `socketry-markdown`, is in [releases/socketry-markdown.md](releases/socketry-markdown.md).
 
+## v0.4.1
+
+**Breaking changes**
+
+- values in table cells change where the source has `\|` in an autolink, inline HTML or a URL or `www.` literal. `| <b t="a\|b"> |` now stores the inline HTML `<b t="a|b">`, where 0.4.0 stored `<b t="a\|b">`, and `| <http://a/\|> |` links `http://a/|`, where 0.4.0 linked `http://a/\|`. Inline HTML or code in a table cell whose value holds a `|` after an odd number of backslashes, such as HTML that 0.4.0 stored in JSON or an event stream, is now rejected with `StreamError::InvalidNesting` wherever it enters a document or renderer: when a `Document` is deserialized, when `AstBuilder::finish` builds one from an event stream, by `Document::attach`, `Document::append_child` and `Document::set_kind`, and by `render_events`. ([#488](https://github.com/base-rs/base-markdown/pull/488))
+- `CompileOptions::footnote_label_tag_name` is an `Option<HtmlTagName>`, not an `Option<String>`: write `Some(HtmlTagName::new("h1")?)` for `Some("h1".into())`. Some names that rendered before are now refused, by `HtmlTagName::new` and when deserializing a `footnoteLabelTagName`: names with `_`, `.` or `:`, such as `my_label` or `svg:title`, names with characters outside ASCII, and the empty string, besides names that added attributes, such as `h2 onclick=alert(1)`. ([#487](https://github.com/base-rs/base-markdown/pull/487))
+
+**Changes**
+
+- State the round trip the writer guarantees for parsed, normalized and other trees. ([#498](https://github.com/base-rs/base-markdown/pull/498))
+- Count only a soft break that directly follows a hard break as its line ending when the harness compares unwrapped trees. ([#497](https://github.com/base-rs/base-markdown/pull/497))
+- Escape a `<` where later siblings complete an email autolink, and move recorded offsets with every edit of written output. ([#491](https://github.com/base-rs/base-markdown/pull/491))
+- Read an escaped pipe in a table cell as a pipe in autolinks, inline HTML and literals, as cmark-gfm does. ([#488](https://github.com/base-rs/base-markdown/pull/488))
+- Escape HTML in an image's alternative text whatever the options, and take only a tag name for the footnote label's tag. ([#487](https://github.com/base-rs/base-markdown/pull/487))
+- List the backslash hard break before a lazy continuation line among cmark-gfm's inconsistencies. ([#486](https://github.com/base-rs/base-markdown/pull/486))
+- Close an unclosed fenced code block that an edit has put anything after, so that a normalized document renders as it reads back. ([#482](https://github.com/base-rs/base-markdown/pull/482))
+- Find the blank line an unclosed HTML block takes last through footnote definitions too, so that the list it shows loose is written loose. ([#481](https://github.com/base-rs/base-markdown/pull/481))
+- Let a `>` line end a block quote's last paragraph wherever the quote ends the block before, so that such a tight list stays tight. ([#479](https://github.com/base-rs/base-markdown/pull/479))
+- Find the next sibling that writes anything once per run, so that writing a run of siblings that write nothing takes linear time. ([#475](https://github.com/base-rs/base-markdown/pull/475))
+
 ## v0.4.0
 
 **Breaking changes**
