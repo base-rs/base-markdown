@@ -14,6 +14,8 @@
 //! - `FUZZ_OUTPUT=directory` writes `<corpus>.txt`, the sorted, deduplicated failing inputs of each corpus, one Rust string literal per line, and `<corpus>-details.txt`, each failure with its kind, class, output and both HTML renderings or canonical trees. The files are largest for the tree corpora at 1,000,000 inputs: about 45 MB of details and 30 MB of inputs each.
 //! - `FUZZ_BLESS=1` rewrites the baseline of this run's size from it and prints what changed. It fails at any size without a baseline.
 //!
+//! Beside it, `html_of_unnormalized_trees_is_safe` renders each input as HTML unnormalized, before and after random edits, and fails on a panic, an error or HTML that breaks out of an attribute or element (#525).
+//!
 //! See `context/roundtrip-fuzz.md` for comparing a branch with main.
 
 mod support;
@@ -811,6 +813,353 @@ fn round_trip_fuzz() {
         changes.join("\n"),
         bless_command
     );
+}
+
+/// What the HTML sweep's edits put in each value that the renderer writes in an attribute or as
+/// text: a quote that would end an attribute, then a tag that would start an element, each named
+/// by the `zq` marker (#525).
+const PAYLOAD: &str = "zq\"<zq>";
+
+/// `PAYLOAD` as a footnote's identifier, which is its label case-folded, as the parser stores it.
+const IDENTIFIER: &str = "ZQ\"<ZQ>";
+
+/// Inline HTML that the HTML sweep's edits add, and, where the options allow HTML, the value of
+/// every inline HTML and HTML block in the copy of a tree that it checks for breakouts: a tag whose
+/// attribute value is a quote of the other kind, which, written as it is in an attribute, ends
+/// that attribute and leaves the tag's `<` in it.
+const PROBE: &str = "<zh a='\"'>";
+
+/// The value of every inline HTML and HTML block in that copy where the options do not allow HTML,
+/// which the renderer escapes everywhere: an element named by the marker, so that one written as
+/// it is breaks out (`breakout`).
+const SAFE_PROBE: &str = "<zq a='\"'>";
+
+/// Markdown that the HTML sweep's edits parse into a node, with `"zq="1` in each place #483's audit
+/// put a value that could end an attribute.
+const HTML_FRAGMENTS: &[&str] = &[
+    "[a](<\"zq=\"1>) [b](u '\"zq=\"1')",
+    "![\"zq=\"1 <b title='\" zq=\"1'>](u '\"zq=\"1')",
+    "![a <!-- \" zq=\"1 --> `\"zq=\"1` [<b>](v)](u)",
+    "```\"zq=\"1\nc\n```\n",
+    "# a \"zq=\"1\n",
+    "a [^\"zq=\"1]\n\n[^\"zq=\"1]: b\n",
+    "- [x] \"zq=\"1\n",
+    "| a |\n| :-: |\n| \"zq=\"1 |\n",
+    "[r]\n\n[r]: <\"zq=\"1> '\"zq=\"1'\n",
+];
+
+/// Make an edit of a random kind at random nodes, as the contract tests' edits do, but with leaves,
+/// kinds and fragments that hold `PAYLOAD` or `PROBE`, trying again where the document refuses one,
+/// up to eight times.
+fn html_edit<S: AsRef<str>>(document: &mut Document<S>, random: &mut Random) {
+    for _ in 0..8 {
+        if html_edit_once(document, random).is_ok() {
+            return;
+        }
+    }
+}
+
+fn html_edit_once<S: AsRef<str>>(
+    document: &mut Document<S>,
+    random: &mut Random,
+) -> Result<(), base_markdown::stream::StreamError> {
+    use base_markdown::stream::Target;
+    let ids: Vec<_> = document.descendants(document.root()).collect();
+    let (id, other) = (ids[random.below(ids.len())], ids[random.below(ids.len())]);
+    let payload = || EventText::Literal(PAYLOAD);
+    let resource = || Target::Resource {
+        destination: payload(),
+        title: Some(payload()),
+    };
+    let kinds = [
+        EventKind::Text(payload()),
+        EventKind::Html {
+            value: EventText::Literal(PROBE),
+            block: false,
+        },
+        EventKind::Html {
+            value: EventText::Literal("<!-- \" zq=\"1 -->"),
+            block: false,
+        },
+        EventKind::Code {
+            value: payload(),
+            language: None,
+        },
+        EventKind::Start(Tag::Link(resource())),
+        EventKind::Start(Tag::Image(resource())),
+        EventKind::CodeBlock {
+            value: payload(),
+            info: Some(payload()),
+            fence: None,
+            unclosed: false,
+        },
+        EventKind::Definition {
+            label: EventText::Literal("zq"),
+            destination: payload(),
+            title: Some(payload()),
+        },
+        EventKind::FootnoteReference {
+            identifier: EventText::Literal(IDENTIFIER),
+            label: Some(payload()),
+        },
+        EventKind::Start(Tag::FootnoteDefinition {
+            identifier: EventText::Literal(IDENTIFIER),
+            label: Some(payload()),
+        }),
+        EventKind::Start(Tag::Heading(1)),
+        EventKind::Start(Tag::Paragraph),
+        EventKind::Start(Tag::Emphasis),
+        EventKind::Start(Tag::Item {
+            checked: Some(true),
+            spread: false,
+        }),
+        EventKind::SoftBreak(EventText::Literal("\n")),
+        EventKind::HardBreak,
+    ];
+    let kind = kinds[random.below(kinds.len())].clone();
+    match random.below(6) {
+        0 => document.detach(id),
+        1 => document
+            .detach(id)
+            .and_then(|()| document.attach(other, id, None)),
+        2 => document.append_child(id, kind).map(|_| ()),
+        3 => document.set_kind(id, kind),
+        4 => document.extract_children(id).map(|_| ()),
+        _ => document.parse_children(id, HTML_FRAGMENTS[random.below(HTML_FRAGMENTS.len())]),
+    }
+}
+
+/// The compile options of `flags`, each bit an option that changes what the renderer writes, as in
+/// #483's audit, with `PAYLOAD` in the footnote options whose values it writes as text or in an
+/// attribute.
+fn html_options(flags: usize) -> base_markdown::CompileOptions {
+    let mut options = base_markdown::Options::gfm().compile;
+    options.allow_dangerous_html = flags & 1 != 0;
+    options.tagfilter = flags & 2 != 0;
+    options.allow_dangerous_protocol = flags & 4 != 0;
+    options.allow_any_img_src = flags & 8 != 0;
+    options.heading_ids = flags & 16 != 0;
+    options.task_list_item_checkable = flags & 32 != 0;
+    if flags & 16 != 0 {
+        options.footnote_back_label = Some(PAYLOAD.into());
+        options.footnote_clobber_prefix = Some(PAYLOAD.into());
+        options.footnote_label = Some(PAYLOAD.into());
+    }
+    options
+}
+
+/// Where `html`, which holds no markup but the renderer's own and `PROBE`, breaks out of an
+/// attribute or element: an element or attribute named by the `zq` marker, in either case, which
+/// only a value written as it is starts, or an attribute value that holds a `<`, which the renderer
+/// escapes in every value it writes in one, and which `PROBE` written as it is in one leaves there.
+fn breakout(html: &str) -> Option<&str> {
+    let bytes = html.as_bytes();
+    let mut at = 0;
+    while let Some(offset) = html[at..].find('<') {
+        let start = at + offset;
+        at = start + 1;
+        if html[at..].starts_with("!--") {
+            at = html[at..]
+                .find("-->")
+                .map_or(html.len(), |end| at + end + 3);
+            continue;
+        }
+        at += usize::from(bytes.get(at) == Some(&b'/'));
+        let name = html[at..]
+            .bytes()
+            .take_while(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+            .count();
+        if name == 0 {
+            continue;
+        }
+        if html.as_bytes()[at..at + name.min(2)].eq_ignore_ascii_case(b"zq") {
+            return Some(&html[start..]);
+        }
+        at += name;
+        // The attributes, to the end of the tag.
+        loop {
+            while bytes.get(at).is_some_and(|byte| b" \t\r\n/".contains(byte)) {
+                at += 1;
+            }
+            if bytes.get(at).is_none_or(|&byte| byte == b'>') {
+                break;
+            }
+            let length = html[at..]
+                .find(|character: char| " \t\r\n/=>".contains(character))
+                .unwrap_or(html.len() - at);
+            if html[at..at + length].to_ascii_lowercase().contains("zq") {
+                return Some(&html[start..]);
+            }
+            at += length;
+            if bytes.get(at) != Some(&b'=') {
+                continue;
+            }
+            at += 1;
+            let value = match bytes.get(at) {
+                Some(&quote) if quote == b'"' || quote == b'\'' => {
+                    let end = html[at + 1..]
+                        .find(char::from(quote))
+                        .map_or(html.len(), |end| at + 1 + end);
+                    let value = &html[at + 1..end];
+                    at = (end + 1).min(html.len());
+                    value
+                }
+                _ => {
+                    let end = html[at..]
+                        .find(|character: char| " \t\r\n>".contains(character))
+                        .map_or(html.len(), |end| at + end);
+                    let value = &html[at..end];
+                    at = end;
+                    value
+                }
+            };
+            if value.contains('<') {
+                return Some(&html[start..]);
+            }
+        }
+    }
+    None
+}
+
+#[test]
+fn breakout_finds_what_ends_an_attribute_or_starts_an_element() {
+    for unsafe_html in [
+        "<p><img src=\"u\" alt=\"a <zh a='\"'>\" /></p>",
+        "<p><img src=\"u\" alt=\"\"zq=\"1\" /></p>",
+        "<p>zq\"<zq></p>",
+        "<p><ZQ a='\"'></p>",
+        "<sup><a href=\"#fn-a\" ZQ=\"1\">1</a></sup>",
+    ] {
+        assert!(breakout(unsafe_html).is_some(), "{:?}", unsafe_html);
+    }
+    let safe = "<p>zq&quot;&lt;zq&gt; <zh a='\"'> <!-- \" zq=\"1 --></p><img alt=\"zq&quot;&lt;zq&gt;\" />";
+    assert_eq!(breakout(safe), None);
+}
+
+/// Render `document` under `flags`, failing on an error, and a copy of it whose inline HTML and
+/// HTML blocks are all `PROBE`, or `SAFE_PROBE` where the options do not allow HTML, failing where
+/// its HTML breaks out of an attribute or element (`breakout`). One that the document refuses as
+/// a probe, as where the probe would not end where the node does, is detached.
+fn render_safely<S: AsRef<str> + Clone>(
+    document: &Document<S>,
+    flags: usize,
+) -> Result<(), String> {
+    let options = html_options(flags);
+    let mut html = String::new();
+    document
+        .render_html(&options, &mut html)
+        .map_err(|error| format!("render_html returned {error:?}"))?;
+    let mut probed = document.clone();
+    let ids: Vec<_> = probed.descendants(probed.root()).collect();
+    let probe = if options.allow_dangerous_html {
+        PROBE
+    } else {
+        SAFE_PROBE
+    };
+    for id in ids {
+        if let EventKind::Html { block, .. } = probed.node(id).unwrap().kind {
+            let probe = EventKind::Html {
+                value: EventText::Literal(probe),
+                block,
+            };
+            if probed.set_kind(id, probe).is_err() {
+                probed.detach(id).unwrap();
+            }
+        }
+    }
+    let mut html = String::new();
+    probed
+        .render_html(&options, &mut html)
+        .map_err(|error| format!("render_html returned {error:?}"))?;
+    match breakout(&html) {
+        Some(at) => Err(format!(
+            "breaks out at {:?} in {html:?}",
+            &at[..at.len().min(80)]
+        )),
+        None => Ok(()),
+    }
+}
+
+/// HTML rendering of any tree, normalized or not, renders what it holds safely and never panics
+/// (`design/round-trip.md`, contract 5.4), which the fuzz targets check only for parsed documents
+/// and the round trip only for normalized trees (#525). Each input of each corpus, parsed under one
+/// of three option sets or built, is rendered unnormalized by `render_html`, then after each of
+/// four random edits that may put `PAYLOAD` or `PROBE` in the values `context/roundtrip-fuzz.md`
+/// lists, each time under the next of the 64 sets of the boolean compile options that change what
+/// is written, so that each input meets several and the corpus every one. A panic, an error, or
+/// HTML that breaks out of an attribute or element fails it. A failure names its corpus, the
+/// input's place in it and the seed of its edits, which depend only on those two, so any run that
+/// reaches the input replays it.
+#[test]
+fn html_of_unnormalized_trees_is_safe() {
+    let _timing = TIMING.lock().unwrap_or_else(PoisonError::into_inner);
+    let count =
+        environment("FUZZ_INPUTS").map_or(sweep::size(DEFAULT_INPUTS, FULL_INPUTS), |value| {
+            value
+                .parse()
+                .unwrap_or_else(|_| panic!("FUZZ_INPUTS={:?} is not a count", value))
+        });
+    let parse = [
+        ParseOptions::default(),
+        ParseOptions::gfm(),
+        ParseOptions::commonmark(),
+    ];
+    let failures = support::parallel::map(CORPORA.len(), |index| {
+        let corpus = &CORPORA[index];
+        let mut random = Random(corpus.seed);
+        let mut failures = Vec::new();
+        for input in 0..count / corpus.share {
+            let generated = (corpus.generate)(&mut random);
+            // Each input's edits draw on a generator of their own, seeded by the corpus and the
+            // input's place in it, so that the inputs are the round trip's and a failure names
+            // what replays it.
+            let seed = (corpus.seed ^ (input as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)) | 1;
+            let mut edits = Random(seed);
+            let sweep = |random: &mut Random| match &generated {
+                Input::Source(source) | Input::Frontmatter(source, _) => {
+                    let document = Document::parse(source.as_str(), &parse[input % 3]).unwrap();
+                    edited_html(document, random, input)
+                }
+                Input::Tree(node) => edited_html(soft_breaks(node.document()), random, input),
+            };
+            let failure = match catch_unwind(AssertUnwindSafe(|| sweep(&mut edits))) {
+                Ok(Ok(())) => continue,
+                Ok(Err(failure)) => failure,
+                Err(_) => "panicked".to_owned(),
+            };
+            failures.push(format!(
+                "{} input {input}, edits seeded {seed:#x}, {}: {failure}",
+                corpus.name,
+                generated.describe()
+            ));
+        }
+        failures
+    });
+    let failures: Vec<_> = failures.into_iter().flatten().collect();
+    assert!(
+        failures.is_empty(),
+        "{} inputs render unsafely, the first: {:#?}",
+        failures.len(),
+        &failures[..failures.len().min(10)]
+    );
+}
+
+/// Render `document`, then each of four random edits of it, safely (`render_safely`).
+fn edited_html<S: AsRef<str> + Clone>(
+    mut document: Document<S>,
+    random: &mut Random,
+    input: usize,
+) -> Result<(), String> {
+    for edits in 0..5 {
+        if edits > 0 {
+            html_edit(&mut document, random);
+        }
+        // 5 and 64 are coprime, so the inputs take the sets in turn.
+        let flags = (input * 5 + edits) % 64;
+        render_safely(&document, flags)
+            .map_err(|failure| format!("after {edits} edits, flags {flags:#08b}: {failure}"))?;
+    }
+    Ok(())
 }
 
 #[test]
