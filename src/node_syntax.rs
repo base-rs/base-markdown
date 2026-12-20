@@ -20,8 +20,6 @@ pub enum NodeSyntax<'a> {
         fence: CodeFence,
         closing_fence_length: usize,
     },
-    /// Whether a list item contains blank lines between its own blocks.
-    ListItem { spread: bool },
     /// How a link that is not a reference was written.
     Link { form: LinkForm },
 }
@@ -57,7 +55,6 @@ impl NodeSyntax<'_> {
                 fence: *fence,
                 closing_fence_length: *closing_fence_length,
             },
-            Self::ListItem { spread } => NodeSyntax::ListItem { spread: *spread },
             Self::Link { form } => NodeSyntax::Link { form: *form },
         }
     }
@@ -87,8 +84,7 @@ impl NodeSyntax<'_> {
                     && fence.length >= 3
                     && *closing_fence_length >= fence.length
             }
-            (Self::ListItem { .. }, EventKind::Start(Tag::Item { .. }))
-            | (Self::Link { .. }, EventKind::Start(Tag::Link { .. })) => true,
+            (Self::Link { .. }, EventKind::Start(Tag::Link { .. })) => true,
             _ => false,
         }
     }

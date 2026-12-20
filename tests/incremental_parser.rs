@@ -812,7 +812,7 @@ fn empty_tasks_are_independent_of_division() {
         incremental(pieces.iter().copied(), options)
             .into_iter()
             .find_map(|event| match event.kind {
-                EventKind::Start(Tag::Item { checked }) => Some(checked),
+                EventKind::Start(Tag::Item { checked, .. }) => Some(checked),
                 _ => None,
             })
             .expect("an item")

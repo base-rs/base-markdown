@@ -752,8 +752,6 @@ impl<S: AsRef<str>> Document<S> {
             };
             let (first, last) = self.copy_kept(source, plan, id, parent, previous, next);
             self.inserted_run(tree, first, last, &mut inserted.nodes);
-            let ends = self.last_block(last);
-            self.disconnect_item(Some(parent), first, ends);
             previous = Some(last);
         }
         // A footnote definition ends no item, so its container's ending stays as it was.
@@ -765,8 +763,6 @@ impl<S: AsRef<str>> Document<S> {
             for &(id, _) in &plan.definitions {
                 let (first, last) = self.copy_kept(source, plan, id, container, previous, next);
                 self.inserted_run(tree, first, last, &mut inserted.footnote_definitions);
-                let ends = self.last_block(last);
-                self.disconnect_item(Some(container), first, ends);
                 previous = Some(last);
             }
         }
@@ -853,23 +849,12 @@ impl<S: AsRef<str>> Document<S> {
             if unbound_here {
                 unbound.push(copy);
             }
-            // An item's spread and a link's form describe only the copied node, so they survive,
-            // an item's spread pinned where it is read from the source (`pin_syntax`).
-            match source.syntax(id) {
-                Some(NodeSyntax::ListItem { spread }) if source.read_from_source(id) => {
-                    document.pin_syntax(copy, NodeSyntax::ListItem { spread });
-                }
-                Some(NodeSyntax::ListItem { spread }) => {
-                    document
-                        .syntax
-                        .insert(copy, Some(NodeSyntax::ListItem { spread }));
-                }
-                Some(NodeSyntax::Link { form }) => {
-                    document
-                        .syntax
-                        .insert(copy, Some(NodeSyntax::Link { form }));
-                }
-                _ => {}
+            // A link's form describes only the copied node, so it survives; an item's spread is in
+            // its kind.
+            if let Some(NodeSyntax::Link { form }) = source.syntax(id) {
+                document
+                    .syntax
+                    .insert(copy, Some(NodeSyntax::Link { form }));
             }
             copy
         };

@@ -7,7 +7,7 @@ The `Document` holds only data: what the source says, or what an edit gives, and
 - **Public values are source facts.** Every field of an `EventKind` or a `Tag`, every node, and every `NodeSyntax` value records something that the source says, as content or as syntax, and holds no syntax as content. `Tag::List`'s `tight` and an item's spread are facts of the source too: whether blank lines were there, between the list's items or among an item's blocks, which nothing else in the tree records.
 - **Each fact in one place.** A fact about a container is stored on the container, not copied onto what it holds: a paragraph is tight exactly when its parent is an item of a tight list, so only the list says so, and a table holds the alignment of each column once, `Tag::Table { alignments }`, not on each cell.
 - **No derived state.** Derived information, such as bindings, caches and the state that amortizes edits, lives in a context built when it is needed and borrowed while it is used, so the borrow checker keeps it fresh: the document cannot be edited while a context borrows it (`design/resolution.md`).
-- **Item spread is recorded data** (not yet: see *Scope*). The parser records an item's spread as it records a list's tightness, and edits leave it alone: an edit that moves a block into or out of an item does not change the spread it records. This reverses the decision of December 2026 under *Rationale*, that an edit disconnects an item's syntax.
+- **Item spread is recorded data.** The parser records an item's spread as it records a list's tightness, in `Tag::Item { spread }`, and edits leave it alone: an edit that moves a block into or out of an item does not change the spread it records. This reverses the decision of December 2026 under *Rationale*, that an edit disconnects an item's syntax. `normalize` settles it: in a normalized tree, each item's spread is the one the canonical write gives it, which it reads back with, so the round trip of contract 3.3 compares it, and `is_normalized` checks it (contract 3.1, rule 11). An item has no `NodeSyntax`: its spread is the one fact of its layout, and the kind holds it, so `set_syntax` refuses an item and `set_kind` is the one way to change it.
 - **The arena's links are structure.** `Node.previous`, each node's link to its previous sibling, stays beside the parent, first-child and next-sibling links: it is part of the tree's shape, kept by the edits that change that shape.
 
 ## Rationale
@@ -31,13 +31,10 @@ Differences still to remove. The arena keeps values derived from the tree today,
 
 - the binding index and `Trees`: each tree's index of definitions by label (contract 2.4), its counts of footnote calls, and the number of the tree each node is in, which a resolution replaces (`design/resolution.md`);
 - `settled`, whether every reference and footnote call is known to be bound, which lets `normalize` look up none in an unedited document; removing it removes contract 4 (*Settled*);
-- `chained` and `pinned`, #466's marks of the items whose chain of last blocks an edit need not climb, and of the spreads pinned by copying;
-- the derived entries in the syntax map of items: the spreads that `normalize` and copying pin, and the disconnections that edits make, which a recorded spread does not need;
-- the rule of `context/document.md`, under *Content model*, that an edit that changes an item's blocks resets the item's syntax to disconnected, which a recorded spread that edits leave alone replaces.
 
 ## Validation
 
 - A change that adds a field to an event, a tag, a node, `NodeSyntax` or `Document` states which fact of the source the field records and why no other value gives it. A value that other values give is worked out by its reader instead.
 - A private index, until it is removed, and the previous-sibling links, which stay, are checked against a recomputation from the tree after random edits, as `random_edits_keep_the_previous_links` in `src/document/edit_tests.rs` checks the links, and are rebuilt by deserialization rather than read from it.
 - The edits that a stored value would make walk the tree are timed in `tests/linear_time.rs`, such as `editing_an_item_that_ends_in_many_definitions_is_linear`, `detaching_a_nest_of_block_quotes_outside_in_is_linear` and `wrapping_an_attached_nest_of_block_quotes_is_linear`, which `cargo bake test:linear-time` runs.
-- An edit that moves a block into or out of an item leaves the spread that it records, once spread is recorded.
+- An edit that moves a block into or out of an item leaves the spread that it records (`an_items_spread_is_recorded_and_edits_leave_it_alone` in `tests/document.rs`).

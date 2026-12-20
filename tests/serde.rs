@@ -681,7 +681,7 @@ fn serialized_code_info_strings_that_cannot_be_written_are_rejected() {
             json!({"Code":{"info":{"Value":"x"}}}),
             "unknown variant `Code`",
         ),
-        (json!({"ListItem":{"spread":true}}), "invalid source range"),
+        (json!({"Link":{"form":"explicit"}}), "invalid source range"),
     ] {
         let mut wire = base.clone();
         wire["syntax"] = json!({ (code + 1).to_string(): syntax });
@@ -769,34 +769,43 @@ fn footnote_label_tag_names_are_checked_when_deserialized() {
     );
 }
 
-/// An item's spread is read from the source between its blocks, so where JSON gives blocks whose
-/// spans do not follow each other, as the parser never does, no source lies between them and the
-/// item reads no blank line there.
+/// An item's spread is in its kind, so serializing keeps it, and a document serialized before it
+/// was recorded, whose items have no `spread`, reads as having none. An item has no syntax, so JSON
+/// that holds syntax for one, as written before, a spread or a disconnection, does not load.
 #[test]
-fn an_item_whose_blocks_do_not_follow_each_other_in_the_source_reads_no_blank_line() {
+fn an_items_spread_is_serialized_and_item_syntax_does_not_load() {
     let parsed = Document::parse("- a\n\n  b\n".to_owned(), &Options::gfm().parse).unwrap();
-    let mut value = serde_json::to_value(&parsed).unwrap();
-    let nodes = value["nodes"].as_array_mut().unwrap();
-    let second = nodes
-        .iter()
-        .enumerate()
-        .filter(|(_, node)| node["kind"]["Start"]["Paragraph"].is_object())
-        .map(|(index, _)| index)
-        .nth(1)
-        .unwrap();
-    nodes[second]["span"] = json!({"start": 0, "end": 1});
-    let document: Document<String> = serde_json::from_value(value).unwrap();
-    let item = document
-        .descendants(document.root())
-        .find(|&id| {
+    let spread = |document: &Document<String>| {
+        document.descendants(document.root()).any(|id| {
             matches!(
                 document.node(id).unwrap().kind,
-                EventKind::Start(Tag::Item { .. })
+                EventKind::Start(Tag::Item { spread: true, .. })
             )
         })
-        .unwrap();
-    assert_eq!(
-        document.syntax(item),
-        Some(NodeSyntax::ListItem { spread: false })
-    );
+    };
+    let mut value = serde_json::to_value(&parsed).unwrap();
+    let loaded: Document<String> = serde_json::from_value(value.clone()).unwrap();
+    assert!(spread(&loaded));
+    let mut at = None;
+    for (index, node) in value["nodes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        if let Some(item) = node
+            .pointer_mut("/kind/Start/Item")
+            .and_then(Value::as_object_mut)
+        {
+            item.remove("spread").unwrap();
+            at = Some(index);
+        }
+    }
+    let older: Document<String> = serde_json::from_value(value.clone()).unwrap();
+    assert!(!spread(&older));
+    let key = (at.unwrap() + 1).to_string();
+    for syntax in [json!({ "ListItem": { "spread": true } }), Value::Null] {
+        value["syntax"] = json!({ key.clone(): syntax });
+        assert!(serde_json::from_value::<Document<String>>(value.clone()).is_err());
+    }
 }

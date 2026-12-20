@@ -431,7 +431,6 @@ fn phrasing(node: &Node) -> bool {
 }
 
 fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> NodeId {
-    let mut syntax = None;
     let kind = match node {
         Node::Root(_) | Node::Fragment(_) => unreachable!("only the fixture root is transparent"),
         Node::Paragraph(_) => EventKind::Start(Tag::Paragraph),
@@ -442,14 +441,12 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
             start: n.ordered.then_some(n.start.unwrap_or(1)),
             tight: !list_spread(n),
         }),
-        Node::ListItem(n) => {
-            syntax = Some(NodeSyntax::ListItem { spread: n.spread });
-            EventKind::Start(Tag::Item {
-                checked: n
-                    .checked
-                    .filter(|_| matches!(n.children.first(), Some(Node::Paragraph(_)))),
-            })
-        }
+        Node::ListItem(n) => EventKind::Start(Tag::Item {
+            checked: n
+                .checked
+                .filter(|_| matches!(n.children.first(), Some(Node::Paragraph(_)))),
+            spread: n.spread,
+        }),
         Node::Html(n) => EventKind::Html {
             value: value(&n.value),
             block: !matches!(
@@ -612,10 +609,6 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
             };
             append(document, parent, child, child_tight);
         }
-    }
-    // Recorded once its children are in, as adding a block disconnects an item's syntax.
-    if let Some(syntax) = syntax {
-        document.set_syntax(id, Some(syntax)).unwrap();
     }
     id
 }
@@ -858,10 +851,14 @@ pub fn canonical<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
         }
         let signature = match event.kind {
             EventKind::Start(Tag::Paragraph { .. }) => "Paragraph".into(),
-            EventKind::Start(Tag::Item { checked, .. }) => match checked {
-                Some(checked) => format!("Item:{checked}"),
-                None => "Item".into(),
-            },
+            // An item's spread is what `normalize` settles it to, which it reads back with.
+            EventKind::Start(Tag::Item { checked, spread }) => {
+                let spread = if spread { ":spread" } else { "" };
+                match checked {
+                    Some(checked) => format!("Item:{checked}{spread}"),
+                    None => format!("Item{spread}"),
+                }
+            }
             EventKind::Start(Tag::Document { frontmatter, .. }) => match frontmatter {
                 Some(value) => format!("Document:{:?}", text(&value)),
                 None => "Document".into(),

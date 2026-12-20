@@ -115,7 +115,10 @@ fn kind(random: &mut Random) -> EventKind<'static> {
             start: None,
             tight: random.below(2) == 0,
         }),
-        4 => EventKind::Start(Tag::Item { checked: None }),
+        4 => EventKind::Start(Tag::Item {
+            checked: None,
+            spread: false,
+        }),
         5 => EventKind::Start(Tag::Emphasis),
         6 | 7 => EventKind::Text(Text::Literal("x")),
         8 => EventKind::SoftBreak(Text::Literal("\n")),

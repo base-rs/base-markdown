@@ -18,7 +18,7 @@ References are names: a document stores a reference by its label, and the first 
 
 - **Names as Markdown has them** (`design/names.md`): duplicate definitions can be added and moved freely, inserting a fragment resolves its names as its pasted text would, and tidying duplicates is an edit of its own.
 - **A resolution context** (`design/resolution.md`): `document.resolve()` builds a `Resolution` in one walk, which rendering, writing, `normalize` and the binding queries borrow. It replaces the index and every query that does not go through it. Read-only calls that need bindings take one, and parsing into a node reads its text with `resolution.parse_children(parent, text)`, which replaces `Document::parse_children`, and copies the fragment with `insert_from`.
-- **No derived state** (`design/derived-state.md`): the document holds only data. The index and `Trees`, `settled`, `chained`, `pinned` and the derived entries of the syntax map go; an item's spread is recorded when parsed and left alone by edits; the previous-sibling links stay as structure.
+- **No derived state** (`design/derived-state.md`): the document holds only data. The index and `Trees` and `settled` go; the previous-sibling links stay as structure. An item's spread is already recorded when parsed, in `Tag::Item`, left alone by edits and settled by `normalize` to the one it is written with.
 - **A semantic editing API** (`design/layers.md`): edits in Markdown's terms, each giving a tree that has a spelling.
 
 ## Governing documents

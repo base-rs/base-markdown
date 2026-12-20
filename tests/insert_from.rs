@@ -1347,12 +1347,12 @@ fn copied_paragraphs_stay_apart_in_a_tight_item() {
 }
 
 /// Replacing a section of an item writes what reads back as the same document, loose or tight.
-/// The item's blocks change, so it has no authored syntax, and the writer shows a loose list
-/// loose by the blank line between its items.
+/// The item keeps the spread it records, so a spread item is written with a blank line between
+/// its blocks, and the writer shows a loose list loose by the blank line between its items.
 #[test]
 fn replacing_a_section_of_an_item_reads_back() {
     for (text, expected) in [
-        ("- # A\n\n  old\n- x\n", "- # A\n  new\n\n- x\n"),
+        ("- # A\n\n  old\n- x\n", "- # A\n\n  new\n\n- x\n"),
         ("- # A\n  old\n- x\n", "- # A\n  new\n- x\n"),
     ] {
         let mut document = parse(text);
@@ -1527,4 +1527,29 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
         )
         .unwrap();
     assert_eq!(html(&document), "b <em>c</em>");
+}
+
+/// A copied item keeps the spread its kind records, and has no syntax.
+#[test]
+fn a_copied_item_keeps_its_spread() {
+    let spreads = |document: &Document| -> Vec<bool> {
+        document
+            .descendants(document.root())
+            .filter_map(|id| match document.node(id).unwrap().kind {
+                EventKind::Start(Tag::Item { spread, .. }) => Some(spread),
+                _ => None,
+            })
+            .collect()
+    };
+    let other = parse("- a\n\n  b\n- c\n- d\n\n  e\n");
+    let list = other.children(other.root()).next().unwrap();
+    let mut document = parse("x\n");
+    let root = document.root();
+    let inserted = document
+        .insert_from(root, None, &other, [list], &InsertOptions::default())
+        .unwrap();
+    assert_eq!(spreads(&document), [true, false, true]);
+    assert!(document
+        .descendants(inserted.nodes[0])
+        .all(|id| document.syntax(id).is_none()));
 }

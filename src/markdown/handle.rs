@@ -7,8 +7,8 @@ use super::{
     construct_name::ConstructName,
     plan::{marker_width, ItemPlan, ItemPlans, QuotePlan},
     state::{
-        flow_children, item_starts_blank, list_number_too_long, writes_blank_line, Info, Position,
-        State, LIST_NUMBER_LIMIT,
+        flow_children, item_starts_blank, list_number_too_long, Info, Position, State,
+        LIST_NUMBER_LIMIT,
     },
     util::{
         contains_control_or_whitespace::contains_control_or_whitespace,
@@ -23,7 +23,7 @@ use crate::{
     stream::{EventKind, Tag},
     util::character_reference::{self, Reference},
     util::line_ending::trim_terminal_ending,
-    CodeFence, Document, NodeId, NodeSyntax, ReferenceKind,
+    CodeFence, Document, NodeId, ReferenceKind,
 };
 use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::{fmt::Write, mem};
@@ -1272,7 +1272,7 @@ impl State<'_> {
     ) -> usize {
         let expand = match self.options.list_item_indent {
             IndentOptions::Mixed => {
-                self.shows_spread(document, node)
+                self.written_spread(document, node)
                     || document.node(node).unwrap().parent().is_some_and(|parent| {
                         matches!(
                             document.node(parent).unwrap().kind,
@@ -1288,27 +1288,6 @@ impl State<'_> {
         } else {
             1
         }
-    }
-
-    /// Whether item `node` is written with a blank line between two of its blocks, which it reads
-    /// back recording as spread. One that records spread but whose joins cannot be blank lines,
-    /// after an HTML block that takes the blank line (#273), reads back recording none, so
-    /// `IndentOptions::Mixed` follows what is written rather than what is recorded, and a second
-    /// write gives the same padding.
-    fn shows_spread<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {
-        let (records, spread, tight_definitions) = self.joins(document, node);
-        let spread = records || spread;
-        let mut left = None;
-        for right in flow_children(document, node) {
-            if let Some(left) = left {
-                let separator = self.join(document, node, left, right, spread, tight_definitions);
-                if writes_blank_line(separator) {
-                    return true;
-                }
-            }
-            left = Some(right);
-        }
-        false
     }
 
     /// The plan that item `node` at `position`, with a marker `marker` wide, is written with: the
@@ -1476,8 +1455,8 @@ impl State<'_> {
 
     pub(super) fn item_spread<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {
         matches!(
-            document.syntax(node),
-            Some(NodeSyntax::ListItem { spread: true })
+            document.node(node).unwrap().kind,
+            EventKind::Start(Tag::Item { spread: true, .. })
         )
     }
 
