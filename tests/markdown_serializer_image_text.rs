@@ -218,6 +218,59 @@ fn image_text_is_linear() {
     });
 }
 
+/// A hard break in image text renders as a space in the alternative text whatever made it, as
+/// cmark-gfm renders one: a parsed hard break, whose line ending the parser gives after it as a
+/// soft break, and one that an edit appends, with a line ending after it or none, so a tree renders
+/// as its written form does (#528).
+#[test]
+fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
+    use base_markdown::stream::{EventKind, Tag, Text};
+    let options = Options::gfm();
+    let alt = |html: &str| {
+        let start = html.find("alt=\"").expect("an image") + 5;
+        html[start..start + html[start..].find('"').unwrap()].to_owned()
+    };
+    let rendered = |document: &Document<String>| {
+        let mut output = String::new();
+        document.render_html(&options.compile, &mut output).unwrap();
+        output
+    };
+    for source in ["![a\\\nb](/i)\n", "![a  \nb](/i)\n"] {
+        assert_eq!(alt(&to_html_with_options(source, &options)), "a b");
+    }
+    let text = |value: &str| EventKind::Text(Text::from(value.to_owned()));
+    let line_ending = || EventKind::SoftBreak(Text::from("\n".to_owned()));
+    for (children, expected) in [
+        (vec![EventKind::HardBreak, EventKind::HardBreak], "  "),
+        (vec![text("a"), EventKind::HardBreak, text("b")], "a b"),
+        (
+            vec![text("a"), EventKind::HardBreak, line_ending(), text("b")],
+            "a b",
+        ),
+        (vec![text("a"), EventKind::HardBreak], "a "),
+    ] {
+        let mut document = Document::parse("![x](/i)\n".to_owned(), &options.parse).unwrap();
+        let paragraph = document.children(document.root()).next().unwrap();
+        let image = document.children(paragraph).next().unwrap();
+        assert!(matches!(
+            document.node(image).unwrap().kind,
+            EventKind::Start(Tag::Image { .. })
+        ));
+        document.extract_children(image).unwrap();
+        for child in children.clone() {
+            document.append_child(image, child).unwrap();
+        }
+        let html = rendered(&document);
+        assert_eq!(alt(&html), expected, "{children:?}");
+        let markdown = to_markdown(&document).unwrap();
+        assert_eq!(
+            to_html_with_options(&markdown, &options),
+            html,
+            "{children:?} written {markdown:?}"
+        );
+    }
+}
+
 /// A line ending in text in image text is written as a character reference, which reads back as
 /// that text: the alternative text renders it as a line ending, and renders a soft break, which a
 /// line ending written as it is reads back as, as a space (#483). A soft break is written as a line
