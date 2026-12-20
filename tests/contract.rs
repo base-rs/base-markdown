@@ -2213,6 +2213,46 @@ fn clause_3_3_unwrap_writes_soft_breaks_and_line_endings_in_text_as_spaces() {
     });
 }
 
+/// Under `LineWrapping::Unwrap`, only a soft break that directly follows a hard break, as its next
+/// sibling, is that break's line ending: one after a link or image whose text ends in a hard break
+/// is written as a space, and the round trip expects one there (#495).
+#[test]
+fn clause_3_3_unwrap_writes_a_soft_break_after_a_link_ending_in_a_hard_break_as_a_space() {
+    let options = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for (source, detach, written) in [
+        ("[a\\\n](/u)\nc\n", true, "[a\\\n](/u) c\n"),
+        ("![a\\\n](/u)\nc\n", true, "![a\\\n](/u) c\n"),
+        // With the line ending that the parser keeps after the break, as a parsed tree has it.
+        ("[a\\\n](/u)\nc\n", false, "[a\\\n](/u) c\n"),
+    ] {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+        // The line ending after the hard break, in the link's text, which a built tree need not
+        // have.
+        let inner = document
+            .descendants(document.root())
+            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::SoftBreak(_)))
+            .unwrap();
+        if detach {
+            document.detach(inner).unwrap();
+        }
+        document.normalize();
+        assert_eq!(
+            to_markdown_with_options(&document, &options).unwrap(),
+            written,
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(round_trip(document, &options, true), Outcome::Pass),
+            "{:?}",
+            source
+        );
+    }
+}
+
 /// A space or tab after a line ending is written as a character reference, so what follows it does not start a line, whether the two are one text or, as an unwrapped soft break leaves them, several, which read back as one (#237).
 #[test]
 fn clause_3_3_unwrapped_line_starts_are_written_stably() {
