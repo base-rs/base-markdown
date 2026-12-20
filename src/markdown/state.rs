@@ -1088,8 +1088,7 @@ impl<'a> State<'a> {
             let mut sizes = alloc::vec![sequence.len()];
             let mut at = id;
             loop {
-                let mut written =
-                    flow_children(document, at).filter(|&child| state.writes(document, child));
+                let mut written = flow_children(document, at);
                 let child = if last { written.last() } else { written.next() };
                 let Some(child) = child.filter(|&child| {
                     is_attention(document, child)
@@ -3903,23 +3902,6 @@ struct WrittenRun {
 enum Side {
     Opening,
     Closing(Vec<usize>),
-}
-
-impl State<'_> {
-    /// Whether phrasing node `id` writes anything: empty text and attention planned empty, which
-    /// only trees that are not normalized have, do not, so they hold no run that the plan has.
-    fn writes<S: AsRef<str>>(&self, document: &Document<S>, id: NodeId) -> bool {
-        !is_empty_text(document, id)
-            && !(is_attention(document, id) && self.planned(id) == attention::EMPTY)
-    }
-}
-
-/// Whether `id` is text with an empty value, which writes nothing.
-fn is_empty_text<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
-    matches!(
-        &document.node(id).unwrap().kind,
-        EventKind::Text(value) if value.resolve(document.source()).unwrap().is_empty()
-    )
 }
 
 /// Whether `id` is emphasis, strong or strikethrough.
