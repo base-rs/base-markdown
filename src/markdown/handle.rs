@@ -1316,9 +1316,9 @@ impl State<'_> {
     /// with indented code a padding of one, before the code, which is written after it; one that
     /// starts with a fence takes any padding, the preferred first, but never starts with a blank
     /// line (#423). One that starts with an indented HTML block starts with a blank line so the
-    /// padding does not consume the indentation. The first item of a list after a paragraph or definition does
-    /// not start with a blank line unless it must, as it would not interrupt them, nor a task item,
-    /// whose checkbox is on its marker's line.
+    /// padding does not consume the indentation. The first item of a list on the line after a paragraph or
+    /// definition, in an item that records no spread, does not start with a blank line unless it
+    /// must, as it would not interrupt them, nor a task item, whose checkbox is on its marker's line.
     pub(super) fn item_plans<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -1365,6 +1365,10 @@ impl State<'_> {
             _ if !blank => plans(&mut result, &[preferred, 1, 2, 3, 4], false),
             _ => {}
         }
+        // The first item of a list follows a paragraph or definition on the line before only in
+        // an item that records no spread: outside lists, and in an item that records spread, the
+        // two are joined by a blank line (`default_separator`), after which an item that starts
+        // with one interrupts nothing (#490).
         let list = document.node(node).unwrap().parent();
         let after_text = list.and_then(|list| flow_children(document, list).next()) == Some(node)
             && position.before.is_some_and(|before| {
@@ -1372,7 +1376,13 @@ impl State<'_> {
                     document.node(before).unwrap().kind,
                     EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. }
                 )
-            });
+            })
+            && list
+                .and_then(|list| document.node(list).unwrap().parent())
+                .is_some_and(|parent| {
+                    super::state::in_list(document, parent)
+                        && !self.records_spread(document, parent)
+                });
         if blank || !(after_text || item_task(document, node).is_some()) {
             plans(&mut result, &[1], true);
         }
