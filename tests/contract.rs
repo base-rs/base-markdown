@@ -1935,10 +1935,10 @@ fn clause_3_3_a_soft_break_after_a_built_hard_break_is_its_line_ending() {
     let shapes = [
         (vec![EventKind::HardBreak, soft(), text("~")], "\\\n\\~\n"),
         (vec![EventKind::HardBreak, text("~")], "\\\n\\~\n"),
-        // A second soft break is a line ending of its own, kept encoded.
+        // A second soft break joins into the first, as the parser gives none (#492).
         (
             vec![EventKind::HardBreak, soft(), soft(), text("~")],
-            "\\\n&#xA;\\~\n",
+            "\\\n\\~\n",
         ),
         (
             vec![

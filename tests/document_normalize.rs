@@ -2020,7 +2020,7 @@ fn trimmed_shapes_serialize_stably() {
             vec![text("a"), soft()],
             emphasis(vec![soft(), text(" b")]),
         ])),
-        "a\n&#xA;&#x20;*b*\n",
+        "a\n&#x20;*b*\n",
     );
 }
 
@@ -6168,4 +6168,64 @@ fn adjacent_code_in_a_table_cell_is_joined_into_a_value_the_cell_holds() {
     document.set_kind(code, value("\\")).unwrap();
     document.append_child(paragraph, value("|")).unwrap();
     assert_eq!(normalizes_once(document), "`\\|`\n");
+}
+
+/// The parser never gives a soft break right after another, as a line ending after a line ending
+/// ends the paragraph, so normalizing joins one into the soft break before it, in alternative
+/// text too, where the writer would write it as text (#492). Breaks that the parser gives, as a
+/// hard break between soft breaks, stay.
+#[test]
+fn a_soft_break_after_a_soft_break_joins_it() {
+    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
+    let hard = || EventKind::HardBreak;
+    for (source, container, breaks, written) in [
+        ("![a](/u)\n", "image", vec![soft(), soft()], "![a\nb](/u)\n"),
+        ("a\n", "paragraph", vec![soft(), soft(), soft()], "a\nb\n"),
+        ("*a*\n", "emphasis", vec![soft(), soft()], "*a\nb*\n"),
+        ("[a](/u)\n", "link", vec![soft(), soft()], "[a\nb](/u)\n"),
+        ("a\n=\n", "heading", vec![soft(), soft()], "a\nb\n=\n"),
+        ("a\n", "paragraph", vec![hard(), soft(), soft()], "a\\\nb\n"),
+        (
+            "a\n",
+            "paragraph",
+            vec![soft(), soft(), hard(), soft(), soft()],
+            "a\n\\\nb\n",
+        ),
+    ] {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+        let parent = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    (container, &document.node(id).unwrap().kind),
+                    ("image", EventKind::Start(Tag::Image(_)))
+                        | ("paragraph", EventKind::Start(Tag::Paragraph))
+                        | ("emphasis", EventKind::Start(Tag::Emphasis))
+                        | ("link", EventKind::Start(Tag::Link(_)))
+                        | ("heading", EventKind::Start(Tag::Heading(_)))
+                )
+            })
+            .unwrap();
+        let joins = breaks
+            .windows(2)
+            .any(|pair| matches!(pair, [EventKind::SoftBreak(_), EventKind::SoftBreak(_)]));
+        for kind in breaks {
+            document.append_child(parent, kind).unwrap();
+        }
+        document
+            .append_child(parent, EventKind::Text(Text::Literal("b")))
+            .unwrap();
+        assert_eq!(
+            document.is_normalized(),
+            !joins,
+            "{:?}",
+            (source, container)
+        );
+        assert_eq!(
+            normalizes_once(document),
+            written,
+            "{:?}",
+            (source, container)
+        );
+    }
 }
