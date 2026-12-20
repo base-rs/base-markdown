@@ -275,7 +275,13 @@ fn clause_1_2_content_model_rejects_invalid_trees() {
     });
     // An item outside a list.
     assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.append_child(root, EventKind::Start(Tag::Item { checked: None }))
+        document.append_child(
+            root,
+            EventKind::Start(Tag::Item {
+                checked: None,
+                spread: false,
+            }),
+        )
     });
     // The rules that look at ancestors are spellability: a break in a table cell and a footnote
     // call in a link are added, which the writer refuses and the renderer writes (1.2, 5.4).
@@ -3547,10 +3553,9 @@ fn clause_4_2_what_keeps_and_clears_settled() {
     let value = format!("{}!", document.text_content(text_id));
     document.set_text(text_id, value).unwrap();
     assert!(settled(&document));
+    // An item has no syntax, so setting it is refused, and a refused edit keeps it settled.
     let item = find(&document, is_item);
-    document
-        .set_syntax(item, Some(NodeSyntax::ListItem { spread: false }))
-        .unwrap();
+    assert!(document.set_syntax(item, None).is_err());
     assert!(settled(&document));
     assert!(settled(&document.clone()));
     // Cleared by every other successful edit.
@@ -4024,7 +4029,12 @@ fn clause_6_2_error_kinds() {
         document.set_text(paragraph_id, "x")
     });
     assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.set_syntax(paragraph_id, Some(NodeSyntax::ListItem { spread: false }))
+        document.set_syntax(
+            paragraph_id,
+            Some(NodeSyntax::Link {
+                form: base_markdown::LinkForm::Explicit,
+            }),
+        )
     });
 
     // Unbalanced: a leaf parent, an end event appended, a cycle, moving or detaching the root.

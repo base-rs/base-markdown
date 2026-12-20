@@ -531,6 +531,7 @@ fn task_item_after_definitions(size: usize) -> Document<String> {
             list,
             EventKind::Start(Tag::Item {
                 checked: Some(true),
+                spread: false,
             }),
         )
         .unwrap();
@@ -737,7 +738,13 @@ fn writes_the_only_item_of_a_loose_list_spread() {
         )
         .unwrap();
     let item = document
-        .append_child(list, EventKind::Start(Tag::Item { checked: None }))
+        .append_child(
+            list,
+            EventKind::Start(Tag::Item {
+                checked: None,
+                spread: false,
+            }),
+        )
         .unwrap();
     for tag in [Tag::Paragraph, Tag::Heading(1)] {
         let block = document.append_child(item, EventKind::Start(tag)).unwrap();
@@ -798,7 +805,13 @@ fn assert_join(
         .append_child(root, EventKind::Start(Tag::List { start: None, tight }))
         .unwrap();
     let item = document
-        .append_child(list, EventKind::Start(Tag::Item { checked: None }))
+        .append_child(
+            list,
+            EventKind::Start(Tag::Item {
+                checked: None,
+                spread: false,
+            }),
+        )
         .unwrap();
     let definition = |destination| EventKind::Definition {
         label: Value::Literal("c"),
@@ -827,7 +840,10 @@ fn assert_join(
                         start: None,
                         tight: true,
                     },
-                    Some(Tag::Item { checked: None }),
+                    Some(Tag::Item {
+                        checked: None,
+                        spread: false,
+                    }),
                 ),
             };
             let mut container = document.append_child(item, EventKind::Start(tag)).unwrap();
@@ -842,7 +858,13 @@ fn assert_join(
     next(&mut document, item);
     if tight {
         let item = document
-            .append_child(list, EventKind::Start(Tag::Item { checked: None }))
+            .append_child(
+                list,
+                EventKind::Start(Tag::Item {
+                    checked: None,
+                    spread: false,
+                }),
+            )
             .unwrap();
         let paragraph = document
             .append_child(item, EventKind::Start(Tag::Paragraph))
@@ -992,7 +1014,13 @@ fn indents_code_after_text_in_an_item_written_spread() {
         )
         .unwrap();
     let item = document
-        .append_child(list, EventKind::Start(Tag::Item { checked: None }))
+        .append_child(
+            list,
+            EventKind::Start(Tag::Item {
+                checked: None,
+                spread: false,
+            }),
+        )
         .unwrap();
     let paragraph = document
         .append_child(item, EventKind::Start(Tag::Paragraph))
@@ -1107,9 +1135,9 @@ fn an_item_of_a_tight_list_writes_no_blank_line_that_a_block_took_in() {
     use base_markdown::MarkdownOptions;
     use support::round_trip::{round_trip, Outcome};
     // A blank line that an HTML block of kinds 1–5 takes in, at the end of a footnote definition
-    // in an item, makes the item record spread though the list is tight, as a footnote definition
-    // passes on no blank line its block took last, as in cmark-gfm (#285), so its joins are single
-    // line endings, where a blank line would make the list loose, under any indent option (#287).
+    // in an item, leaves the list tight and the item not spread, as a footnote definition passes on
+    // no blank line its block took last, as in cmark-gfm (#285), so its joins are single line
+    // endings, where a blank line would make the list loose, under any indent option (#287).
     for (source, written) in [
         (
             "- a\n  [^1]: <!X\n\n  b\n",
@@ -1141,10 +1169,13 @@ fn an_item_of_a_tight_list_writes_no_blank_line_that_a_block_took_in() {
                         ..
                     })
                 ) && matches!(
-                    document.syntax(item),
-                    Some(base_markdown::NodeSyntax::ListItem { spread: true })
+                    document.node(item).unwrap().kind,
+                    base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Item {
+                        spread: false,
+                        ..
+                    })
                 ),
-                "{:?} is tight with an item that records spread",
+                "{:?} is tight with an item that records no spread",
                 source
             );
             if indent == IndentOptions::One {
@@ -1308,12 +1339,12 @@ fn task_items_round_trip_whatever_follows_the_checkbox() {
 }
 
 #[test]
-fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_inferred_spread() {
+fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_spread() {
     use base_markdown::MarkdownOptions;
     use support::round_trip::{round_trip, Outcome};
-    // An item's spread is inferred from the source between its blocks' spans, which a detached
-    // block's lines (#284) or an appended block's span (#222) are in, though no blank line is in
-    // the tree; in a tight list, that spread writes no blank line.
+    // An item keeps the spread it records whatever blocks an edit detaches (#284) or appends
+    // (#222), though no blank line is left between them; in a tight list, that spread writes no
+    // blank line.
     let mut document =
         Document::parse("* - c\n    <div>\n  b\n  > d\n", &ParseOptions::default()).unwrap();
     let b = document
@@ -1437,6 +1468,71 @@ fn writes_a_reference_that_would_read_as_a_checkbox_collapsed() {
         assert!(
             matches!(
                 round_trip(document, &Options::default(), true),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// An item of a loose list that records no spread, whose block before its last ends in a blank
+/// line that an HTML block of kinds 1–5 took in, is written spread: the parser records that blank
+/// line as the item's spread, as it makes the list loose (#285), so the write is stable only if it
+/// is written with a blank line between each of the item's blocks, as an item that records spread.
+#[test]
+fn an_item_whose_block_ends_in_a_blank_line_an_html_block_took_in_is_written_spread() {
+    use base_markdown::MarkdownOptions;
+    use support::round_trip::{round_trip, Outcome};
+    for (source, expected) in [
+        (
+            "- a\n\n- <pre>\n  </pre>\n\n  -\n      <PRE>\n    \n  z\n",
+            "- a\n\n- <pre>\n  </pre>\n\n  -\n      <PRE>\n    \n  z\n",
+        ),
+        (
+            "-\n\n- [x]: /2\n\n  - <!-- c\n    \n  1. a\n\n  <pre>\n",
+            "-\n\n- [x]: /2\n\n  - <!-- c\n    \n  1. a\n\n  <pre>\n",
+        ),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        let list = document.children(document.root()).next().unwrap();
+        let item = document
+            .children(list)
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Item { .. })
+                )
+            })
+            .nth(1)
+            .unwrap();
+        assert!(
+            matches!(
+                document.node(item).unwrap().kind,
+                EventKind::Start(Tag::Item { spread: true, .. })
+            ),
+            "{:?}",
+            source
+        );
+        document
+            .set_kind(
+                item,
+                EventKind::Start(Tag::Item {
+                    checked: None,
+                    spread: false,
+                }),
+            )
+            .unwrap();
+        document.normalize();
+        assert_eq!(
+            support::fixture::to_markdown(&document).unwrap(),
+            expected,
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
                 Outcome::Pass
             ),
             "{:?}",

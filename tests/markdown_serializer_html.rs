@@ -1347,8 +1347,9 @@ fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definiti
 /// A loose list that no join between its items can show loose is shown loose by the first item
 /// that can write a blank line between two of its blocks, whatever it records: the first item
 /// here ends in an HTML block that takes the blank line after it, and its only join follows a list
-/// that ends in one too, so the second item, which an edit left without syntax, is written spread,
-/// in each of these shapes, which a writer that picks the first item of two blocks refuses.
+/// that ends in one too, so the second item, whose block an edit moved into the first, is written
+/// spread, in each of these shapes, which a writer that picks the first item of two blocks
+/// refuses.
 #[test]
 fn a_loose_list_is_shown_loose_by_the_first_item_that_can() {
     for (source, expected) in [
@@ -1399,10 +1400,8 @@ fn a_loose_list_is_shown_loose_by_the_first_item_that_can() {
             })
             .unwrap();
         let item = document.node(definition).unwrap().parent().unwrap();
-        let former = document.node(html).unwrap().parent().unwrap();
         let after = document.node(definition).unwrap().next_sibling();
         document.attach(item, html, after).unwrap();
-        assert!(document.syntax(former).is_none(), "{:?}", source);
         assert!(
             matches!(
                 round_trip(document.clone(), &MarkdownOptions::default(), true),

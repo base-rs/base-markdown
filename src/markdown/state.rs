@@ -350,7 +350,10 @@ impl<'a> State<'a> {
     /// that `needs_blank_line` asks for, as between two block quotes or after an HTML block that
     /// ends only at a blank line, makes it read back spread too, and an item that
     /// records spread is written with a blank line between each of its blocks, so it is written
-    /// spread now.
+    /// spread now. So does a block before its last that ends in a blank line that an HTML block of
+    /// kinds 1–5 took in (`ends_in_blank_line`), which the parser records as the item's spread, as
+    /// it makes the list loose (#285): `- <pre>\n  -\n      <!--\n    \n  z`, its spread lost by an
+    /// edit, is written with a blank line before the list, as it reads back spread.
     ///
     /// A loose list shows that it is loose by a blank line between two of its items, which each
     /// item but the last that ends in an HTML block that takes the blank line after it
@@ -410,7 +413,7 @@ impl<'a> State<'a> {
                 ) && !list_interrupts_paragraph(document, right);
                 let written =
                     writes_blank_line(self.default_separator(document, left, right, item, spread));
-                if apart || written {
+                if apart || written || self.ends_in_blank_line(document, left) {
                     return (true, true, true);
                 }
                 joined = true;
@@ -426,11 +429,54 @@ impl<'a> State<'a> {
         (false, joined, showable)
     }
 
+    /// Whether item `item` is written with a blank line between two of its blocks, which it reads
+    /// back recording as spread: the spread that `Document::normalize` records, and that
+    /// `IndentOptions::Mixed` pads by, so that a second write gives the same output. Only an item
+    /// of a loose list is: one written spread (`records_spread`, `spreads_item`) where one of its
+    /// joins is a blank line, as one after an HTML block that takes the blank line is not (#273),
+    /// or where one of its blocks before the last ends in a blank line that an HTML block of kinds
+    /// 1–5 took in (`ends_in_blank_line`), which the parser counts as one (#285). One that records
+    /// spread but none of whose joins can show it reads back recording none, and so does an item
+    /// of fewer than two blocks or of a tight list.
+    pub(super) fn written_spread<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        item: NodeId,
+    ) -> bool {
+        // Most items hold one block, which no join follows, so that is looked at first.
+        if !matches!(
+            document.node(item).unwrap().kind,
+            EventKind::Start(Tag::Item { .. })
+        ) || flow_children(document, item).nth(1).is_none()
+            || in_tight_list(document, item)
+        {
+            return false;
+        }
+        let (records, spread, tight_definitions) = self.joins(document, item);
+        let spread = records || spread;
+        let mut left = None;
+        flow_children(document, item).any(|right| {
+            let shown = left.is_some_and(|left| {
+                self.ends_in_blank_line(document, left)
+                    || writes_blank_line(self.join(
+                        document,
+                        item,
+                        left,
+                        right,
+                        spread,
+                        tight_definitions,
+                    ))
+            });
+            left = Some(right);
+            shown
+        })
+    }
+
     /// The item of loose list `list` that is written spread to show that the list is loose, where
     /// no join between its items can, as each item but the last ends in an HTML block that takes
     /// the blank line after it, and no item is written spread otherwise: the first with a join that
-    /// is written as a blank line when it is spread, whatever its syntax records, so an item whose
-    /// spread an edit disconnected shows it as well as one that records it; or, where no item has
+    /// is written as a blank line when it is spread, whatever its syntax records, so an item that
+    /// records no spread shows it as well as one that records it; or, where no item has
     /// one, the first with two blocks or more, which cannot show it, so the list has no spelling.
     /// The items of a list are looked at once, so this takes time linear in the list.
     fn spread_to_show_loose<S: AsRef<str>>(
@@ -4168,6 +4214,52 @@ fn quote_ending<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> Option
                 id = last;
             }
             _ => return None,
+        }
+    }
+}
+
+/// The spread that the canonical write gives each item (`State::written_spread`), judged one list
+/// at a time, with the writer's state kept across the lists of a walk.
+pub(crate) struct Spreads<'a>(State<'a>);
+
+impl<'a> Spreads<'a> {
+    /// A judge under `options`, the writer's, and the document's parse options `parse`.
+    pub(crate) fn new(options: &'a Options, parse: &ParseOptions) -> Self {
+        let mut state = State::new(options);
+        state.parse = parse.clone();
+        Spreads(state)
+    }
+
+    /// Push onto `unsettled` each item of `list`, if it is a list, whose kind records another
+    /// spread than the one it is written with, with that spread, or, where `first` holds, the
+    /// first such item alone. The items of a list are judged together, before any of them
+    /// changes, as the writer judges them, and the spread of an item depends on no list below it,
+    /// so a walk that settles each list before the lists in its items settles them all.
+    pub(crate) fn unsettled<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        list: NodeId,
+        first: bool,
+        unsettled: &mut Vec<(NodeId, bool)>,
+    ) {
+        if !matches!(
+            document.node(list).unwrap().kind,
+            EventKind::Start(Tag::List { .. })
+        ) {
+            return;
+        }
+        for item in document.children(list) {
+            let EventKind::Start(Tag::Item { spread, .. }) = document.node(item).unwrap().kind
+            else {
+                unreachable!("a list holds only items");
+            };
+            let written = self.0.written_spread(document, item);
+            if spread != written {
+                unsettled.push((item, written));
+                if first {
+                    return;
+                }
+            }
         }
     }
 }

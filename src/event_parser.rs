@@ -332,7 +332,7 @@ impl Cursor<'_> {
                 let mut leaf = last;
                 while matches!(
                     blocks.nodes[leaf].body,
-                    Body::Quote | Body::List { .. } | Body::Item(_)
+                    Body::Quote | Body::List { .. } | Body::Item(..)
                 ) {
                     let Some((child, _)) = blocks.children(leaf).last() else {
                         break;
@@ -430,7 +430,7 @@ impl Cursor<'_> {
                 Body::Quote => TagKind::BlockQuote,
                 Body::Footnote(_) => TagKind::FootnoteDefinition,
                 Body::List { .. } => TagKind::List,
-                Body::Item(_) => TagKind::Item,
+                Body::Item(..) => TagKind::Item,
                 Body::Table(_) => TagKind::Table,
                 Body::TableHead => TagKind::TableHead,
                 Body::TableBody => TagKind::TableBody,
@@ -442,7 +442,7 @@ impl Cursor<'_> {
             if !blocks.tight_paragraph(&node)
                 && !matches!(
                     node.body,
-                    Body::Item(_) | Body::Footnote(_) | Body::TableCell
+                    Body::Item(..) | Body::Footnote(_) | Body::TableCell
                 )
                 && (node.next != 0
                     || node.body == Body::TableRow
@@ -465,7 +465,7 @@ impl Cursor<'_> {
                 let nodes = &blocks.nodes;
                 let task = self.options.task_list_item
                     && matches!(node.body, Body::Paragraph)
-                    && matches!(nodes[node.parent].body, Body::Item(_))
+                    && matches!(nodes[node.parent].body, Body::Item(..))
                     && self.source[node.start..node.end].starts_with('[')
                     // The item's first block, as `Body::Item` reads its checkbox (#403).
                     && blocks.children(node.parent).next().map(|(first, _)| first) == Some(index);
@@ -508,7 +508,7 @@ impl Cursor<'_> {
                 tight,
                 start: matches!(marker, b'.' | b')').then_some(start),
             }),
-            Body::Item(_) => {
+            Body::Item(_, spread) => {
                 // A task item's checkbox starts its first block, a paragraph, as the GFM spec
                 // and cmark-gfm read it, so a marker after a definition is text (#403).
                 let checked = self
@@ -528,7 +528,7 @@ impl Cursor<'_> {
                                 .map(|(_, node)| node.start..node.end),
                         )
                     });
-                EventKind::Start(Tag::Item { checked })
+                EventKind::Start(Tag::Item { checked, spread })
             }
             Body::Rule => {
                 if node.next != 0 {
@@ -591,7 +591,7 @@ impl Cursor<'_> {
             Body::Quote
                 | Body::Footnote(_)
                 | Body::List { .. }
-                | Body::Item(_)
+                | Body::Item(..)
                 | Body::Table(_)
                 | Body::TableHead
                 | Body::TableBody

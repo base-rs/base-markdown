@@ -26,7 +26,8 @@ mod handle;
 mod plan;
 mod state;
 pub(crate) use self::{
-    state::needs_blank_line, util::format_heading_as_setext::heading_as_setext,
+    state::{needs_blank_line, Spreads},
+    util::format_heading_as_setext::heading_as_setext,
     util::format_link_as_auto_link::angle_reads_back,
 };
 mod util;

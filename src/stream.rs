@@ -365,6 +365,15 @@ pub enum Tag<'a> {
         /// which is empty for an empty task, `- [ ]`;
         /// [`Document::normalize`][crate::Document::normalize] clears it on an item without one.
         checked: Option<bool>,
+        /// Whether the item is spread: whether the source has a blank line between two of its
+        /// blocks, or after a block that ends with one through the last blocks of the lists and
+        /// items in it, which also makes its list loose. The parser records it as it records a
+        /// list's tightness, and edits leave it alone, whatever blocks they move into or out of
+        /// the item. It changes no HTML; the writer judges it against the item's blocks when it
+        /// has two or more, and writes a blank line between them in a loose list where it holds.
+        /// A document serialized before it was recorded reads as not spread.
+        #[cfg_attr(feature = "serde", serde(default))]
+        spread: bool,
     },
     /// Emphasized inline content.
     Emphasis,
@@ -636,7 +645,7 @@ impl<'s> Tag<'s> {
             Self::Heading(value) => Tag::Heading(value),
             Self::BlockQuote => Tag::BlockQuote,
             Self::List { start, tight } => Tag::List { start, tight },
-            Self::Item { checked } => Tag::Item { checked },
+            Self::Item { checked, spread } => Tag::Item { checked, spread },
             Self::Emphasis => Tag::Emphasis,
             Self::Strong => Tag::Strong,
             Self::Delete => Tag::Delete,

@@ -1025,7 +1025,10 @@ fn synthetic_consumers_terminate_blocks_and_propagate_write_errors() {
                     start: None,
                     tight: false,
                 },
-                Tag::Item { checked: None },
+                Tag::Item {
+                    checked: None,
+                    spread: false,
+                },
                 paragraph(),
             ],
             vec![text()],

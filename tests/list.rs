@@ -7,7 +7,7 @@ mod support;
 use base_markdown::stream::{EventKind, Tag};
 use base_markdown::{
     message, to_html, to_html_with_options, CompileOptions, Document, MarkdownOptions, NodeId,
-    NodeSyntax, Options, ParseOptions,
+    Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -719,8 +719,8 @@ fn items<S: AsRef<str>>(document: &Document<S>, root: NodeId) -> impl Iterator<I
 
 fn spread<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
     matches!(
-        document.syntax(item),
-        Some(NodeSyntax::ListItem { spread: true })
+        document.node(item).unwrap().kind,
+        EventKind::Start(Tag::Item { spread: true, .. })
     )
 }
 

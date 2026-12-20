@@ -840,8 +840,12 @@ fn task_leaf(random: &mut Random) -> EventKind<'static> {
         4 => EventKind::HardBreak,
         5 => EventKind::Start(Tag::Item {
             checked: Some(false),
+            spread: false,
         }),
-        6 => EventKind::Start(Tag::Item { checked: None }),
+        6 => EventKind::Start(Tag::Item {
+            checked: None,
+            spread: false,
+        }),
         7 => EventKind::Start(Tag::List {
             start: None,
             tight: true,
@@ -865,7 +869,10 @@ fn task_edit(document: &mut Document<String>, random: &mut Random) {
             core::iter::successors(Some(id), |&id| document.node(id).unwrap().parent()).any(|id| {
                 matches!(
                     document.node(id).unwrap().kind,
-                    EventKind::Start(Tag::Item { checked: Some(_) })
+                    EventKind::Start(Tag::Item {
+                        checked: Some(_),
+                        ..
+                    })
                 )
             })
         })
@@ -901,7 +908,13 @@ fn task_edit(document: &mut Document<String>, random: &mut Random) {
         5 => document.append_child(id, task_leaf(random)).map(|_| ()),
         6 => {
             let checked = [None, Some(false), Some(true)][random.below(3)];
-            document.set_kind(id, EventKind::Start(Tag::Item { checked }))
+            document.set_kind(
+                id,
+                EventKind::Start(Tag::Item {
+                    checked,
+                    spread: false,
+                }),
+            )
         }
         7 => document.extract_children(id).map(|_| ()),
         _ => document

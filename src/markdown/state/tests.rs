@@ -5,7 +5,7 @@ use super::{Info, OpenLabel, State};
 use crate::{
     markdown::Options,
     stream::{EventKind, Tag, Text},
-    Document, NodeId, NodeSyntax, ParseOptions,
+    Document, NodeId, ParseOptions,
 };
 use alloc::string::String;
 
@@ -165,7 +165,13 @@ fn joins_code_and_spread_items_consistently() {
         )
         .unwrap();
     let item = document
-        .append_child(list, EventKind::Start(Tag::Item { checked: None }))
+        .append_child(
+            list,
+            EventKind::Start(Tag::Item {
+                checked: None,
+                spread: false,
+            }),
+        )
         .unwrap();
     let left = paragraph(&mut document, item, "one");
     let right = document.append_child(item, EventKind::Rule).unwrap();
@@ -180,7 +186,13 @@ fn joins_code_and_spread_items_consistently() {
         "\n"
     ));
     document
-        .set_syntax(item, Some(NodeSyntax::ListItem { spread: true }))
+        .set_kind(
+            item,
+            EventKind::Start(Tag::Item {
+                checked: None,
+                spread: true,
+            }),
+        )
         .unwrap();
     // In a tight list, the spread an item records is a blank line a block took in, which its
     // joins do not write (#287).

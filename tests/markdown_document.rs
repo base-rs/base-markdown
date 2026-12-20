@@ -683,7 +683,13 @@ fn empty_item_paragraphs_and_code_without_info_serialize() {
         )
         .unwrap();
     let item = document
-        .append_child(list, EventKind::Start(Tag::Item { checked: None }))
+        .append_child(
+            list,
+            EventKind::Start(Tag::Item {
+                checked: None,
+                spread: false,
+            }),
+        )
         .unwrap();
     document
         .append_child(item, EventKind::Start(Tag::Paragraph))
@@ -724,7 +730,10 @@ fn list_children_must_be_items() {
     assert!(matches!(
         document.append_child(
             document.root(),
-            EventKind::Start(Tag::Item { checked: None }),
+            EventKind::Start(Tag::Item {
+                checked: None,
+                spread: false
+            }),
         ),
         Err(StreamError::InvalidNesting)
     ));

@@ -112,9 +112,10 @@ fn describe<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> String {
         EventKind::Start(Tag::Strong) => format!("strong({})", children()),
         EventKind::Start(Tag::Delete) => format!("delete({})", children()),
         EventKind::Start(Tag::Paragraph { .. }) => format!("paragraph({})", children()),
-        EventKind::Start(Tag::Item { checked }) => format!(
-            "item{}({})",
+        EventKind::Start(Tag::Item { checked, spread }) => format!(
+            "item{}{}({})",
             if checked.is_some() { " task" } else { "" },
+            if *spread { " spread" } else { "" },
             children()
         ),
         EventKind::Start(Tag::Document { .. }) => children(),
@@ -804,7 +805,7 @@ fn normalizing_normalizes_what_it_removes_before_the_tree() {
     assert!(document.node(task).unwrap().parent().is_none());
     assert!(matches!(
         document.node(task).unwrap().kind,
-        EventKind::Start(Tag::Item { checked: None })
+        EventKind::Start(Tag::Item { checked: None, .. })
     ));
     let once = format!("{:?}", document.nodes());
     document.normalize();
@@ -833,7 +834,10 @@ fn refreshes_the_item_it_changes() {
             start: None,
             tight: true,
         }),
-        start(Tag::Item { checked: None }),
+        start(Tag::Item {
+            checked: None,
+            spread: false,
+        }),
         start(Tag::Paragraph),
         text("a"),
         end(TagKind::Paragraph),
@@ -954,6 +958,7 @@ fn random_document(random: &mut Random) -> Document<String> {
                 attention(
                     Tag::Item {
                         checked: Some(false),
+                        spread: false,
                     },
                     TagKind::Item,
                     paragraph(phrasing),
@@ -1854,6 +1859,7 @@ fn keeps_task_markers_with_nothing_written_after_them() {
             attention(
                 Tag::Item {
                     checked: Some(false),
+                    spread: false,
                 },
                 TagKind::Item,
                 paragraph(children),
@@ -1978,6 +1984,7 @@ fn trimmed_shapes_serialize_stably() {
             attention(
                 Tag::Item {
                     checked: Some(false),
+                    spread: false,
                 },
                 TagKind::Item,
                 paragraph(children),
@@ -2433,15 +2440,17 @@ fn append_block(document: &mut Document<String>, parent: NodeId, block: &Block) 
             for (spread, blocks) in items {
                 let checked = matches!(blocks.first(), Some(Block::Task(_))).then_some(false);
                 let item = document
-                    .append_child(list, EventKind::Start(Tag::Item { checked }))
+                    .append_child(
+                        list,
+                        EventKind::Start(Tag::Item {
+                            checked,
+                            spread: *spread,
+                        }),
+                    )
                     .unwrap();
                 for block in blocks {
                     append_block(document, item, block);
                 }
-                // Recorded once its blocks are in, as adding one disconnects an item's syntax.
-                document
-                    .set_syntax(item, Some(NodeSyntax::ListItem { spread: *spread }))
-                    .unwrap();
             }
         }
         Block::Quote(blocks) => {
@@ -2553,6 +2562,32 @@ fn normalized_but_separators<S: AsRef<str> + Clone>(document: &Document<S>) -> b
     let mut normalized = document.clone();
     normalized.normalize();
     canonical(&normalized) == canonical(document)
+}
+
+/// Whether normalizing `document` changes nothing but its separators and the spread its items
+/// record, which `normalize` settles to what each is written with, and whether the first item
+/// records spread once it has.
+fn normalized_but_separators_and_spread<S: AsRef<str> + Clone>(
+    document: &Document<S>,
+) -> (bool, bool) {
+    let mut normalized = document.clone();
+    normalized.normalize();
+    let but_spread = |document: &Document<S>| {
+        canonical(document)
+            .into_iter()
+            .map(|line| line.replace(":spread", ""))
+            .collect::<Vec<_>>()
+    };
+    let first = normalized.descendants(normalized.root()).find_map(|id| {
+        match normalized.node(id).unwrap().kind {
+            EventKind::Start(Tag::Item { spread, .. }) => Some(spread),
+            _ => None,
+        }
+    });
+    (
+        but_spread(&normalized) == but_spread(document),
+        first == Some(true),
+    )
 }
 
 fn rendered<S: AsRef<str>>(document: &Document<S>) -> String {
@@ -2835,7 +2870,10 @@ fn tightening_lone_loose_items_is_linear() {
                     start: None,
                     tight: false,
                 }),
-                start(Tag::Item { checked: None }),
+                start(Tag::Item {
+                    checked: None,
+                    spread: false,
+                }),
             ]);
             events.extend(paragraph(vec![]));
         }
@@ -3445,7 +3483,17 @@ fn unset_spread(mut document: Document<String>) -> Document<String> {
     let list = document.children(document.root()).next().unwrap();
     let items: Vec<NodeId> = document.children(list).collect();
     for item in items {
-        document.set_syntax(item, None).unwrap();
+        if let EventKind::Start(Tag::Item { checked, .. }) = document.node(item).unwrap().kind {
+            document
+                .set_kind(
+                    item,
+                    EventKind::Start(Tag::Item {
+                        checked,
+                        spread: false,
+                    }),
+                )
+                .unwrap();
+        }
     }
     document
 }
@@ -4087,7 +4135,7 @@ fn paragraphs_in_a_row_in_a_tight_item_are_joined() {
     assert_eq!(document.node(between).unwrap().parent(), None);
     assert_eq!(document.node(second).unwrap().parent(), None);
     assert_eq!(document.children(second).next(), None);
-    // Paragraphs in a row are left as they are where a blank line can be written between them: in a loose list, a block quote and the document.
+    // Paragraphs in a row are left as they are where a blank line can be written between them: in a loose list, a block quote and the document. In a loose list, the blank line makes the item read back spread, so normalizing records spread where it does not.
     for (block, expected) in [
         (
             List(None, false, vec![(true, vec![p("a"), p("b")])]),
@@ -4104,7 +4152,12 @@ fn paragraphs_in_a_row_in_a_tight_item_are_joined() {
         (Quote(vec![p("a"), p("b")]), "> a\n>\n> b\n"),
     ] {
         let document = build_list(&block);
-        assert!(normalized_but_separators(&document), "{:?}", expected);
+        let (settled, spread) = normalized_but_separators_and_spread(&document);
+        assert!(
+            settled && (spread || matches!(block, Quote(_))),
+            "{:?}",
+            expected
+        );
         assert_eq!(reads_back(document), expected);
     }
     let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
@@ -4315,7 +4368,7 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
         assert!(tight_of_first_list(&document), "{:?}", source);
         reads_back(document);
     }
-    // In a loose list, these are written with a blank line between them. An item that does not record spread is written spread when it holds two block quotes in a row, as the blank line between them makes it read back spread.
+    // In a loose list, these are written with a blank line between them. An item that does not record spread is written spread when it holds two block quotes in a row, as the blank line between them makes it read back spread, so normalizing records its spread.
     for (block, expected) in [
         (
             List(
@@ -4361,7 +4414,12 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
         ),
     ] {
         let document = build_list(&block);
-        assert!(normalized_but_separators(&document), "{:?}", expected);
+        assert_eq!(
+            normalized_but_separators_and_spread(&document),
+            (true, true),
+            "{:?}",
+            expected
+        );
         assert_eq!(reads_back(document), expected);
     }
 }
@@ -4461,10 +4519,11 @@ fn a_block_after_a_list_that_ends_in_a_block_quote_keeps_a_tight_list_tight() {
         assert!(parsed.is_normalized(), "{:?}", source);
         assert_eq!(reads_back(parsed), source);
     }
-    // After a list in a loose list, the item is written spread, as after any list there.
+    // After a list in a loose list, the item is written spread, as after any list there, so it
+    // reads back spread, which normalizing records.
     let source = "- - > a\n    >\n  b\n\n- q\n";
     let parsed = Document::parse(source, &ParseOptions::default()).unwrap();
-    assert!(parsed.is_normalized());
+    assert!(!parsed.is_normalized());
     assert_eq!(reads_back(parsed), "- - > a\n\n  b\n\n- q\n");
     // A heading of one line is written ATX, which is not continued, so nothing is written between
     // them, and one with a line ending setext after the line of `>`.
@@ -5731,13 +5790,14 @@ fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
         );
     }
     // Without footnotes, `[^b]` is an ordinary definition, written on a line of its own, so the
-    // item holds two blocks and stays loose.
+    // item holds two blocks and stays loose, written spread to show it, which normalizing
+    // records.
     let parse = ParseOptions {
         footnote: false,
         ..ParseOptions::default()
     };
     let document = loosened("- [a]: /u\n  [^b]: #\n", &parse);
-    assert!(document.is_normalized());
+    assert!(!document.is_normalized());
     assert_eq!(
         reads_back_with(document, &parse, &options),
         "- [a]: /u\n\n  [^b]: #\n"
@@ -6053,7 +6113,8 @@ fn flow_of(document: &Document<String>, id: NodeId) -> Vec<NodeId> {
 }
 
 /// An HTML block that a copy follows is closed, as the copy is a block after it (#467), so here the
-/// join between the items shows the list loose.
+/// join between the items shows the list loose, and the item, which records spread, is written with
+/// a blank line between its blocks.
 #[test]
 fn an_html_block_before_a_copy_is_closed_whether_the_copy_stays() {
     let parse = |source: &str| Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
@@ -6074,7 +6135,7 @@ fn an_html_block_before_a_copy_is_closed_whether_the_copy_stays() {
     document.detach(paragraph).unwrap();
     assert_eq!(
         normalizes_once(document),
-        "[x]: /0\n\n- <pre>\n\n  -\n  </pre>\n  [x]: /2\n\n- <pre>\n"
+        "[x]: /0\n\n- <pre>\n\n  -\n  </pre>\n\n  [x]: /2\n\n- <pre>\n"
     );
 }
 
@@ -6326,4 +6387,54 @@ fn writing_each_node_of_unplanned_runs_is_linear() {
             }
         })
     });
+}
+
+/// Normalizing gives each item the spread it is written with, which it reads back with, as
+/// recorded spread is part of the tree that the write reads back as (contract 3.3): a parsed item
+/// that the write spreads, as after clearing an empty task its paragraph is followed by a list
+/// that cannot interrupt it, and an edited item whose blocks no longer show the spread it records.
+#[test]
+fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
+    let spreads = |document: &Document<String>| -> Vec<bool> {
+        document
+            .descendants(document.root())
+            .filter_map(|id| match document.node(id).unwrap().kind {
+                EventKind::Start(Tag::Item { spread, .. }) => Some(spread),
+                _ => None,
+            })
+            .collect()
+    };
+    let parsed = Document::parse(
+        "- [x] 1. a\n\n\n- q r\n  - [ ]\n\nafter".to_owned(),
+        &ParseOptions::gfm(),
+    )
+    .unwrap();
+    assert!(!parsed.is_normalized());
+    let mut document = parsed.clone();
+    document.normalize();
+    assert_ne!(spreads(&document), spreads(&parsed));
+    let written = support::fixture::to_markdown(&document).unwrap();
+    let mut reread = Document::parse(written, &ParseOptions::gfm()).unwrap();
+    reread.normalize();
+    assert_eq!(spreads(&reread), spreads(&document));
+    assert_eq!(canonical(&reread), canonical(&document));
+    // Detaching `b` leaves the first item one block, which no blank line can be between.
+    let mut document = Document::parse("- a\n\n  b\n- c".to_owned(), &ParseOptions::gfm()).unwrap();
+    let list = document.children(document.root()).next().unwrap();
+    let item = document.children(list).next().unwrap();
+    let b = document
+        .children(item)
+        .filter(|&id| document.text_content(id) == "b")
+        .last()
+        .unwrap();
+    document.detach(b).unwrap();
+    assert!(spreads(&document)[0]);
+    assert!(!document.is_normalized());
+    document.normalize();
+    assert!(document.is_normalized());
+    assert_eq!(spreads(&document), [false, false]);
+    assert_eq!(
+        support::fixture::to_markdown(&document).unwrap(),
+        "- a\n\n- c\n"
+    );
 }

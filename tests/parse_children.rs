@@ -635,17 +635,24 @@ fn parsing_children_adds_and_removes_definitions() {
     assert_eq!(document.node(old).unwrap().parent(), None);
 }
 
-/// An item whose blocks a fragment replaces has no authored syntax, as after any edit of its
-/// blocks, so the writer lays it out as its list needs, and it reads back.
+/// An item whose blocks a fragment replaces keeps the spread it records, as after any edit of its
+/// blocks, and the writer lays it out as its list needs, so it reads back.
 #[test]
-fn an_item_whose_blocks_are_parsed_has_no_authored_syntax() {
+fn an_item_whose_blocks_are_parsed_keeps_its_spread() {
     for fragment in ["b\n\n<b>\n", "b\n> q\n"] {
         let mut document = parse("- old\n\n- z\n");
         let item = find(&document, |kind| {
             matches!(kind, EventKind::Start(Tag::Item { .. }))
         });
         document.parse_children(item, fragment).unwrap();
-        assert_eq!(document.syntax(item), None, "{:?}", fragment);
+        assert!(
+            matches!(
+                document.node(item).unwrap().kind,
+                EventKind::Start(Tag::Item { spread: false, .. })
+            ),
+            "{:?}",
+            fragment
+        );
         reads_back(document);
     }
 }

@@ -59,7 +59,9 @@ pub(super) enum Body {
         marker: u8,
         start: u32,
     },
-    Item(usize),
+    /// A list item, its content indent, and whether it is spread: whether a blank line comes
+    /// between two of its blocks, which also makes its list loose.
+    Item(usize, bool),
     Code(usize),
     Definition(usize),
     Html(usize),
@@ -311,7 +313,7 @@ impl Blocks {
             return false;
         }
         let parent = &self.nodes[node.parent];
-        matches!(parent.body, Body::Item(_))
+        matches!(parent.body, Body::Item(..))
             && matches!(
                 self.nodes[parent.parent].body,
                 Body::List { tight: true, .. }
@@ -699,7 +701,7 @@ impl Builder<'_> {
             // The empty item that a blank line may end is the innermost open block until it
             // holds one, so it closes before any list or quote around it, and with it what a blank
             // line would otherwise end in the block it was in (#228).
-            Body::Item(_) => self.state.empty_item = None,
+            Body::Item(..) => self.state.empty_item = None,
             Body::Quote => {
                 let quote = self.state.quotes.pop();
                 debug_assert_eq!(
@@ -743,7 +745,7 @@ impl Builder<'_> {
                     continue;
                 }
                 Body::Footnote(_) => 4,
-                Body::Item(indent) => indent,
+                Body::Item(indent, _) => indent,
                 _ => {
                     count += 1;
                     continue;
@@ -774,7 +776,7 @@ impl Builder<'_> {
             if self.state.blank
                 && matches!(
                     self.state.blocks.nodes[*self.state.open.last().unwrap()].body,
-                    Body::Item(_)
+                    Body::Item(..)
                 )
             {
                 self.pop(end);
@@ -790,6 +792,11 @@ impl Builder<'_> {
             self.pop(end);
         }
         if self.state.blank {
+            // A block after a blank line in an item makes the item spread and its list loose.
+            let parent = *self.state.open.last().unwrap();
+            if let Body::Item(_, spread) = &mut self.state.blocks.nodes[parent].body {
+                *spread = true;
+            }
             if self.state.open.len() > 1 {
                 let grandparent = self.state.open[self.state.open.len() - 2];
                 if let Body::List { tight, .. } = &mut self.state.blocks.nodes[grandparent].body {
@@ -902,7 +909,7 @@ impl Builder<'_> {
                 let content = start + line.bytes_scanned();
                 // The item starts where its indent does, at `definition_start`: `indent` counts columns, and a tab is one byte of up to four.
                 self.list(definition_start, marker, number, start);
-                self.append(definition_start, content, Body::Item(width));
+                self.append(definition_start, content, Body::Item(width, false));
                 self.push();
                 if let Some(length) = scan_blank_line(&bytes[content..]) {
                     self.state.empty_item = Some(content + length);
@@ -925,7 +932,7 @@ impl Builder<'_> {
             let parent = *self.state.open.last().unwrap();
             match &mut self.state.blocks.nodes[parent].body {
                 Body::Quote => {}
-                Body::Item(indent) if self.state.empty_item.is_some() => {
+                Body::Item(indent, _) if self.state.empty_item.is_some() => {
                     *indent = 0;
                     self.state.blank = true;
                 }
@@ -1559,7 +1566,7 @@ impl Builder<'_> {
         // Only an item passes it on, as in cmark, which looks for it through the last children of
         // lists and items alone, so not in a block quote or footnote definition.
         let parent = *self.state.open.last().unwrap();
-        if blank && matches!(self.state.blocks.nodes[parent].body, Body::Item(_)) {
+        if blank && matches!(self.state.blocks.nodes[parent].body, Body::Item(..)) {
             self.state.blank = true;
         }
         Next::Line(next)

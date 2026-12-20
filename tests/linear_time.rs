@@ -691,15 +691,6 @@ fn per_call_lookups_sections_and_syntax_are_linear() {
         let headings = children(&document, root, |kind| {
             matches!(kind, EventKind::Start(Tag::Heading(_)))
         });
-        let items: Vec<NodeId> = document
-            .descendants(root)
-            .filter(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Start(Tag::Item { .. })
-                )
-            })
-            .collect();
         let links: Vec<NodeId> = document
             .descendants(root)
             .filter(|&id| {
@@ -715,11 +706,6 @@ fn per_call_lookups_sections_and_syntax_are_linear() {
             for &heading in &headings {
                 black_box(document.heading_section_last(heading, true));
                 black_box(document.heading_section_last(heading, false));
-            }
-            for &item in &items {
-                document
-                    .set_syntax(item, Some(NodeSyntax::ListItem { spread: true }))
-                    .unwrap();
             }
             for &link in &links {
                 document
@@ -1051,7 +1037,13 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
             .unwrap();
         for _ in 0..count {
             let item = document
-                .append_child(list, EventKind::Start(Tag::Item { checked: None }))
+                .append_child(
+                    list,
+                    EventKind::Start(Tag::Item {
+                        checked: None,
+                        spread: false,
+                    }),
+                )
                 .unwrap();
             let paragraph = document
                 .append_child(item, EventKind::Start(Tag::Paragraph))
@@ -2224,10 +2216,8 @@ fn normalizing_what_it_removes_before_the_tree_is_linear() {
     });
 }
 
-/// Normalizing lists each item's blocks before and after, but separators and what was in a copy,
-/// to disconnect the syntax of the items whose blocks it changes, in one walk of the arena and of
-/// each tree that holds copies, so many items, which lose copies or have paragraphs joined, take
-/// linear time.
+/// Normalizing many items whose blocks it changes, here by joining paragraphs in a tight list,
+/// takes linear time.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn normalizing_items_whose_blocks_change_is_linear() {
@@ -2265,9 +2255,8 @@ fn normalizing_items_whose_blocks_change_is_linear() {
     });
 }
 
-/// An edit that changes the last block of an item at the bottom of a deep nest of last blocks
-/// disconnects the item that reads its spread through them once: the climb stops where an earlier
-/// edit passed, so editing the bottom item again and again takes constant time each.
+/// An edit at the bottom of a deep nest of last blocks touches nothing above it, as each item
+/// records its own spread, so editing the bottom item again and again takes constant time each.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn editing_the_bottom_of_a_nest_of_last_blocks_is_linear() {
@@ -2292,44 +2281,6 @@ fn editing_the_bottom_of_a_nest_of_last_blocks_is_linear() {
             black_box(&document);
         })
     });
-}
-
-/// Setting the syntax of the item that a deep nest of last blocks leads to, by hand, between edits
-/// at the bottom of the nest, leaves the climbs where they stopped, as syntax set by hand stays
-/// through those edits: each pair takes constant time.
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn setting_syntax_between_edits_at_the_bottom_of_a_nest_is_linear() {
-    assert_linear(
-        "syntax set between edits at the bottom of a nest",
-        1 << 9,
-        |count| {
-            let source = "- ".repeat(count) + "a\n\n  b\n";
-            let mut document = parse(&source);
-            let list = document.children(document.root()).next().unwrap();
-            let top = document.children(list).next().unwrap();
-            let mut bottom = document.root();
-            while let Some(child) = document.children(bottom).find(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Start(Tag::List { .. } | Tag::Item { .. })
-                )
-            }) {
-                bottom = child;
-            }
-            timed(|| {
-                for _ in 0..count {
-                    document
-                        .set_syntax(top, Some(NodeSyntax::ListItem { spread: true }))
-                        .unwrap();
-                    document
-                        .append_child(bottom, EventKind::Start(Tag::Paragraph))
-                        .unwrap();
-                }
-                black_box(&document);
-            })
-        },
-    );
 }
 
 /// Normalizing joins adjacent inline code, which in a table cell gets a space where the join

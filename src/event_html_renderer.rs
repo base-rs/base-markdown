@@ -395,7 +395,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                     }
                 }
             }
-            Tag::Item { checked } => {
+            Tag::Item { checked, .. } => {
                 // Whether the item's list is tight, which makes its paragraphs tight.
                 frame.level = match self.stack.last() {
                     Some(list) if list.kind == TagKind::List => list.level,
