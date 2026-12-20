@@ -12,7 +12,7 @@ Writing a document as Markdown keeps its meaning for the trees that have guarant
 
   The source of some of these keeps the runs apart with emphasis in emphasis, which normalizing unwraps (contract 3.1, rule 5). A parsed and normalized tree that returns `unwritable-node` outside this class is a bug, as #490 is. `to_markdown_node`, which writes one node alone, has refusals of its own (contract 3.3): a hard break, empty inline code, and a definition whose label starts with `^`. `normalize_markdown` and the high-level read, edit and write path normalize, so what is read and written keeps its meaning. A parsed tree written without normalizing is best effort, as any tree that is not normalized: its text is split at escapes and character references, which the writer does not escape across, so `x@y.z[.&#x20;&#126;&#126;x~~del~~` is written `~~x~~del~~`, which moves the strikethrough, and `é\\&#x61;` is written `é\&#x61;`, which reads back as `é&#x61;`.
 - **Edited and built trees.** Writing a tree that was edited or built, once normalized, reads back as the same tree, or returns `unwritable-node` for a shape that contract 3.3 lists as having no spelling, such as a table whose rows lack more than 16,384 cells, two HTML blocks of kind 6 or 7 in a row, or a definition whose label starts with `^`. It is never misread.
-- **Other trees.** Writing a tree that is not normalized is best effort: the output may read back as a different tree, without an error. Callers normalize before writing. Writing never panics, for any tree.
+- **Other trees.** Writing a tree that is not normalized is best effort: the output may read back as a different tree, without an error. Callers normalize before writing. Best effort still aims to write correctly the shapes that a parsed tree commonly has, such as text split at escapes and character references, which is why the writer keeps its handling of runs of text, though it does not promise to, as the examples above show. Writing never panics, for any tree.
 - **Stable output.** Writing the tree read back gives exactly the Markdown that writing the document gave, and never returns an error.
 
 ## Rationale
@@ -23,7 +23,7 @@ The maintainers decided in December 2026 that normalizing unwraps emphasis in em
 
 ## Scope
 
-`to_markdown`, `to_markdown_with_options`, `to_markdown_node` and `normalize_markdown`, with `Document::normalize` before them and the parser after them, for every node type and every `MarkdownOptions`. This includes the attention planner (`src/markdown/attention.rs`) and the debug check of the runs it writes (`State::check_runs`).
+`to_markdown`, `to_markdown_with_options`, `to_markdown_node` and `normalize_markdown`, with `Document::normalize` before them and the parser after them, for every node type and every `MarkdownOptions`. This includes the attention planner (`src/markdown/attention.rs`) and the check that the runs it writes read back as it planned them (`State::check_runs`), which runs when the tests and fuzz sweeps ask it through `runs_as_planned`, for normalized trees (#512). HTML rendering, which has no round trip, is `design/html-rendering.md`.
 
 ## Validation
 

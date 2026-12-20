@@ -904,7 +904,7 @@ fn copies_between_html_blocks_stay() {
 /// otherwise starts its own block, as in `CommonMark`; one of kind 6 or 7 always continues it.
 /// Every container, indentation and kind reads so, and round trips under every item
 /// indentation, as it is and with a copy of a definition between the blocks, which normalizing
-/// removes.
+/// keeps (#509).
 #[test]
 fn html_after_blank_lines_in_every_container_and_indentation() {
     use base_markdown::stream::EventKind;
