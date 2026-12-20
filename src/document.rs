@@ -163,7 +163,11 @@ impl AstBuilder {
                     return Ok(BuildProgress::Complete);
                 }
             };
-            if let Err(error) = self.append(event) {
+            let event = Event {
+                kind: event.kind.map_text(Text::owned),
+                span: event.span,
+            };
+            if let Err(error) = self.append(event, true) {
                 self.failed = true;
                 return Err(error);
             }
@@ -171,12 +175,34 @@ impl AstBuilder {
         Ok(BuildProgress::Pending)
     }
 
-    fn append(&mut self, event: Event<'_>) -> Result<(), StreamError> {
-        event.validate(None, Some(&self.options))?;
-        let event = Event {
-            kind: event.kind.map_text(Text::owned),
-            span: event.span,
-        };
+    // A builder of all the events of the built-in parser, which are `'static` and valid by
+    // construction, so they are appended as they are, and checked when `check` is set, as its
+    // callers set it in debug builds (#212).
+    fn parsed(
+        options: crate::ParseOptions,
+        events: impl Iterator<Item = Result<Event<'static>, StreamError>>,
+        check: bool,
+    ) -> Self {
+        let mut builder = Self::with_options(options);
+        for event in events {
+            let event = event.expect("the built-in Markdown producer yields no errors");
+            builder
+                .append(event, check)
+                .expect("the built-in Markdown producer yields a valid, balanced stream");
+        }
+        debug_assert!(builder.open.is_empty() && !builder.nodes.is_empty());
+        builder.complete = true;
+        builder
+    }
+
+    // Append `event`, checking it when `check` is set: always for other producers, and for the
+    // built-in parser in debug builds, which tests and fuzzing run, as #212 checks its values.
+    // The build profile is a value its callers pass, so both profiles compile, lint and cover
+    // the same code, and a test builds as a release build does.
+    fn append(&mut self, event: Event<'static>, check: bool) -> Result<(), StreamError> {
+        if check {
+            self.check(&event)?;
+        }
         if let EventKind::End(kind) = event.kind {
             let id = self.open.pop().ok_or(StreamError::Unbalanced)?;
             let node = &mut self.nodes[id.index()];
@@ -202,23 +228,6 @@ impl AstBuilder {
             }
             self.last_child = Some(id);
             return Ok(());
-        }
-        if let Some(&parent) = self.open.last() {
-            // A nested document start is a node of the root class, which nothing holds.
-            let node = &self.nodes[parent.index()];
-            let EventKind::Start(tag) = &node.kind else {
-                unreachable!("only containers are open")
-            };
-            let first = node
-                .first_child
-                .map(|first| &self.nodes[first.index()].kind);
-            if !event.kind.nests_in(tag, first) || !self.reach.allows(&event.kind, None) {
-                return Err(StreamError::InvalidNesting);
-            }
-        } else if !self.nodes.is_empty()
-            || !matches!(&event.kind, EventKind::Start(tag) if tag.kind() == TagKind::Document)
-        {
-            return Err(StreamError::Unbalanced);
         }
         let id = NodeId::new(self.nodes.len());
         let parent = self.open.last().copied();
@@ -251,6 +260,33 @@ impl AstBuilder {
         }
         // The open containers are the node and its ancestors.
         self.reaches.push(self.bits);
+        Ok(())
+    }
+
+    // Whether `event` has a valid value and, unless it is an end, can go where it would be
+    // appended.
+    fn check(&self, event: &Event<'static>) -> Result<(), StreamError> {
+        event.validate(None, Some(&self.options))?;
+        if matches!(event.kind, EventKind::End(_)) {
+            return Ok(());
+        }
+        if let Some(&parent) = self.open.last() {
+            // A nested document start is a node of the root class, which nothing holds.
+            let node = &self.nodes[parent.index()];
+            let EventKind::Start(tag) = &node.kind else {
+                unreachable!("only containers are open")
+            };
+            let first = node
+                .first_child
+                .map(|first| &self.nodes[first.index()].kind);
+            if !event.kind.nests_in(tag, first) || !self.reach.allows(&event.kind, None) {
+                return Err(StreamError::InvalidNesting);
+            }
+        } else if !self.nodes.is_empty()
+            || !matches!(&event.kind, EventKind::Start(tag) if tag.kind() == TagKind::Document)
+        {
+            return Err(StreamError::Unbalanced);
+        }
         Ok(())
     }
 
@@ -423,12 +459,8 @@ impl<S: AsRef<str>> Document<S> {
     /// # Errors
     /// Returns stream validation errors; built-in Markdown parsing has no syntax errors.
     pub fn parse(source: S, options: &crate::ParseOptions) -> Result<Self, StreamError> {
-        let mut builder = AstBuilder::with_options(options.clone());
-        let mut events = crate::EventParser::new(source.as_ref(), options).names();
-        if builder.consume(&mut events, usize::MAX).is_err() {
-            unreachable!("the built-in Markdown producer yields a balanced semantic stream");
-        }
-        builder.build(source, true)
+        let events = crate::EventParser::new(source.as_ref(), options).names();
+        AstBuilder::parsed(options.clone(), events, cfg!(debug_assertions)).build(source, true)
     }
 
     /// The options the document is valid under, which it records: every node is one that a parse
@@ -482,18 +514,14 @@ impl<S: AsRef<str>> Document<S> {
         options: &crate::ParseOptions,
         outside: &mut dyn crate::definitions::Outside,
     ) -> Self {
-        let mut builder = AstBuilder::with_options(options.clone());
         let text = source.as_ref();
         let definitions = crate::definitions::Definitions::outside(outside);
         let (blocks, definitions) =
             crate::block_parser::Blocks::parse_seeded(text, options, definitions);
         let raw = crate::util::line_ending::needs_normalizing(text);
-        let mut events =
+        let events =
             crate::EventParser::from_blocks(text, options, blocks, definitions, raw).names();
-        if builder.consume(&mut events, usize::MAX).is_err() {
-            unreachable!("the built-in Markdown producer yields a balanced semantic stream");
-        }
-        builder
+        AstBuilder::parsed(options.clone(), events, cfg!(debug_assertions))
             .build(source, true)
             .expect("the built-in Markdown producer yields a valid document")
     }
@@ -5609,6 +5637,22 @@ mod tests {
         assert!(matches!(build(true), Err(StreamError::InvalidValue)));
         #[cfg(not(debug_assertions))]
         assert!(build(true).is_ok());
+    }
+
+    // The parser's events built unchecked, as a release build builds them, give the document
+    // that checking each gives.
+    #[test]
+    fn parsed_events_build_the_same_document_unchecked() {
+        let source = "# a\n\n> - [b][] *c* `d`\n\n[b]: /e\n\n| f |\n| - |\n| g[^h] |\n\n[^h]: i\n";
+        let options = ParseOptions::gfm();
+        let build = |check: bool| {
+            let events = crate::EventParser::new(source, &options).names();
+            let document = super::AstBuilder::parsed(options.clone(), events, check)
+                .build(source, true)
+                .unwrap();
+            alloc::format!("{document:?}")
+        };
+        assert_eq!(build(false), build(true));
     }
 
     // A rejected edit changes nothing at all, so a settled document stays settled, while an edit
