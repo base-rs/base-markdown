@@ -36,7 +36,7 @@ fn find(document: &Document, find: impl Fn(&EventKind<'_>) -> bool) -> NodeId {
 
 /// The definition of `label`, as the parser reads its label.
 fn definition(document: &Document, label: &str) -> NodeId {
-    document.definition(label).unwrap()
+    document.resolve().definition(label).unwrap()
 }
 
 /// Normalize `document`, write it, and check that it reads back as the same tree and renders the
@@ -102,7 +102,7 @@ fn references_follow_edits_to_definitions() {
     let mut document = parse(SOURCE);
     let id = definition(&document, "c");
     document.set_kind(id, relabelled("q")).unwrap();
-    assert_eq!(document.definition("Q"), Some(id));
+    assert_eq!(document.resolve().definition("Q"), Some(id));
     assert!(!document.is_normalized());
     assert!(html(&document).contains("<a href=\"/2\">b</a>"));
     let written = round_trip(document);
@@ -241,7 +241,7 @@ fn unbound_references_render_as_their_text() {
             .append_child(paragraph, EventKind::Start(tag))
             .unwrap();
         document.attach(link, emphasis, None).unwrap();
-        assert_eq!(document.destination(link), None);
+        assert_eq!(document.resolve().destination(link), None);
         assert_eq!(html(&document), expected);
         let mut normalized = document.clone();
         normalized.normalize();
@@ -260,7 +260,7 @@ fn lookups_find_the_first_definition_of_a_label() {
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    let first = document.definition("foo\tbar").unwrap();
+    let first = document.resolve().definition("foo\tbar").unwrap();
     assert!(matches!(
         document.node(first).unwrap().kind,
         EventKind::Definition { destination: Text::Source(ref range), .. } if &document.source()[range.clone()] == "/1"
@@ -274,8 +274,8 @@ fn lookups_find_the_first_definition_of_a_label() {
     assert_eq!(bindings.destination(link), Some(("/1", Some("t"))));
     assert_eq!(bindings.definition("other"), None);
     let note = bindings.footnote_definition("N").unwrap();
-    assert_eq!(document.footnote_definition("N"), Some(note));
-    assert_eq!(document.text_content(note), "x");
+    assert_eq!(document.resolve().footnote_definition("N"), Some(note));
+    assert_eq!(document.resolve().text_content(note), "x");
     assert_eq!(bindings.destination(note), None);
 
     // A detached subtree is not part of the document, so it binds only its own references.
@@ -284,23 +284,24 @@ fn lookups_find_the_first_definition_of_a_label() {
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    assert_eq!(document.destination(link), Some(("/inner", None)));
+    assert_eq!(document.resolve().destination(link), Some(("/inner", None)));
     document.detach(quote).unwrap();
-    assert_eq!(document.destination(link), Some(("/inner", None)));
+    assert_eq!(document.resolve().destination(link), Some(("/inner", None)));
     assert_eq!(
-        document.destination(definition(&document, "a")),
+        document.resolve().destination(definition(&document, "a")),
         None,
         "a definition is not a link"
     );
     let mut rendered = String::new();
     document
+        .resolve()
         .render_node(quote, &Default::default(), &mut rendered)
         .unwrap();
     assert!(rendered.contains("href=\"/inner\""), "{}", rendered);
     // Normalizing keeps it, as it is bound in its own tree.
     document.normalize();
     assert!(document.is_normalized());
-    assert_eq!(document.destination(link), Some(("/inner", None)));
+    assert_eq!(document.resolve().destination(link), Some(("/inner", None)));
 }
 
 /// A parsed document's events are the parser's: each bound reference is given resolved, with
@@ -366,7 +367,7 @@ fn events_resolve_and_documents_store_names() {
     assert_eq!(document.node(link).unwrap().kind, resource);
     let appended = document.append_child(paragraph, resolved).unwrap();
     assert_eq!(document.node(appended).unwrap().kind, resource);
-    assert_eq!(document.destination(appended), Some(("/v", None)));
+    assert_eq!(document.resolve().destination(appended), Some(("/v", None)));
 }
 
 /// A subtree is written with references only to the definitions it holds that are the bindings
@@ -378,7 +379,7 @@ fn subtrees_write_references_bound_outside_as_resources() {
     let quote = document.children(document.root()).next().unwrap();
     // `[a]: /outer` comes later, so `[a]: /shadowed` is the first `a` in document order.
     assert_eq!(
-        to_markdown_node(&document, quote, &Default::default()).unwrap(),
+        to_markdown_node(&document.resolve(), quote, &Default::default()).unwrap(),
         "> [a] [b]\n>\n> [b]: /inner\n>\n> [a]: /shadowed\n"
     );
     let document = parse("[a]: /outer\n\n> [a] [b]\n>\n> [b]: /inner\n>\n> [a]: /shadowed\n");
@@ -386,7 +387,7 @@ fn subtrees_write_references_bound_outside_as_resources() {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
     assert_eq!(
-        to_markdown_node(&document, quote, &Default::default()).unwrap(),
+        to_markdown_node(&document.resolve(), quote, &Default::default()).unwrap(),
         "> [a](/outer) [b]\n>\n> [b]: /inner\n>\n> [a]: /shadowed\n"
     );
 }
@@ -437,7 +438,7 @@ fn binding_edges() {
         Some(("/r", Some("t")))
     );
     let paragraph = document.children(document.root()).next().unwrap();
-    assert_eq!(document.destination(paragraph), None);
+    assert_eq!(document.resolve().destination(paragraph), None);
     let larger = parse(&"a\n\n".repeat(16));
     let outside = larger.descendants(larger.root()).last().unwrap();
     assert_eq!(document.resolve().destination(outside), None);
@@ -499,7 +500,7 @@ fn binding_edges() {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
     assert_eq!(
-        to_markdown_node(&document, quote, &Default::default()).unwrap(),
+        to_markdown_node(&document.resolve(), quote, &Default::default()).unwrap(),
         "> [a](/outer \"T\")\n"
     );
 }
@@ -719,7 +720,7 @@ fn per_section_work_is_linear() {
             });
         });
         growth_against_control("headings", make, |document| {
-            drop(document.headings(&Default::default()));
+            drop(document.resolve().headings(&Default::default()));
         });
     }
 }
@@ -917,7 +918,7 @@ fn whole_document_work_with_copies_far_apart_is_linear() {
         to_markdown(document).unwrap();
     });
     growth_against_control_from(1 << 7, "headings", make, |document| {
-        drop(document.headings(&Default::default()));
+        drop(document.resolve().headings(&Default::default()));
     });
     growth_against_control("normalize", make, |document| {
         document.clone().normalize();
@@ -1006,7 +1007,10 @@ fn built_references_keep_their_targets() {
         built.node(link(&built)).unwrap().kind,
         EventKind::Start(Tag::Link(Target::Reference(_)))
     ));
-    assert_eq!(built.destination(link(&built)), Some(("/rewritten", None)));
+    assert_eq!(
+        built.resolve().destination(link(&built)),
+        Some(("/rewritten", None))
+    );
     // A different title, or no definition, leaves a resource to where it led.
     for edit in [
         (|kind: &mut EventKind<'_>| {
@@ -1025,14 +1029,20 @@ fn built_references_keep_their_targets() {
             built.node(link(&built)).unwrap().kind,
             EventKind::Start(Tag::Link(Target::Resource { .. }))
         ));
-        assert_eq!(built.destination(link(&built)), Some(("/u", None)));
+        assert_eq!(
+            built.resolve().destination(link(&built)),
+            Some(("/u", None))
+        );
     }
     let events = parsed_events(source, |_| {})
         .into_iter()
         .filter(|event| !matches!(event.kind, EventKind::Definition { .. }))
         .collect();
     let built = build(events, source);
-    assert_eq!(built.destination(link(&built)), Some(("/u", None)));
+    assert_eq!(
+        built.resolve().destination(link(&built)),
+        Some(("/u", None))
+    );
 
     // The events of a subtree bound to a definition outside it build a subtree that leads where
     // it did, and render as it does in the document.
@@ -1041,6 +1051,7 @@ fn built_references_keep_their_targets() {
     let quote = document.children(document.root()).next().unwrap();
     let mut rendered = String::new();
     document
+        .resolve()
         .render_node(quote, &base_markdown::Options::gfm().compile, &mut rendered)
         .unwrap();
     assert_eq!(
@@ -1054,7 +1065,8 @@ fn built_references_keep_their_targets() {
         }),
         span: 0..0,
     }];
-    events.extend(document.subtree_events(quote).map(Result::unwrap));
+    let resolution = document.resolve();
+    events.extend(resolution.subtree_events(quote).map(Result::unwrap));
     events.push(Event {
         kind: EventKind::End(base_markdown::stream::TagKind::Document),
         span: source.len()..source.len(),
@@ -1076,6 +1088,7 @@ fn detached_references_are_bound_in_their_own_tree() {
     document.detach(quote).unwrap();
     let mut rendered = String::new();
     document
+        .resolve()
         .render_node(quote, &base_markdown::Options::gfm().compile, &mut rendered)
         .unwrap();
     assert!(rendered.contains("href=\"/inner\""), "{}", rendered);
@@ -1093,14 +1106,14 @@ fn unbound_references_are_text_everywhere() {
     document.detach(footnote).unwrap();
     let heading = document.children(document.root()).next().unwrap();
     let expected = "[b] and ![c][b] x[^n]";
-    assert_eq!(document.text_content(heading), expected);
-    let headings = document.headings(&Default::default());
+    assert_eq!(document.resolve().text_content(heading), expected);
+    let headings = document.resolve().headings(&Default::default());
     assert_eq!(headings[0].text, expected);
     let mut normalized = document.clone();
     normalized.normalize();
     let written = to_markdown(&normalized).unwrap();
     let reparsed = parse(&written);
-    let mut read = reparsed.headings(&Default::default());
+    let mut read = reparsed.resolve().headings(&Default::default());
     read[0].node = headings[0].node;
     assert_eq!(read, headings);
     // It renders as text, with the heading's id, and no footnote section.
@@ -1124,6 +1137,7 @@ fn unbound_footnote_calls_render_as_text() {
     });
     let mut rendered = String::new();
     document
+        .resolve()
         .render_node(call, &base_markdown::Options::gfm().compile, &mut rendered)
         .unwrap();
     assert_eq!(rendered, "[^n]");
@@ -1222,11 +1236,14 @@ fn lookups_follow_every_edit() {
     let check = |document: &Document| {
         let bindings = document.resolve();
         for label in labels {
-            assert_eq!(document.definition(label), bindings.definition(label));
+            assert_eq!(
+                document.resolve().definition(label),
+                bindings.definition(label)
+            );
         }
         for identifier in identifiers {
             assert_eq!(
-                document.footnote_definition(identifier),
+                document.resolve().footnote_definition(identifier),
                 bindings.footnote_definition(identifier)
             );
         }
@@ -1332,7 +1349,11 @@ fn lookups_follow_every_edit() {
                             | EventKind::Start(Tag::Image(Target::Reference(_)))
                                 if node.parent().is_some() =>
                             {
-                                assert!(document.destination(id).is_some(), "seed {}", seed);
+                                assert!(
+                                    document.resolve().destination(id).is_some(),
+                                    "seed {}",
+                                    seed
+                                );
                             }
                             EventKind::FootnoteReference { identifier, .. }
                                 if attached(&document, id) =>
@@ -1361,7 +1382,11 @@ fn unbound_reference_text_starts_where_it_does() {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
     let start = document.node(link).unwrap().span.start;
-    let events: Vec<_> = document.subtree_events(link).map(Result::unwrap).collect();
+    let resolution = document.resolve();
+    let events: Vec<_> = resolution
+        .subtree_events(link)
+        .map(Result::unwrap)
+        .collect();
     assert!(
         matches!(&events[0].kind, EventKind::Text(text) if text.resolve(source).ok() == Some("["))
     );
@@ -1506,7 +1531,10 @@ fn labels_with_runs_of_spaces_bind_by_their_key() {
     assert_eq!(document.resolve().definition("a  b"), Some(id));
     assert_eq!(html(&document), "<p><a href=\"/u\">x</a></p>\n");
     let document = parse("[x][a b]\n\n[a  b]: /u\n");
-    assert_eq!(document.definition("a b"), document.definition("a  b"));
+    assert_eq!(
+        document.resolve().definition("a b"),
+        document.resolve().definition("a  b")
+    );
     assert_eq!(html(&document), "<p><a href=\"/u\">x</a></p>\n");
 }
 
@@ -1694,7 +1722,7 @@ fn edits_that_add_a_copy_bind_by_document_order() {
     document.detach(note).unwrap();
     assert!(html(&document).contains("[^n]"));
     document.attach(root, note, None).unwrap();
-    assert_eq!(document.footnote_definition("N"), Some(note));
+    assert_eq!(document.resolve().footnote_definition("N"), Some(note));
     assert!(html(&document).contains("data-footnote-ref"));
 }
 
@@ -1712,6 +1740,7 @@ fn removing_a_binding_binds_its_next_copy() {
             document.resolve().destination(link)
         );
         document
+            .resolve()
             .destination(link)
             .map(|(destination, _)| destination.to_owned())
     };
@@ -1747,7 +1776,7 @@ fn removing_a_binding_binds_its_next_copy() {
     let root = document.root();
     let index = document
         .children(root)
-        .position(|id| document.text_content(id) == "s")
+        .position(|id| document.resolve().text_content(id) == "s")
         .unwrap();
     assert!(document
         .replace_heading_section(root, index, &parse("# s\n"), true, false)
@@ -1785,6 +1814,7 @@ fn detaching_a_definition_keeps_the_others_bound() {
     document.detach(first).unwrap();
     let destination = |link| {
         document
+            .resolve()
             .destination(link)
             .map(|(destination, _)| destination.to_owned())
     };
@@ -1821,7 +1851,7 @@ fn lookups_match_a_walk(document: &Document, context: &str) {
     }
     for label in &labels {
         assert_eq!(
-            document.definition(label),
+            document.resolve().definition(label),
             bindings.definition(label),
             "{}: {:?}",
             context,
@@ -1830,7 +1860,7 @@ fn lookups_match_a_walk(document: &Document, context: &str) {
     }
     for identifier in &identifiers {
         assert_eq!(
-            document.footnote_definition(identifier),
+            document.resolve().footnote_definition(identifier),
             bindings.footnote_definition(identifier),
             "{}: {:?}",
             context,
@@ -2074,6 +2104,7 @@ fn render_node_renders_the_footnote_definitions_a_subtree_calls() {
             .unwrap();
         let mut output = String::new();
         document
+            .resolve()
             .render_node(quote, &base_markdown::Options::gfm().compile, &mut output)
             .unwrap();
         assert_eq!(output, html(&document), "{:?}", source);
@@ -2084,6 +2115,7 @@ fn render_node_renders_the_footnote_definitions_a_subtree_calls() {
     document.detach(quote).unwrap();
     let mut output = String::new();
     document
+        .resolve()
         .render_node(quote, &base_markdown::Options::gfm().compile, &mut output)
         .unwrap();
     assert_eq!(output, "<blockquote>\n<p>x [^n]</p>\n</blockquote>");
@@ -2107,7 +2139,10 @@ fn render_node_renders_every_back_reference_to_a_call() {
         let document = parse(source);
         for id in document.descendants(document.root()) {
             let mut output = String::new();
-            document.render_node(id, &options, &mut output).unwrap();
+            document
+                .resolve()
+                .render_node(id, &options, &mut output)
+                .unwrap();
             // Only rendered calls count, so every back reference leads to a call written (#225).
             for (at, _) in output.match_indices("href=\"#user-content-fnref-") {
                 let rest = &output[at + 7..];
@@ -2136,6 +2171,7 @@ fn render_node_renders_every_back_reference_to_a_call() {
     let paragraph = document.node(call).unwrap().parent().unwrap();
     let mut output = String::new();
     document
+        .resolve()
         .render_node(paragraph, &options, &mut output)
         .unwrap();
     assert_eq!(output, "<p>c [^A]</p>");
@@ -2154,6 +2190,7 @@ fn render_node_renders_every_back_reference_to_a_call() {
         .unwrap();
     let mut output = String::new();
     document
+        .resolve()
         .render_node(paragraph, &options, &mut output)
         .unwrap();
     assert_eq!(output, html(&document));
@@ -2177,6 +2214,7 @@ fn render_node_counts_the_calls_it_renders() {
         .unwrap();
     let mut output = String::new();
     document
+        .resolve()
         .render_node(
             paragraph,
             &base_markdown::Options::gfm().compile,
@@ -2210,6 +2248,7 @@ fn render_node_renders_a_footnote_definition_only_where_a_call_binds_it() {
         .unwrap();
     let mut output = String::new();
     document
+        .resolve()
         .render_node(copy, &base_markdown::Options::gfm().compile, &mut output)
         .unwrap();
     assert_eq!(output, "");

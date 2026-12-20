@@ -633,6 +633,7 @@ fn writes_task_markers_outside_the_item_being_written() {
 fn rendered<S: AsRef<str>>(document: &Document<S>, id: base_markdown::NodeId) -> String {
     let mut html = String::new();
     document
+        .resolve()
         .render_node(id, &Default::default(), &mut html)
         .unwrap();
     let html = html.trim_end();
@@ -1353,7 +1354,7 @@ fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_spread() {
             matches!(
                 document.node(id).unwrap().kind,
                 EventKind::Start(Tag::Paragraph { .. })
-            ) && document.text_content(id) == "b"
+            ) && document.resolve().text_content(id) == "b"
         })
         .unwrap();
     document.detach(b).unwrap();

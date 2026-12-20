@@ -42,6 +42,7 @@ fn find(document: &Document, accept: impl Fn(&EventKind<'_>) -> bool) -> NodeId 
 
 fn heading(document: &Document, text: &str) -> NodeId {
     document
+        .resolve()
         .headings(&HeadingOptions::default())
         .into_iter()
         .find(|heading| heading.text == text)
@@ -211,6 +212,7 @@ fn headings_shift_and_a_level_out_of_range_is_rejected() {
             Some(levels) => {
                 inserted.unwrap();
                 let found: Vec<u8> = document
+                    .resolve()
                     .headings(&HeadingOptions::default())
                     .into_iter()
                     .skip(1)
@@ -490,7 +492,7 @@ fn replacing_a_section_unbinds_what_its_definitions_bound() {
         assert!(document
             .replace_heading_section(root, heading, &parse(replacement), true, false)
             .unwrap());
-        let text = document.text_content(root);
+        let text = document.resolve().text_content(root);
         document.normalize();
         // The section's call is in a detached tree of its own, without its definition.
         assert!(document.descendants(old).all(|id| !matches!(
@@ -627,7 +629,8 @@ fn rendered_alone(document: &Document, id: NodeId) -> String {
         vec![document_tag(true)]
     };
     let mut skipped = 0;
-    for (index, event) in document.subtree_events(id).enumerate() {
+    let resolution = document.resolve();
+    for (index, event) in resolution.subtree_events(id).enumerate() {
         let event = event.unwrap();
         match &event.kind {
             EventKind::Start(Tag::FootnoteDefinition { .. }) => {

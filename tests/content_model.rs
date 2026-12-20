@@ -322,7 +322,7 @@ fn built_spans_outside_the_source_are_rejected() {
 fn text_content_includes_code_blocks() {
     let document =
         Document::parse("```\ncode\n```\n".to_owned(), &ParseOptions::default()).unwrap();
-    assert_eq!(document.text_content(document.root()), "code\n");
+    assert_eq!(document.resolve().text_content(document.root()), "code\n");
 }
 
 fn document_start(frontmatter: Option<&'static str>) -> EventKind<'static> {

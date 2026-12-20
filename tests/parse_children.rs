@@ -5,6 +5,7 @@
 // (#121).
 
 mod support;
+use support::fixture::ReplaceChildren;
 
 use base_markdown::{
     stream::{EventKind, StreamError, Tag, Target, Text},
@@ -104,6 +105,7 @@ fn destinations(document: &Document) -> Vec<String> {
         .filter_map(|id| match &document.node(id).unwrap().kind {
             EventKind::Start(Tag::Link(_)) => Some(
                 document
+                    .resolve()
                     .destination(id)
                     .map_or("unbound", |(to, _)| to)
                     .to_owned(),
@@ -131,7 +133,7 @@ fn a_paragraph_takes_the_parsed_phrasing_of_its_new_content() {
     let paragraph = document.children(document.root()).next().unwrap();
     let old: Vec<_> = document.children(paragraph).collect();
     document
-        .parse_children(paragraph, "Visit www.google.com for more details.")
+        .replace_children(paragraph, "Visit www.google.com for more details.")
         .unwrap();
     let link = document.children(paragraph).nth(1).unwrap();
     assert_eq!(destinations(&document), ["https://www.google.com"]);
@@ -167,7 +169,7 @@ fn every_container_that_holds_phrasing_reads_a_paragraphs_content() {
         let mut document = parse(source);
         let parent = find(&document, container);
         document
-            .parse_children(parent, "  x _y_ `z` <b>h</b> \\* &amp;  ")
+            .replace_children(parent, "  x _y_ `z` <b>h</b> \\* &amp;  ")
             .unwrap();
         // Link text is read as written in a link, where whitespace at its edges stays.
         let link = matches!(
@@ -175,7 +177,7 @@ fn every_container_that_holds_phrasing_reads_a_paragraphs_content() {
             EventKind::Start(Tag::Link { .. })
         );
         assert_eq!(
-            document.text_content(parent),
+            document.resolve().text_content(parent),
             if link {
                 "  x y z <b>h</b> * &  "
             } else {
@@ -191,8 +193,8 @@ fn every_container_that_holds_phrasing_reads_a_paragraphs_content() {
     let image = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Image { .. }))
     });
-    document.parse_children(image, "x &amp; y").unwrap();
-    assert_eq!(document.text_content(image), "x & y");
+    document.replace_children(image, "x &amp; y").unwrap();
+    assert_eq!(document.resolve().text_content(image), "x & y");
     reads_back(document);
 }
 
@@ -220,7 +222,7 @@ fn a_container_that_holds_phrasing_rejects_block_syntax_and_is_left_unchanged() 
         let before = kinds(&document, document.root());
         assert!(
             matches!(
-                document.parse_children(paragraph, fragment),
+                document.replace_children(paragraph, fragment),
                 Err(StreamError::InvalidNesting)
             ),
             "{:?}",
@@ -238,12 +240,12 @@ fn a_fragment_of_nothing_empties_the_parent() {
         let link = find(&document, |kind| {
             matches!(kind, EventKind::Start(Tag::Link { .. }))
         });
-        document.parse_children(link, fragment).unwrap();
+        document.replace_children(link, fragment).unwrap();
         assert_eq!(document.children(link).count(), 0);
         let quote = find(&document, |kind| {
             matches!(kind, EventKind::Start(Tag::BlockQuote))
         });
-        document.parse_children(quote, fragment).unwrap();
+        document.replace_children(quote, fragment).unwrap();
         assert_eq!(document.children(quote).count(), 0);
         reads_back(document);
     }
@@ -262,7 +264,7 @@ fn every_container_that_holds_blocks_reads_blocks() {
     for container in containers {
         let mut document = parse(source);
         let parent = find(&document, container);
-        document.parse_children(parent, fragment).unwrap();
+        document.replace_children(parent, fragment).unwrap();
         let blocks: Vec<_> = document
             .children(parent)
             .map(|id| document.node(id).unwrap().kind.clone())
@@ -295,19 +297,19 @@ fn lists_tables_and_their_parts_and_leaves_are_rejected() {
     for container in containers {
         let parent = find(&document, container);
         assert!(matches!(
-            document.parse_children(parent, "- x"),
+            document.replace_children(parent, "- x"),
             Err(StreamError::InvalidNesting)
         ));
     }
     let text = find(&document, |kind| matches!(kind, EventKind::Text(_)));
     assert!(matches!(
-        document.parse_children(text, "x"),
+        document.replace_children(text, "x"),
         Err(StreamError::Unbalanced)
     ));
     let foreign = parse("a\n\nb\n\nc\n\nd\n\ne\n\nf\n\ng\n\nh\n");
     let missing = foreign.descendants(foreign.root()).last().unwrap();
     assert!(matches!(
-        document.parse_children(missing, "x"),
+        document.replace_children(missing, "x"),
         Err(StreamError::InvalidRange)
     ));
     assert_eq!(kinds(&document, document.root()), before);
@@ -318,7 +320,7 @@ fn references_and_footnote_calls_resolve_against_the_documents_definitions() {
     let mut document = parse("Old.\n\n[r]: /u \"t\"\n\n[^n]: Note.\n");
     let paragraph = document.children(document.root()).next().unwrap();
     document
-        .parse_children(
+        .replace_children(
             paragraph,
             "[x][R], [r][], [r], [y][missing], [^n] and [^missing].",
         )
@@ -345,8 +347,8 @@ fn references_and_footnote_calls_resolve_against_the_documents_definitions() {
 fn a_fragment_without_definitions_or_references_needs_no_definitions() {
     let mut document = parse("Old.\n\n[r]: /u\n");
     let paragraph = document.children(document.root()).next().unwrap();
-    document.parse_children(paragraph, "r] x").unwrap();
-    assert_eq!(document.text_content(paragraph), "r] x");
+    document.replace_children(paragraph, "r] x").unwrap();
+    assert_eq!(document.resolve().text_content(paragraph), "r] x");
 }
 
 #[test]
@@ -359,7 +361,7 @@ fn a_footnote_call_inside_a_link_stays_text_as_the_parser_leaves_it() {
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link { .. }))
     });
-    document.parse_children(link, "[^n] d").unwrap();
+    document.replace_children(link, "[^n] d").unwrap();
     assert_eq!(footnote_references(&document), 0);
     reads_back(document);
     // Deeper in a link, the parent alone decides how the fragment is read, so that the edit climbs
@@ -369,7 +371,7 @@ fn a_footnote_call_inside_a_link_stays_text_as_the_parser_leaves_it() {
     let emphasis = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Emphasis))
     });
-    document.parse_children(emphasis, "c [^n]").unwrap();
+    document.replace_children(emphasis, "c [^n]").unwrap();
     assert_eq!(footnote_references(&document), 1);
     assert!(support::round_trip::assert_refused_and_rendered(&document)
         .starts_with("<p><a href=\"/u\">a <em>c [^n]</em></a></p>"));
@@ -385,7 +387,7 @@ fn a_fragment_deeper_in_a_cell_is_read_as_a_paragraphs() {
     let emphasis = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Emphasis))
     });
-    document.parse_children(emphasis, "`a\\|b`").unwrap();
+    document.replace_children(emphasis, "`a\\|b`").unwrap();
     let code = document.children(emphasis).next().unwrap();
     assert!(matches!(
         &document.node(code).unwrap().kind,
@@ -398,7 +400,7 @@ fn a_fragment_deeper_in_a_cell_is_read_as_a_paragraphs() {
     let cell = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::TableCell))
     });
-    document.parse_children(cell, "`a\\|b`").unwrap();
+    document.replace_children(cell, "`a\\|b`").unwrap();
     let code = document.children(cell).next().unwrap();
     assert!(matches!(
         &document.node(code).unwrap().kind,
@@ -409,7 +411,7 @@ fn a_fragment_deeper_in_a_cell_is_read_as_a_paragraphs() {
     let image = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Image { .. }))
     });
-    document.parse_children(image, "b [^n]").unwrap();
+    document.replace_children(image, "b [^n]").unwrap();
     assert_eq!(footnote_references(&document), 1);
 }
 
@@ -423,7 +425,7 @@ fn a_block_fragments_definitions_bind_for_the_rest_of_the_document() {
     });
     // `[y][s]` was text, and stays text: being a name, it does not become a reference by an edit.
     document
-        .parse_children(
+        .replace_children(
             quote,
             "[a][r] [b][s] [c][old] [^n]\n\n[s]: /own-s\n[old]: /new-old\n",
         )
@@ -477,7 +479,7 @@ fn a_fragment_can_define_a_label_again_and_the_first_binds() {
     let quote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
-    document.parse_children(quote, "[old]: /again\n").unwrap();
+    document.replace_children(quote, "[old]: /again\n").unwrap();
     document.detach(quote).unwrap();
     let inner = document
         .append_child(quote, EventKind::Start(Tag::BlockQuote))
@@ -494,7 +496,7 @@ fn an_existing_reference_binds_to_the_definition_that_replaces_its_own() {
     let quote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
-    document.parse_children(quote, "[r]: /b").unwrap();
+    document.replace_children(quote, "[r]: /b").unwrap();
     assert_eq!(destinations(&document), ["/b"]);
     assert_eq!(reads_back(document), "[x][r]\n\n> [r]: /b\n");
 }
@@ -506,7 +508,7 @@ fn frontmatter_is_never_read_and_the_documents_own_is_kept() {
     let mut document = Document::parse("---\nk: v\n---\n\nOld.\n".to_owned(), &options).unwrap();
     let root = document.root();
     document
-        .parse_children(root, "---\ntitle: x\n---\n")
+        .replace_children(root, "---\ntitle: x\n---\n")
         .unwrap();
     assert_eq!(document.frontmatter(), Some("k: v\n"));
     let blocks: Vec<_> = document
@@ -529,9 +531,9 @@ fn an_item_and_its_paragraphs_follow_the_lists_tightness() {
     let item = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Item { .. }))
     });
-    document.parse_children(item, "c").unwrap();
+    document.replace_children(item, "c").unwrap();
     assert_eq!(rendered(&document), "<ul>\n<li>c</li>\n<li>b</li>\n</ul>\n");
-    document.parse_children(item, "c\n\n```\nd\n```").unwrap();
+    document.replace_children(item, "c\n\n```\nd\n```").unwrap();
     // The item now ends in a code block, so its closing tag is on a line of its own.
     assert_eq!(
         rendered(&document),
@@ -547,7 +549,7 @@ fn an_inline_root_becomes_a_root_of_blocks() {
     document
         .append_child(root, EventKind::Text(Text::Literal("inline")))
         .unwrap();
-    document.parse_children(root, "# h\n\np").unwrap();
+    document.replace_children(root, "# h\n\np").unwrap();
     let markdown = to_markdown(&document).unwrap();
     assert_eq!(markdown, "# h\n\np\n");
     let reparsed = Document::parse(markdown.as_str(), &gfm()).unwrap();
@@ -561,7 +563,7 @@ fn values_are_owned_and_line_endings_stored_as_line_feeds() {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
     let fragment = String::from("a\r\nb [c](/d)\r\n\r\n    code\r\n");
-    document.parse_children(quote, &fragment).unwrap();
+    document.replace_children(quote, &fragment).unwrap();
     drop(fragment);
     assert_eq!(document.source(), "> Old.\n");
     assert_eq!(
@@ -579,18 +581,18 @@ fn a_table_cell_rejects_a_line_ending_and_is_left_unchanged() {
         });
         assert!(
             matches!(
-                document.parse_children(cell, fragment),
+                document.replace_children(cell, fragment),
                 Err(StreamError::InvalidNesting)
             ),
             "{:?}",
             fragment
         );
-        assert_eq!(document.text_content(cell), "b");
+        assert_eq!(document.resolve().text_content(cell), "b");
     }
     // Other phrasing parents take one.
     let mut document = parse("c\n");
     let paragraph = document.children(document.root()).next().unwrap();
-    document.parse_children(paragraph, "a\nb").unwrap();
+    document.replace_children(paragraph, "a\nb").unwrap();
     reads_back(document);
 }
 
@@ -600,13 +602,13 @@ fn labels_resolve_exactly_as_the_parser_reads_them() {
     let mut document = parse("Old.\n\n> Quote.\n\n[a\\]b]: /escaped\n\n[a b]: /quoted\n");
     let paragraph = document.children(document.root()).next().unwrap();
     document
-        .parse_children(paragraph, "[a\\]b] and [x][A\\]B]")
+        .replace_children(paragraph, "[a\\]b] and [x][A\\]B]")
         .unwrap();
     assert_eq!(destinations(&document), ["/escaped", "/escaped"]);
     let quote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
-    document.parse_children(quote, "> [x][a\n> b]").unwrap();
+    document.replace_children(quote, "> [x][a\n> b]").unwrap();
     assert_eq!(destinations(&document), ["/escaped", "/escaped", "/quoted"]);
     reads_back(document);
 }
@@ -618,10 +620,10 @@ fn a_fragments_own_footnote_definition_binds_its_calls() {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
     document
-        .parse_children(quote, "Call.[^n] [^m]\n\n[^n]: Own.\n")
+        .replace_children(quote, "Call.[^n] [^m]\n\n[^n]: Own.\n")
         .unwrap();
-    let own = document.footnote_definition("N").unwrap();
-    assert_eq!(document.text_content(own), "Own.");
+    let own = document.resolve().footnote_definition("N").unwrap();
+    assert_eq!(document.resolve().text_content(own), "Own.");
     assert_eq!(footnote_references(&document), 2);
     reads_back(document);
 }
@@ -634,10 +636,10 @@ fn parsing_into_the_container_of_the_first_definition_binds_the_next_outside_it(
     let quote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
-    document.parse_children(quote, "[a]").unwrap();
+    document.replace_children(quote, "[a]").unwrap();
     assert_eq!(destinations(&document), ["/second"]);
     let paragraph = document.children(document.root()).nth(2).unwrap();
-    document.parse_children(paragraph, "[a]").unwrap();
+    document.replace_children(paragraph, "[a]").unwrap();
     assert_eq!(destinations(&document), ["/second", "/second"]);
     reads_back(document);
 }
@@ -650,21 +652,21 @@ fn parsing_children_adds_and_removes_definitions() {
     let quote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
-    let old = document.definition("b").unwrap();
+    let old = document.resolve().definition("b").unwrap();
     document
-        .parse_children(quote, "[c]: /c\n\n[^n]: Note.\n")
+        .replace_children(quote, "[c]: /c\n\n[^n]: Note.\n")
         .unwrap();
-    assert_eq!(document.definition("b"), None);
-    let c = document.definition("c").unwrap();
+    assert_eq!(document.resolve().definition("b"), None);
+    let c = document.resolve().definition("c").unwrap();
     assert_eq!(document.node(c).unwrap().parent(), Some(quote));
-    assert!(document.footnote_definition("N").is_some());
+    assert!(document.resolve().footnote_definition("N").is_some());
     // `[x][b]` is a name that nothing binds now, and `[x][c]` was read as text.
     assert_eq!(destinations(&document), ["unbound"]);
     // A detached parent's fragment is not indexed.
     document.detach(quote).unwrap();
-    document.parse_children(quote, "[d]: /d\n").unwrap();
-    assert_eq!(document.definition("d"), None);
-    assert_eq!(document.definition("c"), None);
+    document.replace_children(quote, "[d]: /d\n").unwrap();
+    assert_eq!(document.resolve().definition("d"), None);
+    assert_eq!(document.resolve().definition("c"), None);
     // The old definition is detached, as `extract_children` leaves it.
     assert_eq!(document.node(old).unwrap().parent(), None);
 }
@@ -678,7 +680,7 @@ fn an_item_whose_blocks_are_parsed_keeps_its_spread() {
         let item = find(&document, |kind| {
             matches!(kind, EventKind::Start(Tag::Item { .. }))
         });
-        document.parse_children(item, fragment).unwrap();
+        document.replace_children(item, fragment).unwrap();
         assert!(
             matches!(
                 document.node(item).unwrap().kind,
@@ -700,17 +702,17 @@ fn a_detached_parent_resolves_against_the_trees_definitions() {
     let paragraph = document.children(quote).next().unwrap();
     document.detach(quote).unwrap();
     // A detached tree binds only its own references, so `[s]` stays text.
-    document.parse_children(paragraph, "[r] [s]").unwrap();
+    document.replace_children(paragraph, "[r] [s]").unwrap();
     let link = document.children(paragraph).next().unwrap();
     assert!(matches!(
         &document.node(link).unwrap().kind,
         EventKind::Start(Tag::Link(Target::Reference(_)))
     ));
-    assert_eq!(document.destination(link), Some(("/u", None)));
-    assert_eq!(document.text_content(paragraph), "r [s]");
+    assert_eq!(document.resolve().destination(link), Some(("/u", None)));
+    assert_eq!(document.resolve().text_content(paragraph), "r [s]");
     // Parsing into the quote, its definition no longer binds.
-    document.parse_children(quote, "[r] [s]").unwrap();
-    assert_eq!(document.text_content(quote), "[r] [s]");
+    document.replace_children(quote, "[r] [s]").unwrap();
+    assert_eq!(document.resolve().text_content(quote), "[r] [s]");
 }
 
 /// Parsing into every paragraph of a document takes time linear in the document, given one
@@ -905,7 +907,7 @@ fn assert_splices(
 ) {
     let mut document = parse(source);
     let id = find(&document, parent);
-    document.parse_children(id, fragment).unwrap();
+    document.replace_children(id, fragment).unwrap();
     let written = parse(&source.replacen("PLACEHOLDER", spliced, 1));
     assert_eq!(canonical(&document), canonical(&written), "{fragment:?}");
     assert_eq!(rendered(&document), rendered(&written), "{fragment:?}");
@@ -955,7 +957,7 @@ fn a_fragment_read_in_an_item_adds_no_separator_the_parser_would_not() {
     }
     let mut document = parse("- PLACEHOLDER\n");
     let id = find(&document, item);
-    document.parse_children(id, "a\n\nb\n").unwrap();
+    document.replace_children(id, "a\n\nb\n").unwrap();
     assert_eq!(
         kinds(&document, id)
             .iter()
@@ -989,7 +991,7 @@ fn a_link_rejects_a_fragment_that_holds_a_link() {
         let id = find(&document, link);
         assert!(
             matches!(
-                document.parse_children(id, fragment),
+                document.replace_children(id, fragment),
                 Err(StreamError::InvalidNesting)
             ),
             "{:?}",
@@ -999,7 +1001,7 @@ fn a_link_rejects_a_fragment_that_holds_a_link() {
         let mut document = parse(source);
         let id = find(&document, emphasis);
         assert!(
-            document.parse_children(id, fragment).is_ok(),
+            document.replace_children(id, fragment).is_ok(),
             "{:?}",
             fragment
         );
@@ -1040,7 +1042,7 @@ fn a_cell_reads_a_fragment_as_written_in_a_cell() {
         let id = find(&document, cell);
         assert!(
             matches!(
-                document.parse_children(id, fragment),
+                document.replace_children(id, fragment),
                 Err(StreamError::InvalidNesting)
             ),
             "{:?}",
@@ -1049,15 +1051,15 @@ fn a_cell_reads_a_fragment_as_written_in_a_cell() {
     }
     let mut document = parse(source);
     let id = find(&document, cell);
-    document.parse_children(id, "a\\|b").unwrap();
-    assert_eq!(document.text_content(id), "a|b");
+    document.replace_children(id, "a\\|b").unwrap();
+    assert_eq!(document.resolve().text_content(id), "a|b");
     // Phrasing inside a cell reads as in the cell too.
     let mut document = parse("| *x* |\n| - |\n");
     let emphasis = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Emphasis))
     });
-    document.parse_children(emphasis, "a\\|b").unwrap();
-    assert_eq!(document.text_content(emphasis), "a|b");
+    document.replace_children(emphasis, "a\\|b").unwrap();
+    assert_eq!(document.resolve().text_content(emphasis), "a|b");
     reads_back(document);
 }
 

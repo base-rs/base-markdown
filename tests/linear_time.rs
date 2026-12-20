@@ -559,7 +559,7 @@ fn rendering_filtered_html_and_repeated_calls_is_linear() {
         let document = parse(&source);
         timed(|| {
             black_box(to_html(&source));
-            black_box(document.headings(&HeadingOptions::default()));
+            black_box(document.resolve().headings(&HeadingOptions::default()));
         })
     });
 }

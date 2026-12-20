@@ -15,6 +15,7 @@ use pretty_assertions::assert_eq;
 use support::corpus::Random;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
+use support::fixture::ReplaceChildren;
 use support::fixture::{Emphasis, List, ListItem, Node, Paragraph, Root, Text};
 use support::linear::{assert_linear, timed};
 
@@ -753,7 +754,7 @@ fn empty_task_then(paragraphs: &[&str], checked: bool) -> Document<String> {
         let paragraph = document
             .append_child(item, EventKind::Start(Tag::Paragraph))
             .unwrap();
-        document.parse_children(paragraph, phrasing).unwrap();
+        document.replace_children(paragraph, phrasing).unwrap();
     }
     document
 }
@@ -918,7 +919,7 @@ fn task_edit(document: &mut Document<String>, random: &mut Random) {
         }
         7 => document.extract_children(id).map(|_| ()),
         _ => document
-            .parse_children(id, fragments[random.below(fragments.len())])
+            .replace_children(id, fragments[random.below(fragments.len())])
             .map(|_| ()),
     };
 }

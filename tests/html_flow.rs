@@ -1857,6 +1857,7 @@ impl Runs {
         // document's down, as a list item renders only in its list, without whitespace.
         let html = |document: &Document<&str>, ids: &[NodeId]| {
             let mut html = String::new();
+            let resolution = document.resolve();
             for &id in ids {
                 let ancestors: Vec<NodeId> =
                     core::iter::successors(document.node(id).unwrap().parent(), |&id| {
@@ -1866,18 +1867,18 @@ impl Runs {
                 let starts = ancestors
                     .iter()
                     .rev()
-                    .map(|&id| document.subtree_events(id).next().unwrap());
+                    .map(|&id| resolution.subtree_events(id).next().unwrap());
                 let ends = ancestors
                     .iter()
-                    .map(|&id| document.subtree_events(id).last().unwrap());
-                let events = starts.chain(document.subtree_events(id)).chain(ends);
+                    .map(|&id| resolution.subtree_events(id).last().unwrap());
+                let events = starts.chain(resolution.subtree_events(id)).chain(ends);
                 let mut one = String::new();
                 match base_markdown::render_events(document.source(), events, options, &mut one) {
                     Ok(()) => html.push_str(&one),
                     // A footnote call renders only with its definition, so a block that holds
                     // one is compared by its events, which come from the same source.
                     Err(_) => {
-                        for event in document.subtree_events(id) {
+                        for event in document.resolve().subtree_events(id) {
                             html.push_str(&format!("{:?} ", event.unwrap().kind));
                         }
                     }

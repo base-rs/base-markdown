@@ -4,6 +4,7 @@
 //! The clauses of `context/normalize-serialize.md`, the `base_markdown::contract` module, one or more tests each, named `clause_<section>_<clause>_…`. The known gaps of section 8 have ignored repros, named after their issue, with the issue in the reason.
 
 mod support;
+use support::fixture::ReplaceChildren;
 // The sweep sizes, compiled only into the tests that size sweeps, which `cargo bake test:fuzz` finds
 // by it and runs at their full size.
 #[path = "support/sweep.rs"]
@@ -218,6 +219,7 @@ fn clause_1_1_detached_trees_render_write_and_attach_again() {
     assert!(document.node(second).unwrap().parent().is_none());
     let mut fragment = String::new();
     document
+        .resolve()
         .render_node(second, &CompileOptions::default(), &mut fragment)
         .unwrap();
     assert_eq!(fragment, "<p><em>b</em></p>");
@@ -241,14 +243,14 @@ fn clause_1_1_detached_trees_bind_their_own_definitions() {
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    assert_eq!(document.destination(link).unwrap().0, "/inner");
+    assert_eq!(document.resolve().destination(link).unwrap().0, "/inner");
     document.detach(quote).unwrap();
-    assert_eq!(document.destination(link).unwrap().0, "/inner");
+    assert_eq!(document.resolve().destination(link).unwrap().0, "/inner");
     let outer = parse("[a]\n\n[a]: /outer\n");
     let link = find(&outer, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    assert_eq!(outer.destination(link).unwrap().0, "/outer");
+    assert_eq!(outer.resolve().destination(link).unwrap().0, "/outer");
 }
 
 #[test]
@@ -1111,7 +1113,7 @@ fn clause_1_4_values_are_source_ranges_with_lf_line_endings() {
     let source = "```\r\na\r\n```\r\n\r\nb\r\nc\r\n";
     let mut document = parse(source);
     let text_id = find(&document, |kind| matches!(kind, EventKind::Text(_)));
-    let value = format!("{}!", document.text_content(text_id));
+    let value = format!("{}!", document.resolve().text_content(text_id));
     document.set_text(text_id, value).unwrap();
     assert_eq!(document.source(), source, "the source stays immutable");
     let output = to_markdown(&document).unwrap();
@@ -1327,12 +1329,12 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
     // A fragment is read into the heading as a paragraph's phrasing, its breaks with it.
     for (parent, fragment) in [(heading, "a\nb"), (emphasis, "a\\\nb")] {
         let mut edited = document.clone();
-        edited.parse_children(parent, fragment).unwrap();
+        edited.replace_children(parent, fragment).unwrap();
         round_trip::assert_refused_and_rendered(&edited);
     }
     let mut document = document;
-    document.parse_children(setext, "a\\\nb").unwrap();
-    document.parse_children(heading, "a *b*").unwrap();
+    document.replace_children(setext, "a\\\nb").unwrap();
+    document.replace_children(heading, "a *b*").unwrap();
     document
         .set_parse_options(ParseOptions::commonmark())
         .unwrap();
@@ -1412,7 +1414,7 @@ fn clause_2_1_references_store_names_and_follow_edits() {
     document
         .set_kind(definition_id, definition("a", "/2"))
         .unwrap();
-    assert_eq!(document.destination(link).unwrap().0, "/2");
+    assert_eq!(document.resolve().destination(link).unwrap().0, "/2");
     assert_eq!(html(&document), "<p><a href=\"/2\">a</a></p>\n");
 }
 
@@ -1422,7 +1424,7 @@ fn clause_2_2_the_first_definition_binds() {
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    assert_eq!(document.destination(link).unwrap().0, "/1");
+    assert_eq!(document.resolve().destination(link).unwrap().0, "/1");
 }
 
 #[test]
@@ -1707,7 +1709,7 @@ fn random_edit(document: &mut Document<&str>, random: &mut Random) {
         3 => document.set_kind(id, text("b")),
         4 => document.extract_children(id).map(|_| ()),
         _ => document
-            .parse_children(id, fragments[random.below(fragments.len())])
+            .replace_children(id, fragments[random.below(fragments.len())])
             .map(|_| ()),
     };
 }
@@ -2474,6 +2476,7 @@ fn clause_3_3_a_link_image_or_cell_written_alone_escapes_its_content() {
     let content = |document: &Document<&str>, id: NodeId| {
         let mut output = String::new();
         document
+            .resolve()
             .render_node(id, &CompileOptions::default(), &mut output)
             .unwrap();
         let output = output.trim_end();
@@ -2609,6 +2612,7 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
         let paragraph = find(&read, is_paragraph);
         let mut node = String::new();
         document
+            .resolve()
             .render_node(id, &CompileOptions::default(), &mut node)
             .unwrap();
         assert_eq!(
@@ -3050,7 +3054,7 @@ fn parsed_into(context: &'static str, fragment: &str) -> (Document<&'static str>
         .into_iter()
         .find(|&item| is_paragraph(&document.node(first(&document, item)).unwrap().kind))
         .unwrap();
-    document.parse_children(item, fragment).unwrap();
+    document.replace_children(item, fragment).unwrap();
     (document, item)
 }
 
@@ -3293,7 +3297,7 @@ fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
         for options in [blank_line_html_blocks(), ParseOptions::default()] {
             let mut document = Document::parse("- p\n- q\n", &options).unwrap();
             let item = find(&document, is_item);
-            document.parse_children(item, fragment).unwrap();
+            document.replace_children(item, fragment).unwrap();
             let mut normalized = document.clone();
             normalized.normalize();
             let loose = html(&with_lists_of(&document, &normalized));
@@ -3557,6 +3561,7 @@ fn clause_5_4_trees_that_break_an_ancestor_rule_render() {
         .unwrap();
     let mut alone = String::new();
     document
+        .resolve()
         .render_node(emphasis, &CompileOptions::default(), &mut alone)
         .unwrap();
     assert!(
@@ -3628,6 +3633,7 @@ fn clause_5_4_render_node_renders_a_fragment_with_the_documents_bindings() {
     let document = parse("[a]\n\n[a]: /u\n");
     let mut output = String::new();
     document
+        .resolve()
         .render_node(
             first(&document, document.root()),
             &CompileOptions::default(),
@@ -3674,7 +3680,7 @@ fn clause_6_1_failed_edits_change_nothing() {
         document.detach(root)
     });
     assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.parse_children(paragraph_id, "# x")
+        document.replace_children(paragraph_id, "# x")
     });
     assert_rejected(&mut document, StreamError::InvalidValue, |document| {
         document.insert_from(
@@ -3726,7 +3732,7 @@ fn clause_6_2_error_kinds() {
         |document, id, _| document.extract_children(id).map(|_| ()),
         |document, id, _| document.set_text(id, "x"),
         |document, id, _| document.set_syntax(id, None),
-        |document, id, _| document.parse_children(id, "x").map(|_| ()),
+        |document, id, _| document.replace_children(id, "x").map(|_| ()),
         |document, id, source| {
             document
                 .insert_from(
@@ -3824,7 +3830,7 @@ fn clause_6_2_error_kinds() {
         document.attach(text_id, loose, None)
     });
     assert_rejected(&mut document, StreamError::Unbalanced, |document| {
-        document.parse_children(text_id, "x")
+        document.replace_children(text_id, "x")
     });
     assert_rejected(&mut document, StreamError::Unbalanced, |document| {
         document.append_child(paragraph_id, EventKind::End(TagKind::Paragraph))
@@ -3851,7 +3857,7 @@ fn clause_6_2_error_kinds() {
         document.set_kind(paragraph_id, EventKind::Start(Tag::Heading(1)))
     });
     assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.parse_children(paragraph_id, "# x")
+        document.replace_children(paragraph_id, "# x")
     });
 
     // InvalidValue: an invalid value. A copy, and a move of a binding, are accepted.
@@ -3906,7 +3912,7 @@ fn clause_6_3_same_document_moves_keep_names() {
         document.node(link).unwrap().kind,
         EventKind::Start(Tag::Link(Target::Reference(_)))
     ));
-    assert_eq!(document.destination(link).unwrap().0, "/1");
+    assert_eq!(document.resolve().destination(link).unwrap().0, "/1");
 }
 
 // 7. Costs.

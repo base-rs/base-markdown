@@ -135,6 +135,7 @@ fn describe<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> String {
             match target.destination() {
                 Some((destination, _)) => destination.resolve(document.source()).unwrap(),
                 None => document
+                    .resolve()
                     .destination(id)
                     .map_or("", |(destination, _)| destination),
             },
@@ -487,7 +488,7 @@ fn unwraps_links_in_links_that_are_not_autolinks() {
     let outer = document.children(paragraph).next().unwrap();
     let inner = document.children(outer).next().unwrap();
     let text_id = document.children(inner).next().unwrap();
-    let value = format!("{}x", document.text_content(text_id));
+    let value = format!("{}x", document.resolve().text_content(text_id));
     document.set_text(text_id, value).unwrap();
     assert!(!document.is_normalized());
     document.normalize();
@@ -647,7 +648,7 @@ fn joined_span_keeps_the_nonempty_span() {
         document.normalize();
         let paragraph = document.children(document.root()).next().unwrap();
         let joined = document.children(paragraph).next().unwrap();
-        assert_eq!(document.text_content(paragraph), "xy");
+        assert_eq!(document.resolve().text_content(paragraph), "xy");
         document.node(joined).unwrap().span.clone()
     };
     assert_eq!(spans(0..0, 1..3), 1..3);
@@ -860,6 +861,7 @@ fn refreshes_the_item_it_changes() {
     assert_eq!(rendered(&document), expected);
     let mut item_html = String::new();
     document
+        .resolve()
         .render_node(item, &CompileOptions::default(), &mut item_html)
         .unwrap();
     assert_eq!(item_html, "<li>a</li>");
@@ -6183,7 +6185,7 @@ fn a_table_that_ends_an_item_gets_its_separator_when_its_list_changes() {
                 matches!(
                     document.node(id).unwrap().kind,
                     EventKind::Start(Tag::Item { .. })
-                ) && document.text_content(id) == "x"
+                ) && document.resolve().text_content(id) == "x"
             })
             .unwrap();
         document.detach(x).unwrap();
@@ -6425,7 +6427,7 @@ fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
     let item = document.children(list).next().unwrap();
     let b = document
         .children(item)
-        .filter(|&id| document.text_content(id) == "b")
+        .filter(|&id| document.resolve().text_content(id) == "b")
         .last()
         .unwrap();
     document.detach(b).unwrap();

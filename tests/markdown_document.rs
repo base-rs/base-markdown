@@ -149,7 +149,7 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
         document
             .append_child(link, EventKind::Text(Text::Literal("label")))
             .unwrap();
-        assert_eq!(document.destination(link), None);
+        assert_eq!(document.resolve().destination(link), None);
         assert!(!document.is_normalized());
         // The line ending the parser puts after a paragraph.
         document
@@ -171,7 +171,7 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
                 },
             )
             .unwrap();
-        assert_eq!(document.destination(link), Some((target, None)));
+        assert_eq!(document.resolve().destination(link), Some((target, None)));
         assert!(document.is_normalized());
         let serialized = to_markdown(&document).unwrap();
         assert_eq!(serialized, format!("[label][ref]\n\n[ref]: {}\n", target));

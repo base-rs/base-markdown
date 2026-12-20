@@ -261,7 +261,7 @@ fn parses_inline_code_info_and_removes_its_prefix() {
         assert_eq!(value.resolve(source).unwrap(), "code");
         assert_eq!(language.resolve(source).unwrap(), "rust");
         assert_eq!(
-            tree.text_content(paragraph),
+            tree.resolve().text_content(paragraph),
             format!("{expected_prefix}code")
         );
     }

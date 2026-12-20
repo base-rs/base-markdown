@@ -56,8 +56,8 @@ fn set_text_replaces_source_backed_constant_and_owned_values() {
         )
         .unwrap();
     for (id, original) in [(parsed, "source"), (literal, "literal"), (owned, "owned")] {
-        assert_eq!(document.text_content(id), original);
-        let value = format!("{}!?", document.text_content(id));
+        assert_eq!(document.resolve().text_content(id), original);
+        let value = format!("{}!?", document.resolve().text_content(id));
         document.set_text(id, value).unwrap();
     }
     assert_eq!(document.source(), source);
@@ -92,27 +92,27 @@ fn node_ids_remain_stable_when_subtrees_are_reordered_detached_and_reattached() 
     );
     document.attach(first, b, Some(c)).unwrap();
     assert_eq!(document.children(first).collect::<Vec<_>>(), [a, b, c]);
-    assert_eq!(document.text_content(first), "abc");
+    assert_eq!(document.resolve().text_content(first), "abc");
     document.attach(first, b, Some(a)).unwrap();
     document.attach(first, b, Some(b)).unwrap();
     document.attach(first, b, None).unwrap();
     assert_eq!(document.children(first).collect::<Vec<_>>(), [a, c, b]);
     document.detach(a).unwrap();
     document.detach(a).unwrap();
-    assert_eq!(document.text_content(a), "a");
+    assert_eq!(document.resolve().text_content(a), "a");
     assert_eq!(document.node(a).unwrap().parent(), None);
     let extracted = document.extract_children(first).unwrap();
     assert_eq!(extracted, [c, b]);
     for id in extracted {
         document.attach(nested, id, None).unwrap();
     }
-    assert_eq!(document.text_content(second), "cb");
+    assert_eq!(document.resolve().text_content(second), "cb");
     document.attach(root, second, Some(first)).unwrap();
     assert_eq!(
         document.descendants(root).collect::<Vec<_>>(),
         [root, second, nested, c, b, first]
     );
-    assert_eq!(document.subtree_events(second).count(), 6);
+    assert_eq!(document.resolve().subtree_events(second).count(), 6);
     let clone = document.clone();
     assert_eq!(html(&clone), html(&document));
 }
@@ -172,7 +172,7 @@ fn rejected_structural_edits_preserve_the_tree() {
     assert!(document.node(foreign).is_none());
     assert_eq!(document.children(foreign).count(), 0);
     assert_eq!(document.descendants(foreign).count(), 0);
-    assert_eq!(document.subtree_events(foreign).count(), 0);
+    assert_eq!(document.resolve().subtree_events(foreign).count(), 0);
     assert!(document.syntax(foreign).is_none());
     assert!(document.detach(foreign).is_err());
     assert!(document.attach(root, foreign, None).is_err());
@@ -180,6 +180,7 @@ fn rejected_structural_edits_preserve_the_tree() {
     assert!(document.extract_children(foreign).is_err());
     assert!(document.set_syntax(foreign, None).is_err());
     assert!(document
+        .resolve()
         .render_node(foreign, &CompileOptions::default(), &mut String::new())
         .is_err());
     assert!(document
@@ -481,7 +482,7 @@ fn section_replacement_copies_values_without_retaining_another_source_buffer() {
             .replace_heading_section(root, 0, &replacement, replace_heading, remove_subsections)
             .unwrap());
         drop(replacement);
-        assert_eq!(document.text_content(root), expected);
+        assert_eq!(document.resolve().text_content(root), expected);
         assert!(!document
             .replace_heading_section(root, 999, &empty(), true, true)
             .unwrap());
@@ -498,7 +499,7 @@ fn section_replacement_copies_values_without_retaining_another_source_buffer() {
     assert!(document
         .replace_heading_section(root, 0, &empty(), false, true)
         .unwrap());
-    assert_eq!(document.text_content(root), "Last");
+    assert_eq!(document.resolve().text_content(root), "Last");
     let mut replacement = Document::parse(
         "## New\n\n[link][Ref]\n\n[Ref]: /u\n\n```rust meta\nx\n```",
         &ParseOptions::default(),
@@ -534,7 +535,7 @@ fn heading_anchors_follow_the_shared_html_writer_after_edits() {
         &ParseOptions::default(),
     )
     .unwrap();
-    let headings = document.headings(&HeadingOptions::default());
+    let headings = document.resolve().headings(&HeadingOptions::default());
     assert_eq!(
         headings
             .iter()
@@ -549,12 +550,13 @@ fn heading_anchors_follow_the_shared_html_writer_after_edits() {
             "a<br>b"
         ]
     );
-    let filtered = document.headings(&HeadingOptions {
+    let filtered = document.resolve().headings(&HeadingOptions {
         minimum_level: 2,
         maximum_level: 3,
     });
     assert_eq!(filtered[0].anchor, "same-2");
     assert!(document
+        .resolve()
         .headings(&HeadingOptions {
             minimum_level: 5,
             maximum_level: 2
@@ -574,10 +576,10 @@ fn heading_anchors_follow_the_shared_html_writer_after_edits() {
     }
     let heading = filtered[0].node;
     let text = document.children(heading).next().unwrap();
-    let value = format!("{} edited", document.text_content(text));
+    let value = format!("{} edited", document.resolve().text_content(text));
     document.set_text(text, value).unwrap();
     assert_eq!(
-        document.headings(&HeadingOptions::default())[1].anchor,
+        document.resolve().headings(&HeadingOptions::default())[1].anchor,
         "same-edited"
     );
 }
@@ -590,6 +592,7 @@ fn heading_anchors_reserve_authored_and_generated_suffixes() {
     let source = titles.map(|title| format!("# {title}\n\n")).concat();
     let document = Document::parse(&source, &ParseOptions::default()).unwrap();
     let anchors: Vec<_> = document
+        .resolve()
         .headings(&HeadingOptions::default())
         .into_iter()
         .map(|heading| heading.anchor)
@@ -649,6 +652,7 @@ fn structural_edits_refresh_list_tightness_and_item_endings() {
     document.detach(paragraph).unwrap();
     let mut output = String::new();
     document
+        .resolve()
         .render_node(paragraph, &CompileOptions::default(), &mut output)
         .unwrap();
     assert_eq!(output, "<p>first</p>");
@@ -814,7 +818,7 @@ fn authored_metadata_handles_custom_provenance_without_assuming_markdown_syntax(
 #[test]
 fn heading_anchors_collapse_adjacent_unicode_whitespace() {
     let document = Document::parse("# A \t\u{2003} B", &ParseOptions::default()).unwrap();
-    let headings = document.headings(&HeadingOptions::default());
+    let headings = document.resolve().headings(&HeadingOptions::default());
     assert_eq!(headings[0].anchor, "a-b");
     let options = CompileOptions {
         heading_ids: true,
@@ -887,7 +891,7 @@ fn copied_references_keep_their_names() {
         let root = document.root();
         let index = document
             .children(root)
-            .position(|id| document.text_content(id) == "Replace")
+            .position(|id| document.resolve().text_content(id) == "Replace")
             .unwrap();
         document
             .replace_heading_section(root, index, &replacement, true, true)
@@ -925,7 +929,7 @@ fn copied_sections_materialize_frontmatter_footnotes_and_edited_values() {
         .descendants(replacement.root())
         .find(|id| matches!(replacement.node(*id).unwrap().kind, EventKind::Text(_)))
         .unwrap();
-    let value = format!("{}!", replacement.text_content(text));
+    let value = format!("{}!", replacement.resolve().text_content(text));
     replacement.set_text(text, value).unwrap();
     let mut document = Document::parse("# Old".to_owned(), &options.parse).unwrap();
     document
@@ -991,8 +995,8 @@ fn custom_heading_helpers_capture_the_same_leaf_set_and_line_endings_as_html() {
     document
         .append_child(heading, EventKind::HardBreak)
         .unwrap();
-    assert_eq!(document.text_content(title), "Title");
-    let headings = document.headings(&HeadingOptions::default());
+    assert_eq!(document.resolve().text_content(title), "Title");
+    let headings = document.resolve().headings(&HeadingOptions::default());
     assert_eq!(
         headings
             .iter()
@@ -1005,7 +1009,10 @@ fn custom_heading_helpers_capture_the_same_leaf_set_and_line_endings_as_html() {
         ..CompileOptions::default()
     };
     let mut output = String::new();
-    document.render_node(root, &options, &mut output).unwrap();
+    document
+        .resolve()
+        .render_node(root, &options, &mut output)
+        .unwrap();
     for entry in headings {
         assert!(output.contains(&format!("id=\"{}\"", entry.anchor)));
     }
@@ -1154,7 +1161,7 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
         let root = document.root();
         let index = document
             .children(root)
-            .position(|id| document.text_content(id) == "Old")
+            .position(|id| document.resolve().text_content(id) == "Old")
             .unwrap();
         let existing: Vec<_> = document.descendants(root).collect();
         document
@@ -1251,21 +1258,23 @@ fn section_removal_splices_item_children_and_retains_detached_subtrees() {
             document.descendants(quote).collect::<Vec<_>>(),
             original_subtree
         );
-        assert_eq!(document.text_content(quote), "detached");
+        assert_eq!(document.resolve().text_content(quote), "detached");
         // The item's closing tag has a line break before it when the heading ends it.
         let mut rendered = String::new();
         document
+            .resolve()
             .render_node(item, &CompileOptions::default(), &mut rendered)
             .unwrap();
         assert_eq!(rendered.ends_with("\n</li>"), keep_suffix, "{}", rendered);
         // The paragraph is in an item of a tight list, alone too.
         let mut rendered = String::new();
         document
+            .resolve()
             .render_node(paragraph, &CompileOptions::default(), &mut rendered)
             .unwrap();
         assert_eq!(rendered, "prefix");
         document.attach(item, quote, suffix).unwrap();
-        assert_eq!(document.text_content(item), "prefixdetached");
+        assert_eq!(document.resolve().text_content(item), "prefixdetached");
         #[cfg(feature = "serde")]
         {
             let restored: Document =

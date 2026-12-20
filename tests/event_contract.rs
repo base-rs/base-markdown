@@ -597,7 +597,7 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
             assert_eq!(node.parent(), Some(root));
             id = node.next_sibling();
             if matches!(ast.node(current).unwrap().kind, EventKind::Text(_)) {
-                let value = format!("{}!", ast.text_content(current));
+                let value = format!("{}!", ast.resolve().text_content(current));
                 ast.set_text(current, value).unwrap();
             } else {
                 ast.set_text(current, "\n").unwrap();
@@ -824,9 +824,9 @@ fn paragraph_tightness_follows_its_own_list() {
             ) {
                 let mut alone = String::new();
                 document
-                    .render_node(id, &options.compile, &mut alone)
+                    .resolve().render_node(id, &options.compile, &mut alone)
                     .unwrap();
-                let text = document.text_content(id);
+                let text = document.resolve().text_content(id);
                 let wrapped = format!("<p>{text}</p>");
                 assert!(
                     alone == text || alone == wrapped,
