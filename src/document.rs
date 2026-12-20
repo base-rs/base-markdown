@@ -951,7 +951,7 @@ fn stored(kind: EventKind<'static>) -> EventKind<'static> {
 }
 
 // Whether a document can store `kind` as it is: not a resolved reference.
-#[cfg(feature = "serde")]
+#[cfg(any(debug_assertions, feature = "serde"))]
 fn storable(kind: &EventKind<'_>) -> Result<(), StreamError> {
     match kind {
         EventKind::Start(Tag::Link(Target::Resolved(_)) | Tag::Image(Target::Resolved(_))) => {
@@ -4445,6 +4445,8 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// Call this before serializing a tree to Markdown, a parsed one too: a normalized tree serializes correctly and stably, or is refused (`unwritable-node`), and writing any other tree is best effort, whose output may read back as a different tree, though it never panics. [`Document::parse`] does not normalize, because joining text across a backslash escape or character reference would copy it out of the source: parsed text is split there, adjacent attention of the same kind, such as `*a*_b_`, stays separate, and strikethrough inside strikethrough, such as `~a~~b~~c~`, stays nested. Serializing a parsed document without normalizing it usually gives the same output, but is best effort too; [`crate::normalize_markdown`] normalizes before serializing.
     ///
+    /// In debug builds, a dependent crate's too, `normalize` checks that what it leaves is a valid tree, one that edits could build ([the contract](crate::contract), section 1.2): each value, the content model of each parent, what the containers above each node allow and the document's record of them, which later edits check against, and panics if it is not, which would be a bug in one of its rules. Release builds do not check.
+    ///
     /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies, separators, and copies, with everything a copy holds other than the definitions and footnote definitions taken out of it, joined text, code and paragraphs, merged attention and unwrapped strikethrough, emphasis, strong and links no longer refer to nodes in the tree. Their arena slots remain, detached, but their contents are unspecified. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. The soft break between joined paragraphs is a new node with an empty span too, and the first paragraph keeps its ID, and so are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
     pub fn normalize(&mut self) {
         let blocks = ItemBlocks::of(self);
@@ -4455,6 +4457,11 @@ impl<S: AsRef<str>> Document<S> {
         // and moves blocks without a climb, so none is kept (`disconnect_chain`), which also
         // leaves a normalized document the same however it was marked.
         self.chained.clear();
+        // Every rule must leave a tree that an edit could build (1.2).
+        #[cfg(debug_assertions)]
+        if let Err(error) = self.validate_storage() {
+            unreachable!("normalize left an invalid tree: {:?}", error);
+        }
     }
 
     // Normalize every tree, deciding first which copies carry a block.
@@ -6658,9 +6665,11 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
     }
 }
 
-#[cfg(feature = "serde")]
+#[cfg(any(debug_assertions, feature = "serde"))]
 impl<S: AsRef<str>> Document<S> {
-    // Validate the complete arena forest, including detached nodes, before public traversal can observe deserialized links. Each slot must be visited exactly once.
+    // Validate the complete arena forest, including detached nodes: before public traversal can
+    // observe deserialized links, and, in debug builds, after normalizing, which must leave a
+    // valid tree (1.2). Each slot must be visited exactly once.
     fn validate_storage(&self) -> Result<(), StreamError> {
         if !matches!(
             self.nodes.first().map(|node| &node.kind),
@@ -6678,17 +6687,21 @@ impl<S: AsRef<str>> Document<S> {
                 if node.next_sibling.is_some() {
                     return Err(StreamError::Unbalanced);
                 }
-                pending.push((NodeId::new(index), None, crate::stream::Reach::default()));
+                pending.push((NodeId::new(index), None, crate::stream::Reach::default(), 0));
             }
         }
         // Each pending node comes with its parent and the containers above it that restrict what
-        // is below them.
-        while let Some((id, parent, reach)) = pending.pop() {
+        // is below them, as `Reach` and as the bits of the document's record of them, which edits
+        // check against (`Document::reach`): where the document keeps one, as deserializing makes
+        // it only after this, each node's must be its own with its parent's, as its links must
+        // match.
+        while let Some((id, parent, reach, above)) = pending.pop() {
             let node = self.node(id).ok_or(StreamError::InvalidRange)?;
             if seen[id.index()] || node.parent != parent {
                 return Err(StreamError::Unbalanced);
             }
             seen[id.index()] = true;
+            let bits = reach_of(&node.kind) | above;
             storable(&node.kind)?;
             Event {
                 kind: borrow_kind(&node.kind),
@@ -6696,7 +6709,8 @@ impl<S: AsRef<str>> Document<S> {
             }
             .validate(Some(self.source()), Some(&self.options))?;
             let container = matches!(node.kind, EventKind::Start(_));
-            if matches!(node.kind, EventKind::End(_))
+            if self.reaches.get(id.index()).is_some_and(|&cached| cached != bits)
+                || matches!(node.kind, EventKind::End(_))
                 || (node.first_child.is_some() && !container)
                 // The root is a document, checked above. Another detached document is a second
                 // root; a nested one is a node that nothing holds, checked below.
@@ -6714,12 +6728,12 @@ impl<S: AsRef<str>> Document<S> {
                 }
             }
             if let Some(next) = node.next_sibling {
-                pending.push((next, parent, reach));
+                pending.push((next, parent, reach, above));
             }
             if let (Some(child), EventKind::Start(tag)) = (node.first_child, &node.kind) {
                 let mut reach = reach;
                 reach.enter(tag);
-                pending.push((child, Some(id), reach));
+                pending.push((child, Some(id), reach, bits));
             }
         }
         if seen.iter().any(|visited| !*visited) {
