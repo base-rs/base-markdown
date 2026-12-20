@@ -4,7 +4,7 @@ This harness compares the public Markdown-to-HTML APIs of base-markdown, markdow
 
 ## Recorded comparison
 
-The [Markdown output study](measurements/2026-12-19-markdown-output/readme.md) of 2026-12-19 times Markdown output (parse and write) against comrak 0.57.0's formatter and Inkmark 0.2.1's `to_markdown`, after #304. base-markdown takes 0.45–1.00× comrak's time on the README and six real documents, 1.21–1.38× on generated and emphasis-dense documents, and 1.67–3.92× Inkmark's, whose output loses content in two of the real documents. It records the writer's cost, which `design/linear-time.md` budgets, and HTML conversion for context: 0.39–0.55× comrak's time and 0.54–1.11× Inkmark's.
+The [Markdown output study](measurements/2026-12-19-markdown-output/readme.md) of 2026-12-19 times Markdown output (parse and write) against comrak 0.57.0's formatter and Inkmark 0.2.1's `to_markdown`, after #304. base-markdown takes 0.45–1.00× comrak's time on the README and six real documents, 1.21–1.38× on generated and emphasis-dense documents, and 1.67–3.92× Inkmark's, whose output loses content in two of the real documents. It records the writer's cost, which `design/writer-budget.md` budgets, and HTML conversion for context: 0.39–0.55× comrak's time and 0.54–1.11× Inkmark's.
 
 The [label, delimiter and number-formatting cleanup](measurements/2026-10-25-labels-numbers-and-tracing/readme.md) shares serializer formatting and removes temporary HTML number strings. Original HTML/Markdown timings remain within approximately 1%; repeated-footnote HTML takes 14.1% less time and the 256-note control takes 4.2% less time. The no-op `log` feature and example logger dependency are removed. This pass does not retime Inkmark.
 

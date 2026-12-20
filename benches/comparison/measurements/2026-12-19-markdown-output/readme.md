@@ -6,7 +6,7 @@ This study measured, on 2026-12-19:
 - how Markdown output compares with comrak's and Inkmark's;
 - where HTML conversion stands against comrak and Inkmark, for context.
 
-`design/linear-time.md` states the writer's budget from these figures.
+`design/writer-budget.md` states the writer's budget from these figures.
 
 ## Revisions and versions
 

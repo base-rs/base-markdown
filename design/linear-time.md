@@ -7,9 +7,10 @@ Every operation takes worst-case time linear in its input, whatever the input's 
 - **Parsing:** `EventParser`, `to_html` and `to_html_with_options`, `Document::parse`, `AstBuilder::consume` and `AstBuilder::finish` over a stream, and `render_events` and `EventHtmlRenderer` take time linear in the source and the events, over all the events of a source, whatever the budget given to each `consume` call. The number of events, nodes and bytes of HTML they produce is itself linear in the source: no construct may produce output that grows faster than its source, such as table cells added for every column of the head in every row.
 - **Whole documents:** `Document::normalize`, `Document::is_normalized`, `Document::set_parse_options`, `Document::bindings`, `Document::headings`, `Document::events`, `Document::render_html`, `to_markdown`, `to_markdown_with_options`, `normalize_markdown` and deserialization take time linear in the source and the arena, attached and detached trees alike, and the Markdown they write is linear in the document.
 - **Per-call operations:** an edit or query takes time linear in what it touches: the nodes it adds, removes, copies, moves, renders or reads, the text it parses or copies, and the definitions it looks up, with a lookup taking at most time logarithmic in the number of labels, in a detached tree as in the attached document. It takes no time that grows with the rest of the document or of the tree that holds the node, with the siblings before a position, or with the depth of a node's ancestors. This covers `append_child`, `attach`, `detach`, `extract_children`, `set_kind`, `set_text`, `set_syntax`, `parse_children`, `insert_from`, `replace_heading_section`, `heading_section_last`, `definition`, `footnote_definition`, `destination`, `subtree_events`, `text_content`, `render_node` and `to_markdown_node`. A position given as an index, such as the `heading_index` of `replace_heading_section`, may take time linear in the index. `render_node` of a table row, head or body may take time linear in its table's head row, whose cells define the columns that it pads the row to, as GFM requires, which the HTML it writes costs anyway. So a sequence of calls takes time linear in the total that they touch: editing each node of a document once takes time linear in the document.
+- **Queries on a resolution** (planned: `design/resolution.md`): building a `Resolution` takes time linear in the document, and each query on it takes time linear in what it reads, with a lookup taking at most time logarithmic in the number of labels, and no time that grows with the rest of the document. The cost of a query is per call on a context that the caller has built: a caller that builds one for each query pays time linear in the document for each, as for `Document::bindings` today. Read-only calls that need bindings, `text_content`, the heading queries, `subtree_events`, `render_node` and `to_markdown_node`, take a `&Resolution`, and their per-call bound becomes linear in what they touch, given a `Resolution`. Edits that need bindings, `parse_children`, and `insert_from` under the pasting of `design/names.md`, cannot borrow one: how they keep the per-call bound above without the index is open, and one option is a stated exception, time linear in the document (`design/resolution.md`).
 - **Incremental parsing:** the total work over all `IncrementalParser::push` calls and `IncrementalParser::finish` is linear in the total input, amortized over the calls, for every division of the input, including one line or one character per push, and for every shape of input, including blocks that stay open over many lines and runs of blocks that depend on their predecessors, such as consecutive definitions.
 
-A fixed limit that bounds work, such as the 1,000 bytes of a label, the 32 nested parentheses of a destination, the 16,384 cells that the rows of a table may lack of its head's columns, which the HTML renderer adds empty, after which a parsed table ends and the renderer adds no more to a built or deserialized one, or the 128 levels of nesting that the writer writes, keeps the time linear, and the constant that it gives is part of the cost per byte that reviewers judge (see the open question below).
+A fixed limit that bounds work, such as the 1,000 bytes of a label, the 32 nested parentheses of a destination, the 16,384 cells that the rows of a table may lack of its head's columns, which the HTML renderer adds empty, after which a parsed table ends and the renderer adds no more to a built or deserialized one, or the 128 levels of nesting that the writer writes, keeps the time linear, and the constant that it gives is part of the cost per byte that reviewers judge (see `design/writer-budget.md`).
 
 ## Rationale
 
@@ -44,48 +45,3 @@ CI runs the task in a job of its own, `linear-time`, on every pull request, push
 ### Proofs
 
 Timing tests check the shapes they are given. A proof covers every input, so Lean may later be used to prove the bounds of the algorithms whose structure makes their linearity least obvious.
-
-## Writer budget
-
-Beyond linear time, the Markdown writer has a budget per byte, decided in December 2026 (#304). Its figures cost the writer alone: `to_markdown` on documents already parsed and normalized, in user-space instructions per byte written, so the parser's cost is not in them.
-
-- **Linear time,** as above.
-- **Real files** cost within about 1.1× of the same text without attention markers. On the 11,828-file `real` set it is 1.09× (120 against 110 instructions per byte) on `main` at `f6a36a4d`.
-- **Emphasis-dense prose** costs under about 500 instructions per byte. `light`, a paragraph of emphasis, strong, code and a link repeated, costs 477.
-
-The budget is a pair of costs rather than a ratio to marker-free text, as making plain text faster raises the ratio. #444 cut every cost, yet took `light` from 1.94× its plain form to 2.27×, as plain text got cheaper faster than attention did.
-
-The two parts of #304, #424 and #444, brought the writer within the budget. Instructions per byte written:
-
-| Workload | Before #424 (`d60c517d`) | After #444 (`ca280ec4`) |
-| --- | ---: | ---: |
-| `real` | 426 | 120 |
-| `docs`, this repository's Markdown | 333 | 61 |
-| `light` | 3,202 | 478 |
-| `stara`, `*a* ` repeated | 10,578 | 1,747 |
-
-### Comparison
-
-Measured on 2026-12-19, with `main` at `f6a36a4d` against comrak 0.57.0 and Inkmark 0.2.1 (`benches/comparison/measurements/2026-12-19-markdown-output`):
-
-- **Markdown output, parse and write:**
-  - Against comrak's formatter, base-markdown takes 0.45–1.00× its time on the harness's README and six real documents, 1.21–1.38× on generated documents and emphasis-dense prose, and 2.10× on `stara`. Before #424 it took 1.08–7.94× on the same documents.
-  - base-markdown takes 1.67–3.92× Inkmark's time, but Inkmark's output is lossy.
-    - It drops the link reference definitions of Tokio's changelog, so its references read back as text.
-    - It breaks a fence in the CommonMark specification.
-    - It rewrites more of the source than the others, as `*` for `-` bullets.
-  - comrak adds an `<!-- end list -->` comment between a list and a code block after it.
-  - base-markdown's output reads back as its input's HTML on every workload.
-- **HTML conversion,** for context: base-markdown takes 0.39–0.55× comrak's time and 0.54–1.11× Inkmark's, on every document but the marker-free `stara-plain`, which each converts in under 0.01 ms.
-
-### Measuring
-
-Count the writer with the study's `writer-cost` crate, as its readme describes. For example, with `REAL` naming a file of Markdown documents separated by NUL bytes:
-
-```sh
-cd benches/comparison/measurements/2026-12-19-markdown-output/writer-cost
-cargo build --release
-DOCS=../../../../.. REAL=corpus.nul ./measure.sh target/release/writer-cost real 1
-```
-
-The `-plain` form of a workload, as `real-plain`, is the same text without its attention markers. Instruction counts change little with machine load, so they are what the budget is checked against. A change to the writer that raises `light` above about 500, or the ratio of `real` to `real-plain` above about 1.1, is over budget.

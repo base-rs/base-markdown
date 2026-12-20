@@ -1255,7 +1255,7 @@ impl Options {
     ///   `www.a.b`, not `http://www.a.b%5Cx`. Not one before a `|` in a table cell, which
     ///   cmark-gfm takes out of the cell before it reads it, as the parser does: there
     ///   `www.a.b\|x` links `www.a.b|x` (#477).
-    /// * *Requirement, `design/markdown-round-trip.md`:* an email is read through escapes and
+    /// * *Requirement, `design/round-trip.md`:* an email is read through escapes and
     ///   character references, as on GitHub, but none is found at an escaped `@`, so that an
     ///   address can be written as text: `a\@b.c` and `a@b.c\@d.ef` are text, where GitHub links
     ///   `a@b.c` and `b.c@d.ef`.
