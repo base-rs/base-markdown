@@ -4213,8 +4213,7 @@ fn quote_ending<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> Option
 ///   it does once the rows lack more cells of its columns than it lets a table add
 ///   (`table_full`). That is the only way the parser gives one after a table, so a table that it
 ///   ends needs no blank line after it, and an item of a tight list that holds one stays tight
-///   (#342); normalizing can give one after any table, when it hoists a definition out of a
-///   footnote definition that is a copy.
+///   (#342); an edit can give one after any table.
 /// - A link reference definition is read from the front of a paragraph when the paragraph
 ///   closes, so the line after it continues that paragraph unless it interrupts one (#249). A
 ///   paragraph, definition or setext heading after it is read as before, but an HTML block of

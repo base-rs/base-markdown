@@ -1442,7 +1442,6 @@ fn clause_2_2_the_first_footnote_definition_to_end_binds() {
     let mut document = parse(source);
     document.normalize();
     assert_eq!(html(&document), rendered);
-    assert!(!to_markdown(&document).unwrap().contains("outer"));
 }
 
 #[test]
@@ -1681,8 +1680,10 @@ fn clause_2_4_a_definition_whose_label_has_a_copy_cannot_move() {
     assert_rejected(&mut document, StreamError::InvalidValue, |document| {
         document.attach(quote, binding, None)
     });
+    // Normalizing keeps the copy, so only detaching it frees the move.
     document.normalize();
-    let binding = find(&document, is_definition);
+    let copy = all(&document, is_definition)[1];
+    document.detach(copy).unwrap();
     document.attach(quote, binding, None).unwrap();
 }
 
@@ -1855,7 +1856,7 @@ fn clause_3_2_normalize_is_idempotent_after_edits() {
 
 #[test]
 fn clause_3_2_is_normalized_is_whether_normalize_changes_anything() {
-    for source in ["a\\*b\n", "*a*_b_\n", "**a**__b__\n", "[a]: /1\n[a]: /2\n"] {
+    for source in ["a\\*b\n", "*a*_b_\n", "**a**__b__\n"] {
         let mut document = parse(source);
         assert!(!document.is_normalized(), "{:?}", source);
         let before = snapshot(&document);
@@ -2956,10 +2957,9 @@ fn clause_3_4_parsed_html_changes_only_in_attention() {
     each_input(|name, source| {
         let mut document = parse(source);
         let before = html(&document);
-        let definitions = all(&document, is_definition).len();
         document.normalize();
-        if all(&document, is_definition).len() != definitions || before.contains("/><br />") {
-            // Copies have the exceptions below; a task item starting with a hard break is #199.
+        if before.contains("/><br />") {
+            // A task item starting with a hard break is #199.
             return;
         }
         assert_eq!(
@@ -3103,182 +3103,10 @@ fn is_list(kind: &EventKind) -> bool {
     matches!(kind, EventKind::Start(Tag::List { .. }))
 }
 
-/// Whether `id` holds nothing but definitions, footnote definitions and separators, so that removing copies can empty it.
-fn holds_only_definitions<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
-    document.children(id).all(|child| {
-        let kind = &document.node(child).unwrap().kind;
-        is_definition(kind)
-            || matches!(kind, EventKind::Separator { .. })
-            || (is_item(kind) && holds_only_definitions(document, child))
-    })
-}
-
-/// `before`, as parsed, with the copies that `after`, the same document normalized, removed detached, and exceptions 1, 2 and 3 of 3.4 applied as `after` has them: each list whose tightness or start changed is given its new one, and each list or item that held only definitions and is gone is detached.
-fn with_list_exceptions<'s>(
-    before: &Document<&'s str>,
-    after: &Document<&'s str>,
-) -> Document<&'s str> {
-    let attached: Vec<NodeId> = after.descendants(after.root()).collect();
-    let mut expected = before.clone();
-    let removed: Vec<NodeId> = all(before, is_definition)
-        .into_iter()
-        .filter(|id| !attached.contains(id))
-        .collect();
-    let mut places = Vec::new();
-    for &copy in &removed {
-        let mut ancestor = before.node(copy).unwrap().parent();
-        let parent = ancestor.unwrap();
-        while let Some(id) = ancestor {
-            if removed.contains(&id) {
-                break;
-            }
-            ancestor = before.node(id).unwrap().parent();
-        }
-        if ancestor.is_some() {
-            // Inside a removed copy, which goes with it.
-            continue;
-        }
-        let next = before
-            .children(parent)
-            .skip_while(|&id| id != copy)
-            .find(|id| attached.contains(id));
-        // The definitions in a copy that bind their own labels take its place (3.5).
-        let hoisted: Vec<NodeId> = before
-            .descendants(copy)
-            .filter(|&id| {
-                attached.contains(&id)
-                    && !attached.contains(&before.node(id).unwrap().parent().unwrap())
-            })
-            .collect();
-        for &id in &hoisted {
-            expected.detach(id).unwrap();
-        }
-        expected.detach(copy).unwrap();
-        places.extend(hoisted.into_iter().map(|id| (parent, id, next)));
-    }
-    // Once every copy is gone, as attaching beside one is rejected (2.4).
-    for (parent, id, next) in places {
-        expected.attach(parent, id, next).unwrap();
-    }
-    // The separators where copies were are given again.
-    for id in all(before, |kind| matches!(kind, EventKind::Separator { .. })) {
-        if !attached.contains(&id) {
-            expected.detach(id).unwrap();
-        }
-    }
-    for id in all(before, |kind| is_list(kind) || is_item(kind)) {
-        if !attached.contains(&id) {
-            if holds_only_definitions(before, id) {
-                expected.detach(id).unwrap();
-            }
-            continue;
-        }
-        let kind = &after.node(id).unwrap().kind;
-        if let EventKind::Start(Tag::List { start, tight }) = *kind {
-            if kind != &before.node(id).unwrap().kind {
-                expected
-                    .set_kind(id, EventKind::Start(Tag::List { start, tight }))
-                    .unwrap();
-            }
-        }
-    }
-    expected
-}
-
-/// `html` without attention, which normalizing moves, and without the line ending at the end,
-/// which exception 4 adds or removes.
-fn without_list_line_endings(html: &str) -> String {
-    without_attention(html).trim_end().to_owned()
-}
-
-/// Assert that `after`, the HTML of a normalized document, is `expected`, the HTML of the document as parsed with exceptions 1, 2 and 3 applied, but for exception 4.
-fn assert_html_but_for_exceptions(expected: &str, after: &str, context: &str) {
-    assert_eq!(
-        without_list_line_endings(after),
-        without_list_line_endings(expected),
-        "{}",
-        context
-    );
-}
-
+/// The renderer counts no footnote call in a copy, which renders nothing, so normalizing a document
+/// with copies that hold calls keeps the numbers, anchors, back references and entries (#225).
 #[test]
-fn clause_3_4_copy_removal_keeps_html_but_for_four_exceptions() {
-    // For each input with a copy, whether a removed copy held a footnote call. Of the first 1,000
-    // samples of each corpus, which the other sweeps take, one input has a removed copy that holds
-    // a call, so this takes all 3,000, which is quick.
-    let inputs = inputs(SAMPLES);
-    let found = parallel::map(inputs.len(), |index| {
-        let (name, source) = (inputs[index].0, inputs[index].1.as_str());
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-        let before = html(&document);
-        let parsed = document.clone();
-        let definitions = all(&document, is_definition).len();
-        // A removed copy that is a footnote definition holding a call keeps the HTML too, as the
-        // renderer counts no call in a copy (#225).
-        let calling: Vec<NodeId> = all(&document, |kind| {
-            matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
-        })
-        .into_iter()
-        .filter(|&id| {
-            document.descendants(id).any(|id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::FootnoteReference { .. }
-                )
-            })
-        })
-        .collect();
-        document.normalize();
-        if all(&document, is_definition).len() == definitions || before.contains("/><br />") {
-            // No copy; a task item starting with a hard break is #199.
-            return None;
-        }
-        let attached: Vec<NodeId> = document.descendants(document.root()).collect();
-        let footnotes = calling.iter().any(|id| !attached.contains(id));
-        assert_html_but_for_exceptions(
-            &html(&with_list_exceptions(&parsed, &document)),
-            &html(&document),
-            &format!("{} {:?}", name, source),
-        );
-        Some(footnotes)
-    });
-    let mut checked = [0, 0];
-    for &footnotes in found.iter().flatten() {
-        checked[usize::from(footnotes)] += 1;
-    }
-    assert!(checked[0] > 0 && checked[1] > 0, "{:?}", checked);
-}
-
-#[test]
-fn clause_3_4_the_exceptions_are_applied_exactly() {
-    for source in [
-        "[x]: /1\n\n- a\n\n  [x]: /2\n",
-        "[x]: /1\n\n- p\n  - [x]: /2\n",
-        "x[^a]\n\n[^a]: z\n\n- p\n  [^a]: y\n  2. q\n",
-        "- [c]: /6\n\n[c]: /6\n",
-    ] {
-        let parsed = parse(source);
-        let mut document = parsed.clone();
-        document.normalize();
-        assert_html_but_for_exceptions(
-            &html(&with_list_exceptions(&parsed, &document)),
-            &html(&document),
-            source,
-        );
-    }
-}
-
-#[test]
-fn clause_3_4_exception_1_a_loose_single_item_becomes_tight() {
-    let (before, after, _) = html_change("[x]: /1\n\n- a\n\n  [x]: /2\n");
-    assert_eq!(before, "<ul>\n<li>\n<p>a</p>\n</li>\n</ul>\n");
-    assert_eq!(after, "<ul>\n<li>a</li>\n</ul>\n");
-}
-
-/// The renderer counts no footnote call in a copy, which renders nothing, so removing one that
-/// holds calls keeps the numbers, anchors, back references and entries (#225).
-#[test]
-fn clause_3_4_removing_a_copy_that_holds_calls_keeps_the_html() {
+fn clause_3_4_a_copy_that_holds_calls_keeps_the_html() {
     for source in [
         "[^a]\n\n[^a]: one\n\n[^b]\n\n[^a]: two [^b]\n\n[^b]: b\n",
         "[^a]: first\n\n[^a]: copy [^b]\n\n[^c] [^b]\n\n[^b]: bee\n[^c]: cee\n",
@@ -3291,29 +3119,10 @@ fn clause_3_4_removing_a_copy_that_holds_calls_keeps_the_html() {
     }
 }
 
+/// A copy after a list leaves the HTML as it was, normalized and read back: the parser puts a line
+/// ending after a list whatever follows it, a definition too, as cmark does (#260).
 #[test]
-fn clause_3_4_exception_2_an_emptied_item_after_a_paragraph_goes() {
-    let (before, after, output) = html_change("[x]: /1\n\n- p\n  - [x]: /2\n");
-    assert_eq!(
-        before,
-        "<ul>\n<li>p\n<ul>\n<li></li>\n</ul>\n</li>\n</ul>\n"
-    );
-    assert_eq!(after, "<ul>\n<li>p</li>\n</ul>\n");
-    assert_eq!(output, "[x]: /1\n\n- p\n");
-}
-
-#[test]
-fn clause_3_4_exception_3_unwritable_tight_blocks_are_rewritten() {
-    let (before, after, output) = html_change("x[^a]\n\n[^a]: z\n\n- p\n  [^a]: y\n  2. q\n");
-    assert!(before.contains("<ol start=\"2\">"), "{}", before);
-    assert!(!after.contains("start="), "{}", after);
-    assert!(output.contains("- p\n  1. q\n"), "{}", output);
-}
-
-/// A copy removed after a list leaves the HTML as it was: the parser puts a line ending after a
-/// list whatever follows it, a definition too, as cmark does (#260).
-#[test]
-fn clause_3_4_removing_a_copy_after_a_list_keeps_its_line_ending() {
+fn clause_3_4_a_copy_after_a_list_keeps_its_line_ending() {
     for source in [
         "- [c]: /6\n\n[c]: /6\n",
         "- [c]: /6\n\n[c]: /6",
@@ -3688,36 +3497,6 @@ fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
         to_markdown(&document).unwrap(),
         "- | a |\n  | --- |\n\n  | b |\n  | --- |\n\n- q\n"
     );
-}
-
-#[test]
-fn clause_3_5_copies_are_dismantled() {
-    let mut document = parse("x[^a]\n\n[^a]: one\n\n[^a]: *two*\n\n    [b]: /u\n\n[b]\n");
-    let copy = all(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
-    })[1];
-    let held: Vec<NodeId> = document.descendants(copy).skip(1).collect();
-    let hoisted = find(&document, |kind| {
-        matches!(kind, EventKind::Definition { .. })
-    });
-    document.normalize();
-    assert_eq!(all(&document, is_definition).len(), 2);
-    assert!(
-        document.node(hoisted).unwrap().parent().is_some(),
-        "a binding definition stays"
-    );
-    let link = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
-    });
-    assert_eq!(document.destination(link).unwrap().0, "/u");
-    for id in held.into_iter().filter(|&id| id != hoisted) {
-        let node = document.node(id).unwrap();
-        assert!(node.parent().is_none());
-        assert!(
-            matches!(&node.kind, EventKind::Text(value) if value.resolve(document.source()).unwrap().is_empty())
-        );
-        assert_eq!(document.children(id).count(), 0);
-    }
 }
 
 #[test]
@@ -4424,54 +4203,14 @@ fn gap_issue_193() {
     assert_round_trips("[x]: /1\n\n- [x]: /2\n      <div>\n");
 }
 
-/// A copy that a paragraph or heading continues whose first line would start an HTML block is a
-/// carrier, as that block can be written only as the copy's continuation line, indented, so
-/// parsed documents of that shape round trip, with their HTML (3.1, rule 1; #193). A complete tag
-/// with more after it on its line starts no HTML block, nor one that a soft break follows, which
-/// the writer writes `&#xA;` whatever its options, so its copy goes.
-#[test]
-fn clause_3_1_a_copy_continued_by_a_line_that_would_start_html_is_a_carrier() {
-    // Each source, and the definitions left once it is normalized: the binding, and the carrier
-    // where there is one.
-    for (source, left) in [
-        ("[x]: /1\n\n- [x]: /2\n      <div>\n", 2),
-        ("> [x]: /1\n\n> [x]: /2\n> <b>\n", 2),
-        ("[x]: /1\n\n- [x]: /2\n      <!-- c -->\n", 2),
-        ("> [x]: /1\n\n> [x]: /2\n> <b>\n> c\n", 1),
-        ("[x]: /1\n\n- [x]: /2\n      <b>\n      c\n", 1),
-        ("[x]: /1\n\n[x]: /2\n<b>\nc\n", 1),
-        ("> [x]: /1\n\n> [x]: /2\n> <b>\n> c\n> ===\n", 1),
-        // Only the copy right before the paragraph carries it.
-        ("> [x]: /1\n\n> [x]: /2\n> [x]: /3\n> <b>\n", 2),
-        ("> [x]: /1\n\n> [x]: /2\n> <b>c</b> d\n", 1),
-        ("> [x]: /1\n\n> [x]: /2\n> c <b>\n", 1),
-    ] {
-        let parsed = parse(source);
-        let mut document = parsed.clone();
-        document.normalize();
-        assert!(document.is_normalized(), "{:?}", source);
-        assert_eq!(all(&document, is_definition).len(), left, "{:?}", source);
-        assert_eq!(html(&document), html(&parsed), "{:?}", source);
-        assert_round_trips(source);
-        // Which copies stay does not depend on the writer's options, so unwrapping lines, which
-        // writes a soft break as a space, reads back as the same normalized document.
-        assert_round_trips_with(
-            source,
-            &MarkdownOptions {
-                line_wrapping: LineWrapping::Unwrap,
-                ..MarkdownOptions::default()
-            },
-        );
-    }
-}
-
 /// A loose list shows that it is loose by a blank line, but not after an item that ends in an
-/// HTML block of kinds 1–5 that no line closes, which would take it in, so a copy whose blank
-/// line is the only one that can show it is a carrier: `- <pre>\n- [^a]: y\n\n  [^a]: z\n` keeps
-/// its second `[^a]`, and round trips with its HTML, as does a list of one item. Every parsed document of lists, unclosed
-/// HTML blocks and copies like these round trips once normalized (3.1, rule 1; 3.3, #273).
+/// HTML block of kinds 1–5 that no line closes, which would take it in, so where a copy's blank
+/// line is the only one that can show it, the copy, which normalizing keeps, keeps it written:
+/// `- <pre>\n- [^a]: y\n\n  [^a]: z\n` round trips with its HTML, as does a list of one item.
+/// Every parsed document of lists, unclosed HTML blocks and copies like these round trips once
+/// normalized (3.1, rule 1; 3.3, #273).
 #[test]
-fn clause_3_1_a_copy_that_alone_shows_a_list_loose_is_a_carrier() {
+fn clause_3_1_a_copy_that_alone_shows_a_list_loose_stays() {
     for source in [
         "- <pre>\n- [^a]: y\n\n    [^a]: z\n",
         "- <pre>\n- [^a]: y\n\n  [^a]: y\n",
@@ -4514,211 +4253,6 @@ fn clause_3_1_a_copy_that_alone_shows_a_list_loose_is_a_carrier() {
                 assert_round_trips(&format!("{}\n{}\n{}\n", a, b, c));
             }
         }
-    }
-}
-
-/// Whether a copy carries a block is decided on the block's normalized shape: what `normalize`
-/// joins and removes before or after inline HTML at its start, or whitespace that keeps a tag
-/// from being alone on its line, decides it as in the parsed shape it gives (#193).
-#[test]
-fn clause_3_1_a_carrier_is_decided_on_the_normalized_shape() {
-    use base_markdown::stream::Text as Value;
-    let html = |value: &'static str| EventKind::Html {
-        value: Value::Literal(value),
-        block: false,
-    };
-    let text = |value: &'static str| EventKind::Text(Value::Literal(value));
-    let code = || EventKind::Code {
-        value: Value::Literal(""),
-        language: None,
-    };
-    for (children, kept) in [
-        (vec![html("<b>"), text(" "), text("x")], false),
-        (vec![html("<b>"), text(" "), EventKind::HardBreak], false),
-        (
-            vec![EventKind::SoftBreak(Value::Literal("\n")), html("<div>")],
-            true,
-        ),
-        (vec![code(), html("<div>")], true),
-        (vec![html(""), html("<div>")], true),
-        (vec![EventKind::Start(Tag::Emphasis), html("<div>")], true),
-        (vec![html("<b>"), code()], true),
-        (vec![html("<b>"), EventKind::Start(Tag::Emphasis)], true),
-    ] {
-        for source in ["[x]: /1\n\n[x]: /2\nq\n", "> [x]: /1\n\n> [x]: /2\n> q\n"] {
-            let mut document =
-                Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-            let paragraph = all(&document, |kind| {
-                matches!(kind, EventKind::Start(Tag::Paragraph))
-            })
-            .pop()
-            .unwrap();
-            let q = document.children(paragraph).next().unwrap();
-            for child in &children {
-                let id = document.append_child(paragraph, child.clone()).unwrap();
-                document.attach(paragraph, id, Some(q)).unwrap();
-            }
-            document.detach(q).unwrap();
-            document.normalize();
-            let context = format!("{:?} {:?}", children, source);
-            assert!(document.is_normalized(), "{}", context);
-            assert_eq!(
-                all(&document, is_definition).len(),
-                if kept { 2 } else { 1 },
-                "{}",
-                context
-            );
-            let mut again = document.clone();
-            again.normalize();
-            assert_eq!(
-                to_markdown(&again).unwrap(),
-                to_markdown(&document).unwrap(),
-                "{}",
-                context
-            );
-            assert!(
-                matches!(
-                    round_trip(document, &MarkdownOptions::default(), false),
-                    Outcome::Pass
-                ),
-                "{}",
-                context
-            );
-        }
-    }
-    // A copy is kept only for a block that still starts an HTML block once the rules for tight
-    // items have run without it: after a paragraph, the block is joined to it, so the copy goes
-    // and the list stays tight, as where no copy might carry anything; after a list, the block
-    // stays a paragraph that starts an HTML block, so the copy stays.
-    for (source, carried, list) in [
-        ("[x]: /1\n\n- [x]: /2\n  q\n", false, false),
-        ("[x]: /1\n\n- [x]: /2\n  <b> x\n", false, false),
-        ("[x]: /1\n\n- [x]: /2\n      <div>\n", false, false),
-        ("[x]: /1\n\n- [x]: /2\n      <div>\n", true, true),
-        ("[x]: /1\n\n- [x]: /2\n      <!-- c -->\n", true, true),
-    ] {
-        let mut document = parse(source);
-        let item = all(&document, is_item)[0];
-        let copy = document.children(item).next().unwrap();
-        let before = if list {
-            let list = document
-                .append_child(
-                    item,
-                    EventKind::Start(Tag::List {
-                        start: None,
-                        tight: true,
-                    }),
-                )
-                .unwrap();
-            let inner = document
-                .append_child(list, EventKind::Start(Tag::Item { checked: None }))
-                .unwrap();
-            let p = document
-                .append_child(inner, EventKind::Start(Tag::Paragraph))
-                .unwrap();
-            document
-                .append_child(p, EventKind::Text(Text::Literal("i")))
-                .unwrap();
-            list
-        } else {
-            let p = document
-                .append_child(item, EventKind::Start(Tag::Paragraph))
-                .unwrap();
-            document
-                .append_child(p, EventKind::Text(Text::Literal("p")))
-                .unwrap();
-            p
-        };
-        document.attach(item, before, Some(copy)).unwrap();
-        document.normalize();
-        assert!(document.is_normalized(), "{:?}", source);
-        let list = all(&document, is_list)[0];
-        assert!(
-            carried
-                || matches!(
-                    document.node(list).unwrap().kind,
-                    EventKind::Start(Tag::List { tight: true, .. })
-                ),
-            "{:?}",
-            source
-        );
-        assert_eq!(
-            all(&document, is_definition).len(),
-            if carried { 2 } else { 1 },
-            "{:?}",
-            source
-        );
-        assert!(
-            matches!(
-                round_trip(document, &MarkdownOptions::default(), false),
-                Outcome::Pass
-            ),
-            "{:?}",
-            source
-        );
-    }
-    // A heading written ATX needs no carrier.
-    let mut document = parse("[x]: /1\n\n[x]: /2\n<b>\n===\n");
-    document.normalize();
-    assert_eq!(all(&document, is_definition).len(), 1);
-    // An empty paragraph carries nothing, so its copy makes the tree not normalized.
-    let mut document = parse("[x]: /1\n\n[x]: /2\nq\n");
-    let q = all(&document, |kind| matches!(kind, EventKind::Text(_)))
-        .pop()
-        .unwrap();
-    document.detach(q).unwrap();
-    assert!(!document.is_normalized());
-}
-
-/// A heading has no carrier: one that has to be written setext and whose first line would start
-/// an HTML block, which only an edit gives, is written ATX under `LineWrapping::Unwrap`, which
-/// needs none, so its copy goes whatever the writer's options. The default writer then writes it
-/// as the continuation line of the binding where it follows one, and otherwise refuses it (3.3;
-/// #193).
-#[test]
-fn clause_3_1_a_heading_has_no_carrier() {
-    for (source, writable) in [
-        ("[x]: /1\n\n[x]: /2\nq\nx\n===\n", true),
-        ("[x]: /1\n\n- [x]: /2\n  q\n  x\n  ---\n", false),
-    ] {
-        let mut document = parse(source);
-        let heading = find(&document, |kind| {
-            matches!(kind, EventKind::Start(Tag::Heading(_)))
-        });
-        let q = document.children(heading).next().unwrap();
-        let html = document
-            .append_child(
-                heading,
-                EventKind::Html {
-                    value: Text::Literal("<div>"),
-                    block: false,
-                },
-            )
-            .unwrap();
-        document.attach(heading, html, Some(q)).unwrap();
-        document.detach(q).unwrap();
-        document.normalize();
-        assert!(document.is_normalized(), "{:?}", source);
-        assert_eq!(all(&document, is_definition).len(), 1, "{:?}", source);
-        let unwrap = MarkdownOptions {
-            line_wrapping: LineWrapping::Unwrap,
-            ..MarkdownOptions::default()
-        };
-        assert!(
-            matches!(round_trip(document.clone(), &unwrap, false), Outcome::Pass),
-            "{:?}",
-            source
-        );
-        let outcome = round_trip(document, &MarkdownOptions::default(), false);
-        assert!(
-            if writable {
-                matches!(outcome, Outcome::Pass)
-            } else {
-                matches!(outcome, Outcome::Unwritable(_))
-            },
-            "{:?}",
-            source
-        );
     }
 }
 

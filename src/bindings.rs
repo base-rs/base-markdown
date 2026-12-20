@@ -333,14 +333,6 @@ impl<V> KeyMap<V> {
             self.compact();
         }
     }
-
-    fn values(&self) -> impl Iterator<Item = &V> {
-        self.entries.iter().map(|filed| &filed.entry)
-    }
-
-    fn values_mut(&mut self) -> impl Iterator<Item = &mut V> {
-        self.entries.iter_mut().map(|filed| &mut filed.entry)
-    }
 }
 
 // The key of definition or footnote definition `id`, and whether it is a footnote definition.
@@ -648,29 +640,6 @@ impl Index {
     // Whether any key has a copy.
     pub(crate) fn has_copies(&self) -> bool {
         self.copies > 0
-    }
-
-    // The copies of every key, in no particular order, in time linear in the keys and copies.
-    pub(crate) fn copies(&self) -> Vec<NodeId> {
-        let mut copies = Vec::with_capacity(self.copies);
-        for map in [&self.keys.definitions, &self.keys.footnotes] {
-            for entry in map.values() {
-                copies.extend(entry.more.iter().copied());
-            }
-        }
-        copies
-    }
-
-    // Remove the copies but `kept`, which are about to be removed from the document, in time
-    // linear in the keys and copies.
-    pub(crate) fn drop_copies(&mut self, kept: &alloc::collections::BTreeSet<NodeId>) {
-        self.copies = 0;
-        for map in [&mut self.keys.definitions, &mut self.keys.footnotes] {
-            for entry in map.values_mut() {
-                entry.more.retain(|id| kept.contains(id));
-                self.copies += entry.more.len();
-            }
-        }
     }
 
     // Add the definitions of the subtree under `root`, which has just joined the tree: one whose
@@ -1237,10 +1206,12 @@ impl Trees {
         self.numbers[id.index()] == 0
     }
 
-    // The names of the tree whose root is `root`, if it has any.
+    // The names of the tree whose root is `root`, if it has any. Callers pass a tree's root, as
+    // `Trees::root` gives one, and `normalize` looks names up only in the trees it numbered: what
+    // it detaches holds no reference.
     pub(crate) fn get(&self, root: NodeId) -> Option<&Tree> {
         if !self.is_root(root) {
-            return None;
+            unreachable!("names are looked up by a tree's root");
         }
         match self.numbers[root.index()] {
             0 => Some(&self.attached),

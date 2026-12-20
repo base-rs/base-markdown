@@ -366,8 +366,8 @@ pub(crate) fn binds_in_cell(
     footnote: Option<&str>,
     options: &ParseOptions,
 ) -> bool {
-    // A definition after another, indented, is one whatever its label starts with, as a carrier
-    // of a `^` label is (contract 3.1, rule 1).
+    // A definition after another, indented, is one whatever its label starts with, as one after a
+    // copy is (contract 2.3).
     let definition = match footnote {
         Some(identifier) => alloc::format!("[^{identifier}]: n"),
         None => alloc::format!("[c]: #\n    [{label}]: #"),

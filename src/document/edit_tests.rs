@@ -424,8 +424,9 @@ fn a_footnote_definition_detached_as_the_larger_side_binds_its_identifier() {
             )
         })
         .collect::<Vec<_>>();
-    // The root stays; the nested copy goes.
-    assert_eq!(kept, vec![outer]);
+    // The root binds, and the nested definition stays as its copy.
+    assert_eq!(kept.len(), 2);
+    assert_eq!(kept[0], outer);
 }
 
 // Attaching part of a detached tree to another detached tree, when the part is larger than the

@@ -401,8 +401,8 @@ pub struct Document<S = String> {
     // normalizing, which only costs a climb.
     #[cfg_attr(feature = "serde", serde(skip))]
     chained: Vec<bool>,
-    // For each item, whether its syntax is a spread read from a source and pinned, by normalizing
-    // or by copying, rather than set by hand, so that an edit of a chain of last blocks that its
+    // For each item, whether its syntax is a spread read from a source and pinned by copying,
+    // rather than set by hand, so that an edit of a chain of last blocks that its
     // spread reads through disconnects it as it does an inferred spread. Grown as items are
     // pinned, and empty after building or deserializing, so a pin read back is as if set by hand.
     #[cfg_attr(feature = "serde", serde(skip))]
@@ -1487,14 +1487,14 @@ impl<S: AsRef<str>> Document<S> {
     /// [`Document::replace_heading_section`] and [`Document::normalize`] can, has no authored
     /// syntax after, as after [`Document::set_kind`]: its spread was read from the source between
     /// its blocks, which no longer separates them as it did. Adding or removing a separator keeps
-    /// it, and so does normalizing an item that only loses copies of definitions. Set it again with
+    /// it. Set it again with
     /// [`Document::set_syntax`] once the item's blocks are in.
     ///
     /// Whether a block of an item ends with a blank line is read through the last blocks of the
     /// lists, items and footnote definitions that it ends in, so an edit that changes the last
     /// block of one of them disconnects the item that reads its spread through it too, where that
-    /// spread is read from the source: inferred, or pinned by [`Document::normalize`] or by copying
-    /// an item, as [`Document::insert_from`] does. Appending a paragraph to the inner item of
+    /// spread is read from the source: inferred, or pinned by copying an item, as
+    /// [`Document::insert_from`] does. Appending a paragraph to the inner item of
     /// `- - a\n\n  b` leaves the outer item with none. Syntax set with [`Document::set_syntax`]
     /// stays through such edits, as it says nothing of the source. Pins are not serialized, so a
     /// pinned spread read back from JSON is as if set by hand, and stays through them too, as does
@@ -2137,18 +2137,17 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Disconnect the syntax of the item whose spread reads through the last block of `id`, now
-    // that it changed, where that syntax is read from a source: inferred, or pinned by normalizing
-    // or copying (`pinned`). Syntax set by hand stays, as it says nothing of the source, though an
+    // that it changed, where that syntax is read from a source: inferred, or pinned by copying
+    // (`pinned`). Syntax set by hand stays, as it says nothing of the source, though an
     // edit of the item's own blocks disconnects it as it does any. Whether a block of an item ends
     // with a blank line is read through the last blocks of the lists, items and footnote
     // definitions it ends in (`ends_with_blank_line`), so the item where a chain of last blocks up
     // from `id` starts as a block before the last would read its spread from source that no
     // longer ends that chain. The climb marks each node it passes in `chained` and stops at a
     // marked one, whose chain's item records no syntax read from a source, as every change to a
-    // chain is a change of some last block on it, which climbs from there, and only normalizing,
-    // which clears the marks, pins an item's spread, while copying pins only new items: so each
-    // node is passed once between normalizings, and an edit takes no time in the depth of its
-    // ancestors.
+    // chain is a change of some last block on it, which climbs from there, and copying pins only
+    // new items: so each node is passed once between normalizings, which clear the marks, and an
+    // edit takes no time in the depth of its ancestors.
     pub(crate) fn disconnect_chain(&mut self, id: NodeId) {
         let mut at = id;
         while chain_kind(&self.nodes[at.index()].kind) {
@@ -2177,7 +2176,7 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Whether the syntax of `id` is read from a source: inferred, as no syntax is recorded, or a
-    // spread pinned by normalizing or copying.
+    // spread pinned by copying.
     pub(crate) fn read_from_source(&self, id: NodeId) -> bool {
         match self.syntax.get(&id) {
             None => true,
@@ -2190,9 +2189,8 @@ impl<S: AsRef<str>> Document<S> {
     // last blocks that the item's spread reads through disconnects it (`disconnect_chain`).
     pub(crate) fn pin_syntax(&mut self, id: NodeId, syntax: NodeSyntax<'static>) {
         self.syntax.insert(id, Some(syntax));
-        if self.pinned.len() <= id.index() {
-            self.pinned.resize(self.nodes.len(), false);
-        }
+        self.pinned
+            .resize(self.pinned.len().max(self.nodes.len()), false);
         self.pinned[id.index()] = true;
     }
 
@@ -2229,7 +2227,7 @@ impl<S: AsRef<str>> Document<S> {
         node.next_sibling = None;
         node.previous = None;
     }
-    /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Ruling out a cycle walks up from the new parent and through the subtree in turns, in time linear in the smaller of the parent's depth and the subtree's size, so attaching many nodes deep in a nest does not walk the nest each time. Moving a subtree into or out of the attached document takes time linear in the subtree too, to mark its nodes and to move its definitions and footnote calls between the trees' indexes and counts, and moving one between detached trees takes time linear in the smaller of the subtree, and the tree it joins with the rest of the tree it leaves, whichever it renumbers, so wrapping a tree in one new container after another takes constant time a move. Moving a subtree within its tree walks none of it, unless the tree holds a copy of a definition: then it checks each definition moved for copies, which would reorder, by a walk of the containers of blocks in the subtree, so re-wrapping a nest of block quotes in such a tree again and again takes quadratic time until `normalize` removes the copies, a known gap (#357). Whether a link, a table cell or a heading of level 3 to 6 is above the new parent is kept for each node, so it takes constant time to find however deep the parent is in phrasing; when one is, the move scans the subtree, and where the containers above the subtree's nodes change, what may go below them is made again, in time linear in those nodes.
+    /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Ruling out a cycle walks up from the new parent and through the subtree in turns, in time linear in the smaller of the parent's depth and the subtree's size, so attaching many nodes deep in a nest does not walk the nest each time. Moving a subtree into or out of the attached document takes time linear in the subtree too, to mark its nodes and to move its definitions and footnote calls between the trees' indexes and counts, and moving one between detached trees takes time linear in the smaller of the subtree, and the tree it joins with the rest of the tree it leaves, whichever it renumbers, so wrapping a tree in one new container after another takes constant time a move. Moving a subtree within its tree walks none of it, unless the tree holds a copy of a definition: then it checks each definition moved for copies, which would reorder, by a walk of the containers of blocks in the subtree, so re-wrapping a nest of block quotes in such a tree again and again takes quadratic time while the copies are there, a known gap (#357). Whether a link, a table cell or a heading of level 3 to 6 is above the new parent is kept for each node, so it takes constant time to find however deep the parent is in phrasing; when one is, the move scans the subtree, and where the containers above the subtree's nodes change, what may go below them is made again, in time linear in those nodes.
     ///
     /// # Errors
     /// Rejects IDs that are not in the arena and positions that are not children of `parent`
@@ -2243,9 +2241,9 @@ impl<S: AsRef<str>> Document<S> {
     /// when the subtree holds two definitions, or footnote definitions, of one label or
     /// identifier, or one whose label or identifier a definition of its kind in that tree already
     /// has, and moving a subtree within its tree when it holds a definition or footnote
-    /// definition of a label or identifier that the tree defines more than once, which
-    /// [`Document::normalize`] makes once except where it keeps a copy that carries a caret
-    /// definition: each tree's index keeps a label's definitions in document order, the first
+    /// definition of a label or identifier that the tree defines more than once, until the copies
+    /// are detached, as [`Document::normalize`] keeps them: each tree's index keeps a label's
+    /// definitions in document order, the first
     /// binding, so such a move could reorder them and change which one binds. Detaching a
     /// definition first unbinds it, so the only definition of its label can be detached and
     /// attached again, but one that has a copy elsewhere cannot. Moving a subtree out of its
@@ -3136,51 +3134,22 @@ fn empty_item(nodes: &[Node], node: &Node) -> bool {
     blocks(nodes, node.first_child).next().is_none()
 }
 
-// The blocks of each item before normalizing, but separators and what was in a copy the item was
-// not in: an item whose blocks normalizing changes, as by joining or removing them, has no
-// authored syntax after, as after an edit of its blocks (`Document::disconnect_item`), while one
-// that only loses copies, or gains a definition that a copy held in its place, keeps the spread
-// that normalizing pins before removing them, as copies render nothing, so a parsed document keeps
-// its own. So too for the item whose spread reads through the last block of a list, item or
-// footnote definition (`Document::disconnect_chain`): where normalizing changes that block, but
-// for a copy, the item is disconnected, while an item above a copy that goes has its spread
-// pinned, as every item above a copy does. Listing them and comparing them after takes time
+// The blocks of each item before normalizing, but separators: an item whose blocks normalizing
+// changes, as by joining or removing them, has no authored syntax after, as after an edit of its
+// blocks (`Document::disconnect_item`). So too for the item whose spread reads through the last
+// block of a list, item or footnote definition (`Document::disconnect_chain`): where normalizing
+// changes that block, the item is disconnected. Listing them and comparing them after takes time
 // linear in the nodes.
 struct ItemBlocks {
     // Each item, and where its blocks are in `blocks`.
     items: Vec<(NodeId, usize, usize)>,
     blocks: Vec<NodeId>,
-    // Each list, item and footnote definition, and its last block, as `ItemBlocks::blocks` gives.
+    // Each list, item and footnote definition, and its last block.
     lasts: Vec<(NodeId, Option<NodeId>)>,
-    // The innermost copy each node was in, or was, before normalizing, or nothing when there was
-    // no copy.
-    copy_of: Vec<Option<NodeId>>,
 }
 
 impl ItemBlocks {
     fn of<S: AsRef<str>>(document: &Document<S>) -> Self {
-        let mut copy_of = Vec::new();
-        for index in 0..document.nodes.len() {
-            if document.nodes[index].parent.is_some() {
-                continue;
-            }
-            let copies = document.copies(NodeId::new(index));
-            if copies.is_empty() {
-                continue;
-            }
-            copy_of.resize(document.nodes.len(), None);
-            for copy in copies {
-                copy_of[copy.index()] = Some(copy);
-            }
-            // In document order, each node after its parent.
-            for id in document.descendants(NodeId::new(index)) {
-                if copy_of[id.index()] != Some(id) {
-                    copy_of[id.index()] = document.nodes[id.index()]
-                        .parent
-                        .and_then(|parent| copy_of[parent.index()]);
-                }
-            }
-        }
         let mut items = Vec::new();
         let mut blocks = Vec::new();
         let mut lasts = Vec::new();
@@ -3189,10 +3158,10 @@ impl ItemBlocks {
                 continue;
             }
             let id = NodeId::new(index);
-            lasts.push((id, Self::blocks(document, &copy_of, id).last()));
+            lasts.push((id, document.flow_children(id).last()));
             if matches!(node.kind, EventKind::Start(Tag::Item { .. })) {
                 let start = blocks.len();
-                blocks.extend(Self::blocks(document, &copy_of, id));
+                blocks.extend(document.flow_children(id));
                 items.push((id, start, blocks.len()));
             }
         }
@@ -3200,21 +3169,7 @@ impl ItemBlocks {
             items,
             blocks,
             lasts,
-            copy_of,
         }
-    }
-
-    // The children of `item`, but separators and what was in a copy that `item` was not in. A
-    // node that normalizing adds was in none.
-    fn blocks<'d, S: AsRef<str>>(
-        document: &'d Document<S>,
-        copy_of: &'d [Option<NodeId>],
-        item: NodeId,
-    ) -> impl Iterator<Item = NodeId> + 'd {
-        let of = move |id: NodeId| copy_of.get(id.index()).copied().flatten();
-        document
-            .flow_children(item)
-            .filter(move |&id| of(id) == of(item))
     }
 
     // Disconnect the syntax of each item whose blocks, or the last block of whose chain, are not
@@ -3229,7 +3184,8 @@ impl ItemBlocks {
         for &(id, start, end) in &self.items {
             // An item that normalizing removed is no item any more, and has no syntax.
             let changed = item(document, id)
-                && !Self::blocks(document, &self.copy_of, id)
+                && !document
+                    .flow_children(id)
                     .eq(self.blocks[start..end].iter().copied());
             if changed {
                 document.syntax.insert(id, None);
@@ -3237,24 +3193,12 @@ impl ItemBlocks {
         }
         for &(id, last) in &self.lasts {
             if chain_kind(&document.nodes[id.index()].kind)
-                && Self::blocks(document, &self.copy_of, id).last() != last
+                && document.flow_children(id).last() != last
             {
                 document.disconnect_chain(id);
             }
         }
     }
-}
-
-// How `normalize` decides whether a copy carries a block whose first line would start an HTML
-// block, which is known only once that block has its final shape (#193).
-#[derive(Clone, Copy)]
-enum Carry<'a> {
-    // Each that a paragraph follows might, before the trial decides.
-    Might,
-    // From the block's shape, which is final in a normalized tree.
-    Exact,
-    // Those that the trial found, or none in the trial.
-    Decided(&'a BTreeSet<NodeId>),
 }
 
 // Whether `id` is a paragraph that renders without `<p>`, as its parent is an item of a tight
@@ -3963,13 +3907,6 @@ fn join_text(left: &mut Text<'static>, right: &Text<'_>, source: &str) {
     }
 }
 
-// Marks of the children kept when copies are removed: a copy went, or a node moved in, just
-// before the child; the child is a separator that came just after a copy; and the child moved
-// in from a copy.
-const CHANGED: u8 = 1;
-const AFTER_COPY: u8 = 2;
-const MOVED: u8 = 4;
-
 // Add a constructed node to the arena as a child of `parent`, with an empty span, for the caller to link.
 fn push_node(nodes: &mut Vec<Node>, kind: EventKind<'static>, parent: NodeId) -> NodeId {
     let id = NodeId::new(nodes.len());
@@ -4145,41 +4082,8 @@ fn label_normalized(kind: &EventKind<'_>, source: &str, one_line: bool) -> bool 
 struct Scratch {
     trailing: Trailing,
     blocks: Vec<NodeId>,
-    copies: Copies,
     // The lists made tight or loose.
     lists: Vec<NodeId>,
-}
-
-// Scratch storage for removing copies: which nodes are copies and which containers hold one at
-// some depth, by index, and the indices set, which alone are cleared once a tree is done, so
-// that each tree costs what it touches, not the size of the arena.
-#[derive(Default)]
-struct Copies {
-    copy: Vec<bool>,
-    above: Vec<bool>,
-    // The containers a table at the end of a list or footnote definition was looked for through.
-    passed: Vec<bool>,
-    touched: Vec<usize>,
-    // The nodes of a copy still to be dismantled.
-    dismantled: Vec<NodeId>,
-}
-
-impl Copies {
-    fn reserve(&mut self, len: usize) {
-        if self.copy.len() < len {
-            self.copy.resize(len, false);
-            self.above.resize(len, false);
-            self.passed.resize(len, false);
-        }
-    }
-
-    fn clear(&mut self) {
-        for index in self.touched.drain(..) {
-            self.copy[index] = false;
-            self.above[index] = false;
-            self.passed[index] = false;
-        }
-    }
 }
 
 // Scratch storage for moving whitespace out of the ends of nested attention, reused across child lists so normalizing allocates it once.
@@ -4439,23 +4343,22 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// Markdown cannot write whitespace at the edges of emphasis, strong or strikethrough, so it moves out: Unicode whitespace in text and soft breaks at either edge, and hard breaks at the end, move out through any attention nested at that edge to just before or after the outermost attention whose edge they are. Attention left empty is removed, and what moved out takes its place. A hard break at the start of attention stays, and links and images keep whitespace at their edges. The parser reads no break at the edges of a paragraph, heading or table cell, so soft breaks at either edge of its phrasing are removed, and so are hard breaks at the end of a paragraph or heading, including those that moved out of attention; a hard break at the start stays. An inline document, whose root holds phrasing, is written as a paragraph's content, so its phrasing is normalized as a paragraph's: the breaks at its edges are removed so, and inline code and HTML without a value in it (#347).
     ///
-    /// Children that meet where a node was removed, moved, unwrapped or merged are normalized in turn, so text, code or attention on either side is joined or merged too. A separator sits between blocks, where it is skipped when looking for an adjacent child. Once the rules here have run, each place in a container of blocks, before, between and after its blocks, gets the separators the parser puts there, whatever an edit left: none before the first block, but for at most one that only ends the output in a document that holds only frontmatter; between two blocks, a line ending, unless the first is a link reference definition, a footnote definition, an item or a paragraph in an item of a tight list, and then none, as the parser parts a list from a link reference definition after it too (#260); and none after the last block, but for at most one, where whether the parser puts one depends on the source: a line ending after a table that ends any other container, such as a block quote, an item or a footnote definition, which a blank line after it in the container gives, and at the end of the attached document, a line ending or one that only ends the output after a block whose last leaf, through block quotes, lists and items, is a paragraph, heading, table, rule, code block or HTML block, and one that only ends the output after any other, such as a link reference definition. The first separators already in a place stay, each taking the value and kind the parser gives there if it has another, as the renderer renders both, the others are removed, and a missing one between two blocks is added as a new line ending, so a root emptied of its children holds none and takes phrasing, so two separators that detaching a block between them leaves become one (#283), one appended at the end of an item or left at the start of the document goes (#216, #231), and blocks appended one after the other get the line ending the parser puts between them (#149), each changing the line endings that the HTML has between blocks as the written output reads back. A parsed document has these already. A paragraph with no children left, such as one of breaks alone, cannot be written, so it is removed with one separator beside it, the one after it if there is one, as the blocks around it render the same without it. Inline HTML without a value writes nothing, and inline code without one could be written only as a run of backticks, which is not code, so each is removed, before anything above, and what was on either side meets: text joins, attention merges, and attention or a paragraph it leaves empty is removed, so a link reference after it starts its paragraph and is escaped as such, `[r]\: /u` rather than `[r]: /u`, which reads back as a definition. An HTML block is never empty or blank, as its value is one block construct ([`EventKind::Html`]). A list without items, not counting separators, is written as nothing, or as a lone `-` where it is the only block of an item, so it is removed with one separator beside it, like an empty paragraph, and also before anything above, so the rules below see the items they leave empty: an item of `p` and a list whose only item holds a list without items is written `- p`, where `- p\n  -` read back as a heading. The parser produces none of these. A loose list whose only item is left with fewer than two blocks, not counting separators, nor a definition whose label would read as a footnote definition's after another definition, which is written as that one's continuation line (#281), cannot be written loose, as no blank line can be written between its items or its item's blocks, so it is made tight, which changes only how that item's paragraph renders; a lone item with two blocks or more is written with a blank line between them instead, and a list with other items is written with blank lines between them. An empty item cannot interrupt a paragraph, and a `-` alone under one is a setext underline, so in an item of a tight list, where no blank line can come between them, a list directly after a paragraph or a link reference definition, which is read from the front of a paragraph, not counting separators, cannot start with an empty item, one with no blocks once its empty paragraphs are removed: such a list's leading empty items are removed, as each next one becomes the first, so items of `p` and a list of an empty item and `a` are written `- p\n  - a`, where `- p\n  -` read back as a heading. Later empty items stay. A list left with no item is removed with one separator beside it, the one after it if there is one, and a list after it then follows the paragraph in turn. Only an ordered list that starts at 1 can interrupt a paragraph, so in an item of a tight list, an ordered list directly after a paragraph or link reference definition, not counting separators, that starts at another number, including one whose leading empty items were removed, is made to start at 1: `- p\n  3. a` reads back as text, so it is written `- p\n  1. a`. Its items and text stay; only its numbering changes. In an item of a tight list, two paragraphs in a row, not counting separators, cannot be written either, as the blank line between them would make the list loose, so once the rules above have run, each run of them is joined into its first paragraph, with a soft break between each, and the separators between them are removed: a tight list has no `<p>`, so this renders almost the same, and items of `a` and `b` are written `- a\n  b`. An empty task's paragraph, the item's first block, takes the children of the paragraph after it with no soft break, as nothing comes before them, so they follow the checkbox on its line and render as they did: a task of an empty paragraph and `a` is written `- [ ] a` (#448). Some blocks in a row in an item of a tight list can be written apart only with a blank line between them, which makes the list loose, and the serializer decides which with the same rule: two block quotes or two tables, which would otherwise read back as one; a link reference definition, a heading that only a setext heading can write, as it holds a soft or hard break, or an HTML block of kind 7, after a paragraph, which none of them can interrupt, and an HTML block of kind 7 after a link reference definition, for the same reason, and a paragraph, link reference definition or such a heading after a table, whose rows it would be read as, unless the parser ends the table after its last row, as it does once its rows lack more than 16,384 cells of its columns, which is how the parser gives one there, and a definition hoisted out of a copy can be one anywhere; any block after an HTML block of kind 6 or 7, which ends only at a blank line, as it would take the block as more of its lines, so `- <div>\n  a` reads back as one HTML block; and a paragraph, table, link reference definition, such a heading or an HTML block of kind 7 after a list or footnote definition that ends in a paragraph or link reference definition, through the last blocks of any containers in it, which would otherwise continue it lazily, as the parser reads an HTML block of kind 7 there as more of the paragraph (#420). Such a list is made loose, with the paragraphs of all its items, and its paragraphs in a row are then left apart. Any other heading there is written as an ATX heading, which interrupts a paragraph and ends the containers around it, with a line ending in its text written as `&#xA;`, so it leaves the list tight, as a parsed heading there always does; the serializer's options are not known here, so a heading with a soft break makes the list loose even when unwrapping would write it as a space. A block after a list that does not end in a paragraph or definition, such as one whose last item is empty or a heading, is written on the next line, a table after a paragraph or link reference definition is written on the next line, its head row escaped where it would read as a delimiter row, and a block after a block quote that ends in a paragraph or link reference definition, through the last blocks of any containers in it, is written after a line of `>`, which is a blank line in a list or footnote definition that ends the quote but makes no list outside the quote loose, as in cmark (#421), so these stay in a tight list. A task item's checkbox is written before its first block other than separators, which the parser reads only as a paragraph, as the GFM spec does, with the spaces and tabs after it, which are the marker's syntax, not text of the paragraph: the parser keeps none of them, and the serializer writes one space, so a built text that starts with a space or tab after it is written encoded. A checkbox with nothing after it is an empty task, which the parser reads where the marker ends its paragraph, so when that paragraph is only breaks, the breaks are removed as above and the paragraph is kept, the only empty paragraph that is: an item of a checkbox alone, or of a checkbox and a hard break, is written `- [ ]`. Attention holding only whitespace and breaks has none left by then, as they move out of it. Anything else after the checkbox keeps it, whitespace text too, which the serializer encodes, so a checkbox and text ` ` is written `- [ ] &#x20;`, and only trailing breaks are removed. Once the rules above have run, a task item whose first block other than separators is not a paragraph, such as one that starts with a definition, stops being a task item. No value is rewritten but as follows, as each already has the form the parser stores, so no character of one changes ([`EventKind`]). The parser stores the last line of a closed fence with its line ending, so a code block value that is not empty and has no final line ending gets LF added: `a` becomes `a\n`. A fence the parser left unclosed runs to the end of its container, so where an edit puts a block or separator after one, as after `` ```\na ``, it is closed, as the writer writes it: the renderer ends an unclosed fence with a line ending in place of the separator a closed one has (#478). An empty value stays, as `` ```\n``` `` reads back as one. An HTML block of kinds 1–5 whose last line does not hold its end condition takes every line after it in its container, blank or not, until one does, so one that a block follows in its container, not counting separators, which only an edit gives, gets a line of its end condition added, before the rules for tight items run, a copy counting as such a block whether it stays or not (#467), so that it ends where it did: `<pre>` becomes `<pre>\n</pre>`, with the name of the tag that opens it, and a comment, processing instruction, declaration or CDATA section gets `-->`, `?>`, `>` or `]]>` (#191). So does an HTML block of kind 6 or 7 that ends in a block of kinds 1–5 that continues it under [`ParseOptions::html_block_blank_lines`](crate::ParseOptions::html_block_blank_lines) and that its last line does not close, with the end condition of that block. The last node of the document, attached, keeps a value without a final line ending, as the parser stores one for an unclosed fence or indented code that ends the source without a line ending, such as `` ```\na ``, so normalizing a parsed document leaves it as it is. A label of a link, image, definition or footnote call is written as it is, so it is given the shape that reads back wherever it is written with the default parse options: a line of it after the first that would start a block there, such as `# b`, `> b`, a fence, a list item or an HTML block, which an edit can put in the label, or whose leading tabs would start one at some columns and not at others, or that could be a table's delimiter row under whatever line is written before it, has its leading whitespace written as four spaces, which starts none. An ATX heading or table cell cannot hold a line ending, so in a label there each run of whitespace that holds one becomes one space. A link or image whose label is longer than a full reference's can be, 1,000 bytes as the parser counts them, cannot be written as a reference, so it becomes a resource, with the destination and title of the definition it is bound to, which renders the same: only a shortcut or collapsed reference's can be, as a label is no longer on one line. Other lines are left as they are, so a parsed label changes only where one of these holds, such as a line `|-|` under a head of another number of cells, which a head of the right number, written before the label, would make a table. Nothing else changes: text keeps its value, as whitespace that moves out of attention is split off whole and keeps its characters, and the serializer encodes whitespace at the edges of a block, which the parser would otherwise trim. Detached subtrees are normalized too, though the root of a detached subtree is never removed or unwrapped, and a detached root that is attention keeps whitespace at its own edges.
+    /// Children that meet where a node was removed, moved, unwrapped or merged are normalized in turn, so text, code or attention on either side is joined or merged too. A separator sits between blocks, where it is skipped when looking for an adjacent child. Once the rules here have run, each place in a container of blocks, before, between and after its blocks, gets the separators the parser puts there, whatever an edit left: none before the first block, but for at most one that only ends the output in a document that holds only frontmatter; between two blocks, a line ending, unless the first is a link reference definition, a footnote definition, an item or a paragraph in an item of a tight list, and then none, as the parser parts a list from a link reference definition after it too (#260); and none after the last block, but for at most one, where whether the parser puts one depends on the source: a line ending after a table that ends any other container, such as a block quote, an item or a footnote definition, which a blank line after it in the container gives, and at the end of the attached document, a line ending or one that only ends the output after a block whose last leaf, through block quotes, lists and items, is a paragraph, heading, table, rule, code block or HTML block, and one that only ends the output after any other, such as a link reference definition. The first separators already in a place stay, each taking the value and kind the parser gives there if it has another, as the renderer renders both, the others are removed, and a missing one between two blocks is added as a new line ending, so a root emptied of its children holds none and takes phrasing, so two separators that detaching a block between them leaves become one (#283), one appended at the end of an item or left at the start of the document goes (#216, #231), and blocks appended one after the other get the line ending the parser puts between them (#149), each changing the line endings that the HTML has between blocks as the written output reads back. A parsed document has these already. A paragraph with no children left, such as one of breaks alone, cannot be written, so it is removed with one separator beside it, the one after it if there is one, as the blocks around it render the same without it. Inline HTML without a value writes nothing, and inline code without one could be written only as a run of backticks, which is not code, so each is removed, before anything above, and what was on either side meets: text joins, attention merges, and attention or a paragraph it leaves empty is removed, so a link reference after it starts its paragraph and is escaped as such, `[r]\: /u` rather than `[r]: /u`, which reads back as a definition. An HTML block is never empty or blank, as its value is one block construct ([`EventKind::Html`]). A list without items, not counting separators, is written as nothing, or as a lone `-` where it is the only block of an item, so it is removed with one separator beside it, like an empty paragraph, and also before anything above, so the rules below see the items they leave empty: an item of `p` and a list whose only item holds a list without items is written `- p`, where `- p\n  -` read back as a heading. The parser produces none of these. A loose list whose only item is left with fewer than two blocks, not counting separators, nor a definition whose label would read as a footnote definition's after another definition, which is written as that one's continuation line (#281), cannot be written loose, as no blank line can be written between its items or its item's blocks, so it is made tight, which changes only how that item's paragraph renders; a lone item with two blocks or more is written with a blank line between them instead, and a list with other items is written with blank lines between them. An empty item cannot interrupt a paragraph, and a `-` alone under one is a setext underline, so in an item of a tight list, where no blank line can come between them, a list directly after a paragraph or a link reference definition, which is read from the front of a paragraph, not counting separators, cannot start with an empty item, one with no blocks once its empty paragraphs are removed: such a list's leading empty items are removed, as each next one becomes the first, so items of `p` and a list of an empty item and `a` are written `- p\n  - a`, where `- p\n  -` read back as a heading. Later empty items stay. A list left with no item is removed with one separator beside it, the one after it if there is one, and a list after it then follows the paragraph in turn. Only an ordered list that starts at 1 can interrupt a paragraph, so in an item of a tight list, an ordered list directly after a paragraph or link reference definition, not counting separators, that starts at another number, including one whose leading empty items were removed, is made to start at 1: `- p\n  3. a` reads back as text, so it is written `- p\n  1. a`. Its items and text stay; only its numbering changes. In an item of a tight list, two paragraphs in a row, not counting separators, cannot be written either, as the blank line between them would make the list loose, so once the rules above have run, each run of them is joined into its first paragraph, with a soft break between each, and the separators between them are removed: a tight list has no `<p>`, so this renders almost the same, and items of `a` and `b` are written `- a\n  b`. An empty task's paragraph, the item's first block, takes the children of the paragraph after it with no soft break, as nothing comes before them, so they follow the checkbox on its line and render as they did: a task of an empty paragraph and `a` is written `- [ ] a` (#448). Some blocks in a row in an item of a tight list can be written apart only with a blank line between them, which makes the list loose, and the serializer decides which with the same rule: two block quotes or two tables, which would otherwise read back as one; a link reference definition, a heading that only a setext heading can write, as it holds a soft or hard break, or an HTML block of kind 7, after a paragraph, which none of them can interrupt, and an HTML block of kind 7 after a link reference definition, for the same reason, and a paragraph, link reference definition or such a heading after a table, whose rows it would be read as, unless the parser ends the table after its last row, as it does once its rows lack more than 16,384 cells of its columns, which is how the parser gives one there; any block after an HTML block of kind 6 or 7, which ends only at a blank line, as it would take the block as more of its lines, so `- <div>\n  a` reads back as one HTML block; and a paragraph, table, link reference definition, such a heading or an HTML block of kind 7 after a list or footnote definition that ends in a paragraph or link reference definition, through the last blocks of any containers in it, which would otherwise continue it lazily, as the parser reads an HTML block of kind 7 there as more of the paragraph (#420). Such a list is made loose, with the paragraphs of all its items, and its paragraphs in a row are then left apart. Any other heading there is written as an ATX heading, which interrupts a paragraph and ends the containers around it, with a line ending in its text written as `&#xA;`, so it leaves the list tight, as a parsed heading there always does; the serializer's options are not known here, so a heading with a soft break makes the list loose even when unwrapping would write it as a space. A block after a list that does not end in a paragraph or definition, such as one whose last item is empty or a heading, is written on the next line, a table after a paragraph or link reference definition is written on the next line, its head row escaped where it would read as a delimiter row, and a block after a block quote that ends in a paragraph or link reference definition, through the last blocks of any containers in it, is written after a line of `>`, which is a blank line in a list or footnote definition that ends the quote but makes no list outside the quote loose, as in cmark (#421), so these stay in a tight list. A task item's checkbox is written before its first block other than separators, which the parser reads only as a paragraph, as the GFM spec does, with the spaces and tabs after it, which are the marker's syntax, not text of the paragraph: the parser keeps none of them, and the serializer writes one space, so a built text that starts with a space or tab after it is written encoded. A checkbox with nothing after it is an empty task, which the parser reads where the marker ends its paragraph, so when that paragraph is only breaks, the breaks are removed as above and the paragraph is kept, the only empty paragraph that is: an item of a checkbox alone, or of a checkbox and a hard break, is written `- [ ]`. Attention holding only whitespace and breaks has none left by then, as they move out of it. Anything else after the checkbox keeps it, whitespace text too, which the serializer encodes, so a checkbox and text ` ` is written `- [ ] &#x20;`, and only trailing breaks are removed. Once the rules above have run, a task item whose first block other than separators is not a paragraph, such as one that starts with a definition, stops being a task item. No value is rewritten but as follows, as each already has the form the parser stores, so no character of one changes ([`EventKind`]). The parser stores the last line of a closed fence with its line ending, so a code block value that is not empty and has no final line ending gets LF added: `a` becomes `a\n`. A fence the parser left unclosed runs to the end of its container, so where an edit puts a block or separator after one, as after `` ```\na ``, it is closed, as the writer writes it: the renderer ends an unclosed fence with a line ending in place of the separator a closed one has (#478). An empty value stays, as `` ```\n``` `` reads back as one. An HTML block of kinds 1–5 whose last line does not hold its end condition takes every line after it in its container, blank or not, until one does, so one that a block follows in its container, not counting separators, which only an edit gives, gets a line of its end condition added, before the rules for tight items run, a copy counting as such a block like any other (#467), so that it ends where it did: `<pre>` becomes `<pre>\n</pre>`, with the name of the tag that opens it, and a comment, processing instruction, declaration or CDATA section gets `-->`, `?>`, `>` or `]]>` (#191). So does an HTML block of kind 6 or 7 that ends in a block of kinds 1–5 that continues it under [`ParseOptions::html_block_blank_lines`](crate::ParseOptions::html_block_blank_lines) and that its last line does not close, with the end condition of that block. The last node of the document, attached, keeps a value without a final line ending, as the parser stores one for an unclosed fence or indented code that ends the source without a line ending, such as `` ```\na ``, so normalizing a parsed document leaves it as it is. A label of a link, image, definition or footnote call is written as it is, so it is given the shape that reads back wherever it is written with the default parse options: a line of it after the first that would start a block there, such as `# b`, `> b`, a fence, a list item or an HTML block, which an edit can put in the label, or whose leading tabs would start one at some columns and not at others, or that could be a table's delimiter row under whatever line is written before it, has its leading whitespace written as four spaces, which starts none. An ATX heading or table cell cannot hold a line ending, so in a label there each run of whitespace that holds one becomes one space. A link or image whose label is longer than a full reference's can be, 1,000 bytes as the parser counts them, cannot be written as a reference, so it becomes a resource, with the destination and title of the definition it is bound to, which renders the same: only a shortcut or collapsed reference's can be, as a label is no longer on one line. Other lines are left as they are, so a parsed label changes only where one of these holds, such as a line `|-|` under a head of another number of cells, which a head of the right number, written before the label, would make a table. Nothing else changes: text keeps its value, as whitespace that moves out of attention is split off whole and keeps its characters, and the serializer encodes whitespace at the edges of a block, which the parser would otherwise trim. Detached subtrees are normalized too, though the root of a detached subtree is never removed or unwrapped, and a detached root that is attention keeps whitespace at its own edges.
     ///
-    /// A reference is a name, and leads where the first definition of its label in document order does, so being normalized is a property of the whole document, not of each node: removing or relabelling a definition anywhere can leave references elsewhere unbound. A reference that no link reference definition in its tree binds, the document for an attached node and its own detached subtree for a detached one, reads back as text, so before anything above it becomes that text: the reference keeps its ID, as text of its opening bracket, `[`, or `![` for an image, followed by its children and then new text of `]`, `][]` or `][` with its label and `]` after, for a shortcut, collapsed or full reference, with the label's character escapes and references decoded and each run of whitespace in it that holds a line ending written as one space, as the text around it is then normalized with it. A footnote call that no footnote definition in its tree binds becomes text of `[^`, its label, or its identifier without one, decoded the same way, and `]`, with its ID. The root of a detached subtree stays, like any other node there. So `[b][x]` without a definition of `x` becomes text `[b][x]`, which the serializer writes `\[b]\[x]`. A tree may hold copies of a binding, later definitions or footnote definitions of a label or identifier, which a parsed, built or loaded document may have and no edit adds; they bind nothing and render nothing, so each is removed, before anything above, and each tree then defines each label once, but for a carrier: a copy of a link reference definition whose next block, not counting separators, is a link reference definition whose label starts with `^` and would read as a footnote definition's under the document's options, unless that one is a copy that goes too, stays, as that definition can be written only as a continuation line of the definition before it; and, under [`ParseOptions::html_block_blank_lines`](crate::ParseOptions::html_block_blank_lines), so does the first copy of a run of copies, not counting separators, between an HTML block of kind 6 or 7 and another in its container, as without it the first would continue over the blank line to the second, which then has no spelling; and so does a copy of a link reference definition whose next block, not counting separators, is a paragraph whose first line would start an HTML block once normalized, as one can be written only as the continuation line of a definition, indented: one whose first child is inline HTML of kinds 1–6, such as `<div>` or a comment, or a complete tag that nothing follows, so `> [x]: /1\n\n> [x]: /2\n> <b>\n` keeps its second `[x]`, and `<b> x`, `<b>` before a soft break, written `<b>&#xA;` whatever the writer's options, before a hard break, written `<b>\\`, or a heading would not, as unwrapping writes one that has to be written setext as ATX, which needs none, and the rule depends on no option of the writer's (#193). As that is known only once the block has its final shape, where some copy might carry one, a copy of the document is normalized first without those copies, and the document then keeping each whose block still starts an HTML block there, so that none is kept for a block that the rules below join to the paragraph before it, and the copies that go feed none of those rules. So does a copy without which a loose list would have no spelling: the writer shows a list loose by a blank line between two items, but not after one that ends, through its last blocks outside block quotes, in an HTML block of kinds 1–5 that no line closes, which takes that line in, or else by a blank line between two blocks of an item that does not follow one that takes it; where the copies that go would leave neither, the first item that can hold two blocks and such a join with the fewest of its own copies keeps them, unless the list has one item that would hold fewer than two blocks, which is made tight, so `- <pre>\n- [^a]: y\n\n  [^a]: z\n` keeps its second `[^a]`, with the blank line between them, and so does `- - <pre>\n\n  [^1]: f\n\n  [^1]: f\n` (#273). Each place a copy leaves, or a definition hoisted out of one fills, is given the separators the parser puts there between the blocks then beside it, or at the end of the document, so that the output reads back as the tree, unless those already there could not be the parser's, as an edit leaves them, which are settled with every other place, as above; and an item above it keeps the spread it had, which is otherwise read from the source between its blocks, where the copy's lines would count as blank. A footnote definition binds its identifier when it is the first to end, so of one nested in another of its identifier, the nested one binds and the other is the copy. A definition or footnote definition in a footnote definition that is a copy, which is not a copy itself, binds its own label, so it takes the place of the copy, where it stays in document order, with what it holds, the copies in which go in turn. Everything else a copy holds goes with it, as removed nodes do. This is one pass from the root in document order, and one more over a copy of the document where a copy might carry a block starting an HTML block (#193), so the result depends on the tree alone, and it takes time linear in the copies, the containers above them and their children, and what the copies hold, however deeply copies nest in copies. The root of a detached subtree is never a copy, as it comes first in its tree, so a footnote definition detached from a copy of itself stays and loses the copy it holds. The HTML stays the same but for the four exceptions of [section 3.4 of the contract](crate::contract), such as a loose list made tight; the renderer counts no footnote call in a copy, so removing one that holds calls changes no footnote number (#225).
+    /// A reference is a name, and leads where the first definition of its label in document order does, so being normalized is a property of the whole document, not of each node: removing or relabelling a definition anywhere can leave references elsewhere unbound. A reference that no link reference definition in its tree binds, the document for an attached node and its own detached subtree for a detached one, reads back as text, so before anything above it becomes that text: the reference keeps its ID, as text of its opening bracket, `[`, or `![` for an image, followed by its children and then new text of `]`, `][]` or `][` with its label and `]` after, for a shortcut, collapsed or full reference, with the label's character escapes and references decoded and each run of whitespace in it that holds a line ending written as one space, as the text around it is then normalized with it. A footnote call that no footnote definition in its tree binds becomes text of `[^`, its label, or its identifier without one, decoded the same way, and `]`, with its ID. The root of a detached subtree stays, like any other node there. So `[b][x]` without a definition of `x` becomes text `[b][x]`, which the serializer writes `\[b]\[x]`. A tree may hold copies of a binding, later definitions or footnote definitions of a label or identifier, which a parsed, built or loaded document may have and no edit adds; they bind nothing and render nothing, and stay where they are, with what they hold: a copy's lines can be the only spelling of what is around it, as the continuation of a definition before it or the blank line that shows a list loose, so the tree stays written as its source writes it. A footnote definition binds its identifier when it is the first to end, so of one nested in another of its identifier, the nested one binds and the other is the copy. The renderer counts no footnote call in a copy, so a copy that holds calls changes no footnote number (#225).
     ///
     /// Call this before serializing a tree to Markdown, a parsed one too: a normalized tree serializes correctly and stably, or is refused (`unwritable-node`), and writing any other tree is best effort, whose output may read back as a different tree, though it never panics. [`Document::parse`] does not normalize, because joining text across a backslash escape or character reference would copy it out of the source: parsed text is split there, adjacent attention of the same kind, such as `*a*_b_`, stays separate, and strikethrough inside strikethrough, such as `~a~~b~~c~`, stays nested. Serializing a parsed document without normalizing it usually gives the same output, but is best effort too; [`crate::normalize_markdown`] normalizes before serializing.
     ///
     /// In debug builds, a dependent crate's too, `normalize` checks that what it leaves is a valid tree, one that edits could build ([the contract](crate::contract), section 1.2): each value, the content model of each parent, what the containers above each node allow and the document's record of them, which later edits check against, and panics if it is not, which would be a bug in one of its rules. Release builds do not check.
     ///
-    /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies, separators, and copies, with everything a copy holds other than the definitions and footnote definitions taken out of it, joined text, code and paragraphs, merged attention and unwrapped strikethrough, emphasis, strong and links no longer refer to nodes in the tree. Their arena slots remain, detached, but their contents are unspecified. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. The soft break between joined paragraphs is a new node with an empty span too, and the first paragraph keeps its ID, and so are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
+    /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies and separators, joined text, code and paragraphs, merged attention and unwrapped strikethrough, emphasis, strong and links no longer refer to nodes in the tree. Their arena slots remain, detached, but their contents are unspecified. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. The soft break between joined paragraphs is a new node with an empty span too, and the first paragraph keeps its ID, and so are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
     pub fn normalize(&mut self) {
         let blocks = ItemBlocks::of(self);
-        self.normalize_carried();
+        self.normalize_pass();
         self.chained.clear();
         blocks.disconnect_changed(self);
-        // Normalizing pins the spread of the items above copies, which the marks would pass by,
-        // and moves blocks without a climb, so none is kept (`disconnect_chain`), which also
-        // leaves a normalized document the same however it was marked.
+        // Normalizing moves blocks without a climb, so no mark is kept (`disconnect_chain`), which
+        // also leaves a normalized document the same however it was marked.
         self.chained.clear();
         // Every rule must leave a tree that an edit could build (1.2).
         #[cfg(debug_assertions)]
@@ -4464,129 +4367,8 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Normalize every tree, deciding first which copies carry a block.
-    fn normalize_carried(&mut self) {
-        // Whether a copy carries a block whose first line would start an HTML block is known only
-        // once that block has its final shape, so where some copy might, a copy of the document
-        // is normalized without those copies, and the document then keeping each whose block
-        // still starts one there, so that none is kept for a block that the rules join to the
-        // one before it, and a copy that goes feeds none of the rules that follow (#193).
-        // The copies of every tree, found in one walk of the arena's roots.
-        let copies: Vec<NodeId> = (0..self.nodes.len())
-            .filter(|&index| self.nodes[index].parent.is_none())
-            .flat_map(|index| self.copies(NodeId::new(index)))
-            .collect();
-        let candidates = self.carry_candidates(&copies);
-        let carried: Option<BTreeSet<NodeId>> = (!candidates.is_empty()).then(|| {
-            let mut trial = self.trial();
-            let none = BTreeSet::new();
-            trial.normalize_pass(Carry::Decided(&none), None);
-            candidates
-                .into_iter()
-                .filter(|&(copy, next, parent)| {
-                    trial.nodes[next.index()].parent == parent
-                        && trial.carries_html(copy, next, Carry::Exact)
-                })
-                .map(|(copy, _, _)| copy)
-                .collect()
-        });
-        let carry = carried.as_ref().map_or(Carry::Exact, Carry::Decided);
-        // Which copies a loose list needs to be written loose is known only once the blocks
-        // around them have their final shape too, as the rules after copies are removed take
-        // blocks out, such as an empty list, which would otherwise show a join that the list then
-        // lacks. So where a copy is in an item of a loose list, a copy of the document is
-        // normalized keeping those copies, and the document then keeping those that its result
-        // needs (`loose_carriers`), which it needs again once normalized, so one call reaches the
-        // fixed point (#467).
-        let loose: BTreeSet<NodeId> = copies
-            .into_iter()
-            .filter(|&copy| self.in_loose_item(copy))
-            .collect();
-        if loose.is_empty() {
-            self.normalize_pass(carry, None);
-            return;
-        }
-        let mut trial = self.trial();
-        trial.normalize_pass(carry, Some(&loose));
-        let mut kept = BTreeSet::new();
-        for index in 0..trial.nodes.len() {
-            if trial.nodes[index].parent.is_none() {
-                let copies = trial.copies(NodeId::new(index));
-                kept.extend(
-                    trial
-                        .carriers(&copies, carry, None)
-                        .into_iter()
-                        .filter(|id| loose.contains(id)),
-                );
-            }
-        }
-        self.normalize_pass(carry, Some(&kept));
-    }
-
-    // A copy of the document to normalize as a trial, borrowing its source.
-    fn trial(&self) -> Document<&str> {
-        Document {
-            source: self.source.as_ref(),
-            nodes: self.nodes.clone(),
-            syntax: self.syntax.clone(),
-            trees: self.trees.clone(),
-            settled: self.settled,
-            reaches: self.reaches.clone(),
-            chained: self.chained.clone(),
-            pinned: self.pinned.clone(),
-            options: self.options.clone(),
-        }
-    }
-
-    // Whether `id` is a block of an item of a loose list.
-    fn in_loose_item(&self, id: NodeId) -> bool {
-        self.nodes[id.index()]
-            .parent
-            .filter(|&item| {
-                matches!(
-                    self.nodes[item.index()].kind,
-                    EventKind::Start(Tag::Item { .. })
-                )
-            })
-            .and_then(|item| self.nodes[item.index()].parent)
-            .is_some_and(|list| {
-                matches!(
-                    self.nodes[list.index()].kind,
-                    EventKind::Start(Tag::List { tight: false, .. })
-                )
-            })
-    }
-
-    // The copies of a definition that a paragraph follows, which might carry it, each with that
-    // paragraph and their parent.
-    fn carry_candidates(&self, copies: &[NodeId]) -> Vec<(NodeId, NodeId, Option<NodeId>)> {
-        copies
-            .iter()
-            .copied()
-            .filter(|&copy| matches!(self.nodes[copy.index()].kind, EventKind::Definition { .. }))
-            .filter_map(|copy| {
-                let next = self.next_block(copy)?;
-                self.carries_html(copy, next, Carry::Might).then_some((
-                    copy,
-                    next,
-                    self.nodes[copy.index()].parent,
-                ))
-            })
-            .collect()
-    }
-
-    // The block after `id`, not counting separators.
-    fn next_block(&self, id: NodeId) -> Option<NodeId> {
-        core::iter::successors(self.nodes[id.index()].next_sibling, |&next| {
-            self.nodes[next.index()].next_sibling
-        })
-        .find(|&next| !matches!(self.nodes[next.index()].kind, EventKind::Separator { .. }))
-    }
-
-    // Normalize every tree, keeping as carriers the copies that `carry` says carry a block whose
-    // first line would start an HTML block, and, of those in items of loose lists, those in
-    // `loose`, or those that `loose_carriers` finds where that is `None`.
-    fn normalize_pass(&mut self, carry: Carry<'_>, loose: Option<&BTreeSet<NodeId>>) {
+    // Normalize every tree.
+    fn normalize_pass(&mut self) {
         let mut scratch = Scratch::default();
         // The trees are normalized in the order of their roots in the arena, and what normalizing
         // one removes is left without a parent, a tree of its own, which the walk reaches later
@@ -4610,7 +4392,7 @@ impl<S: AsRef<str>> Document<S> {
                             .filter(|id| id.index() < index),
                     );
                 }
-                self.normalize_tree(root, !self.settled, carry, loose, &mut scratch);
+                self.normalize_tree(root, !self.settled, &mut scratch);
                 pending.extend(
                     before
                         .iter()
@@ -4636,20 +4418,7 @@ impl<S: AsRef<str>> Document<S> {
 
     // Normalize the tree under `root`, making each reference in it that its tree does not bind
     // text when `unbind` holds.
-    fn normalize_tree(
-        &mut self,
-        root: NodeId,
-        unbind: bool,
-        carry: Carry<'_>,
-        loose: Option<&BTreeSet<NodeId>>,
-        scratch: &mut Scratch,
-    ) {
-        // An HTML block that a copy follows is closed whether or not the copy stays, so that
-        // which copies stay does not decide it (#467).
-        self.close_html_before_copies(root);
-        let end = self.drop_copies(root, carry, loose, &mut scratch.copies);
-        // What a tree binds is what it keeps of its definitions, the first of each key, so its
-        // references are looked up once its copies are gone, and only in what it keeps.
+    fn normalize_tree(&mut self, root: NodeId, unbind: bool, scratch: &mut Scratch) {
         if unbind {
             self.unbind(root);
         }
@@ -4661,10 +4430,6 @@ impl<S: AsRef<str>> Document<S> {
         self.join_tight_items(root, &mut scratch.lists);
         self.settle_list_tables(root, &mut scratch.lists);
         self.settle_tasks(root);
-        // The last leaf is only known once the rules above have run.
-        if let Some(parsed) = end {
-            self.settle_final_separator(parsed);
-        }
         self.settle_places(root, &mut scratch.blocks);
     }
 
@@ -4772,7 +4537,7 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    /// Whether [`Document::normalize`] would change nothing: no reference or footnote call, other than the root of a detached subtree, is unbound in its tree, which depends on the definitions anywhere in that tree; no tree holds two definitions, or two footnote definitions, of one label or identifier, but for a carrier, as [`Document::normalize`] keeps; no child list, attached or detached, has empty text, attention without children, adjacent text, adjacent inline code where the second has no language, adjacent attention of the same kind, HTML or code without a value in phrasing, or, outside phrasing, a list without items, not counting separators, or a table without a row; no strikethrough, emphasis or strong is inside other attention of its kind; no link is inside another link's text unless it is written as an autolink; no table with a cell has another shape than the one the parser gives a table; no attached emphasis, strong or strikethrough starts or ends with whitespace or a soft break, or ends with a hard break; no paragraph, heading, table cell or inline document starts or ends with a soft break, or ends with a hard break; no task item's checkbox is written before anything but a paragraph; no label of a link, image, definition or footnote call has a line whose leading tabs start a block at some columns only, or a line ending in an ATX heading or table cell, and no shortcut or collapsed reference has a label longer than a full reference's can be; no code block has a value that is not empty and has no final line ending, unless it is the last node of the document, and no fence the parser left unclosed has a block or separator after it; no HTML block of kinds 1–5, or of kind 6 or 7 ending in one that continues it, whose last line does not hold its end condition has a block after it in its container; no attached paragraph is empty; no loose list has only one item with fewer than two blocks, counting a definition written as the continuation line of the one before it as part of that one; no item of a tight list holds a list that starts with an empty item, or an ordered list that starts at a number other than 1, directly after a paragraph or link reference definition; no item of a tight list holds two blocks in a row, not counting separators, that can be written apart only with a blank line between them, as [`Document::normalize`] lists, or two paragraphs in a row; and no container of blocks holds a separator before its first block, but for one that only ends the output in a document that holds only frontmatter, more than one between two blocks, one between two blocks that the parser does not part or none between two it parts, or one after its last block but a table or the last block of the attached document, after which it holds at most one, nor a separator of another value or kind than the parser gives in its place, as [`Document::normalize`] lists. This takes time linear in the size of the arena; see [the contract](crate::contract), section 3.2.
+    /// Whether [`Document::normalize`] would change nothing: no reference or footnote call, other than the root of a detached subtree, is unbound in its tree, which depends on the definitions anywhere in that tree; no child list, attached or detached, has empty text, attention without children, adjacent text, adjacent inline code where the second has no language, adjacent attention of the same kind, HTML or code without a value in phrasing, or, outside phrasing, a list without items, not counting separators, or a table without a row; no strikethrough, emphasis or strong is inside other attention of its kind; no link is inside another link's text unless it is written as an autolink; no table with a cell has another shape than the one the parser gives a table; no attached emphasis, strong or strikethrough starts or ends with whitespace or a soft break, or ends with a hard break; no paragraph, heading, table cell or inline document starts or ends with a soft break, or ends with a hard break; no task item's checkbox is written before anything but a paragraph; no label of a link, image, definition or footnote call has a line whose leading tabs start a block at some columns only, or a line ending in an ATX heading or table cell, and no shortcut or collapsed reference has a label longer than a full reference's can be; no code block has a value that is not empty and has no final line ending, unless it is the last node of the document, and no fence the parser left unclosed has a block or separator after it; no HTML block of kinds 1–5, or of kind 6 or 7 ending in one that continues it, whose last line does not hold its end condition has a block after it in its container; no attached paragraph is empty; no loose list has only one item with fewer than two blocks, counting a definition written as the continuation line of the one before it as part of that one; no item of a tight list holds a list that starts with an empty item, or an ordered list that starts at a number other than 1, directly after a paragraph or link reference definition; no item of a tight list holds two blocks in a row, not counting separators, that can be written apart only with a blank line between them, as [`Document::normalize`] lists, or two paragraphs in a row; and no container of blocks holds a separator before its first block, but for one that only ends the output in a document that holds only frontmatter, more than one between two blocks, one between two blocks that the parser does not part or none between two it parts, or one after its last block but a table or the last block of the attached document, after which it holds at most one, nor a separator of another value or kind than the parser gives in its place, as [`Document::normalize`] lists. This takes time linear in the size of the arena; see [the contract](crate::contract), section 3.2.
     pub fn is_normalized(&self) -> bool {
         let cx = self.context();
         let source = self.source.as_ref();
@@ -4781,11 +4546,6 @@ impl<S: AsRef<str>> Document<S> {
             .filter(|&index| nodes[index].parent.is_none())
             .all(|index| {
                 let root = NodeId::new(index);
-                // Each label is defined once.
-                let copies = self.copies(root);
-                if copies.len() > self.carriers(&copies, Carry::Exact, None).len() {
-                    return false;
-                }
                 // Made at the first reference or footnote call, as a tree may have none.
                 let mut lookup = None;
                 let mut scratch = crate::bindings::Scratch::default();
@@ -5065,54 +4825,6 @@ impl<S: AsRef<str>> Document<S> {
                 let value = value.to_mut(source);
                 value.push('\n');
                 value.push_str(&end);
-            }
-        }
-    }
-
-    // Close each HTML block of the tree under `root` whose next block, not counting separators, is
-    // a copy, as `close_html_blocks` closes one that a block follows, before the copies are
-    // decided: a copy that goes would otherwise leave it unclosed, so that it takes the blank
-    // line after it, and one that stays closed, so that it does not, and which copies a loose
-    // list needs depends on that (#467). Each container of a copy is walked once.
-    fn close_html_before_copies(&mut self, root: NodeId) {
-        let copies = self.copies(root);
-        if copies.is_empty() {
-            return;
-        }
-        let copy: BTreeSet<NodeId> = copies.iter().copied().collect();
-        let mut parents: Vec<NodeId> = copies
-            .iter()
-            .filter_map(|&id| self.nodes[id.index()].parent)
-            .collect();
-        parents.sort_unstable();
-        parents.dedup();
-        let source = self.source.as_ref();
-        for parent in parents {
-            let mut before: Option<NodeId> = None;
-            let mut at = self.nodes[parent.index()].first_child;
-            while let Some(id) = at {
-                at = self.nodes[id.index()].next_sibling;
-                if matches!(self.nodes[id.index()].kind, EventKind::Separator { .. }) {
-                    continue;
-                }
-                if let Some(html) = before.filter(|_| copy.contains(&id)) {
-                    let EventKind::Html { value, block: true } = &mut self.nodes[html.index()].kind
-                    else {
-                        unreachable!("only an HTML block is kept as before");
-                    };
-                    if let Some(end) = crate::block_parser::html_block_end(
-                        value.resolve(source).expect("document text is validated"),
-                    ) {
-                        let value = value.to_mut(source);
-                        value.push('\n');
-                        value.push_str(&end);
-                    }
-                }
-                before = matches!(
-                    self.nodes[id.index()].kind,
-                    EventKind::Html { block: true, .. }
-                )
-                .then_some(id);
             }
         }
     }
@@ -5456,596 +5168,23 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // The copies of the tree under `root`, from its index, in time linear in its keys and copies,
-    // or at once when it has none, as most trees do.
-    fn copies(&self, root: NodeId) -> Vec<NodeId> {
-        match self.trees.index(root) {
-            Some(index) if index.has_copies() => index.copies(),
-            _ => Vec::new(),
-        }
-    }
-
-    // The carriers among `copies`, which `normalize` keeps: a copy of a definition whose next
-    // block is a definition whose label would read as a footnote definition's, which is written
-    // as the carrier's continuation line, unless that definition is a copy that goes too, or a
-    // paragraph or heading whose first line would start an HTML block, which can be written only
-    // as the carrier's continuation line, indented (#193). Each
-    // copy is looked at once, in time linear in the copies but for the logarithmic lookups of
-    // a map of them, so many trees with copies each take time in theirs alone.
-    fn carriers(
-        &self,
-        copies: &[NodeId],
-        carry: Carry<'_>,
-        loose: Option<&BTreeSet<NodeId>>,
-    ) -> BTreeSet<NodeId> {
-        // Whether each copy is a carrier, once decided.
-        let mut decided: BTreeMap<NodeId, Option<bool>> =
-            copies.iter().map(|&id| (id, None)).collect();
-        let source = self.source.as_ref();
-        let caret = |id: NodeId| {
-            matches!(
-                &self.nodes[id.index()].kind,
-                EventKind::Definition { label, .. }
-                    if crate::block_parser::caret_definition_label(
-                        label.resolve(source).unwrap_or_default(),
-                        &self.options,
-                    )
-            )
-        };
-        let mut chain = Vec::new();
-        for &id in copies {
-            if decided[&id].is_some() {
-                continue;
-            }
-            chain.clear();
-            chain.push(id);
-            let mut at = id;
-            let kept = loop {
-                let definition =
-                    matches!(self.nodes[at.index()].kind, EventKind::Definition { .. });
-                let next = core::iter::successors(self.nodes[at.index()].next_sibling, |&next| {
-                    self.nodes[next.index()].next_sibling
-                })
-                .find(|&next| {
-                    !matches!(self.nodes[next.index()].kind, EventKind::Separator { .. })
-                });
-                match next {
-                    Some(next) if definition && self.carries_html(at, next, carry) => break true,
-                    Some(next) if definition && caret(next) => match decided.get(&next) {
-                        Some(None) => {
-                            chain.push(next);
-                            at = next;
-                        }
-                        Some(Some(kept)) => break *kept,
-                        None => break true,
-                    },
-                    _ => break false,
-                }
-            };
-            for id in &chain {
-                decided.insert(*id, Some(kept));
-            }
-        }
-        let mut carriers: BTreeSet<NodeId> = decided
-            .into_iter()
-            .filter_map(|(id, kept)| (kept == Some(true)).then_some(id))
-            .collect();
-        self.html_carriers(copies, &mut carriers);
-        match loose {
-            Some(loose) => carriers.extend(
-                copies
-                    .iter()
-                    .filter(|&id| loose.contains(id) && self.in_loose_item(*id)),
-            ),
-            None => self.loose_carriers(copies, &mut carriers),
-        }
-        carriers
-    }
-
-    // Add to `carriers` the copies that a loose list needs to be written loose, as a copy renders
-    // nothing. The writer shows that a list is loose by a blank line between two items, but not
-    // after an item that takes the blank line, which is then more of an HTML block of kinds 1–5
-    // that no line closes at its end; else by writing the first item of two blocks or more with a
-    // blank line at each of its joins, which shows it only at a join after a block that does not
-    // take it (3.3, #273). Where the copies that go would leave neither, the first item that can
-    // hold, with the fewest of its own copies, two blocks and such a join between them keeps
-    // those, and it is then the first of two blocks or more: one copy where one gives such a
-    // join (`fewest_loose_carriers`), or else two. So `- - <pre>\n\n  [^1]: f\n\n  [^1]: f\n`
-    // keeps its second `[^1]`. A list of one item that would hold fewer than two blocks keeps
-    // none, as it is made tight (`reads_back_tight`). `normalize` asks this of a trial normalized
-    // keeping these copies, whose blocks have their final shape (#467). Each list of a copy is
-    // walked once, with each
-    // item's blocks and last blocks, in time linear in those lists and items and the depth of
-    // their last blocks.
-    fn loose_carriers(&self, copies: &[NodeId], carriers: &mut BTreeSet<NodeId>) {
-        let item = |id: NodeId| {
-            matches!(
-                self.nodes[id.index()].kind,
-                EventKind::Start(Tag::Item { .. })
-            )
-        };
-        let mut lists: Vec<NodeId> = copies
-            .iter()
-            .filter(|id| !carriers.contains(id))
-            .filter_map(|&id| self.nodes[id.index()].parent.filter(|&parent| item(parent)))
-            .filter_map(|item| self.nodes[item.index()].parent)
-            .filter(|list| {
-                matches!(
-                    self.nodes[list.index()].kind,
-                    EventKind::Start(Tag::List { tight: false, .. })
-                )
-            })
-            .collect();
-        if lists.is_empty() {
-            return;
-        }
-        lists.sort_unstable();
-        lists.dedup();
-        let gone: BTreeSet<NodeId> = copies
-            .iter()
-            .copied()
-            .filter(|id| !carriers.contains(id))
-            .collect();
-        // Whether blocks written in a row with a blank line at each join show one.
-        let shown = |blocks: &[NodeId]| {
-            blocks
-                .windows(2)
-                .any(|pair| !self.takes_blank_line(pair[0], &gone))
-        };
-        for list in lists {
-            let items: Vec<NodeId> =
-                blocks(&self.nodes, self.nodes[list.index()].first_child).collect();
-            if !items
-                .windows(2)
-                .all(|pair| self.takes_blank_line(pair[0], &gone))
-            {
-                continue;
-            }
-            // A loose list of one item that holds fewer than two blocks is made tight.
-            if let [item] = items[..] {
-                if self.lone_item_tight(item, &gone) {
-                    continue;
-                }
-            }
-            for &item in &items {
-                let blocks: Vec<NodeId> =
-                    blocks(&self.nodes, self.nodes[item.index()].first_child).collect();
-                let held = blocks.iter().filter(|id| !gone.contains(id)).count();
-                if held >= 2
-                    && shown(
-                        &blocks
-                            .iter()
-                            .copied()
-                            .filter(|id| !gone.contains(id))
-                            .collect::<Vec<_>>(),
-                    )
-                {
-                    break;
-                }
-                let keep = self.fewest_loose_carriers(&blocks, &gone);
-                // The writer writes the first item of two blocks or more spread, so where none of
-                // its copies give it such a join, no copy after it would either.
-                if keep.is_some() || held >= 2 {
-                    carriers.extend(keep.into_iter().flatten());
-                    break;
-                }
-            }
-        }
-    }
-
-    // The fewest of the copies among `blocks`, an item's, that it can keep to show a join that
-    // does not follow a block that takes the blank line, as `loose_carriers` needs, or none where
-    // no copies can. Keeping one copy gives the joins before and after it, and none other changes
-    // that shows one, as the item's kept blocks show none: so one copy is enough where it does not
-    // take the blank line and a kept block follows it, or the kept block before it does not take
-    // it. Otherwise two are where the first does not take the blank line, the second following it
-    // with no kept block between them, as one would be enough then; and more show no join that
-    // two do not. A copy is a definition, which takes no blank line, but for a footnote definition
-    // that ends in an HTML block that no line closes. This walks `blocks` once, with the last
-    // blocks of each, in time linear in them and their depth.
-    fn fewest_loose_carriers(
-        &self,
-        blocks: &[NodeId],
-        gone: &BTreeSet<NodeId>,
-    ) -> Option<Vec<NodeId>> {
-        let last_kept = blocks.iter().rposition(|id| !gone.contains(id));
-        // Whether the kept block before shows a join after it, and the copy that can start two.
-        let mut shows_after = false;
-        let mut first: Option<NodeId> = None;
-        let mut pair = None;
-        for (at, &id) in blocks.iter().enumerate() {
-            let takes = self.takes_blank_line(id, gone);
-            if !gone.contains(&id) {
-                shows_after = !takes;
-                continue;
-            }
-            if shows_after || !takes && last_kept.is_some_and(|last| at < last) {
-                return Some(Vec::from([id]));
-            }
-            if let Some(first) = first.filter(|_| pair.is_none()) {
-                pair = Some(Vec::from([first, id]));
-            }
-            if !takes && first.is_none() {
-                first = Some(id);
-            }
-        }
-        pair
-    }
-
-    // Whether `item`, the only item of a loose list, holds fewer than two blocks but those in
-    // `gone`, as `lone_item_reads_back_tight` counts them, so that normalizing makes the list
-    // tight.
-    fn lone_item_tight(&self, item: NodeId, gone: &BTreeSet<NodeId>) -> bool {
-        holds_one_block(
-            &self.nodes,
-            item,
-            self.source.as_ref(),
-            &self.options,
-            |id| !gone.contains(&id),
-        )
-    }
-
-    // Whether `id`, a list, item or footnote definition, ends, through the last blocks in it, but
-    // those in `gone`, outside any block quote, in an HTML block of kinds 1–5 that no line
-    // closes, which takes a blank line after it as more of itself, as the writer reads it
-    // (`takes_blank_line`).
-    fn takes_blank_line(&self, mut id: NodeId, gone: &BTreeSet<NodeId>) -> bool {
-        if !matches!(
+    // Whether `id` is an item that records no spread, whose blocks are written without a blank
+    // line between them: one whose syntax is not spread, or that has none, as after an edit of its
+    // blocks, as the writer reads it (`records_spread`).
+    fn unspread_item(&self, id: NodeId) -> bool {
+        matches!(
             self.nodes[id.index()].kind,
-            EventKind::Start(Tag::List { .. } | Tag::Item { .. } | Tag::FootnoteDefinition { .. })
-        ) {
-            return false;
-        }
-        let mut quoted = false;
-        while let Some(last) = blocks(&self.nodes, self.nodes[id.index()].first_child)
-            .filter(|id| !gone.contains(id))
-            .last()
-        {
-            quoted |= matches!(
-                self.nodes[id.index()].kind,
-                EventKind::Start(Tag::BlockQuote)
-            );
-            id = last;
-        }
-        !quoted
-            && matches!(&self.nodes[id.index()].kind, EventKind::Html { value, block: true }
-                if crate::block_parser::HtmlBlockShape::of(
-                    value.resolve(self.source.as_ref()).expect("document text is validated"),
-                    &self.options,
-                )
-                .is_some_and(|shape| shape.unclosed))
+            EventKind::Start(Tag::Item { .. })
+        ) && !matches!(self.syntax(id), Some(NodeSyntax::ListItem { spread: true }))
     }
 
-    // Whether `copy` carries the block `id` after it, as the first line of `id`, a paragraph, would
-    // start an HTML block where a block starts, which the writer refuses there (#193). A heading
-    // has no carrier: one that has to be written setext is written ATX under
-    // `LineWrapping::Unwrap`, which needs none, so a carrier would read back as a copy that goes,
-    // and the rule may depend on no option of the writer's, which `normalize` does not know; the
-    // parser gives no such heading, as it reads its line as an HTML block. Its first child is
-    // inline HTML of kinds 1–6, or a complete tag, kind 7, that nothing follows: a tag that a
-    // break or text follows is not alone on its line once written, as the writer writes a soft
-    // break after it as `&#xA;`, a hard break as `\\` and whitespace as `&#x20;`, and that holds
-    // whatever its options, which `normalize` does not know, as unwrapping writes a soft break as
-    // a space. This holds of the shape `normalize` gives, so `carry` says how it is decided.
-    fn carries_html(&self, copy: NodeId, id: NodeId, carry: Carry<'_>) -> bool {
-        let node = &self.nodes[id.index()];
-        if !matches!(node.kind, EventKind::Start(Tag::Paragraph)) {
-            return false;
-        }
-        match carry {
-            Carry::Might => return true,
-            Carry::Decided(carried) => return carried.contains(&copy),
-            Carry::Exact => {}
-        }
-        let Some(first) = node.first_child else {
-            return false;
-        };
-        let EventKind::Html {
-            value,
-            block: false,
-        } = &self.nodes[first.index()].kind
-        else {
-            return false;
-        };
-        let value = value
-            .resolve(self.source.as_ref())
-            .expect("document text is validated")
-            .as_bytes();
-        crate::block_parser::html_interrupts_paragraph(value)
-            || crate::block_parser::starts_html_block(value, &self.options)
-                && self.nodes[first.index()].next_sibling.is_none()
-    }
-
-    // Add to `carriers` the first copy of each run of copies, not counting separators, between
-    // an HTML block of kind 6 or 7 and one of kind 6 or 7 under
-    // `ParseOptions::html_block_blank_lines`. Without them, the first block would continue over
-    // the blank line to the second, which the parser never reads apart in one container, so they
-    // could not be written; and a copy renders nothing. Each container of a copy is walked once.
-    fn html_carriers(&self, copies: &[NodeId], carriers: &mut BTreeSet<NodeId>) {
-        if !self.options.html_block_blank_lines {
-            return;
-        }
-        let source = self.source.as_ref();
-        let continued = |id: NodeId| match &self.nodes[id.index()].kind {
-            EventKind::Html { value, block: true } => crate::block_parser::HtmlBlockShape::of(
-                value.resolve(source).expect("document text is validated"),
-                &self.options,
-            )
-            .is_some_and(crate::block_parser::HtmlBlockShape::starts_blank_terminated),
-            _ => false,
-        };
-        let copy: BTreeSet<NodeId> = copies.iter().copied().collect();
-        let mut parents: Vec<NodeId> = copies
-            .iter()
-            .filter_map(|&id| self.nodes[id.index()].parent)
-            .collect();
-        parents.sort_unstable();
-        parents.dedup();
-        for parent in parents {
-            // Whether the last block that is no copy is such a block, and the first copy since.
-            let mut after = false;
-            let mut first = None;
-            for id in self.flow_children(parent) {
-                if copy.contains(&id) {
-                    if after {
-                        first = first.or(Some(id));
-                    }
-                    continue;
-                }
-                if let Some(first) = first.take() {
-                    if continued(id) {
-                        carriers.insert(first);
-                    }
-                }
-                after = continued(id);
-            }
-        }
-    }
-
-    // Remove each definition and footnote definition of the tree under `root` that is a copy, one
-    // after the first of its label or identifier there, which binds nothing and renders nothing, but for a carrier
-    // of a definition that would read as a footnote definition, which stays (`carriers`).
-    // Each place a copy goes from, or a definition moves into, is given the separators the
-    // parser puts there, so that the output reads back as the tree, and the end of the document
-    // once normalizing is done, which can add or remove a line ending in the HTML (exception 4
-    // of `normalize`). A definition or footnote definition in a footnote definition that is a copy,
-    // which is not a copy itself, binds, so it takes the place of the copy, in document order,
-    // with what it holds. An item above a copy keeps the spread it has, which is inferred from
-    // the source between its blocks, where a removed copy's lines would read as blank.
-    //
-    // One pass from the root, in document order, rebuilds the child list of each container that
-    // holds a copy, once, and of each container of a copy that a definition leaves, so the result
-    // depends on the tree alone. The copies are found in the index or one walk of the tree, and
-    // what binds in each copy in a walk of the copy, which then dismantles what is left of it, so
-    // this takes time linear in the copies, the containers above them and their children, and
-    // what the copies hold.
-    fn drop_copies(
-        &mut self,
-        root: NodeId,
-        carry: Carry<'_>,
-        loose: Option<&BTreeSet<NodeId>>,
-        scratch: &mut Copies,
-    ) -> Option<bool> {
-        let attached = root == self.root();
-        let mut copies = self.copies(root);
-        if copies.is_empty() {
-            return None;
-        }
-        // A carrier stays, in the index too.
-        let carriers = self.carriers(&copies, carry, loose);
-        copies.retain(|id| !carriers.contains(id));
-        self.trees
-            .edit(root, |names| names.index.drop_copies(&carriers));
-        if copies.is_empty() {
-            return None;
-        }
-        scratch.reserve(self.nodes.len());
-        let Copies {
-            copy,
-            // The containers that hold a copy at some depth.
-            above,
-            passed,
-            touched,
-            dismantled,
-        } = &mut *scratch;
-        for &id in &copies {
-            copy[id.index()] = true;
-            touched.push(id.index());
-            let mut at = self.nodes[id.index()].parent;
-            while let Some(parent) = at {
-                if core::mem::replace(&mut above[parent.index()], true) {
-                    break;
-                }
-                touched.push(parent.index());
-                at = self.nodes[parent.index()].parent;
-            }
-        }
-        debug_assert!(!copy[root.index()], "a tree's root is the first of its key");
-        let mut kept = Vec::new();
-        let mut moved = Vec::new();
-        let mut marks = Vec::new();
-        let mut settled = Vec::new();
-        let mut tails = Vec::new();
-        let mut pending = vec![root];
-        // The container whose last block ends the document, through block quotes, lists and
-        // items, as the parser picks the separator that ends it, and whether a copy went from
-        // the end of one of them.
-        let mut end_chain = attached.then_some(root);
-        let mut ends_changed = false;
-        // Whether the separators at the end of the document could be the parser's.
-        let mut end_parsed = true;
-        while let Some(parent) = pending.pop() {
-            kept.clear();
-            // The item's blocks change below, so its spread is pinned first, as its descendants
-            // are only changed after it.
-            if matches!(
-                self.nodes[parent.index()].kind,
-                EventKind::Start(Tag::Item { .. })
-            ) && !self.syntax.contains_key(&parent)
-            {
-                let spread = self.inferred_spread(parent);
-                self.pin_syntax(parent, NodeSyntax::ListItem { spread });
-            }
-            // Whether a copy went or a node moved in just before each node kept, and after the
-            // last.
-            marks.clear();
-            let mut changed = false;
-            // Whether the last node was a copy.
-            let mut after = false;
-            let mut current = self.nodes[parent.index()].first_child;
-            while let Some(id) = current {
-                current = self.nodes[id.index()].next_sibling.take();
-                if !copy[id.index()] {
-                    let after_copy = after && separator(&self.nodes, Some(id));
-                    kept.push(id);
-                    marks.push(
-                        if core::mem::take(&mut changed) {
-                            CHANGED
-                        } else {
-                            0
-                        } | if after_copy { AFTER_COPY } else { 0 },
-                    );
-                    after = false;
-                    continue;
-                }
-                changed = true;
-                after = true;
-                self.nodes[id.index()].parent = None;
-                // What a copy holds that binds stays, and the rest of it goes.
-                self.bound_in_copy(id, copy, &mut moved);
-                self.dismantle(id, dismantled);
-                for &inner in &moved {
-                    self.nodes[inner.index()].parent = Some(parent);
-                    kept.push(inner);
-                    marks.push(CHANGED | MOVED);
-                }
-                after &= moved.is_empty();
-                moved.clear();
-            }
-            // The arena grows only below, so the marks cover every node kept.
-            pending.extend(kept.iter().rev().filter(|id| above[id.index()]));
-            let document_end = Some(parent) == end_chain;
-            let (end, parsed) =
-                self.settle_separators(parent, &mut kept, &marks, changed, &mut settled);
-            core::mem::swap(&mut kept, &mut settled);
-            if parent == root && attached {
-                end_parsed = parsed;
-            }
-            if document_end {
-                ends_changed |= end;
-                end_chain = kept
-                    .iter()
-                    .rev()
-                    .find(|&&id| !separator(&self.nodes, Some(id)))
-                    .copied()
-                    .filter(|&id| {
-                        matches!(
-                            self.nodes[id.index()].kind,
-                            EventKind::Start(Tag::BlockQuote | Tag::List { .. } | Tag::Item { .. })
-                        )
-                    });
-            }
-            // No rendering hint changes: a paragraph's context is its parent and theirs, which
-            // stay for each node kept.
-            self.set_children(parent, &kept);
-            tails.extend_from_slice(&kept);
-        }
-        // What follows a list or footnote definition kept above may have changed, so the
-        // separator after a table that ends it, in an item, is settled again, once the arena
-        // the marks cover is no longer read.
-        if passed.len() < self.nodes.len() {
-            passed.resize(self.nodes.len(), false);
-        }
-        for &id in &tails {
-            self.settle_table_tail(id, passed, touched);
-        }
-        scratch.clear();
-        ends_changed.then_some(end_parsed)
-    }
-
-    // Give each place in `kept`, the children of `parent`, where a copy went or a node moved in
-    // the separators the parser puts there, into `settled`, so that the written blocks read
-    // back as they are. `marks` marks each node kept with `CHANGED` when such a place is just
-    // before it, `AFTER_COPY` when it is a separator that came just after a copy and `MOVED`
-    // when it moved in from a copy, and `tail` says whether a place is after the last. Between
-    // two blocks, the parser puts one separator unless `parted` says otherwise; at the end of a
-    // container, one only where `table_line_after` says. The separators there are left as they
-    // are when the parser could not have given them, as only an edit leaves: two in one place,
-    // or, except at the end of the document, one after a copy. The end of the document is
-    // settled once normalizing is done, as it depends on its last leaf; this returns whether
-    // what is after its last block changed or the block moved in, and whether the separators
-    // after it could be the parser's.
-    fn settle_separators(
-        &mut self,
-        parent: NodeId,
-        kept: &mut Vec<NodeId>,
-        marks: &[u8],
-        tail: bool,
-        settled: &mut Vec<NodeId>,
-    ) -> (bool, bool) {
-        settled.clear();
-        let mut last = None;
-        let mut last_moved = false;
-        let mut from = 0;
-        let mut touched = false;
-        // Separators in the current place, and whether those since the last block could be
-        // the parser's, but for one after a copy.
-        let mut place = 0;
-        let mut parsed = true;
-        let mut after_copy = false;
-        for (&id, &change) in kept.iter().zip(marks) {
-            let changed = change & CHANGED != 0;
-            touched |= changed;
-            if separator(&self.nodes, Some(id)) {
-                if changed {
-                    place = 0;
-                }
-                place += 1;
-                parsed &= place == 1;
-                after_copy |= change & AFTER_COPY != 0;
-                settled.push(id);
-                continue;
-            }
-            if let Some(last) = last.filter(|_| touched && parsed && !after_copy) {
-                let wanted = self.parted(last);
-                self.settle(parent, settled, from, wanted);
-            }
-            last_moved = change & MOVED != 0;
-            touched = false;
-            place = 0;
-            parsed = true;
-            after_copy = false;
-            settled.push(id);
-            last = Some(id);
-            from = settled.len();
-        }
-        let end = touched || tail;
-        if parent != self.root() {
-            if let Some(last) = last.filter(|_| end && parsed && !after_copy) {
-                let wanted = self.table_line_after(parent, last);
-                self.settle(parent, settled, from, wanted);
-            }
-        }
-        kept.clear();
-        (end || last_moved, parsed)
-    }
-
-    // Whether the parser puts a separator after `last`, the last block of `parent`: only after
-    // a table in an item or footnote definition that a blank line follows in it, as the line is
-    // after the table's span. The writer puts one there before the next item of a loose list,
-    // and before a block after the footnote definition or the list, but in an item that
-    // records no spread, or after an item or footnote definition that either ends, but not
-    // after a block quote, as the line is outside it.
-    fn table_line_after(&self, parent: NodeId, last: NodeId) -> bool {
-        if !matches!(
-            self.nodes[last.index()].kind,
-            EventKind::Start(Tag::Table { .. })
-        ) || !matches!(
-            self.nodes[parent.index()].kind,
-            EventKind::Start(Tag::Item { .. } | Tag::FootnoteDefinition { .. })
-        ) {
-            return false;
-        }
+    // Whether the parser puts a separator after a table that ends `parent`, an item or footnote
+    // definition: only where a blank line follows it in it, as the line is after the table's
+    // span. The writer puts one there before the next item of a loose list, and before a block
+    // after the footnote definition or the list, but in an item that records no spread, or after
+    // an item or footnote definition that either ends, but not after a block quote, as the line
+    // is outside it.
+    fn table_line_after(&self, parent: NodeId) -> bool {
         let mut at = parent;
         loop {
             let next = core::iter::successors(self.nodes[at.index()].next_sibling, |id| {
@@ -6084,60 +5223,11 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Whether `id` is an item that records no spread, whose blocks are written without a blank
-    // line between them: one whose syntax is not spread, or that has none, as after an edit of its
-    // blocks, as the writer reads it (`records_spread`).
-    fn unspread_item(&self, id: NodeId) -> bool {
-        matches!(
-            self.nodes[id.index()].kind,
-            EventKind::Start(Tag::Item { .. })
-        ) && !matches!(self.syntax(id), Some(NodeSyntax::ListItem { spread: true }))
-    }
-
-    // Give the table that ends `block`, a list or footnote definition, through the last items
-    // and footnote definitions in it, the separator after it that `table_line_after` says the
-    // parser puts there, unless what is after it could not be the parser's, two or more. Each
-    // container gone through is marked in `passed`, its index pushed to `touched`, and the
-    // search stops at one already passed, whose table is settled, so that the blocks of a
-    // tree's containers are each searched once, however deeply they nest.
-    fn settle_table_tail(&mut self, block: NodeId, passed: &mut [bool], touched: &mut Vec<usize>) {
-        let mut at = block;
-        loop {
-            let kind = &self.nodes[at.index()].kind;
-            if !matches!(
-                kind,
-                EventKind::Start(
-                    Tag::List { .. } | Tag::Item { .. } | Tag::FootnoteDefinition { .. }
-                )
-            ) || (at == block && matches!(kind, EventKind::Start(Tag::Item { .. })))
-            {
-                return;
-            }
-            if core::mem::replace(&mut passed[at.index()], true) {
-                return;
-            }
-            touched.push(at.index());
-            let Some(last) = self.flow_children(at).last() else {
-                return;
-            };
-            if !matches!(
-                self.nodes[last.index()].kind,
-                EventKind::Start(Tag::Table { .. })
-            ) {
-                at = last;
-                continue;
-            }
-            self.settle_table_end(at, last);
-            return;
-        }
-    }
-
-    // Give `last`, the last block of `parent`, if it is a table, the separator after it that
-    // `table_line_after` says the parser puts there, unless what is after it could not be the
-    // parser's, two or more.
+    // Give `last`, a table that ends `parent`, the separator after it that `table_line_after` says
+    // the parser puts there, unless what is after it could not be the parser's, two or more.
     fn settle_table_end(&mut self, parent: NodeId, last: NodeId) {
         let tail = self.nodes[last.index()].next_sibling;
-        let wanted = self.table_line_after(parent, last);
+        let wanted = self.table_line_after(parent);
         match tail {
             Some(one) if !wanted && self.nodes[one.index()].next_sibling.is_none() => {
                 self.nodes[last.index()].next_sibling = None;
@@ -6216,111 +5306,6 @@ impl<S: AsRef<str>> Document<S> {
         false
     }
 
-    // Leave one separator at the end of `settled`, after its index `from`, if `wanted`, and
-    // none otherwise.
-    fn settle(&mut self, parent: NodeId, settled: &mut Vec<NodeId>, from: usize, wanted: bool) {
-        let keep = from + usize::from(wanted);
-        if settled.len() < keep {
-            let separator = self.new_separator(parent, "\n", false);
-            settled.push(separator);
-        }
-        for gone in settled.drain(keep..) {
-            self.nodes[gone.index()].parent = None;
-            self.nodes[gone.index()].next_sibling = None;
-        }
-    }
-
-    // Whether the parser puts a separator after the block `previous`, before another: after every
-    // block but a definition, a footnote definition, an item and a tight paragraph, and after a
-    // list too where a definition follows, as cmark ends a list's HTML with a line ending (#260).
-    fn parted(&self, previous: NodeId) -> bool {
-        parted(&self.nodes, previous)
-    }
-
-    // Give the document the separator the parser puts after its last block as it is written:
-    // none after a definition, a line ending after a block whose last leaf, through block
-    // quotes, lists and items, holds content, and otherwise one that only ends the output.
-    // `parsed` says whether the separators there could be the parser's; if not, which only an
-    // edit leaves, they stay.
-    fn settle_final_separator(&mut self, parsed: bool) {
-        let root = self.root();
-        let mut last = None;
-        let mut separators = Vec::new();
-        for id in self.children(root) {
-            if separator(&self.nodes, Some(id)) {
-                separators.push(id);
-            } else {
-                last = Some(id);
-                separators.clear();
-            }
-        }
-        let last = last.expect("the binding of a copy removed stays");
-        if !parsed {
-            return;
-        }
-        let wanted = self.final_separator(last);
-        let keep = usize::from(wanted.is_some()).min(separators.len());
-        for &gone in &separators[keep..] {
-            self.nodes[gone.index()].parent = None;
-            self.nodes[gone.index()].next_sibling = None;
-        }
-        match (separators.first(), wanted) {
-            (None, Some((value, conditional))) => {
-                let separator = self.new_separator(root, value, conditional);
-                self.nodes[last.index()].next_sibling = Some(separator);
-            }
-            (Some(_), None) => self.nodes[last.index()].next_sibling = None,
-            (Some(&one), Some((value, conditional))) => {
-                self.nodes[one.index()].next_sibling = None;
-                let EventKind::Separator {
-                    value: old,
-                    conditional: was,
-                } = &self.nodes[one.index()].kind
-                else {
-                    unreachable!("a separator was found");
-                };
-                let same = *was == conditional
-                    && old
-                        .resolve(self.source.as_ref())
-                        .expect("document text is validated")
-                        == value;
-                if !same {
-                    self.nodes[one.index()].kind = EventKind::Separator {
-                        value: Text::Literal(value),
-                        conditional,
-                    };
-                }
-            }
-            (None, None) => {}
-        }
-    }
-
-    // The separator the parser puts after `last`, the last block of a document, as it is
-    // written; see `settle_final_separator`.
-    fn final_separator(&self, last: NodeId) -> Option<(&'static str, bool)> {
-        if matches!(self.nodes[last.index()].kind, EventKind::Definition { .. }) {
-            return None;
-        }
-        let mut leaf = last;
-        while matches!(
-            self.nodes[leaf.index()].kind,
-            EventKind::Start(Tag::BlockQuote | Tag::List { .. } | Tag::Item { .. })
-        ) {
-            let Some(child) = self.flow_children(leaf).last() else {
-                break;
-            };
-            leaf = child;
-        }
-        let populated = matches!(
-            self.nodes[leaf.index()].kind,
-            EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::Table { .. })
-                | EventKind::Rule
-                | EventKind::CodeBlock { .. }
-                | EventKind::Html { block: true, .. }
-        );
-        Some(if populated { ("\n", false) } else { ("", true) })
-    }
-
     // A new separator of `value` in `parent`, to be linked by the caller.
     fn new_separator(&mut self, parent: NodeId, value: &'static str, conditional: bool) -> NodeId {
         push_node(
@@ -6331,78 +5316,6 @@ impl<S: AsRef<str>> Document<S> {
             },
             parent,
         )
-    }
-
-    // Take out of the copy `copy` each definition and footnote definition in it that binds, the
-    // outermost of each nesting, into `moved`, in document order: each that is not a copy, as
-    // the copies in it go with it. The child list of each container it leaves is rebuilt once.
-    fn bound_in_copy(&mut self, copy: NodeId, copies: &[bool], moved: &mut Vec<NodeId>) {
-        let nodes = &self.nodes;
-        if !crate::bindings::holds_blocks(&nodes[copy.index()].kind) {
-            return;
-        }
-        let mut current = nodes[copy.index()].first_child;
-        let mut holders = Vec::new();
-        while let Some(id) = current {
-            let kind = &nodes[id.index()].kind;
-            let definition = matches!(
-                kind,
-                EventKind::Definition { .. } | EventKind::Start(Tag::FootnoteDefinition { .. })
-            );
-            if definition && !copies[id.index()] {
-                let holder = nodes[id.index()]
-                    .parent
-                    .expect("a definition in a copy has a parent in it");
-                if holders.last() != Some(&holder) {
-                    holders.push(holder);
-                }
-                moved.push(id);
-                current = crate::bindings::next_after(nodes, copy, id);
-            } else {
-                current = crate::bindings::next_block(nodes, copy, id);
-            }
-        }
-        self.take_out_of(moved, holders);
-    }
-
-    // Take each of `moved` out of its parent, one of `holders`.
-    fn take_out_of(&mut self, moved: &[NodeId], mut holders: Vec<NodeId>) {
-        // A node that leaves is marked by having no parent until it is given its new one.
-        for &id in moved {
-            self.nodes[id.index()].parent = None;
-        }
-        holders.sort_unstable();
-        holders.dedup();
-        let mut children = Vec::new();
-        for holder in holders {
-            children.clear();
-            let nodes = &self.nodes;
-            children.extend(
-                self.children(holder)
-                    .filter(|id| nodes[id.index()].parent.is_some()),
-            );
-            self.set_children(holder, &children);
-        }
-    }
-
-    // Dismantle `copy`, a copy removed from its tree, once what binds in it is taken out: each
-    // node left in it becomes a detached root of empty text, which binds and refers to nothing,
-    // is normalized and is in no index, as the copies in it already left the index. `stack` is
-    // scratch storage, left empty.
-    fn dismantle(&mut self, copy: NodeId, stack: &mut Vec<NodeId>) {
-        stack.push(copy);
-        while let Some(id) = stack.pop() {
-            let node = &mut self.nodes[id.index()];
-            let mut child = node.first_child.take();
-            node.parent = None;
-            node.next_sibling = None;
-            node.kind = EventKind::Text(Text::Literal(""));
-            while let Some(inner) = child {
-                child = self.nodes[inner.index()].next_sibling;
-                stack.push(inner);
-            }
-            self.syntax.remove(&id);
-        }
     }
 
     // Make `children`, in order, the child list of `parent`.

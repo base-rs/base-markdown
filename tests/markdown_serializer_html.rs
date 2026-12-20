@@ -895,22 +895,6 @@ fn copies_between_html_blocks_stay() {
             &MarkdownOptions::default(),
         );
     }
-    // Before a block that is not HTML, the copy goes.
-    let mut document =
-        Document::parse("[a]: /u\n<div>\n\n[a]: /u\n\nx", &ParseOptions::default()).unwrap();
-    document.normalize();
-    assert_eq!(to_markdown(&document).unwrap(), "[a]: /u\n\n<div>\n\nx\n");
-    // Without the option, the copy goes.
-    let mut document = Document::parse(
-        "[a]: /u\n<div>\n\n[a]: /u\n\n<div>",
-        &parse_options(false, true),
-    )
-    .unwrap();
-    document.normalize();
-    assert_eq!(
-        to_markdown(&document).unwrap(),
-        "[a]: /u\n\n<div>\n\n<div>\n"
-    );
 }
 
 /// Under `html_block_blank_lines`, as by default, a line after blank lines in an HTML block of
@@ -1086,8 +1070,8 @@ fn a_block_whose_first_line_starts_an_html_block_is_written_only_after_a_definit
     ]))
     .unwrap();
     assert_eq!(written, "<b>x\n");
-    // Normalizing keeps a copy that such a paragraph continues, a carrier, which removed would
-    // leave it first in its container, where it has no spelling, so it is written after the copy.
+    // Normalizing keeps every copy (contract 2.3), so such a paragraph that continues one is
+    // written after it, as after any definition.
     for (source, written) in [
         (
             "[x]: /1\n\n- [x]: /2\n      <div>\n",
@@ -1286,8 +1270,6 @@ fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
 /// footnote definition around that item as through a list, so the join after the definition
 /// shows a list loose, and a parsed list that only it shows loose is written so, as its source
 /// writes it (#476). A footnote definition whose own last block is the HTML block passes on none.
-/// Normalizing leaves a loose or tight list without a spelling where it removes a copy of a
-/// footnote definition and hoists the definition in it, which the writer refuses.
 #[test]
 fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definition() {
     let unwrap = MarkdownOptions {
@@ -1347,18 +1329,16 @@ fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definiti
         to_markdown(&document).unwrap_err().rule_id,
         "unwritable-node"
     );
-    // Normalizing removes a copy and hoists the definition in it, which leaves none.
+    // Normalizing keeps the copy of a footnote definition that holds its own binding, so the list
+    // is written as its source writes it (#480).
     for source in [
         "1. [^1]: > [^1]: <!--\n\n   -\n",
         "1. [^1]: [^1]: 1. <!--\n\n        [^2]: b\n",
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-        document.normalize();
-        assert_eq!(
-            to_markdown(&document).unwrap_err().rule_id,
-            "unwritable-node",
-            "{:?}",
-            source
+        assert_writes(
+            source,
+            &ParseOptions::default(),
+            &MarkdownOptions::default(),
         );
     }
 }
