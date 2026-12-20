@@ -17,12 +17,13 @@ References are names: a document stores a reference by its label, and the first 
 ## What is planned
 
 - **Tidying copies**: an edit of its own that removes the copies of a definition, as the user asks, which `normalize` never does (`design/names.md`).
-- **A semantic editing API** (`design/layers.md`): edits in Markdown's terms, each giving a tree that has a spelling.
+- **A semantic editing API** (`design/layers.md`, `design/semantic-api.md`): edits in Markdown's terms, each giving a tree that has a spelling under the writer options of an editing session, `Document::edit`, which holds the document and keeps its bindings valid, starting with emphasis on a range of a block's visible text.
 
 ## Governing documents
 
 - `design/layers.md`: the tree and `normalize` as layers, and what each does not do.
 - `design/derived-state.md`, `design/names.md` and `design/resolution.md`: what the tree stores, how names bind and how binding is answered.
 - `design/linear-time.md`: the cost of each edit and query.
+- `design/semantic-api.md`: the semantic editing API, its editing session, its coordinates and its first operation.
 - `context/normalize-serialize.md`: the model (1), names and bindings (2), `normalize` (3), the resolution (4), edits (6) and costs (7).
 - `context/document.md`: the editing API, copying between documents and serialization.
