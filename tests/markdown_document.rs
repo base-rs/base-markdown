@@ -1,11 +1,13 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
+mod support;
 use base_markdown::stream::Target;
 use base_markdown::{
     stream::{EventKind, StreamError, Tag, Text},
-    to_markdown, to_markdown_node, Document, ParseOptions,
+    Document, ParseOptions,
 };
+use support::fixture::{to_markdown, to_markdown_node};
 
 fn html(document: &Document<&str>) -> String {
     let mut html = String::new();
@@ -793,7 +795,7 @@ fn ordered_list_positions_survive_nested_and_direct_item_serialization() {
         ..Default::default()
     };
     assert_eq!(
-        base_markdown::to_markdown_with_options(&document, &options).unwrap(),
+        support::fixture::to_markdown_with_options(&document, &options).unwrap(),
         "9. value\n".repeat(256)
     );
 }

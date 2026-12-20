@@ -305,7 +305,7 @@ fn tagged_frontmatter_keeps_opaque_info_and_literal_body() {
                 .or(Some(if fence == '-' { "yaml" } else { "toml" }))
         );
         let document = parse_document(source, &parse_options());
-        let output = base_markdown::to_markdown(&document).unwrap();
+        let output = support::fixture::to_markdown(&document).unwrap();
         let reparsed = parse_frontmatter(&output);
         assert_eq!(reparsed.info, info);
         assert_eq!(reparsed.value, body);
@@ -439,7 +439,7 @@ fn frontmatter_belongs_to_the_root() {
         Some(NodeSyntax::Frontmatter { .. })
     ));
     assert_eq!(
-        base_markdown::to_markdown(&document).unwrap(),
+        support::fixture::to_markdown(&document).unwrap(),
         "--- json title=x\n{}\n---\n"
     );
     set_frontmatter(&mut document, "a: 1\n").unwrap();
@@ -492,7 +492,7 @@ fn an_edited_lf_body_equal_to_the_whole_block_stays_an_edit_after_rebuilding() {
     let rebuilt = builder.finish(document.source().to_string()).unwrap();
     assert_eq!(rebuilt.frontmatter(), Some("---\na: 1\n---\n"));
     assert_eq!(
-        base_markdown::to_markdown(&rebuilt).unwrap(),
+        support::fixture::to_markdown(&rebuilt).unwrap(),
         "+++ yaml\n---\na: 1\n---\n+++\n\n# x\n"
     );
 }
@@ -506,7 +506,7 @@ fn an_edited_body_equal_to_the_whole_block_stays_an_edit() {
         set_frontmatter(&mut document, "---\na\n---\n").unwrap();
         assert_eq!(document.frontmatter(), Some("---\na\n---\n"), "{source:?}");
         assert_eq!(
-            base_markdown::to_markdown(&document).unwrap(),
+            support::fixture::to_markdown(&document).unwrap(),
             "+++ yaml\n---\na\n---\n+++\n\nx\n",
             "{source:?}"
         );
@@ -551,7 +551,7 @@ fn an_edited_body_equal_to_the_whole_block_stays_an_edit() {
             .unwrap();
         assert_eq!(document.frontmatter(), Some("---\na\n---\n"), "{source:?}");
         assert_eq!(
-            base_markdown::to_markdown(&document).unwrap(),
+            support::fixture::to_markdown(&document).unwrap(),
             "+++ yaml\n---\na\n---\n+++\n\nx\n",
             "{source:?}"
         );
@@ -627,7 +627,7 @@ fn serialization_escapes_text_that_would_open_frontmatter() {
         ] {
             let mut document = Document::parse(source, &options).unwrap();
             document.normalize();
-            let output = base_markdown::to_markdown(&document).unwrap();
+            let output = support::fixture::to_markdown(&document).unwrap();
             assert_eq!(output, expected, "{:?}", source);
             assert!(
                 matches!(
@@ -656,7 +656,7 @@ fn serialization_escapes_text_that_would_open_frontmatter() {
         .unwrap();
     document.normalize();
     assert_eq!(
-        base_markdown::to_markdown(&document).unwrap(),
+        support::fixture::to_markdown(&document).unwrap(),
         "\\+++\n+++\n"
     );
 }
@@ -731,7 +731,9 @@ fn serialization_rejects_invalid_edited_frontmatter_metadata() {
         } else {
             result.unwrap();
             assert_eq!(
-                base_markdown::to_markdown(&document).unwrap_err().rule_id,
+                support::fixture::to_markdown(&document)
+                    .unwrap_err()
+                    .rule_id,
                 "invalid-frontmatter"
             );
         }
@@ -758,8 +760,8 @@ fn frontmatter_serde_roundtrip_preserves_body_and_fences() {
     assert_eq!((fence.character, fence.length), ('-', 3));
     assert_eq!(closing_fence_length, 3);
     assert_eq!(
-        base_markdown::to_markdown(&document).unwrap(),
-        base_markdown::to_markdown(&restored).unwrap()
+        support::fixture::to_markdown(&document).unwrap(),
+        support::fixture::to_markdown(&restored).unwrap()
     );
 }
 
@@ -797,9 +799,9 @@ fn parsed_bodies_of_blank_lines_are_written_as_they_were() {
                     let mut document = parse_document(&source, &parse_options());
                     assert_eq!(document.frontmatter(), Some(body), "{:?}", source);
                     assert!(document.is_normalized(), "{:?}", source);
-                    assert_eq!(base_markdown::to_markdown(&document).unwrap(), expected);
+                    assert_eq!(support::fixture::to_markdown(&document).unwrap(), expected);
                     document.normalize();
-                    assert_eq!(base_markdown::to_markdown(&document).unwrap(), expected);
+                    assert_eq!(support::fixture::to_markdown(&document).unwrap(), expected);
                     assert_eq!(
                         base_markdown::normalize_markdown_with_options(&source, &parse_options())
                             .unwrap(),

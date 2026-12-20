@@ -393,7 +393,7 @@ fn writes_lf_line_endings_for_source_values() {
         "- ```\r  a\r  ```\r",
     ] {
         let document = base_markdown::Document::parse(source, &options.parse).unwrap();
-        let output = base_markdown::to_markdown(&document).unwrap();
+        let output = support::fixture::to_markdown(&document).unwrap();
         assert!(!output.contains('\r'), "{:?} -> {:?}", source, output);
         assert_eq!(
             base_markdown::to_html_with_options(&output, &options),

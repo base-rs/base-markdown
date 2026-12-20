@@ -7,10 +7,11 @@
 mod support;
 use base_markdown::stream::Target;
 use base_markdown::{
-    markdown::{to_markdown, to_markdown_with_options},
+    markdown::to_markdown,
     stream::{EventKind, Reference, Tag, Text},
     to_html, Document, LineWrapping, MarkdownOptions, NodeId, ParseOptions, ReferenceKind,
 };
+use support::fixture::to_markdown_with_options;
 use support::linear::timed;
 
 /// The label a node is written with, if it has one.

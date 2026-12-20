@@ -98,6 +98,9 @@ pub struct State<'a> {
     runs: Vec<WrittenRun>,
     /// Where the phrasing of the scope being written starts in the output (`phrasing`).
     phrasing_start: usize,
+    /// Whether the runs of attention written so far are the ones their plans chose, where they
+    /// are checked (`check_runs`), as `runs_as_planned` asks.
+    pub(super) runs_planned: Option<bool>,
     pub bullet_current: Option<char>,
     pub bullet_last_used: Option<char>,
     /// The bullets that each list of a run of adjacent lists can take, worked out at the run's
@@ -1572,8 +1575,8 @@ impl<'a> State<'a> {
     /// it unescaped, as the `_` an email written bare starts with, that each opens or closes, and
     /// that each closing run takes its levels from the opening run it was written for. `before` and `after` are the
     /// characters around the scope, which starts at `start`. The plan models every character
-    /// next to a run but for those of what the block is checked to read back for, so debug
-    /// builds assert this elsewhere.
+    /// next to a run in a normalized tree, for which the tests and fuzz sweeps ask this
+    /// (`runs_as_planned`); in a tree that is not normalized it need not hold (#512).
     fn check_runs(
         &self,
         first: usize,
@@ -1808,8 +1811,8 @@ impl<'a> State<'a> {
 
     /// Serialize the phrasing children of a scope, whose attention pairs within it: a paragraph,
     /// heading, table cell or link text, or attention written on its own. The attention is
-    /// planned first (`plan_attention`), and in debug builds its runs are checked once written
-    /// (`check_runs`).
+    /// planned first (`plan_attention`), and its runs are checked once written (`check_runs`)
+    /// where `runs_planned` asks.
     fn phrasing<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
@@ -1829,7 +1832,12 @@ impl<'a> State<'a> {
         let emails = self.open_emails.len();
         let written = planned.and_then(|planned| {
             self.phrasing_children(document, children, info, &Edge::default())?;
-            debug_assert!(!planned || self.check_runs(first, start, before, after));
+            if planned
+                && self.runs_planned == Some(true)
+                && !self.check_runs(first, start, before, after)
+            {
+                self.runs_planned = Some(false);
+            }
             Ok(())
         });
         self.close_emails(emails);
@@ -3154,6 +3162,7 @@ impl<'a> State<'a> {
             attention_plan: Vec::new(),
             runs: Vec::new(),
             phrasing_start: 0,
+            runs_planned: None,
             bullet_current: None,
             bullet_last_used: None,
             bullet_plan: Vec::new(),

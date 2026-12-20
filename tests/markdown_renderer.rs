@@ -56,7 +56,7 @@ fn serializes_extracted_fragments() -> Result<(), base_markdown::message::Messag
         .expect("root has children");
 
     assert_eq!(
-        base_markdown::to_markdown_node(&node, fragment[0], &Default::default()).unwrap(),
+        support::fixture::to_markdown_node(&node, fragment[0], &Default::default()).unwrap(),
         "**hello**\n"
     );
 
@@ -69,7 +69,7 @@ fn serializes_inline_fragments_without_a_line_ending() -> Result<(), base_markdo
     let node = parse("a *b* [c](/d) `e`\r\n", &ParseOptions::default())?;
     let serialized: Vec<_> = node
         .descendants(node.root())
-        .map(|id| base_markdown::to_markdown_node(&node, id, &Default::default()).unwrap())
+        .map(|id| support::fixture::to_markdown_node(&node, id, &Default::default()).unwrap())
         .collect();
 
     assert_eq!(
@@ -676,7 +676,7 @@ fn formatting_options_are_checked_only_when_their_construct_is_serialized() {
         base_markdown::Document::parse("plain text", &base_markdown::ParseOptions::default())
             .unwrap();
     assert_eq!(
-        base_markdown::to_markdown_with_options(&document, &options).unwrap(),
+        support::fixture::to_markdown_with_options(&document, &options).unwrap(),
         "plain text\n"
     );
     for (source, options, reason) in [
@@ -703,7 +703,7 @@ fn formatting_options_are_checked_only_when_their_construct_is_serialized() {
         let document =
             base_markdown::Document::parse(source, &base_markdown::ParseOptions::default())
                 .unwrap();
-        let error = base_markdown::to_markdown_with_options(&document, &options).unwrap_err();
+        let error = support::fixture::to_markdown_with_options(&document, &options).unwrap_err();
         assert_eq!(error.reason, reason);
         assert_eq!(error.source, "mdast-util-to-markdown");
         assert_eq!(error.rule_id, "unexpected-marker");

@@ -3,11 +3,10 @@
 
 //! Every link scheme in the table, in `<…>`, bare GFM literal, safe `href` and serializer forms.
 mod support;
-use base_markdown::{
-    markdown::to_markdown, to_html_with_options, CompileOptions, Document, Options, ParseOptions,
-};
+use base_markdown::{to_html_with_options, CompileOptions, Document, Options, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::canonical;
+use support::fixture::to_markdown;
 
 const HOST_SCHEMES: [&str; 7] = ["http", "https", "ftp", "sftp", "ssh", "irc", "ircs"];
 const ADDRESS_SCHEMES: [&str; 2] = ["mailto", "xmpp"];

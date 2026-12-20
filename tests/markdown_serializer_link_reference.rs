@@ -4,12 +4,9 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::markdown::to_markdown;
 use base_markdown::stream::Target;
 use base_markdown::stream::{EventKind, Reference, Tag, Text as EventText};
-use base_markdown::{
-    to_markdown_with_options, Document, LineWrapping, MarkdownOptions, ParseOptions,
-};
+use base_markdown::{Document, LineWrapping, MarkdownOptions, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::rejected;
 use support::fixture::to_markdown as to;
@@ -18,6 +15,7 @@ use support::fixture::{
     Heading, Html, ImageReference, InlineCode, Link, LinkReference, Node, Paragraph, ReferenceKind,
     Root, Text,
 };
+use support::fixture::{to_markdown, to_markdown_with_options};
 
 #[test]
 fn link_reference() {

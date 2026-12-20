@@ -429,7 +429,7 @@ fn a_heading_that_starts_with_block_html_is_written_atx_where_it_can_be() {
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         document.normalize();
         assert_eq!(
-            base_markdown::to_markdown(&document).unwrap(),
+            support::fixture::to_markdown(&document).unwrap(),
             written,
             "{:?}",
             source

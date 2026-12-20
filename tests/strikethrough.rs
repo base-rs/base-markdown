@@ -11,6 +11,7 @@ mod support;
 use base_markdown::{message, to_html, to_html_with_options, Options, ParseOptions, Strikethrough};
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
+use support::fixture::to_markdown;
 use support::fixture::Position;
 use support::fixture::{Delete, Node, Paragraph, Root, Text};
 
@@ -514,7 +515,7 @@ fn mixed_adjacent_delimiters_preserve_partial_match_precedence() {
 
 #[test]
 fn strikethrough_is_valid_unless_it_is_off() {
-    use base_markdown::{stream::StreamError, to_markdown, Document};
+    use base_markdown::{stream::StreamError, Document};
     // The writer writes `~~`, which both tilde settings read.
     let mut document = Document::parse("~a~\n", &ParseOptions::gfm()).unwrap();
     document.set_parse_options(ParseOptions::default()).unwrap();

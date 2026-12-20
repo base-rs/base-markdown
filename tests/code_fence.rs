@@ -1,6 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
+mod support;
 use base_markdown::stream::EventKind;
 use base_markdown::{CodeFence, Document, NodeId, NodeSyntax, ParseOptions};
 use pretty_assertions::assert_eq;
@@ -164,7 +165,7 @@ fn detached_and_edited_nodes_keep_fence_metadata() {
     document.set_syntax(node, None).unwrap();
     assert_eq!(document_fence(&document, node), expected);
     assert_eq!(
-        base_markdown::to_markdown_node(&document, node, &Default::default()).unwrap(),
+        support::fixture::to_markdown_node(&document, node, &Default::default()).unwrap(),
         "```python\nedited\n```\n"
     );
 }

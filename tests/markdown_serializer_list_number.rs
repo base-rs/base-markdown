@@ -10,9 +10,10 @@ use base_markdown::{
     markdown::Options,
     message::Message,
     stream::{EventKind, Tag, Text as EventText},
-    to_markdown, to_markdown_node, to_markdown_with_options, Document, NodeId, ParseOptions,
+    Document, NodeId, ParseOptions,
 };
 use pretty_assertions::assert_eq;
+use support::fixture::{to_markdown, to_markdown_node, to_markdown_with_options};
 use support::fixture::{
     to_markdown as to, to_markdown_with_options as to_with, List, ListItem, Node, Paragraph, Text,
 };

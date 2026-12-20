@@ -114,6 +114,10 @@ pub fn round_trip<S: AsRef<str> + Clone>(
         Err(error) if error.rule_id == "unwritable-node" => return Outcome::Unwritable(error),
         Err(error) => return fail("error", error.to_string(), before, String::new()),
     };
+    // The runs of attention of a normalized tree are written as their plans chose them (#512).
+    if !base_markdown::markdown::runs_as_planned(&document, document.root(), options).unwrap() {
+        return fail("runs", output, before, String::new());
+    }
     // The output reads back under the document's own options (contract 3.3).
     let mut reparsed = Document::parse(output.as_str(), document.parse_options()).unwrap();
     reparsed.normalize();
@@ -135,6 +139,12 @@ pub fn round_trip<S: AsRef<str> + Clone>(
         );
     }
     match to_markdown_with_options(&reparsed, options) {
+        Ok(_)
+            if !base_markdown::markdown::runs_as_planned(&reparsed, reparsed.root(), options)
+                .unwrap() =>
+        {
+            fail("runs", output, before, String::new())
+        }
         Ok(again) if again == output => Outcome::Pass,
         Ok(again) => fail("unstable", output, before, again),
         Err(error) => fail("error", output, before, error.to_string()),

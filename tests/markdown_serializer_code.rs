@@ -4,12 +4,13 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
-use base_markdown::markdown::{to_markdown, to_markdown_with_options, Options};
+use base_markdown::markdown::Options;
 use base_markdown::stream::{EventKind, Tag};
 use base_markdown::{Document, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::{canonical, Code, Node};
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
+use support::fixture::{to_markdown, to_markdown_with_options};
 
 #[test]
 fn text() {

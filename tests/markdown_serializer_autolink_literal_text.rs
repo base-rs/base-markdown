@@ -500,7 +500,7 @@ fn a_prefix_before_underscore_attention_needs_no_escape() {
                 "{:?}",
                 first
             );
-            let again = base_markdown::to_markdown_with_options(&reparsed, &options).unwrap();
+            let again = support::fixture::to_markdown_with_options(&reparsed, &options).unwrap();
             assert_eq!(again, first);
         }
     }

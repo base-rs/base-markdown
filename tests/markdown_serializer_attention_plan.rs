@@ -182,7 +182,7 @@ fn writes_as(tree: &Node, options: &MarkdownOptions, expected: &str) {
     let mut document = tree.document();
     document.normalize();
     assert_eq!(
-        base_markdown::to_markdown_with_options(&document, options).unwrap(),
+        support::fixture::to_markdown_with_options(&document, options).unwrap(),
         expected
     );
 }
@@ -406,7 +406,7 @@ fn unwritable_shapes() {
         (root(vec![nest(6, text("a"), &alternate)]), "**_a_**\n"),
     ] {
         assert_eq!(
-            base_markdown::to_markdown(&tree.document()).map_err(|error| error.rule_id),
+            support::fixture::to_markdown(&tree.document()).map_err(|error| error.rule_id),
             Err("unwritable-node"),
             "{expected:?} as given should be unwritable"
         );
@@ -505,7 +505,7 @@ fn attention_next_to_whitespace_and_escaped_markers_reads_back() {
         text("_"),
     ]);
     assert_eq!(
-        base_markdown::to_markdown(&tree.document()).map_err(|error| error.rule_id),
+        support::fixture::to_markdown(&tree.document()).map_err(|error| error.rule_id),
         Err("unwritable-node")
     );
     writes_as(&tree, &MarkdownOptions::default(), "\\_*.\n\\~*\\_\n");
@@ -527,9 +527,10 @@ fn attention_written_on_its_own_checks_its_options() {
         emphasis: 'x',
         ..MarkdownOptions::default()
     };
-    assert!(base_markdown::to_markdown_node(&document, emphasis, &options).is_err());
+    assert!(support::fixture::to_markdown_node(&document, emphasis, &options).is_err());
     assert_eq!(
-        base_markdown::to_markdown_node(&document, emphasis, &MarkdownOptions::default()).unwrap(),
+        support::fixture::to_markdown_node(&document, emphasis, &MarkdownOptions::default())
+            .unwrap(),
         "*a*"
     );
 }
@@ -545,7 +546,7 @@ fn parsed_writes_as(source: &str, options: &MarkdownOptions, expected: &str) {
     let mut document = document;
     document.normalize();
     assert_eq!(
-        base_markdown::to_markdown_with_options(&document, options).unwrap(),
+        support::fixture::to_markdown_with_options(&document, options).unwrap(),
         expected
     );
 }

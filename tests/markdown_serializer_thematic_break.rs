@@ -5,8 +5,9 @@
 
 mod support;
 use base_markdown::markdown::Options;
-use base_markdown::{to_markdown_with_options, Document, ParseOptions};
+use base_markdown::{Document, ParseOptions};
 use pretty_assertions::assert_eq;
+use support::fixture::to_markdown_with_options;
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
 use support::fixture::{Node, ThematicBreak};
 

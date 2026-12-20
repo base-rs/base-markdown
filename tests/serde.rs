@@ -5,6 +5,7 @@
 
 #![cfg(feature = "serde")]
 
+mod support;
 use base_markdown::{
     stream::{Event, EventKind, Reference, Resolved, Tag, Target, Text},
     CodeFence, Document, LinkForm, NodeSyntax, Options, ReferenceKind,
@@ -77,8 +78,8 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
     assert_eq!(html(&restored), html(&document));
     assert_eq!(restored.text_content(detached), "detached");
     assert_eq!(
-        base_markdown::to_markdown(&restored).unwrap(),
-        base_markdown::to_markdown(&document).unwrap()
+        support::fixture::to_markdown(&restored).unwrap(),
+        support::fixture::to_markdown(&document).unwrap()
     );
     assert_eq!(serde_json::to_string(&restored).unwrap(), stored);
     assert!(restored.syntax(code).is_none());
@@ -162,7 +163,7 @@ fn link_forms_round_trip() {
             .map(|form| Some(NodeSyntax::Link { form }))
     );
     assert_eq!(
-        base_markdown::to_markdown(&restored).unwrap(),
+        support::fixture::to_markdown(&restored).unwrap(),
         // `e` is not a literal autolink to `f`, so the bare form cannot hold the link.
         "www.a.b <https://c.d> [e](f)\n"
     );

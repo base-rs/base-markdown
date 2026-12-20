@@ -150,7 +150,7 @@ fn intraword_underscores() {
         ("x\\@y a_b.com\n", "x@y a_b.com\n"),
     ] {
         let document = Document::parse(source, &base_markdown::ParseOptions::gfm()).unwrap();
-        let markdown = base_markdown::to_markdown(&document).unwrap();
+        let markdown = support::fixture::to_markdown(&document).unwrap();
         assert_eq!(markdown, expected, "{source:?}");
         let html = |value: &str| {
             base_markdown::to_html_with_options(value, &base_markdown::Options::gfm())
@@ -256,7 +256,7 @@ fn two_passes(source: &str) -> (String, String) {
     let pass = |value: &str| {
         let mut document = Document::parse(value, &options).unwrap();
         document.normalize();
-        base_markdown::to_markdown(&document).unwrap()
+        support::fixture::to_markdown(&document).unwrap()
     };
     let first = pass(source);
     let second = pass(&first);
@@ -714,7 +714,7 @@ fn text_that_gfm_would_link_is_escaped() {
         ),
     ] {
         let document = Document::parse(source, &base_markdown::ParseOptions::commonmark()).unwrap();
-        let written = base_markdown::to_markdown(&document).unwrap();
+        let written = support::fixture::to_markdown(&document).unwrap();
         assert_eq!(written, expected);
         let mut reparsed =
             Document::parse(written.as_str(), &base_markdown::ParseOptions::gfm()).unwrap();
@@ -878,7 +878,7 @@ fn a_tilde_in_constructed_text_that_could_pair_is_escaped() {
             canonical(&node.document()),
             "{expected:?}"
         );
-        assert_eq!(base_markdown::to_markdown(&reparsed).unwrap(), output);
+        assert_eq!(support::fixture::to_markdown(&reparsed).unwrap(), output);
     }
 }
 
@@ -917,7 +917,7 @@ fn starts_no_line_after_a_carriage_return_written_as_a_reference() {
             .unwrap();
         let text = document.node(paragraph).unwrap().first_child().unwrap();
         document.set_text(text, value).unwrap();
-        let output = base_markdown::to_markdown(&document).unwrap();
+        let output = support::fixture::to_markdown(&document).unwrap();
         assert_eq!(output, written, "{:?}", value);
         let mut read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();
         read.normalize();
@@ -974,7 +974,7 @@ fn markers_that_cannot_open_or_close_are_written_as_they_are() {
             let mut document = Document::parse(source, &options).unwrap();
             document.normalize();
             assert_eq!(
-                base_markdown::to_markdown(&document).unwrap(),
+                support::fixture::to_markdown(&document).unwrap(),
                 written,
                 "{:?} {:?}",
                 source,
@@ -996,7 +996,7 @@ fn markers_that_cannot_open_or_close_are_written_as_they_are() {
         Document::parse("| h |\n| - |\n| a \\* b |\n", &ParseOptions::gfm()).unwrap();
     document.normalize();
     assert_eq!(
-        base_markdown::to_markdown(&document).unwrap(),
+        support::fixture::to_markdown(&document).unwrap(),
         "| h |\n| --- |\n| a * b |\n"
     );
 }

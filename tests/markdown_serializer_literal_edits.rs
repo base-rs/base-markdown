@@ -38,7 +38,7 @@ fn paragraphs(document: &Document<String>) -> Vec<NodeId> {
 }
 
 fn markdown(document: &Document<String>) -> String {
-    base_markdown::to_markdown(document).unwrap()
+    support::fixture::to_markdown(document).unwrap()
 }
 
 /// Serializing an edited tree gives `expected`, which reads back as the same tree and serializes

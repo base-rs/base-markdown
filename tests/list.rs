@@ -6,11 +6,12 @@
 mod support;
 use base_markdown::stream::{EventKind, Tag};
 use base_markdown::{
-    message, to_html, to_html_with_options, to_markdown, CompileOptions, Document, MarkdownOptions,
-    NodeId, NodeSyntax, Options, ParseOptions,
+    message, to_html, to_html_with_options, CompileOptions, Document, MarkdownOptions, NodeId,
+    NodeSyntax, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
+use support::fixture::to_markdown;
 use support::fixture::Position;
 use support::fixture::{
     Blockquote, FootnoteDefinition, Heading, List, ListItem, Node, Paragraph, Root, Text,
@@ -1068,12 +1069,12 @@ fn a_block_after_a_nested_list_in_a_block_quote_is_written_after_a_line_of_quote
     ] {
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         document.normalize();
-        let written = base_markdown::to_markdown_with_options(&document, &setext).unwrap();
+        let written = support::fixture::to_markdown_with_options(&document, &setext).unwrap();
         assert_eq!(written, expected, "{source:?}");
         let mut read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
         read.normalize();
         assert_eq!(
-            base_markdown::to_markdown_with_options(&read, &setext).unwrap(),
+            support::fixture::to_markdown_with_options(&read, &setext).unwrap(),
             expected,
             "{source:?}"
         );
@@ -1098,13 +1099,13 @@ fn a_block_after_a_nested_list_in_a_block_quote_is_written_after_a_line_of_quote
         .document();
         document.normalize();
         for options in [MarkdownOptions::default(), setext.clone()] {
-            let written = base_markdown::to_markdown_with_options(&document, &options).unwrap();
+            let written = support::fixture::to_markdown_with_options(&document, &options).unwrap();
             assert_eq!(written, expected);
             let mut read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
             assert!(!spread(&read, items(&read, read.root()).next().unwrap()));
             read.normalize();
             assert_eq!(
-                base_markdown::to_markdown_with_options(&read, &options).unwrap(),
+                support::fixture::to_markdown_with_options(&read, &options).unwrap(),
                 expected
             );
         }

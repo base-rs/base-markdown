@@ -390,7 +390,7 @@ fn title_lines_shaped_like_delimiter_rows_are_escaped() {
             let mut document = Document::parse(source, &options).unwrap();
             document.normalize();
             assert_eq!(
-                base_markdown::to_markdown(&document).unwrap(),
+                support::fixture::to_markdown(&document).unwrap(),
                 expected,
                 "{:?}",
                 source
@@ -409,7 +409,7 @@ fn title_lines_shaped_like_delimiter_rows_are_escaped() {
     let source = "[d]: /d \"|\n| - |\n|\"\n\n[d]\n";
     let mut document = Document::parse(source, &ParseOptions::commonmark()).unwrap();
     document.normalize();
-    assert_eq!(base_markdown::to_markdown(&document).unwrap(), source);
+    assert_eq!(support::fixture::to_markdown(&document).unwrap(), source);
 }
 
 #[test]
@@ -462,7 +462,7 @@ fn ampersands_that_would_start_a_reference_are_escaped() {
             let mut document = Document::parse(source, &options).unwrap();
             document.normalize();
             assert_eq!(
-                base_markdown::to_markdown(&document).unwrap(),
+                support::fixture::to_markdown(&document).unwrap(),
                 written,
                 "{:?}",
                 source
