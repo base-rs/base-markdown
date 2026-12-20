@@ -268,8 +268,9 @@ fn in_cell(mut document: Document<String>) -> Document<String> {
 
 #[test]
 fn whitespace_after_an_encoded_soft_break_is_encoded() {
-    // A soft break after another is written as `&#xA;`, which reads back as text `\n`, after which
-    // whitespace is judged as after a raw line ending, so it is encoded on the first write too.
+    // A soft break after another, which normalizing joins into it (#492), is written as `&#xA;`,
+    // which reads back as text `\n`, after which whitespace is judged as after a raw line ending,
+    // so it is encoded on the first write too.
     for (children, expected) in [
         (
             &[Some("a"), None, None, Some(" b")][..],
@@ -285,11 +286,9 @@ fn whitespace_after_an_encoded_soft_break_is_encoded() {
             "a\n&#xA;\n&#x20;b\n",
         ),
     ] {
-        let document = with_soft_breaks(children);
         // The second soft break reads back as text, so compare the HTML rather than the trees.
-        let mut normalized = document;
-        normalized.normalize();
-        let output = to_markdown(&normalized).unwrap();
+        let built = with_soft_breaks(children);
+        let output = to_markdown(&built).unwrap();
         assert_eq!(output, expected, "{children:?}");
         let mut reparsed = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
         reparsed.normalize();
@@ -300,7 +299,7 @@ fn whitespace_after_an_encoded_soft_break_is_encoded() {
                 .unwrap();
             html.trim_end().to_owned()
         };
-        assert_eq!(render(&reparsed), render(&normalized), "{children:?}");
+        assert_eq!(render(&reparsed), render(&built), "{children:?}");
         assert_eq!(to_markdown(&reparsed).unwrap(), output, "{children:?}");
     }
     // In a table cell every line ending is a reference, which reads back as one, so whitespace
@@ -400,9 +399,8 @@ fn line_starts_after_an_encoded_soft_break_are_escaped() {
                 with_soft_breaks(&[Some("a"), None, None, Some(value)]),
                 containers,
             );
-            let mut normalized = document;
-            normalized.normalize();
-            let output = to_markdown(&normalized).unwrap();
+            // Written as it is, as normalizing joins the two soft breaks (#492).
+            let output = to_markdown(&document).unwrap();
             // A heading of more than one line is written as a setext heading.
             let lines = format!("{first}a\n{rest}&#xA;{written}\n");
             if first == "# " {
@@ -425,7 +423,7 @@ fn line_starts_after_an_encoded_soft_break_are_escaped() {
             };
             assert_eq!(
                 render(&reparsed),
-                render(&normalized),
+                render(&document),
                 "{containers:?} {value:?}"
             );
             assert_eq!(
