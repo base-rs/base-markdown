@@ -133,6 +133,10 @@ pub struct State<'a> {
     /// Where the phrasing of the paragraph, heading or table cell being written starts. A prefix
     /// added later, such as a list item's indent, puts it at the start of a line.
     pub(super) line_start: usize,
+    /// Where the block being written starts, while its phrasing is written, where it starts with
+    /// inline HTML whose line ending, if a complete tag is alone on the first line, is written
+    /// `&#xA;` once the block is written (`separate_html_start`).
+    pub(super) tag_line: Option<usize>,
     /// Where the last label written as a whole reference ends, and whether it is a footnote
     /// reference, such as `[^1]`, rather than a shortcut reference, such as `[r]`. Followed by
     /// `:`, such a label at the start of a paragraph can read as a definition's.
@@ -912,7 +916,23 @@ impl<'a> State<'a> {
             self.label_end = None;
         }
         let open_labels = self.open_labels.len();
+        // As `separate_html_start` is chosen below.
+        let tag_line = children
+            .first()
+            .map(|&first| document.node(first).unwrap())
+            .filter(|first| {
+                block
+                    && matches!(first.kind, EventKind::Html { .. })
+                    && joined_definition.is_none()
+                    && !self.stack.contains(&ConstructName::HeadingAtx)
+                    && !first
+                        .parent()
+                        .is_some_and(|parent| self.is_task_paragraph(document, parent))
+            })
+            .map(|_| start);
+        let outer_tag_line = core::mem::replace(&mut self.tag_line, tag_line);
         let written = self.phrasing(document, children, info);
+        self.tag_line = outer_tag_line;
         // The phrasing of a block ends here, and with it what a label it holds left open could
         // take, but for link text, which its block goes on after.
         if !self
@@ -3291,6 +3311,7 @@ impl<'a> State<'a> {
             bindings: None,
             key: Scratch::default(),
             line_start: 0,
+            tag_line: None,
             label_end: None,
             definition_colon: None,
             fence_code: false,

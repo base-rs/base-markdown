@@ -1464,3 +1464,109 @@ fn a_loose_list_that_only_a_definition_continued_by_html_could_show_has_no_spell
         );
     }
 }
+
+/// A complete tag alone on a paragraph's first line would start an HTML block, so the line ending
+/// after it is written `&#xA;`, after which a `www.` literal written bare would not start, as it
+/// starts only after whitespace or the start of a line, so a link there is written as a resource,
+/// which reads back as the same link (#531). Inserting a list between a definition and the
+/// paragraph whose `<a>` was its continuation line gives one. Scheme and email literals, which
+/// start after a `;`, are written bare there as before, and parsed documents with a `www.` after
+/// such a tag keep reading back as they are.
+#[test]
+fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
+    use base_markdown::stream::{EventKind, Tag, Text};
+    for (source, written) in [
+        (
+            "[b]:n\n\t<a>\rwww.x",
+            "[b]: n\n\n- i\n\n<a>&#xA;[www.x](https://www.x)\n",
+        ),
+        ("[b]:n\n\t<a>\rx", "[b]: n\n\n- i\n\n<a>&#xA;x\n"),
+        (
+            "[b]:n\n\t<a>\rhttps://x.y",
+            "[b]: n\n\n- i\n\n<a>&#xA;https://x.y\n",
+        ),
+        ("[b]:n\n\t<a>\rx@y.z", "[b]: n\n\n- i\n\n<a>&#xA;x@y.z\n"),
+    ] {
+        let mut document =
+            Document::parse(source.to_owned(), &base_markdown::ParseOptions::gfm()).unwrap();
+        let paragraph = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Paragraph)
+                )
+            })
+            .unwrap();
+        let root = document.root();
+        let list = document
+            .append_child(
+                root,
+                EventKind::Start(Tag::List {
+                    start: None,
+                    tight: true,
+                }),
+            )
+            .unwrap();
+        let item = document
+            .append_child(
+                list,
+                EventKind::Start(Tag::Item {
+                    checked: None,
+                    spread: false,
+                }),
+            )
+            .unwrap();
+        let text = document
+            .append_child(item, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        document
+            .append_child(text, EventKind::Text(Text::Literal("i")))
+            .unwrap();
+        document.attach(root, list, Some(paragraph)).unwrap();
+        document.normalize();
+        assert_eq!(
+            base_markdown::to_markdown(&document).unwrap(),
+            written,
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(
+                round_trip(document, &Default::default(), true),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
+    let unwrap = MarkdownOptions {
+        line_wrapping: base_markdown::LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for source in [
+        "<b>&#xA;www.\n",
+        "<b>&#xA;www.[l](/u)\n",
+        "<b>&#xA;WWW.*e*\n",
+        "<b>&#xA;www.`c`\n",
+        "> <b>&#xA;www.\n",
+        "- </b>&#xA;www. a\n",
+        "<b>&#10;www.\n",
+        "<b>&#xA;www.x.y\n",
+    ] {
+        for parse in [
+            ParseOptions::gfm(),
+            ParseOptions::default(),
+            ParseOptions::commonmark(),
+        ] {
+            for options in [MarkdownOptions::default(), unwrap.clone()] {
+                let document = Document::parse(source, &parse).unwrap();
+                assert!(
+                    matches!(round_trip(document, &options, false), Outcome::Pass),
+                    "{:?}",
+                    source
+                );
+            }
+        }
+    }
+}

@@ -321,6 +321,19 @@ impl State<'_> {
         Ok(())
     }
 
+    /// Whether a `www.` literal can start after the output. It cannot after the line ending of a
+    /// complete tag alone on a block's first line, which is written `&#xA;` once the block is
+    /// written (`separate_html_start`), though scheme and email literals still can (#531). The
+    /// line before is found from its end, so each line is looked at once.
+    pub(super) fn www_starts(&self) -> bool {
+        let Some(first_line) = self.tag_line.map(|start| &self.output.as_bytes()[start..]) else {
+            return true;
+        };
+        first_line.last() != Some(&b'\n')
+            || memchr::memrchr(b'\n', &first_line[..first_line.len() - 1]).is_some()
+            || !crate::block_parser::complete_tag_starts_html_block(first_line, &self.parse)
+    }
+
     /// Whether the output ends at a boundary that a bare link may be written after.
     pub(super) fn after_boundary(&self) -> bool {
         self.output.len() == self.line_start || self.output.chars().next_back().is_none_or(boundary)
