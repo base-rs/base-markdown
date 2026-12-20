@@ -8,14 +8,23 @@ use std::{
     time::{Duration, Instant},
 };
 
+// The options of a profile: GFM for `gfm` and `gfm-footnotes`, CommonMark for `commonmark`, as the other engines'
+// presets read, and the library's defaults for `default`. `Options::default()` reads GFM, frontmatter and more, so it
+// is not the CommonMark profile.
+fn base_markdown_options(profile: &str) -> base_markdown::Options {
+    if profile.starts_with("gfm") {
+        base_markdown::Options::gfm()
+    } else if profile == "default" {
+        base_markdown::Options::default()
+    } else {
+        base_markdown::Options::commonmark()
+    }
+}
+
 fn renderer(parser: &str, profile: &str) -> Box<dyn Fn(&str) -> String> {
     match parser {
         "core-stream" => {
-            let mut options = if profile.starts_with("gfm") {
-                base_markdown::Options::gfm()
-            } else {
-                base_markdown::Options::default()
-            };
+            let mut options = base_markdown_options(profile);
             if profile != "default" {
                 options.compile.allow_dangerous_html = true;
                 options.compile.allow_dangerous_protocol = true;
@@ -35,11 +44,7 @@ fn renderer(parser: &str, profile: &str) -> Box<dyn Fn(&str) -> String> {
             let prepare = parser == "core-prepare";
             let events = parser == "core-events";
             let arena = matches!(parser,"core-arena"|"core-ast");
-            let mut options = if profile.starts_with("gfm") {
-                base_markdown::Options::gfm()
-            } else {
-                base_markdown::Options::default()
-            };
+            let mut options = base_markdown_options(profile);
             if profile != "default" {
                 options.compile.allow_dangerous_html = true;
                 options.compile.allow_dangerous_protocol = true;
