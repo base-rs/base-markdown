@@ -1920,6 +1920,17 @@ impl<'a> State<'a> {
         if let Some(first) = self.peek_node(document, next, children[position]) {
             return Ok(first.encode_utf8(buffer));
         }
+        // A soft break that does not end the children is written as a line ending where line
+        // endings in text are not encoded and lines are not unwrapped, or as `&#xA;` after one,
+        // which the child then ends with, and whose escapes no character after it changes. The
+        // NUL stands for the rest of the next node and after.
+        if position + 2 < children.len()
+            && matches!(document.node(next).unwrap().kind, EventKind::SoftBreak(_))
+            && self.options.line_wrapping == LineWrapping::Preserve
+            && !super::escape::line_endings_encoded(&self.stack)
+        {
+            return Ok("\n\0");
+        }
         // Where the child ends with a character known without writing it, the next one is
         // judged after it (#304).
         let known = last(self).and_then(|last| self.blank_start(document, next, last));

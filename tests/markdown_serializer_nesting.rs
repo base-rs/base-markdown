@@ -419,7 +419,7 @@ fn deeply_nested_parsed_documents_are_an_error() {
 
 #[test]
 fn a_next_node_that_is_too_deep_to_peek_is_an_error() {
-    // Text one level too deep, followed by a soft break, which has no fixed first character, so
+    // Text one level too deep, followed by a hard break, which has no fixed first character, so
     // writing the text first writes the break to see what follows it.
     let mut events = vec![
         event(EventKind::Start(Tag::Document {
@@ -430,7 +430,7 @@ fn a_next_node_that_is_too_deep_to_peek_is_an_error() {
     ];
     events.extend((0..LIMIT - 1).map(|_| event(EventKind::Start(Tag::Emphasis))));
     events.push(event(EventKind::Text(Text::Literal("a"))));
-    events.push(event(EventKind::SoftBreak(Text::Literal("\n"))));
+    events.push(event(EventKind::HardBreak));
     events.push(event(EventKind::Text(Text::Literal("b"))));
     events.extend((0..LIMIT - 1).map(|_| event(EventKind::End(TagKind::Emphasis))));
     events.push(event(EventKind::End(TagKind::Paragraph)));
@@ -440,5 +440,5 @@ fn a_next_node_that_is_too_deep_to_peek_is_an_error() {
         .consume(&mut events.into_iter(), usize::MAX)
         .unwrap();
     let document = builder.finish(String::new()).unwrap();
-    assert_too_deep(to_markdown(&document), "a soft break after deep text");
+    assert_too_deep(to_markdown(&document), "a hard break after deep text");
 }
