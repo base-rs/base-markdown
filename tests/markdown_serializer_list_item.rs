@@ -1540,3 +1540,31 @@ fn an_item_whose_block_ends_in_a_blank_line_an_html_block_took_in_is_written_spr
         );
     }
 }
+
+/// An item that starts with a blank line cannot interrupt a paragraph, so the first item of a
+/// list on the line after a paragraph or definition does not start with one, but where the two
+/// are joined by a blank line, outside lists and in an item that records spread, it can, as an
+/// item that holds a list whose item starts with indented HTML must (#490).
+#[test]
+fn an_item_after_a_blank_line_after_a_paragraph_can_start_with_one() {
+    use support::round_trip::{round_trip, Outcome};
+    for source in [
+        "x\n\n-\n   -\n    <b>\n",
+        "[d]: /u\n\n-\n   -\n    <b>\n",
+        "> x\n>\n> -\n>    -\n>     <b>\n",
+        "- x\n\n  -\n     -\n      <b>\n",
+        "x\n\n-\n   -\n    <b>\n\ny\n",
+    ] {
+        for options in [ParseOptions::default(), ParseOptions::commonmark()] {
+            let document = Document::parse(source, &options).unwrap();
+            assert!(
+                matches!(
+                    round_trip(document, &Default::default(), false),
+                    Outcome::Pass
+                ),
+                "{:?}",
+                source
+            );
+        }
+    }
+}
