@@ -2277,3 +2277,41 @@ fn setting_syntax_between_edits_at_the_bottom_of_a_nest_is_linear() {
         },
     );
 }
+
+/// Normalizing joins adjacent inline code, which in a table cell gets a space where the join
+/// puts a `|` after an odd number of backslashes (#494). Only the join point is judged, as each
+/// part holds no such `|`, so a cell of alternating code `\` and `|`, or `\` and `\\|`, whose
+/// backslashes before the `|` are counted too, normalizes in linear time, where judging each
+/// joined value whole took time quadratic in the cell.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn joining_code_in_a_table_cell_is_linear() {
+    let code = |value: &'static str| EventKind::Code {
+        value: Text::Literal(value),
+        language: None,
+    };
+    for pipe in ["|", "\\\\|"] {
+        assert_linear(
+            ("alternating code joined in a cell", pipe),
+            1 << 11,
+            |count| {
+                let mut document = parse("| h |\n| - |\n| x |\n");
+                let cell = document
+                    .descendants(document.root())
+                    .filter(|&id| {
+                        matches!(
+                            document.node(id).unwrap().kind,
+                            EventKind::Start(Tag::TableCell)
+                        )
+                    })
+                    .last()
+                    .unwrap();
+                for index in 0..count {
+                    let value = if index % 2 == 0 { "\\" } else { pipe };
+                    document.append_child(cell, code(value)).unwrap();
+                }
+                timed(|| document.normalize())
+            },
+        );
+    }
+}
