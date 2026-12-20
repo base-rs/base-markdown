@@ -277,19 +277,23 @@ fn clause_1_2_content_model_rejects_invalid_trees() {
     assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
         document.append_child(root, EventKind::Start(Tag::Item { checked: None }))
     });
-    // Reach: no break in a table cell, no footnote call in a link.
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.append_child(cell, EventKind::HardBreak)
-    });
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.append_child(
+    // The rules that look at ancestors are spellability: a break in a table cell and a footnote
+    // call in a link are added, which the writer refuses and the renderer writes (1.2, 5.4).
+    let mut edited = document.clone();
+    edited.append_child(cell, EventKind::HardBreak).unwrap();
+    edited.append_child(cell, text("z")).unwrap();
+    round_trip::assert_refused_and_rendered(&edited);
+    let mut edited = document.clone();
+    edited
+        .append_child(
             link,
             EventKind::FootnoteReference {
                 identifier: Text::Literal("N"),
                 label: None,
             },
         )
-    });
+        .unwrap();
+    assert!(round_trip::assert_refused_and_rendered(&edited).contains("<a href=\"u\">l[^N]</a>"));
     // Values: a heading level and a label the parser cannot read.
     assert_rejected(&mut document, StreamError::InvalidValue, |document| {
         document.append_child(root, EventKind::Start(Tag::Heading(7)))
@@ -1263,13 +1267,16 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
 
 /// A heading of level 3 to 6 holds no soft or hard break at any depth, as only an ATX
 /// heading gives those levels and it is one line (#217, #257).
+/// A heading of level 3 to 6 is ATX, one line, so a break in it at any depth has no spelling. The
+/// rule looks at ancestors, so it is one of spellability: every path adds the break, the writer
+/// refuses it and the renderer writes it (1.2, 3.3, 5.4).
 #[test]
-fn clause_1_2_no_break_in_a_heading_of_one_line() {
+fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
     let breaks = [
         EventKind::SoftBreak(Text::Literal("\n")),
         EventKind::HardBreak,
     ];
-    let mut document = parse("### h *e*\n\nb\nc\n=\n");
+    let document = parse("### h *e*\n\nb\nc\n=\n");
     let heading = first(&document, document.root());
     let emphasis = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Emphasis))
@@ -1279,67 +1286,49 @@ fn clause_1_2_no_break_in_a_heading_of_one_line() {
     })[1];
     for kind in &breaks {
         for parent in [heading, emphasis] {
-            assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-                document.append_child(parent, kind.clone())
-            });
+            let mut edited = document.clone();
+            edited.append_child(parent, kind.clone()).unwrap();
+            edited.append_child(parent, text("x")).unwrap();
+            round_trip::assert_refused_and_rendered(&edited);
         }
+        let events = document_of(vec![
+            EventKind::Start(Tag::Heading(3)),
+            text("a"),
+            kind.clone(),
+            text("b"),
+            EventKind::End(TagKind::Heading),
+        ]);
         let mut builder = base_markdown::AstBuilder::new();
-        let mut events: Vec<_> = document_of(vec![EventKind::Start(Tag::Heading(3))]);
-        events.insert(
-            2,
-            Event {
-                kind: kind.clone(),
-                span: 0..0,
-            },
-        );
-        events.insert(
-            3,
-            Event {
-                kind: EventKind::End(TagKind::Heading),
-                span: 0..0,
-            },
-        );
-        events.remove(1);
-        events.insert(
-            1,
-            Event {
-                kind: EventKind::Start(Tag::Heading(3)),
-                span: 0..0,
-            },
-        );
-        let built = builder
+        builder
             .consume(&mut events.clone().into_iter().map(Ok), usize::MAX)
-            .and_then(|_| builder.finish("").map(|_| ()));
-        assert!(
-            matches!(built, Err(StreamError::InvalidNesting)),
-            "{:?}",
-            built
-        );
+            .unwrap();
+        round_trip::assert_refused_and_rendered(&builder.finish("").unwrap());
         let mut output = String::new();
-        assert!(matches!(
-            render_events(
-                "",
-                events.into_iter().map(Ok),
-                &CompileOptions::default(),
-                &mut output
-            ),
-            Err(StreamError::InvalidNesting)
-        ));
+        render_events(
+            "",
+            events.into_iter().map(Ok),
+            &CompileOptions::default(),
+            &mut output,
+        )
+        .unwrap();
     }
-    // A setext heading holds its break, and keeps it at level 2, but not at level 3.
-    document
+    // A setext heading holds its break at level 2, and at level 3 it has no spelling.
+    let mut edited = document.clone();
+    edited
         .set_kind(setext, EventKind::Start(Tag::Heading(2)))
         .unwrap();
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.set_kind(setext, EventKind::Start(Tag::Heading(3)))
-    });
-    // A fragment is read into the heading as written there.
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.parse_children(heading, "a\nb")
-    });
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.parse_children(emphasis, "a\\\nb")
-    });
+    assert!(to_markdown(&edited).is_ok());
+    edited
+        .set_kind(setext, EventKind::Start(Tag::Heading(3)))
+        .unwrap();
+    round_trip::assert_refused_and_rendered(&edited);
+    // A fragment is read into the heading as a paragraph's phrasing, its breaks with it.
+    for (parent, fragment) in [(heading, "a\nb"), (emphasis, "a\\\nb")] {
+        let mut edited = document.clone();
+        edited.parse_children(parent, fragment).unwrap();
+        round_trip::assert_refused_and_rendered(&edited);
+    }
+    let mut document = document;
     document.parse_children(setext, "a\\\nb").unwrap();
     document.parse_children(heading, "a *b*").unwrap();
     document
@@ -1389,16 +1378,17 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
     insert(&mut other, &source, 0).unwrap();
     let source = Document::parse("![a]\n\n[a]: /u\n", &gfm).unwrap();
     insert(&mut other, &source, 0).unwrap();
-    // A shifted heading holds a break only at levels 1 and 2.
+    // A shifted heading holds a break that it can spell only at levels 1 and 2: shifted further,
+    // the copy is made, and the writer refuses its break (1.2).
     let source = Document::parse("# a\n", &gfm).unwrap();
     insert(&mut other, &source, 1).unwrap();
     insert(&mut other, &source, 2).unwrap();
     let mut same = Document::parse("a\n", &gfm).unwrap();
     let source = Document::parse("a\nb\n-\n", &gfm).unwrap();
     insert(&mut same, &source, 0).unwrap();
-    assert_rejected(&mut same, StreamError::InvalidNesting, |document| {
-        insert(document, &source, 1)
-    });
+    assert!(to_markdown(&same).is_ok());
+    insert(&mut same, &source, 1).unwrap();
+    round_trip::assert_refused_and_rendered(&same);
 }
 
 // 2. Names and bindings.
@@ -3697,6 +3687,99 @@ fn clause_5_4_parsed_html_is_the_parsers() {
     });
 }
 
+/// A tree that breaks a rule that looks at ancestors, which only an edit or a built tree gives, is
+/// refused by the writer (3.3) and renders a defined output, which is valid HTML (5.4): a
+/// footnote call in a link renders as the text of the call, and a break in a table cell or a
+/// heading of level 3 to 6, and inline code or HTML in a cell, render as they do anywhere else.
+#[test]
+fn clause_5_4_trees_that_break_an_ancestor_rule_render() {
+    let call = EventKind::FootnoteReference {
+        identifier: Text::Literal("N"),
+        label: None,
+    };
+    let code = EventKind::Code {
+        value: Text::Literal("a\\|b"),
+        language: None,
+    };
+    for (source, parent, kind, expected) in [
+        (
+            "[l](u)\n\n[^N]: n\n",
+            TagKind::Link,
+            call,
+            "<p><a href=\"u\">l[^N]z</a></p>\n",
+        ),
+        (
+            "| a |\n| - |\n",
+            TagKind::TableCell,
+            EventKind::HardBreak,
+            "<table>\n<thead>\n<tr>\n<th>a<br />z</th>\n</tr>\n</thead>\n</table>\n",
+        ),
+        (
+            "| a |\n| - |\n",
+            TagKind::TableCell,
+            EventKind::SoftBreak(Text::Literal("\n")),
+            "<table>\n<thead>\n<tr>\n<th>a\nz</th>\n</tr>\n</thead>\n</table>\n",
+        ),
+        (
+            "### a\n",
+            TagKind::Heading,
+            EventKind::HardBreak,
+            "<h3>a<br />z</h3>\n",
+        ),
+        (
+            "| a |\n| - |\n",
+            TagKind::TableCell,
+            code,
+            "<table>\n<thead>\n<tr>\n<th>a<code>a\\|b</code>z</th>\n</tr>\n</thead>\n</table>\n",
+        ),
+        (
+            "| a |\n| - |\n",
+            TagKind::TableCell,
+            inline_html("<a\nb>"),
+            "<table>\n<thead>\n<tr>\n<th>a&lt;a\nb&gt;z</th>\n</tr>\n</thead>\n</table>\n",
+        ),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        let parent = find(
+            &document,
+            |kind| matches!(kind, EventKind::Start(tag) if tag.kind() == parent),
+        );
+        document.append_child(parent, kind).unwrap();
+        document.append_child(parent, text("z")).unwrap();
+        assert_eq!(
+            round_trip::assert_refused_and_rendered(&document),
+            expected,
+            "{:?}",
+            source
+        );
+    }
+    // Rendered alone, a node below a link is no link's content, so its call is a live one, with
+    // the footnotes section after it.
+    let mut document = Document::parse("[a *b*](u)\n\n[^N]: n\n", &ParseOptions::gfm()).unwrap();
+    let emphasis = find(&document, |kind| {
+        matches!(kind, EventKind::Start(Tag::Emphasis))
+    });
+    document
+        .append_child(
+            emphasis,
+            EventKind::FootnoteReference {
+                identifier: Text::Literal("N"),
+                label: None,
+            },
+        )
+        .unwrap();
+    let mut alone = String::new();
+    document
+        .render_node(emphasis, &CompileOptions::default(), &mut alone)
+        .unwrap();
+    assert!(
+        alone.contains("<sup><a href=\"#user-content-fn-") && alone.contains("footnotes"),
+        "{:?}",
+        alone
+    );
+    assert!(round_trip::assert_refused_and_rendered(&document).contains("<em>b[^N]</em>"));
+}
+
 #[test]
 fn clause_5_4_render_events_rejects_references() {
     let events = [
@@ -4578,7 +4661,8 @@ fn gap_issue_231() {
 /// an even number of backslashes precedes before it reads inline content, so HTML is written in a
 /// cell with a backslash before each `|`, which the parser takes out of HTML there, as cmark-gfm
 /// takes it out of the cell (#477), and no spelling reads back as a `|` after an odd number.
-/// Every path that adds a node rejects such HTML there, and any other `|` stays.
+/// The rule looks at ancestors, so it is one of spellability: every path adds such HTML there,
+/// and the writer refuses it (1.2), and any other `|` stays.
 #[test]
 fn a_table_cell_holds_no_inline_html_that_would_end_it() {
     let html = |value: &'static str| EventKind::Html {
@@ -4604,22 +4688,11 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
         .unwrap();
     for value in ["<a b=\"\\|\">", "<a\nb>", "<a b=\"\\\\\\|\">"] {
         let mut edited = document.clone();
-        assert!(
-            matches!(
-                edited.append_child(cell, html(value)),
-                Err(StreamError::InvalidNesting)
-            ),
-            "{:?}",
-            value
-        );
-        assert!(
-            matches!(
-                edited.set_kind(existing, html(value)),
-                Err(StreamError::InvalidNesting)
-            ),
-            "{:?}",
-            value
-        );
+        edited.append_child(cell, html(value)).unwrap();
+        round_trip::assert_refused_and_rendered(&edited);
+        let mut edited = document.clone();
+        edited.set_kind(existing, html(value)).unwrap();
+        round_trip::assert_refused_and_rendered(&edited);
         // Outside a cell it is valid.
         let paragraph = Document::parse("p\n".to_owned(), &options).unwrap();
         let mut paragraph = paragraph;
@@ -4649,8 +4722,8 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
             written
         );
     }
-    // A stream with such HTML in a cell is rejected when built, whether its value is a literal or
-    // a range of the source, and when rendered.
+    // A stream with such HTML in a cell is built, whether its value is a literal or a range of
+    // the source, and rendered, and the writer refuses it.
     let built_source = "| h |\n| - |\n| <a b=\"\\|\"> |\n";
     let parsed = Document::parse(source.to_owned(), &options).unwrap();
     let mut events: Vec<Event<'_>> = parsed.events().map(Result::unwrap).collect();
@@ -4663,7 +4736,7 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
     let built = builder
         .consume(&mut events.clone().into_iter().map(Ok), usize::MAX)
         .and_then(|_| builder.finish(source.to_owned()));
-    assert!(matches!(built, Err(StreamError::InvalidNesting)));
+    round_trip::assert_refused_and_rendered(&built.unwrap());
     let mut ranged = events.clone();
     for event in &mut ranged {
         if matches!(event.kind, EventKind::Html { .. }) {
@@ -4678,15 +4751,13 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
     let built = builder
         .consume(&mut ranged.into_iter().map(Ok), usize::MAX)
         .and_then(|_| builder.finish(built_source.to_owned()));
-    assert!(matches!(built, Err(StreamError::InvalidNesting)));
+    round_trip::assert_refused_and_rendered(&built.unwrap());
     let mut output = String::new();
-    assert!(matches!(
-        base_markdown::render_events(
-            source,
-            events.into_iter().map(Ok),
-            &base_markdown::CompileOptions::gfm(),
-            &mut output
-        ),
-        Err(StreamError::InvalidNesting)
-    ));
+    base_markdown::render_events(
+        source,
+        events.into_iter().map(Ok),
+        &base_markdown::CompileOptions::gfm(),
+        &mut output,
+    )
+    .unwrap();
 }

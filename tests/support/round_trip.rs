@@ -54,6 +54,62 @@ pub fn refuses_reference_text<S: AsRef<str>>(
         })
 }
 
+/// Whether `error` is the writer refusing a node that breaks a rule of spellability that looks at
+/// ancestors (contract 1.2), which only an edit or a built tree gives: a footnote call in a link,
+/// a break in a table cell or a heading of level 3 to 6, or inline code or HTML that a cell
+/// cannot hold. The reason names the node as `NodeId(n)`, which counts from 1.
+pub fn refuses_ancestor_rule<S: AsRef<str>>(
+    document: &Document<S>,
+    error: &base_markdown::message::Message,
+) -> bool {
+    let index = error
+        .reason
+        .strip_prefix("NodeId(")
+        .and_then(|rest| rest.split(')').next())
+        .and_then(|number| number.parse::<usize>().ok());
+    error.rule_id == "unwritable-node"
+        && index.is_some_and(|index| {
+            matches!(
+                &document.nodes()[index - 1].kind,
+                EventKind::FootnoteReference { .. }
+                    | EventKind::SoftBreak(_)
+                    | EventKind::HardBreak
+                    | EventKind::Code { .. }
+                    | EventKind::Html { block: false, .. }
+            )
+        })
+}
+
+/// Assert that `document`, which breaks a rule of spellability that looks at ancestors, is
+/// refused by the writer for it and renders, with no link in a link, and give its HTML.
+pub fn assert_refused_and_rendered<S: AsRef<str>>(document: &Document<S>) -> String {
+    let error = base_markdown::to_markdown(document).unwrap_err();
+    assert!(
+        refuses_ancestor_rule(document, &error),
+        "{}: {:?}",
+        error,
+        document
+            .nodes()
+            .iter()
+            .map(|node| &node.kind)
+            .collect::<Vec<_>>()
+    );
+    let mut html = String::new();
+    document
+        .render_html(&CompileOptions::default(), &mut html)
+        .unwrap();
+    let mut depth = 0usize;
+    for (at, _) in html.match_indices('<') {
+        if html[at..].starts_with("<a ") {
+            depth += 1;
+            assert!(depth == 1, "a link in a link: {:?}", html);
+        } else if html[at..].starts_with("</a>") {
+            depth -= 1;
+        }
+    }
+    html
+}
+
 /// The HTML of `document`, without what depends only on where line endings were in the source: the line ending at the end of the document, which a hand-built tree has no source for, and the soft break directly after a hard break, which is the line ending the parser keeps as part of the break (contract 3.3). A hand-built tree may have that soft break or not, and both are written as one break, so it is left out of either rendering, as `canonical` leaves it out of the tree. A text that starts with a line ending after a hard break is no soft break and stays. The events give a hard break's next sibling right after it, so a soft break after a link, image or attention whose text ends in a hard break, after that node's end event, is no such line ending and stays, as the writer writes it (#495).
 pub fn html<S: AsRef<str>>(document: &Document<S>) -> String {
     let mut after_hard_break = false;

@@ -13,7 +13,6 @@ use alloc::{
     borrow::Cow,
     collections::{BTreeMap, BTreeSet},
     string::String,
-    vec,
     vec::Vec,
 };
 use core::{num::NonZeroUsize, ops::Range};
@@ -86,12 +85,6 @@ pub enum BuildProgress {
 pub struct AstBuilder {
     nodes: Vec<Node>,
     open: Vec<NodeId>,
-    // The open containers that restrict what is below them at any depth.
-    reach: crate::stream::Reach,
-    // The reach of each node built, as the document keeps it, and the bits of `reach`, made again
-    // only when a container that counts in it opens or closes.
-    reaches: Vec<u8>,
-    bits: u8,
     // Only the active container needs a tail. Opening a child resets it; closing that child makes the child the parent's new tail.
     last_child: Option<NodeId>,
     // The definitions and footnote definitions built, in the order they end, which the document
@@ -125,7 +118,6 @@ impl AstBuilder {
     pub fn with_capacity(nodes: usize, depth: usize) -> Self {
         Self {
             nodes: Vec::with_capacity(nodes),
-            reaches: Vec::with_capacity(nodes),
             open: Vec::with_capacity(depth),
             ..Self::default()
         }
@@ -209,10 +201,6 @@ impl AstBuilder {
             if !matches!(&node.kind, EventKind::Start(tag) if tag.kind() == kind) {
                 return Err(StreamError::Unbalanced);
             }
-            self.reach.leave(kind);
-            if matches!(kind, TagKind::Link | TagKind::TableCell | TagKind::Heading) {
-                self.bits = reach_bits(self.reach);
-            }
             if event.span.end < node.span.end {
                 return Err(StreamError::InvalidRange);
             }
@@ -251,15 +239,9 @@ impl AstBuilder {
         if matches!(self.nodes[id.index()].kind, EventKind::Definition { .. }) {
             self.definitions.push(id);
         }
-        if let EventKind::Start(tag) = &self.nodes[id.index()].kind {
-            self.reach.enter(tag);
-            if matches!(tag, Tag::Link(_) | Tag::TableCell { .. } | Tag::Heading(_)) {
-                self.bits = reach_bits(self.reach);
-            }
+        if start {
             self.open.push(id);
         }
-        // The open containers are the node and its ancestors.
-        self.reaches.push(self.bits);
         Ok(())
     }
 
@@ -279,7 +261,7 @@ impl AstBuilder {
             let first = node
                 .first_child
                 .map(|first| &self.nodes[first.index()].kind);
-            if !event.kind.nests_in(tag, first) || !self.reach.allows(&event.kind, None) {
+            if !event.kind.nests_in(tag, first) {
                 return Err(StreamError::InvalidNesting);
             }
         } else if !self.nodes.is_empty()
@@ -310,7 +292,6 @@ impl AstBuilder {
             syntax: BTreeMap::new(),
             trees: crate::bindings::Trees::default(),
             settled: false,
-            reaches: Vec::new(),
             chained: Vec::new(),
             pinned: Vec::new(),
             options: self.options,
@@ -324,24 +305,7 @@ impl AstBuilder {
         // one is linted and tested by the `release` job in CI.
         let source = document.source.as_ref();
         let options = &document.options;
-        let reaches = &self.reaches;
-        let check_values = |node: &Node| {
-            node.kind.validate(Some(source), Some(options))?;
-            // A value that the stream gave as a range of the source is checked against what is
-            // above it once the source is known.
-            if let Some(parent) = node.parent {
-                let bits = reaches[parent.index()];
-                let reach = crate::stream::Reach::of(
-                    bits & LINK_REACH != 0,
-                    bits & CELL_REACH != 0,
-                    bits & HEADING_REACH != 0,
-                );
-                if !reach.allows(&node.kind, Some(source)) {
-                    return Err(StreamError::InvalidNesting);
-                }
-            }
-            Ok(())
-        };
+        let check_values = |node: &Node| node.kind.validate(Some(source), Some(options));
         let mut resolved = Vec::new();
         // The references by name and footnote calls, which may be unbound.
         let mut names = Vec::new();
@@ -370,7 +334,6 @@ impl AstBuilder {
                 names.push(index);
             }
         }
-        document.reaches = self.reaches;
         // A built document is one tree, all attached, whose calls are among its names.
         let mut tree = crate::bindings::Tree {
             index: crate::bindings::Index::new(source, &document.nodes, &self.definitions),
@@ -423,13 +386,6 @@ pub struct Document<S = String> {
     // cleared by any edit of the tree, so that normalizing an unedited document looks up none.
     #[cfg_attr(feature = "serde", serde(skip))]
     settled: bool,
-    // For each node of the arena, which of the containers that restrict what is below them are
-    // it or above it: a link, a table cell, a heading of level 3 to 6, as the bits of `reach`,
-    // so that what may go below a node takes constant time to find, not a walk of its
-    // ancestors (#233). Kept by each edit that adds, moves or changes a node, for the nodes
-    // whose containers change, and made again by building, deserializing and normalizing.
-    #[cfg_attr(feature = "serde", serde(skip))]
-    reaches: Vec<u8>,
     // For each node of the arena, whether the item that its chain of last blocks ends in records
     // no syntax but a disconnection or syntax set by hand (`Document::disconnect_chain`), so that
     // edits below it climb no further, which keeps an edit from taking time in the depth of its
@@ -554,10 +510,8 @@ impl<S: AsRef<str>> Document<S> {
     /// cannot become a heading, nor text inline code. Making a list tight or loose changes how its
     /// items' paragraphs render, which no node stores. The root keeps its syntax, such as its
     /// frontmatter fences; any other node's syntax is reset. Changing a node takes constant
-    /// time, except that giving a heading of level 1 or 2 a level of 3 to 6, whose headings
-    /// cannot hold a break, scans its content for one, and moving a heading between levels 1–2
-    /// and 3–6 either way walks its content again to keep what may go below each node, so these
-    /// take time linear in the nodes involved.
+    /// time: a heading given a level of 3 to 6, whose headings are ATX, one line, keeps the
+    /// breaks it holds, which the writer refuses (contract 1.2).
     ///
     /// # Errors
     /// Rejects invalid IDs and source ranges with [`StreamError::InvalidRange`], invalid values,
@@ -586,21 +540,6 @@ impl<S: AsRef<str>> Document<S> {
             .ok_or(StreamError::InvalidRange)?;
         if !interchangeable(&node.kind, &kind) {
             return Err(StreamError::InvalidNesting);
-        }
-        // A value that the containers above the node do not allow, such as inline HTML that
-        // would end a table cell (#257).
-        if crate::stream::Reach::restricted(&kind)
-            && node
-                .parent
-                .is_some_and(|parent| !self.reach(parent).allows(&kind, Some(self.source())))
-        {
-            return Err(StreamError::InvalidNesting);
-        }
-        // A heading of some levels holds no break, which its content may have.
-        if let EventKind::Start(tag @ Tag::Heading(_)) = &kind {
-            if self.holds_disallowed(id, tag) {
-                return Err(StreamError::InvalidNesting);
-            }
         }
         // Frontmatter makes a root hold blocks, so an inline root cannot take it.
         if let (EventKind::Start(tag), Some(first)) = (&kind, node.first_child) {
@@ -644,8 +583,6 @@ impl<S: AsRef<str>> Document<S> {
         } else {
             nodes[id.index()].kind = kind;
         }
-        // A heading may change whether its level holds a break, and so what is below it.
-        self.refresh_reach(id);
         if id != self.root() {
             self.syntax.insert(id, None);
         }
@@ -803,40 +740,6 @@ impl<S: AsRef<str>> Document<S> {
         for index in self.trees.len()..self.nodes.len() {
             self.trees
                 .add(self.source.as_ref(), &self.nodes, NodeId::new(index));
-            let node = &self.nodes[index];
-            let above = node.parent.map_or(0, |parent| self.reaches[parent.index()]);
-            self.reaches.push(reach_of(&node.kind) | above);
-        }
-    }
-
-    // Make the reach of the subtree under `id` again, after `id` was moved, detached or
-    // changed. A node's reach is its own with its parent's, so where a node's is unchanged, so is
-    // that of each node below it, which is passed over: this takes time linear in the nodes
-    // whose reach changes, so that unbinding nested links one by one makes each node lose a
-    // link once, not once for each link above it.
-    fn refresh_reach(&mut self, id: NodeId) {
-        let nodes = &self.nodes;
-        let reach_at = |at: NodeId, reaches: &[u8]| {
-            let above = nodes[at.index()]
-                .parent
-                .map_or(0, |parent| reaches[parent.index()]);
-            reach_of(&nodes[at.index()].kind) | above
-        };
-        // Most edits leave the subtree's own reach as it was.
-        let reach = reach_at(id, &self.reaches);
-        if self.reaches[id.index()] == reach {
-            return;
-        }
-        self.reaches[id.index()] = reach;
-        let mut current = nodes[id.index()].first_child;
-        while let Some(at) = current {
-            let reach = reach_at(at, &self.reaches);
-            current = if self.reaches[at.index()] == reach {
-                crate::bindings::next_after(nodes, id, at)
-            } else {
-                self.reaches[at.index()] = reach;
-                next_descendant(nodes, id, at)
-            };
         }
     }
 
@@ -943,39 +846,6 @@ fn storable(kind: &EventKind<'_>) -> Result<(), StreamError> {
         }
         _ => Ok(()),
     }
-}
-
-// The bits of a node's reach: whether a link, a table cell, or a heading of level 3 to 6, which
-// cannot hold a footnote call, a break, or a break, is the node or above it. No container that
-// restricts what is below it holds anything but phrasing, so these are all the node's ancestors
-// up to and including the first that is not phrasing.
-const LINK_REACH: u8 = 1;
-const CELL_REACH: u8 = 2;
-const HEADING_REACH: u8 = 4;
-
-// The bits of `reach`.
-fn reach_bits(reach: crate::stream::Reach) -> u8 {
-    (u8::from(reach.link()) * LINK_REACH)
-        | (u8::from(reach.cell()) * CELL_REACH)
-        | (u8::from(reach.heading()) * HEADING_REACH)
-}
-
-// What a node of `kind` adds to the reach of the nodes below it, and its own.
-fn reach_of(kind: &EventKind<'_>) -> u8 {
-    match kind {
-        EventKind::Start(Tag::Link(_)) => LINK_REACH,
-        EventKind::Start(Tag::TableCell { .. }) => CELL_REACH,
-        EventKind::Start(Tag::Heading(level)) if *level > 2 => HEADING_REACH,
-        _ => 0,
-    }
-}
-
-// The reach of every node of `nodes`, which `visit` makes as the trees are walked, a parent
-// before its children, as a parent may come after its children in an edited arena.
-fn reach_of_node(nodes: &[Node], reaches: &mut [u8], id: NodeId) {
-    let node = &nodes[id.index()];
-    let above = node.parent.map_or(0, |parent| reaches[parent.index()]);
-    reaches[id.index()] = reach_of(&node.kind) | above;
 }
 
 // Make the `previous` link of every node from the other links, in time linear in the arena.
@@ -1904,33 +1774,9 @@ impl<S: AsRef<str>> Document<S> {
         }
         Ok(())
     }
-    // The containers that restrict what can be below them at any depth among `id`, a container,
-    // and its ancestors, which the document keeps for each node.
-    fn reach(&self, id: NodeId) -> crate::stream::Reach {
-        let reach = self.reaches[id.index()];
-        crate::stream::Reach::of(
-            reach & LINK_REACH != 0,
-            reach & CELL_REACH != 0,
-            reach & HEADING_REACH != 0,
-        )
-    }
-    // Whether a node below `id` is one that `id` cannot hold at any depth if it were `tag`: at
-    // once when `tag` restricts nothing, such as a heading of level 1 or 2, or when what is below
-    // `id` is already kept from it, as under a heading of level 3 to 6, and otherwise in time
-    // linear in the subtree.
-    fn holds_disallowed(&self, id: NodeId, tag: &Tag<'_>) -> bool {
-        let mut reach = crate::stream::Reach::default();
-        reach.enter(tag);
-        if reach.is_empty() || self.reaches[id.index()] & reach_bits(reach) == reach_bits(reach) {
-            return false;
-        }
-        self.descendants(id)
-            .skip(1)
-            .any(|id| !reach.allows(&self.nodes[id.index()].kind, Some(self.source())))
-    }
     /// Append a new semantic node. Its source provenance is empty; values may still reference the source buffer.
     ///
-    /// Appending to any parent, in any order, finds the parent's last child without scanning its children, as its first child leads to it, so it takes constant time per node, besides one lookup in the document's index of definitions for a definition or footnote definition. Whether a link encloses a footnote reference, or a table cell or heading a break, is kept for each node, so it takes constant time to check however deep the parent is in phrasing.
+    /// Appending to any parent, in any order, finds the parent's last child without scanning its children, as its first child leads to it, so it takes constant time per node, besides one lookup in the document's index of definitions for a definition or footnote definition. It checks the node against its parent alone, so a footnote reference below a link, or a break below a table cell or a heading of level 3 to 6, is added, and the writer refuses it (contract 1.2).
     ///
     /// # Errors
     /// Rejects a parent that is not in the arena, and invalid source ranges, with
@@ -1938,9 +1784,11 @@ impl<S: AsRef<str>> Document<S> {
     /// [`StreamError::Unbalanced`], invalid values, including a value that the document's
     /// [`Document::parse_options`] do not read, with [`StreamError::InvalidValue`], and a node
     /// that the parent cannot hold, such as a document root, a block in a paragraph, an item
-    /// outside a list, phrasing in a root that holds blocks, a footnote reference inside a link,
-    /// or a soft or hard break inside a table cell or a heading that cannot hold one (see
-    /// [`Tag::Heading`]), with [`StreamError::InvalidNesting`]. Appending a
+    /// outside a list or phrasing in a root that holds blocks, with
+    /// [`StreamError::InvalidNesting`]. A node that a container above the parent cannot spell,
+    /// such as a footnote reference inside a link, or a soft or hard break inside a table cell or
+    /// a heading of level 3 to 6 (see [`Tag::Heading`]), is added, and the writer refuses it
+    /// (contract 1.2). Appending a
     /// definition or footnote definition to a tree, the attached document or a detached tree,
     /// whose label or identifier another definition of its kind there already has is rejected
     /// with [`StreamError::InvalidValue`], as an edit adds no copy of a binding to a tree. Nothing
@@ -1969,11 +1817,6 @@ impl<S: AsRef<str>> Document<S> {
             return Err(StreamError::Unbalanced);
         }
         self.check_nesting(parent, self.nodes[parent.index()].first_child, &kind)?;
-        if crate::stream::Reach::restricted(&kind)
-            && !self.reach(parent).allows(&kind, Some(self.source()))
-        {
-            return Err(StreamError::InvalidNesting);
-        }
         // An edit adds no copy of a binding to a tree.
         let tree = self.trees.root(parent);
         let indexed = defines(&kind);
@@ -2077,7 +1920,6 @@ impl<S: AsRef<str>> Document<S> {
         self.disconnect_item(Some(parent), id, last);
         self.unlink_child(id, parent);
         self.detached(id);
-        self.refresh_reach(id);
         Ok(())
     }
     // Disconnect the syntax of `parent` where it is an item whose child list an edit changes by
@@ -2254,14 +2096,6 @@ impl<S: AsRef<str>> Document<S> {
             first => first,
         };
         self.check_nesting(parent, first, &self.nodes[id.index()].kind)?;
-        let reach = self.reach(parent);
-        if !reach.is_empty()
-            && self
-                .descendants(id)
-                .any(|child| !reach.allows(&self.nodes[child.index()].kind, Some(self.source())))
-        {
-            return Err(StreamError::InvalidNesting);
-        }
         if before == Some(id) {
             return Ok(());
         }
@@ -2311,7 +2145,6 @@ impl<S: AsRef<str>> Document<S> {
         self.disconnect_item(former_parent, id, was_last);
         let last = self.last_block(id);
         self.disconnect_item(Some(parent), id, last);
-        self.refresh_reach(id);
         Ok(())
     }
     // Whether `node` is `root` or below it. It walks up from `node` and through the subtree under
@@ -2357,7 +2190,6 @@ impl<S: AsRef<str>> Document<S> {
             self.disconnect_item(Some(parent), id, last);
             self.unlink_child(id, parent);
             self.detached(id);
-            self.refresh_reach(id);
         }
         Ok(children)
     }
@@ -2466,7 +2298,6 @@ impl<S: AsRef<str>> Document<S> {
             self.disconnect_item(Some(parent), id, last);
             self.unlink_child(id, parent);
             self.detached(id);
-            self.refresh_reach(id);
         }
         self.apply(&plan, parent, previous, end, replacement);
         Ok(true)
@@ -2549,8 +2380,10 @@ impl<S: AsRef<str>> Document<S> {
     /// and, for a parent that holds phrasing, a fragment that parses into anything other than one
     /// paragraph, such as `# h`, `a\n\nb`, `- x`, a setext heading or a definition, as its
     /// blocks cannot be in the parent, or, in a table cell or link, into anything other than the
-    /// content of one cell or link, as above, or, in a heading that cannot hold a break (see
-    /// [`Tag::Heading`]), a paragraph with a soft or hard break. As an edit adds no copy of a binding, it rejects with
+    /// content of one cell or link, as above. The parent alone decides how the fragment is read:
+    /// deeper in a cell or link it is read as a paragraph's phrasing, and what it holds that a
+    /// container above the parent cannot spell, such as a break in a heading of level 3 to 6 (see
+    /// [`Tag::Heading`]), is added, and the writer refuses it (contract 1.2). As an edit adds no copy of a binding, it rejects with
     /// [`StreamError::InvalidValue`], into any tree, a fragment that defines a label, or footnote
     /// identifier, twice, or one that a definition of its kind in the tree outside the replaced
     /// children already has, such as `[a]: /x` into a block quote when `[a]: /y` is
@@ -2574,14 +2407,16 @@ impl<S: AsRef<str>> Document<S> {
             crate::stream::Content::Root | crate::stream::Content::Blocks => false,
             _ => return Err(StreamError::InvalidNesting),
         };
-        let reach = self.reach(parent);
-        // A blank fragment holds nothing, which needs no cell or link around it.
+        // A blank fragment holds nothing, which needs no cell or link around it. The parent alone
+        // decides, so that the edit climbs no ancestors: phrasing deeper in a cell or link is
+        // read as a paragraph's, and what it holds that its ancestors cannot spell is refused
+        // when it is written (contract 1.2).
         let blank = markdown
             .bytes()
             .all(|byte| matches!(byte, b' ' | b'\t' | b'\n' | b'\r'));
         let (cell, link) = (
-            phrasing && !blank && reach.cell(),
-            phrasing && !blank && reach.link(),
+            !blank && tag.kind() == TagKind::TableCell,
+            !blank && tag.kind() == TagKind::Link,
         );
         // A cell is read in a table, which the options read when the document holds a cell.
         let options = crate::ParseOptions {
@@ -2622,7 +2457,7 @@ impl<S: AsRef<str>> Document<S> {
             let mut outside = Around {
                 index: self.trees.index(tree),
                 leaving: &leaving,
-                footnotes: !reach.link(),
+                footnotes: !link,
             };
             Document::parse_fragment(text, &options, &mut outside)
         };
@@ -2635,16 +2470,6 @@ impl<S: AsRef<str>> Document<S> {
         } else {
             Some(fragment.root())
         };
-        // A heading of some levels holds no break, which a cell or link, read in one, has none of.
-        if let Some(from) = from {
-            if fragment
-                .descendants(from)
-                .skip(1)
-                .any(|id| !reach.allows(&fragment.nodes[id.index()].kind, Some(fragment.source())))
-            {
-                return Err(StreamError::InvalidNesting);
-            }
-        }
         // An edit adds no copy of a binding to a tree: the fragment's definitions may have only
         // keys that no definition of the tree outside the replaced children has.
         let keys = crate::bindings::tree_keys(fragment.source(), &fragment.nodes, fragment.root())
@@ -2826,8 +2651,8 @@ impl<S: AsRef<str>> Document<S> {
 // The definitions of a document outside the children of a parent, which a fragment parsed into
 // it replaces, for the fragment's references and footnote calls: those of `index`, that of the
 // tree that holds the parent, if it has any, but for `leaving`, the definitions of the replaced
-// children, sorted, and but for footnote definitions when not `footnotes`, as the parent is in a
-// link, which holds no footnote reference.
+// children, sorted, and but for footnote definitions when not `footnotes`, as the parent is a
+// link, whose text the parser reads no footnote call in.
 #[derive(Debug)]
 struct Around<'d> {
     index: Option<&'d crate::bindings::Index>,
@@ -4324,11 +4149,7 @@ impl<S: AsRef<str>> Document<S> {
         }
         self.write_values();
         relink(&mut self.nodes);
-        let (source, nodes) = (self.source.as_ref(), &self.nodes);
-        let mut reaches = vec![0; nodes.len()];
-        self.trees
-            .retree(source, nodes, |id| reach_of_node(nodes, &mut reaches, id));
-        self.reaches = reaches;
+        self.trees.retree(self.source.as_ref(), &self.nodes);
         // What normalizing leaves of a tree binds its references, and what it removes holds none.
         self.settled = true;
     }
@@ -5431,12 +5252,9 @@ impl<S: AsRef<str>> Document<S> {
                     // Each value is one that what encloses it holds, but their join may not be,
                     // as `\\` and `|` give `\\|`, which a table cell does not hold (1.2), and a
                     // space between them gives one it holds (#494).
-                    let reach = crate::stream::Reach::of(
-                        enclosing.links > 0,
-                        enclosing.cells > 0,
-                        enclosing.headings > 0,
-                    );
-                    if !reach.allows_join(left.resolve(source).unwrap_or_default(), at) {
+                    if enclosing.cells > 0
+                        && !crate::stream::cell_join(left.resolve(source).unwrap_or_default(), at)
+                    {
                         left.to_mut(source).insert(at, ' ');
                     }
                 }
@@ -5490,7 +5308,6 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
             syntax: stored.syntax,
             trees: crate::bindings::Trees::default(),
             settled: false,
-            reaches: Vec::new(),
             chained: Vec::new(),
             pinned: Vec::new(),
             options: stored.options,
@@ -5499,12 +5316,7 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
             .validate_storage()
             .map_err(serde::de::Error::custom)?;
         relink(&mut document.nodes);
-        let mut reaches = vec![0; document.nodes.len()];
-        document.trees =
-            crate::bindings::Trees::of_arena(&document.source, &document.nodes, |id| {
-                reach_of_node(&document.nodes, &mut reaches, id);
-            });
-        document.reaches = reaches;
+        document.trees = crate::bindings::Trees::of_arena(&document.source, &document.nodes);
         Ok(document)
     }
 }
@@ -5531,21 +5343,16 @@ impl<S: AsRef<str>> Document<S> {
                 if node.next_sibling.is_some() {
                     return Err(StreamError::Unbalanced);
                 }
-                pending.push((NodeId::new(index), None, crate::stream::Reach::default(), 0));
+                pending.push((NodeId::new(index), None));
             }
         }
-        // Each pending node comes with its parent and the containers above it that restrict what
-        // is below them, as `Reach` and as the bits of the document's record of them, which edits
-        // check against (`Document::reach`): where the document keeps one, as deserializing makes
-        // it only after this, each node's must be its own with its parent's, as its links must
-        // match.
-        while let Some((id, parent, reach, above)) = pending.pop() {
+        // Each pending node comes with its parent, which its links must match.
+        while let Some((id, parent)) = pending.pop() {
             let node = self.node(id).ok_or(StreamError::InvalidRange)?;
             if seen[id.index()] || node.parent != parent {
                 return Err(StreamError::Unbalanced);
             }
             seen[id.index()] = true;
-            let bits = reach_of(&node.kind) | above;
             storable(&node.kind)?;
             Event {
                 kind: borrow_kind(&node.kind),
@@ -5553,8 +5360,7 @@ impl<S: AsRef<str>> Document<S> {
             }
             .validate(Some(self.source()), Some(&self.options))?;
             let container = matches!(node.kind, EventKind::Start(_));
-            if self.reaches.get(id.index()).is_some_and(|&cached| cached != bits)
-                || matches!(node.kind, EventKind::End(_))
+            if matches!(node.kind, EventKind::End(_))
                 || (node.first_child.is_some() && !container)
                 // The root is a document, checked above. Another detached document is a second
                 // root; a nested one is a node that nothing holds, checked below.
@@ -5567,17 +5373,12 @@ impl<S: AsRef<str>> Document<S> {
             if let Some(parent) = parent {
                 let first = self.nodes[parent.index()].first_child;
                 self.check_nesting(parent, first, &node.kind)?;
-                if !reach.allows(&node.kind, Some(self.source())) {
-                    return Err(StreamError::InvalidNesting);
-                }
             }
             if let Some(next) = node.next_sibling {
-                pending.push((next, parent, reach, above));
+                pending.push((next, parent));
             }
-            if let (Some(child), EventKind::Start(tag)) = (node.first_child, &node.kind) {
-                let mut reach = reach;
-                reach.enter(tag);
-                pending.push((child, Some(id), reach, bits));
+            if let (Some(child), EventKind::Start(_)) = (node.first_child, &node.kind) {
+                pending.push((child, Some(id)));
             }
         }
         if seen.iter().any(|visited| !*visited) {

@@ -454,7 +454,6 @@ impl<S: AsRef<str>> Document<S> {
         {
             return Err(StreamError::InvalidNesting);
         }
-        let reach = self.reach(parent);
         let shift = options.heading_shift;
         let cx = source.context();
         let mut lookup = Lookup::new(cx, source.root());
@@ -469,12 +468,8 @@ impl<S: AsRef<str>> Document<S> {
         let foreign = source.options != self.options;
         let mut visit = |calls: &mut Vec<NodeId>,
                          definitions: &mut Vec<(NodeId, Option<String>)>,
-                         id: NodeId,
-                         restricted: bool| {
+                         id: NodeId| {
             let kind = &source.nodes[id.index()].kind;
-            if restricted && !reach.allows(kind, Some(source.source())) {
-                return Err(StreamError::InvalidNesting);
-            }
             if foreign {
                 // What the copy is: a bound reference becomes a resource, and a reference or call
                 // that nothing binds text, which is valid under any options.
@@ -506,15 +501,7 @@ impl<S: AsRef<str>> Document<S> {
             }
             match kind {
                 EventKind::Start(Tag::Heading(level)) => {
-                    let heading = Tag::Heading(shifted(*level, shift)?);
-                    // `shifted` checks the level. Levels 3–6 also exclude breaks.
-                    let mut reach = crate::stream::Reach::default();
-                    reach.enter(&heading);
-                    if source.descendants(id).any(|id| {
-                        !reach.allows(&source.nodes[id.index()].kind, Some(source.source()))
-                    }) {
-                        return Err(StreamError::InvalidNesting);
-                    }
+                    shifted(*level, shift)?;
                 }
                 EventKind::FootnoteReference { identifier, .. } => {
                     let identifier = identifier
@@ -535,14 +522,14 @@ impl<S: AsRef<str>> Document<S> {
             Ok(())
         };
         each_kept(source, top.iter().flatten().copied().collect(), |id| {
-            visit(&mut calls, &mut definitions, id, !reach.is_empty())
+            visit(&mut calls, &mut definitions, id)
         })?;
         // The calls of the copied definitions bring definitions too.
         let mut at = 0;
         while at < definitions.len() {
             let definition = definitions[at].0;
             each_kept(source, alloc::vec![definition], |id| {
-                visit(&mut calls, &mut definitions, id, false)
+                visit(&mut calls, &mut definitions, id)
             })?;
             at += 1;
         }
@@ -913,12 +900,7 @@ impl<S: AsRef<str>> Document<S> {
             }
             // A reference becomes text, and its children move up to its parent, out of it if it
             // was a link.
-            let children: Vec<NodeId> = self.children(id).collect();
             self.unbind_node(id);
-            self.refresh_reach(id);
-            for child in children {
-                self.refresh_reach(child);
-            }
         }
         let mut last = copied_root;
         while let Some(after) = self.nodes[last.index()].next_sibling {

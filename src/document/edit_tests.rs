@@ -91,40 +91,15 @@ fn recomputed(document: &Document) -> Vec<Option<NodeId>> {
     previous
 }
 
-// Each node's reach as a walk of its ancestors finds it: the containers that restrict what is
-// below them among it and its ancestors, up to and including the first that is not phrasing.
-fn walked_reach(document: &Document, id: NodeId) -> crate::stream::Reach {
-    let mut reach = crate::stream::Reach::default();
-    for id in core::iter::successors(Some(id), |id| document.nodes[id.index()].parent) {
-        let kind = &document.nodes[id.index()].kind;
-        if let EventKind::Start(tag) = kind {
-            reach.enter(tag);
-        }
-        if kind.class() != crate::stream::Class::Phrasing {
-            break;
-        }
-    }
-    reach
-}
-
 // The `previous` links agree with the other links, and the tree of each node, the index of each
-// tree's definitions, the count of its footnote calls and the reach of each node, which the same
-// edits keep, with those found again by walks of the document.
+// tree's definitions and the count of its footnote calls, which the same edits keep, with those
+// found again by walks of the document.
 fn assert_linked(document: &Document, context: &str) {
     let stored: Vec<Option<NodeId>> = document.nodes.iter().map(|node| node.previous).collect();
     assert_eq!(stored, recomputed(document), "{context}");
     document
         .trees
         .assert_matches(document.source(), &document.nodes, context);
-    let reach = |reach: crate::stream::Reach| (reach.link(), reach.cell(), reach.heading());
-    for index in 0..document.nodes.len() {
-        let id = NodeId::new(index);
-        assert_eq!(
-            reach(document.reach(id)),
-            reach(walked_reach(document, id)),
-            "{context}, reach of {id:?}"
-        );
-    }
 }
 
 fn kind(random: &mut Random) -> EventKind<'static> {
@@ -133,7 +108,7 @@ fn kind(random: &mut Random) -> EventKind<'static> {
     let identifier = random.pick(&["D", "R", "A", "N"]);
     match random.below(17) {
         0 => EventKind::Start(Tag::Paragraph),
-        // A heading of level 3 to 6 holds no break, which one of level 1 or 2 may.
+        // A heading of level 3 to 6 has no spelling for a break, which one of level 1 or 2 has.
         1 => EventKind::Start(Tag::Heading(if random.below(2) == 0 { 2 } else { 4 })),
         2 => EventKind::Start(Tag::BlockQuote),
         3 => EventKind::Start(Tag::List {

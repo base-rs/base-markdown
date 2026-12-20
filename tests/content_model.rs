@@ -11,6 +11,7 @@ use base_markdown::{
     CompileOptions, Document, NodeId, Options, ParseOptions,
 };
 use support::fixture::{to_markdown, to_markdown_node};
+use support::round_trip::assert_refused_and_rendered;
 
 fn empty() -> Document {
     Document::parse(String::new(), &ParseOptions::default()).unwrap()
@@ -64,8 +65,11 @@ fn a_root_that_holds_blocks_holds_no_phrasing() {
     ));
 }
 
+// A link holds no footnote call, as its HTML would nest a link in a link, but that rule looks at
+// ancestors, so it is one of spellability (contract 1.2): an edit adds a call below a link at
+// any depth, the writer refuses it, and the renderer gives the text of the call.
 #[test]
-fn no_footnote_reference_is_inside_a_link_at_any_depth() {
+fn a_footnote_reference_inside_a_link_is_added_and_renders_as_text() {
     let mut document = empty();
     let root = document.root();
     let paragraph = document
@@ -75,21 +79,18 @@ fn no_footnote_reference_is_inside_a_link_at_any_depth() {
     let emphasis = document
         .append_child(outer, EventKind::Start(Tag::Emphasis))
         .unwrap();
-    assert!(matches!(
-        document.append_child(emphasis, note()),
-        Err(StreamError::InvalidNesting)
-    ));
-    // Nor can a subtree that holds one be attached there.
+    document.append_child(emphasis, note()).unwrap();
+    // A subtree that holds one is attached there too.
     let strong = document
         .append_child(paragraph, EventKind::Start(Tag::Strong))
         .unwrap();
     document.append_child(strong, note()).unwrap();
-    assert!(matches!(
-        document.attach(emphasis, strong, None),
-        Err(StreamError::InvalidNesting)
-    ));
-    document.attach(paragraph, strong, None).unwrap();
-    // The HTML writer checks the same rule on events.
+    document.attach(emphasis, strong, None).unwrap();
+    assert_eq!(
+        assert_refused_and_rendered(&document),
+        "<p><a href=\"u\"><em>[^N]<strong>[^N]</strong></em></a></p>"
+    );
+    // The HTML writer gives the same text for events.
     let events = vec![
         EventKind::Start(Tag::Document {
             line_ending: None,
@@ -99,19 +100,21 @@ fn no_footnote_reference_is_inside_a_link_at_any_depth() {
         link(),
         EventKind::Start(Tag::Emphasis),
         note(),
+        EventKind::End(TagKind::Emphasis),
+        EventKind::End(TagKind::Link),
+        EventKind::End(TagKind::Paragraph),
+        EventKind::End(TagKind::Document),
     ]
     .into_iter()
     .map(|kind| Ok(Event { kind, span: 0..0 }));
     let mut output = String::new();
-    assert!(matches!(
-        render_events("", events, &Options::default().compile, &mut output),
-        Err(StreamError::InvalidNesting)
-    ));
+    render_events("", events, &Options::default().compile, &mut output).unwrap();
+    assert_eq!(output, "<p><a href=\"u\"><em>[^N]</em></a></p>");
 }
 
 #[cfg(feature = "serde")]
 #[test]
-fn a_serialized_footnote_reference_in_a_link_is_rejected() {
+fn a_serialized_footnote_reference_in_a_link_is_read_and_refused_when_written() {
     let document = Document::parse("[*a*](b)".to_owned(), &ParseOptions::default()).unwrap();
     let mut wire = serde_json::to_value(&document).unwrap();
     let text = wire["nodes"]
@@ -120,13 +123,11 @@ fn a_serialized_footnote_reference_in_a_link_is_rejected() {
         .iter()
         .position(|node| node["kind"].get("Text").is_some())
         .unwrap();
-    serde_json::from_value::<Document>(wire.clone()).unwrap();
     wire["nodes"][text]["kind"] = serde_json::json!({"FootnoteReference": {"identifier": {"Value": "N"}, "label": {"Value": "n"}}});
+    let document = serde_json::from_value::<Document>(wire).unwrap();
     assert_eq!(
-        serde_json::from_value::<Document>(wire)
-            .unwrap_err()
-            .to_string(),
-        base_markdown::stream::StreamError::InvalidNesting.to_string()
+        assert_refused_and_rendered(&document),
+        "<p><a href=\"b\"><em>[^n]</em></a></p>"
     );
 }
 
@@ -354,7 +355,7 @@ fn deserialize_fails_nesting(nodes: serde_json::Value) {
 }
 
 #[test]
-fn no_footnote_reference_is_built_inside_emphasis_in_a_link() {
+fn a_footnote_reference_is_built_inside_emphasis_in_a_link() {
     let (built, rendered) = build_and_render(&[
         document_start(None),
         EventKind::Start(Tag::Paragraph),
@@ -366,8 +367,8 @@ fn no_footnote_reference_is_built_inside_emphasis_in_a_link() {
         EventKind::End(TagKind::Paragraph),
         EventKind::End(TagKind::Document),
     ]);
-    assert!(nesting(&built), "{:?}", built);
-    assert!(nesting(&rendered), "{:?}", rendered);
+    assert!(built.is_ok(), "{:?}", built);
+    assert!(rendered.is_ok(), "{:?}", rendered);
 }
 
 #[test]
@@ -545,8 +546,11 @@ fn header_cell() -> EventKind<'static> {
 
 // A table cell is one line, so it holds no soft or hard break at any depth, which the parser never
 // reads there, on every path (#214).
+// A table cell is one line, so it has no spelling for a soft or hard break at any depth, which the
+// parser never reads there (#214). The rule looks at ancestors, so it is one of spellability
+// (contract 1.2): every path adds the break, the writer refuses it, and the renderer writes it.
 #[test]
-fn no_break_is_inside_a_table_cell_at_any_depth() {
+fn a_break_inside_a_table_cell_is_added_and_refused_when_written() {
     for line_break in [
         EventKind::HardBreak,
         EventKind::SoftBreak(Text::Literal("\n")),
@@ -558,11 +562,14 @@ fn no_break_is_inside_a_table_cell_at_any_depth() {
         let emphasis = document
             .append_child(cell, EventKind::Start(Tag::Emphasis))
             .unwrap();
-        assert!(matches!(
-            document.append_child(emphasis, line_break.clone()),
-            Err(StreamError::InvalidNesting)
-        ));
-        // Nor can a subtree that holds one be attached there.
+        document
+            .append_child(emphasis, EventKind::Text(Text::Literal("b")))
+            .unwrap();
+        document.append_child(emphasis, line_break.clone()).unwrap();
+        document
+            .append_child(emphasis, EventKind::Text(Text::Literal("d")))
+            .unwrap();
+        // A subtree that holds one is attached there too.
         let root = document.root();
         let paragraph = document
             .append_child(root, EventKind::Start(Tag::Paragraph))
@@ -570,11 +577,15 @@ fn no_break_is_inside_a_table_cell_at_any_depth() {
         let strong = document
             .append_child(paragraph, EventKind::Start(Tag::Strong))
             .unwrap();
+        document
+            .append_child(strong, EventKind::Text(Text::Literal("c")))
+            .unwrap();
         document.append_child(strong, line_break.clone()).unwrap();
-        assert!(matches!(
-            document.attach(emphasis, strong, None),
-            Err(StreamError::InvalidNesting)
-        ));
+        document
+            .append_child(strong, EventKind::Text(Text::Literal("e")))
+            .unwrap();
+        document.attach(emphasis, strong, None).unwrap();
+        assert_refused_and_rendered(&document);
         let (built, rendered) = build_and_render(&[
             document_start(None),
             EventKind::Start(Tag::Table {
@@ -592,30 +603,25 @@ fn no_break_is_inside_a_table_cell_at_any_depth() {
             EventKind::End(TagKind::Table),
             EventKind::End(TagKind::Document),
         ]);
-        assert!(nesting(&built), "{:?}", built);
-        assert!(nesting(&rendered), "{:?}", rendered);
+        assert!(built.is_ok(), "{:?}", built);
+        assert!(rendered.is_ok(), "{:?}", rendered);
     }
 }
 
 #[cfg(feature = "serde")]
 #[test]
-fn a_serialized_break_in_a_table_cell_is_rejected() {
-    let document = Document::parse("| *a* |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
+fn a_serialized_break_in_a_table_cell_is_read_and_refused_when_written() {
+    let document = Document::parse("| *a* b |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
     let mut wire = serde_json::to_value(&document).unwrap();
     let text = wire["nodes"]
         .as_array()
         .unwrap()
         .iter()
-        .position(|node| node["kind"].get("Text").is_some())
+        .rposition(|node| node["kind"].get("Text").is_some())
         .unwrap();
-    serde_json::from_value::<Document>(wire.clone()).unwrap();
     wire["nodes"][text]["kind"] = serde_json::json!("HardBreak");
-    assert_eq!(
-        serde_json::from_value::<Document>(wire)
-            .unwrap_err()
-            .to_string(),
-        StreamError::InvalidNesting.to_string()
-    );
+    let document = serde_json::from_value::<Document>(wire).unwrap();
+    assert_refused_and_rendered(&document);
 }
 
 // The parser reads no break in a table cell, under any options.

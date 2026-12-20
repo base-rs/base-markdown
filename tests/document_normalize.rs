@@ -1777,13 +1777,15 @@ fn removes_hard_breaks_at_the_end_of_a_block() {
     );
 }
 
-// A table cell is one line, so it holds no break, as the parser never reads one there (#214).
+// A table cell is one line, so a break in one has no spelling, as the parser never reads one there
+// (#214). The rule looks at ancestors, so a cell can be built with one, which normalizing keeps and
+// the writer refuses (contract 1.2).
 #[test]
 fn table_cells_hold_no_breaks() {
     for cell in [
         vec![text("a"), hard(), text("b")],
         emphasis(vec![text("a"), soft(), text("c")]),
-        delete(emphasis(vec![text("d"), hard()])),
+        delete(emphasis(vec![text("d"), hard(), text("e")])),
     ] {
         let mut events = vec![start(Tag::Document {
             line_ending: None,
@@ -1792,10 +1794,13 @@ fn table_cells_hold_no_breaks() {
         events.extend(table(cell));
         events.push(end(TagKind::Document));
         let mut builder = AstBuilder::new();
-        assert!(matches!(
-            builder.consume(&mut events.into_iter(), usize::MAX),
-            Err(StreamError::InvalidNesting)
-        ));
+        builder
+            .consume(&mut events.into_iter(), usize::MAX)
+            .unwrap();
+        let mut document = builder.finish(String::new()).unwrap();
+        document.normalize();
+        let error = base_markdown::to_markdown(&document).unwrap_err();
+        assert_eq!(error.rule_id, "unwritable-node");
     }
 }
 

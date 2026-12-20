@@ -3117,10 +3117,11 @@ fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
 
 #[test]
 fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
-    use base_markdown::stream::{EventKind, StreamError, Tag, Text as Value};
+    use base_markdown::stream::{EventKind, Tag, Text as Value};
     // Code is written in a cell with a backslash before each pipe, which the parser takes out of
     // code there, so a pipe after an odd number of backslashes, which reads back as an escaped
-    // pipe or ends the cell, has no spelling there, and an edit is refused (#477).
+    // pipe or ends the cell, has no spelling there (#477). The rule looks at ancestors, so the
+    // edit is made, and the writer refuses it (contract 1.2).
     let source = "| h |\n| - |\n| a |\n";
     let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
     let cell = document
@@ -3139,14 +3140,8 @@ fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
     };
     for value in ["a\\|b", "a\\\\\\|b"] {
         let mut edited = document.clone();
-        assert!(
-            matches!(
-                edited.append_child(cell, code(value)),
-                Err(StreamError::InvalidNesting)
-            ),
-            "{:?}",
-            value
-        );
+        edited.append_child(cell, code(value)).unwrap();
+        support::round_trip::assert_refused_and_rendered(&edited);
     }
     for (value, written) in [("a|b", "`a\\|b`"), ("a\\\\|b", "`a\\\\\\|b`")] {
         let mut edited = document.clone();

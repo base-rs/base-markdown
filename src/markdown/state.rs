@@ -56,6 +56,7 @@ struct Trial {
     defer_literals: bool,
     depth: usize,
     stack: usize,
+    open: [usize; 3],
     index_stack: (usize, Option<usize>),
     runs: usize,
     open_labels: usize,
@@ -121,6 +122,9 @@ pub struct State<'a> {
     /// 3.3): escapes and fallbacks follow the constructs they turn on.
     pub(super) parse: ParseOptions,
     pub stack: Vec<ConstructName>,
+    /// How many of the constructs on `stack` are link text, table cells and ATX headings, which
+    /// `spells_here` reads, kept by `enter` and `exit` so that it reads no stack.
+    open: [usize; 3],
     pub serialization_root: Option<NodeId>,
     /// The bindings of what is being written, built at the first reference written.
     bindings: Option<WrittenBindings>,
@@ -1871,6 +1875,7 @@ impl<'a> State<'a> {
             defer_literals: self.defer_literals,
             depth: self.depth,
             stack: self.stack.len(),
+            open: self.open,
             index_stack: (self.index_stack.len(), self.index_stack.last().copied()),
             runs: self.runs.len(),
             open_labels: self.open_labels.len(),
@@ -1888,6 +1893,7 @@ impl<'a> State<'a> {
         self.defer_literals = trial.defer_literals;
         self.depth = trial.depth;
         self.stack.truncate(trial.stack);
+        self.open = trial.open;
         let (length, last) = trial.index_stack;
         self.index_stack.truncate(length);
         if let (Some(slot), Some(last)) = (self.index_stack.last_mut(), last) {
@@ -2385,11 +2391,16 @@ impl<'a> State<'a> {
     }
 
     pub fn enter(&mut self, name: ConstructName) {
+        if let Some(open) = counted(name) {
+            self.open[open] += 1;
+        }
         self.stack.push(name);
     }
 
     pub fn exit(&mut self) {
-        self.stack.pop();
+        if let Some(open) = self.stack.pop().and_then(counted) {
+            self.open[open] -= 1;
+        }
     }
 
     pub fn handle<S: AsRef<str>>(
@@ -2414,6 +2425,36 @@ impl<'a> State<'a> {
     /// Record the first node that has no spelling under the document's options.
     pub(super) fn no_spelling_of(&mut self, id: NodeId) {
         self.unwritable.get_or_insert(id);
+    }
+
+    /// Whether `kind` has a spelling inside the constructs being written, which `open` counts,
+    /// so that no ancestor is looked up and no stack is read: no footnote call in link text, as the parser reads none
+    /// there, no break in a table cell or an ATX heading, which are one line, but for a soft
+    /// break that unwrapping writes as a space, and no inline code or HTML in a cell that would
+    /// end it (contract 1.2 and 3.3). `write_node` asks it of those kinds of leaf alone.
+    #[inline]
+    fn spells_here(&self, kind: &EventKind<'_>, source: &str) -> bool {
+        let [labels, cells, headings] = self.open;
+        match kind {
+            EventKind::FootnoteReference { .. } => labels == 0,
+            EventKind::SoftBreak(_)
+                if self.options.line_wrapping == crate::markdown::LineWrapping::Unwrap =>
+            {
+                true
+            }
+            EventKind::SoftBreak(_) | EventKind::HardBreak => cells == 0 && headings == 0,
+            EventKind::Code { value, .. } => {
+                cells == 0
+                    || crate::block_parser::table::writable_with_pipes(
+                        value.resolve(source).unwrap(),
+                    )
+            }
+            EventKind::Html {
+                value,
+                block: false,
+            } => cells == 0 || crate::stream::cell_html(value.resolve(source).unwrap()),
+            _ => unreachable!("write_node asks this of the kinds of leaf a rule is about"),
+        }
     }
 
     /// Escape the character at `position` in place, with a backslash or as a reference, moving the
@@ -2525,6 +2566,17 @@ impl<'a> State<'a> {
             .node(id)
             .expect("serialization uses existing arena nodes");
         let source = document.source();
+        if matches!(
+            node.kind,
+            EventKind::FootnoteReference { .. }
+                | EventKind::SoftBreak(_)
+                | EventKind::HardBreak
+                | EventKind::Code { .. }
+                | EventKind::Html { block: false, .. }
+        ) && !self.spells_here(&node.kind, source)
+        {
+            self.no_spelling_of(id);
+        }
         let result = match &node.kind {
             EventKind::Start(tag) => match tag {
                 Tag::Document { frontmatter, .. } => {
@@ -3188,6 +3240,7 @@ impl<'a> State<'a> {
             options,
             parse: ParseOptions::default(),
             stack: Vec::new(),
+            open: [0; 3],
             serialization_root: None,
             bindings: None,
             key: Scratch::default(),
@@ -4363,6 +4416,16 @@ pub(super) fn list_number_too_long(number: u64) -> Message {
 
 /// A node that no spelling writes so that it reads back under the document's options, as
 /// contract 3.3 lists.
+/// Which of `State::open` counts `name`: link text, a table cell or an ATX heading.
+fn counted(name: ConstructName) -> Option<usize> {
+    match name {
+        ConstructName::Label => Some(0),
+        ConstructName::TableCell => Some(1),
+        ConstructName::HeadingAtx => Some(2),
+        _ => None,
+    }
+}
+
 pub(super) fn unwritable_node<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Message {
     let node = document.node(id).expect("an unwritable node exists");
     Message {
