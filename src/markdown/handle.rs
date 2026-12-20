@@ -6,10 +6,7 @@ use super::{
     configure::IndentOptions,
     construct_name::ConstructName,
     plan::{marker_width, ItemPlan, ItemPlans, QuotePlan},
-    state::{
-        flow_children, item_starts_blank, list_number_too_long, Info, Position, State,
-        LIST_NUMBER_LIMIT,
-    },
+    state::{flow_children, item_starts_blank, Info, Position, State},
     util::{
         contains_control_or_whitespace::contains_control_or_whitespace,
         format_code_as_indented::format_code_as_indented,
@@ -1195,10 +1192,6 @@ impl State<'_> {
                             .expect("item belongs to its parent list")
                     })
                 });
-                // Each item's number is checked as it is written, so a list costs O(1) per item.
-                if value > LIST_NUMBER_LIMIT {
-                    return Err(list_number_too_long(value));
-                }
                 write!(self.output, "{value}").expect("writing to a String cannot fail");
                 number = Some(value);
             }

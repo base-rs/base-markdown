@@ -344,6 +344,30 @@ fn invalid_serialized_arena_links_ranges_and_metadata_are_rejected() {
     }
 }
 
+/// A stored list whose start has more than 9 digits, which the parser never stores, is an invalid
+/// value, as it is when edited or built (#496).
+#[test]
+fn a_stored_list_start_of_ten_digits_is_rejected() {
+    let document =
+        Document::parse("1. a\n".to_owned(), &base_markdown::ParseOptions::default()).unwrap();
+    let stored = serde_json::to_value(&document).unwrap();
+    let list = stored["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|node| node["kind"]["Start"]["List"].is_object())
+        .unwrap();
+    for (start, valid) in [(999_999_999_u64, true), (1_000_000_000, false)] {
+        let mut wire = stored.clone();
+        wire["nodes"][list]["kind"]["Start"]["List"]["start"] = json!(start);
+        assert_eq!(
+            serde_json::from_value::<Document>(wire).is_ok(),
+            valid,
+            "{start}"
+        );
+    }
+}
+
 #[test]
 fn alignment_and_configuration_values_round_trip() {
     use base_markdown::AlignKind;

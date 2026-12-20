@@ -557,15 +557,20 @@ impl State<'_> {
     }
 
     /// The number of the `index`th item of an ordered list that starts at `start`, which is the
-    /// start unless `increment_list_marker`, so `index` is worked out only then. `u64` holds any
-    /// `u32` start plus any item position without wrapping.
+    /// start unless `increment_list_marker`, so `index` is worked out only then. A start has at
+    /// most nine digits, as the tree holds only the values the parser stores, and only the first
+    /// item's number is the list's start, so an item that incrementing would number past nine
+    /// digits keeps the last number that fits, which reads back as the same list (#496). `u64`
+    /// holds any start plus any item position without wrapping.
     pub(super) fn item_number(&self, start: u32, index: impl FnOnce() -> usize) -> u64 {
         let position = if self.options.increment_list_marker {
             index()
         } else {
             0
         };
-        u64::from(start).saturating_add(position as u64)
+        u64::from(start)
+            .saturating_add(position as u64)
+            .min(u64::from(crate::util::constant::LIST_START_LIMIT))
     }
 
     /// The first plan, of the spaces before its `>` or a line of `>` alone, under which block

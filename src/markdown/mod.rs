@@ -43,7 +43,7 @@ mod util;
 /// ```
 ///
 /// # Errors
-/// Returns content nested more than 128 levels deep, and list item numbers of more than 9 digits, as for [`to_markdown`].
+/// Returns content nested more than 128 levels deep, as for [`to_markdown`].
 pub fn normalize_markdown(source: &str) -> Result<String, Message> {
     normalize_markdown_with_options(source, &ParseOptions::default())
 }
@@ -53,7 +53,7 @@ pub fn normalize_markdown(source: &str) -> Result<String, Message> {
 /// Use this for syntax beyond the default options of [`normalize_markdown`], such as single-tilde strikethrough, or to disable individual extensions. The output is serialized as by [`normalize_markdown`].
 ///
 /// # Errors
-/// Returns content nested more than 128 levels deep, and list item numbers of more than 9 digits, as for [`to_markdown`].
+/// Returns content nested more than 128 levels deep, as for [`to_markdown`].
 pub fn normalize_markdown_with_options(
     source: &str,
     parse_options: &ParseOptions,
@@ -84,7 +84,7 @@ pub fn normalize_markdown_with_options(
 /// Call [`Document::normalize`] on a tree first, a parsed one too: a normalized tree serializes correctly and stably, or is refused (`unwritable-node`), and writing any other tree is best effort, whose output may read back as a different tree, as [the contract](crate::contract), section 5, states.
 ///
 /// # Errors
-/// Returns invalid formatting options, unsupported syntax metadata, content nested too deeply, a list item number that is too long, or a node that has no spelling under the document's options. Serializing recurses once per level of nesting, so content nested more than 128 levels below the serialized node is an error rather than a stack overflow. Every block and inline node counts one level, including those in an image's text. CommonMark limits an ordered list marker to 9 digits, so an item whose number would have more, which would read back as text, is an error with the rule id `list-number-too-long`. An item's number is its list's start plus, when [`Options::increment_list_marker`] is on, its position among the list's items, so with it off only the start must fit. A node that no Markdown reads back as under [`Document::parse_options`] is an error with the rule id `unwritable-node`, whose span is the first such node's and whose reason names it by its `Debug` form, `NodeId(n)`, where `n` counts from 1 as in its serialized form, as [the contract](crate::contract), section 3.3, lists. For example, a heading ending in a hard break has no spelling because the parser drops that break.
+/// Returns invalid formatting options, unsupported syntax metadata, content nested too deeply, or a node that has no spelling under the document's options. Serializing recurses once per level of nesting, so content nested more than 128 levels below the serialized node is an error rather than a stack overflow. Every block and inline node counts one level, including those in an image's text. CommonMark limits an ordered list marker to 9 digits, and a list's start has at most 9, as the parser stores it. An item's number is its list's start plus, when [`Options::increment_list_marker`] is on, its position among the list's items, but for an item that would be numbered past 9 digits, which keeps the last number that fits, 999999999, as only the first item's number is the list's start. A node that no Markdown reads back as under [`Document::parse_options`] is an error with the rule id `unwritable-node`, whose span is the first such node's and whose reason names it by its `Debug` form, `NodeId(n)`, where `n` counts from 1 as in its serialized form, as [the contract](crate::contract), section 3.3, lists. For example, a heading ending in a hard break has no spelling because the parser drops that break.
 pub fn to_markdown<S: AsRef<str>>(document: &Document<S>) -> Result<String, Message> {
     to_markdown_with_options(document, &Options::default())
 }
@@ -94,7 +94,7 @@ pub fn to_markdown<S: AsRef<str>>(document: &Document<S>) -> Result<String, Mess
 /// Call [`Document::normalize`] on a tree first, a parsed one too: a normalized tree serializes correctly and stably, or is refused (`unwritable-node`), and writing any other tree is best effort, whose output may read back as a different tree, as [the contract](crate::contract), section 5, states.
 ///
 /// # Errors
-/// Returns invalid formatting options, unsupported syntax metadata, content nested more than 128 levels deep, list item numbers of more than 9 digits, or a node without a spelling under the document's options (`unwritable-node`), as for [`to_markdown`].
+/// Returns invalid formatting options, unsupported syntax metadata, content nested more than 128 levels deep, or a node without a spelling under the document's options (`unwritable-node`), as for [`to_markdown`].
 pub fn to_markdown_with_options<S: AsRef<str>>(
     document: &Document<S>,
     options: &Options,
@@ -111,7 +111,7 @@ pub fn to_markdown_with_options<S: AsRef<str>>(
 /// Call [`Document::normalize`] on a tree first, a parsed one too: a normalized tree serializes correctly and stably, or is refused (`unwritable-node`), and writing any other tree is best effort, whose output may read back as a different tree, as [the contract](crate::contract), section 5, states.
 ///
 /// # Errors
-/// Returns an invalid node index, invalid formatting options, unsupported syntax metadata, content nested more than 128 levels below `node`, list item numbers of more than 9 digits, or a node without a spelling under the document's options (`unwritable-node`), as for [`to_markdown`]. An item serialized on its own is numbered by its position in its list.
+/// Returns an invalid node index, invalid formatting options, unsupported syntax metadata, content nested more than 128 levels below `node`, or a node without a spelling under the document's options (`unwritable-node`), as for [`to_markdown`]. An item serialized on its own is numbered by its position in its list, as in it, so one that incrementing would number past 9 digits is numbered 999999999.
 pub fn to_markdown_node<S: AsRef<str>>(
     document: &Document<S>,
     node: NodeId,
