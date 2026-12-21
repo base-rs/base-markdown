@@ -5,13 +5,14 @@
 //! instructions of the stage's function alone under callgrind (`design/performance.md`):
 //!
 //! ```sh
-//! instructions STAGE DIALECT FILE
+//! instructions STAGE PRESET FILE
 //! ```
 //!
-//! `STAGE` is `events`, `parse`, `html`, `normalize` or `markdown`, and `DIALECT` is `cm` or
-//! `gfm`, as the comparison harness runs them (`benches/comparison/`): CommonMark, or GFM
-//! without footnotes, with raw HTML and every protocol allowed. What a stage needs first, such as
-//! the document that `normalize` and `markdown` take, is made outside its function.
+//! `STAGE` is `events`, `parse`, `html`, `normalize` or `markdown`. `PRESET` is `cm` or `gfm`, as
+//! the comparison harness runs them (`benches/comparison/`), CommonMark, or GFM without
+//! footnotes, or `default`, [`Options::default`], which most callers use; each with raw HTML and
+//! every protocol allowed. What a stage needs first, such as the document that `normalize` and
+//! `markdown` take, is made outside its function.
 
 use base_markdown::{Document, EventParser, Options};
 use std::hint::black_box;
@@ -46,16 +47,17 @@ fn stage_markdown(document: &Document<&str>) -> Option<String> {
 
 fn main() {
     let arguments: Vec<String> = std::env::args().collect();
-    let [_, stage, dialect, path] = arguments.as_slice() else {
-        panic!("usage: instructions STAGE DIALECT FILE");
+    let [_, stage, preset, path] = arguments.as_slice() else {
+        panic!("usage: instructions STAGE PRESET FILE");
     };
     let source = std::fs::read_to_string(path).unwrap();
-    let mut options = match dialect.as_str() {
+    let mut options = match preset.as_str() {
         "cm" => Options::commonmark(),
         "gfm" => Options::gfm(),
-        other => panic!("unknown dialect {}", other),
+        "default" => Options::default(),
+        other => panic!("unknown preset {}", other),
     };
-    if dialect == "gfm" {
+    if preset == "gfm" {
         options.parse.footnote = false;
     }
     options.compile.allow_dangerous_html = true;

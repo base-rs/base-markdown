@@ -1,8 +1,9 @@
 name: Instructions
 
 # The gate on instructions (design/performance.md): each stage's instructions on the workloads
-# of the performance history, under callgrind, at a commit and at its first parent, the base it
-# merges into. A stage that grows by more than 1%, or a change to the driver, fails it, unless
+# of the performance history, under their harness profiles and under the default preset, under
+# callgrind, at a commit and at its first parent, the base it merges into. A stage that grows by
+# more than 1% under either preset, or a change to the driver, fails it, unless
 # the pull request's description gives a line that starts with `Instructions:` and says why. It
 # is a workflow of its own, run again on every edit of the pull request, which changes its
 # description, title or base, so that such an edit runs nothing else. In the merge queue, it
