@@ -356,13 +356,21 @@ fn reference_before_colon_round_trip() {
         ("[t][r]\\:x\n\n[r]: /u", "[t][r]:x\n\n[r]: /u\n"),
         ("![r]\\:x\n\n[r]: /u", "![r]:x\n\n[r]: /u\n"),
         ("[a](u)\\:x", "[a](u):x\n"),
-        // Text brackets at the start of a line are escaped already.
-        ("[r]\\:x", "\\[r]:x\n"),
     ] {
         for options in [ParseOptions::default(), ParseOptions::gfm()] {
             let document = Document::parse(source.to_string(), &options).unwrap();
             assert_round_trip(document, &options, expected);
         }
+    }
+    // Text brackets at the start of a line are escaped already. With
+    // `ParseOptions::unbound_references`, the brackets are a reference that no definition binds,
+    // which is escaped before `:` as a bound one is.
+    for (options, expected) in [
+        (ParseOptions::gfm(), "\\[r]:x\n"),
+        (ParseOptions::default(), "[r]\\:x\n"),
+    ] {
+        let document = Document::parse("[r]\\:x".to_string(), &options).unwrap();
+        assert_round_trip(document, &options, expected);
     }
 }
 
@@ -1605,7 +1613,7 @@ fn shortcut_whose_text_an_edit_respelled_keeps_its_kind() {
 /// only where a footnote definition binds it, which none written does here, so it reads back as
 /// the same reference, and written full, as `[\^b][^b]`, it would read back as another kind
 /// (#388). With `ParseOptions::unbound_references`, `[^b]` is a footnote call whatever the
-/// definitions, so this holds only by definitions.
+/// definitions, before `[]` too, so it is written as one, and the `[]` after it is text.
 #[test]
 fn shortcut_text_that_starts_with_a_caret_keeps_its_kind() {
     use support::round_trip::{round_trip, Outcome};
@@ -1623,12 +1631,19 @@ fn shortcut_text_that_starts_with_a_caret_keeps_its_kind() {
         ("| h |\n| - |\n| [^b] |", "| h |\n| --- |\n| [^b] |"),
     ] {
         let source = format!("{}{}", body, definitions);
+        let unbound = expected.replace("[^b][]", "[^b]\\[]");
         for options in [
             ParseOptions::gfm(),
             by_definitions(),
+            ParseOptions::default(),
             ParseOptions::commonmark(),
             without_footnotes.clone(),
         ] {
+            let expected = if options.unbound_references {
+                unbound.as_str()
+            } else {
+                expected
+            };
             let mut document = Document::parse(source.clone(), &options).unwrap();
             document.normalize();
             for markdown in [

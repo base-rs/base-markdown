@@ -5,11 +5,15 @@
 //! `ParseOptions::unbound_references`, which `Options::default` turns on
 //! (`design/unbound-references.md`).
 
-use base_markdown::stream::{EventKind, Tag, Target};
+mod support;
+
+use base_markdown::stream::{EventKind, Tag, Target, Text};
 use base_markdown::{
-    to_html_with_options, to_markdown, CompileOptions, Document, Options, ParseOptions,
+    to_html_with_options, to_markdown, CompileOptions, Document, MarkdownOptions, Options,
+    ParseOptions,
 };
 use pretty_assertions::assert_eq;
+use support::round_trip::{round_trip, Outcome};
 
 /// The HTML under the default options, checked against the parsed document's, which renders an
 /// unbound reference as its text as the parser does.
@@ -451,4 +455,147 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
         })
         .unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "[t][^n]\n\n[a]: /a\n");
+}
+
+/// Normalizing keeps an unbound reference or footnote call, which `is_normalized` agrees with, and
+/// the writer writes it so that it reads back as one: with an opening bracket outside it that
+/// would make a link around it escaped, a delimiter run outside it that would pair with one in
+/// it, and a `(` or `[` after a shortcut, as after a bound one; text that would make one is
+/// escaped as ever.
+#[test]
+fn unbound_references_are_normalized_and_written_as_references() {
+    for (source, expected) in [
+        ("[a]", "[a]"),
+        ("[a][]", "[a][]"),
+        ("[t][a]", "[t][a]"),
+        ("![a] ![t][a]", "![a] ![t][a]"),
+        ("x[^n] y", "x[^n] y"),
+        ("[^a b]", "[^a b]"),
+        ("\\[see [1] here](/u)", "\\[see [1] here]\\(/u)"),
+        ("\\*[a*]", "\\*[a*]"),
+        ("*[a*]", "\\*[a*]"),
+        ("[a]\\(x)", "[a]\\(x)"),
+        ("[a][][b]", "[a][][b]"),
+        ("\\[a] [b]", "\\[a] [b]"),
+        ("| [a] | [^n] |\n| - | - |", "| [a] | [^n] |\n| --- | --- |"),
+        ("> [a]: x [b]", "> [a]: x [b]"),
+    ] {
+        let document = Document::parse(source, &Options::default().parse).unwrap();
+        assert!(document.is_normalized(), "{:?}", source);
+        let mut normalized = document.clone();
+        normalized.normalize();
+        assert_eq!(
+            format!("{:?}", normalized.events().collect::<Vec<_>>()),
+            format!("{:?}", document.events().collect::<Vec<_>>()),
+            "{:?}",
+            source
+        );
+        assert_eq!(
+            to_markdown(&document).unwrap(),
+            format!("{expected}\n"),
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// What reads back as text with unbound references becomes text when normalized, as by definitions:
+/// a reference whose label is too long to make one, and a footnote call whose label an edit gave
+/// whitespace.
+#[test]
+fn unbound_names_that_read_back_as_text_become_text() {
+    let long = format!("[a{}b] x", "\t".repeat(1000));
+    let mut document =
+        Document::parse(format!("{long}\n\n[a b]: /u\n"), &Options::default().parse).unwrap();
+    let definition = document.children(document.root()).last().unwrap();
+    document.detach(definition).unwrap();
+    assert!(!document.is_normalized());
+    document.normalize();
+    assert_eq!(to_markdown(&document).unwrap(), format!("\\{long}\n"));
+    let mut document = Document::parse("x[^n] y\n", &Options::default().parse).unwrap();
+    let call = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::FootnoteReference { .. }
+            )
+        })
+        .unwrap();
+    document
+        .set_kind(
+            call,
+            EventKind::FootnoteReference {
+                identifier: Text::Literal("N M"),
+                label: Some(Text::Literal("n m")),
+            },
+        )
+        .unwrap();
+    assert!(!document.is_normalized());
+    document.normalize();
+    assert_eq!(to_markdown(&document).unwrap(), "x\\[^n m] y\n");
+}
+
+/// A shortcut directly before a link or footnote call is written collapsed, so that the two read
+/// back apart, which an unbound one would read back as, rendering other text, so normalizing
+/// makes it text, which renders the same, there or where what it removes puts one. A link or
+/// reference after a footnote call is a full reference whatever its label, so its text is written
+/// with its brackets unescaped where that is no label.
+#[test]
+fn shortcuts_before_links_and_links_after_calls() {
+    let options = Options::default().parse;
+    for (source, expected) in [
+        ("[a][[b]](/u)", "\\[a][\\[b\\]](/u)"),
+        // A label that is a call's after a `]` is the call.
+        ("[a][^n]\n\n[^n]: x", "\\[a][^n]\n\n[^n]: x"),
+        ("[^n][[b]](/u)\n\n[^n]: x", "[^n][[b]](/u)\n\n[^n]: x"),
+        ("[^n][[b]][c]\n\n[^n]: x", "[^n][[b]][c]\n\n[^n]: x"),
+    ] {
+        let mut document = Document::parse(source, &options).unwrap();
+        let before = rendered(&document);
+        document.normalize();
+        assert_eq!(rendered(&document), before, "{:?}", source);
+        assert_eq!(
+            to_markdown(&document).unwrap(),
+            format!("{expected}\n"),
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
+    // Text that an edit empties, which normalizing removes, leaves a shortcut before a link or a
+    // call.
+    for (source, expected) in [
+        ("[a]x[b](/u)\n", "\\[a][b](/u)\n"),
+        ("[a]x[^n]\n\n[^n]: y\n", "\\[a][^n]\n\n[^n]: y\n"),
+    ] {
+        let mut document = Document::parse(source, &options).unwrap();
+        let text = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(&document.node(id).unwrap().kind,
+                    EventKind::Text(value) if value.resolve(document.source()).unwrap() == "x")
+            })
+            .unwrap();
+        document.set_text(text, "").unwrap();
+        assert!(!document.is_normalized());
+        document.normalize();
+        assert!(document.is_normalized());
+        assert_eq!(to_markdown(&document).unwrap(), expected);
+    }
 }

@@ -150,7 +150,17 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
             .append_child(link, EventKind::Text(Text::Literal("label")))
             .unwrap();
         assert_eq!(document.resolve().destination(link), None);
-        assert!(!document.is_normalized());
+        // Unbound, it reads back as text, so it is not normalized, but with unbound references,
+        // which the default options read, as a reference (`ParseOptions::unbound_references`).
+        assert!(document.is_normalized());
+        let mut by_definitions = document.clone();
+        by_definitions
+            .set_parse_options(ParseOptions {
+                unbound_references: false,
+                ..ParseOptions::default()
+            })
+            .unwrap();
+        assert!(!by_definitions.is_normalized());
         // The line ending the parser puts after a paragraph.
         document
             .append_child(

@@ -111,6 +111,15 @@ fn blank_line_html_blocks() -> ParseOptions {
     }
 }
 
+/// The default options, but with references read by their definitions, for the tests of what an
+/// unbound reference is then (`ParseOptions::unbound_references`).
+fn by_definitions() -> ParseOptions {
+    ParseOptions {
+        unbound_references: false,
+        ..ParseOptions::default()
+    }
+}
+
 fn html<S: AsRef<str>>(document: &Document<S>) -> String {
     let mut output = String::new();
     document
@@ -1570,7 +1579,8 @@ fn clause_2_4_a_moved_definition_binds_where_it_lands() {
 
 #[test]
 fn clause_2_5_unbound_references_render_as_text_until_normalized() {
-    let mut document = parse("x [a] y\n\n[a]: /u\n");
+    let source = "x [a] y\n\n[a]: /u\n";
+    let mut document = Document::parse(source, &by_definitions()).unwrap();
     let definition_id = find(&document, is_definition);
     document.detach(definition_id).unwrap();
     assert_eq!(html(&document), "<p>x [a] y</p>\n");
@@ -1581,6 +1591,20 @@ fn clause_2_5_unbound_references_render_as_text_until_normalized() {
     let paragraph_id = first(&document, document.root());
     assert_eq!(document.children(paragraph_id).count(), 1, "one text");
     assert_eq!(to_markdown(&document).unwrap(), "x \\[a] y\n");
+    // With unbound references, it reads back as a reference, which normalizing keeps.
+    let mut document = parse(source);
+    let definition_id = find(&document, is_definition);
+    document.detach(definition_id).unwrap();
+    assert_eq!(html(&document), "<p>x [a] y</p>\n");
+    assert!(document.is_normalized());
+    document.normalize();
+    let paragraph_id = first(&document, document.root());
+    assert_eq!(
+        document.children(paragraph_id).count(),
+        3,
+        "text, reference, text"
+    );
+    assert_eq!(to_markdown(&document).unwrap(), "x [a] y\n");
 }
 
 // 3. Normalize.
@@ -1606,7 +1630,7 @@ fn clause_3_1_normalize_covers_detached_trees() {
 
 #[test]
 fn clause_3_1_unbound_references_become_text_before_joining() {
-    let mut document = parse("[a]: /u\n\nx [a][b] *y*\n");
+    let mut document = Document::parse("[a]: /u\n\nx [a][b] *y*\n", &by_definitions()).unwrap();
     let definition_id = find(&document, is_definition);
     document.detach(definition_id).unwrap();
     document.normalize();
@@ -2604,7 +2628,7 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
         ("a *b*\n", "text", "a&#x20;"),
         ("\\# a\n", "text", "\\# a"),
         ("1\\. a\n", "text", "1\\. a"),
-        ("[a]\\: /u\n", "text", "\\[a]: /u"),
+        ("\\[a]\\: /u\n", "text", "\\[a]: /u"),
         ("*a\\**\n", "emphasis", "*a\\**"),
         ("**a\\***\n", "strong", "**a\\***"),
         ("~~a\\*~~\n", "delete", "~~a\\*~~"),
