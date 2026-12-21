@@ -3284,22 +3284,18 @@ impl<S: AsRef<str>> Document<S> {
                 }
             }
         }
-        self.write_values();
         relink(&mut self.nodes);
     }
 
     // Normalize the tree under `root`, making each reference in it that its tree does not bind
     // text.
     fn normalize_tree(&mut self, root: NodeId, scratch: &mut Scratch) {
-        self.unbind(root);
-        self.unwrap_links(root);
+        self.unbind_and_unwrap_links(root);
         self.remove_subtree(root, &mut scratch.blocks);
         self.normalize_subtree(root, &mut scratch.trailing);
         self.remove_empty_paragraphs(root, &mut scratch.blocks, &mut scratch.lists);
-        self.close_html_blocks(root);
         self.join_tight_items(root, &mut scratch.lists);
         self.settle_list_tables(root, &mut scratch.lists);
-        self.settle_tasks(root);
         self.settle_places(root, &mut scratch.blocks);
     }
 
@@ -3312,7 +3308,10 @@ impl<S: AsRef<str>> Document<S> {
     // back with (contract 3.3), as the separators after an item's tables depend on it
     // (`table_line_after`): a blank line between two of an item's blocks as written, or taken in
     // by an HTML block that ends one before the last (`Spreads`). The walk reaches a list before
-    // its items and the lists in them. `kept` is scratch storage.
+    // its items and the lists in them. Then each code block's value gets the final line ending
+    // it needs where it is, unless it is the last node of the attached document
+    // (`write_block_value`), and a fence the parser left unclosed with a sibling after it is
+    // closed (`close_code`). `kept` is scratch storage.
     fn settle_places(&mut self, root: NodeId, kept: &mut Vec<NodeId>) {
         let attached = root == self.root();
         let options = crate::MarkdownOptions::default();
@@ -3333,6 +3332,13 @@ impl<S: AsRef<str>> Document<S> {
                 self.settle_place_children(id, at_root, kept);
             }
             current = crate::bindings::next_block(&self.nodes, root, id);
+            // Its siblings are settled, as its parent's places were, and only a block holds a
+            // code value.
+            let last = attached && current.is_none();
+            let source = self.source.as_ref();
+            let node = &mut self.nodes[id.index()];
+            write_block_value(&mut node.kind, source, last);
+            close_code(node);
         }
     }
 
@@ -3388,30 +3394,6 @@ impl<S: AsRef<str>> Document<S> {
             from = kept.len();
         }
         self.set_children(parent, kept);
-    }
-
-    // Give code block values the final line ending they need where they are, and labels the shape that reads back wherever they are written, and close a fence that has a sibling after it (`close_code`), in every subtree, attached or detached, once its child lists are normalized.
-    fn write_values(&mut self) {
-        let source = self.source.as_ref();
-        let nodes = &mut self.nodes;
-        for index in 0..nodes.len() {
-            if nodes[index].parent.is_some() {
-                continue;
-            }
-            let root = NodeId::new(index);
-            // Only a reference whose label is dropped looks up its binding, so the tree's
-            // lookup is made at the first one.
-            let mut lookup = None;
-            let mut enclosing = Enclosing::default();
-            let mut current = Some(root);
-            while let Some(id) = current {
-                normalize_label(nodes, root, id, &mut lookup, source, enclosing.one_line());
-                current = next_enclosed(nodes, root, id, &mut enclosing);
-                let last = current.is_none() && index == 0;
-                write_block_value(&mut nodes[id.index()].kind, source, last);
-                close_code(&mut nodes[id.index()]);
-            }
-        }
     }
 
     /// Whether [`Document::normalize`] would change nothing: no reference or footnote call, other than the root of a detached subtree, is unbound in its tree, which depends on the definitions anywhere in that tree; no child list, attached or detached, has empty text, attention without children, adjacent text, adjacent inline code where the second has no language, adjacent attention of the same kind, HTML or code without a value in phrasing, or, outside phrasing, a list without items, not counting separators, or a table without a row; no strikethrough, emphasis or strong is inside other attention of its kind; no link is inside another link's text unless it is written as an autolink; no table with a cell has another shape than the one the parser gives a table; no attached emphasis, strong or strikethrough starts or ends with whitespace or a soft break, or ends with a hard break; no paragraph, heading, table cell or inline document starts or ends with a soft break, or ends with a hard break; no task item's checkbox is written before anything but a paragraph; no label of a link, image, definition or footnote call has a line whose leading tabs start a block at some columns only, or a line ending in an ATX heading or table cell, and no shortcut or collapsed reference has a label longer than a full reference's can be; no code block has a value that is not empty and has no final line ending, unless it is the last node of the document, and no fence the parser left unclosed has a block or separator after it; no HTML block of kinds 1–5, or of kind 6 or 7 ending in one that continues it, whose last line does not hold its end condition has a block after it in its container; no attached paragraph is empty; no loose list has only one item with fewer than two blocks, counting a definition written as the continuation line of the one before it as part of that one; no item of a tight list holds a list that starts with an empty item, or an ordered list that starts at a number other than 1, directly after a paragraph or link reference definition; no item of a tight list holds two blocks in a row, not counting separators, that can be written apart only with a blank line between them, as [`Document::normalize`] lists, or two paragraphs in a row; no item records another spread than the one it is written with, which it reads back with; and no container of blocks holds a separator before its first block, but for one that only ends the output in a document that holds only frontmatter, more than one between two blocks, one between two blocks that the parser does not part or none between two it parts, or one after its last block but a table or the last block of the attached document, after which it holds at most one, nor a separator of another value or kind than the parser gives in its place, as [`Document::normalize`] lists. This takes time linear in the size of the arena; see [the contract](crate::contract), section 3.2.
@@ -3641,7 +3623,7 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Remove each paragraph without children, which is left once its phrasing is removed or its breaks are, from the top down, as removing one empties nothing else. A loose list that reads back tight once they are gone is made tight first. `kept` is scratch storage for the children kept so far in a list.
+    // Remove each paragraph without children, which is left once its phrasing is removed or its breaks are, from the top down, as removing one empties nothing else. A loose list that reads back tight once they are gone is made tight first. Once a node's children are removed, which no later node of the walk changes, as each changes only its own children and theirs, close each of its HTML blocks that a block follows (`close_html_blocks`), and if it is a task item, settle its task (`settle_task`), as nothing after this changes whether its first block is a paragraph. `kept` is scratch storage for the children kept so far in a list.
     fn remove_empty_paragraphs(
         &mut self,
         root: NodeId,
@@ -3666,42 +3648,39 @@ impl<S: AsRef<str>> Document<S> {
                 if misnumbered_after_paragraph(&self.nodes, &self.nodes[id.index()]) {
                     self.renumber_lists_after_paragraphs(id);
                 }
+                self.close_html_blocks(id);
             }
+            self.settle_task(id);
             current = next_descendant(&self.nodes, root, id);
         }
     }
 
-    // Once the rules above have run, make each task item whose checkbox cannot be written an ordinary item: one whose first block is not a paragraph.
-    fn settle_tasks(&mut self, root: NodeId) {
+    // Make `item`, if it is a task item whose checkbox cannot be written, an ordinary item: one
+    // whose first block is not a paragraph.
+    fn settle_task(&mut self, item: NodeId) {
         let nodes = &mut self.nodes;
-        let mut current = Some(root);
-        while let Some(id) = current {
-            current = next_descendant(nodes, root, id);
-            if !matches!(
-                nodes[id.index()].kind,
-                EventKind::Start(Tag::Item {
-                    checked: Some(_),
-                    ..
-                })
-            ) {
-                continue;
-            }
-            if task_paragraph(nodes, id).is_none() {
-                clear_task(nodes, id);
-            }
+        if matches!(
+            nodes[item.index()].kind,
+            EventKind::Start(Tag::Item {
+                checked: Some(_),
+                ..
+            })
+        ) && task_paragraph(nodes, item).is_none()
+        {
+            clear_task(nodes, item);
         }
     }
 
-    // Close each HTML block of kinds 1–5, or of kind 6 or 7 ending in one that continues it, that
-    // its last line does not close and a block follows in its container, not counting separators,
-    // by adding a line of its end condition, as it would otherwise take that block as more of its
-    // lines (#191).
-    fn close_html_blocks(&mut self, root: NodeId) {
+    // Close each HTML block of kinds 1–5, or of kind 6 or 7 ending in one that continues it, among
+    // the children of `parent`, that its last line does not close and a block follows in its
+    // container, not counting separators, by adding a line of its end condition, as it would
+    // otherwise take that block as more of its lines (#191).
+    fn close_html_blocks(&mut self, parent: NodeId) {
         let source = self.source.as_ref();
         let nodes = &mut self.nodes;
-        let mut current = Some(root);
-        while let Some(id) = current {
-            current = next_descendant(nodes, root, id);
+        let mut child = nodes[parent.index()].first_child;
+        while let Some(id) = child {
+            child = nodes[id.index()].next_sibling;
             if let Some(end) = unclosed_html_end(nodes, id, source) {
                 let EventKind::Html { value, .. } = &mut nodes[id.index()].kind else {
                     unreachable!("only HTML blocks are unclosed");
@@ -3981,74 +3960,65 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Unwrap each link inside another link that is not written as an autolink, from the top down, so that its children take its place and are checked in turn, before anything else is normalized, so that what it leaves, such as whitespace at the edge of attention or attention left empty, is normalized too.
-    fn unwrap_links(&mut self, root: NodeId) {
+    // From the top down, make each reference and footnote call that no definition in the tree
+    // under `root` binds, other than `root` itself, the text it reads back as (`unbind_node`), and
+    // unwrap each link inside another link that is not written as an autolink, so that its
+    // children take its place and are checked in turn. Each child of a node is unbound before the
+    // node's links are checked, so a link that an unbound reference held is no longer inside it,
+    // and before anything else is normalized, so that what either leaves, such as text that joins
+    // its neighbours or attention left empty, is normalized too. The tree's definitions are found
+    // at its first reference or footnote call, in one pass over its blocks.
+    fn unbind_and_unwrap_links(&mut self, root: NodeId) {
+        let mut lookup: Option<crate::bindings::Lookup<'static>> = None;
+        let mut scratch = crate::bindings::Scratch::default();
         let mut enclosing = Enclosing::default();
         let mut current = Some(root);
         while let Some(id) = current {
             let mut inner = enclosing;
             inner.enter(&self.nodes[id.index()].kind);
-            if inner.links > 0 {
-                let mut linked: Option<NodeId> = None;
-                let mut child = self.nodes[id.index()].first_child;
-                while let Some(link) = child {
-                    child = self.nodes[link.index()].next_sibling;
-                    if !unwrapped(&self.syntax, self.source.as_ref(), &self.nodes, link, inner) {
-                        linked = Some(link);
-                        continue;
+            let mut linked: Option<NodeId> = None;
+            let mut child = self.nodes[id.index()].first_child;
+            while let Some(link) = child {
+                let kind = &self.nodes[link.index()].kind;
+                if names(kind) {
+                    let cx = self.context();
+                    let unbound = lookup
+                        .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
+                        .unbound(cx, kind, &mut scratch);
+                    if unbound {
+                        // It becomes text, its children after it, which the loop meets next.
+                        self.unbind_node(link);
                     }
-                    let nodes = &mut self.nodes;
-                    nodes[link.index()].parent = None;
-                    nodes[link.index()].next_sibling = None;
-                    // Link its children in its place, and continue from the first of them.
-                    let first = nodes[link.index()].first_child.take();
-                    let mut last = first;
-                    while let Some(node) = last {
-                        nodes[node.index()].parent = Some(id);
-                        last = nodes[node.index()].next_sibling;
-                        if last.is_none() {
-                            nodes[node.index()].next_sibling = child;
-                        }
+                }
+                child = self.nodes[link.index()].next_sibling;
+                if inner.links == 0
+                    || !unwrapped(&self.syntax, self.source.as_ref(), &self.nodes, link, inner)
+                {
+                    linked = Some(link);
+                    continue;
+                }
+                let nodes = &mut self.nodes;
+                nodes[link.index()].parent = None;
+                nodes[link.index()].next_sibling = None;
+                // Link its children in its place, and continue from the first of them.
+                let first = nodes[link.index()].first_child.take();
+                let mut last = first;
+                while let Some(node) = last {
+                    nodes[node.index()].parent = Some(id);
+                    last = nodes[node.index()].next_sibling;
+                    if last.is_none() {
+                        nodes[node.index()].next_sibling = child;
                     }
-                    if first.is_some() {
-                        child = first;
-                    }
-                    match linked {
-                        Some(linked) => nodes[linked.index()].next_sibling = child,
-                        None => nodes[id.index()].first_child = child,
-                    }
+                }
+                if first.is_some() {
+                    child = first;
+                }
+                match linked {
+                    Some(linked) => nodes[linked.index()].next_sibling = child,
+                    None => nodes[id.index()].first_child = child,
                 }
             }
             current = next_enclosed(&self.nodes, root, id, &mut enclosing);
-        }
-    }
-
-    // Replace each reference and footnote call in the tree under `root`, other than `root` itself,
-    // that no definition in that tree binds with the text it reads back as: a reference keeps its
-    // ID, as text of its opening bracket, followed by its children and then new text of what
-    // follows them, and a footnote call becomes text, with its ID too. One pass finds them and
-    // another replaces, so this takes time linear in the size of the tree.
-    fn unbind(&mut self, root: NodeId) {
-        let cx = self.context();
-        let nodes = &self.nodes;
-        // Made at the first reference or footnote call, as a tree may have none.
-        let mut lookup = None;
-        let mut scratch = crate::bindings::Scratch::default();
-        let mut unbound = Vec::new();
-        let mut current = next_descendant(nodes, root, root);
-        while let Some(id) = current {
-            let kind = &nodes[id.index()].kind;
-            if names(kind)
-                && lookup
-                    .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
-                    .unbound(cx, kind, &mut scratch)
-            {
-                unbound.push(id);
-            }
-            current = next_descendant(nodes, root, id);
-        }
-        for id in unbound {
-            self.unbind_node(id);
         }
     }
 
@@ -4212,7 +4182,7 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Replace the reference or footnote call `id`, which has a parent, with the text it reads
-    // back as, as `unbind` does.
+    // back as, as `unbind_and_unwrap_links` does.
     fn unbind_node(&mut self, id: NodeId) {
         let source = self.source.as_ref();
         let nodes = &mut self.nodes;
@@ -4265,13 +4235,24 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Normalize each child list from the top down, so that children moved into attention are normalized with its own children, counting the strikethrough, emphasis, strong and table cells that enclose each node so that attention inside attention of its kind is unwrapped without searching ancestors.
+    // Normalize each child list from the top down, so that children moved into attention are normalized with its own children, counting the strikethrough, emphasis, strong and table cells that enclose each node so that attention inside attention of its kind is unwrapped without searching ancestors. Each node met gets the label shape that reads back wherever it is written (`normalize_label`): no rule after this changes a label, or whether it is written on one line.
     fn normalize_subtree(&mut self, root: NodeId, scratch: &mut Trailing) {
         let mut enclosing = Enclosing::default();
         let mut current = Some(root);
         // The paragraph of the task item last met. It is the item's first child other than separators, so no other item is met before it.
         let mut task = None;
+        // Only a reference whose label is dropped looks up its binding, so the tree's lookup is
+        // made at the first one.
+        let mut lookup = None;
         while let Some(id) = current {
+            normalize_label(
+                &mut self.nodes,
+                root,
+                id,
+                &mut lookup,
+                self.source.as_ref(),
+                enclosing.one_line(),
+            );
             if let Some(paragraph) = task_paragraph(&self.nodes, id) {
                 task = Some(paragraph);
             }
