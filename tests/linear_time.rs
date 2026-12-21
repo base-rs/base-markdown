@@ -1614,6 +1614,44 @@ fn normalizing_chains_and_wide_lists_ending_in_tables_is_linear() {
     });
 }
 
+/// An editing session keeps its bindings across edits that change none, so a loop of such edits,
+/// each followed by a read of the bindings, takes time linear in the document, where resolving it
+/// again after each edit would take quadratic time; and a batch of edits that mark the bindings
+/// to be rebuilt, then a batch of reads of them, costs one rebuild.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn editing_in_one_session_is_linear() {
+    let source = |count: usize| "[a] b\n\n".repeat(count) + "[a]: /u\n";
+    for batch in [false, true] {
+        assert_linear(("one session", batch), 1 << 8, |count| {
+            let mut document = parse(&source(count));
+            let root = document.root();
+            let paragraphs = children(&document, root, paragraph);
+            let links: Vec<_> = paragraphs
+                .iter()
+                .map(|&id| document.children(id).next().unwrap())
+                .collect();
+            let definition = document.children(root).last().unwrap();
+            let kind = document.node(definition).unwrap().kind.clone();
+            timed(|| {
+                let mut editor = document.edit(MarkdownOptions::default());
+                for (&paragraph, &link) in paragraphs.iter().zip(&links) {
+                    if batch {
+                        editor.set_kind(definition, kind.clone()).unwrap();
+                    } else {
+                        let text = EventKind::Text(Text::Literal("c"));
+                        editor.append_child(paragraph, text).unwrap();
+                        black_box(editor.resolution().destination(link));
+                    }
+                }
+                for &link in &links {
+                    black_box(editor.resolution().destination(link));
+                }
+            })
+        });
+    }
+}
+
 /// A nest of `depth` block quotes, each holding a paragraph and the next, and the quotes,
 /// outermost first.
 fn quote_nest(depth: usize) -> (Document, Vec<NodeId>) {
