@@ -1299,7 +1299,24 @@ impl Options {
     ///   paragraph from where its containers end (`src/blocks.c`, line 1378), but any other line
     ///   from its first character that is not a space or tab (line 1434), and skips the spaces
     ///   after a soft or space hard break (`src/inlines.c`, line 1368), but not after a backslash
-    ///   hard break (line 845).
+    ///   hard break (line 845). So they are dropped too at the start of a paragraph or setext
+    ///   heading left once the definitions before it are read: `> [x]: /u` and `    b` hold the
+    ///   paragraph `b`, where GitHub holds `    b`, and in `- [x]: /u` and ` [y]: /v` the second
+    ///   line is a definition too, where GitHub, which reads definitions only while the
+    ///   paragraph's content starts with `[` (`src/blocks.c`, line 272), reads the text
+    ///   ` [y]: /v`, so a `[y]` after the list is text.
+    /// * *Against the spec:* an item that starts with a blank line ends at the next blank line,
+    ///   whatever whitespace that line holds, as an item can begin with at most one blank line,
+    ///   as in the spec's example 280: `-\n  \n  a` is an empty item and the paragraph `a`, as
+    ///   `-\n\n  a` is, where GitHub puts `a` in the item, as it does for `- \n  \n  a` and
+    ///   `1.\n   \n   a`, since it continues an item at any line indented as far as its content,
+    ///   blank or not (`src/blocks.c`, line 945), and ends one that started blank only at a blank
+    ///   line indented less (line 951).
+    /// * *Against the spec:* a code fence that a tab indents in a container is indented by the
+    ///   columns of the tab that the container leaves, as tabs in block structure are tab stops
+    ///   of 4: `>\t```\n>     b` holds `  b`, as `>   ```\n>     b` does, and `-\n\t~~~\n    > b`
+    ///   holds `> b`, where GitHub, which counts a fence's indentation in bytes
+    ///   (`src/blocks.c`, line 1181), so counts the tab as one, holds `   b` and ` > b`.
     /// * *Inconsistency:* a list whose item holds a table of only a head row, with more after it,
     ///   is tight when no blank line makes it loose: `- a|b\n  -|-\n- c` writes `c` without
     ///   `<p>`, where GitHub, which reads the line of the delimiter row as blank, as it consumes the
