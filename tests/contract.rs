@@ -1809,9 +1809,9 @@ fn built_paragraph(kinds: Vec<EventKind<'static>>) -> Document<&'static str> {
     builder.finish("").unwrap()
 }
 
-/// A built hard break may be followed by a soft break, which is the line ending the parser keeps after one, or not, and both are written as one break and compare equal; the HTML of each but that line ending is the same as what it reads back as. A text that starts with a line ending after a hard break is no soft break, is encoded and stays.
+/// A hard break holds its line ending, so a soft break right after a built one, which the parser gave before 0.6, is a second line ending, which normalizing joins into it, as it joins a soft break after a soft break (#492): each shape is then written as one break, and renders and reads as what it reads back as, a hard break with the soft break or without. A text that starts with a line ending after a hard break is no soft break, is encoded and stays.
 #[test]
-fn clause_3_3_a_soft_break_after_a_built_hard_break_is_its_line_ending() {
+fn clause_3_3_a_soft_break_after_a_built_hard_break_joins_into_it() {
     let soft = || EventKind::SoftBreak(Text::Literal("\n"));
     let shapes = [
         (vec![EventKind::HardBreak, soft(), text("~")], "\\\n\\~\n"),
@@ -1854,9 +1854,14 @@ fn clause_3_3_a_soft_break_after_a_built_hard_break_is_its_line_ending() {
         (vec![EventKind::HardBreak, text("\n~")], "\\\n&#xA;\\~\n"),
     ];
     for (kinds, written) in shapes {
+        let soft_break = kinds
+            .iter()
+            .any(|kind| matches!(kind, EventKind::SoftBreak(_)));
         let document = built_paragraph(kinds);
+        assert_eq!(document.is_normalized(), !soft_break, "{written:?}");
         let mut normalized = document.clone();
         normalized.normalize();
+        assert!(normalized.is_normalized(), "{:?}", written);
         assert_eq!(to_markdown(&normalized).unwrap(), written);
         let read = parse(written);
         assert_eq!(round_trip::html(&normalized), round_trip::html(&read));
@@ -1869,11 +1874,41 @@ fn clause_3_3_a_soft_break_after_a_built_hard_break_is_its_line_ending() {
             written
         );
     }
-    // Only the soft break is left out, not a line ending that text holds.
+    // A hard break renders its line ending, with the soft break joined into it or without one,
+    // and the text after it the line ending it holds; unnormalized, the soft break is a second.
+    let normalized = |kinds| {
+        let mut document = built_paragraph(kinds);
+        document.normalize();
+        document
+    };
+    for kinds in [
+        vec![EventKind::HardBreak, text("~")],
+        vec![EventKind::HardBreak, soft(), text("~")],
+    ] {
+        assert_eq!(round_trip::html(&normalized(kinds)), "<p><br />\n~</p>");
+    }
     assert_eq!(
-        round_trip::html(&built_paragraph(vec![EventKind::HardBreak, text("\n~")])),
-        "<p><br />\n~</p>"
+        round_trip::html(&normalized(vec![EventKind::HardBreak, text("\n~")])),
+        "<p><br />\n\n~</p>"
     );
+    assert_eq!(
+        round_trip::html(&built_paragraph(vec![
+            EventKind::HardBreak,
+            soft(),
+            text("~")
+        ])),
+        "<p><br />\n\n~</p>"
+    );
+    // Its text is one line ending too, as a parsed one's is.
+    let parsed = parse("a\\\nb\n");
+    assert_eq!(parsed.resolve().text_content(parsed.root()), "a\nb");
+    for kinds in [
+        vec![text("a"), EventKind::HardBreak, text("b")],
+        vec![text("a"), EventKind::HardBreak, soft(), text("b")],
+    ] {
+        let built = normalized(kinds);
+        assert_eq!(built.resolve().text_content(built.root()), "a\nb");
+    }
 }
 
 #[test]
@@ -2095,30 +2130,29 @@ fn clause_3_3_unwrap_writes_soft_breaks_and_line_endings_in_text_as_spaces() {
     });
 }
 
-/// Under `LineWrapping::Unwrap`, only a soft break that directly follows a hard break, as its next
-/// sibling, is that break's line ending: one after a link or image whose text ends in a hard break
-/// is written as a space, and the round trip expects one there (#495).
+/// Under `LineWrapping::Unwrap`, a hard break keeps the line ending it holds, and a soft break after
+/// a link or image whose text ends in one is written as a space, as the round trip expects (#495),
+/// with a soft break after the hard break in the text, which normalizing joins into it, or without.
 #[test]
 fn clause_3_3_unwrap_writes_a_soft_break_after_a_link_ending_in_a_hard_break_as_a_space() {
     let options = MarkdownOptions {
         line_wrapping: LineWrapping::Unwrap,
         ..MarkdownOptions::default()
     };
-    for (source, detach, written) in [
+    for (source, soft_break, written) in [
+        ("[a\\\n](/u)\nc\n", false, "[a\\\n](/u) c\n"),
+        ("![a\\\n](/u)\nc\n", false, "![a\\\n](/u) c\n"),
         ("[a\\\n](/u)\nc\n", true, "[a\\\n](/u) c\n"),
         ("![a\\\n](/u)\nc\n", true, "![a\\\n](/u) c\n"),
-        // With the line ending that the parser keeps after the break, as a parsed tree has it.
-        ("[a\\\n](/u)\nc\n", false, "[a\\\n](/u) c\n"),
     ] {
         let mut document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-        // The line ending after the hard break, in the link's text, which a built tree need not
-        // have.
-        let inner = document
-            .descendants(document.root())
-            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::SoftBreak(_)))
-            .unwrap();
-        if detach {
-            document.detach(inner).unwrap();
+        if soft_break {
+            // A soft break after the hard break in the link's text, as a built tree may have.
+            let paragraph = document.children(document.root()).next().unwrap();
+            let link = document.children(paragraph).next().unwrap();
+            document
+                .append_child(link, EventKind::SoftBreak(Text::Literal("\n")))
+                .unwrap();
         }
         document.normalize();
         assert_eq!(
@@ -2271,12 +2305,14 @@ fn clause_3_3_an_inline_document_is_written_as_a_paragraphs_content() {
 
 /// An inline document is written as a paragraph's content, and a paragraph ends in no hard break
 /// and holds no inline code without a value, which normalizing removes from an inline document as
-/// from a paragraph (#347), so the writer has no spelling for either in one it is given unnormalized:
-/// `a\` would read back as text, and so would the backticks of empty code. A soft break at either
-/// edge is written `&#xA;`, or a space when unwrapped, which reads back as text that holds it,
-/// and a hard break that starts it, which normalizing keeps, reads back as it is. The text before a soft break that ends it is
-/// written as it is before that break's line ending once read back: `-` before it was escaped as
-/// before a line ending written as it is, and a backslash before it, unwrapped, was not.
+/// from a paragraph (#347), so the writer has no spelling for either in one it is given
+/// unnormalized: `a\` would read back as text, and so would the backticks of empty code. A soft
+/// break at either edge is written `&#xA;`, or a space when unwrapped, which reads back as text
+/// that holds it, and a hard break that starts it, which normalizing keeps, reads back as it is, as
+/// does one that a soft break follows, a second line ending, which no longer leaves the hard break
+/// at the end. The text before a soft break that ends it is written as it is before that break's
+/// line ending once read back: `-` before it was escaped as before a line ending written as it is,
+/// and a backslash before it, unwrapped, was not.
 #[test]
 fn clause_3_3_an_inline_document_refuses_what_no_paragraph_holds() {
     let soft = || EventKind::SoftBreak(Text::Literal("\n"));
@@ -2296,7 +2332,6 @@ fn clause_3_3_an_inline_document_refuses_what_no_paragraph_holds() {
     // The node that has no spelling, by its index.
     for (kinds, unwritable) in [
         (vec![text("a"), EventKind::HardBreak], 1),
-        (vec![text("a"), EventKind::HardBreak, soft()], 1),
         (vec![EventKind::HardBreak], 0),
         (vec![text("a"), code(), text("b")], 1),
         (vec![code()], 0),
@@ -2323,6 +2358,12 @@ fn clause_3_3_an_inline_document_refuses_what_no_paragraph_holds() {
         (vec![text("a "), soft()], "a &#xA;\n", "a &#x20;\n"),
         (vec![text("\\"), soft()], "\\\\&#xA;\n", "\\\\&#x20;\n"),
         (vec![EventKind::HardBreak, text("a")], "\\\na\n", "\\\na\n"),
+        // A soft break after the hard break is a second line ending, which ends the document.
+        (
+            vec![text("a"), EventKind::HardBreak, soft()],
+            "a\\\n&#xA;\n",
+            "a\\\n&#x20;\n",
+        ),
         (
             vec![text("a"), EventKind::HardBreak, text("b")],
             "a\\\nb\n",
@@ -3503,7 +3544,7 @@ fn clause_5_4_trees_that_break_an_ancestor_rule_render() {
             "| a |\n| - |\n",
             TagKind::TableCell,
             EventKind::HardBreak,
-            "<table>\n<thead>\n<tr>\n<th>a<br />z</th>\n</tr>\n</thead>\n</table>\n",
+            "<table>\n<thead>\n<tr>\n<th>a<br />\nz</th>\n</tr>\n</thead>\n</table>\n",
         ),
         (
             "| a |\n| - |\n",
@@ -3515,7 +3556,7 @@ fn clause_5_4_trees_that_break_an_ancestor_rule_render() {
             "### a\n",
             TagKind::Heading,
             EventKind::HardBreak,
-            "<h3>a<br />z</h3>\n",
+            "<h3>a<br />\nz</h3>\n",
         ),
         (
             "| a |\n| - |\n",

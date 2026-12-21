@@ -688,7 +688,12 @@ pub enum EventKind<'a> {
     SoftBreak(Text<'a>),
     /// A block separator; conditional separators only terminate nonempty output.
     Separator { value: Text<'a>, conditional: bool },
-    /// An explicit hard break.
+    /// An explicit hard break, which holds the line ending that ends its line: the parser gives
+    /// it a span over its marker, a backslash or the spaces before the line ending, and the line
+    /// ending, and no soft break after it. The renderer renders it as `<br />` and a line ending,
+    /// the writer writes it as `\` and one, and its text is one. A soft break right after one,
+    /// which only an edit gives, is a second line ending, which no paragraph holds, and
+    /// [`Document::normalize`](crate::Document::normalize) joins it into the hard break.
     HardBreak,
     /// A thematic break.
     Rule,

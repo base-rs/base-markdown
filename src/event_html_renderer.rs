@@ -130,10 +130,6 @@ pub struct EventHtmlRenderer<'a, W> {
     // parser gives no call in a link.
     links: usize,
     images: usize,
-    // Whether the last event was a hard break in an image's alternative text, which writes the
-    // space that a line ending there does, so that the line ending a parser gives after one adds
-    // none.
-    image_break: bool,
     // The checkbox of the task item just opened, written at the start of its first paragraph.
     task: Option<bool>,
     // Whether a checkbox was just written, so that a space follows it before what the paragraph
@@ -211,7 +207,6 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             stack: Vec::new(),
             links: 0,
             images: 0,
-            image_break: false,
             task: None,
             checkbox_space: false,
             fragment: false,
@@ -812,8 +807,6 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
         {
             self.newline()?;
         }
-        // Only an image's alternative text sets it, and its end clears it.
-        let after_break = self.images != 0 && core::mem::take(&mut self.image_break);
         match &event.kind {
             EventKind::Start(tag) => self.start(tag, event.span.end),
             EventKind::End(kind) => self.end(*kind, event.span.end),
@@ -823,15 +816,8 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                 }
                 match kind {
                     // A line ending in an image's alternative text is a space in the attribute, as
-                    // in cmark-gfm, and so is a hard break, whatever made it. The parser gives a
-                    // hard break's line ending after it, which then adds no space (#528).
-                    EventKind::SoftBreak(_) if self.images != 0 => {
-                        if after_break {
-                            Ok(())
-                        } else {
-                            self.write(" ")
-                        }
-                    }
+                    // in cmark-gfm, and so is a hard break (#528).
+                    EventKind::SoftBreak(_) if self.images != 0 => self.write(" "),
                     EventKind::Text(value) | EventKind::SoftBreak(value) => self.escaped(
                         value
                             .resolve(self.source)
@@ -854,13 +840,9 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
                             )
                         }
                     }
+                    // A hard break holds its line ending ([`EventKind::HardBreak`]).
                     EventKind::HardBreak => {
-                        if self.images == 0 {
-                            self.write("<br />")
-                        } else {
-                            self.image_break = true;
-                            self.write(" ")
-                        }
+                        self.write(if self.images == 0 { "<br />\n" } else { " " })
                     }
                     EventKind::Rule => {
                         self.ends_item(false, false);

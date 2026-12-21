@@ -219,9 +219,9 @@ fn image_text_is_linear() {
 }
 
 /// A hard break in image text renders as a space in the alternative text whatever made it, as
-/// cmark-gfm renders one: a parsed hard break, whose line ending the parser gives after it as a
-/// soft break, and one that an edit appends, with a line ending after it or none, so a tree renders
-/// as its written form does (#528).
+/// cmark-gfm renders one: a parsed hard break, which holds its line ending, and one that an edit
+/// appends, with a soft break after it, which normalizing joins into it, or without, so a tree
+/// renders as its written form does (#528).
 #[test]
 fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
     use base_markdown::stream::{EventKind, Tag, Text};
@@ -240,14 +240,23 @@ fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
     }
     let text = |value: &str| EventKind::Text(Text::from(value.to_owned()));
     let line_ending = || EventKind::SoftBreak(Text::from("\n".to_owned()));
-    for (children, expected) in [
-        (vec![EventKind::HardBreak, EventKind::HardBreak], "  "),
-        (vec![text("a"), EventKind::HardBreak, text("b")], "a b"),
+    for (children, normalize, expected) in [
         (
-            vec![text("a"), EventKind::HardBreak, line_ending(), text("b")],
+            vec![EventKind::HardBreak, EventKind::HardBreak],
+            false,
+            "  ",
+        ),
+        (
+            vec![text("a"), EventKind::HardBreak, text("b")],
+            false,
             "a b",
         ),
-        (vec![text("a"), EventKind::HardBreak], "a "),
+        (
+            vec![text("a"), EventKind::HardBreak, line_ending(), text("b")],
+            true,
+            "a b",
+        ),
+        (vec![text("a"), EventKind::HardBreak], false, "a "),
     ] {
         let mut document = Document::parse("![x](/i)\n".to_owned(), &options.parse).unwrap();
         let paragraph = document.children(document.root()).next().unwrap();
@@ -259,6 +268,9 @@ fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
         document.extract_children(image).unwrap();
         for child in children.clone() {
             document.append_child(image, child).unwrap();
+        }
+        if normalize {
+            document.normalize();
         }
         let html = rendered(&document);
         assert_eq!(alt(&html), expected, "{children:?}");
