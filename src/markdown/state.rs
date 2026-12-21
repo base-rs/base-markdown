@@ -4322,8 +4322,8 @@ impl<'a> Spreads<'a> {
     /// Push onto `unsettled` each item of `list`, if it is a list, whose kind records another
     /// spread than the one it is written with, with that spread, or, where `first` holds, the
     /// first such item alone. The items of a list are judged together, before any of them
-    /// changes, as the writer judges them, and the spread of an item depends on no list below it,
-    /// so a walk that settles each list before the lists in its items settles them all.
+    /// changes, as the writer judges them, and the spread of an item depends on what no other
+    /// list's items record, so a walk settles them all in whatever order it settles the lists.
     pub(crate) fn unsettled<S: AsRef<str>>(
         &self,
         document: &Document<S>,
