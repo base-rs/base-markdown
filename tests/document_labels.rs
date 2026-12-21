@@ -5,6 +5,7 @@
 //! be assigned, and normalizing gives each the shape that reads back wherever it is written.
 
 mod support;
+
 use base_markdown::stream::Target;
 use base_markdown::{
     markdown::to_markdown,
@@ -13,6 +14,7 @@ use base_markdown::{
 };
 use support::fixture::to_markdown_with_options;
 use support::linear::timed;
+use support::unchanged_by_normalize;
 
 /// The label a node is written with, if it has one.
 fn label_of<'a>(document: &'a Document<String>, kind: &'a EventKind<'_>) -> Option<&'a str> {
@@ -56,7 +58,7 @@ fn parse(source: &str) -> Document<String> {
 /// Markdown, and return that Markdown.
 fn normalized(mut document: Document<String>) -> String {
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     let markdown = to_markdown(&document).unwrap();
     let mut reparsed = parse(&markdown);
     reparsed.normalize();
@@ -158,7 +160,7 @@ fn every_parsed_label_is_valid() {
         let mut document = parse(&source);
         seen += reassign(&mut document, &source);
         document.normalize();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         // A definition whose label starts with `^` reads back as a footnote definition where it
         // starts a block, which it does unless it continues another definition lazily.
         let footnote_like = document.descendants(document.root()).any(|id| {
@@ -258,7 +260,12 @@ fn labels_parsed_with_any_options_are_valid() {
                 .unwrap();
             let seen = reassign(&mut document, &source);
             document.normalize();
-            assert!(document.is_normalized(), "{:?} {:?}", options, source);
+            assert!(
+                unchanged_by_normalize(&document),
+                "{:?} {:?}",
+                options,
+                source
+            );
             reassign(&mut document, &source);
             to_markdown(&document).unwrap_or_else(|e| panic!("{:?} {:?}", source, e));
             seen
@@ -287,7 +294,7 @@ fn labels_keep_the_columns_of_tabs_that_containers_partly_consume() {
         let mut document = parse(source);
         assert_eq!(labels(&document)[0], label, "{:?}", source);
         reassign(&mut document, source);
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(normalized(document), markdown);
         assert_eq!(
@@ -338,7 +345,7 @@ fn tabs_in_labels_count_as_one_byte() {
             "aaaa".into(),
         ]
     );
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(normalized(document), source);
     // One more is too long, and the reference is text, but for `[xx]` before the `[` that starts
     // no label, which is a shortcut reference with unbound references, bound or not.
@@ -352,7 +359,7 @@ fn tabs_in_labels_count_as_one_byte() {
 fn normalizing_indents_label_lines_that_start_a_block_at_some_columns() {
     let source = "[a\n\t# b]: /u\n[a #b]: /v\n\n[x][a\n\t# b] [y][a\n\t#b]\n";
     let document = parse(source);
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     let markdown = normalized(document);
     assert_eq!(
         markdown,
@@ -411,7 +418,7 @@ fn headings_with_labels_that_hold_line_endings_are_setext() {
             }),
         )
         .unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     assert_eq!(
         normalized(document),
         "- p\n\n  [x][a\n  b]\n  ==\n\n[a b]: /u\n"
@@ -431,7 +438,7 @@ fn normalizing_spaces_line_endings_in_labels_written_on_one_line() {
     let mut document = parse("### [x][a b]\n\n[a b]: /u\n");
     let link = labelled(&document)[0];
     document.set_kind(link, reference("a\n  b")).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     assert_eq!(normalized(document), "### [x][a b]\n\n[a b]: /u\n");
     // On one line, a label is no longer than it was, as each run of whitespace becomes one space,
     // where a line ending counted one and the whitespace after it none.
@@ -447,7 +454,7 @@ fn normalizing_spaces_line_endings_in_labels_written_on_one_line() {
             },
         )
         .unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     assert_eq!(normalized(document), "| [^ a ] |\n| --- |\n\n[^a]: x\n");
 }
 
@@ -473,7 +480,7 @@ fn normalizing_indents_label_lines_that_start_a_block() {
     ]) {
         document.set_kind(id, kind).unwrap();
     }
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     assert_eq!(
         normalized(document),
         "[a\n    # b]: /u\n\n[a > b]: /u\n\n[x][a\n    > b] [^\n    ```]\n\n[^```]: x\n"
@@ -517,7 +524,7 @@ fn label_lines_that_would_be_delimiter_rows_read_back() {
             },
         )
         .unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     // No footnote definition's label holds whitespace, so a footnote call whose label does is
     // unbound, and becomes the text it reads back as, with each line ending a space.
@@ -552,14 +559,14 @@ fn label_lines_that_would_be_delimiter_rows_read_back() {
         ),
     ] {
         let document = parse(source);
-        assert!(!document.is_normalized(), "{:?}", source);
+        assert!(!unchanged_by_normalize(&document), "{:?}", source);
         assert_eq!(normalized(document), expected);
         assert_eq!(to_html(expected), to_html(source), "{:?}", source);
     }
     // The closing bracket after the last line keeps it from being a delimiter row, so it stays.
     let source = "[x][a\nb\n|-|]\n\n[a b |-|]: /u\n";
     assert_eq!(labels(&parse(source))[0], "a\nb\n|-|");
-    assert!(parse(source).is_normalized());
+    assert!(unchanged_by_normalize(&parse(source)));
     assert_eq!(normalized(parse(source)), source);
     let source = "[x][a\n|-|\nc]\n\n[a |-| c]: /u\n";
     let document = Document::parse(source.to_owned(), &ParseOptions::commonmark()).unwrap();

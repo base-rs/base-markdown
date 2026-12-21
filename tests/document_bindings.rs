@@ -6,6 +6,7 @@
 //! is found when asked, so it follows every edit to the definitions.
 
 mod support;
+
 use base_markdown::{
     markdown::{to_markdown, to_markdown_node},
     stream::{Event, EventKind, Reference, Resolved, StreamError, Tag, Target, Text},
@@ -13,6 +14,7 @@ use base_markdown::{
 };
 use support::fixture::canonical;
 use support::linear::timed;
+use support::unchanged_by_normalize;
 
 fn parse(source: &str) -> Document {
     Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap()
@@ -43,7 +45,7 @@ fn definition(document: &Document, label: &str) -> NodeId {
 /// same, and return what was written.
 fn round_trip(mut document: Document) -> String {
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     let written = to_markdown(&document).unwrap();
     let reparsed = parse(&written);
     assert_eq!(canonical(&reparsed), canonical(&document), "{:?}", written);
@@ -62,13 +64,13 @@ const SOURCE: &str =
 fn references_follow_edits_to_definitions() {
     // Nothing edited: everything is bound, and the copy of `a` stays.
     let document = parse(SOURCE);
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(round_trip(document), SOURCE);
 
     // Removing a definition unbinds its references.
     let mut document = parse(SOURCE);
     document.detach(definition(&document, "x")).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     let written = round_trip(document);
     assert!(
         written.starts_with("[a] \\[b]\\[x] ![c][] [^n]\n"),
@@ -79,7 +81,7 @@ fn references_follow_edits_to_definitions() {
     // Removing the first definition of a label binds the next one.
     let mut document = parse(SOURCE);
     document.detach(definition(&document, "a")).unwrap();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert!(html(&document).contains("<a href=\"/4\">a</a>"));
     let written = round_trip(document);
     assert!(written.starts_with("[a] [b][x]"), "{:?}", written);
@@ -103,7 +105,7 @@ fn references_follow_edits_to_definitions() {
     let id = definition(&document, "c");
     document.set_kind(id, relabelled("q")).unwrap();
     assert_eq!(document.resolve().definition("Q"), Some(id));
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     assert!(html(&document).contains("<a href=\"/2\">b</a>"));
     let written = round_trip(document);
     assert!(
@@ -161,7 +163,7 @@ fn references_follow_edits_to_definitions() {
     assert!(html(&copied).contains("<img src=\"/3\" alt=\"c\" />"));
     round_trip(copied);
     document.detach(definition(&document, "c")).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.append_child(root, added).unwrap();
     assert!(html(&document).contains("<img src=\"/6\" alt=\"c\" />"));
     let written = round_trip(document);
@@ -173,7 +175,7 @@ fn references_follow_edits_to_definitions() {
         matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
     });
     document.detach(note).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     let written = round_trip(document);
     assert!(
         written.starts_with("[a] [b][x] ![c][] \\[^n]\n"),
@@ -200,14 +202,14 @@ fn bracketed_text_reads_back_as_itself_whatever_the_definitions() {
             },
         )
         .unwrap();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(round_trip(document), "*\\[foo*]\n\n[foo*]: /url\n");
 
     // The only definition removed: the link becomes its text.
     let mut document = parse("*[foo*]\n\n[foo*]: /url\n");
     assert!(html(&document).contains("<a href=\"/url\">foo*</a>"));
     document.detach(definition(&document, "foo*")).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     assert_eq!(html(&document), "<p>*[foo*]</p>\n");
     assert_eq!(round_trip(document), "\\*\\[foo\\*]\n");
 }
@@ -300,7 +302,7 @@ fn lookups_find_the_first_definition_of_a_label() {
     assert!(rendered.contains("href=\"/inner\""), "{}", rendered);
     // Normalizing keeps it, as it is bound in its own tree.
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(document.resolve().destination(link), Some(("/inner", None)));
 }
 
@@ -412,7 +414,7 @@ fn binding_edges() {
     document.set_kind(note, renamed).unwrap();
     assert_eq!(document.resolve().footnote_definition("M"), Some(note));
     assert_ne!(other, note);
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     let written = round_trip(document);
     assert!(written.starts_with("\\[^n] [^m]\n"), "{:?}", written);
 
@@ -605,8 +607,8 @@ fn reference_work_is_linear() {
             bindings.destination(id);
         }
     });
-    growth_against_control("is_normalized", bound, |document| {
-        assert!(document.is_normalized());
+    growth_against_control("normalize", bound, |document| {
+        std::hint::black_box(document.clone()).normalize();
     });
     // With the definitions removed, normalizing makes each reference text.
     let unbound = |count: usize, control: bool| {
@@ -1148,12 +1150,12 @@ fn unbound_footnote_calls_render_as_text() {
 #[test]
 fn normalizing_detached_references() {
     let mut document = parse("x [a]\n\n[a]: /u\n");
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
     document.detach(link).unwrap();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     document.normalize();
     assert!(matches!(
         document.node(link).unwrap().kind,
@@ -1173,7 +1175,7 @@ fn normalizing_detached_references() {
         )
         .unwrap();
     document.detach(definition(&document, "a")).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert!(matches!(
         document.node(link).unwrap().kind,
@@ -1455,10 +1457,10 @@ fn edits_after_normalizing_unbind() {
     document
         .append_child(link, EventKind::Text(Text::Literal("t")))
         .unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert!(is_text(&document, link));
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     // A definition moved into a detached tree.
     let mut document = parse("> q\n\n[x][y]\n\n[y]: /u\n");
     let quote = document.children(document.root()).next().unwrap();
@@ -1470,7 +1472,7 @@ fn edits_after_normalizing_unbind() {
     document
         .attach(quote, definition(&document, "y"), None)
         .unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert!(is_text(&document, link));
 }
@@ -1521,9 +1523,9 @@ fn built_names_without_definitions_are_unbound() {
                 .consume(&mut events.clone().into_iter().map(Ok), usize::MAX)
                 .unwrap();
             let mut document = builder.finish("").unwrap();
-            assert_eq!(document.is_normalized(), unbound);
+            assert_eq!(unchanged_by_normalize(&document), unbound);
             document.normalize();
-            assert!(document.is_normalized());
+            assert!(unchanged_by_normalize(&document));
             let paragraph = document.children(document.root()).next().unwrap();
             assert_eq!(
                 document
@@ -1887,7 +1889,7 @@ fn lookups_match_a_walk(document: &Document, context: &str) {
 /// and normalizing again keeps all of that.
 fn normalizes_soundly(document: &mut Document, context: &str) {
     document.normalize();
-    assert!(document.is_normalized(), "{}", context);
+    assert!(unchanged_by_normalize(document), "{}", context);
     let once = state(document);
     let mut again = document.clone();
     again.normalize();
@@ -1907,7 +1909,7 @@ fn normalizes_soundly(document: &mut Document, context: &str) {
         detached.detach(id).unwrap();
         lookups_match_a_walk(&detached, context);
         detached.normalize();
-        assert!(detached.is_normalized(), "{}: {:?}", context, id);
+        assert!(unchanged_by_normalize(&detached), "{}: {:?}", context, id);
         lookups_match_a_walk(&detached, context);
     }
 }
@@ -1988,7 +1990,7 @@ fn normalizing_random_nested_copies() {
         normalizes_soundly(&mut loaded, &context);
         assert_eq!(state(&loaded), state(&document), "{}", context);
         let mut again = reloaded(&document);
-        assert!(again.is_normalized(), "{}", context);
+        assert!(unchanged_by_normalize(&again), "{}", context);
         again.normalize();
         assert_eq!(state(&again), state(&document), "{}", context);
     }

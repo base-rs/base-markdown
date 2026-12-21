@@ -2,12 +2,14 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+
 use base_markdown::stream::Target;
 use base_markdown::{
     stream::{EventKind, StreamError, Tag, Text},
     Document, ParseOptions,
 };
 use support::fixture::{to_markdown, to_markdown_node};
+use support::unchanged_by_normalize;
 
 fn html(document: &Document<&str>) -> String {
     let mut html = String::new();
@@ -152,7 +154,7 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
         assert_eq!(document.resolve().destination(link), None);
         // Unbound, it reads back as text, so it is not normalized, but with unbound references,
         // which the default options read, as a reference (`ParseOptions::unbound_references`).
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         let mut by_definitions = document.clone();
         by_definitions
             .set_parse_options(ParseOptions {
@@ -160,7 +162,7 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
                 ..ParseOptions::default()
             })
             .unwrap();
-        assert!(!by_definitions.is_normalized());
+        assert!(!unchanged_by_normalize(&by_definitions));
         // The line ending the parser puts after a paragraph.
         document
             .append_child(
@@ -182,7 +184,7 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
             )
             .unwrap();
         assert_eq!(document.resolve().destination(link), Some((target, None)));
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         let serialized = to_markdown(&document).unwrap();
         assert_eq!(serialized, format!("[label][ref]\n\n[ref]: {}\n", target));
     }

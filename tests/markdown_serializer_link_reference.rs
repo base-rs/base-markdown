@@ -4,6 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+
 use base_markdown::stream::Target;
 use base_markdown::stream::{EventKind, Reference, Tag, Text as EventText};
 use base_markdown::{Document, LineWrapping, MarkdownOptions, ParseOptions};
@@ -17,6 +18,7 @@ use support::fixture::{
     Root, Text,
 };
 use support::fixture::{to_markdown, to_markdown_with_options};
+use support::unchanged_by_normalize;
 
 #[test]
 fn link_reference() {
@@ -914,7 +916,7 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
         // The serializer writes one whose text matches its label as it is.
         let document = Document::parse(source.clone(), &ParseOptions::default()).unwrap();
         assert_eq!(to_markdown(&document).unwrap(), format!("{source}\n"));
-        assert!(!document.is_normalized());
+        assert!(!unchanged_by_normalize(&document));
         // Normalizing cannot tell whether the text will match, as that depends on how the
         // serializer writes it, so it makes one that could not be written full a resource.
         assert_round_trip(
@@ -946,7 +948,7 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
     // An image is made a resource the same way.
     let source = format!("![a{tabs}b] x\n\n[a b]: /u");
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     assert_round_trip(
         document,
         &ParseOptions::default(),
@@ -971,7 +973,7 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
         to_markdown(&document).unwrap_err().rule_id,
         "unwritable-node"
     );
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     assert_round_trip(
         document,
         &ParseOptions::default(),

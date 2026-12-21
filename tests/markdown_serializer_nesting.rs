@@ -7,7 +7,9 @@
 //! threads.
 
 mod support;
+
 use support::parallel;
+use support::unchanged_by_normalize;
 
 use base_markdown::stream::Target;
 use base_markdown::{
@@ -407,7 +409,7 @@ fn deeply_nested_parsed_documents_are_an_error() {
         // the limit, so all of it fits in a test thread's stack.
         let mut document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
         document.normalize();
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         assert_too_deep(to_markdown(&document), &source[..10]);
         assert_too_deep(normalize_markdown(source), &source[..10]);
     }

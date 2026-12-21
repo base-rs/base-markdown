@@ -3,6 +3,8 @@
 
 mod support;
 
+use support::unchanged_by_normalize;
+
 use base_markdown::stream::Target;
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
@@ -147,7 +149,7 @@ fn describe<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> String {
 
 fn normalized(mut document: Document<String>) -> String {
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     describe(&document, document.root())
 }
 
@@ -269,9 +271,9 @@ fn keeps_the_root_of_a_detached_subtree() {
     let paragraph = document.children(document.root()).next().unwrap();
     let attention = document.children(paragraph).next().unwrap();
     document.detach(attention).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(describe(&document, attention), "emphasis()");
     assert_eq!(describe(&document, document.root()), "");
 }
@@ -298,7 +300,7 @@ fn a_detached_text_root_is_normalized_after_any_edit() {
                 .unwrap();
             document.detach(text).unwrap();
             document.set_text(text, value).unwrap();
-            assert!(document.is_normalized(), "{:?}", value);
+            assert!(unchanged_by_normalize(&document), "{:?}", value);
             let before = format!("{:?}", document);
             document.normalize();
             assert_eq!(format!("{:?}", document), before, "{:?}", value);
@@ -416,15 +418,17 @@ fn unwraps_emphasis_and_strong_inside_their_own_kind() {
         ]))),
         r#"paragraph(emphasis("ab"))"#
     );
-    assert!(!build(emphasis(strong(emphasis(vec![text("a")])))).is_normalized());
+    assert!(!unchanged_by_normalize(&build(emphasis(strong(emphasis(
+        vec![text("a")]
+    ))))));
     // A detached subtree is normalized alike.
     let mut document = build(emphasis(strong(emphasis(vec![text("a")]))));
     let paragraph = document.children(document.root()).next().unwrap();
     let outer = document.children(paragraph).next().unwrap();
     document.detach(outer).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(describe(&document, outer), r#"emphasis(strong("a"))"#);
     // Parsed, it is written once.
     for (source, expected) in [
@@ -434,7 +438,7 @@ fn unwraps_emphasis_and_strong_inside_their_own_kind() {
         ("*[_a_](u)*", "*[a](u)*\n"),
     ] {
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-        assert!(!document.is_normalized());
+        assert!(!unchanged_by_normalize(&document));
         document.normalize();
         assert_eq!(to_markdown(&document).unwrap(), expected, "{source:?}");
     }
@@ -475,9 +479,9 @@ fn unwraps_strikethrough_in_detached_subtrees() {
     let paragraph = document.children(document.root()).next().unwrap();
     let attention = document.children(paragraph).next().unwrap();
     document.detach(attention).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(describe(&document, attention), r#"delete("ab")"#);
 }
 
@@ -494,7 +498,7 @@ fn unwraps_links_in_links_that_are_not_autolinks() {
         ])))),
         r#"paragraph(link "http://a.b"("ab" emphasis("c") "d"))"#
     );
-    assert!(!build(link(link(vec![text("x")]))).is_normalized());
+    assert!(!unchanged_by_normalize(&build(link(link(vec![text("x")])))));
     // Moved out of a link, a node is outside it, but a link in it stays in one, so the nodes
     // in that link keep their reach.
     let mut document = Document::parse("[*<http://a.b>*](m)", &ParseOptions::gfm()).unwrap();
@@ -503,12 +507,12 @@ fn unwraps_links_in_links_that_are_not_autolinks() {
     let emphasis = document.children(outer).next().unwrap();
     document.detach(emphasis).unwrap();
     document.attach(paragraph, emphasis, None).unwrap();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(to_markdown(&document).unwrap(), "[](m)*<http://a.b>*\n");
     // A parsed autolink in a link stays, and reads back.
     for source in ["[<http://a.b>](m)\n", "[x <a@b.c> y](m)\n"] {
         let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         document.normalize();
         assert_eq!(to_markdown(&document).unwrap(), source);
     }
@@ -520,7 +524,7 @@ fn unwraps_links_in_links_that_are_not_autolinks() {
     let text_id = document.children(inner).next().unwrap();
     let value = format!("{}x", document.resolve().text_content(text_id));
     document.set_text(text_id, value).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert_eq!(to_markdown(&document).unwrap(), "[http://a.bx](m)\n");
     let mut document = Document::parse("[<http://a.b>](m)", &ParseOptions::gfm()).unwrap();
@@ -559,7 +563,7 @@ fn unwraps_links_in_links_that_are_not_autolinks() {
             }),
         )
         .unwrap();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(
         to_markdown(&document).unwrap(),
         "[<http://a.b>](http://a.b)\n"
@@ -568,7 +572,7 @@ fn unwraps_links_in_links_that_are_not_autolinks() {
     let mut document =
         Document::parse("|[<http://a.b/\\|>](m)|\n|-|\n", &ParseOptions::gfm()).unwrap();
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     let markdown = to_markdown(&document).unwrap();
     let mut reparsed = Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap();
     reparsed.normalize();
@@ -593,7 +597,7 @@ fn nested_strikethrough_from_markdown_reads_back() {
         ),
     ] {
         let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-        assert!(!document.is_normalized());
+        assert!(!unchanged_by_normalize(&document));
         document.normalize();
         assert_eq!(describe(&document, document.root()), tree, "{source:?}");
         let markdown = to_markdown(&document).unwrap();
@@ -641,7 +645,7 @@ fn joins_contiguous_source_text_without_copying() {
 fn parsed_text_is_one_node_per_source_slice() {
     // Markers that stay literal do not split text.
     let document = Document::parse("a.b_c:d*e~f@g <h", &ParseOptions::gfm()).unwrap();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(
         describe(&document, document.root()),
         r#"paragraph("a.b_c:d*e~f@g <h")"#
@@ -652,9 +656,9 @@ fn parsed_text_is_one_node_per_source_slice() {
 fn joins_text_split_by_parsing() {
     // An escape splits parsed text, because its value is not one slice of the source.
     let mut document = Document::parse("a\\*b&amp;c", &ParseOptions::default()).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(
         describe(&document, document.root()),
         r#"paragraph("a*b&c")"#
@@ -832,7 +836,7 @@ fn normalizing_normalizes_what_it_removes_before_the_tree() {
     document.attach(item, first, None).unwrap();
     assert!(first < second && task < second);
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert!(document.node(task).unwrap().parent().is_none());
     assert!(matches!(
         document.node(task).unwrap().kind,
@@ -848,9 +852,9 @@ fn normalizes_detached_subtrees() {
     let mut document = build(vec![text("a"), text("b")]);
     let paragraph = document.children(document.root()).next().unwrap();
     document.detach(paragraph).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(describe(&document, paragraph), r#"paragraph("ab")"#);
 }
 
@@ -901,21 +905,36 @@ fn refreshes_the_item_it_changes() {
 }
 
 #[test]
-fn is_normalized_finds_each_shape() {
-    assert!(build(vec![text("a")]).is_normalized());
-    assert!(build(concat([emphasis(vec![text("a")]), strong(vec![text("b")])])).is_normalized());
-    assert!(!build(vec![text("")]).is_normalized());
-    assert!(!build(vec![text("a"), text("b")]).is_normalized());
-    assert!(!build(concat([delete(vec![text("a")]), delete(vec![text("b")])])).is_normalized());
-    assert!(!build(emphasis(vec![text("a"), text("")])).is_normalized());
-    assert!(!build(concat([vec![text("a")], strong(vec![])])).is_normalized());
-    assert!(!build(delete(emphasis(delete(vec![text("a")])))).is_normalized());
-    assert!(build(delete(emphasis(vec![text("a")]))).is_normalized());
-    assert!(build(concat([
+fn normalize_changes_each_shape() {
+    assert!(unchanged_by_normalize(&build(vec![text("a")])));
+    assert!(unchanged_by_normalize(&build(concat([
+        emphasis(vec![text("a")]),
+        strong(vec![text("b")])
+    ]))));
+    assert!(!unchanged_by_normalize(&build(vec![text("")])));
+    assert!(!unchanged_by_normalize(&build(vec![text("a"), text("b")])));
+    assert!(!unchanged_by_normalize(&build(concat([
+        delete(vec![text("a")]),
+        delete(vec![text("b")])
+    ]))));
+    assert!(!unchanged_by_normalize(&build(emphasis(vec![
+        text("a"),
+        text("")
+    ]))));
+    assert!(!unchanged_by_normalize(&build(concat([
+        vec![text("a")],
+        strong(vec![])
+    ]))));
+    assert!(!unchanged_by_normalize(&build(delete(emphasis(delete(
+        vec![text("a")]
+    ))))));
+    assert!(unchanged_by_normalize(&build(delete(emphasis(vec![
+        text("a")
+    ])))));
+    assert!(unchanged_by_normalize(&build(concat([
         delete(vec![text("a")]),
         emphasis(delete(vec![text("b")]))
-    ]))
-    .is_normalized());
+    ]))));
 }
 
 #[test]
@@ -923,7 +942,7 @@ fn normalizing_a_normalized_document_changes_nothing() {
     let source =
         "# Title\n\nSome *emphasis*, **strong** and ~~struck~~ text.\n\n- [x] item\n- other\n";
     let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     let events = |document: &Document<&str>| {
         document
             .events()
@@ -1024,13 +1043,13 @@ fn normalize_makes_any_tree_normalized_and_is_idempotent() {
     // 500 trees reach what 20,000 did that no other test reaches, in a fraction of the time.
     for _ in 0..500 {
         let mut document = random_document(&mut random);
-        let normal = document.is_normalized();
+        let normal = unchanged_by_normalize(&document);
         unnormalized += usize::from(!normal);
         // Serializing a tree that is not normalized may be wrong, but it must not panic.
         written(to_markdown(&document));
         let before = describe(&document, document.root());
         document.normalize();
-        assert!(document.is_normalized(), "{}", before);
+        assert!(unchanged_by_normalize(&document), "{}", before);
         let once = describe(&document, document.root());
         // A tree is reported as normalized exactly when normalizing changes nothing.
         assert_eq!(normal, once == before, "{before}");
@@ -1081,7 +1100,7 @@ fn assert_normalize_linear(label: &str, size: usize, build: impl Fn(usize) -> Do
         let mut document = build(size);
         timed(|| {
             document.normalize();
-            assert!(document.is_normalized());
+            assert!(unchanged_by_normalize(&document));
             to_markdown(&document).unwrap();
         })
     });
@@ -1137,7 +1156,7 @@ fn merging_nested_attention_is_linear() {
         let started = Instant::now();
         document.normalize();
         let elapsed = started.elapsed();
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         // The emphasis in emphasis and strong in strong are unwrapped, and the text joined.
         assert_eq!(document.descendants(document.root()).count(), 5);
         elapsed
@@ -1190,7 +1209,7 @@ fn removing_nested_empty_attention_is_linear() {
         let started = Instant::now();
         document.normalize();
         let elapsed = started.elapsed();
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         assert_eq!(document.descendants(document.root()).count(), 3);
         elapsed
     });
@@ -1221,7 +1240,7 @@ fn unwrapping_nested_strikethrough_is_linear() {
             let started = Instant::now();
             document.normalize();
             let elapsed = started.elapsed();
-            assert!(document.is_normalized());
+            assert!(unchanged_by_normalize(&document));
             assert_eq!(document.descendants(document.root()).count(), 6);
             elapsed
         },
@@ -1241,7 +1260,7 @@ fn unwrapping_nested_emphasis_is_linear() {
         let started = Instant::now();
         document.normalize();
         let elapsed = started.elapsed();
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         assert_eq!(document.descendants(document.root()).count(), 4);
         elapsed
     });
@@ -1485,8 +1504,8 @@ fn normalizing_replaces_serializer_coping() {
     for (unnormalized, normal) in cases {
         let mut document = build(unnormalized);
         let normal = build(normal);
-        assert!(!document.is_normalized());
-        assert!(normal.is_normalized());
+        assert!(!unchanged_by_normalize(&document));
+        assert!(unchanged_by_normalize(&normal));
         document.normalize();
         assert_eq!(
             describe(&document, document.root()),
@@ -1595,9 +1614,9 @@ fn table(
 
 /// Normalize, check the result is normalized and that normalizing again changes nothing, and describe it.
 fn settled(mut document: Document<String>) -> String {
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     let once = describe(&document, document.root());
     document.normalize();
     assert_eq!(describe(&document, document.root()), once);
@@ -1737,7 +1756,7 @@ fn keeps_whitespace_at_the_edges_of_blocks() {
         build_blocks(table(vec![text("\ta ")])),
     ] {
         assert!(
-            document.is_normalized(),
+            unchanged_by_normalize(&document),
             "{}",
             describe(&document, document.root())
         );
@@ -1772,12 +1791,12 @@ fn keeps_whitespace_at_the_edges_of_blocks() {
     ] {
         let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
         document.normalize();
-        assert!(document.is_normalized(), "{}", source);
+        assert!(unchanged_by_normalize(&document), "{}", source);
         let output = to_markdown(&document).unwrap();
         assert_eq!(output, expected, "{source}");
         let mut reparsed = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
         reparsed.normalize();
-        assert!(reparsed.is_normalized(), "{}", source);
+        assert!(unchanged_by_normalize(&reparsed), "{}", source);
         let html = |document: &Document<String>| {
             let mut html = String::new();
             document
@@ -1802,7 +1821,11 @@ fn removes_hard_breaks_at_the_end_of_a_block() {
         r#"paragraph("a" break " " break emphasis("b"))"#
     );
     // A line ending in text is not a break, so the breaks before it stay.
-    assert!(build(vec![text("a"), hard(), text("\n")]).is_normalized());
+    assert!(unchanged_by_normalize(&build(vec![
+        text("a"),
+        hard(),
+        text("\n")
+    ])));
     // Breaks alone are trimmed away, and the paragraph left empty with them.
     assert_eq!(
         settled(build_blocks(concat([
@@ -1875,7 +1898,7 @@ fn removes_empty_paragraphs_with_one_separator() {
     let paragraph = document.children(document.root()).next().unwrap();
     document.detach(paragraph).unwrap();
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(describe(&document, paragraph), "paragraph()");
 }
 
@@ -1903,7 +1926,7 @@ fn keeps_task_markers_with_nothing_written_after_them() {
     };
     let normal = |mut document: Document<String>| {
         document.normalize();
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         describe(&document, document.root())
     };
     // Breaks after text are trimmed, as after any paragraph's phrasing.
@@ -1923,7 +1946,7 @@ fn keeps_task_markers_with_nothing_written_after_them() {
     // ends the paragraph (#199), so it stays, and the breaks after it are removed, as at the edges
     // of any paragraph, which leaves an empty task.
     let empty = build_blocks(item(vec![]));
-    assert!(empty.is_normalized());
+    assert!(unchanged_by_normalize(&empty));
     assert_eq!(normal(empty), task(""));
     for after in [vec![soft()], vec![hard(), soft()]] {
         assert_eq!(settled(build_blocks(item(after))), task(""));
@@ -1969,7 +1992,7 @@ fn keeps_task_markers_with_nothing_written_after_them() {
     ] {
         let mut children = vec![];
         children.extend(after);
-        assert!(build_blocks(item(children)).is_normalized());
+        assert!(unchanged_by_normalize(&build_blocks(item(children))));
     }
     // Attention in it still moves its whitespace out.
     assert_eq!(
@@ -2080,9 +2103,9 @@ fn detached_attention_keeps_its_own_edges() {
     let paragraph = document.children(document.root()).next().unwrap();
     let attention = document.children(paragraph).next().unwrap();
     document.detach(attention).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(
         describe(&document, attention),
         r#"emphasis(" a " strong("b") "  ")"#
@@ -2114,7 +2137,7 @@ fn splitting_text_keeps_the_node_and_its_span() {
         // Building copies borrowed values, so set the value in place to keep it as it is.
         document.set_kind(inner, EventKind::Text(value)).unwrap();
         document.normalize();
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         assert_eq!(
             describe(&document, document.root()),
             r#"paragraph("x " emphasis("a") " y")"#
@@ -2145,7 +2168,7 @@ fn moved_whole_nodes_keep_their_ids() {
 }
 
 #[test]
-fn is_normalized_finds_each_edge_shape() {
+fn normalize_changes_each_edge_shape() {
     let shapes = [
         build(vec![code("a", None), code("b", None)]),
         build(emphasis(vec![text(" a")])),
@@ -2164,7 +2187,7 @@ fn is_normalized_finds_each_edge_shape() {
     ];
     for document in shapes {
         assert!(
-            !document.is_normalized(),
+            !unchanged_by_normalize(&document),
             "{}",
             describe(&document, document.root())
         );
@@ -2191,7 +2214,7 @@ fn is_normalized_finds_each_edge_shape() {
     ];
     for document in normal {
         assert!(
-            document.is_normalized(),
+            unchanged_by_normalize(&document),
             "{}",
             describe(&document, document.root())
         );
@@ -2210,7 +2233,7 @@ fn assert_normalize_only_linear(
         let started = Instant::now();
         document.normalize();
         let elapsed = started.elapsed();
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         check(&document, size);
         elapsed
     });
@@ -2369,7 +2392,7 @@ fn line_endings_in_code_are_rejected() {
         },
         0..0,
     )]);
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     document.normalize();
     assert_eq!(to_markdown(&document).unwrap(), "```\na\nb\n```\n");
 }
@@ -2405,7 +2428,7 @@ fn code_reads_back_and_is_stable() {
         let unnormalized = to_markdown(&tree).unwrap();
         let mut normal = tree;
         normal.normalize();
-        assert!(normal.is_normalized());
+        assert!(unchanged_by_normalize(&normal));
         let markdown = to_markdown(&normal).unwrap();
         assert_eq!(unnormalized, markdown);
         let mut reparsed = Document::parse(markdown.as_str(), &ParseOptions::default()).unwrap();
@@ -2633,11 +2656,11 @@ fn rendered<S: AsRef<str>>(document: &Document<S>) -> String {
 /// Normalize `document`, serialize it, and assert that it reads back as the same tree and HTML and is written the same again. Returns the Markdown.
 fn reads_back<S: AsRef<str> + Clone>(mut document: Document<S>) -> String {
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     let markdown = support::fixture::to_markdown(&document).unwrap();
     let mut reparsed = Document::parse(markdown.as_str(), &ParseOptions::default()).unwrap();
     reparsed.normalize();
-    assert!(reparsed.is_normalized());
+    assert!(unchanged_by_normalize(&reparsed));
     assert_eq!(rendered(&reparsed), rendered(&document), "{markdown:?}");
     assert_eq!(canonical(&reparsed), canonical(&document), "{markdown:?}");
     assert_eq!(support::fixture::to_markdown(&reparsed).unwrap(), markdown);
@@ -2672,7 +2695,7 @@ fn a_loose_list_reads_back_loose_after_empty_paragraphs_are_removed() {
             let expected = "- b\n";
             // The only item of a loose list, left with one paragraph, cannot be written loose: no blank line can separate items or blocks, so normalizing makes the list tight (#128).
             let mut document = build_list(&lone(vec![empty, p("b")]));
-            assert!(!document.is_normalized());
+            assert!(!unchanged_by_normalize(&document));
             assert_eq!(reads_back(document.clone()), expected);
             document.normalize();
             assert!(tight_of_first_list(&document));
@@ -2811,24 +2834,27 @@ fn a_loose_list_reads_back_loose_after_empty_paragraphs_are_removed() {
 }
 
 #[test]
-fn is_normalized_finds_a_loose_list_that_reads_back_tight() {
+fn normalize_changes_a_loose_list_that_reads_back_tight() {
     use Block::{Code, List, Paragraph};
     let p = || Paragraph(vec![EventKind::Text(Text::from("a".to_owned()))]);
     let lone = |blocks: Vec<Block>| List(None, false, vec![(true, blocks)]);
-    assert!(!build_list(&lone(vec![p()])).is_normalized());
-    assert!(!build_list(&lone(vec![])).is_normalized());
-    assert!(!build_list(&lone(vec![Code])).is_normalized());
+    assert!(!unchanged_by_normalize(&build_list(&lone(vec![p()]))));
+    assert!(!unchanged_by_normalize(&build_list(&lone(vec![]))));
+    assert!(!unchanged_by_normalize(&build_list(&lone(vec![Code]))));
     assert!(normalized_but_separators(&build_list(&lone(vec![
         p(),
         Code
     ]))));
-    assert!(build_list(&List(
+    assert!(unchanged_by_normalize(&build_list(&List(
         None,
         false,
         vec![(false, vec![p()]), (false, vec![p()])]
-    ))
-    .is_normalized());
-    assert!(build_list(&List(None, true, vec![(false, vec![p()])])).is_normalized());
+    ))));
+    assert!(unchanged_by_normalize(&build_list(&List(
+        None,
+        true,
+        vec![(false, vec![p()])]
+    ))));
     // A list holds only items, and separators sit between blocks, never between items.
     let mut document = build_list(&List(None, false, vec![]));
     let list = document.children(document.root()).next().unwrap();
@@ -2857,17 +2883,17 @@ fn is_normalized_finds_a_loose_list_that_reads_back_tight() {
             },
         )
         .unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert!(tight_of_first_list(&document));
     // A detached list is normalized too.
     let mut document = build_list(&lone(vec![p()]));
     let list = document.children(document.root()).next().unwrap();
     document.detach(list).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert!(matches!(
         document.node(list).unwrap().kind,
         EventKind::Start(Tag::List { tight: true, .. })
@@ -2884,7 +2910,7 @@ fn parsed_lone_loose_items_keep_their_output() {
         ("- a\n\n  b\n", "- a\n\n  b\n"),
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         assert!(!tight_of_first_list(&document));
         assert_eq!(reads_back(document), expected);
     }
@@ -2916,7 +2942,7 @@ fn tightening_lone_loose_items_is_linear() {
         let mut document = build_blocks(events);
         let started = Instant::now();
         document.normalize();
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         started.elapsed()
     });
     // A lone item of many empty paragraphs and one that is not.
@@ -3036,7 +3062,7 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
         ),
     ] {
         let document = build_list(&block);
-        assert!(!document.is_normalized(), "{:?}", expected);
+        assert!(!unchanged_by_normalize(&document), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
     // Shapes that can be written are left as they are: an empty item after another item, an item whose only block is a list, an item of a task marker and its separator, which keeps the separator as text, a loose list, where a blank line comes before the nested list, and an empty item after a paragraph outside an item.
@@ -3113,7 +3139,7 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
     // An ordered list after a paragraph in a tight list cannot start at any number but 1 either, so once its leading empty items are removed, it starts at 1 (#152).
     let mut document = build_list(&after_p(ordered(3, vec![vec![], vec![p("a")]])));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     let outer = document.children(document.root()).next().unwrap();
     let item = document.children(outer).next().unwrap();
     let list = document.children(item).nth(1).unwrap();
@@ -3131,9 +3157,9 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
     let item = document.children(outer).next().unwrap();
     let list = document.children(item).next().unwrap();
     document.detach(list).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(
         support::fixture::to_markdown_node(
             &document,
@@ -3238,7 +3264,7 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
         ),
     ] {
         let document = build_list(&block);
-        assert!(!document.is_normalized(), "{:?}", expected);
+        assert!(!unchanged_by_normalize(&document), "{:?}", expected);
         let mut once = document.clone();
         once.normalize();
         let mut twice = once.clone();
@@ -3313,12 +3339,12 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
         "- p\n  3. a\n",
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
     }
     // In a footnote definition, as in a block quote, a blank line is written between them.
     let source = "[^1]: p\n\n    3. a\n";
     let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     let before = canonical(&document);
     document.normalize();
     assert_eq!(canonical(&document), before);
@@ -3388,7 +3414,7 @@ fn a_footnote_definition_in_a_list_item_is_written_unchanged_otherwise() {
         ("[^1]: a\n\n# h\n\n```\nx\n```\n\n- b\n\n[^2]: c\n", true),
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         if source.starts_with('-') {
             assert_eq!(tight_of_first_list(&document), tight, "{:?}", source);
         }
@@ -3882,11 +3908,11 @@ fn reads_back_with<S: AsRef<str> + Clone>(
     options: &base_markdown::MarkdownOptions,
 ) -> String {
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     let markdown = support::fixture::to_markdown_with_options(&document, options).unwrap();
     let mut reparsed = Document::parse(markdown.as_str(), parse).unwrap();
     reparsed.normalize();
-    assert!(reparsed.is_normalized());
+    assert!(unchanged_by_normalize(&reparsed));
     assert_eq!(rendered(&reparsed), rendered(&document), "{markdown:?}");
     assert_eq!(canonical(&reparsed), canonical(&document), "{markdown:?}");
     assert_eq!(
@@ -4136,7 +4162,7 @@ fn paragraphs_in_a_row_in_a_tight_item_are_joined() {
         ),
     ] {
         let document = build_list(&block);
-        assert!(!document.is_normalized(), "{:?}", expected);
+        assert!(!unchanged_by_normalize(&document), "{:?}", expected);
         let mut once = document.clone();
         once.normalize();
         let mut twice = once.clone();
@@ -4242,11 +4268,11 @@ fn a_paragraph_after_a_quote_that_ends_in_a_list_keeps_a_tight_list_tight() {
         ),
     ] {
         let document = build_list(&block);
-        assert!(document.is_normalized(), "{:?}", expected);
+        assert!(unchanged_by_normalize(&document), "{:?}", expected);
         let written = reads_back(document);
         assert_eq!(written, expected);
         let read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
-        assert!(read.is_normalized(), "{:?}", expected);
+        assert!(unchanged_by_normalize(&read), "{:?}", expected);
         assert_eq!(reads_back(read), expected);
     }
 }
@@ -4319,7 +4345,7 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
         ),
     ] {
         let document = build_list(&block);
-        assert!(!document.is_normalized(), "{:?}", expected);
+        assert!(!unchanged_by_normalize(&document), "{:?}", expected);
         let mut once = document.clone();
         once.normalize();
         let mut twice = once.clone();
@@ -4396,7 +4422,7 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
     }
     for source in ["* *\n  p\n", "- 1.\n  p\n", "- - a\n  -\n  p\n"] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert!(tight_of_first_list(&document), "{:?}", source);
         reads_back(document);
     }
@@ -4475,7 +4501,7 @@ fn a_paragraph_after_a_block_quote_in_an_item_is_written_after_a_line_of_quote_m
         "- > - a\n  >\n  p\n\n- q\n",
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert_eq!(reads_back(document), source);
     }
     // A spread item and the only item of a loose list are written with a blank line instead.
@@ -4485,7 +4511,7 @@ fn a_paragraph_after_a_block_quote_in_an_item_is_written_after_a_line_of_quote_m
         "- > a\n\n  p\n\n  ```\n  x\n  ```\n\n- q\n",
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert_eq!(reads_back(document), source);
     }
     // A heading of one line is written ATX, which is not continued, so nothing is written between them.
@@ -4548,14 +4574,14 @@ fn a_block_after_a_list_that_ends_in_a_block_quote_keeps_a_tight_list_tight() {
         let mut document = parsed.clone();
         document.normalize();
         assert_eq!(rendered(&document), rendered(&parsed), "{:?}", source);
-        assert!(parsed.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&parsed), "{:?}", source);
         assert_eq!(reads_back(parsed), source);
     }
     // After a list in a loose list, the item is written spread, as after any list there, so it
     // reads back spread, which normalizing records.
     let source = "- - > a\n    >\n  b\n\n- q\n";
     let parsed = Document::parse(source, &ParseOptions::default()).unwrap();
-    assert!(!parsed.is_normalized());
+    assert!(!unchanged_by_normalize(&parsed));
     assert_eq!(reads_back(parsed), "- - > a\n\n  b\n\n- q\n");
     // A heading of one line is written ATX, which is not continued, so nothing is written between
     // them, and one with a line ending setext after the line of `>`.
@@ -4644,7 +4670,7 @@ fn a_link_reference_definition_ending_a_block_in_a_tight_item_is_continued_like_
     }
     for source in ["- > [d]: u\n  >\n  p\n", "- - [d]: u\n\n  p\n"] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert_eq!(reads_back(document), source);
     }
 }
@@ -4730,7 +4756,7 @@ fn tables_definitions_and_setext_headings_that_need_a_blank_line_in_a_tight_item
                 tight_before_q(vec![Leaf(EventKind::Rule), left, Separator, right])
             };
             assert!(
-                !build_list(&block()).is_normalized(),
+                !unchanged_by_normalize(&build_list(&block())),
                 "{} {}",
                 before,
                 after
@@ -4793,7 +4819,7 @@ fn tables_definitions_and_setext_headings_that_need_a_blank_line_in_a_tight_item
                 Separator,
                 afters().swap_remove(right).0,
             ]));
-            assert!(document.is_normalized(), "{} {}", before, after);
+            assert!(unchanged_by_normalize(&document), "{} {}", before, after);
             assert!(tight_of_first_list(&document));
             assert_eq!(
                 reads_back_with(document, &gfm, &base_markdown::MarkdownOptions::default()),
@@ -4803,7 +4829,7 @@ fn tables_definitions_and_setext_headings_that_need_a_blank_line_in_a_tight_item
     }
     let source = "- a\n  - # h\n  b\n- c\n";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(reads_back(document), source);
 }
 
@@ -4827,7 +4853,7 @@ fn complete_html_that_would_continue_a_paragraph_lazily_makes_a_tight_list_loose
             let left = blocks_before().swap_remove(left).0;
             tight_before_q(vec![Leaf(EventKind::Rule), left, Separator, html()])
         };
-        assert!(!build_list(&block()).is_normalized(), "{}", before);
+        assert!(!unchanged_by_normalize(&build_list(&block())), "{}", before);
         let mut document = build_list(&block());
         document.normalize();
         assert!(!tight_of_first_list(&document), "{}", before);
@@ -4848,7 +4874,7 @@ fn complete_html_that_would_continue_a_paragraph_lazily_makes_a_tight_list_loose
         ),
     ] {
         let document = build_list(&tight_before_q(blocks));
-        assert!(document.is_normalized(), "{:?}", expected);
+        assert!(unchanged_by_normalize(&document), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
 }
@@ -4891,7 +4917,7 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
     // So does one after a block quote that ends in a list or footnote definition (#421).
     for (quote, before) in quotes_ending_in_paragraphs() {
         let document = build_list(&tight_before_q(vec![quote, Separator, Heading(vec![x()])]));
-        assert!(document.is_normalized(), "{}", before);
+        assert!(unchanged_by_normalize(&document), "{}", before);
         assert_eq!(
             reads_back(document),
             format!("- {}\n  >\n  x\n  y\n  =\n- q\n", before)
@@ -5024,7 +5050,7 @@ fn joining_paragraphs_and_loosening_lists_in_tight_items_is_linear() {
             let mut document = build_list(&tight(vec![(false, blocks)]));
             timed(|| {
                 document.normalize();
-                assert!(document.is_normalized());
+                assert!(unchanged_by_normalize(&document));
                 base_markdown::to_markdown(&document).unwrap();
             })
         },
@@ -5123,7 +5149,7 @@ fn code_block_values_get_the_line_endings_the_parser_stores() {
             let mut document = at_end;
             document.normalize();
             assert_eq!(code_block_value(&document, code), last, "{value:?} last");
-            assert!(document.is_normalized());
+            assert!(unchanged_by_normalize(&document));
         }
     }
     // The parser stores every line ending as LF, and NUL as U+FFFD, so a value with a CR or NUL is rejected rather than rewritten (#257).
@@ -5159,7 +5185,7 @@ fn code_blocks_that_end_a_parsed_document_keep_their_values() {
         let document = Document::parse(source, &parse).unwrap();
         let mut normalized = document.clone();
         normalized.normalize();
-        assert!(normalized.is_normalized());
+        assert!(unchanged_by_normalize(&normalized));
         for id in document.descendants(document.root()) {
             if let EventKind::CodeBlock { .. } = document.node(id).unwrap().kind {
                 assert_eq!(
@@ -5177,12 +5203,12 @@ fn code_blocks_that_end_a_parsed_document_keep_their_values() {
     let code = document.descendants(list).last().unwrap();
     let detached = document.append_child(root, code_block("b")).unwrap();
     document.detach(detached).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert_eq!(code_block_value(&document, code), "a");
     assert_eq!(code_block_value(&document, detached), "b\n");
     document.append_child(root, code_block("c")).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert_eq!(code_block_value(&document, code), "a\n");
 }
@@ -5224,7 +5250,7 @@ fn an_unclosed_fence_with_a_block_after_it_is_closed() {
         document
             .append_child(paragraph, EventKind::Text(Text::Literal("z")))
             .unwrap();
-        assert!(!document.is_normalized(), "{:?}", source);
+        assert!(!unchanged_by_normalize(&document), "{:?}", source);
         let mut normalized = document.clone();
         normalized.normalize();
         assert!(!unclosed(&normalized, code), "{:?}", source);
@@ -5245,7 +5271,7 @@ fn an_unclosed_fence_with_a_block_after_it_is_closed() {
     document.detach(children[2]).unwrap();
     document.normalize();
     assert!(!unclosed(&document, code));
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(reads_back(document), "-\n\n```\nx\n\n```\n");
     // Where the parser leaves one unclosed, nothing follows it in its container, and it stays so.
     for source in [
@@ -5255,7 +5281,7 @@ fn an_unclosed_fence_with_a_block_after_it_is_closed() {
         "```\n\n",
     ] {
         let document = Document::parse(source, &parse).unwrap();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         let code = document
             .descendants(document.root())
             .find(|&id| unclosed(&document, id))
@@ -5326,7 +5352,7 @@ fn removes_html_that_cannot_be_written() {
     document
         .append_child(first, EventKind::Text(Text::Literal(": /u")))
         .unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     assert_eq!(reads_back(document), "[r]\\: /u\n\n[r]: /u\n");
     // An HTML block is one HTML block construct, so one of only spaces, tabs and line endings, which would be written as blank lines, is rejected rather than removed (#257).
     for value in ["", "\n", " ", "\t", "\r\n", " \n\t\n", "x"] {
@@ -5366,7 +5392,7 @@ fn removes_html_that_cannot_be_written() {
     // from `<div>` before it: the tree is normalized, as normalizing converts nothing, but has no
     // spelling.
     let document = blocks();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(
         to_markdown(&document).unwrap_err().rule_id,
         "unwritable-node"
@@ -5382,7 +5408,7 @@ fn removes_html_that_cannot_be_written() {
         ]),
         build(vec![text("a"), html("<b>")]),
     ] {
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
     }
 }
 
@@ -5445,7 +5471,7 @@ fn removes_lists_without_items() {
         ),
     ] {
         let document = build_list(&block);
-        assert!(!document.is_normalized(), "{:?}", expected);
+        assert!(!unchanged_by_normalize(&document), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
     // The root of a detached subtree is never removed.
@@ -5462,7 +5488,7 @@ fn removes_lists_without_items() {
         .unwrap();
     document.detach(detached).unwrap();
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert!(document.node(detached).unwrap().first_child().is_none());
 }
 
@@ -5551,12 +5577,12 @@ fn removing_unwritable_html_and_lists_is_removing_them_by_hand() {
             assert_eq!(error.rule_id, "unwritable-node");
         }
         let mut expected = build_list(&without_unwritable(&blocks).unwrap());
-        let normal = document.is_normalized();
+        let normal = unchanged_by_normalize(&document);
         let before = describe(&document, document.root());
         document.normalize();
         expected.normalize();
         let once = describe(&document, document.root());
-        assert!(document.is_normalized(), "{}", before);
+        assert!(unchanged_by_normalize(&document), "{}", before);
         assert_eq!(normal, once == before, "{before}");
         assert_eq!(once, describe(&expected, expected.root()), "{before}");
         removed += usize::from(once != describe(&build_list(&blocks), document.root()));
@@ -5596,7 +5622,7 @@ fn removing_unwritable_html_and_lists_is_linear() {
         let mut document = build_blocks(events);
         let elapsed = timed(|| {
             document.normalize();
-            assert!(document.is_normalized());
+            assert!(unchanged_by_normalize(&document));
             to_markdown(&document).unwrap();
         });
         // The paragraphs left, with a separator between each two.
@@ -5656,7 +5682,7 @@ fn shapes_tables_as_the_parser_does() {
         &ParseOptions::gfm(),
     )
     .unwrap();
-    assert!(parsed.is_normalized());
+    assert!(unchanged_by_normalize(&parsed));
     for (alignments, table, expected) in [
         // Rows keep the cells they have, and one without a cell gets an empty one, which renders
         // as it did.
@@ -5733,7 +5759,7 @@ fn shapes_tables_as_the_parser_does() {
         ),
     ] {
         let document = shaped_table(alignments, table);
-        assert!(!document.is_normalized(), "{:?}", expected);
+        assert!(!unchanged_by_normalize(&document), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
     // A detached table is shaped too, and one without a row is left as it is.
@@ -5751,7 +5777,7 @@ fn shapes_tables_as_the_parser_does() {
         let table = document.children(document.root()).next().unwrap();
         document.detach(table).unwrap();
         document.normalize();
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         assert_eq!(describe(&document, table), expected);
     }
 }
@@ -5812,7 +5838,7 @@ fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
         ),
     ] {
         let document = loosened(source, &ParseOptions::default());
-        assert_eq!(document.is_normalized(), !tight, "{:?}", source);
+        assert_eq!(unchanged_by_normalize(&document), !tight, "{:?}", source);
         let mut normalized = document.clone();
         normalized.normalize();
         assert_eq!(tight_of_first_list(&normalized), tight, "{:?}", source);
@@ -5829,7 +5855,7 @@ fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
         ..ParseOptions::default()
     };
     let document = loosened("- [a]: /u\n  [^b]: #\n", &parse);
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     assert_eq!(
         reads_back_with(document, &parse, &options),
         "- [a]: /u\n\n  [^b]: #\n"
@@ -5866,7 +5892,7 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
         conditional: false,
     };
     let reads_back_as = |document: &Document<String>| {
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(document));
         let written = to_markdown(document).unwrap();
         let read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
         assert_eq!(rendered(&read), rendered(document), "{written:?}");
@@ -5882,7 +5908,7 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
         child_names(&document, root),
         ["List", "Sep", "Sep", "Paragraph", "Sep"]
     );
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert_eq!(
         child_names(&document, root),
@@ -5906,7 +5932,7 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
         rendered(&document),
         "<ul>\n<li>\n<pre><code>x\n</code></pre>\nb</li>\n</ul>"
     );
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert_eq!(
         child_names(&document, item),
@@ -5998,7 +6024,7 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
         )
         .unwrap();
     assert_eq!(rendered(&document), "<p>a</p>\n\n\n<p>b</p>");
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert_eq!(document.node(between).unwrap().kind, line());
     assert_eq!(reads_back_as(&document), "a\n\nb\n");
@@ -6020,7 +6046,7 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
         document.detach(last).unwrap();
     }
     document.append_child(root, line()).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     let last = document.children(root).last().unwrap();
     assert_eq!(
@@ -6096,9 +6122,9 @@ fn an_inline_document_is_normalized_as_a_paragraph_is() {
             document.append_child(root, kind.clone()).unwrap();
         }
         let kept = children.first() == Some(&EventKind::HardBreak);
-        assert_eq!(document.is_normalized(), kept, "{children:?}");
+        assert_eq!(unchanged_by_normalize(&document), kept, "{children:?}");
         document.normalize();
-        assert!(document.is_normalized(), "{:?}", children);
+        assert!(unchanged_by_normalize(&document), "{:?}", children);
         let output = to_markdown(&document).unwrap();
         assert_eq!(output, written, "{children:?}");
         let read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();
@@ -6121,7 +6147,7 @@ fn an_inline_document_is_normalized_as_a_paragraph_is() {
 fn normalizes_once<S: AsRef<str> + Clone>(mut document: Document<S>) -> String {
     document.normalize();
     assert!(
-        document.is_normalized(),
+        unchanged_by_normalize(&document),
         "{:?}",
         support::fixture::to_markdown(&document)
     );
@@ -6320,7 +6346,7 @@ fn a_soft_break_after_a_soft_break_joins_it() {
             .append_child(parent, EventKind::Text(Text::Literal("b")))
             .unwrap();
         assert_eq!(
-            document.is_normalized(),
+            unchanged_by_normalize(&document),
             !joins,
             "{:?}",
             (source, container)
@@ -6441,7 +6467,7 @@ fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
         &ParseOptions::gfm(),
     )
     .unwrap();
-    assert!(!parsed.is_normalized());
+    assert!(!unchanged_by_normalize(&parsed));
     let mut document = parsed.clone();
     document.normalize();
     assert_ne!(spreads(&document), spreads(&parsed));
@@ -6461,9 +6487,9 @@ fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
         .unwrap();
     document.detach(b).unwrap();
     assert!(spreads(&document)[0]);
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(spreads(&document), [false, false]);
     assert_eq!(
         support::fixture::to_markdown(&document).unwrap(),

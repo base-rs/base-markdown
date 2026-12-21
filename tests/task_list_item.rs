@@ -5,6 +5,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+
 use base_markdown::markdown::to_markdown;
 use base_markdown::stream::{self, EventKind, Tag};
 use base_markdown::{
@@ -18,6 +19,7 @@ use support::fixture::Position;
 use support::fixture::ReplaceChildren;
 use support::fixture::{Emphasis, List, ListItem, Node, Paragraph, Root, Text};
 use support::linear::{assert_linear, timed};
+use support::unchanged_by_normalize;
 
 #[test]
 fn task_list_item() -> Result<(), message::Message> {
@@ -653,7 +655,7 @@ fn a_marker_that_ends_the_paragraph_is_an_empty_task() {
         ("- [ ]\n\n  b", "- [ ]\n\n  b\n"),
     ] {
         let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         document.normalize();
         assert_eq!(to_markdown(&document).unwrap(), written, "{source:?}");
     }
@@ -776,7 +778,7 @@ fn an_empty_task_takes_the_paragraph_after_it_in_a_tight_item() {
         let mut document = empty_task_then(paragraphs, checked);
         let before = support::round_trip::html(&document);
         document.normalize();
-        assert!(document.is_normalized(), "{:?}", paragraphs);
+        assert!(unchanged_by_normalize(&document), "{:?}", paragraphs);
         if same_html {
             assert_eq!(
                 support::round_trip::html(&document),
@@ -949,7 +951,7 @@ fn normalizing_edited_tasks_never_panics() {
         let edited = format!("{:?}", support::fixture::canonical(&document));
         document.normalize();
         assert!(
-            document.is_normalized(),
+            unchanged_by_normalize(&document),
             "run {}, {:?} edited to {}",
             run,
             source,

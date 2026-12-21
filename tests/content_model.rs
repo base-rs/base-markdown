@@ -4,6 +4,7 @@
 // Each path that builds or edits a tree checks the one content model (#194).
 
 mod support;
+
 use base_markdown::stream::Target;
 use base_markdown::{
     render_events,
@@ -12,6 +13,7 @@ use base_markdown::{
 };
 use support::fixture::{to_markdown, to_markdown_node};
 use support::round_trip::assert_refused_and_rendered;
+use support::unchanged_by_normalize;
 
 fn empty() -> Document {
     Document::parse(String::new(), &ParseOptions::default()).unwrap()
@@ -237,7 +239,7 @@ fn a_task_item_without_a_first_paragraph_has_no_checkbox() {
     assert!(!html(&document).contains("checkbox"));
     let markdown = to_markdown(&document).unwrap();
     assert!(!markdown.contains('['), "{:?}", markdown);
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert!(document.descendants(document.root()).all(|id| !matches!(
         document.node(id).unwrap().kind,
@@ -527,7 +529,7 @@ fn frontmatter_values_have_the_form_the_parser_stores() {
         document
             .append_child(paragraph, EventKind::Text(Text::Literal("b")))
             .unwrap();
-        assert!(document.is_normalized(), "{:?}", body);
+        assert!(unchanged_by_normalize(&document), "{:?}", body);
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(markdown, written);
         let reparsed = Document::parse(markdown, &ParseOptions::default()).unwrap();

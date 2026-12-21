@@ -5,6 +5,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+
 use base_markdown::{
     message, to_html, to_html_with_options, Document, NodeSyntax, Options, ParseOptions,
 };
@@ -12,6 +13,7 @@ use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{Frontmatter, Node, Root};
+use support::unchanged_by_normalize;
 
 #[test]
 fn frontmatter() -> Result<(), message::Message> {
@@ -798,7 +800,7 @@ fn parsed_bodies_of_blank_lines_are_written_as_they_were() {
                         format!("{bom}{fence}\n{body}{close}\n# h\n").replace('\n', ending);
                     let mut document = parse_document(&source, &parse_options());
                     assert_eq!(document.frontmatter(), Some(body), "{:?}", source);
-                    assert!(document.is_normalized(), "{:?}", source);
+                    assert!(unchanged_by_normalize(&document), "{:?}", source);
                     assert_eq!(support::fixture::to_markdown(&document).unwrap(), expected);
                     document.normalize();
                     assert_eq!(support::fixture::to_markdown(&document).unwrap(), expected);
