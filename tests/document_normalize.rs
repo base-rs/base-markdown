@@ -1772,7 +1772,7 @@ fn removes_hard_breaks_at_the_end_of_a_block() {
         r#"paragraph("a" break " " break emphasis("b"))"#
     );
     // A line ending in text is not a break, so the breaks before it stay.
-    assert!(build(vec![text("a"), hard(), soft(), text("\n")]).is_normalized());
+    assert!(build(vec![text("a"), hard(), text("\n")]).is_normalized());
     // Breaks alone are trimmed away, and the paragraph left empty with them.
     assert_eq!(
         settled(build_blocks(concat([
@@ -6077,9 +6077,8 @@ fn an_inline_document_is_normalized_as_a_paragraph_is() {
         if written.is_empty() {
             assert_eq!(paragraph, None);
         } else {
-            // But for the line ending the parser keeps after a hard break (3.3).
             assert_eq!(
-                html.replace("<br />\n", "<br />"),
+                html,
                 format!("<p>{}</p>", rendered(&document)),
                 "{children:?}"
             );

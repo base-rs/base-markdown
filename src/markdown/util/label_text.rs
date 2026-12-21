@@ -455,8 +455,7 @@ enum Token {
 }
 
 /// The pieces of the children of `id`, in document order, or, with `unwrap`, of the text that
-/// `LineWrapping::Unwrap` writes them as. A soft break directly after a hard break is the line
-/// ending the parser keeps with it, and is left out.
+/// `LineWrapping::Unwrap` writes them as.
 fn tokens<S: AsRef<str>>(
     document: &Document<S>,
     id: NodeId,
@@ -465,7 +464,6 @@ fn tokens<S: AsRef<str>>(
 ) {
     let source = document.source();
     let mut text = String::new();
-    let mut after_hard_break = false;
     let mut open = Vec::new();
     let mut next = document.node(id).unwrap().first_child();
     loop {
@@ -475,12 +473,10 @@ fn tokens<S: AsRef<str>>(
                 break;
             };
             output.push(Token::End);
-            after_hard_break = false;
             next = document.node(parent).unwrap().next_sibling();
             continue;
         };
         let kind = &document.node(node).unwrap().kind;
-        let hard_break = matches!(kind, EventKind::HardBreak);
         match kind {
             // Unwrapped, as `LineWrapping::Unwrap` writes them: each text value on its own, and
             // each soft break as a space.
@@ -488,7 +484,6 @@ fn tokens<S: AsRef<str>>(
                 &crate::markdown::handle::unwrap_soft_line_breaks(value.resolve(source).unwrap()),
             ),
             EventKind::Text(value) => text.push_str(value.resolve(source).unwrap()),
-            EventKind::SoftBreak(_) if after_hard_break => {}
             EventKind::SoftBreak(_) => text.push(if unwrap { ' ' } else { '\n' }),
             _ => {
                 flush(&mut text, output);
@@ -496,14 +491,12 @@ fn tokens<S: AsRef<str>>(
                     Text::Value(Cow::Owned(String::from(value.resolve(source).unwrap())))
                 })));
                 if let EventKind::Start(_) = kind {
-                    after_hard_break = false;
                     open.push(node);
                     next = document.node(node).unwrap().first_child();
                     continue;
                 }
             }
         }
-        after_hard_break = hard_break;
         next = document.node(node).unwrap().next_sibling();
     }
 }

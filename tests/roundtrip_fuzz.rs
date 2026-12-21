@@ -425,7 +425,7 @@ impl Classifier {
             |pattern: &str| before.matches(pattern).count() != after.matches(pattern).count();
         let without_line_endings = |html: &str| html.replace("</p>\n<p>", "").replace('\n', "");
         if failure.kind == "tree" {
-            return "tree differs with the same HTML, such as a line ending after a hard break";
+            return "tree differs with the same HTML";
         }
         if failure.kind != "html" {
             return failure.kind;

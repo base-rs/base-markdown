@@ -868,10 +868,9 @@ impl<'a> State<'a> {
     }
 
     /// Record as having no spelling a hard break that ends the phrasing `children` of an inline
-    /// document, before at most the soft break that holds its line ending. The document is written
-    /// as a paragraph's content, and a paragraph ends in no hard break, so it would read back as
-    /// text `\`. Normalizing removes one at the end of a paragraph, but not yet at the end of an
-    /// inline document (#347). A soft break at its edges is written `&#xA;`, or a space under
+    /// document. The document is written as a paragraph's content, and a paragraph ends in no hard
+    /// break, so it would read back as text `\`; normalizing removes one there, as at the end of a
+    /// paragraph (#461). A soft break at its edges is written `&#xA;`, or a space under
     /// `LineWrapping::Unwrap`, which reads back as text that holds it, which contract 3.3 compares
     /// as the break, and a hard break that starts it reads back as it is.
     fn inline_document_end<S: AsRef<str>>(
@@ -879,22 +878,12 @@ impl<'a> State<'a> {
         document: &Document<S>,
         children: impl IntoIterator<Item = NodeId>,
     ) {
-        let (mut before, mut last) = (None, None);
-        for child in children {
-            before = last;
-            last = Some(child);
-        }
-        let kind = |id: NodeId| &document.node(id).unwrap().kind;
-        let Some(last) = last else {
-            return;
-        };
-        let end = if matches!(kind(last), EventKind::SoftBreak(_)) {
-            before
-        } else {
-            Some(last)
-        };
-        if let Some(end) = end.filter(|&end| matches!(kind(end), EventKind::HardBreak)) {
-            self.no_spelling_of(end);
+        if let Some(last) = children
+            .into_iter()
+            .last()
+            .filter(|&last| matches!(document.node(last).unwrap().kind, EventKind::HardBreak))
+        {
+            self.no_spelling_of(last);
         }
     }
 
@@ -1365,7 +1354,6 @@ impl<'a> State<'a> {
             Before::Literal(value) => *value,
             Before::Output(..) => "",
         };
-        let mut after_hard_break = false;
         for (position, &child) in children.iter().enumerate() {
             let index = start + position;
             let kind = &document.node(child).unwrap().kind;
@@ -1390,7 +1378,6 @@ impl<'a> State<'a> {
                         Piece::Attention { children, .. } if !empty => *children = range,
                         piece => *piece = Piece::Empty,
                     }
-                    after_hard_break = false;
                     continue;
                 }
                 // Code without a language starts and ends with a grave accent, and writing it
@@ -1406,7 +1393,6 @@ impl<'a> State<'a> {
                     && !value.resolve(document.source()).unwrap().is_empty() =>
                 {
                     self.inline_code(value.resolve(document.source()).unwrap(), None);
-                    after_hard_break = false;
                     continue;
                 }
                 (Piece::Other { language, .. }, _) => {
@@ -1419,19 +1405,12 @@ impl<'a> State<'a> {
                             language,
                             underscore,
                         };
-                        after_hard_break = false;
                         continue;
                     }
                     false
                 }
                 _ => true,
             };
-            // A soft break after a hard break is not written: the hard break ends the line.
-            if core::mem::replace(&mut after_hard_break, matches!(kind, EventKind::HardBreak))
-                && matches!(kind, EventKind::SoftBreak(_))
-            {
-                continue;
-            }
             let before = if self.output.len() == scope.output {
                 info.before.clone()
             } else {
@@ -2258,7 +2237,6 @@ impl<'a> State<'a> {
         let start = self.output.len();
         self.index_stack.push(0);
         let mut index = 0;
-        let mut after_hard_break = false;
         let mut pending = Edge {
             encode: edge.encode,
             tilde: edge.tilde,
@@ -2283,11 +2261,6 @@ impl<'a> State<'a> {
                 index += 1;
                 continue;
             }
-            if after_hard_break && matches!(kind, EventKind::SoftBreak(_)) {
-                after_hard_break = false;
-                continue;
-            }
-            after_hard_break = matches!(kind, EventKind::HardBreak);
             *self.index_stack.last_mut().unwrap() = index;
             let before = if self.output.len() == start {
                 match &info.before {

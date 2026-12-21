@@ -648,25 +648,33 @@ impl InlineParser {
                         at += 1 + usize::from(
                             bytes[start] == b'\r' && bytes.get(start + 1) == Some(&b'\n'),
                         );
-                        if matches!(self.nodes[self.last].kind, Kind::Text | Kind::EscapedText) {
-                            let node = &mut self.nodes[self.last];
+                        // A hard break holds the line ending after it: one of a backslash, which
+                        // ends where the line ending starts, takes it.
+                        let last = &mut self.nodes[self.last];
+                        let mut hard = matches!(last.kind, Kind::HardBreak) && last.end == start;
+                        if hard {
+                            last.end = at;
+                        } else if matches!(last.kind, Kind::Text | Kind::EscapedText) {
+                            let node = last;
                             let mut spaces = node.end;
                             while spaces > node.start && bytes[spaces - 1] == b' ' {
                                 spaces -= 1;
                             }
                             // Two spaces or more before the line ending make a hard break, as
                             // CommonMark says, whatever comes before them, a tab too (#401).
-                            let hard = node.end - spaces >= 2;
+                            hard = node.end - spaces >= 2;
                             while node.end > node.start
                                 && matches!(bytes[node.end - 1], b' ' | b'\t')
                             {
                                 node.end -= 1;
                             }
                             if hard {
-                                self.append(spaces, start, Kind::HardBreak);
+                                self.append(spaces, at, Kind::HardBreak);
                             }
                         }
-                        self.append(start, at, Kind::SoftBreak);
+                        if !hard {
+                            self.append(start, at, Kind::SoftBreak);
+                        }
                         // Paragraph padding belongs to the line prefix, except inside
                         // raw spans and HTML, which scan their complete range at once.
                         while at < range.end && matches!(bytes[at], b' ' | b'\t') {

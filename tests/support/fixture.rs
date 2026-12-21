@@ -805,7 +805,6 @@ pub fn canonical<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
     let mut output: Vec<String> = Vec::new();
     let text = |v: &EventText<'_>| v.resolve(source).unwrap().to_string();
     let mut pending = String::new();
-    let mut after_hard_break = false;
     // Whether the last events start a task item, and then its first paragraph.
     let mut after_task: Option<bool> = None;
     // The signature of the last node of the document so far, when it is a code block without a final line ending, with that line ending added. The serializer closes every fence, so a last block that the parser stores without one, from an unclosed fence or indented code at the end of the source, reads back with one.
@@ -820,23 +819,17 @@ pub fn canonical<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
         let task_paragraph = after_task == Some(true);
         match event.kind {
             EventKind::Separator { .. } => continue,
-            EventKind::SoftBreak(_) if after_hard_break => {
-                after_hard_break = false;
-                continue;
-            }
             EventKind::SoftBreak(_) if task_paragraph => {
                 after_task = None;
                 continue;
             }
             EventKind::Text(v) | EventKind::SoftBreak(v) => {
-                after_hard_break = false;
                 after_task = None;
                 pending.push_str(&text(&v));
                 continue;
             }
             _ => {}
         }
-        after_hard_break = matches!(event.kind, EventKind::HardBreak);
         after_task = match event.kind {
             EventKind::Start(Tag::Item {
                 checked: Some(_), ..
