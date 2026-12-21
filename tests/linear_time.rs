@@ -1318,6 +1318,124 @@ fn normalizing_a_nest_of_lists_that_change_is_linear() {
     }
 }
 
+/// A table at the bottom of a chain of `depth` containers, its chain passed up through each: in
+/// `Flip`, lists that alternate tight and loose, of one item each, every fourth with a paragraph
+/// before the next list, and a separator after the table; in `Mixed`, block quotes, items of loose
+/// ordered lists and footnote definitions in turn.
+fn table_chain(depth: usize, mixed: bool) -> Document {
+    let mut document = Document::parse(String::from("x\n"), &ParseOptions::gfm()).unwrap();
+    let mut at = document.root();
+    for level in 0..depth {
+        let kind = match (mixed, level % 3) {
+            (true, 0) => EventKind::Start(Tag::BlockQuote),
+            (true, 2) => EventKind::Start(Tag::FootnoteDefinition {
+                identifier: Text::Literal("n"),
+                label: None,
+            }),
+            (true, _) => EventKind::Start(Tag::List {
+                start: Some(3),
+                tight: false,
+            }),
+            (false, _) => EventKind::Start(Tag::List {
+                start: None,
+                tight: level % 2 == 0,
+            }),
+        };
+        let Ok(container) = document.append_child(at, kind) else {
+            continue;
+        };
+        at = container;
+        if matches!(
+            document.node(at).unwrap().kind,
+            EventKind::Start(Tag::List { .. })
+        ) {
+            let checked = mixed.then_some(true);
+            let spread = mixed || level % 3 == 0;
+            at = document
+                .append_child(at, EventKind::Start(Tag::Item { checked, spread }))
+                .unwrap();
+            if !mixed && level % 4 == 1 {
+                append_paragraph(&mut document, at);
+            }
+        }
+    }
+    append_table(&mut document, at);
+    if !mixed {
+        let separator = EventKind::Separator {
+            value: Text::Literal("\n"),
+            conditional: false,
+        };
+        document.append_child(at, separator).unwrap();
+    }
+    document
+}
+
+fn append_paragraph(document: &mut Document, at: NodeId) {
+    let paragraph = document
+        .append_child(at, EventKind::Start(Tag::Paragraph))
+        .unwrap();
+    let text = EventKind::Text(Text::Literal("a"));
+    document.append_child(paragraph, text).unwrap();
+}
+
+fn append_table(document: &mut Document, at: NodeId) {
+    let source = Document::parse(String::from("| t |\n| - |\n"), &ParseOptions::gfm()).unwrap();
+    let tables: Vec<_> = source.children(source.root()).collect();
+    let last = document.children(at).last();
+    let options = base_markdown::InsertOptions::default();
+    document
+        .insert_from(at, last, &source, tables, &options)
+        .unwrap();
+}
+
+/// Chains of containers that end in a table, as `table_chain` builds them, and a wide tight list
+/// whose items each hold a paragraph and a list of an empty item and one of a paragraph and a
+/// table, normalize in time linear in their size.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn normalizing_chains_and_wide_lists_ending_in_tables_is_linear() {
+    for mixed in [false, true] {
+        assert_linear(("table chain", mixed), 1 << 8, |depth| {
+            let document = table_chain(depth, mixed);
+            timed(|| {
+                black_box(document.clone()).normalize();
+            })
+        });
+    }
+    assert_linear("wide list", 1 << 8, |width| {
+        let mut document = Document::parse(String::from("x\n"), &ParseOptions::gfm()).unwrap();
+        let root = document.root();
+        let tight = true;
+        let list = EventKind::Start(Tag::List { start: None, tight });
+        let list = document.append_child(root, list).unwrap();
+        for index in 0..width {
+            let (checked, spread) = (None, false);
+            let item = EventKind::Start(Tag::Item { checked, spread });
+            let item = document.append_child(list, item).unwrap();
+            append_paragraph(&mut document, item);
+            let tight = index % 2 == 0;
+            let inner = EventKind::Start(Tag::List {
+                start: Some(4),
+                tight,
+            });
+            let inner = document.append_child(item, inner).unwrap();
+            let empty = EventKind::Start(Tag::Item { checked, spread });
+            let empty = document.append_child(inner, empty).unwrap();
+            document
+                .append_child(empty, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            let spread = true;
+            let full = EventKind::Start(Tag::Item { checked, spread });
+            let full = document.append_child(inner, full).unwrap();
+            append_paragraph(&mut document, full);
+            append_table(&mut document, full);
+        }
+        timed(|| {
+            black_box(document.clone()).normalize();
+        })
+    });
+}
+
 /// A nest of `depth` block quotes, each holding a paragraph and the next, and the quotes,
 /// outermost first.
 fn quote_nest(depth: usize) -> (Document, Vec<NodeId>) {
