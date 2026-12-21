@@ -132,3 +132,7 @@ Historical directories retain their original measurements, source identities, va
 - [Serializer scopes, frontmatter fence checks, and heading anchors](measurements/2026-10-25-scopes-frontmatter-and-anchors/readme.md).
 
 - [Markdown output against comrak and Inkmark, and the writer's attention budget](measurements/2026-12-19-markdown-output/readme.md).
+
+- [Performance history from 2026-10-25 to `main`, stage by stage and PR by PR](measurements/2026-12-20-performance-history/readme.md).
+
+- [Release 0.7.0 against 0.6.0 and Inkmark](measurements/2026-12-21-release-0.7/readme.md).
