@@ -1,0 +1,622 @@
+// Released under the MIT License.
+// Copyright, 2026, by Samuel Williams.
+
+//! Attention on a range of the visible text of a block (`design/semantic-api.md`), planned on a
+//! copy of the block, which the block takes only once the copy has a spelling.
+use super::{push_node, split_text, task_paragraph, text, unicode_whitespace, Document, Node};
+use super::{NodeId, Trailing};
+use crate::bindings::{Context, Lookup, Scratch};
+use crate::editor::Refusal;
+use crate::markdown::Options as MarkdownOptions;
+use crate::stream::{EventKind, Tag};
+use crate::{LinkForm, NodeSyntax};
+use alloc::vec::Vec;
+use core::ops::Range;
+
+// What a stretch of a block's visible text is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Piece {
+    // Text, which an end may split.
+    Text,
+    // A soft break, which attention leaves out at either edge, as it does whitespace.
+    SoftBreak,
+    // A hard break, which attention leaves out at its end, and keeps at its start.
+    HardBreak,
+    // A leaf with no end inside it: inline code, with or without a language, inline HTML, a
+    // footnote call, an image, or an autolink's text.
+    Atom { language: bool },
+    // A bracket of a full reference that nothing binds, which is syntax, outside any attention.
+    Syntax,
+    // A bracket of a shortcut or collapsed reference that nothing binds, whose label is its
+    // text, so that attention holds the reference whole or not at all.
+    Bracket,
+    // The label of a full reference that nothing binds, which is syntax, with no end inside it.
+    Label,
+}
+
+// A stretch of visible text, the characters `start..end`, of the node `id`.
+#[derive(Clone, Copy, Debug)]
+struct Unit {
+    id: NodeId,
+    start: usize,
+    end: usize,
+    piece: Piece,
+}
+
+// The visible text of a block: its stretches, in order, and, for each node from `base` on in the
+// arena, the characters it covers and whether attention can hold it whole.
+struct Map {
+    units: Vec<Unit>,
+    base: usize,
+    extents: Vec<(usize, usize, bool)>,
+    // The shortcut and collapsed references that nothing binds, which have no end inside them,
+    // with the characters each covers.
+    sealed: Vec<(NodeId, usize, usize)>,
+}
+
+impl Map {
+    fn length(&self) -> usize {
+        self.units.last().map_or(0, |unit| unit.end)
+    }
+
+    // The unit that `at` falls strictly inside, if any.
+    fn inside(&self, at: usize) -> Option<&Unit> {
+        self.units
+            .iter()
+            .find(|unit| unit.start < at && at < unit.end)
+    }
+
+    fn extent(&self, id: NodeId) -> (usize, usize, bool) {
+        self.extents[id.index() - self.base]
+    }
+
+    // The reference sealed whole that `at` falls strictly inside, if any.
+    fn sealed_around(&self, at: usize) -> Option<NodeId> {
+        let mut sealed = self.sealed.iter();
+        let found = sealed.find(|&&(_, start, end)| start < at && at < end);
+        found.map(|&(id, _, _)| id)
+    }
+}
+
+// The kinds of refusal, as the `rule_id` of their messages.
+pub(crate) const NO_PHRASING: &str = "no-phrasing";
+pub(crate) const EMPTY_RANGE: &str = "empty-range";
+pub(crate) const OUTSIDE_RANGE: &str = "outside-range";
+pub(crate) const NOTHING_VISIBLE: &str = "nothing-visible";
+pub(crate) const END_INSIDE: &str = "end-inside";
+pub(crate) const CODE_LANGUAGE: &str = "code-language";
+pub(crate) const NOT_READ: &str = "not-read";
+
+fn refuse(rule_id: &'static str, reason: &'static str, node: Option<NodeId>) -> Refusal {
+    Refusal {
+        message: crate::message::Message {
+            span: None,
+            reason: reason.into(),
+            rule_id,
+            source: "editor",
+        },
+        node,
+    }
+}
+
+fn characters(value: &str) -> usize {
+    value.chars().count()
+}
+
+impl<S: AsRef<str>> Document<S> {
+    // The visible text of the phrasing under `root`, whose references `lookup` binds, with the
+    // extents of its nodes from `base` on in the arena.
+    fn visible(&self, root: NodeId, lookup: &Lookup<'_>, base: usize) -> Map {
+        let source = self.source.as_ref();
+        let nodes = &self.nodes;
+        let cx = Context {
+            source,
+            nodes,
+            root: NodeId::new(0),
+        };
+        let mut scratch = Scratch::default();
+        let extents = alloc::vec![(0, 0, true); nodes.len().saturating_sub(base)];
+        let mut map = Map {
+            units: Vec::new(),
+            base,
+            extents,
+            sealed: Vec::new(),
+        };
+        let mut position = 0;
+        // The sealed references being walked, by where they are in `map.sealed`.
+        let mut sealing: Vec<usize> = Vec::new();
+        // The links around the node that render as links, in which a footnote call renders as
+        // its text.
+        let mut links = 0usize;
+        // The nodes to enter, and those to leave once their children are met, with where each
+        // started, in reverse.
+        let mut work: Vec<(NodeId, Option<usize>)> = Vec::new();
+        let push_children = |work: &mut Vec<(NodeId, Option<usize>)>, id: NodeId| {
+            let from = work.len();
+            let mut child = nodes[id.index()].first_child;
+            while let Some(next) = child {
+                work.push((next, None));
+                child = nodes[next.index()].next_sibling;
+            }
+            work[from..].reverse();
+        };
+        push_children(&mut work, root);
+        while let Some((id, entered)) = work.pop() {
+            let node = &nodes[id.index()];
+            let unit = |map: &mut Map, position: &mut usize, piece, length| {
+                map.units.push(Unit {
+                    id,
+                    start: *position,
+                    end: *position + length,
+                    piece,
+                });
+                *position += length;
+            };
+            if let Some(start) = entered {
+                // Leaving a container: the text after an unbound reference's children.
+                if let EventKind::Start(tag @ (Tag::Link(target) | Tag::Image(target))) = &node.kind
+                {
+                    match target.reference() {
+                        Some(reference)
+                            if lookup.definition_of(cx, &node.kind, &mut scratch).is_none() =>
+                        {
+                            let label = text(&reference.label, source);
+                            let image = matches!(tag, Tag::Image(_));
+                            let (_, close) =
+                                crate::bindings::unbound_text(reference.kind, label, image);
+                            if reference.kind == crate::ReferenceKind::Full {
+                                let label = characters(&close) - 3;
+                                unit(&mut map, &mut position, Piece::Syntax, 2);
+                                unit(&mut map, &mut position, Piece::Label, label);
+                                unit(&mut map, &mut position, Piece::Syntax, 1);
+                            } else {
+                                unit(&mut map, &mut position, Piece::Bracket, characters(&close));
+                                let at = sealing.pop().expect("a sealed reference was entered");
+                                map.sealed[at].2 = position;
+                            }
+                        }
+                        _ => links -= 1,
+                    }
+                }
+                if let Some(extent) = map.extents.get_mut(id.index().wrapping_sub(base)) {
+                    *extent = (start, position, extent.2);
+                }
+                continue;
+            }
+            let start = position;
+            // Whether attention can hold the node whole, rather than its children each.
+            let mut whole = true;
+            match &node.kind {
+                EventKind::Text(value) => {
+                    unit(
+                        &mut map,
+                        &mut position,
+                        Piece::Text,
+                        characters(text(value, source)),
+                    );
+                }
+                EventKind::SoftBreak(_) => unit(&mut map, &mut position, Piece::SoftBreak, 1),
+                EventKind::HardBreak => unit(&mut map, &mut position, Piece::HardBreak, 1),
+                EventKind::Code { value, language } => {
+                    let piece = Piece::Atom {
+                        language: language.is_some(),
+                    };
+                    unit(
+                        &mut map,
+                        &mut position,
+                        piece,
+                        characters(text(value, source)),
+                    );
+                }
+                EventKind::FootnoteReference { identifier, label } => {
+                    let bound = links == 0
+                        && lookup
+                            .footnote_definition(cx, text(identifier, source), &mut scratch)
+                            .is_some();
+                    let length = if bound {
+                        1
+                    } else {
+                        let label = text(label.as_ref().unwrap_or(identifier), source);
+                        characters(&crate::bindings::unbound_footnote_text(label))
+                    };
+                    let piece = Piece::Atom { language: false };
+                    unit(&mut map, &mut position, piece, length);
+                }
+                EventKind::Start(Tag::Link(target) | Tag::Image(target))
+                    if target.reference().is_some()
+                        && lookup.definition_of(cx, &node.kind, &mut scratch).is_none() =>
+                {
+                    // A full reference's brackets and label are syntax, outside any attention,
+                    // which holds its children. A shortcut or collapsed one's label is its text,
+                    // so attention that changed its children would change its label: attention
+                    // holds it whole, brackets and all, or not at all.
+                    let image = matches!(node.kind, EventKind::Start(Tag::Image(_)));
+                    let open = if image { 2 } else { 1 };
+                    let full = target
+                        .reference()
+                        .is_some_and(|reference| reference.kind == crate::ReferenceKind::Full);
+                    let piece = if full { Piece::Syntax } else { Piece::Bracket };
+                    unit(&mut map, &mut position, piece, open);
+                    whole = !full;
+                    if !full {
+                        sealing.push(map.sealed.len());
+                        map.sealed.push((id, start, start));
+                    }
+                    work.push((id, Some(start)));
+                    push_children(&mut work, id);
+                }
+                EventKind::Start(Tag::Image(_)) => {
+                    unit(&mut map, &mut position, Piece::Atom { language: false }, 1);
+                }
+                EventKind::Start(Tag::Link(_)) if self.autolink_form(id) => {
+                    let length =
+                        self.descendants(id)
+                            .skip(1)
+                            .map(|id| match &nodes[id.index()].kind {
+                                EventKind::Text(value) => characters(text(value, source)),
+                                _ => 0,
+                            });
+                    unit(
+                        &mut map,
+                        &mut position,
+                        Piece::Atom { language: false },
+                        length.sum(),
+                    );
+                }
+                EventKind::Start(Tag::Link(_)) => {
+                    // A link holds attention, rather than attention a link.
+                    links += 1;
+                    whole = false;
+                    work.push((id, Some(start)));
+                    push_children(&mut work, id);
+                }
+                EventKind::Start(_) => {
+                    work.push((id, Some(start)));
+                    push_children(&mut work, id);
+                }
+                // Inline HTML, and whatever else phrasing holds, as one character.
+                _ => unit(&mut map, &mut position, Piece::Atom { language: false }, 1),
+            }
+            if let Some(extent) = map.extents.get_mut(id.index().wrapping_sub(base)) {
+                *extent = (start, position, whole);
+            }
+        }
+        map
+    }
+
+    // Whether the link `id` is written as an autolink, in angle brackets or bare, whose text has
+    // no spelling cut in two.
+    fn autolink_form(&self, id: NodeId) -> bool {
+        let node = &self.nodes[id.index()];
+        let form = match self.syntax.get(&id) {
+            Some(stored) => stored.clone(),
+            None => crate::node_syntax::infer(self.source.as_ref(), node.span.clone(), &node.kind),
+        };
+        matches!(
+            form,
+            Some(NodeSyntax::Link {
+                form: LinkForm::Angle | LinkForm::Bare
+            })
+        )
+    }
+
+    // A copy of the subtree under `root`, detached, with each node's kind, span and syntax.
+    fn copy_detached(&mut self, root: NodeId) -> NodeId {
+        let copy = NodeId::new(self.nodes.len());
+        let node = &self.nodes[root.index()];
+        let (kind, span) = (node.kind.clone(), node.span.clone());
+        self.nodes.push(Node {
+            kind,
+            span,
+            parent: None,
+            first_child: None,
+            next_sibling: None,
+            previous: None,
+        });
+        let mut work = alloc::vec![(root, copy)];
+        while let Some((original, parent)) = work.pop() {
+            let mut last: Option<NodeId> = None;
+            let mut child = self.nodes[original.index()].first_child;
+            while let Some(id) = child {
+                let node = &self.nodes[id.index()];
+                let (kind, span) = (node.kind.clone(), node.span.clone());
+                child = node.next_sibling;
+                let new = push_node(&mut self.nodes, kind, parent);
+                self.nodes[new.index()].span = span;
+                match last {
+                    Some(last) => self.nodes[last.index()].next_sibling = Some(new),
+                    None => self.nodes[parent.index()].first_child = Some(new),
+                }
+                last = Some(new);
+                if let Some(syntax) = self.syntax.get(&id).cloned() {
+                    self.syntax.insert(new, syntax);
+                }
+                work.push((id, new));
+            }
+        }
+        copy
+    }
+
+    // Split the text that `at` falls strictly inside, if any, there.
+    fn split_at(&mut self, map: &Map, at: usize) {
+        let Some(unit) = map.inside(at).filter(|unit| unit.piece == Piece::Text) else {
+            return;
+        };
+        let source = self.source.as_ref();
+        let node = &mut self.nodes[unit.id.index()];
+        let EventKind::Text(value) = &mut node.kind else {
+            unreachable!("only text is split");
+        };
+        let resolved = text(value, source);
+        let byte = resolved
+            .char_indices()
+            .nth(at - unit.start)
+            .map_or(resolved.len(), |(byte, _)| byte);
+        let tail = split_text(value, byte);
+        let (parent, next) = (node.parent.expect("text has a parent"), node.next_sibling);
+        let new = push_node(&mut self.nodes, EventKind::Text(tail), parent);
+        self.nodes[new.index()].next_sibling = next;
+        self.nodes[unit.id.index()].next_sibling = Some(new);
+    }
+
+    // Wrap, under `root`, each maximal run of siblings that `range` covers whole, and that
+    // attention can hold whole, in attention of `kind`, one run for each parent. A bound shortcut
+    // or collapsed reference that this enters, to wrap some of its children, becomes a full
+    // reference of its label, which shows and binds the same, so that it has a spelling with its
+    // children changed. Each node is entered once, so this takes time linear in the block.
+    fn wrap(
+        &mut self,
+        root: NodeId,
+        map: &Map,
+        range: Range<usize>,
+        kind: &Tag<'static>,
+        lookup: &Lookup<'_>,
+    ) {
+        let mut parents = alloc::vec![root];
+        let mut run: Vec<NodeId> = Vec::new();
+        while let Some(parent) = parents.pop() {
+            // The child before the run, and before the current child.
+            let (mut before, mut previous) = (None, None);
+            let mut child = self.nodes[parent.index()].first_child;
+            while let Some(id) = child {
+                child = self.nodes[id.index()].next_sibling;
+                let (start, end, whole) = map.extent(id);
+                let outside = end <= range.start || start >= range.end;
+                if !outside && whole && range.start <= start && end <= range.end {
+                    if run.is_empty() {
+                        before = previous;
+                    }
+                    run.push(id);
+                } else {
+                    self.wrap_run(parent, before, &mut run, kind);
+                    if !outside && self.nodes[id.index()].first_child.is_some() {
+                        self.make_full(id, lookup);
+                        parents.push(id);
+                    }
+                }
+                previous = Some(id);
+            }
+            self.wrap_run(parent, before, &mut run, kind);
+        }
+    }
+
+    // Make `id` a full reference of its label where it is a bound shortcut or collapsed one.
+    fn make_full(&mut self, id: NodeId, lookup: &Lookup<'_>) {
+        let cx = Context {
+            source: self.source.as_ref(),
+            nodes: &self.nodes,
+            root: NodeId::new(0),
+        };
+        let kind = &self.nodes[id.index()].kind;
+        let shortcut = match kind {
+            EventKind::Start(Tag::Link(target) | Tag::Image(target)) => target
+                .reference()
+                .is_some_and(|reference| reference.kind != crate::ReferenceKind::Full),
+            _ => false,
+        };
+        if shortcut
+            && lookup
+                .definition_of(cx, kind, &mut Scratch::default())
+                .is_some()
+        {
+            let EventKind::Start(
+                Tag::Link(crate::stream::Target::Reference(reference))
+                | Tag::Image(crate::stream::Target::Reference(reference)),
+            ) = &mut self.nodes[id.index()].kind
+            else {
+                unreachable!("a shortcut is a reference");
+            };
+            reference.kind = crate::ReferenceKind::Full;
+        }
+    }
+
+    // Wrap `run`, the children of `parent` after `before`, in attention of `kind`, and clear it.
+    fn wrap_run(
+        &mut self,
+        parent: NodeId,
+        before: Option<NodeId>,
+        run: &mut Vec<NodeId>,
+        kind: &Tag<'static>,
+    ) {
+        let (Some(&first), Some(&last)) = (run.first(), run.last()) else {
+            return;
+        };
+        let wrapper = push_node(&mut self.nodes, EventKind::Start(kind.clone()), parent);
+        let nodes = &mut self.nodes;
+        nodes[wrapper.index()].next_sibling = nodes[last.index()].next_sibling.take();
+        nodes[wrapper.index()].first_child = Some(first);
+        match before {
+            Some(before) => nodes[before.index()].next_sibling = Some(wrapper),
+            None => nodes[parent.index()].first_child = Some(wrapper),
+        }
+        for id in run.drain(..) {
+            nodes[id.index()].parent = Some(wrapper);
+        }
+    }
+
+    // Link each node of the subtree under `root` to the one before it, or a first child to its
+    // parent's last child, as `relink` does for the arena.
+    fn relink_subtree(&mut self, root: NodeId) {
+        let mut work = alloc::vec![root];
+        while let Some(parent) = work.pop() {
+            let mut previous = None;
+            let mut child = self.nodes[parent.index()].first_child;
+            while let Some(id) = child {
+                self.nodes[id.index()].previous = previous;
+                previous = Some(id);
+                work.push(id);
+                child = self.nodes[id.index()].next_sibling;
+            }
+            if let Some(first) = self.nodes[parent.index()].first_child {
+                self.nodes[first.index()].previous = previous;
+            }
+        }
+    }
+
+    // Wrap the characters `range` of the visible text of `block` in attention of `kind`, whose
+    // references `lookup` binds, as `Editor::emphasize` states: plan on a copy of the block,
+    // merge it by normalizing its phrasing, write it under `options`, and only then give the
+    // block the copy's children, returning the block's old ones, now detached. A refusal leaves
+    // the document as it was, the arena too.
+    pub(crate) fn attend(
+        &mut self,
+        block: NodeId,
+        range: Range<usize>,
+        kind: &Tag<'static>,
+        lookup: Lookup<'_>,
+        options: &MarkdownOptions,
+    ) -> Result<Vec<NodeId>, Refusal> {
+        let holds = self.node(block).is_some_and(|node| {
+            matches!(
+                node.kind,
+                EventKind::Start(Tag::Paragraph | Tag::Heading(_) | Tag::TableCell)
+            )
+        });
+        if !holds {
+            let reason = "the block is not a paragraph, heading or table cell";
+            return Err(refuse(NO_PHRASING, reason, self.node(block).map(|_| block)));
+        }
+        let wrapper = EventKind::Start(kind.clone());
+        if wrapper
+            .validate(Some(self.source.as_ref()), Some(&self.options))
+            .is_err()
+        {
+            let reason = "the document's parse options read no attention of this kind";
+            return Err(refuse(NOT_READ, reason, None));
+        }
+        let map = self.visible(block, &lookup, usize::MAX);
+        if range.start >= range.end {
+            return Err(refuse(EMPTY_RANGE, "the range is empty", None));
+        }
+        if range.end > map.length() {
+            let reason = "the range ends after the block's visible text";
+            return Err(refuse(OUTSIDE_RANGE, reason, None));
+        }
+        for at in [range.start, range.end] {
+            let inside = map
+                .inside(at)
+                .filter(|unit| matches!(unit.piece, Piece::Atom { .. } | Piece::Label))
+                .map(|unit| unit.id);
+            if let Some(id) = inside.or_else(|| map.sealed_around(at)) {
+                let reason = "an end of the range falls inside a node with no spelling cut in two";
+                return Err(refuse(END_INSIDE, reason, Some(id)));
+            }
+        }
+        let Some(range) = self.trimmed(&map, range) else {
+            let reason = "the range holds only whitespace, breaks and syntax";
+            return Err(refuse(NOTHING_VISIBLE, reason, None));
+        };
+        if let Some(unit) = map.units.iter().find(|unit| {
+            unit.piece == Piece::Atom { language: true }
+                && range.start <= unit.start
+                && unit.end <= range.end
+        }) {
+            let reason =
+                "the range covers inline code with a language, which attention cannot hold";
+            return Err(refuse(CODE_LANGUAGE, reason, Some(unit.id)));
+        }
+        // Plan on a copy.
+        let base = self.nodes.len();
+        let copy = self.copy_detached(block);
+        let map = self.visible(copy, &lookup, base);
+        self.split_at(&map, range.end);
+        self.split_at(&map, range.start);
+        let map = self.visible(copy, &lookup, base);
+        self.wrap(copy, &map, range, kind, &lookup);
+        // Merge, as normalizing does.
+        self.remove_subtree(copy, &mut Vec::new());
+        let task = self.nodes[block.index()]
+            .parent
+            .and_then(|item| task_paragraph(&self.nodes, item))
+            .filter(|&paragraph| paragraph == block)
+            .map(|_| copy);
+        self.normalize_subtree(copy, task, Some(lookup.clone()), &mut Trailing::default());
+        self.relink_subtree(copy);
+        for node in &mut self.nodes[base..] {
+            if node.parent.is_none() {
+                node.previous = None;
+            }
+        }
+        // Check that it has a spelling in its place.
+        if let Err(message) = crate::markdown::write_node(self, copy, options, false, Some(lookup))
+        {
+            self.nodes.truncate(base);
+            self.syntax.split_off(&NodeId::new(base));
+            return Err(Refusal {
+                message,
+                node: None,
+            });
+        }
+        // Apply.
+        let old: Vec<NodeId> = self.children(block).collect();
+        for &id in &old {
+            let node = &mut self.nodes[id.index()];
+            (node.parent, node.next_sibling, node.previous) = (None, None, None);
+        }
+        let first = self.nodes[copy.index()].first_child.take();
+        self.nodes[block.index()].first_child = first;
+        let mut child = first;
+        while let Some(id) = child {
+            self.nodes[id.index()].parent = Some(block);
+            child = self.nodes[id.index()].next_sibling;
+        }
+        Ok(old)
+    }
+
+    // `range` without the whitespace and breaks at its edges, which attention leaves out, but
+    // for a hard break at its start, which attention keeps, nor the syntax there, or `None`
+    // where nothing else is left.
+    fn trimmed(&self, map: &Map, range: Range<usize>) -> Option<Range<usize>> {
+        let source = self.source.as_ref();
+        // The characters of the range, with whether each is one that attention holds at its
+        // start, and at its end.
+        let mut held = Vec::new();
+        for unit in &map.units {
+            if unit.end <= range.start || unit.start >= range.end {
+                continue;
+            }
+            let from = range.start.max(unit.start);
+            let to = range.end.min(unit.end);
+            match unit.piece {
+                Piece::Text => {
+                    let EventKind::Text(value) = &self.nodes[unit.id.index()].kind else {
+                        unreachable!("a text unit is text");
+                    };
+                    let characters = text(value, source).chars().skip(from - unit.start);
+                    for (offset, character) in characters.take(to - from).enumerate() {
+                        let solid = !unicode_whitespace(character);
+                        held.push((from + offset, solid, solid));
+                    }
+                }
+                Piece::SoftBreak | Piece::Syntax | Piece::Label => {}
+                // The reference holds attention whole, so its brackets are held as its text is.
+                Piece::Bracket => held.extend((from..to).map(|at| (at, true, true))),
+                Piece::HardBreak => held.push((from, true, false)),
+                Piece::Atom { .. } => held.extend((from..to).map(|at| (at, true, true))),
+            }
+        }
+        let start = held.iter().find(|(_, start, _)| *start)?.0;
+        let end = held.iter().rev().find(|(_, _, end)| *end)?.0 + 1;
+        (start < end).then_some(start..end)
+    }
+}

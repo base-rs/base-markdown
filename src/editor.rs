@@ -2,12 +2,41 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! Edits in Markdown's terms, made in an editing session (`design/semantic-api.md`).
+use crate::bindings::Table;
 use crate::document::{Document, InsertOptions, Inserted, NodeId};
 use crate::markdown::Options as MarkdownOptions;
+use crate::message::Message;
 use crate::node_syntax::NodeSyntax;
 use crate::resolution::{Bindings, Resolution};
 use crate::stream::{EventKind, StreamError, Tag};
 use alloc::{borrow::Cow, string::String, vec::Vec};
+use core::convert::TryFrom;
+use core::ops::Range;
+
+/// Why a semantic operation of an [`Editor`] changed nothing: a reason, in the form of the
+/// writer's messages, and the node in the way, where there is one.
+///
+/// The message's `source` is `editor`, and its `rule_id` the kind of refusal: `no-phrasing`,
+/// where the block is not a paragraph, heading or table cell; `empty-range`; `outside-range`,
+/// where the range ends after the block's visible text; `nothing-visible`, where it holds only
+/// whitespace, breaks and the brackets of references that nothing binds, which attention leaves
+/// out; `end-inside`, where an end falls inside inline code, an autolink's text, an image,
+/// inline HTML, a footnote call or a full reference's label, none of which has a spelling cut in
+/// two; and `code-language`, where the range covers inline code with a language. Where the
+/// block would have no spelling, it is the writer's own message, `unwritable-node`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// Why.
+    pub message: Message,
+    /// The node in the way, where there is one.
+    pub node: Option<NodeId>,
+}
+
+impl core::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        self.message.fmt(f)
+    }
+}
 
 /// An editing session over a document, which [`Document::edit`] starts: it holds the document's
 /// only mutable borrow, the [`MarkdownOptions`] that its edits are for, and the bindings of a
@@ -28,6 +57,9 @@ pub struct Editor<'d, S = String> {
     bindings: Bindings,
     // Whether `bindings` are to be rebuilt before they are read, as they are before the first.
     stale: bool,
+    // The tree in `bindings` with no definitions, if one has been added, in which an operation
+    // files what it detaches.
+    empty: Option<u32>,
 }
 
 impl<S: AsRef<str>> Document<S> {
@@ -59,9 +91,10 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// let mut document = Document::parse("a\n", &ParseOptions::default()).unwrap();
     /// let root = document.root();
+    /// let block = document.children(root).next().unwrap();
     /// let mut editor = document.edit(MarkdownOptions::default());
     /// document.append_child(root, EventKind::Start(Tag::Paragraph)).unwrap();
-    /// editor.resolution();
+    /// editor.emphasize(block, 0..1).unwrap();
     /// ```
     ///
     /// nor rendered:
@@ -70,10 +103,11 @@ impl<S: AsRef<str>> Document<S> {
     /// use base_markdown::{CompileOptions, Document, MarkdownOptions, ParseOptions};
     ///
     /// let mut document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+    /// let block = document.children(document.root()).next().unwrap();
     /// let mut editor = document.edit(MarkdownOptions::default());
     /// let mut html = String::new();
     /// document.render_html(&CompileOptions::default(), &mut html).unwrap();
-    /// editor.resolution();
+    /// editor.emphasize(block, 0..1).unwrap();
     /// ```
     pub fn edit(&mut self, options: MarkdownOptions) -> Editor<'_, S> {
         Editor {
@@ -81,6 +115,7 @@ impl<S: AsRef<str>> Document<S> {
             options,
             bindings: Bindings::default(),
             stale: true,
+            empty: None,
         }
     }
 }
@@ -107,11 +142,134 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// A resolution of the document over the session's bindings, rebuilt first if an edit has
     /// marked them, which gives what [`Document::resolve`] would.
     pub fn resolution(&mut self) -> Resolution<'_, S> {
+        self.refresh();
+        Resolution::with(self.document, Cow::Borrowed(&self.bindings))
+    }
+
+    // Rebuild the bindings if an edit marked them.
+    fn refresh(&mut self) {
         if self.stale {
             self.bindings = Bindings::new(self.document);
             self.stale = false;
+            self.empty = None;
         }
-        Resolution::with(self.document, Cow::Borrowed(&self.bindings))
+    }
+
+    /// Emphasize the characters `range` of the visible text of `block`, a paragraph, heading or
+    /// table cell, so that they render inside `<em>`, or refuse, changing nothing.
+    ///
+    /// A range is in characters, Unicode scalar values, of the block's visible text, what it
+    /// renders as characters, in document order: each character of text and of inline code's
+    /// value counts as one, and so does a soft or hard break. A task item's checkbox is the
+    /// item's, not visible text of its paragraph. A reference that nothing binds, in the
+    /// session's bindings, renders as its text, so its brackets count, `[` or `![` before its
+    /// children and what follows them, with a full reference's label. A full reference's brackets
+    /// and label are syntax, which stays outside the emphasis, so a range across one is split
+    /// there, as at a link's edge. A shortcut or collapsed reference's label is its text, so
+    /// emphasis holds it whole or not at all: a range that covers it, brackets included, wraps it
+    /// whole, as `Use the [x] flag.` emphasized becomes `*Use the [x] flag.*`, and a range with an
+    /// end inside it is refused. A bound reference, or a link with a destination of its own,
+    /// shows only its children. An
+    /// image, bound or with a destination of its own, and inline HTML count as one character
+    /// each, as an editor counts an embedded object. A footnote call that nothing binds, or one
+    /// inside a link, which renders as its text, counts as that text, `[^x]`; a bound one
+    /// elsewhere, which renders a number, counts as one character, which is an open proposal
+    /// (`design/semantic-api.md`). An end inside a grapheme cluster is accepted.
+    ///
+    /// Emphasis is a style of characters, and the tree decides how many nodes it takes: a link
+    /// holds emphasis rather than emphasis a link, so `a [b c](u) d` with `b c d` emphasized
+    /// becomes `a [*b c*](u) *d*`. It merges rather than nests, by the rules that
+    /// [`Document::normalize`] has for phrasing, which run on the block, so emphasizing `b` of
+    /// `*a*b*c*` gives `*abc*`, and whitespace at the edges of each span is left outside it. A
+    /// normalized block changes only inside the range. A block that is not normalized has its
+    /// phrasing normalized too, which changes its form, not which characters outside the range
+    /// have attention, but for whitespace and breaks that move out of attention's edges: adjacent
+    /// attention of a kind merges, so `*a*_b_ x` with `x` emphasized gives `*ab* *x*`, and
+    /// attention nested in attention of its kind is unwrapped; and what no Markdown reads back
+    /// as is removed, empty nodes and breaks at the block's edges.
+    /// Inline code that the range covers whole is emphasized as a unit, but for code with a
+    /// language. The block that this changes is written under the session's options before the
+    /// document changes, so it has a spelling there, and the attached tree of a normalized
+    /// document stays normalized; the block's old children, which it detaches, stay as they
+    /// were.
+    /// The block's children are new nodes; its old ones are detached. Emphasis changes no
+    /// binding, so the session's bindings stay valid.
+    ///
+    /// ```
+    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    ///
+    /// let mut document = Document::parse("a [b c](u) d\n", &ParseOptions::default()).unwrap();
+    /// let block = document.children(document.root()).next().unwrap();
+    /// let mut editor = document.edit(MarkdownOptions::default());
+    /// editor.emphasize(block, 2..7).unwrap();
+    /// let refusal = editor.emphasize(block, 0..0).unwrap_err();
+    /// assert_eq!(refusal.message.rule_id, "empty-range");
+    /// drop(editor);
+    /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "a [*b c*](u) *d*\n");
+    /// ```
+    ///
+    /// # Errors
+    /// A [`Refusal`] of a kind it lists, each changing nothing.
+    pub fn emphasize(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
+        self.attend(block, range, &Tag::Emphasis)
+    }
+
+    /// Make the characters `range` of the visible text of `block` strong, as
+    /// [`Editor::emphasize`] emphasizes them.
+    ///
+    /// # Errors
+    /// As [`Editor::emphasize`].
+    pub fn strong(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
+        self.attend(block, range, &Tag::Strong)
+    }
+
+    /// Strike the characters `range` of the visible text of `block` through, as
+    /// [`Editor::emphasize`] emphasizes them.
+    ///
+    /// # Errors
+    /// As [`Editor::emphasize`].
+    pub fn strike(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
+        self.attend(block, range, &Tag::Delete)
+    }
+
+    // Wrap the range in attention of `kind`, and keep the bindings: the block's subtree in the
+    // tree that holds it, and what the operation detached, its old children and what merging
+    // left over, in a tree with no definitions, as phrasing holds none.
+    fn attend(
+        &mut self,
+        block: NodeId,
+        range: Range<usize>,
+        kind: &Tag<'static>,
+    ) -> Result<(), Refusal> {
+        self.refresh();
+        let lookup = match self.document.node(block) {
+            Some(_) => self.bindings.lookup(block),
+            None => crate::bindings::Lookup::Owned(alloc::boxed::Box::default()),
+        };
+        let old = self
+            .document
+            .attend(block, range, kind, lookup, &self.options)?;
+        let empty = if let Some(empty) = self.empty {
+            empty
+        } else {
+            let empty = u32::try_from(self.bindings.tables.len())
+                .expect("an arena holds fewer trees than u32::MAX");
+            self.bindings.tables.push(Table::default());
+            self.empty = Some(empty);
+            empty
+        };
+        let trees = &mut self.bindings.trees;
+        trees.resize(self.document.nodes().len(), empty);
+        for &child in &old {
+            for id in self.document.descendants(child) {
+                trees[id.index()] = empty;
+            }
+        }
+        let tree = trees[block.index()];
+        for id in self.document.descendants(block) {
+            trees[id.index()] = tree;
+        }
+        Ok(())
     }
 
     // Keep the bindings after an edit that changed none: file each node it added in the tree
