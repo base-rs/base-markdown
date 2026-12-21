@@ -1271,6 +1271,53 @@ fn html_continued_over_blank_lines_is_linear() {
     );
 }
 
+/// Normalizing settles each list once, on leaving it, so a nest of lists takes time linear in its
+/// depth: one of loose lists of one item each, which each read back tight, around a table, whose
+/// separator their chain of last blocks passes up to the top of the nest to settle, and one of
+/// tight lists whose items each hold a list and a paragraph after it, which each make their list
+/// loose, as the paragraph would otherwise continue the list's last one.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn normalizing_a_nest_of_lists_that_change_is_linear() {
+    let source = parse("|a|\n|-|\n");
+    let table = source.node(source.root()).unwrap().first_child().unwrap();
+    for loosen in [false, true] {
+        assert_linear(("nest of lists", loosen), 1 << 8, |depth| {
+            let mut document = parse(&("- ".repeat(depth) + "a\n"));
+            let nodes: Vec<_> = document.descendants(document.root()).collect();
+            for id in nodes {
+                match document.node(id).unwrap().kind {
+                    EventKind::Start(Tag::List { start, .. }) if !loosen => {
+                        let tight = false;
+                        let kind = EventKind::Start(Tag::List { start, tight });
+                        document.set_kind(id, kind).unwrap();
+                    }
+                    EventKind::Start(Tag::Item { .. }) if loosen => {
+                        let paragraph = document
+                            .append_child(id, EventKind::Start(Tag::Paragraph))
+                            .unwrap();
+                        let text = EventKind::Text(Text::Literal("b"));
+                        document.append_child(paragraph, text).unwrap();
+                    }
+                    EventKind::Start(Tag::Paragraph) if !loosen => {
+                        let item = document.node(id).unwrap().parent().unwrap();
+                        let options = base_markdown::InsertOptions::default();
+                        document
+                            .insert_from(item, None, &source, [table], &options)
+                            .unwrap();
+                        document.detach(id).unwrap();
+                    }
+                    _ => {}
+                }
+            }
+            timed(|| {
+                document.normalize();
+                black_box(&document);
+            })
+        });
+    }
+}
+
 /// A nest of `depth` block quotes, each holding a paragraph and the next, and the quotes,
 /// outermost first.
 fn quote_nest(depth: usize) -> (Document, Vec<NodeId>) {

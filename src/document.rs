@@ -2827,11 +2827,16 @@ fn unclosed_html_end(nodes: &[Node], id: NodeId, source: &str) -> Option<String>
     crate::block_parser::html_block_end(value.resolve(source).expect("document text is validated"))
 }
 
-// Add a final line ending to the value of a code block that cannot be written without one, as `unwritten_block_value` says.
-fn write_block_value(kind: &mut EventKind<'static>, source: &str, last: bool) {
-    let EventKind::CodeBlock { value, .. } = kind else {
-        return;
+// Close the code block `node` if it is a fence that `unclosed_before_sibling` finds, as the writer writes it, and add a final line ending to its value if it cannot be written without one, as `unwritten_block_value` says, given whether it is the last node of the document.
+fn settle_code(node: &mut Node, source: &str, last: bool) {
+    let followed = node.next_sibling.is_some();
+    let EventKind::CodeBlock {
+        value, unclosed, ..
+    } = &mut node.kind
+    else {
+        unreachable!("only code blocks are settled");
     };
+    *unclosed &= !followed;
     let resolved = value.resolve(source).expect("document text is validated");
     if !unwritten_block_value(resolved, last) {
         return;
@@ -2850,14 +2855,6 @@ fn write_block_value(kind: &mut EventKind<'static>, source: &str, last: bool) {
 // line ending more than the writer's closed fence reads back with (#478).
 fn unclosed_before_sibling(node: &Node) -> bool {
     matches!(node.kind, EventKind::CodeBlock { unclosed: true, .. }) && node.next_sibling.is_some()
-}
-
-// Close a fence that `unclosed_before_sibling` finds, as the writer writes it.
-fn close_code(node: &mut Node) {
-    let followed = node.next_sibling.is_some();
-    if let EventKind::CodeBlock { unclosed, .. } = &mut node.kind {
-        *unclosed &= !followed;
-    }
 }
 
 // How `normalize_label` changes a label.
@@ -2967,8 +2964,24 @@ fn label_normalized(kind: &EventKind<'_>, source: &str, one_line: bool) -> bool 
 struct Scratch {
     trailing: Trailing,
     blocks: Vec<NodeId>,
-    // The lists made tight or loose.
+    // The lists made tight on entering them, until they are left (`enter_block`).
     lists: Vec<NodeId>,
+    // The chains of the blocks left whose parents are not yet left (`settle_chains`).
+    chains: Vec<Chain>,
+    // The code blocks met, whose values wait for the end of the walk.
+    codes: Vec<NodeId>,
+    unsettled: Vec<(NodeId, bool)>,
+}
+
+// A table that ends `owner`, or is it, through the last blocks of the items, lists and footnote
+// definitions between them (`settle_chains`).
+struct Chain {
+    owner: NodeId,
+    table: NodeId,
+    // How many separators were after the table before its places were settled.
+    after: usize,
+    // Whether a list in the chain was made tight or loose.
+    changed: bool,
 }
 
 // Scratch storage for moving whitespace out of the ends of nested attention, reused across child lists so normalizing allocates it once.
@@ -3293,57 +3306,150 @@ impl<S: AsRef<str>> Document<S> {
         self.unbind_and_unwrap_links(root);
         self.remove_subtree(root, &mut scratch.blocks);
         self.normalize_subtree(root, &mut scratch.trailing);
-        self.remove_empty_paragraphs(root, &mut scratch.blocks, &mut scratch.lists);
-        self.join_tight_items(root, &mut scratch.lists);
-        self.settle_list_tables(root, &mut scratch.lists);
-        self.settle_places(root, &mut scratch.blocks);
+        self.settle_blocks(root, scratch);
     }
 
-    // Give each place between and around the blocks of each container under `root` what the
-    // parser puts there (`place`): the first of the separators already there are kept, the
-    // others removed, and a new one added where one is missing between two blocks that the
-    // parser parts, and each kept separator of another form than the parser gives there takes
-    // the form it gives. Only a shape that an edit gives, which the parser never does, changes.
-    // Each list's items first get the spread that the canonical write gives them, which they read
-    // back with (contract 3.3), as the separators after an item's tables depend on it
-    // (`table_line_after`): a blank line between two of an item's blocks as written, or taken in
-    // by an HTML block that ends one before the last (`Spreads`). The walk reaches a list before
-    // its items and the lists in them. Then each code block's value gets the final line ending
-    // it needs where it is, unless it is the last node of the attached document
-    // (`write_block_value`), and a fence the parser left unclosed with a sibling after it is
-    // closed (`close_code`). `kept` is scratch storage.
-    fn settle_places(&mut self, root: NodeId, kept: &mut Vec<NodeId>) {
+    // Settle the blocks of the tree under `root` in one walk over them, each rule running where
+    // what it reads is final: on entering a block, the rules that change its children from the
+    // top down (`enter_block`), and on leaving it, those that read its subtree (`leave_block`).
+    // Then every block's siblings are final, so each code block gets the final line ending it
+    // needs where it is, unless it is the last node of the attached document, and a fence the
+    // parser left unclosed with a sibling after it is closed (`settle_code`).
+    fn settle_blocks(&mut self, root: NodeId, scratch: &mut Scratch) {
         let attached = root == self.root();
         let options = crate::MarkdownOptions::default();
         let spreads = Spreads::new(&options, &self.options);
-        let mut unsettled = Vec::new();
-        let mut current = Some(root);
-        while let Some(id) = current {
-            let at_root = attached && id == root;
-            spreads.unsettled(self, id, false, &mut unsettled);
-            for (item, written) in unsettled.drain(..) {
-                let EventKind::Start(Tag::Item { spread, .. }) = &mut self.nodes[item.index()].kind
-                else {
-                    unreachable!("only items are unsettled");
-                };
-                *spread = written;
+        let mut id = root;
+        'walk: loop {
+            self.enter_block(id, scratch);
+            let node = &self.nodes[id.index()];
+            if let Some(child) = node
+                .first_child
+                .filter(|_| crate::bindings::holds_blocks(&node.kind))
+            {
+                id = child;
+                continue;
             }
-            if !separators_settled(&self.nodes, self.source.as_ref(), id, at_root) {
-                self.settle_place_children(id, at_root, kept);
+            loop {
+                self.leave_block(id, attached && id == root, &spreads, scratch);
+                if id == root {
+                    break 'walk;
+                }
+                let node = &self.nodes[id.index()];
+                match node.next_sibling {
+                    Some(next) => {
+                        id = next;
+                        continue 'walk;
+                    }
+                    None => id = node.parent.expect("a block below the root has a parent"),
+                }
             }
-            current = crate::bindings::next_block(&self.nodes, root, id);
-            // Its siblings are settled, as its parent's places were, and only a block holds a
-            // code value.
-            let last = attached && current.is_none();
-            let source = self.source.as_ref();
-            let node = &mut self.nodes[id.index()];
-            write_block_value(&mut node.kind, source, last);
-            close_code(node);
+        }
+        // A chain the root starts has no list in it.
+        scratch.chains.clear();
+        let source = self.source.as_ref();
+        for id in scratch.codes.drain(..) {
+            let last = attached && crate::bindings::next_block(&self.nodes, root, id).is_none();
+            settle_code(&mut self.nodes[id.index()], source, last);
         }
     }
 
-    // Settle the separators in the child list of `parent`, as `settle_places` does.
+    // On entering `id`, remove each of its children that is a paragraph without children, which is left once its phrasing is removed or its breaks are, as removing one empties nothing else, and first make it tight if it is a loose list that reads back tight once they are gone, pushing it to `lists` for its leave. In an item of a tight list, then remove the leading empty items of each list after a paragraph, and renumber such an ordered list, from the top down, as these read the tightness of the item's list before it is loosened or joined on leaving it, and removing items can empty the lists below them. Once its children are removed, which nothing after this changes, close each of its HTML blocks that a block follows (`close_html_blocks`), and if it is a task item whose first block, other than separators, is not a paragraph, so that its checkbox cannot be written, make it an ordinary item, as nothing after this changes its first block.
+    fn enter_block(&mut self, id: NodeId, scratch: &mut Scratch) {
+        let node = &self.nodes[id.index()];
+        if reads_back_tight(&self.nodes, node, self.source.as_ref(), &self.options) {
+            self.set_tight(id, true);
+            scratch.lists.push(id);
+        }
+        let node = &self.nodes[id.index()];
+        if crate::bindings::holds_blocks(&node.kind) && node.first_child.is_some() {
+            self.remove_empty_children(id, &mut scratch.blocks, empty_paragraph);
+            if tight_item(&self.nodes, &self.nodes[id.index()]) {
+                self.settle_lists_after_paragraphs(id, &mut scratch.blocks);
+            }
+            self.close_html_blocks(id);
+        }
+        if matches!(
+            self.nodes[id.index()].kind,
+            EventKind::Start(Tag::Item {
+                checked: Some(_),
+                ..
+            })
+        ) && task_paragraph(&self.nodes, id).is_none()
+        {
+            clear_task(&mut self.nodes, id);
+        }
+    }
+
+    // On leaving `id`, whose subtree is final but for the separators after the tables that end
+    // its blocks, which containers above settle (`settle_chains`): a tight list is made loose, or
+    // its items' paragraphs in a row are joined (`join_tight_items`); then its items get the
+    // spread that the canonical write gives them, which they read back with (contract 3.3): a
+    // blank line between two of an item's blocks as written, or taken in by an HTML block that
+    // ends one before the last (`Spreads`); and its items' places are settled, as its tightness,
+    // which they read, is now final. Then any block settles its children's chains, and its own
+    // places, but an item of a list, which its list settles.
+    fn leave_block(
+        &mut self,
+        id: NodeId,
+        at_root: bool,
+        spreads: &Spreads<'_>,
+        scratch: &mut Scratch,
+    ) {
+        let node = &self.nodes[id.index()];
+        let mut changed = false;
+        match node.kind {
+            EventKind::CodeBlock { .. } => scratch.codes.push(id),
+            EventKind::Start(Tag::Table { .. }) => scratch.chains.push(Chain {
+                owner: id,
+                table: id,
+                after: core::iter::successors(node.next_sibling, |id| {
+                    self.nodes[id.index()].next_sibling
+                })
+                .take_while(|&id| separator(&self.nodes, Some(id)))
+                .count(),
+                changed: false,
+            }),
+            EventKind::Start(Tag::List { tight, .. }) => {
+                changed = scratch.lists.last() == Some(&id);
+                if changed {
+                    scratch.lists.pop();
+                }
+                changed |= tight && self.join_tight_items(id);
+                spreads.unsettled(self, id, false, &mut scratch.unsettled);
+                for (item, written) in scratch.unsettled.drain(..) {
+                    let EventKind::Start(Tag::Item { spread, .. }) =
+                        &mut self.nodes[item.index()].kind
+                    else {
+                        unreachable!("only items are unsettled");
+                    };
+                    *spread = written;
+                }
+                let mut item = self.nodes[id.index()].first_child;
+                while let Some(item_id) = item {
+                    self.settle_place_children(item_id, false, &mut scratch.blocks);
+                    item = self.nodes[item_id.index()].next_sibling;
+                }
+            }
+            _ => {}
+        }
+        self.settle_chains(id, changed, &mut scratch.chains);
+        let node = &self.nodes[id.index()];
+        if node.parent.is_none() || !matches!(node.kind, EventKind::Start(Tag::Item { .. })) {
+            self.settle_place_children(id, at_root, &mut scratch.blocks);
+        }
+    }
+
+    // Give each place between and around the blocks of `parent`, which is the attached root when
+    // `at_root`, what the parser puts there (`place`): the first of the separators already there
+    // are kept, the others removed, and a new one added where one is missing between two blocks
+    // that the parser parts, and each kept separator of another form than the parser gives there
+    // takes the form it gives. Only a shape that an edit gives, which the parser never does,
+    // changes. `kept` is scratch storage.
     fn settle_place_children(&mut self, parent: NodeId, at_root: bool, kept: &mut Vec<NodeId>) {
+        if separators_settled(&self.nodes, self.source.as_ref(), parent, at_root) {
+            return;
+        }
         kept.clear();
         let root = at_root.then(|| frontmatter(&self.nodes, parent));
         // The block before the current place, and where its separators start in `kept`.
@@ -3623,54 +3729,6 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Remove each paragraph without children, which is left once its phrasing is removed or its breaks are, from the top down, as removing one empties nothing else. A loose list that reads back tight once they are gone is made tight first. Once a node's children are removed, which no later node of the walk changes, as each changes only its own children and theirs, close each of its HTML blocks that a block follows (`close_html_blocks`), and if it is a task item, settle its task (`settle_task`), as nothing after this changes whether its first block is a paragraph. `kept` is scratch storage for the children kept so far in a list.
-    fn remove_empty_paragraphs(
-        &mut self,
-        root: NodeId,
-        kept: &mut Vec<NodeId>,
-        lists: &mut Vec<NodeId>,
-    ) {
-        let mut current = Some(root);
-        while let Some(id) = current {
-            if reads_back_tight(
-                &self.nodes,
-                &self.nodes[id.index()],
-                self.source.as_ref(),
-                &self.options,
-            ) {
-                self.set_tight(id, true, lists);
-            }
-            if self.nodes[id.index()].first_child.is_some() {
-                self.remove_empty_children(id, kept, empty_paragraph);
-                if empty_item_after_paragraph(&self.nodes, &self.nodes[id.index()]) {
-                    self.remove_empty_items_after_paragraphs(id, kept);
-                }
-                if misnumbered_after_paragraph(&self.nodes, &self.nodes[id.index()]) {
-                    self.renumber_lists_after_paragraphs(id);
-                }
-                self.close_html_blocks(id);
-            }
-            self.settle_task(id);
-            current = next_descendant(&self.nodes, root, id);
-        }
-    }
-
-    // Make `item`, if it is a task item whose checkbox cannot be written, an ordinary item: one
-    // whose first block is not a paragraph.
-    fn settle_task(&mut self, item: NodeId) {
-        let nodes = &mut self.nodes;
-        if matches!(
-            nodes[item.index()].kind,
-            EventKind::Start(Tag::Item {
-                checked: Some(_),
-                ..
-            })
-        ) && task_paragraph(nodes, item).is_none()
-        {
-            clear_task(nodes, item);
-        }
-    }
-
     // Close each HTML block of kinds 1–5, or of kind 6 or 7 ending in one that continues it, among
     // the children of `parent`, that its last line does not close and a block follows in its
     // container, not counting separators, by adding a line of its end condition, as it would
@@ -3692,33 +3750,25 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Once the rules above have run, make each tight list loose that has an item with two blocks in a row, not counting separators, that can be written apart only in a loose list, and in each other tight list join each run of paragraphs in a row in an item, not counting separators, into its first paragraph, with a soft break between each. Removing empty paragraphs and lists can leave paragraphs in a row, and a block quote that ends in a list in a paragraph only once those rules have run in it, so this is a pass of its own. Making a list loose and joining paragraphs change no block before or after them, so a list visited later is decided the same.
-    fn join_tight_items(&mut self, root: NodeId, lists: &mut Vec<NodeId>) {
-        let mut current = Some(root);
-        while let Some(id) = current {
-            if matches!(
-                self.nodes[id.index()].kind,
-                EventKind::Start(Tag::List { tight: true, .. })
-            ) {
-                let items = || {
-                    core::iter::successors(self.nodes[id.index()].first_child, |id| {
-                        self.nodes[id.index()].next_sibling
-                    })
-                };
-                if items().any(|item| loosens(self, item)) {
-                    self.set_tight(id, false, lists);
-                } else {
-                    let mut item = self.nodes[id.index()].first_child;
-                    while let Some(item_id) = item {
-                        item = self.nodes[item_id.index()].next_sibling;
-                        if adjacent_paragraphs(&self.nodes, &self.nodes[item_id.index()]) {
-                            self.join_paragraphs(item_id);
-                        }
-                    }
-                }
-            }
-            current = next_descendant(&self.nodes, root, id);
+    // Make `list`, tight, loose if it has an item with two blocks in a row, not counting separators, that can be written apart only in a loose list, and return whether it did, and otherwise join each run of paragraphs in a row in an item, not counting separators, into its first paragraph, with a soft break between each. This runs on leaving the list, once removing empty paragraphs and lists has left what paragraphs in a row it leaves, and a block quote ends in a list in a paragraph only once those rules have run in it. Making a list loose and joining paragraphs change no block before or after them, nor what decides any other list, so the lists below, decided first, are decided as they would be after it.
+    fn join_tight_items(&mut self, list: NodeId) -> bool {
+        let items = || {
+            core::iter::successors(self.nodes[list.index()].first_child, |id| {
+                self.nodes[id.index()].next_sibling
+            })
+        };
+        if items().any(|item| loosens(self, item)) {
+            self.set_tight(list, false);
+            return true;
         }
+        let mut item = self.nodes[list.index()].first_child;
+        while let Some(item_id) = item {
+            item = self.nodes[item_id.index()].next_sibling;
+            if adjacent_paragraphs(&self.nodes, &self.nodes[item_id.index()]) {
+                self.join_paragraphs(item_id);
+            }
+        }
+        false
     }
 
     // In the item `item` of a tight list, whose empty paragraphs are removed but for an empty task's, join each paragraph that follows another, not counting separators, into it: a soft break and its children are appended to the other's children, and it and the separators between them are detached. An empty task's paragraph, which is the item's first block, takes the children of the paragraph after it without a soft break, as nothing comes before them, so they are written on the checkbox's line, `- [ ] a`, and render as they did, after the checkbox and its space (#448). Each paragraph's children are walked once, when it starts a run or is joined into one.
@@ -3772,66 +3822,41 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // In the item `item` of a tight list, whose empty paragraphs are removed, remove the leading empty items of each list that directly follows a paragraph, not counting separators, as each next item becomes the first. A list left with no item is removed with one separator beside it, the one after it if there is one, so a list after it follows the paragraph in turn. `kept` is scratch storage for the children of `item` kept so far.
-    fn remove_empty_items_after_paragraphs(&mut self, item: NodeId, kept: &mut Vec<NodeId>) {
-        kept.clear();
+    // In the item `item` of a tight list, whose empty paragraphs are removed, remove the leading empty items of each list that directly follows a paragraph or link reference definition, not counting separators, as each next item becomes the first, and make each such ordered list start at 1, the only number at which it can interrupt the paragraph: its nodes and text stay, and only its numbering changes. A list left with no item is removed with one separator beside it, the one after it if there is one, so a list after it follows the paragraph in turn. `kept` is scratch storage.
+    fn settle_lists_after_paragraphs(&mut self, item: NodeId, kept: &mut Vec<NodeId>) {
         let mut paragraph = false;
-        let mut current = self.nodes[item.index()].first_child;
-        while let Some(id) = current {
-            current = self.nodes[id.index()].next_sibling;
+        let mut emptied = false;
+        let mut child = self.nodes[item.index()].first_child;
+        while let Some(id) = child {
             let node = &self.nodes[id.index()];
-            if matches!(node.kind, EventKind::Separator { .. }) {
-                kept.push(id);
-                continue;
-            }
-            if !(paragraph && starts_empty(&self.nodes, node)) {
-                paragraph = reads_as_paragraph(&node.kind);
-                kept.push(id);
-                continue;
-            }
-            self.remove_leading_empty_items(id);
-            let nodes = &mut self.nodes;
-            if nodes[id.index()].first_child.is_some() {
-                paragraph = false;
-                kept.push(id);
-                continue;
-            }
-            nodes[id.index()].parent = None;
-            nodes[id.index()].next_sibling = None;
-            let removed = if separator(nodes, current) {
-                current
-            } else if separator(nodes, kept.last().copied()) {
-                kept.pop()
-            } else {
-                None
-            };
-            if let Some(removed) = removed {
-                if Some(removed) == current {
-                    current = nodes[removed.index()].next_sibling;
-                }
-                nodes[removed.index()].parent = None;
-                nodes[removed.index()].next_sibling = None;
-            }
-            let last = *kept.last().expect("a paragraph comes before the list");
-            nodes[last.index()].next_sibling = current;
-        }
-    }
-
-    // In the item `item` of a tight list, whose empty paragraphs and leading empty items of lists after paragraphs are removed, make each ordered list that directly follows a paragraph, not counting separators, start at 1, the only number at which it can interrupt the paragraph. Its nodes and text stay; only its numbering changes.
-    fn renumber_lists_after_paragraphs(&mut self, item: NodeId) {
-        let mut paragraph = false;
-        let mut current = self.nodes[item.index()].first_child;
-        while let Some(id) = current {
-            let node = &mut self.nodes[id.index()];
-            current = node.next_sibling;
-            match &mut node.kind {
+            child = node.next_sibling;
+            match node.kind {
                 EventKind::Separator { .. } => continue,
-                EventKind::Start(Tag::List {
-                    start: Some(start), ..
-                }) if paragraph => *start = 1,
+                EventKind::Start(Tag::List { .. }) if paragraph => {
+                    if starts_empty(&self.nodes, node) {
+                        self.remove_leading_empty_items(id);
+                    }
+                    let node = &mut self.nodes[id.index()];
+                    if node.first_child.is_none() {
+                        emptied = true;
+                        continue;
+                    }
+                    if let EventKind::Start(Tag::List {
+                        start: Some(start), ..
+                    }) = &mut node.kind
+                    {
+                        *start = 1;
+                    }
+                }
                 _ => {}
             }
-            paragraph = reads_as_paragraph(&node.kind);
+            paragraph = reads_as_paragraph(&self.nodes[id.index()].kind);
+        }
+        if emptied {
+            self.remove_empty_children(item, kept, |_, node, _| {
+                matches!(node.kind, EventKind::Start(Tag::List { .. }))
+                    && node.first_child.is_none()
+            });
         }
     }
 
@@ -3856,13 +3881,12 @@ impl<S: AsRef<str>> Document<S> {
         nodes[list.index()].first_child = current;
     }
 
-    // Make `list` tight or loose, which changes how the paragraphs of its items render, its only paragraphs that render differently, and push it to `lists`. A separator after a paragraph made tight is removed, as the parser puts none there, and one is added after a paragraph made loose that a block follows, as the parser puts one there.
-    fn set_tight(&mut self, list: NodeId, tight: bool, lists: &mut Vec<NodeId>) {
+    // Make `list` tight or loose, which changes how the paragraphs of its items render, its only paragraphs that render differently. A separator after a paragraph made tight is removed, as the parser puts none there, and one is added after a paragraph made loose that a block follows, as the parser puts one there.
+    fn set_tight(&mut self, list: NodeId, tight: bool) {
         let EventKind::Start(Tag::List { start, .. }) = self.nodes[list.index()].kind else {
             unreachable!("only a list is made tight or loose");
         };
         self.nodes[list.index()].kind = EventKind::Start(Tag::List { start, tight });
-        lists.push(list);
         let mut item = self.nodes[list.index()].first_child;
         while let Some(item_id) = item {
             let mut child = self.nodes[item_id.index()].first_child;
@@ -4022,110 +4046,68 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Whether `id` is an item that records no spread, whose blocks are written without a blank
-    // line between them, as the writer reads it (`records_spread`).
-    fn unspread_item(&self, id: NodeId) -> bool {
-        matches!(
-            self.nodes[id.index()].kind,
-            EventKind::Start(Tag::Item { spread: false, .. })
-        )
-    }
-
-    // Whether the parser puts a separator after a table that ends `parent`, an item or footnote
-    // definition: only where a blank line follows it in it, as the line is after the table's
-    // span. The writer puts one there before the next item of a loose list, and before a block
-    // after the footnote definition or the list, but in an item that records no spread, or after
-    // an item or footnote definition that either ends, but not after a block quote, as the line
-    // is outside it.
-    fn table_line_after(&self, parent: NodeId) -> bool {
-        let mut at = parent;
-        loop {
-            let next = core::iter::successors(self.nodes[at.index()].next_sibling, |id| {
-                self.nodes[id.index()].next_sibling
-            })
-            .find(|&id| !separator(&self.nodes, Some(id)));
-            let container = self.nodes[at.index()].parent;
-            if next.is_some() {
-                return if matches!(
+    // Settle the chains of the children of `container`, a list made tight or loose when `changed`.
+    // A chain runs up from each table through the last blocks of items, lists and footnote
+    // definitions to its top: the container of its first block that a block follows or that is
+    // in none of those, or the root. There it is decided whether the parser puts a separator
+    // after the table where it ends an item or footnote definition: only where a blank line
+    // follows it in it, as the line is after the table's span. The writer puts one there before
+    // the next item of a loose list, and before a block after the footnote definition or the
+    // list, but in an item that records no spread, as it records before its list settles it, or
+    // after an item or footnote definition that either ends, but not after a block quote, as the
+    // line is outside it. Only where a list in the chain was made tight or loose, once each is
+    // left, is the table given that separator, unless what was after it before its places were
+    // settled could not be the parser's, two or more; the places keep the first one there, so
+    // this gives the same before or after them. A chain whose top is above `container` passes up
+    // to it, and at most one does, its last block's.
+    fn settle_chains(&mut self, container: NodeId, changed: bool, chains: &mut Vec<Chain>) {
+        let mut up = None;
+        while let Some(mut chain) =
+            chains.pop_if(|chain| self.nodes[chain.owner.index()].parent == Some(container))
+        {
+            chain.changed |= changed;
+            let at = chain.owner;
+            let after = self.block_after(at);
+            let node = &self.nodes[container.index()];
+            if !after
+                && node.parent.is_some()
+                && matches!(
+                    node.kind,
+                    EventKind::Start(
+                        Tag::List { .. } | Tag::Item { .. } | Tag::FootnoteDefinition { .. }
+                    )
+                )
+            {
+                chain.owner = container;
+                up = Some(chain);
+                continue;
+            }
+            let wanted = after
+                && if matches!(
                     self.nodes[at.index()].kind,
                     EventKind::Start(Tag::Item { .. })
                 ) {
-                    container.is_some_and(|list| {
-                        matches!(
-                            self.nodes[list.index()].kind,
-                            EventKind::Start(Tag::List { tight: false, .. })
-                        )
-                    })
+                    matches!(node.kind, EventKind::Start(Tag::List { tight: false, .. }))
                 } else {
-                    !container.is_some_and(|container| self.unspread_item(container))
+                    !matches!(node.kind, EventKind::Start(Tag::Item { spread: false, .. }))
                 };
-            }
-            at = match container {
-                Some(container)
-                    if matches!(
-                        self.nodes[container.index()].kind,
-                        EventKind::Start(
-                            Tag::List { .. } | Tag::Item { .. } | Tag::FootnoteDefinition { .. }
-                        )
-                    ) =>
-                {
-                    container
+            let table = chain.table;
+            match (chain.changed, chain.after, wanted) {
+                (true, 1, false) => {
+                    let one = self.nodes[table.index()].next_sibling.take();
+                    self.nodes[one.expect("a separator follows").index()].parent = None;
                 }
-                _ => return false,
-            };
-        }
-    }
-
-    // Give `last`, a table that ends `parent`, the separator after it that `table_line_after` says
-    // the parser puts there, unless what is after it could not be the parser's, two or more.
-    fn settle_table_end(&mut self, parent: NodeId, last: NodeId) {
-        let tail = self.nodes[last.index()].next_sibling;
-        let wanted = self.table_line_after(parent);
-        match tail {
-            Some(one) if !wanted && self.nodes[one.index()].next_sibling.is_none() => {
-                self.nodes[last.index()].next_sibling = None;
-                self.nodes[one.index()].parent = None;
-            }
-            None if wanted => {
-                let separator = self.new_separator(parent, "\n", false);
-                self.nodes[last.index()].next_sibling = Some(separator);
-            }
-            _ => {}
-        }
-    }
-
-    // Give each table under `root` that ends an item or footnote definition the separator after
-    // it that `table_line_after` says the parser puts there, where one of `lists`, the lists made
-    // tight or loose, decides whether a blank line follows it, and clear `lists`. Only the lists
-    // that the table ends a block of, through last blocks, or that hold the item it then ends,
-    // decide, so each container is passed once, from the one table below it that it ends with.
-    fn settle_list_tables(&mut self, root: NodeId, lists: &mut Vec<NodeId>) {
-        if lists.is_empty() {
-            return;
-        }
-        lists.sort_unstable();
-        let mut current = Some(root);
-        while let Some(id) = current {
-            current = next_descendant(&self.nodes, root, id);
-            if !matches!(
-                self.nodes[id.index()].kind,
-                EventKind::Start(Tag::Table { .. })
-            ) {
-                continue;
-            }
-            let parent = self.nodes[id.index()].parent.filter(|parent| {
-                matches!(
-                    self.nodes[parent.index()].kind,
-                    EventKind::Start(Tag::Item { .. } | Tag::FootnoteDefinition { .. })
-                )
-            });
-            if let Some(parent) = parent {
-                if !self.block_after(id) && self.ends_in_lists(parent, lists) {
-                    self.settle_table_end(parent, id);
+                (true, 0, true) => {
+                    let parent = self.nodes[table.index()]
+                        .parent
+                        .expect("a table has a parent");
+                    let separator = self.new_separator(parent, "\n", false);
+                    self.nodes[table.index()].next_sibling = Some(separator);
                 }
+                _ => {}
             }
         }
-        lists.clear();
+        chains.extend(up);
     }
 
     // Whether a sibling other than a separator follows `id`.
@@ -4134,29 +4116,6 @@ impl<S: AsRef<str>> Document<S> {
             self.nodes[id.index()].next_sibling
         })
         .any(|id| !separator(&self.nodes, Some(id)))
-    }
-
-    // Whether one of `lists`, sorted, holds `block` or a block that `block` ends, through last
-    // blocks of lists, items and footnote definitions, up to the first with a block after it.
-    fn ends_in_lists(&self, block: NodeId, lists: &[NodeId]) -> bool {
-        let mut at = block;
-        while let Some(container) = self.nodes[at.index()].parent {
-            if lists.binary_search(&container).is_ok() {
-                return true;
-            }
-            if self.block_after(at)
-                || !matches!(
-                    self.nodes[container.index()].kind,
-                    EventKind::Start(
-                        Tag::List { .. } | Tag::Item { .. } | Tag::FootnoteDefinition { .. }
-                    )
-                )
-            {
-                break;
-            }
-            at = container;
-        }
-        false
     }
 
     // A new separator of `value` in `parent`, to be linked by the caller.
