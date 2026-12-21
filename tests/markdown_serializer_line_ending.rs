@@ -7,6 +7,7 @@
 //! value comes from a character reference.
 
 mod support;
+
 use base_markdown::stream::Target;
 use base_markdown::{
     markdown::to_markdown,
@@ -18,6 +19,7 @@ use support::fixture::{
     canonical, AlignKind, Break, Node, Paragraph, Root, Table, TableCell, TableRow, Text,
 };
 use support::linear::{assert_linear, timed};
+use support::unchanged_by_normalize;
 
 /// Serialize the normalized `document`, and check that the output is `expected`, that it parses
 /// and normalizes back to the same tree, and that serializing that gives the same output.
@@ -27,7 +29,7 @@ fn assert_round_trip(mut document: Document<String>, expected: &str, label: &str
     assert_eq!(output, expected, "{label}");
     let mut reparsed = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
     reparsed.normalize();
-    assert!(reparsed.is_normalized(), "{}", label);
+    assert!(unchanged_by_normalize(&reparsed), "{}", label);
     assert_eq!(canonical(&reparsed), canonical(&document), "{label}");
     assert_eq!(to_markdown(&reparsed).unwrap(), output, "{label}");
 }

@@ -8,6 +8,8 @@
 
 mod support;
 
+use support::unchanged_by_normalize;
+
 use base_markdown::stream::{EventKind, Tag, Text};
 use base_markdown::{
     normalize_markdown, normalize_markdown_with_options, render_events, to_html,
@@ -496,7 +498,7 @@ fn normalizing_a_built_table_of_narrow_rows_is_linear() {
             }
         }
         document.normalize();
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         (
             document.descendants(document.root()).count(),
             to_markdown(&document).map(|output| output.len()),
@@ -719,7 +721,6 @@ fn whole_document_operations_are_linear() {
         let mut document = parse(&source(count));
         let root = document.root();
         timed(|| {
-            black_box(document.is_normalized());
             document.set_parse_options(ParseOptions::gfm()).unwrap();
             black_box(document.resolve().headings(&HeadingOptions::default()));
             black_box(document.events().count());

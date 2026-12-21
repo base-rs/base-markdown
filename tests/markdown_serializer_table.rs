@@ -2,12 +2,14 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+
 use base_markdown::{
     stream::{EventKind, Tag, Text},
     to_html_with_options, to_markdown, AlignKind, Document, Options, ParseOptions, ReferenceKind,
 };
 use pretty_assertions::assert_eq;
 use support::linear::{assert_linear, timed};
+use support::unchanged_by_normalize;
 
 #[test]
 fn table_cells_escape_like_paragraphs() {
@@ -398,7 +400,7 @@ fn rows_are_written_with_the_cells_they_have() {
         normalized.normalize();
         assert_eq!(to_markdown(&normalized).unwrap(), output);
         let read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();
-        assert!(read.is_normalized());
+        assert!(unchanged_by_normalize(&read));
         assert_eq!(to_markdown(&read).unwrap(), output);
     }
 }

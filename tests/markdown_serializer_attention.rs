@@ -92,7 +92,7 @@ fn merged<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
     output
 }
 
-fn to_markdown<S: AsRef<str>>(document: &Document<S>, options: &Options) -> String {
+fn to_markdown<S: AsRef<str> + Clone>(document: &Document<S>, options: &Options) -> String {
     let written = support::fixture::to_markdown_with_options(document, options).unwrap();
     support::fixture::assert_runs_as_planned(document, document.root(), options);
     written

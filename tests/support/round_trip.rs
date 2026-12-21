@@ -140,7 +140,8 @@ pub fn round_trip<S: AsRef<str> + Clone>(
 ) -> Outcome {
     document.normalize();
     let before = html(&document);
-    if !document.is_normalized() {
+    // Normalizing is idempotent (contract 3.2).
+    if !super::unchanged_by_normalize(&document) {
         return fail("normalized", String::new(), before, String::new());
     }
     // Unwrapped, the output reads back as the tree with its line endings as spaces.
@@ -163,7 +164,7 @@ pub fn round_trip<S: AsRef<str> + Clone>(
     let mut reparsed = Document::parse(output.as_str(), document.parse_options()).unwrap();
     reparsed.normalize();
     let after = html(&reparsed);
-    if !reparsed.is_normalized() {
+    if !super::unchanged_by_normalize(&reparsed) {
         return fail("normalized", output, before, after);
     }
     if after != before {

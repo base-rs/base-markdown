@@ -7,6 +7,8 @@
 
 mod support;
 
+use support::unchanged_by_normalize;
+
 use base_markdown::{
     stream::{EventKind, Tag, Text},
     Document, MarkdownOptions, ParseOptions,
@@ -797,7 +799,7 @@ fn a_caret_definition_after_a_copy_stays_written() {
     ] {
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         document.normalize();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert_eq!(to_markdown(&document).unwrap(), expected, "{:?}", source);
     }
     check(&[(
@@ -818,7 +820,7 @@ fn a_caret_definition_after_a_copy_stays_written() {
         .unwrap();
     document.detach(quote).unwrap();
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(document.descendants(quote).count(), 4);
 }
 
@@ -915,9 +917,9 @@ fn unclosed_html_blocks() {
             .append_child(paragraph, EventKind::Text(Text::Literal("a")))
             .unwrap();
         assert!(unwritable(&document), "{:?}", source);
-        assert!(!document.is_normalized(), "{:?}", source);
+        assert!(!unchanged_by_normalize(&document), "{:?}", source);
         document.normalize();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert_eq!(to_markdown(&document).unwrap(), expected, "{:?}", source);
         assert!(
             matches!(
@@ -1009,7 +1011,7 @@ fn continued_html_left_unclosed_is_closed() {
             Document::parse(String::from(value), &options(&["html_block_blank_lines"])).unwrap();
         let root = document.root();
         document.append_child(root, after).unwrap();
-        assert!(!document.is_normalized());
+        assert!(!unchanged_by_normalize(&document));
         document.normalize();
         if written.is_empty() {
             // Closed, the block of kind 6 or 7 would continue over the blank line to the next.

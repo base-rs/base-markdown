@@ -7,6 +7,8 @@
 
 mod support;
 
+use support::unchanged_by_normalize;
+
 use base_markdown::stream::{EventKind, Tag, Target, Text};
 use base_markdown::{
     to_html_with_options, to_markdown, CompileOptions, Document, MarkdownOptions, Options,
@@ -457,7 +459,7 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
     assert_eq!(to_markdown(&document).unwrap(), "[t][^n]\n\n[a]: /a\n");
 }
 
-/// Normalizing keeps an unbound reference or footnote call, which `is_normalized` agrees with, and
+/// Normalizing keeps an unbound reference or footnote call, and normalizing again keeps it, and
 /// the writer writes it so that it reads back as one: with an opening bracket outside it that
 /// would make a link around it escaped, a delimiter run outside it that would pair with one in
 /// it, and a `(` or `[` after a shortcut, as after a bound one; text that would make one is
@@ -481,7 +483,7 @@ fn unbound_references_are_normalized_and_written_as_references() {
         ("> [a]: x [b]", "> [a]: x [b]"),
     ] {
         let document = Document::parse(source, &Options::default().parse).unwrap();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         let mut normalized = document.clone();
         normalized.normalize();
         assert_eq!(
@@ -517,7 +519,7 @@ fn unbound_names_that_read_back_as_text_become_text() {
         Document::parse(format!("{long}\n\n[a b]: /u\n"), &Options::default().parse).unwrap();
     let definition = document.children(document.root()).last().unwrap();
     document.detach(definition).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert_eq!(to_markdown(&document).unwrap(), format!("\\{long}\n"));
     let mut document = Document::parse("x[^n] y\n", &Options::default().parse).unwrap();
@@ -539,7 +541,7 @@ fn unbound_names_that_read_back_as_text_become_text() {
             },
         )
         .unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert_eq!(to_markdown(&document).unwrap(), "x\\[^n m] y\n");
 }
@@ -593,9 +595,9 @@ fn shortcuts_before_links_and_links_after_calls() {
             })
             .unwrap();
         document.set_text(text, "").unwrap();
-        assert!(!document.is_normalized());
+        assert!(!unchanged_by_normalize(&document));
         document.normalize();
-        assert!(document.is_normalized());
+        assert!(unchanged_by_normalize(&document));
         assert_eq!(to_markdown(&document).unwrap(), expected);
     }
 }

@@ -4,6 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+
 use base_markdown::{
     message, to_html, to_html_with_options, to_markdown, CompileOptions, Document, MarkdownOptions,
     Options, ParseOptions,
@@ -14,6 +15,7 @@ use support::fixture::Position;
 use support::fixture::{AlignKind, InlineCode, Node, Root, Table, TableCell, TableRow, Text};
 use support::linear::{assert_linear, timed};
 use support::round_trip::{round_trip, Outcome};
+use support::unchanged_by_normalize;
 
 #[test]
 fn table() -> Result<(), message::Message> {
@@ -2715,9 +2717,9 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
             .append_child(cell, EventKind::Text(Text::from(value.to_string())))
             .unwrap();
     }
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     let html = |document: &Document| {
         let mut html = String::new();
         document
@@ -2750,7 +2752,7 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
                 )
                 .unwrap();
         }
-        assert!(!edited.is_normalized());
+        assert!(!unchanged_by_normalize(&edited));
         edited.normalize();
         assert_eq!(html(&edited), html(&read));
     }
@@ -2956,7 +2958,7 @@ fn autolinks_and_html_in_cells_read_escaped_pipes_as_pipes() {
         assert_eq!(rendered, row(expected), "{:?}", source);
         let mut document = Document::parse(source.clone(), &options.parse).unwrap();
         document.normalize();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert_eq!(html(&document), rendered, "{:?}", source);
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(

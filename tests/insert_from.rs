@@ -5,6 +5,8 @@
 
 mod support;
 
+use support::unchanged_by_normalize;
+
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
     CompileOptions, Document, HeadingOptions, InsertOptions, NodeId, ParseOptions,
@@ -75,7 +77,7 @@ fn insert_under(
 fn check(document: &Document, context: &str) {
     let mut normalized = document.clone();
     normalized.normalize();
-    assert!(normalized.is_normalized(), "{}", context);
+    assert!(unchanged_by_normalize(&normalized), "{}", context);
     // A shortcut or collapsed reference whose text an edit changed has no spelling that binds as
     // its label, and is refused (#211).
     let written = match to_markdown(&normalized) {
@@ -1145,7 +1147,7 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
             let mut document = document.clone();
             if normalize {
                 document.normalize();
-                assert!(document.is_normalized());
+                assert!(unchanged_by_normalize(&document));
             }
             let mut builder = base_markdown::AstBuilder::new();
             let events: Vec<Event<'_>> = document.events().map(Result::unwrap).collect();

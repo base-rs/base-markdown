@@ -4317,24 +4317,16 @@ impl<'a> Spreads<'a> {
         Spreads(state)
     }
 
-    /// Push onto `unsettled` each item of `list`, if it is a list, whose kind records another
-    /// spread than the one it is written with, with that spread, or, where `first` holds, the
-    /// first such item alone. The items of a list are judged together, before any of them
+    /// Push onto `unsettled` each item of `list` whose kind records another
+    /// spread than the one it is written with, with that spread. The items of a list are judged together, before any of them
     /// changes, as the writer judges them, and the spread of an item depends on what no other
     /// list's items record, so a walk settles them all in whatever order it settles the lists.
     pub(crate) fn unsettled<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         list: NodeId,
-        first: bool,
         unsettled: &mut Vec<(NodeId, bool)>,
     ) {
-        if !matches!(
-            document.node(list).unwrap().kind,
-            EventKind::Start(Tag::List { .. })
-        ) {
-            return;
-        }
         for item in document.children(list) {
             let EventKind::Start(Tag::Item { spread, .. }) = document.node(item).unwrap().kind
             else {
@@ -4343,9 +4335,6 @@ impl<'a> Spreads<'a> {
             let written = self.0.written_spread(document, item);
             if spread != written {
                 unsettled.push((item, written));
-                if first {
-                    return;
-                }
             }
         }
     }

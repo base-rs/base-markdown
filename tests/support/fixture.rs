@@ -622,12 +622,12 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
 /// Assert, where `document` is normalized, that writing `node` writes each run of attention as
 /// its plan chose it, as the writer guarantees for a normalized tree (#512). A write that fails
 /// is the caller's to judge, and a tree that is not normalized is written as best it can.
-pub fn assert_runs_as_planned<S: AsRef<str>>(
+pub fn assert_runs_as_planned<S: AsRef<str> + Clone>(
     document: &Document<S>,
     node: NodeId,
     options: &base_markdown::MarkdownOptions,
 ) {
-    if document.is_normalized() {
+    if super::unchanged_by_normalize(document) {
         if let Ok(planned) = base_markdown::markdown::runs_as_planned(document, node, options) {
             assert!(
                 planned,
@@ -639,7 +639,7 @@ pub fn assert_runs_as_planned<S: AsRef<str>>(
 
 /// `to_markdown_node`, checking the runs of attention where the document is normalized
 /// (`assert_runs_as_planned`).
-pub fn to_markdown_node<S: AsRef<str>>(
+pub fn to_markdown_node<S: AsRef<str> + Clone>(
     document: &Document<S>,
     node: NodeId,
     options: &base_markdown::MarkdownOptions,
@@ -678,7 +678,7 @@ impl MarkdownFixture for Node {
         written
     }
 }
-impl<S: AsRef<str>> MarkdownFixture for Document<S> {
+impl<S: AsRef<str> + Clone> MarkdownFixture for Document<S> {
     fn markdown(
         &self,
         options: &base_markdown::MarkdownOptions,

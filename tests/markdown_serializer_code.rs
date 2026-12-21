@@ -489,7 +489,11 @@ fn fence_info_references() {
 
 /// Serializes `document` with `options` as `expected`, which reads back with the same info
 /// strings and serializes the same.
-fn assert_written<S: AsRef<str>>(document: &Document<S>, options: &Options, expected: &str) {
+fn assert_written<S: AsRef<str> + Clone>(
+    document: &Document<S>,
+    options: &Options,
+    expected: &str,
+) {
     let markdown = to_markdown_with_options(document, options).unwrap();
     assert_eq!(markdown, expected);
     let reparsed = Document::parse(markdown.clone(), &ParseOptions::default()).unwrap();

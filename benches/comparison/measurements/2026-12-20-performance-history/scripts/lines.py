@@ -3,6 +3,8 @@
 # "all" counts every line; "code" leaves out blank lines and comment lines.
 # normalize's share of the document files is estimated from a name-based call graph: functions reachable from
 # `normalize` / `is_normalized`, and not from `parse`, the builder or edits. It is approximate.
+# `is_normalized` was removed after this study, by the change that tests normalizing by its idempotence, so for a
+# later revision only `normalize` is a root; the figures recorded here, of the revisions in REVS, predate that.
 import pathlib, re, json, collections
 
 H = pathlib.Path(__file__).resolve().parent.parent
@@ -90,6 +92,7 @@ def normalize_share(files):
                 todo += calls[n]
         return seen
 
+    # A root that a revision does not define is skipped, as `is_normalized` is after its removal.
     norm = reach(["normalize", "is_normalized"])
     other = reach(["parse", "finish", "consume", "push", "append_child", "set_kind", "detach", "attach", "insert_from",
                    "replace_heading_section", "parse_children", "events", "set_parse_options"])

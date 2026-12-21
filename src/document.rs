@@ -2328,76 +2328,34 @@ fn populated(nodes: &[Node], last: NodeId) -> bool {
     )
 }
 
-// The separators met so far in a child list of a container of blocks, in one pass over it,
-// which is the attached root when `at_root`, to tell whether each place holds what `place`
-// says the parser puts there. A container that holds phrasing, an inline document, has no
-// blocks to part, and passes.
-struct Places {
-    // Whether the root has frontmatter, if the container is the attached root.
-    root: Option<bool>,
-    // The block before the current place, and how many separators the place holds so far, and
-    // of which forms.
-    previous: Option<NodeId>,
-    count: usize,
-    forms: u8,
-    settled: bool,
-    phrasing: bool,
-}
-
-impl Places {
-    fn new(nodes: &[Node], parent: NodeId, at_root: bool) -> Self {
-        Self {
-            root: at_root.then(|| frontmatter(nodes, parent)),
-            previous: None,
-            count: 0,
-            forms: 0,
-            settled: true,
-            phrasing: false,
-        }
-    }
-
-    // Meet the child `id`.
-    fn see(&mut self, nodes: &[Node], source: &str, id: NodeId) {
-        match &nodes[id.index()].kind {
-            EventKind::Separator { value, conditional } => {
-                self.count += 1;
-                self.forms |= separator_form(value, *conditional, source);
-            }
-            kind => {
-                self.phrasing |= kind.class() == crate::stream::Class::Phrasing;
-                self.settled &= self.fits(nodes, Some(id));
-                self.previous = Some(id);
-                self.count = 0;
-                self.forms = 0;
-            }
-        }
-    }
-
-    // Whether the current place, before `next`, holds what the parser puts there.
-    fn fits(&self, nodes: &[Node], next: Option<NodeId>) -> bool {
-        let place = place(nodes, self.root, self.previous, next);
-        place.count.contains(&self.count) && self.forms & !place.forms == 0
-    }
-
-    // Whether every place held what the parser puts there, once each child is met.
-    fn settled(&self, nodes: &[Node]) -> bool {
-        self.phrasing || (self.settled && self.fits(nodes, None))
-    }
-}
-
 // Whether each place in the child list of `parent`, which is the attached root when `at_root`,
 // holds what `place` says the parser puts there, or `parent` holds no blocks to part.
 fn separators_settled(nodes: &[Node], source: &str, parent: NodeId, at_root: bool) -> bool {
     if !crate::bindings::holds_blocks(&nodes[parent.index()].kind) {
         return true;
     }
-    let mut places = Places::new(nodes, parent, at_root);
+    let root = at_root.then(|| frontmatter(nodes, parent));
+    // The block before the current place, and how many separators the place holds, of which forms.
+    let (mut previous, mut count, mut forms) = (None, 0, 0);
+    let fits = |previous, next, count, forms: u8| {
+        let place = place(nodes, root, previous, next);
+        place.count.contains(&count) && forms & !place.forms == 0
+    };
     let mut child = nodes[parent.index()].first_child;
     while let Some(id) = child {
-        places.see(nodes, source, id);
+        match &nodes[id.index()].kind {
+            EventKind::Separator { value, conditional } => {
+                count += 1;
+                forms |= separator_form(value, *conditional, source);
+            }
+            // An inline document holds phrasing, and no blocks to part.
+            kind if kind.class() == crate::stream::Class::Phrasing => return true,
+            _ if !fits(previous, Some(id), count, forms) => return false,
+            _ => (previous, count, forms) = (Some(id), 0, 0),
+        }
         child = nodes[id.index()].next_sibling;
     }
-    places.settled(nodes)
+    fits(previous, None, count, forms)
 }
 
 // Whether `id` is a paragraph that renders without `<p>`, as its parent is an item of a tight
@@ -2443,42 +2401,8 @@ fn starts_empty(nodes: &[Node], node: &Node) -> bool {
             .is_some_and(|id| empty_item(nodes, &nodes[id.index()]))
 }
 
-// Whether a node is an ordered list that starts at a number other than 1. In an item of a tight list, such a list cannot be written after a paragraph: only an ordered list that starts at 1 can interrupt a paragraph.
-fn misnumbered(node: &Node) -> bool {
-    matches!(node.kind, EventKind::Start(Tag::List { start: Some(start), .. }) if start != 1)
-}
-
-// Whether the item at `node` is of a tight list and holds a list for which `unwritable` holds directly after a paragraph, not counting separators.
-fn list_after_paragraph(nodes: &[Node], node: &Node, unwritable: impl Fn(&Node) -> bool) -> bool {
-    if !tight_item(nodes, node) {
-        return false;
-    }
-    let mut paragraph = false;
-    for id in blocks(nodes, node.first_child) {
-        let child = &nodes[id.index()];
-        if paragraph && unwritable(child) {
-            return true;
-        }
-        paragraph = reads_as_paragraph(&child.kind);
-    }
-    false
-}
-
-// Whether the item at `node` is of a tight list and holds a list that starts with an empty item directly after a paragraph, not counting separators.
-fn empty_item_after_paragraph(nodes: &[Node], node: &Node) -> bool {
-    list_after_paragraph(nodes, node, |child| starts_empty(nodes, child))
-}
-
-// Whether the item at `node` is of a tight list and holds an ordered list that starts at a number other than 1 directly after a paragraph, not counting separators.
-fn misnumbered_after_paragraph(nodes: &[Node], node: &Node) -> bool {
-    list_after_paragraph(nodes, node, misnumbered)
-}
-
-// Whether the item at `node` is of a tight list and holds two blocks in a row, not counting separators, for which `pair` holds.
+// Whether the item at `node`, of a tight list, holds two blocks in a row, not counting separators, for which `pair` holds.
 fn tight_item_pair(nodes: &[Node], node: &Node, pair: impl Fn(NodeId, NodeId) -> bool) -> bool {
-    if !tight_item(nodes, node) {
-        return false;
-    }
     let mut left = None;
     for right in blocks(nodes, node.first_child) {
         if left.is_some_and(|left| pair(left, right)) {
@@ -2489,7 +2413,7 @@ fn tight_item_pair(nodes: &[Node], node: &Node, pair: impl Fn(NodeId, NodeId) ->
     false
 }
 
-// Whether the item `item` is of a tight list and holds two blocks in a row, not counting separators, that can be written apart only with a blank line between them, which makes the list loose, as the serializer decides with `needs_blank_line`, other than two paragraphs, which normalizing joins instead. A heading counts as written setext only when it holds a soft or hard break: the serializer writes any other heading there ATX, whatever its options, and options that write one with a break ATX too, such as unwrapping, write the list loose once it is.
+// Whether the item `item`, of a tight list, holds two blocks in a row, not counting separators, that can be written apart only with a blank line between them, which makes the list loose, as the serializer decides with `needs_blank_line`, other than two paragraphs, which normalizing joins instead. A heading counts as written setext only when it holds a soft or hard break: the serializer writes any other heading there ATX, whatever its options, and options that write one with a break ATX too, such as unwrapping, write the list loose once it is.
 fn loosens<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
     let nodes = &document.nodes;
     let paragraph = |id: NodeId| {
@@ -2506,7 +2430,7 @@ fn loosens<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
     })
 }
 
-// Whether the item at `node` is of a tight list and holds two paragraphs in a row, not counting separators.
+// Whether the item at `node`, of a tight list, holds two paragraphs in a row, not counting separators.
 fn adjacent_paragraphs(nodes: &[Node], node: &Node) -> bool {
     let paragraph = |node: &Node| matches!(node.kind, EventKind::Start(Tag::Paragraph { .. }));
     tight_item_pair(nodes, node, |left, right| {
@@ -2794,25 +2718,6 @@ fn trailing_edge(kind: &EventKind<'_>, source: &str) -> Edge {
     }
 }
 
-// Whether the first and last children of `node` have no whitespace that normalization moves out of attached attention, and no break that it removes from the edges of a paragraph, heading, table cell or inline document, which `inline` says `node` is. A soft break that starts the paragraph of a task item, after its checkbox, stays, as the parser reads it there; `task` is whether `node` is one.
-fn edges_normalized(
-    node: &Node,
-    inline: bool,
-    first: &EventKind<'_>,
-    last: &EventKind<'_>,
-    task: bool,
-    source: &str,
-) -> bool {
-    if attention(&node.kind) && node.parent.is_some() {
-        leading_edge(first, source) == Edge::None && trailing_edge(last, source) == Edge::None
-    } else if inline || block_phrasing(&node.kind) {
-        (task || !matches!(first, EventKind::SoftBreak(_)))
-            && !matches!(last, EventKind::SoftBreak(_) | EventKind::HardBreak)
-    } else {
-        true
-    }
-}
-
 // Split `text` at byte `at`, keeping the part before it and returning the part after it, without copying source or literal text.
 fn split_text(text: &mut Text<'static>, at: usize) -> Text<'static> {
     match text {
@@ -2882,7 +2787,7 @@ fn unclosed_html_end(nodes: &[Node], id: NodeId, source: &str) -> Option<String>
     crate::block_parser::html_block_end(value.resolve(source).expect("document text is validated"))
 }
 
-// Close the code block `node` if it is a fence that `unclosed_before_sibling` finds, as the writer writes it, and add a final line ending to its value if it cannot be written without one, as `unwritten_block_value` says, given whether it is the last node of the document.
+// Close the code block `node`, as the writer writes it, if it is a fence the parser left unclosed with a sibling after it, which only an edit gives, as appending a block after `` ```\nx ``: an unclosed fence runs to the end of its container, and the renderer ends one with a line ending in place of the separator after a closed one, so with a sibling after it the HTML has a line ending more than the writer's closed fence reads back with (#478). Then add a final line ending to its value if it cannot be written without one, as `unwritten_block_value` says, given whether it is the last node of the document.
 fn settle_code(node: &mut Node, source: &str, last: bool) {
     let followed = node.next_sibling.is_some();
     let EventKind::CodeBlock {
@@ -2900,16 +2805,6 @@ fn settle_code(node: &mut Node, source: &str, last: bool) {
     written.push_str(resolved);
     written.push('\n');
     *value = Text::from(written);
-}
-
-// Whether `node` is a fence the parser leaves unclosed with a sibling after it, which the parser
-// never gives: an unclosed fence runs to the end of its container, at the root to the end of the
-// source, so neither a block nor a separator follows it. Only an edit gives one, as appending a
-// block after `` ```\nx ``. The renderer ends an unclosed fence with a line ending of its own, in
-// place of the separator the parser puts after a closed one, so with one after it the HTML has a
-// line ending more than the writer's closed fence reads back with (#478).
-fn unclosed_before_sibling(node: &Node) -> bool {
-    matches!(node.kind, EventKind::CodeBlock { unclosed: true, .. }) && node.next_sibling.is_some()
 }
 
 // How `normalize_label` changes a label.
@@ -3007,11 +2902,6 @@ fn normalize_label(
         }
         _ => unreachable!("only a link or image drops its label"),
     }
-}
-
-// Whether `normalize_label` would change nothing.
-fn label_normalized(kind: &EventKind<'_>, source: &str, one_line: bool) -> bool {
-    label_change(kind, source, one_line).is_none()
 }
 
 // Scratch storage for normalizing, reused across trees so that normalizing allocates it once.
@@ -3490,7 +3380,7 @@ impl<S: AsRef<str>> Document<S> {
                     scratch.lists.pop();
                 }
                 changed |= tight && self.join_tight_items(id);
-                spreads.unsettled(self, id, false, &mut scratch.unsettled);
+                spreads.unsettled(self, id, &mut scratch.unsettled);
                 for (item, written) in scratch.unsettled.drain(..) {
                     let EventKind::Start(Tag::Item { spread, .. }) =
                         &mut self.nodes[item.index()].kind
@@ -3574,120 +3464,6 @@ impl<S: AsRef<str>> Document<S> {
             from = kept.len();
         }
         self.set_children(parent, kept);
-    }
-
-    /// Whether [`Document::normalize`] would change nothing: no reference or footnote call, other than the root of a detached subtree and, with unbound references, one that reads back as itself unbound, is unbound in its tree, which depends on the definitions anywhere in that tree; no child list, attached or detached, has empty text, attention without children, adjacent text, a soft break after a soft or hard break, adjacent inline code where the second has no language, adjacent attention of the same kind, HTML or code without a value in phrasing, or, outside phrasing, a list without items, not counting separators, or a table without a row; no strikethrough, emphasis or strong is inside other attention of its kind; no link is inside another link's text unless it is written as an autolink; no table with a cell has another shape than the one the parser gives a table; no attached emphasis, strong or strikethrough starts or ends with whitespace or a soft break, or ends with a hard break; no paragraph, heading, table cell or inline document starts or ends with a soft break, or ends with a hard break; no task item's checkbox is written before anything but a paragraph; no label of a link, image, definition or footnote call has a line whose leading tabs start a block at some columns only, or a line ending in an ATX heading or table cell, and no shortcut or collapsed reference has a label longer than a full reference's can be; no code block has a value that is not empty and has no final line ending, unless it is the last node of the document, and no fence the parser left unclosed has a block or separator after it; no HTML block of kinds 1–5, or of kind 6 or 7 ending in one that continues it, whose last line does not hold its end condition has a block after it in its container; no attached paragraph is empty; no loose list has only one item with fewer than two blocks, counting a definition written as the continuation line of the one before it as part of that one; no item of a tight list holds a list that starts with an empty item, or an ordered list that starts at a number other than 1, directly after a paragraph or link reference definition; no item of a tight list holds two blocks in a row, not counting separators, that can be written apart only with a blank line between them, as [`Document::normalize`] lists, or two paragraphs in a row; no item records another spread than the one it is written with, which it reads back with; and no container of blocks holds a separator before its first block, but for one that only ends the output in a document that holds only frontmatter, more than one between two blocks, one between two blocks that the parser does not part or none between two it parts, or one after its last block but a table or the last block of the attached document, after which it holds at most one, nor a separator of another value or kind than the parser gives in its place, as [`Document::normalize`] lists. This takes time linear in the size of the arena; see [the contract](crate::contract), section 3.2.
-    pub fn is_normalized(&self) -> bool {
-        let cx = self.context();
-        let source = self.source.as_ref();
-        let nodes = &self.nodes;
-        let options = crate::MarkdownOptions::default();
-        let spreads = Spreads::new(&options, &self.options);
-        let mut unsettled = Vec::new();
-        (0..nodes.len())
-            .filter(|&index| nodes[index].parent.is_none())
-            .all(|index| {
-                let root = NodeId::new(index);
-                // Made at the first reference or footnote call, as a tree may have none.
-                let mut lookup = None;
-                let mut scratch = crate::bindings::Scratch::default();
-                let mut enclosing = Enclosing::default();
-                let mut current = Some(root);
-                // The paragraph of the task item last met, as in `normalize_subtree`.
-                let mut task = None;
-                while let Some(id) = current {
-                    let node = &nodes[id.index()];
-                    // Each item records the spread it is written with, as `settle_places` gives it.
-                    spreads.unsettled(self, id, true, &mut unsettled);
-                    if !unsettled.is_empty() {
-                        return false;
-                    }
-                    if let EventKind::Start(Tag::Item {
-                        checked: Some(_), ..
-                    }) = node.kind
-                    {
-                        match task_paragraph(nodes, id) {
-                            Some(paragraph) => task = Some(paragraph),
-                            None => return false,
-                        }
-                    }
-                    if (id != root
-                        && names(&node.kind)
-                        && unbinds(nodes, id, source, self.options.unbound_references)
-                        && lookup
-                            .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
-                            .unbound(cx, &node.kind, &mut scratch))
-                        || unwrapped(&self.syntax, source, nodes, id, enclosing)
-                        || !label_normalized(&node.kind, source, enclosing.one_line())
-                    {
-                        return false;
-                    }
-                    if unclosed_html_end(nodes, id, source).is_some() {
-                        return false;
-                    }
-                    if let EventKind::CodeBlock { value, .. } = &node.kind {
-                        let mut after = enclosing;
-                        let last =
-                            index == 0 && next_enclosed(nodes, root, id, &mut after).is_none();
-                        let value = value.resolve(source).expect("document text is validated");
-                        if unwritten_block_value(value, last) || unclosed_before_sibling(node) {
-                            return false;
-                        }
-                    }
-                    let inline = inline_root(nodes, node);
-                    let phrasing = inline || phrasing_container(&node.kind);
-                    let mut kept: Option<&EventKind<'_>> = None;
-                    let mut last = None;
-                    // The separators of a container of blocks, met with its children.
-                    let mut places = crate::bindings::holds_blocks(&node.kind)
-                        .then(|| Places::new(nodes, id, index == 0 && id == root));
-                    let mut child = node.first_child;
-                    while let Some(id) = child {
-                        if let Some(places) = &mut places {
-                            places.see(nodes, source, id);
-                        }
-                        let node = &nodes[id.index()];
-                        if removed(node, phrasing)
-                            || joined(kept, &node.kind)
-                            || empty_paragraph(nodes, node, kept.is_none())
-                            || (!phrasing && unwritable_block(nodes, node))
-                        {
-                            return false;
-                        }
-                        if !matches!(node.kind, EventKind::Separator { .. }) {
-                            kept = Some(&node.kind);
-                        }
-                        last = Some(&node.kind);
-                        child = node.next_sibling;
-                    }
-                    if (matches!(node.kind, EventKind::Start(Tag::Table { .. }))
-                        && !unwritable_block(nodes, node)
-                        && !table_shaped(self.source(), nodes, node))
-                        || reads_back_tight(nodes, node, source, &self.options)
-                        || empty_item_after_paragraph(nodes, node)
-                        || misnumbered_after_paragraph(nodes, node)
-                        || loosens(self, id)
-                        || adjacent_paragraphs(nodes, node)
-                        || places.is_some_and(|places| !places.settled(nodes))
-                    {
-                        return false;
-                    }
-                    if let (Some(first), Some(last)) = (node.first_child, last) {
-                        if !edges_normalized(
-                            node,
-                            inline,
-                            &nodes[first.index()].kind,
-                            last,
-                            task == Some(id),
-                            source,
-                        ) {
-                            return false;
-                        }
-                    }
-                    current = next_enclosed(nodes, root, id, &mut enclosing);
-                }
-                true
-            })
     }
 
     // Remove the children that are dropped without joining from each child list, from the bottom up, so that attention whose children are all removed is removed in turn, and the blocks that Markdown cannot write from each child list that does not hold phrasing, each with one separator beside it, so that an item left empty is empty before the rules that look at items run. No later rule makes a list empty without removing it, or makes HTML blank, so nothing removed here is left to remove again. Each removed node has no children left, so it stays detached and normalized. `kept` is scratch storage for the children kept so far in a list.

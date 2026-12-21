@@ -4,7 +4,9 @@
 //! The clauses of `context/normalize-serialize.md`, the `base_markdown::contract` module, one or more tests each, named `clause_<section>_<clause>_…`. The known gaps of section 8 have ignored repros, named after their issue, with the issue in the reason.
 
 mod support;
+
 use support::fixture::ReplaceChildren;
+use support::unchanged_by_normalize;
 // The sweep sizes, compiled only into the tests that size sweeps, which `cargo bake test:fuzz` finds
 // by it and runs at their full size.
 #[path = "support/sweep.rs"]
@@ -477,7 +479,7 @@ fn clause_1_2_inline_html_is_one_construct() {
     // The empty value is valid, not normalized: normalizing removes it.
     let mut empty = document.clone();
     empty.set_kind(tag, inline_html("")).unwrap();
-    assert!(!empty.is_normalized());
+    assert!(!unchanged_by_normalize(&empty));
     empty.normalize();
     assert!(all(&empty, |kind| matches!(kind, EventKind::Html { .. })).is_empty());
 }
@@ -1107,13 +1109,13 @@ fn clause_1_3_valid_shapes_need_not_be_normalized() {
         .unwrap();
     document.append_child(inner, text("in")).unwrap();
     document.append_child(root, paragraph()).unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     assert_eq!(
         html(&document),
         "<p>ab<a href=\"/o\"><a href=\"/i\">in</a></a></p>\n<p></p>"
     );
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(html(&document), "<p>ab<a href=\"/o\">in</a></p>");
 }
 
@@ -1584,9 +1586,9 @@ fn clause_2_5_unbound_references_render_as_text_until_normalized() {
     let definition_id = find(&document, is_definition);
     document.detach(definition_id).unwrap();
     assert_eq!(html(&document), "<p>x [a] y</p>\n");
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(html(&document), "<p>x [a] y</p>\n");
     let paragraph_id = first(&document, document.root());
     assert_eq!(document.children(paragraph_id).count(), 1, "one text");
@@ -1596,7 +1598,7 @@ fn clause_2_5_unbound_references_render_as_text_until_normalized() {
     let definition_id = find(&document, is_definition);
     document.detach(definition_id).unwrap();
     assert_eq!(html(&document), "<p>x [a] y</p>\n");
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     document.normalize();
     let paragraph_id = first(&document, document.root());
     assert_eq!(
@@ -1618,9 +1620,9 @@ fn clause_3_1_normalize_covers_detached_trees() {
     document
         .append_child(second, EventKind::Start(Tag::Emphasis))
         .unwrap();
-    assert!(!document.is_normalized());
+    assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(document.children(second).count(), 1);
     assert_eq!(
         to_markdown_node(&document, second, &MarkdownOptions::default()).unwrap(),
@@ -1669,7 +1671,7 @@ fn clause_3_1_a_reference_that_roots_a_detached_tree_stays_a_reference() {
     document.detach(link).unwrap();
     document.detach(call).unwrap();
     document.normalize();
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     assert!(matches!(
         document.node(link).unwrap().kind,
         EventKind::Start(Tag::Link(Target::Reference(_)))
@@ -1694,7 +1696,7 @@ fn clause_3_1_normalize_is_linear() {
 fn clause_3_2_normalize_is_idempotent() {
     each_input_map(|name, source, index| {
         let mut document = normalized_input(index).clone();
-        assert!(document.is_normalized(), "{} {:?}", name, source);
+        assert!(unchanged_by_normalize(&document), "{} {:?}", name, source);
         let once = snapshot(&document);
         document.normalize();
         assert_eq!(snapshot(&document), once, "{} {:?}", name, source);
@@ -1752,7 +1754,7 @@ fn clause_3_2_normalize_is_idempotent_after_edits() {
             random_edit(&mut document, &mut random);
         }
         document.normalize();
-        assert!(document.is_normalized(), "{} {:?}", name, source);
+        assert!(unchanged_by_normalize(&document), "{} {:?}", name, source);
         let once = snapshot(&document);
         document.normalize();
         assert_eq!(snapshot(&document), once, "{} {:?}", name, source);
@@ -1760,19 +1762,17 @@ fn clause_3_2_normalize_is_idempotent_after_edits() {
 }
 
 #[test]
-fn clause_3_2_is_normalized_is_whether_normalize_changes_anything() {
-    for source in ["a\\*b\n", "*a*_b_\n", "**a**__b__\n"] {
+fn clause_3_2_normalizing_a_normalized_tree_changes_nothing() {
+    // Normalizing changes the first three as parsed, and not the last.
+    for source in ["a\\*b\n", "*a*_b_\n", "**a**__b__\n", "a *b*\n"] {
         let mut document = parse(source);
-        assert!(!document.is_normalized(), "{:?}", source);
-        let before = snapshot(&document);
+        let parsed = snapshot(&document);
         document.normalize();
-        assert_ne!(snapshot(&document), before, "{:?}", source);
+        let once = snapshot(&document);
+        assert_eq!(once == parsed, source == "a *b*\n", "{:?}", source);
+        document.normalize();
+        assert_eq!(snapshot(&document), once, "{:?}", source);
     }
-    let mut document = parse("a *b*\n");
-    assert!(document.is_normalized());
-    let before = snapshot(&document);
-    document.normalize();
-    assert_eq!(snapshot(&document), before);
 }
 
 const ROUND_TRIP_SAMPLES: [&str; 12] = [
@@ -1882,10 +1882,14 @@ fn clause_3_3_a_soft_break_after_a_built_hard_break_joins_into_it() {
             .iter()
             .any(|kind| matches!(kind, EventKind::SoftBreak(_)));
         let document = built_paragraph(kinds);
-        assert_eq!(document.is_normalized(), !soft_break, "{written:?}");
+        assert_eq!(
+            unchanged_by_normalize(&document),
+            !soft_break,
+            "{written:?}"
+        );
         let mut normalized = document.clone();
         normalized.normalize();
-        assert!(normalized.is_normalized(), "{:?}", written);
+        assert!(unchanged_by_normalize(&normalized), "{:?}", written);
         assert_eq!(to_markdown(&normalized).unwrap(), written);
         let read = parse(written);
         assert_eq!(round_trip::html(&normalized), round_trip::html(&read));
@@ -2478,7 +2482,7 @@ fn clause_3_3_an_inline_document_escapes_its_text_as_a_paragraphs() {
                     document.append_child(id, child.clone()).unwrap();
                 }
             }
-            assert!(document.is_normalized(), "{:?}", expected);
+            assert!(unchanged_by_normalize(&document), "{:?}", expected);
             let output = to_markdown(&document).unwrap();
             assert_eq!(output, *expected, "{options:?}");
             // The same children in a paragraph are written the same.
@@ -2926,7 +2930,7 @@ fn clause_3_1_rule_9_rows_keep_the_cells_written_in_them() {
     // narrow rows ended in an item of a tight list keeps its HTML and the list tight, as the
     // writer writes the rows as they are and the table ends at the same line when read back.
     let document = parse("| a | b |\n| - | - |\n| c |\n| d | e | f |\n|\n");
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     let mut source = format!("- {}\n  {}\n", "|a".repeat(129), "|-".repeat(129));
     source += &"  r\n".repeat(129);
     source += "  z\n- next\n";
@@ -3190,7 +3194,7 @@ fn assert_tight_item_settles(context: &'static str, blocks: &[&str], options: &M
     let adjacent = adjacent_html_blocks(&document, item);
     let mut normalized = document.clone();
     normalized.normalize();
-    assert!(normalized.is_normalized(), "{:?}", blocks);
+    assert!(unchanged_by_normalize(&normalized), "{:?}", blocks);
     let once = snapshot(&normalized);
     let mut again = normalized.clone();
     again.normalize();
@@ -3397,7 +3401,7 @@ fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
         "- p\n    <div>\n- q\n",
     ] {
         let document = parse(input);
-        assert!(document.is_normalized(), "{:?}", input);
+        assert!(unchanged_by_normalize(&document), "{:?}", input);
         assert_eq!(to_markdown(&document).unwrap(), input);
     }
     // A table after a paragraph or definition stays tight. A head row shaped like a delimiter
@@ -4114,7 +4118,7 @@ fn clause_3_1_a_copy_that_alone_shows_a_list_loose_stays() {
         let parsed = parse(source);
         let mut document = parsed.clone();
         document.normalize();
-        assert!(document.is_normalized(), "{:?}", source);
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert_eq!(html(&document), html(&parsed), "{:?}", source);
         assert_round_trips(source);
     }
@@ -4347,7 +4351,7 @@ fn gap_issue_231() {
     document.detach(text).unwrap();
     document.attach(root, text, None).unwrap();
     assert_eq!(html(&document), "a");
-    assert!(document.is_normalized());
+    assert!(unchanged_by_normalize(&document));
     // It holds phrasing alone: no block or separator joins it, by any edit.
     assert!(matches!(
         document.append_child(root, EventKind::Rule),
