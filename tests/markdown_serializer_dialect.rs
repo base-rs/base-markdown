@@ -30,6 +30,7 @@ fn options(changes: &[&str]) -> ParseOptions {
             "table" => options.table = on,
             "html_block_blank_lines" => options.html_block_blank_lines = on,
             "inline_code_info" => options.inline_code_info = on,
+            "unbound_references" => options.unbound_references = on,
             _ => panic!("unknown option {}", name),
         }
     }
@@ -404,9 +405,16 @@ fn default_dialect() {
         // the GFM spec and cmark-gfm read it (#403), so its `[` is escaped, as at any line start.
         (&[], "- [r]: /u\n  [ ] a\n", "- [r]: /u\n  \\[ ] a\n"),
         (
-            &[],
+            &["!unbound_references"],
             "- [r]: /u\n  [x]\ta\n  b\n",
             "- [r]: /u\n  \\[x]\ta\n  b\n",
+        ),
+        // With unbound references, `[x]` is a reference, which no definition binds, and is written
+        // as one.
+        (
+            &[],
+            "- [r]: /u\n  [x]\ta\n  b\n",
+            "- [r]: /u\n  [x]\ta\n  b\n",
         ),
         // A line of inline HTML that would start a block or a table's delimiter row.
         (

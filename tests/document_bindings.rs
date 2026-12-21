@@ -1476,7 +1476,8 @@ fn edits_after_normalizing_unbind() {
 }
 
 /// A built document whose stream gave a reference by name, or a footnote call without its
-/// definition, has them unbound, so normalizing makes them text.
+/// definition, has them unbound, so normalizing makes them text, but with
+/// `ParseOptions::unbound_references`, where they read back as themselves and stay.
 #[test]
 fn built_names_without_definitions_are_unbound() {
     use base_markdown::stream::TagKind;
@@ -1511,14 +1512,26 @@ fn built_names_without_definitions_are_unbound() {
         }
         events.push(event(EventKind::End(TagKind::Paragraph)));
         events.push(event(EventKind::End(TagKind::Document)));
-        let mut document = build(events, "");
-        assert!(!document.is_normalized());
-        document.normalize();
-        assert!(document.is_normalized());
-        let paragraph = document.children(document.root()).next().unwrap();
-        assert!(document
-            .children(paragraph)
-            .all(|id| matches!(document.node(id).unwrap().kind, EventKind::Text(_))));
+        for unbound in [false, true] {
+            let mut builder = AstBuilder::with_options(ParseOptions {
+                unbound_references: unbound,
+                ..ParseOptions::default()
+            });
+            builder
+                .consume(&mut events.clone().into_iter().map(Ok), usize::MAX)
+                .unwrap();
+            let mut document = builder.finish("").unwrap();
+            assert_eq!(document.is_normalized(), unbound);
+            document.normalize();
+            assert!(document.is_normalized());
+            let paragraph = document.children(document.root()).next().unwrap();
+            assert_eq!(
+                document
+                    .children(paragraph)
+                    .all(|id| matches!(document.node(id).unwrap().kind, EventKind::Text(_))),
+                !unbound
+            );
+        }
     }
 }
 

@@ -94,6 +94,8 @@ impl<'a> Cursor<'a> {
             inline_code_info: _,
             html_block_blank_lines: _,
             html_tag_namespaces: _,
+            // Not an extension: both scans read it.
+            unbound_references: _,
             table: _,
             task_list_item: _,
         } = options;
@@ -102,7 +104,10 @@ impl<'a> Cursor<'a> {
             options,
             definitions,
             inline: InlineParser::default(),
-            extensions: *options != ParseOptions::commonmark(),
+            extensions: ParseOptions {
+                unbound_references: false,
+                ..options.clone()
+            } != ParseOptions::commonmark(),
             node: 0,
             closing: false,
             phase: Phase::Start,
@@ -216,7 +221,8 @@ impl Cursor<'_> {
             };
             (node.start..node.end, spaces)
         });
-        if self.definitions.is_empty() {
+        // With unbound references, every bracket shape is a reference, bound or not.
+        if self.definitions.is_empty() && !self.options.unbound_references {
             self.inline.prepare::<false, EXTENSIONS>(
                 self.source,
                 fragments,

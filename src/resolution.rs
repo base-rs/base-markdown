@@ -288,7 +288,10 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     /// parser reads as one where a definition binds its label: one of the fragment's own, or one
     /// of the tree that holds `parent`, the attached document or a detached subtree, as this
     /// resolution binds it, so as of when it is read, without the children extracted before it.
-    /// One that nothing binds stays text. Inside a
+    /// One that nothing binds stays text. Under
+    /// [`ParseOptions::unbound_references`](crate::ParseOptions::unbound_references), every
+    /// reference and call is one whatever the definitions, so it reads none outside the fragment,
+    /// and one that nothing binds is unbound. Inside a
     /// link, which cannot hold a footnote reference, a footnote call stays text. A block
     /// fragment's own definitions are in it, and copying it copies them.
     ///
@@ -298,7 +301,8 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     /// read in, and copying it owns them, so the fragment can be dropped afterwards.
     ///
     /// `markdown` is parsed once, in time linear in its size, plus, for each label of a reference
-    /// or footnote call in it that the fragment does not define, one lookup in this resolution.
+    /// or footnote call in it that the fragment does not define, one lookup in this resolution,
+    /// but with unbound references none.
     ///
     /// # Errors
     /// Rejects an invalid parent ID with [`StreamError::InvalidRange`] and a leaf parent with
@@ -319,6 +323,10 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     ) -> Result<Document<String>, StreamError> {
         if self.document.node(parent).is_none() {
             return Err(StreamError::InvalidRange);
+        }
+        if self.document.parse_options().unbound_references {
+            let table = crate::bindings::Table::default();
+            return self.document.parse_fragment_into(parent, markdown, &table);
         }
         let lookup = self.lookup(parent);
         self.document

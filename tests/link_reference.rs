@@ -144,11 +144,12 @@ fn shortcut_reference_before_a_bracket_that_starts_no_label() {
         for options in [Options::commonmark(), Options::gfm()] {
             assert_eq!(to_html_with_options(&source, &options), html, "{:?}", input);
         }
+        // These read by the definitions, as `ParseOptions::gfm` does.
         let document =
-            base_markdown::Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+            base_markdown::Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
         let markdown = support::fixture::to_markdown(&document).unwrap();
         assert_eq!(
-            to_html(&markdown),
+            to_html_with_options(&markdown, &Options::gfm()),
             html,
             "{:?} reads back from {:?}",
             input,
@@ -205,9 +206,18 @@ fn link_reference() -> Result<(), message::Message> {
     );
 
     assert_eq!(
-        to_html("[ref]: /uri\n\n[foo *bar [baz][ref]*][ref]"),
+        to_html_with_options(
+            "[ref]: /uri\n\n[foo *bar [baz][ref]*][ref]",
+            &Options::gfm()
+        ),
         "<p>[foo <em>bar <a href=\"/uri\">baz</a></em>]<a href=\"/uri\">ref</a></p>",
         "should not support deep links in link references"
+    );
+
+    assert_eq!(
+        to_html("[ref]: /uri\n\n[foo *bar [baz][ref]*][ref]"),
+        "<p><a href=\"/uri\">foo <em>bar [baz][ref]</em></a></p>",
+        "should read a reference inside another link's text as text, with unbound references"
     );
 
     assert_eq!(
@@ -426,8 +436,9 @@ fn link_reference() -> Result<(), message::Message> {
         "should support shortcut references when followed by nonconforming resources"
     );
 
+    let gfm = Options::gfm();
     assert_eq!(
-        to_html("[baz]: /url\n\n[foo][bar][baz]"),
+        to_html_with_options("[baz]: /url\n\n[foo][bar][baz]", &gfm),
         "<p>[foo]<a href=\"/url\">bar</a></p>",
         "stable/unstable (1)"
     );
@@ -439,10 +450,26 @@ fn link_reference() -> Result<(), message::Message> {
     );
 
     assert_eq!(
-        to_html("[baz]: /url1\n[foo]: /url2\n\n[foo][bar][baz]"),
+        to_html_with_options("[baz]: /url1\n[foo]: /url2\n\n[foo][bar][baz]", &gfm),
         "<p>[foo]<a href=\"/url1\">bar</a></p>",
         "stable/unstable (3)"
     );
+
+    // With unbound references, `[foo][bar]` is a full reference whatever the definitions, unbound
+    // in both.
+    for (definitions, html) in [
+        ("[baz]: /url", "<p>[foo][bar]<a href=\"/url\">baz</a></p>"),
+        (
+            "[baz]: /url1\n[foo]: /url2",
+            "<p>[foo][bar]<a href=\"/url1\">baz</a></p>",
+        ),
+    ] {
+        assert_eq!(
+            to_html(&format!("{definitions}\n\n[foo][bar][baz]")),
+            html,
+            "stable/unstable with unbound references: {definitions:?}"
+        );
+    }
 
     // Extra
     // As in cmark and cmark-gfm, which trim a label before they find it empty, brackets of only

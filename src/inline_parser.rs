@@ -74,7 +74,26 @@ enum Kind {
     Autolink(AutolinkPrefix),
     Start(TagKind, usize),
     Reference(TagKind, usize),
+    // Under `ParseOptions::unbound_references`, a reference that no definition binds: given by
+    // name to a document, which stores it so, and otherwise as its text, as a document renders it
+    // (contract 2.5), so that the HTML of both is the same. For text, the opening bracket is this
+    // node and `UnboundEnd` the rest, after the reference's own text, with the node of this one.
+    Unbound(TagKind),
+    UnboundEnd(usize),
+    // A footnote call that no definition binds, under `ParseOptions::unbound_references`.
+    UnboundFootnote,
     End(TagKind),
+}
+// Under `ParseOptions::unbound_references`, a reference closed while a link opener before it is
+// pending, which is text if a link forms around it, or an image formed around such references;
+// see `InlineParser::shape`.
+struct Deferred {
+    // The opening bracket's node.
+    opener: usize,
+    // For a reference, its end node, and where its closing bracket starts and the reference ends.
+    reference: Option<(usize, Range<usize>)>,
+    // The delimiters in its text, which are paired once it is settled.
+    delimiters: Range<usize>,
 }
 #[derive(Clone, Copy)]
 struct Node {
@@ -90,6 +109,9 @@ struct Delimiter {
     run_modulo: u8,
     open: bool,
     close: bool,
+    // Where the delimiters that the text starting here isolated end (`InlineParser::isolate`), or
+    // 0: they neither open nor close, so pairing steps over them at once.
+    isolated: u32,
 }
 struct Bracket {
     node: usize,
@@ -156,6 +178,17 @@ pub(crate) struct InlineParser {
     last: usize,
     cursor: usize,
     link_bottom: usize,
+    // How many link openers, not image ones, are pending and can still form a link: those in
+    // `brackets` from `link_bottom` on, counted so that a reference finds whether one is in O(1).
+    link_openers: usize,
+    // `ParseOptions::unbound_references`, for the scan.
+    unbound_references: bool,
+    // The references and images whose text waits to be settled, in the order they closed, which
+    // puts those inside another before it.
+    deferred: Vec<Deferred>,
+    // The opener and end nodes of the unbound references read as text, so that those whose text
+    // is the source's become text once emails are found (`InlineParser::plain_unbound`).
+    unbound_text: Vec<(usize, usize)>,
 }
 impl InlineParser {
     fn append(&mut self, start: usize, end: usize, kind: Kind) -> usize {
@@ -233,12 +266,193 @@ impl InlineParser {
         if bottom == self.delimiters.len() {
             return;
         }
+        self.pair::<EXTENSIONS>(bottom..self.delimiters.len());
+        self.delimiters.truncate(bottom);
+    }
+    /// Pair the delimiters of `range`, the text of a reference or image that waited to be settled
+    /// (`Deferred`), alone, and take them out of what later pairing reads, as `attention` does by
+    /// truncating, without moving the delimiters after them. The texts that wait nest, so the
+    /// range holds those that were isolated before it whole, which it steps over, and marks
+    /// itself so that pairing steps over it, so each delimiter is paired and turned off once.
+    fn isolate<const EXTENSIONS: bool>(&mut self, range: Range<usize>) {
+        if range.is_empty() {
+            return;
+        }
+        self.pair::<EXTENSIONS>(range.clone());
+        let mut at = range.start;
+        while at < range.end {
+            let delimiter = &mut self.delimiters[at];
+            let isolated = delimiter.isolated as usize;
+            delimiter.open = false;
+            delimiter.close = false;
+            at = if isolated > at { isolated } else { at + 1 };
+        }
+        // A range that ends past `u32::MAX` delimiters is marked as none, and only walked again.
+        self.delimiters[range.start].isolated = u32::try_from(range.end).unwrap_or(0);
+    }
+    /// Form the link, image or reference `kind` of `bracket`, closed by the `]` that `span` starts
+    /// with and ending where `span` does, with `ParseOptions::unbound_references`: a
+    /// reference inside another link's text is text, so only an inline link deactivates the link
+    /// openers before it. Whether a reference closed while a link opener before it is pending is
+    /// inside a link is known only once that opener closes, so it waits (`Deferred`): a link that
+    /// forms around it makes it text, and once no link opener that could is left, it is a
+    /// reference. Its delimiters wait unpaired, as a `]` that forms nothing leaves them, so that
+    /// as text they pair with those around them, as they would have, and as a reference they pair
+    /// alone; an image formed around one waits with it. A full or collapsed reference that becomes
+    /// text keeps its label after its text plain, with escapes and character references decoded,
+    /// as nothing forms in it then (`design/unbound-references.md`).
+    fn shape<const EXTENSIONS: bool>(
+        &mut self,
+        source: &str,
+        bracket: &Bracket,
+        kind: Kind,
+        span: Range<usize>,
+    ) {
+        let opener = bracket.node;
+        if !bracket.image {
+            self.revert_inside::<EXTENSIONS>(source, opener);
+        }
+        let reference = !matches!(kind, Kind::Start(..));
+        self.nodes[opener].kind = kind;
+        let tag = if bracket.image {
+            TagKind::Image
+        } else {
+            TagKind::Link
+        };
+        let end = if matches!(kind, Kind::Unbound(_)) && self.targets != Targets::Names {
+            // As its text: the opening bracket, its text, and the rest from the `]`.
+            self.nodes[opener].end = self.nodes[opener].start + 1 + usize::from(bracket.image);
+            let end = self.append(span.start, span.end, Kind::UnboundEnd(opener));
+            self.unbound_text.push((opener, end));
+            end
+        } else {
+            self.nodes[opener].end = span.end;
+            self.append(span.end, span.end, Kind::End(tag))
+        };
+        let delimiters = bracket.delimiters..self.delimiters.len();
+        if reference && !bracket.image && self.link_openers > 0 {
+            self.deferred.push(Deferred {
+                opener,
+                reference: Some((end, span)),
+                delimiters,
+            });
+        } else if bracket.image
+            && self
+                .deferred
+                .last()
+                .is_some_and(|last| last.opener > opener)
+        {
+            self.deferred.push(Deferred {
+                opener,
+                reference: None,
+                delimiters,
+            });
+        } else {
+            self.attention::<EXTENSIONS>(bracket.delimiters);
+            if !reference && !bracket.image {
+                self.deactivate::<EXTENSIONS>();
+            }
+        }
+    }
+    /// Whether the label at `label` of `source` is a footnote call's, with
+    /// `ParseOptions::unbound_references`: `^` and an identifier that holds something and no
+    /// whitespace (`identifies`). After a `]`, it is the call, not a full reference's label, so
+    /// `[^1][^2]` is two calls and `[t][^n]` text before one, as without the option, which no
+    /// definition of `^n` binds there, so that what follows a call reads the same whatever the
+    /// definitions.
+    fn call_label(&mut self, source: &str, label: Range<usize>) -> bool {
+        source[label].strip_prefix('^').is_some_and(|call| {
+            normalize_identifier_into(&cell_label(self.table, call), &mut self.reference_key);
+            identifies(&self.reference_key)
+        })
+    }
+    /// Make plain text of each unbound reference or footnote call read as text whose text is the
+    /// source's: a shortcut, a collapsed reference written `][]`, or a call without escapes or
+    /// character references, so that it is one text event with the text around it, as when no
+    /// reference is read there. Their nodes mark link text only for emails,
+    /// which are found.
+    fn plain_unbound(&mut self, bytes: &[u8]) {
+        for &(opener, end) in &self.unbound_text {
+            let node = &self.nodes[end];
+            let plain = match node.kind {
+                Kind::UnboundEnd(_) => matches!(&bytes[node.start..node.end], b"]" | b"][]"),
+                // A call's text decodes nothing but escapes and character references.
+                Kind::UnboundFootnote => !bytes[node.start..node.end]
+                    .iter()
+                    .any(|byte| matches!(byte, b'\\' | b'&')),
+                _ => false,
+            };
+            if plain {
+                self.nodes[opener].kind = Kind::Text;
+                self.nodes[end].kind = Kind::Text;
+            }
+        }
+    }
+    /// Make text of the references that wait inside the link that `opener` opens, which formed,
+    /// and pair the text of the images that wait there, the last of `deferred`, in order, so that
+    /// an image's text is paired after the references in it are text.
+    fn revert_inside<const EXTENSIONS: bool>(&mut self, source: &str, opener: usize) {
+        let mut first = self.deferred.len();
+        while first > 0 && self.deferred[first - 1].opener > opener {
+            first -= 1;
+        }
+        if first == self.deferred.len() {
+            return;
+        }
+        let mut deferred = core::mem::take(&mut self.deferred);
+        for waiting in deferred.drain(first..) {
+            match waiting.reference {
+                Some((end, span)) => {
+                    let opener = waiting.opener;
+                    self.nodes[opener].kind = Kind::Text;
+                    self.nodes[opener].end = self.nodes[opener].start + 1;
+                    // The `]` and the label after it are text as the scan reads text.
+                    self.nodes[end].kind = Kind::Text;
+                    self.nodes[end].start = span.start;
+                    self.nodes[end].end = span.start;
+                    self.insert_text(source, end, span);
+                }
+                None => self.isolate::<EXTENSIONS>(waiting.delimiters),
+            }
+        }
+        self.deferred = deferred;
+    }
+    /// Make references of all that wait, as no link opener that could hold them is left, and pair
+    /// the text of each, and of the images that wait, alone.
+    fn settle<const EXTENSIONS: bool>(&mut self) {
+        let deferred = core::mem::take(&mut self.deferred);
+        for waiting in &deferred {
+            self.isolate::<EXTENSIONS>(waiting.delimiters.clone());
+        }
+        self.deferred = deferred;
+        self.deferred.clear();
+    }
+    /// The link openers pending can no longer form a link, as one formed after them, which a link
+    /// cannot hold: a monotone node boundary invalidates them without walking a deeply nested
+    /// bracket stack.
+    fn deactivate<const EXTENSIONS: bool>(&mut self) {
+        self.link_bottom = self.nodes.len();
+        self.link_openers = 0;
+        if !self.deferred.is_empty() {
+            self.settle::<EXTENSIONS>();
+        }
+    }
+    // Pair the delimiters of `range` as attention: the end of the range is that of the stack, or
+    // of a text whose delimiters are then taken out.
+    fn pair<const EXTENSIONS: bool>(&mut self, range: Range<usize>) {
         // A successful match truncates the active opener stack. Failed searches advance bounds for the marker and modulo-three class, following pulldown-cmark's InlineStack technique.
         let mut bounds = [[0; 6]; 3];
         // The CommonMark specialization never searches strikethrough openers.
         let lower = &mut bounds[..if EXTENSIONS { 3 } else { 2 }];
         self.attention_stack.clear();
-        for close in bottom..self.delimiters.len() {
+        let mut close = range.start;
+        while close < range.end {
+            // Delimiters that a waiting text isolated neither open nor close.
+            let isolated = self.delimiters[close].isolated as usize;
+            if isolated > close {
+                close = isolated;
+                continue;
+            }
             let closer = self.delimiters[close].node;
             let marker = self.delimiters[close].marker;
             let marker_index = if EXTENSIONS && marker == b'~' {
@@ -311,8 +525,8 @@ impl InlineParser {
             if self.delimiters[close].open && self.nodes[closer].start < self.nodes[closer].end {
                 self.attention_stack.push(close);
             }
+            close += 1;
         }
-        self.delimiters.truncate(bottom);
     }
     fn index_ticks(&mut self, bytes: &[u8], range: Range<usize>) {
         self.tick_heads.clear();
@@ -488,6 +702,10 @@ impl InlineParser {
         self.last = 0;
         self.cursor = 0;
         self.link_bottom = 0;
+        self.link_openers = 0;
+        self.unbound_references = options.unbound_references;
+        self.deferred.clear();
+        self.unbound_text.clear();
         self.nodes.push(Node {
             start: 0,
             end: 0,
@@ -769,6 +987,7 @@ impl InlineParser {
                             run_modulo: u8::try_from((at - start) % 3).unwrap(),
                             open,
                             close,
+                            isolated: 0,
                         });
                     }
                     b'[' | b'!' => {
@@ -783,8 +1002,19 @@ impl InlineParser {
                                     &cell_label(self.table, &source[call.clone()]),
                                     &mut self.reference_key,
                                 );
-                                if let Some(index) = definitions.find_footnote(&self.reference_key)
-                                {
+                                let found = definitions.find_footnote(&self.reference_key);
+                                // With unbound references, every call that a footnote definition
+                                // could bind is one, whatever the definitions: one whose
+                                // identifier, which drops the whitespace at the label's ends, is
+                                // not empty and holds none, as a footnote definition's label holds
+                                // none (`footnote_prefix`). One with whitespace inside is a
+                                // reference, which a definition can bind.
+                                let calls = if self.unbound_references {
+                                    identifies(&self.reference_key)
+                                } else {
+                                    found.is_some()
+                                };
+                                if calls {
                                     // As in cmark-gfm, a footnote call is read only where no link
                                     // forms after its `]`: an inline link or a full reference
                                     // that binds, its label read as the `]` reads it, in a cell
@@ -801,6 +1031,12 @@ impl InlineParser {
                                             if REFERENCES && bytes.get(end + 1) != Some(&b']') =>
                                         {
                                             match label(bytes, end, range.end) {
+                                                // With unbound references, a full reference forms
+                                                // whatever its label, but for a call's
+                                                // (`call_label`).
+                                                Ok((_, label)) if self.unbound_references => {
+                                                    !self.call_label(source, label)
+                                                }
                                                 Ok((_, label)) => {
                                                     normalize_reference_identifier_into(
                                                         &cell_label(self.table, &source[label]),
@@ -818,13 +1054,21 @@ impl InlineParser {
                                         if image {
                                             self.append(at, at + 1, Kind::Text);
                                         }
-                                        let node =
-                                            self.append(footnote_start, end, Kind::Footnote(index));
-                                        if self.targets != Targets::Destinations {
+                                        let node = self.append(
+                                            footnote_start,
+                                            end,
+                                            found.map_or(Kind::UnboundFootnote, Kind::Footnote),
+                                        );
+                                        if found.is_none() && self.targets != Targets::Names {
+                                            self.unbound_text.push((node, node));
+                                        }
+                                        // An unbound call's text is built from its label.
+                                        if self.targets != Targets::Destinations || found.is_none()
+                                        {
                                             self.labels.push((node, call, ReferenceKind::Shortcut));
                                         }
                                         at = end;
-                                        self.link_bottom = self.nodes.len();
+                                        self.deactivate::<EXTENSIONS>();
                                         continue;
                                     }
                                 }
@@ -852,6 +1096,7 @@ impl InlineParser {
                             image,
                             label: true,
                         });
+                        self.link_openers += usize::from(!image);
                     }
                     b']' => {
                         at += 1;
@@ -863,6 +1108,7 @@ impl InlineParser {
                             self.append(start, at, Kind::Text);
                             continue;
                         }
+                        self.link_openers -= usize::from(!bracket.image);
                         let tag = if bracket.image {
                             TagKind::Image
                         } else {
@@ -878,7 +1124,10 @@ impl InlineParser {
                                 return false;
                             }
                         }
-                        if resolved.is_none() && REFERENCES && !definitions.is_empty() {
+                        if resolved.is_none()
+                            && REFERENCES
+                            && (self.unbound_references || !definitions.is_empty())
+                        {
                             let label_start =
                                 self.nodes[bracket.node].start + 1 + usize::from(bracket.image);
                             let mut reference = bracket.label.then_some((
@@ -895,6 +1144,18 @@ impl InlineParser {
                                     ));
                                 } else {
                                     match label(bytes, at, range.end) {
+                                        // With unbound references and footnotes, a label that is
+                                        // a call's makes no full reference, so the brackets before
+                                        // it are text, as no shortcut is followed by a label
+                                        // (`call_label`).
+                                        Ok((_, label))
+                                            if self.unbound_references
+                                                && EXTENSIONS
+                                                && options.footnote
+                                                && self.call_label(source, label.clone()) =>
+                                        {
+                                            reference = None;
+                                        }
                                         Ok((end, label)) => {
                                             reference = Some((end, label, ReferenceKind::Full));
                                         }
@@ -926,24 +1187,57 @@ impl InlineParser {
                                 resolved = definitions
                                     .find(&self.reference_key)
                                     .map(|index| (end, Kind::Reference(tag, index)));
-                                if resolved.is_some() && self.targets != Targets::Destinations {
+                                // With unbound references, a label as CommonMark reads one, neither
+                                // blank nor too long, which a full reference's was read as, is a
+                                // reference, bound or not.
+                                let unbound = resolved.is_none()
+                                    && self.unbound_references
+                                    && (form == ReferenceKind::Full
+                                        || readable(bytes, label.clone(), range.end));
+                                if unbound {
+                                    resolved = Some((end, Kind::Unbound(tag)));
+                                }
+                                // The text of an unbound full reference is built from its label.
+                                if resolved.is_some()
+                                    && (self.targets != Targets::Destinations
+                                        || unbound && form == ReferenceKind::Full)
+                                {
                                     self.labels.push((bracket.node, label, form));
                                 }
                             }
                         }
                         if let Some((end, kind)) = resolved {
+                            // An inline link or image formed while nothing waits, or a bound
+                            // reference that no pending link opener can hold, forms as it does
+                            // without the option, but that a reference deactivates nothing.
+                            let inline = matches!(kind, Kind::Start(..));
+                            if self.unbound_references
+                                && (!self.deferred.is_empty()
+                                    || !inline
+                                        && (self.link_openers > 0
+                                            || matches!(kind, Kind::Unbound(_))))
+                            {
+                                self.shape::<EXTENSIONS>(source, &bracket, kind, start..end);
+                                at = end;
+                                continue;
+                            }
                             self.attention::<EXTENSIONS>(bracket.delimiters);
                             self.nodes[bracket.node].kind = kind;
                             self.nodes[bracket.node].end = end;
                             self.append(end, end, Kind::End(tag));
                             at = end;
-                            if !bracket.image {
+                            if !bracket.image && (inline || !self.unbound_references) {
                                 // Earlier link openers cannot contain a link. A monotone node boundary invalidates them without walking a deeply nested bracket stack.
-                                self.link_bottom = self.nodes.len();
+                                self.deactivate::<EXTENSIONS>();
                             }
                             continue;
                         }
                         self.append(start, at, Kind::Text);
+                        // The last link opener that could hold the references that wait is
+                        // gone, so they are references.
+                        if self.link_openers == 0 && !self.deferred.is_empty() {
+                            self.settle::<EXTENSIONS>();
+                        }
                     }
                     _ => {
                         if EXTENSIONS && bytes[at] == b'@' {
@@ -956,9 +1250,16 @@ impl InlineParser {
                 }
             }
         }
+        // The references that still wait are in no link: their link openers never closed.
+        if !self.deferred.is_empty() {
+            self.settle::<EXTENSIONS>();
+        }
         self.attention::<EXTENSIONS>(0);
         if EXTENSIONS && options.autolink_literal && saw_email {
             self.resolve_email(source);
+        }
+        if !self.unbound_text.is_empty() {
+            self.plain_unbound(bytes);
         }
         self.labels.sort_unstable_by_key(|&(node, ..)| node);
         self.next_label = 0;
@@ -995,8 +1296,10 @@ impl InlineParser {
             let node = self.nodes[cursor];
             match node.kind {
                 Kind::Start(TagKind::Link | TagKind::Image, _)
-                | Kind::Reference(TagKind::Link | TagKind::Image, _) => links += 1,
-                Kind::End(TagKind::Link | TagKind::Image) => links -= 1,
+                | Kind::Reference(TagKind::Link | TagKind::Image, _)
+                | Kind::Unbound(TagKind::Link | TagKind::Image) => links += 1,
+                // An unbound reference's text is link text too, though it renders as text.
+                Kind::End(TagKind::Link | TagKind::Image) | Kind::UnboundEnd(_) => links -= 1,
                 // An autolink's text and end follow it.
                 Kind::AngleLink(_) | Kind::Autolink(_) => {
                     cursor = self.nodes[self.nodes[node.next].next].next;
@@ -1234,6 +1537,8 @@ impl InlineParser {
         source: &str,
         definitions: &Definitions<'_>,
     ) -> Option<Event<'static>> {
+        // Labels are read as values of the document's source.
+        let document = source;
         let source = if self.normalized {
             &self.logical
         } else {
@@ -1270,6 +1575,56 @@ impl InlineParser {
                         let at = label_slot(&self.labels, &mut self.next_label, index);
                         Some(self.read_label(source, at).1)
                     },
+                },
+                // A call that nothing binds, to a document, and otherwise as its text.
+                Kind::UnboundFootnote => {
+                    let at = label_slot(&self.labels, &mut self.next_label, index);
+                    let label = self.read_label(source, at).1;
+                    let value = label.resolve(document).expect("labels are source-valid");
+                    if self.targets == Targets::Names {
+                        let mut identifier = String::new();
+                        normalize_identifier_into(value, &mut identifier);
+                        EventKind::FootnoteReference {
+                            identifier: Text::from(identifier),
+                            label: Some(label),
+                        }
+                    } else {
+                        EventKind::Text(Text::from(crate::bindings::unbound_footnote_text(value)))
+                    }
+                }
+                Kind::Unbound(tag) if self.targets == Targets::Names => {
+                    let at = label_slot(&self.labels, &mut self.next_label, index);
+                    let (kind, label) = self.read_label(source, at);
+                    let target =
+                        Target::Reference(alloc::boxed::Box::new(crate::stream::Reference {
+                            kind,
+                            label,
+                        }));
+                    EventKind::Start(if tag == TagKind::Link {
+                        Tag::Link(target)
+                    } else {
+                        Tag::Image(target)
+                    })
+                }
+                Kind::Unbound(_) => EventKind::Text(self.text(source, node.start..node.end)),
+                // The rest of an unbound reference after its text, as a document writes it: from
+                // the label for a full reference, and `][]` for a collapsed one whose brackets
+                // hold whitespace. A shortcut's `]` and any other `][]` are plain text already
+                // (`plain_unbound`).
+                Kind::UnboundEnd(opener) => match self
+                    .labels
+                    .binary_search_by_key(&opener, |&(node, ..)| node)
+                {
+                    Ok(at) if self.labels[at].2 == ReferenceKind::Full => {
+                        let (kind, label) = self.read_label(source, at);
+                        let image =
+                            matches!(self.nodes[opener].kind, Kind::Unbound(TagKind::Image));
+                        let value = label.resolve(document).expect("labels are source-valid");
+                        EventKind::Text(Text::from(
+                            crate::bindings::unbound_text(kind, value, image).1,
+                        ))
+                    }
+                    _ => EventKind::Text(Text::Literal("][]")),
                 },
                 Kind::NamedEntity(index) => EventKind::Text(Text::Literal(
                     crate::util::constant::CHARACTER_REFERENCES[index].1,
@@ -1453,6 +1808,14 @@ fn cell_label(table: bool, label: &str) -> Cow<'_, str> {
     } else {
         Cow::Borrowed(label)
     }
+}
+
+/// Whether `identifier`, a footnote call's label normalized, which drops the whitespace at its
+/// ends, is one that a footnote definition's label could give, as every call is with
+/// `ParseOptions::unbound_references`: one that holds something and no whitespace, as a footnote
+/// definition's label never holds any.
+pub(crate) fn identifies(identifier: &str) -> bool {
+    !identifier.is_empty() && !identifier.contains(' ')
 }
 
 /// Where in `labels`, sorted by node, the label of reference or footnote call node `index` is:
@@ -1703,6 +2066,22 @@ enum NoLabel {
     Other,
 }
 
+/// Whether the text `text` of a shortcut or collapsed reference, whose `]` ends it, is a label as
+/// `label` reads one: not blank, nor too long, and without unescaped brackets, as a footnote call
+/// in it can hold. Text no longer than the limit is never too long, as `label` counts no more than
+/// its bytes, so text without brackets needs only content.
+fn readable(bytes: &[u8], text: Range<usize>, end: usize) -> bool {
+    let value = &bytes[text.clone()];
+    if value.len() <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT
+        && memchr::memchr2(b'[', b']', value).is_none()
+    {
+        return value
+            .iter()
+            .any(|byte| !matches!(byte, b' ' | b'\t' | b'\r' | b'\n'));
+    }
+    matches!(label(bytes, text.start - 1, end), Ok((after, _)) if after == text.end + 1)
+}
+
 /// A label is at most 1,000 bytes long, counted as cmark-gfm counts them: each line ending is one,
 /// and the spaces and tabs that start the line after it are none, as a paragraph's lines are read
 /// without them, so a tab is one, wherever it is.
@@ -1748,6 +2127,39 @@ fn label(bytes: &[u8], start: usize, end: usize) -> Result<(usize, Range<usize>)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // The quick reading of a shortcut's text as a label reads every text as `label` does: blank
+    // ones, long ones, brackets, escaped or not, and line endings, which count one, with the
+    // spaces after them none.
+    #[test]
+    fn readable_text_is_a_label_as_label_reads_one() {
+        let long = "a".repeat(crate::util::constant::LINK_LABEL_LENGTH_LIMIT);
+        let lines = "a\n   ".repeat(crate::util::constant::LINK_LABEL_LENGTH_LIMIT / 2);
+        for text in [
+            "a",
+            " ",
+            " \t\n ",
+            "\\[",
+            "a\\]b",
+            "a[^n]",
+            "[^n]",
+            "a]b",
+            long.as_str(),
+            &(long.clone() + "a"),
+            &(long.clone() + " "),
+            &(lines.clone() + "b"),
+        ] {
+            let source = alloc::format!("[{text}]");
+            let bytes = source.as_bytes();
+            let text = 1..source.len() - 1;
+            assert_eq!(
+                readable(bytes, text.clone(), source.len()),
+                matches!(label(bytes, 0, source.len()), Ok((after, _)) if after == source.len()),
+                "{:?}",
+                &source[text]
+            );
+        }
+    }
 
     // Labels are read in the order their nodes are made, so each is the one after the last; one
     // read out of that order is found by a search all the same (#212).

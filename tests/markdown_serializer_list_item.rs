@@ -1393,7 +1393,7 @@ fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_spread() {
     document.normalize();
     assert_eq!(
         support::fixture::to_markdown(&document).unwrap(),
-        "a\n\n- [b]: /m \"t\"\n  \\[n]\n- x\n"
+        "a\n\n- [b]: /m \"t\"\n  [n]\n- x\n"
     );
     assert!(matches!(
         round_trip(document, &MarkdownOptions::default(), true),

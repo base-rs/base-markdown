@@ -111,7 +111,9 @@ fn label_length(label: &str) -> usize {
 /// Whether `label`, which reads back as [`valid_label`] checks, is no longer than the parser
 /// reads one, 1,000 bytes as [`label_length`] counts them, wherever it is written.
 pub(crate) fn label_fits(label: &str) -> bool {
-    label_length(label) <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT
+    // It counts no more than the label's bytes.
+    let limit = crate::util::constant::LINK_LABEL_LENGTH_LIMIT;
+    label.len() <= limit || label_length(label) <= limit
 }
 
 /// Whether `label` is a label the parser can read, with any options, as the label of a definition,

@@ -13,6 +13,7 @@ fn parse_presets_enable_their_extensions() {
     assert!(!commonmark.inline_code_info);
     assert!(!commonmark.html_block_blank_lines);
     assert!(!commonmark.html_tag_namespaces);
+    assert!(!commonmark.unbound_references);
     let gfm = ParseOptions::gfm();
     assert!(gfm.autolink_literal);
     assert!(!gfm.frontmatter);
@@ -20,6 +21,7 @@ fn parse_presets_enable_their_extensions() {
     assert!(!gfm.inline_code_info);
     assert!(!gfm.html_block_blank_lines);
     assert!(!gfm.html_tag_namespaces);
+    assert!(!gfm.unbound_references);
     let default = ParseOptions::default();
     assert_eq!(
         default,
@@ -29,6 +31,7 @@ fn parse_presets_enable_their_extensions() {
             inline_code_info: true,
             html_block_blank_lines: true,
             html_tag_namespaces: true,
+            unbound_references: true,
             ..ParseOptions::gfm()
         }
     );

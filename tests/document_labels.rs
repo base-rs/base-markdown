@@ -340,9 +340,10 @@ fn tabs_in_labels_count_as_one_byte() {
     );
     assert!(document.is_normalized());
     assert_eq!(normalized(document), source);
-    // One more is too long, and the reference is text.
+    // One more is too long, and the reference is text, but for `[xx]` before the `[` that starts
+    // no label, which is a shortcut reference with unbound references, bound or not.
     let source = format!("[\t{tabs}aaaa]: /u\n\n[xx][\t{tabs}aaaa]\n");
-    assert_eq!(labels(&parse(&source)), Vec::<String>::new());
+    assert_eq!(labels(&parse(&source)), ["xx"]);
 }
 
 /// A line of a label after the first that starts with a tab starts a block where the tab spans

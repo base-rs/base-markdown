@@ -276,6 +276,36 @@ fn keeps_the_root_of_a_detached_subtree() {
     assert_eq!(describe(&document, document.root()), "");
 }
 
+/// Text that roots a detached tree, as each that joining text removes does, is normalized
+/// whatever value an edit gives it, under every preset, as no rule of `normalize` rewrites a lone
+/// text's value, so normalizing it changes nothing, which normalizing every tree relies on when it
+/// skips one.
+#[test]
+fn a_detached_text_root_is_normalized_after_any_edit() {
+    for options in [
+        ParseOptions::default(),
+        ParseOptions::gfm(),
+        ParseOptions::commonmark(),
+    ] {
+        for value in [
+            "", " ", "\t", "\n", " a ", "a\nb", "a  \nb", "*a*", "\\", "[a]", "[^a]", "&amp;",
+            "<b>", "www.a.b", "| a |", "# a", "- a", "`a",
+        ] {
+            let mut document = Document::parse(String::from("x\n"), &options).unwrap();
+            let paragraph = document.children(document.root()).next().unwrap();
+            let text = document
+                .append_child(paragraph, EventKind::Text(Text::Literal("y")))
+                .unwrap();
+            document.detach(text).unwrap();
+            document.set_text(text, value).unwrap();
+            assert!(document.is_normalized(), "{:?}", value);
+            let before = format!("{:?}", document);
+            document.normalize();
+            assert_eq!(format!("{:?}", document), before, "{:?}", value);
+        }
+    }
+}
+
 #[test]
 fn unwraps_strikethrough_in_strikethrough() {
     assert_eq!(

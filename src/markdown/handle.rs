@@ -864,16 +864,17 @@ impl State<'_> {
 
     /// Write the text of link `node`, written from `start`, with another spelling that reads back
     /// as it but binds as no label (`text_binds`), if one of the first few does. They are tried in
-    /// this order: each hard break written with a backslash written with two spaces; the code
-    /// spans with each size of backtick run made one longer; then each character, escape and
-    /// numeric character reference as a decimal reference, which the writer never writes
-    /// otherwise, so none is one already, line feeds, which read back as the text a soft break is
-    /// read as, last. Only the
-    /// characters that the parser reads as text are spelled so (`label_text::text_ranges`), as
-    /// those of HTML, code or an autolink have no other spelling, so they use up no try. Each is
-    /// checked as the parser reads the text (`label_text::reads_back_as_text`), as a reference at
-    /// an edge of attention reads otherwise. A label that binds is at most 1,000 bytes, and at most
-    /// `TRIES` spellings are made, so this takes time linear in it.
+    /// this order: with unbound references, the text with its brackets unescaped; each hard break
+    /// written with a backslash written with two spaces; the code spans with each size of backtick
+    /// run made one longer; then each character, escape and numeric character reference as a
+    /// decimal reference, which the writer never writes otherwise, so none is one already, line
+    /// feeds, which read back as the text a soft break is read as, last; and with unbound
+    /// references each with its leading `^` unescaped after it. Only the characters that the parser
+    /// reads as text are spelled so (`label_text::text_ranges`), as those of HTML, code or an
+    /// autolink have no other spelling, so they use up no try. Each is checked as the parser reads
+    /// the text (`label_text::reads_back_as_text`), as a reference at an edge of attention reads
+    /// otherwise. A label that binds is at most 1,000 bytes, and at most `TRIES` spellings are
+    /// made, so this takes time linear in it.
     fn respell_link_text<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
@@ -937,7 +938,33 @@ impl State<'_> {
             .chain(units(true))
             .map(|unit| spell(unit, false))
             .chain(units(false).map(|unit| spell(unit, true)));
-        for candidate in breaks.chain(ticks).chain(units).take(TRIES) {
+        // With `ParseOptions::unbound_references`, every label makes a full reference
+        // after a call but a call's, so only a spelling that is no label, or a call's, keeps the
+        // link: first the text with its brackets unescaped, which is none where they hold one
+        // another, then each spelling with its leading `^` unescaped too, which is a call's label
+        // where what follows spells an identifier, as the parser reads a call's.
+        let unbound_references = self.parse.unbound_references;
+        let caret = move |text: String| {
+            let unescaped = unbound_references
+                .then(|| {
+                    text.strip_prefix("\\^")
+                        .map(|rest| alloc::format!("^{rest}"))
+                })
+                .flatten();
+            core::iter::once(text).chain(unescaped)
+        };
+        let brackets = unbound_references
+            .then(|| written.replace("\\[", "[").replace("\\]", "]"))
+            .filter(|candidate| *candidate != written);
+        for candidate in core::iter::once(written.clone())
+            .chain(brackets)
+            .chain(breaks)
+            .chain(ticks)
+            .chain(units)
+            .flat_map(caret)
+            .filter(|candidate| *candidate != written)
+            .take(TRIES)
+        {
             self.output.truncate(start);
             self.output.push_str(&candidate);
             if !self.text_binds(document, start)
