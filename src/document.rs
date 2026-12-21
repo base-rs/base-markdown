@@ -3259,6 +3259,13 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
+    // Whether the node in slot `index` roots a tree that normalizing can change: one without a
+    // parent, but for text, a leaf, which is normalized as it is.
+    fn normalizes(&self, index: usize) -> bool {
+        let node = &self.nodes[index];
+        node.parent.is_none() && !matches!(node.kind, EventKind::Text(_))
+    }
+
     // Normalize every tree.
     fn normalize_pass(&mut self) {
         let mut scratch = Scratch::default();
@@ -3267,11 +3274,13 @@ impl<S: AsRef<str>> Document<S> {
         // where its slot comes after that root, and is normalized at once where it comes before,
         // so that every tree is normalized when this returns (#452). The nodes of each tree whose
         // slots come before the walk's are listed before it is normalized, so this takes time
-        // linear in those trees; the document's root comes first, so its tree lists none.
+        // linear in those trees; the document's root comes first, so its tree lists none. Text,
+        // as each that joining text removes is, is a tree that normalizing leaves as it is, so it
+        // is skipped.
         let mut before = Vec::new();
         let mut pending = Vec::new();
         for index in 0..self.nodes.len() {
-            if self.nodes[index].parent.is_some() {
+            if !self.normalizes(index) {
                 continue;
             }
             let mut root = NodeId::new(index);
@@ -3289,7 +3298,7 @@ impl<S: AsRef<str>> Document<S> {
                     before
                         .iter()
                         .copied()
-                        .filter(|&id| self.nodes[id.index()].parent.is_none()),
+                        .filter(|&id| self.normalizes(id.index())),
                 );
                 match pending.pop() {
                     Some(next) => root = next,
