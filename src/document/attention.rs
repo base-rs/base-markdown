@@ -551,6 +551,15 @@ impl<S: AsRef<str>> Document<S> {
             .filter(|&paragraph| paragraph == block)
             .map(|_| copy);
         self.normalize_subtree(copy, task, Some(lookup.clone()), &mut Trailing::default());
+        // A shortcut that nothing binds, which merging has put directly before a link or footnote
+        // call, reads back as text, so it becomes text, as normalizing makes it.
+        let shortcuts: Vec<NodeId> = self
+            .descendants(copy)
+            .filter(|&id| super::shortcut_reference(&self.nodes[id.index()].kind))
+            .collect();
+        if self.unbind_shortcuts(copy, &shortcuts, Some(lookup.clone())) {
+            self.normalize_subtree(copy, task, Some(lookup.clone()), &mut Trailing::default());
+        }
         self.relink_subtree(copy);
         for node in &mut self.nodes[base..] {
             if node.parent.is_none() {

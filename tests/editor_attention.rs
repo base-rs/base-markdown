@@ -774,3 +774,35 @@ fn an_operation_normalizes_a_block_that_is_not_normalized() {
         );
     }
 }
+
+/// A shortcut that nothing binds, which merging puts directly before a link or footnote call,
+/// reads back as text, as a collapsed reference with the link after it would not, so it becomes
+/// text, which renders the same, as normalizing makes it: emphasizing `[x]` of `[x]*[l](/u) y*`
+/// gives `*\[x][l](/u) y*`, which reads back as itself.
+#[test]
+fn a_shortcut_merged_before_a_link_becomes_text() {
+    let html = |document: &Document<String>| {
+        let mut html = String::new();
+        document
+            .render_html(&base_markdown::CompileOptions::default(), &mut html)
+            .unwrap();
+        html
+    };
+    let unbound = ParseOptions::default();
+    for (source, written) in [
+        ("[x]*[l](/u) y*\n", "*\\[x][l](/u) y*\n"),
+        ("[x]*[^n] y*\n\n[^n]: n\n", "*\\[x][^n] y*\n\n[^n]: n\n"),
+    ] {
+        let mut document = Document::parse(String::from(source), &unbound).unwrap();
+        document.normalize();
+        let block = blocks(&document)[0];
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.emphasize(block, 0..3).unwrap();
+        drop(editor);
+        let output = base_markdown::to_markdown(&document).unwrap();
+        assert_eq!(output, written, "{:?}", source);
+        let mut back = Document::parse(output, &unbound).unwrap();
+        back.normalize();
+        assert_eq!(html(&back), html(&document), "{:?}", source);
+    }
+}
