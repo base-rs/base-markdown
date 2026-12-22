@@ -116,41 +116,62 @@ impl Spelling {
     }
 }
 
-/// Choose how each piece of a scope is written, where the scope's `pieces` from `root` are
-/// written between characters of kinds `before` and `after`. `None` where no choice keeps every invariant.
+/// Choose how each piece of a scope is written, in `scratch`'s choices, where the scope's pieces
+/// from `root`, `scratch`'s, are written between characters of kinds `before` and `after`. False
+/// where no choice keeps every invariant.
 ///
 /// Fewer encoded characters come first, then fewer runs written in one, then fewer sequences
 /// other than the preferred one; among choices that cost as little, each piece in turn takes
 /// its most preferred option, so the choice depends on the tree alone.
-pub(super) fn plan(
-    pieces: &[Piece],
-    root: Range<usize>,
-    before: Kind,
-    after: Kind,
-) -> Option<Vec<Choice>> {
-    // Pieces not assigned are empty attention, which only empty pieces hold.
-    let initial = || -> Vec<Choice> {
-        pieces
-            .iter()
-            .map(|piece| {
-                if matches!(piece, Piece::Empty) {
-                    EMPTY
-                } else {
-                    0
-                }
-            })
-            .collect()
-    };
-    let mut simplest = initial();
-    if simple(pieces, root.clone(), before, after, &mut simplest) {
+pub(super) fn plan(scratch: &mut Scratch, root: Range<usize>, before: Kind, after: Kind) -> bool {
+    let Scratch {
+        pieces,
+        choices,
+        tokens,
+        open,
+        ..
+    } = scratch;
+    initial(pieces, choices);
+    if simple(pieces, root.clone(), before, after, choices, tokens, open) {
         // The stages choose it too.
         debug_assert!(
-            plan_stages(pieces, root, before, after, initial()).as_ref() == Some(&simplest),
+            {
+                let mut staged = Vec::new();
+                initial(pieces, &mut staged);
+                plan_stages(pieces, root, before, after, &mut staged) && staged == *choices
+            },
             "the simple plan is the planned one"
         );
-        return Some(simplest);
+        return true;
     }
-    plan_stages(pieces, root, before, after, initial())
+    // Where `simple` finds no plan, it changes no choice.
+    plan_stages(pieces, root, before, after, choices)
+}
+
+/// What planning a scope's attention works in: the scope's pieces and their nodes
+/// (`State::pieces`), the plan's choices, and the tokens and open runs of `simple`. The writer
+/// keeps one from scope to scope of a write, emptied, so that it allocates them once, as large as
+/// its largest scope needs.
+#[derive(Default)]
+pub(super) struct Scratch {
+    pub pieces: Vec<Piece>,
+    pub ids: Vec<crate::document::NodeId>,
+    pub choices: Vec<Choice>,
+    tokens: Vec<Token>,
+    open: Vec<(usize, bool, u16)>,
+}
+
+/// Set `choices` to `EMPTY` for each empty piece of `pieces`, empty attention, and to 0, which a
+/// plan assigns, for the others.
+fn initial(pieces: &[Piece], choices: &mut Vec<Choice>) {
+    choices.clear();
+    choices.extend(pieces.iter().map(|piece| {
+        if matches!(piece, Piece::Empty) {
+            EMPTY
+        } else {
+            0
+        }
+    }));
 }
 
 /// `plan`, by the stages, from `choices` that hold `EMPTY` for empty attention.
@@ -159,8 +180,8 @@ fn plan_stages(
     root: Range<usize>,
     before: Kind,
     after: Kind,
-    mut choices: Vec<Choice>,
-) -> Option<Vec<Choice>> {
+    choices: &mut [Choice],
+) -> bool {
     let start = state(edge(before), NONE);
     let after = 1 + edge(after);
     let mut ends = [INFEASIBLE; STATES];
@@ -192,13 +213,13 @@ fn plan_stages(
         planner.tables.clear();
         planner.computed.clear();
         if planner
-            .assign(root.clone(), &scope, start, &ends, &mut choices)
+            .assign(root.clone(), &scope, start, &ends, choices)
             .is_some()
         {
-            return Some(choices);
+            return true;
         }
     }
-    None
+    false
 }
 
 /// Choose the plan for `pieces` from `root`, between characters of kinds `before` and `after`,
@@ -217,16 +238,9 @@ fn simple(
     before: Kind,
     after: Kind,
     choices: &mut [Choice],
+    written: &mut Vec<Token>,
+    open: &mut Vec<(usize, bool, u16)>,
 ) -> bool {
-    /// A piece as written: the kinds of its first and last characters, whether it starts with
-    /// a language, and for a run, its attention piece and whether it opens.
-    struct Token {
-        first: Kind,
-        last: Kind,
-        language: bool,
-        underscore: bool,
-        run: Option<(usize, bool)>,
-    }
     fn tokens(pieces: &[Piece], list: Range<usize>, out: &mut Vec<Token>) {
         for index in list {
             match &pieces[index] {
@@ -266,17 +280,17 @@ fn simple(
         }
     }
     // Each piece is one token, and attention two.
-    let mut written = Vec::with_capacity(2 * pieces.len());
-    tokens(pieces, root, &mut written);
+    written.clear();
+    tokens(pieces, root, written);
     let sequence = |index: usize, changed: Option<usize>| {
         let Piece::Attention { sequences, .. } = &pieces[index] else {
             unreachable!("runs are of attention");
         };
         sequences[usize::from(changed == Some(index))]
     };
-    let keeps = |changed: Option<usize>| {
+    let mut keeps = |changed: Option<usize>| {
         // The open runs, by size, whether they can close and the open set around them.
-        let mut open: Vec<(usize, bool, u16)> = Vec::new();
+        open.clear();
         let mut bits = 0;
         let byte = |token: &Token| {
             token
@@ -337,8 +351,7 @@ fn simple(
     if attention.clone().count() > FEW {
         return false;
     }
-    let attention: Vec<usize> = attention.collect();
-    for &index in attention.iter().rev() {
+    for index in attention.rev() {
         let Piece::Attention { sequences, .. } = &pieces[index] else {
             unreachable!("runs are of attention");
         };
@@ -353,6 +366,16 @@ fn simple(
         }
     }
     false
+}
+
+/// A piece as `simple` reads it written: the kinds of its first and last characters, whether
+/// it starts with a language, and for a run, its attention piece and whether it opens.
+struct Token {
+    first: Kind,
+    last: Kind,
+    language: bool,
+    underscore: bool,
+    run: Option<(usize, bool)>,
 }
 
 /// The most attention in a scope for which `simple` tries the plans that change one sequence.

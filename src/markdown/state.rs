@@ -98,7 +98,7 @@ pub struct State<'a> {
     /// The index of each node that the write keeps something for, by which it keeps it.
     pub(super) local: Local,
     /// The runs of attention written in the scopes being written, in order, which `check_runs`
-    /// checks once their scope is written.
+    /// checks once their scope is written, kept only where `runs_as_planned` asks.
     runs: Vec<WrittenRun>,
     /// Where the phrasing of the scope being written starts in the output (`phrasing`).
     phrasing_start: usize,
@@ -118,7 +118,7 @@ pub struct State<'a> {
     child_lists: Vec<Vec<NodeId>>,
     /// The pieces and their nodes that planning attention is done with, to plan into without
     /// allocating (#304).
-    plan_lists: (Vec<Piece>, Vec<NodeId>),
+    planning: attention::Scratch,
     pub index_stack: Vec<usize>,
     pub options: &'a Options,
     /// The options of the document being written, which its output reads back under (contract
@@ -1230,36 +1230,13 @@ impl<'a> State<'a> {
         let sequence = sequences[spelling.sequence.min(sequences.len() - 1)];
         let tilde = sequence.starts_with('~');
         let marker = char::from(sequence.as_bytes()[0]);
-        // Attention joined into this node's opening run writes no opening run, and attention
-        // closed in its closing run no closing run, as this node writes them in its own: the
-        // sizes of a run's levels, the outermost first.
-        // They are only needed for a run that is written (#304).
-        let levels = |state: &Self, last: bool, flag: fn(attention::Spelling) -> bool| {
-            let mut sizes = alloc::vec![sequence.len()];
-            let mut at = id;
-            loop {
-                let mut written = flow_children(document, at);
-                let child = if last { written.last() } else { written.next() };
-                let Some(child) = child.filter(|&child| {
-                    is_attention(document, child)
-                        && flag(attention::Spelling::of(state.planned(child)))
-                }) else {
-                    break;
-                };
-                sizes.push(match document.node(child).unwrap().kind {
-                    EventKind::Start(Tag::Strong) => 2,
-                    _ => 1,
-                });
-                at = child;
-            }
-            sizes
-        };
         let children = self.children(document, id);
         if let (Previous::Text(start), true) = (previous, tilde) {
             self.escape_tilde_end(*start);
         }
+        // The sizes of a run's levels are only needed for a run that is written (#304).
         if !spelling.joined {
-            let opening = levels(self, false, |spelling| spelling.joined).iter().sum();
+            let opening = self.levels(document, id, sequence, false).sum();
             self.written_run(marker, opening, Side::Opening);
         }
         let edge = Edge {
@@ -1273,15 +1250,42 @@ impl<'a> State<'a> {
             self.escape_tilde_end(start);
         }
         if !spelling.closed {
-            let mut closing = levels(self, true, |spelling| spelling.closed);
-            closing.reverse();
-            let size = closing.iter().sum();
-            self.written_run(marker, size, Side::Closing(closing));
+            let size = self.levels(document, id, sequence, true).sum();
+            // Only `check_runs` reads the levels.
+            let checked = self.runs_planned == Some(true);
+            let closing = checked.then(|| self.levels(document, id, sequence, true).collect());
+            self.written_run(marker, size, Side::Closing(closing.unwrap_or_default()));
         }
         self.depth -= 1;
         Ok(Edge {
             encode: None,
             tilde,
+        })
+    }
+
+    /// The sizes of the levels of attention `id`'s opening run, or its `last`, closing run, the
+    /// outermost first: its own, as `sequence` writes it, and those of the attention joined into
+    /// it, or closed in it, as `id` writes their runs in its own.
+    fn levels<'s, S: AsRef<str>>(
+        &'s self,
+        document: &'s Document<S>,
+        id: NodeId,
+        sequence: &'s str,
+        last: bool,
+    ) -> impl Iterator<Item = usize> + 's {
+        let nested = core::iter::successors(Some(id), move |&at| {
+            let mut written = flow_children(document, at);
+            let child = if last { written.last() } else { written.next() };
+            child.filter(|&child| {
+                let spelling = attention::Spelling::of(self.planned(child));
+                is_attention(document, child)
+                    && (spelling.closed && last || spelling.joined && !last)
+            })
+        });
+        nested.map(move |at| match document.node(at).unwrap().kind {
+            _ if at == id => sequence.len(),
+            EventKind::Start(Tag::Strong) => 2,
+            _ => 1,
         })
     }
 
@@ -1304,14 +1308,17 @@ impl<'a> State<'a> {
             .unwrap_or(0)
     }
 
-    /// Write an opening or closing sequence of attention, recording where it is so that `check_runs` can check it once its scope is written.
+    /// Write an opening or closing sequence of attention, recording where it is so that `check_runs` can check it once its scope is written, where `runs_as_planned` asks.
     fn written_run(&mut self, marker: char, size: usize, side: Side) {
-        self.runs.push(WrittenRun {
-            start: self.output.len(),
-            marker: marker as u8,
-            size,
-            side,
-        });
+        // Only `check_runs` reads the runs, where `runs_as_planned` asks.
+        if self.runs_planned == Some(true) {
+            self.runs.push(WrittenRun {
+                start: self.output.len(),
+                marker: marker as u8,
+                size,
+                side,
+            });
+        }
         self.output.extend(core::iter::repeat_n(marker, size));
     }
 
@@ -1330,38 +1337,37 @@ impl<'a> State<'a> {
         if !children.iter().any(|&child| is_attention(document, child)) {
             return Ok(true);
         }
-        let (mut pieces, mut ids) = core::mem::take(&mut self.plan_lists);
-        let root = self.pieces(document, children, 0, info, &mut pieces, &mut ids);
-        let planned = root.map(|root| {
-            self.plan_pieces(document, children, (&pieces, &ids), root, [before, after])
-        });
-        pieces.clear();
-        ids.clear();
-        self.plan_lists = (pieces, ids);
+        let mut planning = core::mem::take(&mut self.planning);
+        let (pieces, ids) = (&mut planning.pieces, &mut planning.ids);
+        let root = self.pieces(document, children, 0, info, pieces, ids);
+        let planned = root
+            .map(|root| self.plan_pieces(document, children, &mut planning, root, [before, after]));
+        planning.pieces.clear();
+        planning.ids.clear();
+        self.planning = planning;
         planned
     }
 
-    /// Plan the attention of `children` from their `pieces`, of nodes `ids`, between the
+    /// Plan the attention of `children` from their pieces and nodes in `planning`, between the
     /// characters `before` and `after` them, as `plan_attention`.
     fn plan_pieces<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
         children: &[NodeId],
-        (pieces, ids): (&[Piece], &[NodeId]),
+        planning: &mut attention::Scratch,
         root: Range<usize>,
         [before, after]: [Option<char>; 2],
     ) -> bool {
         let before = before.map_or(Kind::Whitespace, classify);
         let after = after.map_or(Kind::Whitespace, classify);
-        let choices = attention::plan(pieces, root, before, after);
-        let Some(choices) = choices else {
+        if !attention::plan(planning, root, before, after) {
             let first = children
                 .iter()
                 .copied()
                 .find(|&child| is_attention(document, child))
                 .expect("the scope has attention");
             self.no_spelling_of(first);
-            for id in ids {
+            for id in &planning.ids {
                 if let Some(plan) = self
                     .local
                     .get(*id)
@@ -1371,8 +1377,10 @@ impl<'a> State<'a> {
                 }
             }
             return false;
-        };
-        self.local.set_each(&mut self.attention_plan, ids, choices);
+        }
+        let choices = planning.choices.iter().copied();
+        self.local
+            .set_each(&mut self.attention_plan, &planning.ids, choices);
         true
     }
 
@@ -1783,7 +1791,7 @@ impl<'a> State<'a> {
                     // must pair with this one, the innermost first.
                     let mut left = size;
                     closes
-                        && sizes.iter().all(|&level| {
+                        && sizes.iter().rev().all(|&level| {
                             // Runs nest as their nodes do, so the levels' opening run is held.
                             let &mut (marker, ref mut remaining, opening) =
                                 open.last_mut().expect("an opening run is held");
@@ -3377,7 +3385,7 @@ impl<'a> State<'a> {
             bullet_plan: Vec::new(),
             fenced_lists: Vec::new(),
             child_lists: Vec::new(),
-            plan_lists: (Vec::new(), Vec::new()),
+            planning: attention::Scratch::default(),
             index_stack: Vec::new(),
             options,
             parse: ParseOptions::default(),
@@ -4127,7 +4135,7 @@ struct WrittenRun {
 }
 
 /// Which run of attention a `WrittenRun` is: an opening run, or a closing run with the sizes of
-/// the levels of attention it closes, the innermost first (`attention::Spelling`).
+/// the levels of attention it closes, the outermost first (`attention::Spelling`).
 enum Side {
     Opening,
     Closing(Vec<usize>),
