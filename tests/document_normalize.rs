@@ -15,6 +15,11 @@ use std::time::Instant;
 use support::fixture::canonical;
 use support::linear::{assert_linear, timed};
 
+// The sweep sizes, compiled only into the tests that size sweeps, which `cargo bake test:fuzz` finds
+// by it and runs at their full size.
+#[path = "support/sweep.rs"]
+mod sweep;
+
 fn event(
     kind: EventKind<'static>,
     span: std::ops::Range<usize>,
@@ -6360,10 +6365,9 @@ fn a_soft_break_after_a_soft_break_joins_it() {
     }
 }
 
-/// Append to `parent` a paragraph whose runs of attention are not the ones their plan chose, a
-/// tree that is not normalized: empty strikethrough and an empty link beside nested emphasis that
-/// holds soft breaks in a row.
-fn append_unplanned_runs(document: &mut Document<String>, parent: NodeId) {
+/// Append to `parent` a paragraph of attention that is not normalized: empty strikethrough and an
+/// empty link beside nested emphasis that holds soft breaks in a row.
+fn append_unnormalized_attention(document: &mut Document<String>, parent: NodeId) {
     let paragraph = document
         .append_child(parent, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -6412,30 +6416,435 @@ fn append_unplanned_runs(document: &mut Document<String>, parent: NodeId) {
 
 /// The runs of attention written in a tree that is not normalized need not be the plan's, which
 /// the writer checks only where the tests ask it of a normalized tree, so writing such a tree
-/// does not panic, in debug builds either (#512).
+/// does not panic, in debug builds either (#512). This one's were not, while the empty
+/// strikethrough's markers stayed in the write that the plan judged the text after them in,
+/// though no run of it is written; now they are.
 #[test]
 fn writing_attention_that_is_not_normalized_does_not_panic() {
     let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let root = document.root();
-    append_unplanned_runs(&mut document, root);
+    append_unnormalized_attention(&mut document, root);
     let options = base_markdown::MarkdownOptions::default();
-    assert!(!base_markdown::markdown::runs_as_planned(&document, root, &options).unwrap());
+    assert!(base_markdown::markdown::runs_as_planned(&document, root, &options).unwrap());
     to_markdown(&document).unwrap();
     document.normalize();
     assert!(base_markdown::markdown::runs_as_planned(&document, root, &options).unwrap());
 }
 
-/// Writing each node of a document that is not normalized, whose runs are not the plan's, one at
-/// a time takes time linear in the document: no write walks more than the subtree it writes,
-/// in debug builds either (#512).
+/// Attention that writes no character is not written, and the run around it is planned and
+/// written without it, so the runs written are those recorded: an empty emphasis that is the last
+/// child of another is in no closing run, and one that is the first child in no opening run.
+#[test]
+fn empty_attention_at_an_edge_is_in_no_run() {
+    for empty_first in [false, true] {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let paragraph = document
+            .append_child(root, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        let outer = document
+            .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+            .unwrap();
+        if empty_first {
+            document
+                .append_child(outer, EventKind::Start(Tag::Emphasis))
+                .unwrap();
+        }
+        document
+            .append_child(outer, EventKind::Text(Text::Literal("b")))
+            .unwrap();
+        if !empty_first {
+            document
+                .append_child(outer, EventKind::Start(Tag::Emphasis))
+                .unwrap();
+        }
+        let options = base_markdown::MarkdownOptions::default();
+        assert!(base_markdown::markdown::runs_as_planned(&document, root, &options).unwrap());
+        assert_eq!(to_markdown(&document).unwrap(), "*b*\n");
+    }
+}
+
+/// Inline HTML without a value writes nothing, so it is in no run either: attention that holds
+/// only it is not written, and attention that ends in such attention ends with what is written
+/// before it, so each reads back as normalizing leaves it, as no stray markers are written.
+#[test]
+fn inline_html_that_writes_nothing_is_in_no_run() {
+    let html = || EventKind::Html {
+        value: Text::Literal(""),
+        block: false,
+    };
+    let rendered = |document: &Document<String>| {
+        let mut output = String::new();
+        document
+            .render_html(&CompileOptions::default(), &mut output)
+            .unwrap();
+        output.trim_end().to_owned()
+    };
+    for (case, expected) in [(0, ""), (1, "x  y\n"), (2, "*a*\n")] {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let paragraph = document
+            .append_child(root, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        if case == 1 {
+            document
+                .append_child(paragraph, EventKind::Text(Text::Literal("x ")))
+                .unwrap();
+        }
+        let emphasis = document
+            .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+            .unwrap();
+        if case == 2 {
+            document
+                .append_child(emphasis, EventKind::Text(Text::Literal("a")))
+                .unwrap();
+            let inner = document
+                .append_child(emphasis, EventKind::Start(Tag::Emphasis))
+                .unwrap();
+            document.append_child(inner, html()).unwrap();
+        } else {
+            document.append_child(emphasis, html()).unwrap();
+        }
+        if case == 1 {
+            document
+                .append_child(paragraph, EventKind::Text(Text::Literal(" y")))
+                .unwrap();
+        }
+        let options = base_markdown::MarkdownOptions::default();
+        assert!(base_markdown::markdown::runs_as_planned(&document, root, &options).unwrap());
+        let written = to_markdown(&document).unwrap();
+        assert_eq!(written, expected, "case {case}");
+        let reparsed = Document::parse(written, &ParseOptions::default()).unwrap();
+        document.normalize();
+        assert_eq!(rendered(&reparsed), rendered(&document), "case {case}");
+    }
+}
+
+/// Attention that writes nothing leaves nothing in the write that the plan judges what follows it
+/// in, so what follows is planned for the characters written before it: here a tab, which starts
+/// the paragraph once the empty emphasis or strikethrough before it is not written, and is written
+/// as a character reference, punctuation, as if nothing were before it.
+#[test]
+fn empty_attention_leaves_nothing_before_what_follows() {
+    let write = |empty: Option<Tag<'static>>| {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let paragraph = document
+            .append_child(root, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        if let Some(empty) = empty {
+            document
+                .append_child(paragraph, EventKind::Start(empty))
+                .unwrap();
+        }
+        document
+            .append_child(paragraph, EventKind::Text(Text::Literal("\t")))
+            .unwrap();
+        let outer = document
+            .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+            .unwrap();
+        let middle = document
+            .append_child(outer, EventKind::Start(Tag::Emphasis))
+            .unwrap();
+        let inner = document
+            .append_child(middle, EventKind::Start(Tag::Emphasis))
+            .unwrap();
+        document
+            .append_child(
+                inner,
+                EventKind::Html {
+                    value: Text::Literal("<b>"),
+                    block: false,
+                },
+            )
+            .unwrap();
+        document
+            .append_child(inner, EventKind::Text(Text::Literal("x_y")))
+            .unwrap();
+        document
+            .append_child(middle, EventKind::Text(Text::Literal("x_y")))
+            .unwrap();
+        document
+            .append_child(
+                outer,
+                EventKind::Code {
+                    value: Text::Literal("c"),
+                    language: None,
+                },
+            )
+            .unwrap();
+        let options = base_markdown::MarkdownOptions::default();
+        assert!(base_markdown::markdown::runs_as_planned(&document, root, &options).unwrap());
+        to_markdown(&document).unwrap()
+    };
+    let alone = write(None);
+    assert_eq!(alone, "&#x9;***<b>x_y*x_y*`c`*\n");
+    for empty in [Tag::Emphasis, Tag::Delete] {
+        assert_eq!(write(Some(empty)), alone);
+    }
+}
+
+/// What is written before a node that writes nothing is judged before what is written after it,
+/// as it is written next to it: text is escaped for the next child written, or for the end of
+/// the paragraph where none is, so a node that writes nothing, attention without children or
+/// holding only such nodes, empty text or inline HTML without a value, changes nothing written
+/// around it. `x!` before a link stays text, a trailing space stays, and a soft break that then
+/// starts the paragraph is written `&#xA;` there, as it is without the node before it.
+#[test]
+fn what_writes_nothing_changes_nothing_written_around_it() {
+    let text = |value: &'static str| (EventKind::Text(Text::Literal(value)), None);
+    let link = || {
+        (
+            EventKind::Start(Tag::Link(Target::Resource {
+                destination: Text::Literal("/u"),
+                title: None,
+            })),
+            Some("l"),
+        )
+    };
+    let soft = || (EventKind::SoftBreak(Text::Literal("\n")), None);
+    let html = || EventKind::Html {
+        value: Text::Literal(""),
+        block: false,
+    };
+    // Each node that writes nothing, as kinds of its node and children.
+    let silent: [(EventKind<'static>, Vec<EventKind<'static>>); 7] = [
+        (EventKind::Start(Tag::Emphasis), Vec::new()),
+        (EventKind::Start(Tag::Strong), Vec::new()),
+        (EventKind::Start(Tag::Delete), Vec::new()),
+        (html(), Vec::new()),
+        (EventKind::Text(Text::Literal("")), Vec::new()),
+        (EventKind::Start(Tag::Emphasis), vec![html()]),
+        (
+            EventKind::Start(Tag::Emphasis),
+            vec![EventKind::Text(Text::Literal("")), html()],
+        ),
+    ];
+    let cases = [
+        (vec![text("x!")], vec![link()], "x\\![l](/u)\n"),
+        (vec![text("a ")], vec![], "a&#x20;\n"),
+        (vec![text("1.")], vec![], "1\\.\n"),
+        (vec![text("a\t")], vec![], "a&#x9;\n"),
+        (vec![], vec![soft(), text("a")], "&#xA;a\n"),
+    ];
+    let write = |before: &[(EventKind<'static>, Option<&'static str>)],
+                 silent: Option<&(EventKind<'static>, Vec<EventKind<'static>>)>,
+                 after: &[(EventKind<'static>, Option<&'static str>)]| {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let paragraph = document
+            .append_child(root, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        let append =
+            |document: &mut Document<String>,
+             (kind, inner): &(EventKind<'static>, Option<&'static str>)| {
+                let node = document.append_child(paragraph, kind.clone()).unwrap();
+                if let Some(inner) = inner {
+                    document
+                        .append_child(node, EventKind::Text(Text::Literal(inner)))
+                        .unwrap();
+                }
+            };
+        before.iter().for_each(|node| append(&mut document, node));
+        if let Some((kind, children)) = silent {
+            let node = document.append_child(paragraph, kind.clone()).unwrap();
+            for child in children {
+                document.append_child(node, child.clone()).unwrap();
+            }
+        }
+        after.iter().for_each(|node| append(&mut document, node));
+        to_markdown(&document).unwrap()
+    };
+    for (before, after, expected) in &cases {
+        assert_eq!(write(before, None, after), *expected);
+        for node in &silent {
+            assert_eq!(write(before, Some(node), after), *expected, "{node:?}");
+        }
+    }
+}
+
+/// An inline document is written as a paragraph's content, which no hard break ends, so one that
+/// ends in a hard break has no spelling (#461), whatever writes nothing after it: `a` and a hard
+/// break, with or without an empty emphasis or inline HTML without a value after them, is refused
+/// rather than written `a\`, which reads back as text.
+#[test]
+fn an_inline_document_ends_with_what_it_writes() {
+    let empty = [
+        None,
+        Some(EventKind::Start(Tag::Emphasis)),
+        Some(EventKind::Html {
+            value: Text::Literal(""),
+            block: false,
+        }),
+    ];
+    for after in empty {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        document
+            .append_child(root, EventKind::Text(Text::Literal("a")))
+            .unwrap();
+        document.append_child(root, EventKind::HardBreak).unwrap();
+        if let Some(after) = after.clone() {
+            document.append_child(root, after).unwrap();
+        }
+        let error = to_markdown(&document).unwrap_err();
+        assert_eq!(error.rule_id, "unwritable-node", "{after:?}");
+    }
+}
+
+/// `runs_as_planned` answers for any tree, normalized or not, without panicking, as the runs
+/// it checks are those written, whatever the plan chose (#512): over parsed documents of the
+/// attention, strikethrough, language, realistic, soup and edge corpora, each given a paragraph
+/// of attention that the first paragraph's last child is moved into, then random moves of nodes
+/// into other nodes and appends of attention, with text or without, and of inline HTML without a
+/// value, under two writer options, it is asked of every node.
+#[test]
+fn runs_are_checked_after_random_moves_and_appends() {
+    use support::corpus::{self, Random};
+    let corpora: [fn(&mut Random) -> String; 6] = [
+        corpus::attention,
+        corpus::strike,
+        corpus::language,
+        corpus::realistic,
+        corpus::soup,
+        corpus::edge,
+    ];
+    let samples = sweep::size(60, 1_500);
+    let writers = [
+        base_markdown::MarkdownOptions::default(),
+        base_markdown::MarkdownOptions {
+            emphasis: '_',
+            strong: '_',
+            line_wrapping: base_markdown::LineWrapping::Unwrap,
+            ..base_markdown::MarkdownOptions::default()
+        },
+    ];
+    let attention = [Tag::Emphasis, Tag::Strong, Tag::Delete];
+    support::parallel::map(corpora.len() * samples, |index| {
+        let mut random = Random((index as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let source = corpora[index / samples](&mut random);
+        let mut document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
+        let root = document.root();
+        if let Ok(paragraph) = document.append_child(root, EventKind::Start(Tag::Paragraph)) {
+            let _ = document.append_child(paragraph, EventKind::Text(Text::Literal("a ")));
+            if let Ok(emphasis) = document.append_child(paragraph, EventKind::Start(Tag::Emphasis))
+            {
+                let _ = document.append_child(emphasis, EventKind::Text(Text::Literal("b")));
+            }
+            let first = document.descendants(root).find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Paragraph)
+                )
+            });
+            if let Some(last) = first.and_then(|first| document.children(first).last()) {
+                let _ = document.attach(paragraph, last, None);
+            }
+        }
+        for _ in 0..24 {
+            let ids: Vec<_> = document.descendants(root).collect();
+            let from = ids[random.below(ids.len())];
+            let to = ids[random.below(ids.len())];
+            match random.below(7) {
+                // Attention without children, which writes nothing.
+                0 => {
+                    let kind = attention[random.below(attention.len())].clone();
+                    let _ = document.append_child(to, EventKind::Start(kind));
+                }
+                // Inline HTML without a value, which writes nothing too.
+                1 => {
+                    let _ = document.append_child(
+                        to,
+                        EventKind::Html {
+                            value: Text::Literal(""),
+                            block: false,
+                        },
+                    );
+                }
+                2 | 3 => {
+                    let kind = attention[random.below(attention.len())].clone();
+                    if let Ok(added) = document.append_child(to, EventKind::Start(kind)) {
+                        let _ = document.append_child(added, EventKind::Text(Text::Literal("n")));
+                    }
+                }
+                _ => {
+                    let before = document.children(to).nth(random.below(3));
+                    let _ = document.attach(to, from, before);
+                }
+            }
+        }
+        for options in &writers {
+            for id in document.descendants(root) {
+                // An error is the writer's to return; a panic fails the sweep.
+                let _ = base_markdown::markdown::runs_as_planned(&document, id, options);
+            }
+        }
+    });
+}
+
+/// Writing a long run of nodes that write nothing between two that do, and attention that holds
+/// only such a run, takes time linear in the run: each is found to write nothing once, and left
+/// out of the children written before anything peeks past it.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
-fn writing_each_node_of_unplanned_runs_is_linear() {
+fn writing_runs_of_what_writes_nothing_is_linear() {
+    assert_linear("to_markdown of runs that write nothing", 64, |count| {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let paragraph = document
+            .append_child(root, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        document
+            .append_child(paragraph, EventKind::Text(Text::Literal("x!")))
+            .unwrap();
+        let html = || EventKind::Html {
+            value: Text::Literal(""),
+            block: false,
+        };
+        for _ in 0..count {
+            document
+                .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+                .unwrap();
+            document.append_child(paragraph, html()).unwrap();
+        }
+        let holding = document
+            .append_child(paragraph, EventKind::Start(Tag::Strong))
+            .unwrap();
+        for _ in 0..count {
+            let empty = document
+                .append_child(holding, EventKind::Start(Tag::Delete))
+                .unwrap();
+            document.append_child(empty, html()).unwrap();
+        }
+        let link = document
+            .append_child(
+                paragraph,
+                EventKind::Start(Tag::Link(Target::Resource {
+                    destination: Text::Literal("/u"),
+                    title: None,
+                })),
+            )
+            .unwrap();
+        document
+            .append_child(link, EventKind::Text(Text::Literal("l")))
+            .unwrap();
+        timed(|| {
+            assert_eq!(to_markdown(&document).unwrap(), "x\\![l](/u)\n");
+        })
+    });
+}
+
+/// Writing each node of a document of attention that is not normalized, one at a time, takes
+/// time linear in the document: no write walks more than the subtree it writes, in debug builds
+/// either (#512).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_each_node_of_unnormalized_attention_is_linear() {
     assert_linear("to_markdown_node on each node", 64, |count| {
         let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         let root = document.root();
         for _ in 0..count {
-            append_unplanned_runs(&mut document, root);
+            append_unnormalized_attention(&mut document, root);
         }
         let nodes: Vec<NodeId> = document.descendants(root).collect();
         timed(|| {

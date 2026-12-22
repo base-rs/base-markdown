@@ -35,10 +35,16 @@ impl Local {
     }
 
     /// The nodes under `root`, by their offset where they are close in the arena, at most twice
-    /// as far apart as there are of them, and otherwise in walk order.
-    pub(super) fn subtree<S: AsRef<str>>(document: &Document<S>, root: NodeId) -> Self {
+    /// as far apart as there are of them, and otherwise in walk order. `each` sees each of them,
+    /// in the walk that sizes the index, so that the write learns what it needs of them there.
+    pub(super) fn subtree<S: AsRef<str>>(
+        document: &Document<S>,
+        root: NodeId,
+        mut each: impl FnMut(NodeId),
+    ) -> Self {
         let (mut low, mut high, mut count) = (usize::MAX, 0, 0);
         for id in document.descendants(root) {
+            each(id);
             (low, high, count) = (low.min(id.index()), high.max(id.index()), count + 1);
         }
         let span = high + 1 - low;

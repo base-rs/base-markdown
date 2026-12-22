@@ -26,7 +26,7 @@ use crate::util::char::{classify, Kind};
 use crate::{
     bindings::{Lookup, Scratch},
     message::Message,
-    stream::{EventKind, Tag, Target},
+    stream::{EventKind, Tag, Target, Text},
     util::line_ending::{line_endings, trim_terminal_ending},
     AlignKind, Document, NodeId, NodeSyntax, ParseOptions, ReferenceKind,
 };
@@ -207,6 +207,11 @@ pub struct State<'a> {
     /// By node (`Local`), for each loose list asked about, the item written spread to show that
     /// it is loose, if any (`spread_to_show_loose`).
     loose_spreads: core::cell::RefCell<Vec<Option<Option<NodeId>>>>,
+    /// By node (`Local`), whether it writes nothing, for each asked about (`writes_nothing`).
+    silent: core::cell::RefCell<Vec<Option<bool>>>,
+    /// Whether the nodes written may hold one that writes nothing (`may_write_nothing`), which
+    /// only an edit or a built tree gives, so that the writer looks for them only then.
+    pub(super) may_write_nothing: bool,
     /// For each list being written, whether one of its joins, or one of its items', is written
     /// as a blank line, and whether one that would be is not, as an HTML block of kinds 1–5 that
     /// no line closes before it would take it.
@@ -825,18 +830,123 @@ impl<'a> State<'a> {
             kind,
             EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::Document { .. })
         );
-        let children = self.children(document, parent);
+        let children = self.written_children(document, parent);
         let result = self.phrasing_in(document, &children, block, info);
         self.done_with(children);
         result
     }
 
-    /// The children of `parent` that are written, collected into a list that `done_with` takes
-    /// back.
-    fn children<S: AsRef<str>>(&mut self, document: &Document<S>, parent: NodeId) -> Vec<NodeId> {
+    /// The phrasing children of `parent` that write something, collected into a list that
+    /// `done_with` takes back: what writes nothing (`writes_nothing`) is left out, so that the
+    /// plan, the peek at what a child is written before (`after_child`) and the write see the
+    /// children written on either side of it next to each other. They are looked for only where
+    /// the nodes written may hold one (`may_write_nothing`), as no parsed tree does.
+    #[inline]
+    fn written_children<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        parent: NodeId,
+    ) -> Vec<NodeId> {
         let mut children = self.child_lists.pop().unwrap_or_default();
-        children.extend(flow_children(document, parent));
+        if self.may_write_nothing {
+            self.extend_written(document, parent, &mut children);
+        } else {
+            children.extend(flow_children(document, parent));
+        }
         children
+    }
+
+    /// Add to `children` those of `parent` that write something (`written_children`).
+    #[inline(never)]
+    fn extend_written<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        parent: NodeId,
+        children: &mut Vec<NodeId>,
+    ) {
+        children.extend(flow_children(document, parent).filter(|&child| {
+            match &document.node(child).unwrap().kind {
+                EventKind::Text(value)
+                | EventKind::Html {
+                    value,
+                    block: false,
+                } => !empty_value(value),
+                EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => {
+                    !self.attention_writes_nothing(document, child, 0)
+                }
+                _ => true,
+            }
+        }));
+    }
+
+    /// Whether phrasing node `id` writes nothing, as the tree says without writing it: empty text,
+    /// inline HTML without a value, and attention whose children all write nothing, as attention
+    /// without children does, which a normalized tree has none of. A leaf is judged by its value;
+    /// attention whose first child writes something, as nearly all does, by that child, and other
+    /// attention once in a write, as it is kept by node, so finding them takes time linear in the
+    /// nodes asked about. Attention nested deeper than the writer writes is taken to write
+    /// something, as the writer refuses it.
+    #[inline]
+    fn writes_nothing<S: AsRef<str>>(&self, document: &Document<S>, id: NodeId) -> bool {
+        self.writes_nothing_at(document, id, 0)
+    }
+
+    #[inline]
+    fn writes_nothing_at<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeId,
+        depth: usize,
+    ) -> bool {
+        match &document.node(id).unwrap().kind {
+            EventKind::Text(value)
+            | EventKind::Html {
+                value,
+                block: false,
+            } => empty_value(value),
+            EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete)
+                if depth < NESTING_DEPTH_LIMIT =>
+            {
+                self.attention_writes_nothing(document, id, depth)
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether attention `id`, at `depth`, writes nothing (`writes_nothing`): not where its first
+    /// child is a leaf that writes something, as nearly always.
+    #[inline]
+    fn attention_writes_nothing<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeId,
+        depth: usize,
+    ) -> bool {
+        let Some(first) = document.node(id).unwrap().first_child() else {
+            return true;
+        };
+        if !is_attention(document, first) && !self.writes_nothing_at(document, first, depth + 1) {
+            return false;
+        }
+        self.attention_children_write_nothing(document, id, depth)
+    }
+
+    /// Whether the children of attention `id`, at `depth`, all write nothing, kept by node.
+    #[inline(never)]
+    fn attention_children_write_nothing<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeId,
+        depth: usize,
+    ) -> bool {
+        let at = self.local.index(id);
+        if let Some(known) = self.silent.borrow().get(at).copied().flatten() {
+            return known;
+        }
+        let silent = flow_children(document, id)
+            .all(|child| self.writes_nothing_at(document, child, depth + 1));
+        *slot(&mut self.silent.borrow_mut(), at) = Some(silent);
+        silent
     }
 
     /// Take back a list of `children`, to collect others into.
@@ -1230,7 +1340,7 @@ impl<'a> State<'a> {
         let sequence = sequences[spelling.sequence.min(sequences.len() - 1)];
         let tilde = sequence.starts_with('~');
         let marker = char::from(sequence.as_bytes()[0]);
-        let children = self.children(document, id);
+        let children = self.written_children(document, id);
         if let (Previous::Text(start), true) = (previous, tilde) {
             self.escape_tilde_end(*start);
         }
@@ -1265,7 +1375,11 @@ impl<'a> State<'a> {
 
     /// The sizes of the levels of attention `id`'s opening run, or its `last`, closing run, the
     /// outermost first: its own, as `sequence` writes it, and those of the attention joined into
-    /// it, or closed in it, as `id` writes their runs in its own.
+    /// it, or closed in it, as `id` writes their runs in its own. Only a child that is written can
+    /// be: one that writes nothing (`writes_nothing`), which is not among the children written
+    /// (`written_children`), or that the plan made `EMPTY`, is not written, so the first and last
+    /// children are those the plan joined and closed, the first and last pieces that write
+    /// anything, and each level of a run is one whose node writes no run of its own there.
     fn levels<'s, S: AsRef<str>>(
         &'s self,
         document: &'s Document<S>,
@@ -1274,8 +1388,25 @@ impl<'a> State<'a> {
         last: bool,
     ) -> impl Iterator<Item = usize> + 's {
         let nested = core::iter::successors(Some(id), move |&at| {
-            let mut written = flow_children(document, at);
-            let child = if last { written.last() } else { written.next() };
+            let mut children = flow_children(document, at);
+            // Only what writes nothing is planned `EMPTY`, which the nodes written hold only
+            // where they may (`may_write_nothing`).
+            let child = if !self.may_write_nothing {
+                if last {
+                    children.last()
+                } else {
+                    children.next()
+                }
+            } else {
+                let mut written = children.filter(|&child| {
+                    self.planned(child) != attention::EMPTY && !self.writes_nothing(document, child)
+                });
+                if last {
+                    written.last()
+                } else {
+                    written.next()
+                }
+            };
             child.filter(|&child| {
                 let spelling = attention::Spelling::of(self.planned(child));
                 is_attention(document, child)
@@ -1295,6 +1426,7 @@ impl<'a> State<'a> {
         self.attention_plan.len()
             + self.plans.kept_by_node()
             + self.shapes.borrow().len()
+            + self.silent.borrow().len()
             + self.loose_spreads.borrow().len()
     }
 
@@ -1448,7 +1580,8 @@ impl<'a> State<'a> {
                 (Piece::Attention { sequences, .. }, _) => {
                     // Its children are planned with it, written after its opening run.
                     let marker = &sequences[0][..1];
-                    let children = self.children(document, child);
+                    let children = self.written_children(document, child);
+                    let opening = self.output.len();
                     self.output.push_str(marker);
                     let info = Info::new(marker, marker);
                     let range = self.pieces(document, &children, depth + 1, &info, pieces, ids);
@@ -1463,7 +1596,12 @@ impl<'a> State<'a> {
                         .all(|piece| matches!(piece, Piece::Empty));
                     match &mut pieces[index] {
                         Piece::Attention { children, .. } if !empty => *children = range,
-                        piece => *piece = Piece::Empty,
+                        piece => {
+                            // Attention that writes nothing is not written, so neither are its
+                            // runs, and what is written after it is judged after what is before.
+                            *piece = Piece::Empty;
+                            self.output.truncate(opening);
+                        }
                     }
                     continue;
                 }
@@ -1568,12 +1706,11 @@ impl<'a> State<'a> {
                 continue;
             }
             let written = &self.output[checkpoint..];
-            // Empty text writes nothing, and so can the first text of a task item's paragraph.
-            let (Some(first), Some(last)) = (written.chars().next(), written.chars().next_back())
-            else {
-                continue;
-            };
-            pieces[index] = match pieces[index] {
+            // What writes nothing is not among the children written (`written_children`), so
+            // each trial write here writes something; one that wrote nothing would be no piece,
+            // as the plan takes the attention around it to start or end with what is beside it.
+            let edges = written.chars().next().zip(written.chars().next_back());
+            pieces[index] = edges.map_or(Piece::Empty, |(first, last)| match pieces[index] {
                 // Code with a language keeps it, which the plan separates from text before it.
                 Piece::Other { language, .. } => Piece::Other {
                     first: classify(first),
@@ -1592,7 +1729,7 @@ impl<'a> State<'a> {
                     language: false,
                     underscore: false,
                 },
-            };
+            });
         }
         self.restore(scope);
         Ok(start..end)
@@ -1621,7 +1758,15 @@ impl<'a> State<'a> {
             return None;
         };
         let value = text.resolve(document.source()).unwrap();
-        let first = value.chars().next()?;
+        let Some(first) = value.chars().next() else {
+            // Empty text is not among the children written (`written_children`) where the nodes
+            // written may hold it (`may_write_nothing`); a state that has not looked writes it as
+            // nothing, as release builds do here.
+            #[cfg(debug_assertions)]
+            unreachable!("empty text is not among the children written (`written_children`)");
+            #[cfg(not(debug_assertions))]
+            return None;
+        };
         let last = value.chars().next_back().unwrap_or(first);
         let blank = |character: char| matches!(character, ' ' | '\t');
         // A `.` is escaped only after an ASCII digit, as it could end an ordered list marker, so
@@ -1735,7 +1880,9 @@ impl<'a> State<'a> {
     /// that each closing run takes its levels from the opening run it was written for. `before` and `after` are the
     /// characters around the scope, which starts at `start`. The plan models every character
     /// next to a run in a normalized tree, for which the tests and fuzz sweeps ask this
-    /// (`runs_as_planned`); in a tree that is not normalized it need not hold (#512).
+    /// (`runs_as_planned`); in a tree that is not normalized it need not hold (#512), though no
+    /// such tree is known to break it, so runs that do not pair are fed to it in the tests. A
+    /// closing level without an opening run held does not pair.
     fn check_runs(
         &self,
         first: usize,
@@ -1792,9 +1939,12 @@ impl<'a> State<'a> {
                     let mut left = size;
                     closes
                         && sizes.iter().rev().all(|&level| {
-                            // Runs nest as their nodes do, so the levels' opening run is held.
-                            let &mut (marker, ref mut remaining, opening) =
-                                open.last_mut().expect("an opening run is held");
+                            // Runs written as planned nest as their nodes do, so the levels'
+                            // opening run is held; a level without one does not pair.
+                            let Some(&mut (marker, ref mut remaining, opening)) = open.last_mut()
+                            else {
+                                return false;
+                            };
                             let opening = AttentionRun {
                                 size: *remaining,
                                 ..opening
@@ -1991,11 +2141,9 @@ impl<'a> State<'a> {
         let emails = self.open_emails.len();
         let written = planned.and_then(|planned| {
             self.phrasing_children(document, children, info, &Edge::default())?;
-            if planned
-                && self.runs_planned == Some(true)
-                && !self.check_runs(first, start, before, after)
-            {
-                self.runs_planned = Some(false);
+            // Once a scope's runs are not its plan's, no later scope is checked.
+            if planned && self.runs_planned == Some(true) {
+                self.runs_planned = Some(self.check_runs(first, start, before, after));
             }
             Ok(())
         });
@@ -2143,7 +2291,15 @@ impl<'a> State<'a> {
             return None;
         };
         let mut characters = text.resolve(document.source()).unwrap().chars();
-        let first = characters.next()?;
+        let Some(first) = characters.next() else {
+            // Empty text is not among the children written (`written_children`) where the nodes
+            // written may hold it (`may_write_nothing`); a state that has not looked writes it as
+            // nothing, as release builds do here.
+            #[cfg(debug_assertions)]
+            unreachable!("empty text is not among the children written (`written_children`)");
+            #[cfg(not(debug_assertions))]
+            return None;
+        };
         let written = match first {
             // Text is written on trial before nothing, where one alone is trimmed only at the
             // end of a table cell.
@@ -2748,7 +2904,11 @@ impl<'a> State<'a> {
                         let written = self.container_phrasing(document, id, info);
                         self.exit();
                         written?;
-                        self.inline_document_end(document, flow_children(document, id));
+                        // Its end is that of the children written, as what writes nothing
+                        // after a hard break leaves the break at the end.
+                        let children = self.written_children(document, id);
+                        self.inline_document_end(document, children.iter().copied());
+                        self.done_with(children);
                     } else {
                         self.container_flow(document, id)?;
                     }
@@ -3416,6 +3576,8 @@ impl<'a> State<'a> {
             plans: super::plan::Plans::default(),
             shapes: core::cell::RefCell::new(Vec::new()),
             loose_spreads: core::cell::RefCell::new(Vec::new()),
+            silent: core::cell::RefCell::new(Vec::new()),
+            may_write_nothing: false,
             looseness: Vec::new(),
             open_labels: Vec::new(),
             guard_ticks: alloc::collections::BTreeMap::new(),
@@ -4139,6 +4301,32 @@ struct WrittenRun {
 enum Side {
     Opening,
     Closing(Vec<usize>),
+}
+
+/// Whether `node` writes nothing on its own, as empty text, inline HTML without a value and
+/// attention without children do, without which no attention writes nothing either: whether a
+/// tree holds one tells whether it may hold anything that writes nothing (`writes_nothing`).
+#[inline]
+pub(super) fn may_write_nothing(node: &crate::document::Node) -> bool {
+    match &node.kind {
+        EventKind::Text(value)
+        | EventKind::Html {
+            value,
+            block: false,
+        } => empty_value(value),
+        EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => node.first_child().is_none(),
+        _ => false,
+    }
+}
+
+/// Whether `value`, of text or inline HTML, is empty, which its length tells without resolving it.
+#[inline]
+fn empty_value(value: &Text<'_>) -> bool {
+    match value {
+        Text::Source(range) => range.is_empty(),
+        Text::Literal(value) => value.is_empty(),
+        Text::Value(value) => value.is_empty(),
+    }
 }
 
 /// Whether `id` is emphasis, strong or strikethrough.

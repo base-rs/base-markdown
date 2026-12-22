@@ -1149,10 +1149,8 @@ impl Planner<'_> {
     /// The least cost of writing the pieces of `list`, from each state at the cost in
     /// `current`, by the state they end in.
     fn sequence(&mut self, pieces: Range<usize>, list: &List, mut current: Table) -> Table {
+        // A piece that writes nothing steps from each state to itself at no cost (`step_with`).
         for index in pieces {
-            if matches!(self.pieces[index], Piece::Empty) {
-                continue;
-            }
             let slot = self.slot(index, list);
             let mut next = [INFEASIBLE; STATES];
             let mut visit = |from: usize, cost: Cost| {
