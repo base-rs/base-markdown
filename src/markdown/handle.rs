@@ -1608,7 +1608,10 @@ fn breaks(marker: char, line: &str, lines: &[(bool, &str, bool)], code: bool) ->
 
 // The paragraph that the checkbox of task item `item` is written before, its first block, and
 // whether it is checked.
-fn item_task<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> Option<(NodeId, bool)> {
+pub(super) fn item_task<S: AsRef<str>>(
+    document: &Document<S>,
+    item: NodeId,
+) -> Option<(NodeId, bool)> {
     let EventKind::Start(Tag::Item {
         checked: Some(checked),
         ..

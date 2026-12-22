@@ -22,8 +22,10 @@ use core::ops::Range;
 /// whitespace, breaks and the brackets of references that nothing binds, which attention leaves
 /// out; `end-inside`, where an end falls inside inline code, an autolink's text, an image,
 /// inline HTML, a footnote call or a full reference's label, none of which has a spelling cut in
-/// two; and `code-language`, where the range covers inline code with a language. Where the
-/// block would have no spelling, it is the writer's own message, `unwritable-node`.
+/// two, or, taking attention out, inside a full reference that nothing binds and that the
+/// attention holds, with its brackets and label; and `code-language`, where the range covers
+/// inline code with a language. Where the block would have no spelling, it is the writer's own
+/// message, `unwritable-node`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     /// Why.
@@ -185,11 +187,14 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// phrasing normalized too, which changes its form, not which characters outside the range
     /// have attention, but for whitespace and breaks that move out of attention's edges: adjacent
     /// attention of a kind merges, so `*a*_b_ x` with `x` emphasized gives `*ab* *x*`, and
-    /// attention nested in attention of its kind is unwrapped; and what no Markdown reads back
-    /// as is removed, empty nodes and breaks at the block's edges.
+    /// attention nested in attention of its kind is unwrapped; a shortcut that nothing binds
+    /// directly before a link or footnote call, anywhere in the block, becomes text, which
+    /// renders the same, as [`Document::normalize`] makes it; and what no Markdown reads back as
+    /// is removed, empty nodes and breaks at the block's edges.
     /// Inline code that the range covers whole is emphasized as a unit, but for code with a
-    /// language. The block that this changes is written under the session's options before the
-    /// document changes, so it has a spelling there, and the attached tree of a normalized
+    /// language. The block that this changes is written under the session's options in its
+    /// place, as its container writes it after what comes before it, and put back as it was where
+    /// it has no spelling there, so it has one, and the attached tree of a normalized
     /// document stays normalized; the block's old children, which it detaches, stay as they
     /// were.
     /// The block's children are new nodes; its old ones are detached. Emphasis changes no
@@ -211,7 +216,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// # Errors
     /// A [`Refusal`] of a kind it lists, each changing nothing.
     pub fn emphasize(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
-        self.attend(block, range, &Tag::Emphasis)
+        self.attend(block, (range, false), &Tag::Emphasis)
     }
 
     /// Make the characters `range` of the visible text of `block` strong, as
@@ -220,7 +225,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// # Errors
     /// As [`Editor::emphasize`].
     pub fn strong(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
-        self.attend(block, range, &Tag::Strong)
+        self.attend(block, (range, false), &Tag::Strong)
     }
 
     /// Strike the characters `range` of the visible text of `block` through, as
@@ -229,7 +234,65 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// # Errors
     /// As [`Editor::emphasize`].
     pub fn strike(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
-        self.attend(block, range, &Tag::Delete)
+        self.attend(block, (range, false), &Tag::Delete)
+    }
+
+    /// Take the characters `range` of the visible text of `block` out of emphasis, so that they
+    /// render outside `<em>`, keeping it on the characters around them, or refuse, changing
+    /// nothing. The inverse of [`Editor::emphasize`], with its coordinates and refusals, and its
+    /// merge: a node of emphasis that holds characters of the range is unwrapped, and what it
+    /// holds outside the range is wrapped again, so `*a b c*` with `b` unemphasized becomes
+    /// `*a* b *c*`, whitespace at the new edges of a span being left outside it, wherever they
+    /// are: a span cut at a link that the range cuts ends before the link, so
+    /// `*[a  b](/ab) [x y z](/u)*` with `z` unemphasized becomes `*[a  b](/ab)* [*x y* z](/u)`.
+    /// A range need not be emphasized, and may be whitespace or cover inline code with a
+    /// language, which taking attention out of leaves spelled.
+    ///
+    /// It can change how the block's first line starts, as `*<div>* a` becomes `<div> a`, which
+    /// starts an HTML block where a block starts, as inline HTML of any of kinds 1 to 7 can: so
+    /// the block is checked in its place, as its container writes it after what comes before it,
+    /// where it has a spelling on the line after a definition, which it continues, or after a
+    /// task item's checkbox. Text that would start
+    /// another block, as `*1.* a` becomes `1. a`, is escaped by the writer.
+    ///
+    /// ```
+    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    ///
+    /// let mut document = Document::parse("*a b c*\n", &ParseOptions::default()).unwrap();
+    /// let block = document.children(document.root()).next().unwrap();
+    /// let mut editor = document.edit(MarkdownOptions::default());
+    /// editor.unemphasize(block, 2..3).unwrap();
+    /// drop(editor);
+    /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "*a* b *c*\n");
+    /// ```
+    ///
+    /// # Errors
+    /// A [`Refusal`] of a kind [`Editor::emphasize`] lists, but `nothing-visible` and
+    /// `code-language`, or one of its own, each changing nothing: `in-label` where the range
+    /// holds emphasis inside a shortcut or collapsed reference that nothing binds, whose label is
+    /// its text, and `joins-definition` where the block would newly continue the definition
+    /// before it in an item written spread, which hides the blank line that shows its list
+    /// loose. A block that has no spelling in its place is refused with the writer's message.
+    pub fn unemphasize(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
+        self.attend(block, (range, true), &Tag::Emphasis)
+    }
+
+    /// Take the characters `range` of the visible text of `block` out of strong, as
+    /// [`Editor::unemphasize`] takes them out of emphasis.
+    ///
+    /// # Errors
+    /// As [`Editor::unemphasize`].
+    pub fn unstrong(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
+        self.attend(block, (range, true), &Tag::Strong)
+    }
+
+    /// Take the characters `range` of the visible text of `block` out of strikethrough, as
+    /// [`Editor::unemphasize`] takes them out of emphasis.
+    ///
+    /// # Errors
+    /// As [`Editor::unemphasize`].
+    pub fn unstrike(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
+        self.attend(block, (range, true), &Tag::Delete)
     }
 
     // Wrap the range in attention of `kind`, and keep the bindings: the block's subtree in the
@@ -238,7 +301,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
     fn attend(
         &mut self,
         block: NodeId,
-        range: Range<usize>,
+        range: (Range<usize>, bool),
         kind: &Tag<'static>,
     ) -> Result<(), Refusal> {
         self.refresh();

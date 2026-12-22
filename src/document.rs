@@ -1471,7 +1471,7 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
     // The sibling before the child `id`, or `None` for a first child.
-    fn previous_sibling(&self, id: NodeId) -> Option<NodeId> {
+    pub(crate) fn previous_sibling(&self, id: NodeId) -> Option<NodeId> {
         let node = &self.nodes[id.index()];
         let parent = node.parent.expect("only a child has siblings");
         if self.nodes[parent.index()].first_child == Some(id) {

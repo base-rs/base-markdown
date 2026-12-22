@@ -129,6 +129,10 @@ pub struct State<'a> {
     /// `spells_here` reads, kept by `enter` and `exit` so that it reads no stack.
     open: [usize; 3],
     pub serialization_root: Option<NodeId>,
+    /// Whether the node being written is written as in its place (`markdown::check_in_place`),
+    /// where its references bind by name, as in the tree that holds it, rather than as resources
+    /// to what is outside it.
+    pub(super) in_place: bool,
     /// The bindings of what is being written, built at the first reference written.
     bindings: Option<WrittenBindings<'a>>,
     /// The lookup of the tree that holds what is written, where the caller has one: a
@@ -990,6 +994,65 @@ impl<'a> State<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Set up the write of flow child `node` as its container writes it, after what comes before
+    /// it, so that writing it alone finds the spelling it has in its place (`markdown::write`): a
+    /// task item's paragraph follows its checkbox, and a paragraph or setext heading that the
+    /// definition before it joins with a line ending follows that definition, which is written
+    /// first, as `container_flow` writes them. Only these change how a block of phrasing starts
+    /// with what comes before it; the rest of its place joins it with a blank line.
+    pub(super) fn enter_place<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        node: NodeId,
+        info: &Info,
+    ) {
+        let parent = document.node(node).unwrap().parent();
+        let task = parent.and_then(|item| super::handle::item_task(document, item));
+        if task.is_some_and(|(first, _)| first == node) {
+            self.task_item = parent.map(|item| (item, Some(node)));
+        }
+        let Some((parent, before)) = definition_before(document, node) else {
+            return;
+        };
+        // A paragraph, or a heading the writer writes setext, as a cell follows no definition.
+        let joined = self.flow_join(document, parent, before, node) == "\n"
+            && (matches!(
+                document.node(node).unwrap().kind,
+                EventKind::Start(Tag::Paragraph { .. })
+            ) || self.setext_heading(document, parent, Some(before), node));
+        if joined {
+            let EventKind::Definition { title, .. } = &document.node(before).unwrap().kind else {
+                unreachable!("the block follows a definition");
+            };
+            // The definition's own spelling is its place's, which the block does not change, and
+            // a write of it fails only where the options are invalid, which the block's then
+            // returns.
+            let unwritable = self.unwritable;
+            let start = self.output.len();
+            let _ = self.write_node(document, before, info);
+            self.unwritable = unwritable;
+            self.output.push('\n');
+            self.joined_definition = Some((start, title.is_none()));
+        }
+    }
+
+    /// Whether flow child `node`, a paragraph or setext heading, continues the definition before
+    /// it on the line after it in an item written spread, which hides a blank line that would
+    /// show the item's list loose (`container_flow`).
+    pub(super) fn continues_spread_definition<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        node: NodeId,
+    ) -> bool {
+        let Some((parent, before)) = definition_before(document, node) else {
+            return false;
+        };
+        let (records, spread, _) = self.joins(document, parent);
+        in_list(document, parent)
+            && (records || spread)
+            && self.continues_definition(document, parent, before, node)
     }
 
     /// Whether the block written at `output[start..]` starts an HTML block on its first line, as
@@ -3321,6 +3384,7 @@ impl<'a> State<'a> {
             stack: Vec::new(),
             open: [0; 3],
             serialization_root: None,
+            in_place: false,
             bindings: None,
             tree: None,
             key: Scratch::default(),
@@ -3482,11 +3546,13 @@ impl<'a> State<'a> {
     ) -> (&mut WrittenBindings<'a>, &mut Scratch) {
         let cx = document.context();
         let root = self.serialization_root.unwrap_or(cx.root);
+        let in_place = self.in_place;
         let given = &mut self.tree;
         let bindings = self.bindings.get_or_insert_with(|| {
             // A subtree that is not a whole tree, whose root has a parent, is written with the
-            // references that the first definitions of their labels in it bind.
-            let whole = document.node(root).unwrap().parent().is_none();
+            // references that the first definitions of their labels in it bind, but where it is
+            // written as in its place, where they bind as in the tree.
+            let whole = in_place || document.node(root).unwrap().parent().is_none();
             WrittenBindings {
                 tree: given
                     .take()
@@ -4551,6 +4617,22 @@ fn continues_lazily<S: AsRef<str>>(
             }
             _ => false,
         }
+}
+
+/// The parent of `node` and the definition that is the flow sibling before it, if it has one.
+fn definition_before<S: AsRef<str>>(
+    document: &Document<S>,
+    node: NodeId,
+) -> Option<(NodeId, NodeId)> {
+    let kind = |id: NodeId| &document.node(id).unwrap().kind;
+    document.node(node).unwrap().parent().and_then(|parent| {
+        core::iter::successors(document.previous_sibling(node), |&at| {
+            document.previous_sibling(at)
+        })
+        .find(|&at| !matches!(kind(at), EventKind::Separator { .. }))
+        .filter(|&at| matches!(kind(at), EventKind::Definition { .. }))
+        .map(|before| (parent, before))
+    })
 }
 
 pub(super) fn flow_children<S: AsRef<str>>(

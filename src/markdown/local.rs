@@ -328,7 +328,8 @@ mod tests {
             let kept = |paragraphs: usize| {
                 let (document, block) = late(paragraphs, shape);
                 let (_, state) =
-                    crate::markdown::write(&document, block, &options, false, None).unwrap();
+                    crate::markdown::write(&document, block, &options, (false, false), None)
+                        .unwrap();
                 state.kept_by_node()
             };
             let (one, many) = (kept(1), kept(1 << 14));
