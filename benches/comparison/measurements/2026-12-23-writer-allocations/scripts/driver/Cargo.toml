@@ -1,0 +1,17 @@
+[package]
+name = "driver"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+# A counting global allocator, for the `count` mode; without it, the system allocator as it is.
+count = []
+
+[dependencies]
+base-markdown = { path = "../../../../../.." }
+
+[profile.release]
+debug = 1
