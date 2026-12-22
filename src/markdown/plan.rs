@@ -22,6 +22,7 @@
 //! worked out once. The flow children after a node are worked out last first, so that the
 //! search recurses only into the nesting, not along a run of siblings.
 
+use super::local::{slot, Local};
 use super::state::{
     flow_children, left_width, writes_blank_line, After, Position, State, NESTING_DEPTH_LIMIT,
 };
@@ -159,9 +160,9 @@ const ITEM_WIDTH_LIMIT: usize = 3 + 10 + 4;
 /// What the search keeps for the write of one document.
 #[derive(Default)]
 pub(super) struct Plans {
-    /// By node index, whether it or a flow sibling after it holds an HTML block.
+    /// By node (`Local`), whether it or a flow sibling after it holds an HTML block.
     html: Option<Vec<bool>>,
-    /// By node index, the last entry of `entries` for it, plus one, or 0 for none.
+    /// By node (`Local`), the last entry of `entries` for it, plus one, or 0 for none.
     known: Vec<u32>,
     /// Whether a node and the flow siblings after it can be written, by position (`key`), with
     /// the entry before it for the same node, plus one. A node is asked at few positions, so
@@ -170,8 +171,14 @@ pub(super) struct Plans {
 }
 
 impl Plans {
-    fn get(&self, node: NodeId, key: u16) -> Option<bool> {
-        let mut at = *self.known.get(node.index())?;
+    /// How many slots the plans keep by node (`State::kept_by_node`).
+    #[cfg(test)]
+    pub(super) fn kept_by_node(&self) -> usize {
+        self.known.len() + self.html.as_ref().map_or(0, Vec::len)
+    }
+
+    fn get(&self, local: &Local, node: NodeId, key: u16) -> Option<bool> {
+        let mut at = *local.get(node).and_then(|at| self.known.get(at))?;
         while let Some(&(known, result, before)) =
             at.checked_sub(1).map(|at| &self.entries[at as usize])
         {
@@ -183,13 +190,11 @@ impl Plans {
         None
     }
 
-    fn set(&mut self, node: NodeId, key: u16, result: bool) {
-        if self.known.len() <= node.index() {
-            self.known.resize(node.index() + 1, 0);
-        }
-        let before = self.known[node.index()];
+    fn set(&mut self, local: &Local, node: NodeId, key: u16, result: bool) {
+        let known = slot(&mut self.known, local.index(node));
+        let before = *known;
+        *known = self.entries.len() as u32 + 1;
         self.entries.push((key, result, before));
-        self.known[node.index()] = self.entries.len() as u32;
     }
 }
 
@@ -263,6 +268,41 @@ pub(super) fn marker_width(number: Option<u64>) -> usize {
     })
 }
 
+/// By node, as `index` and `get` index each node of the walk under `root`, whether it or a flow
+/// sibling after it holds an HTML block (`State::holds_html`).
+fn html_table<S: AsRef<str>>(
+    document: &Document<S>,
+    root: NodeId,
+    index: impl Fn(NodeId) -> usize,
+    get: impl Fn(NodeId) -> Option<usize>,
+) -> Vec<bool> {
+    let order: Vec<NodeId> = document.descendants(root).collect();
+    let size = order.iter().map(|&id| index(id) + 1).max().unwrap_or(0);
+    let mut holds = vec![false; size];
+    for &id in order.iter().rev() {
+        let node = document.node(id).unwrap();
+        if matches!(node.kind, EventKind::Html { block: true, .. }) {
+            holds[index(id)] = true;
+        }
+        // The root's parent is outside the walk.
+        let parent = node.parent().filter(|_| id != root);
+        if let (true, Some(parent)) = (holds[index(id)], parent) {
+            holds[index(parent)] = true;
+        }
+    }
+    // Each node's next sibling is after it in document order, and its children too, so the walk
+    // back has them all; the root's is outside the walk.
+    let mut after = holds.clone();
+    for &id in order.iter().rev() {
+        let next = document.node(id).unwrap().next_sibling();
+        let later = next
+            .and_then(&get)
+            .is_some_and(|next| after.get(next) == Some(&true));
+        after[index(id)] |= later;
+    }
+    after
+}
+
 impl State<'_> {
     /// Whether `node` or a flow sibling after it holds an HTML block, or, for an item, a block
     /// after its list does. Without one, the first plan of each container is written.
@@ -272,32 +312,23 @@ impl State<'_> {
         node: NodeId,
     ) -> bool {
         let root = self.serialization_root.unwrap_or(document.root());
+        let local = &self.local;
         let html = self.plans.html.get_or_insert_with(|| {
-            let order: Vec<NodeId> = document.descendants(root).collect();
-            let size = order.iter().map(|id| id.index() + 1).max().unwrap_or(0);
-            let mut holds = vec![false; size];
-            for &id in order.iter().rev() {
-                let node = document.node(id).unwrap();
-                if matches!(node.kind, EventKind::Html { block: true, .. }) {
-                    holds[id.index()] = true;
-                }
-                // The root's parent is outside the walk, and may be past the end of `holds`.
-                let parent = node.parent().filter(|_| id != root);
-                if let (true, Some(parent)) = (holds[id.index()], parent) {
-                    holds[parent.index()] = true;
-                }
+            // A write of the whole document indexes each node by its place in the arena, which
+            // needs no lookup.
+            if local.is_arena() {
+                html_table(document, root, NodeId::index, |id| Some(id.index()))
+            } else {
+                html_table(document, root, |id| local.index(id), |id| local.get(id))
             }
-            // Each node's next sibling is after it in document order, and its children too, so
-            // the walk back has them all.
-            let mut after = holds.clone();
-            for &id in order.iter().rev() {
-                let next = document.node(id).unwrap().next_sibling();
-                let later = next.is_some_and(|next| after.get(next.index()) == Some(&true));
-                after[id.index()] |= later;
-            }
-            after
         });
-        let holds = |id: NodeId| html.get(id.index()).copied().unwrap_or(false);
+        let holds = |id: NodeId| {
+            local
+                .get(id)
+                .and_then(|at| html.get(at))
+                .copied()
+                .unwrap_or(false)
+        };
         // Whether a block after an item's list holds one is the table's answer for the list's
         // next sibling, as a separator holds none, so no item walks the separators after its
         // list (#473).
@@ -326,7 +357,10 @@ impl State<'_> {
         if !self.holds_html(document, node) || self.depth + depth > NESTING_DEPTH_LIMIT {
             return true;
         }
-        if let Some(known) = self.plans.get(node, key(document, node, position)) {
+        if let Some(known) = self
+            .plans
+            .get(&self.local, node, key(document, node, position))
+        {
             return known;
         }
         // The siblings after `node` are worked out first, last first, at each `Position::prev`
@@ -338,7 +372,11 @@ impl State<'_> {
         let mut current = node;
         while let Some(next) = next_flow(document, current) {
             let rest = Position::after(position, current, None);
-            if self.plans.get(next, key(document, next, rest)).is_some() {
+            if self
+                .plans
+                .get(&self.local, next, key(document, next, rest))
+                .is_some()
+            {
                 break;
             }
             after.push((current, next));
@@ -362,10 +400,11 @@ impl State<'_> {
             self.fill(document, node, position, index, depth);
         } else {
             let result = self.writable_here(document, node, position, index, depth);
-            self.plans.set(node, key(document, node, position), result);
+            self.plans
+                .set(&self.local, node, key(document, node, position), result);
         }
         self.plans
-            .get(node, key(document, node, position))
+            .get(&self.local, node, key(document, node, position))
             .expect("fill works out every prev")
     }
 
@@ -401,7 +440,8 @@ impl State<'_> {
                 false,
             ),
         };
-        self.plans.set(node, key(document, node, alone), none);
+        self.plans
+            .set(&self.local, node, key(document, node, alone), none);
         let mut result = free;
         for prev in 1..=widths {
             let position = Position {
@@ -411,7 +451,8 @@ impl State<'_> {
             if none && !result {
                 result = self.writable_here(document, node, position, index, depth);
             }
-            self.plans.set(node, key(document, node, position), result);
+            self.plans
+                .set(&self.local, node, key(document, node, position), result);
         }
     }
 

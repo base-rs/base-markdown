@@ -666,6 +666,132 @@ fn rendering_many_footnotes_is_linear() {
 
 // Documents.
 
+// The shapes of `late_block`.
+const LATE_BLOCKS: [&str; 7] = [
+    "parsed",
+    "paragraph",
+    "loose list",
+    "quote of HTML",
+    "item of HTML",
+    "early edited",
+    "early moved",
+];
+
+// A block of shape `name` in a document of `paragraphs` paragraphs before it: its last paragraph
+// as parsed; a paragraph of attention, a loose list, and a block quote and an item that hold an
+// HTML block, built at the end of the arena, as an edit adds them; the first paragraph, with
+// attention added at the end of the arena; and a paragraph built there that holds a node of the
+// first, moved.
+fn late_block(name: &str, paragraphs: usize) -> (Document, NodeId) {
+    fn add(document: &mut Document, parent: NodeId, kind: EventKind<'static>) -> NodeId {
+        document.append_child(parent, kind).unwrap()
+    }
+    // A paragraph of `a *b* c` at the end of `parent`.
+    fn attention(document: &mut Document, parent: NodeId) -> NodeId {
+        let paragraph = add(document, parent, EventKind::Start(Tag::Paragraph));
+        add(document, paragraph, EventKind::Text(Text::Literal("a ")));
+        let emphasis = add(document, paragraph, EventKind::Start(Tag::Emphasis));
+        add(document, emphasis, EventKind::Text(Text::Literal("b")));
+        add(document, paragraph, EventKind::Text(Text::Literal(" c")));
+        paragraph
+    }
+    let html = |value: &'static str| EventKind::Html {
+        value: Text::Literal(value),
+        block: true,
+    };
+    let filler = "x *y*\n\n".repeat(paragraphs);
+    if name == "parsed" {
+        let document = parse(&(filler + "a *b* c\n"));
+        let last = *children(&document, document.root(), paragraph)
+            .last()
+            .unwrap();
+        return (document, last);
+    }
+    let mut document = parse(&filler);
+    let root = document.root();
+    let block = match name {
+        "paragraph" => attention(&mut document, root),
+        "loose list" => {
+            let list = EventKind::Start(Tag::List {
+                start: None,
+                tight: false,
+            });
+            let list = add(&mut document, root, list);
+            for _ in 0..2 {
+                let item = EventKind::Start(Tag::Item {
+                    checked: None,
+                    spread: true,
+                });
+                let item = add(&mut document, list, item);
+                attention(&mut document, item);
+                attention(&mut document, item);
+            }
+            list
+        }
+        "quote of HTML" => {
+            let quote = add(&mut document, root, EventKind::Start(Tag::BlockQuote));
+            add(&mut document, quote, html("<div>\nx"));
+            attention(&mut document, quote);
+            quote
+        }
+        "item of HTML" => {
+            let list = EventKind::Start(Tag::List {
+                start: Some(1),
+                tight: true,
+            });
+            let list = add(&mut document, root, list);
+            let item = EventKind::Start(Tag::Item {
+                checked: None,
+                spread: false,
+            });
+            let item = add(&mut document, list, item);
+            attention(&mut document, item);
+            add(&mut document, item, html("<!-- c -->"));
+            list
+        }
+        "early edited" => {
+            let first = document.children(root).next().unwrap();
+            let emphasis = add(&mut document, first, EventKind::Start(Tag::Emphasis));
+            add(&mut document, emphasis, EventKind::Text(Text::Literal("z")));
+            first
+        }
+        "early moved" => {
+            let first = document.children(root).next().unwrap();
+            let early = document.children(first).last().unwrap();
+            let late = attention(&mut document, root);
+            document.attach(late, early, None).unwrap();
+            late
+        }
+        _ => unreachable!("a shape of the test"),
+    };
+    (document, block)
+}
+
+/// Writing one block takes time linear in the block, not in the arena around it: the writer keeps
+/// what it works out by node by an index of its own for each node it writes. Each block of
+/// `late_block`, written a hundred times, takes as long after many paragraphs as after one. The
+/// room the write keeps, which a loose list clears too fast for this to catch, is counted by a
+/// test of the library's (`markdown::local`).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_a_late_block_is_linear_in_the_block() {
+    let options = MarkdownOptions::default();
+    for name in LATE_BLOCKS {
+        let write = |paragraphs: usize| {
+            let (document, block) = late_block(name, paragraphs);
+            let resolution = document.resolve();
+            timed(|| {
+                for _ in 0..100 {
+                    black_box(
+                        base_markdown::to_markdown_node(&resolution, block, &options).unwrap(),
+                    );
+                }
+            })
+        };
+        assert_against_control(name, 1 << 13, write, |_| write(1));
+    }
+}
+
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 // The queries of a node take time in the subtree they read, given a `Resolution`, which one

@@ -23,6 +23,7 @@ mod configure;
 mod construct_name;
 mod escape;
 mod handle;
+mod local;
 mod plan;
 mod state;
 pub(crate) use self::{
@@ -151,6 +152,19 @@ pub(crate) fn write_node<'a, S: AsRef<str>>(
     check: bool,
     tree: Option<crate::bindings::Lookup<'a>>,
 ) -> Result<(String, bool), Message> {
+    write(document, node, options, check, tree)
+        .map(|(output, state)| (output, state.runs_planned != Some(false)))
+}
+
+/// Write `node` of `document`, as `write_node` does, with the state the write leaves, which the
+/// tests read.
+fn write<'a, S: AsRef<str>>(
+    document: &'a Document<S>,
+    node: NodeId,
+    options: &'a Options,
+    check: bool,
+    tree: Option<crate::bindings::Lookup<'a>>,
+) -> Result<(String, State<'a>), Message> {
     if document.node(node).is_none() {
         return Err(state::invalid_node());
     }
@@ -159,6 +173,10 @@ pub(crate) fn write_node<'a, S: AsRef<str>>(
     let mut state = State::new(options);
     state.parse = document.parse_options().clone();
     state.serialization_root = Some(node);
+    // The whole document reads nodes from all of the arena; a subtree is sized by its nodes.
+    if node != document.root() {
+        state.local = local::Local::subtree(document, node);
+    }
     state.tree = tree;
     state.runs_planned = check.then_some(true);
     // A table cell written on its own is written as in a table, between nothing, as a row writes
@@ -203,5 +221,5 @@ pub(crate) fn write_node<'a, S: AsRef<str>>(
     if let Some(id) = state.unwritable {
         return Err(state::unwritable_node(document, id));
     }
-    Ok((result, state.runs_planned != Some(false)))
+    Ok((result, state))
 }
