@@ -49,9 +49,9 @@ struct Map {
     units: Vec<Unit>,
     base: usize,
     extents: Vec<(usize, usize, bool)>,
-    // The shortcut and collapsed references that nothing binds, which have no end inside them,
-    // with the characters each covers.
-    sealed: Vec<(NodeId, usize, usize)>,
+    // The references that nothing binds, with the characters each covers, and whether it is a
+    // shortcut or collapsed one, which has no end inside it.
+    references: Vec<(NodeId, usize, usize, bool)>,
 }
 
 impl Map {
@@ -70,11 +70,20 @@ impl Map {
         self.extents[id.index() - self.base]
     }
 
+    // The references that nothing binds that `at` falls strictly inside, with whether each is
+    // sealed whole, a shortcut or collapsed one.
+    fn references_around(&self, at: usize) -> impl Iterator<Item = (NodeId, bool)> + '_ {
+        let mut references = self.references.iter();
+        core::iter::from_fn(move || {
+            let found = references.find(|&&(_, start, end, _)| start < at && at < end);
+            found.map(|&(id, _, _, sealed)| (id, sealed))
+        })
+    }
+
     // The reference sealed whole that `at` falls strictly inside, if any.
     fn sealed_around(&self, at: usize) -> Option<NodeId> {
-        let mut sealed = self.sealed.iter();
-        let found = sealed.find(|&&(_, start, end)| start < at && at < end);
-        found.map(|&(id, _, _)| id)
+        let mut around = self.references_around(at);
+        around.find(|&(_, sealed)| sealed).map(|(id, _)| id)
     }
 }
 
@@ -86,6 +95,8 @@ pub(crate) const NOTHING_VISIBLE: &str = "nothing-visible";
 pub(crate) const END_INSIDE: &str = "end-inside";
 pub(crate) const CODE_LANGUAGE: &str = "code-language";
 pub(crate) const NOT_READ: &str = "not-read";
+pub(crate) const IN_LABEL: &str = "in-label";
+pub(crate) const JOINS_DEFINITION: &str = "joins-definition";
 
 fn refuse(rule_id: &'static str, reason: &'static str, node: Option<NodeId>) -> Refusal {
     Refusal {
@@ -120,10 +131,10 @@ impl<S: AsRef<str>> Document<S> {
             units: Vec::new(),
             base,
             extents,
-            sealed: Vec::new(),
+            references: Vec::new(),
         };
         let mut position = 0;
-        // The sealed references being walked, by where they are in `map.sealed`.
+        // The unbound references being walked, by where they are in `map.references`.
         let mut sealing: Vec<usize> = Vec::new();
         // The links around the node that render as links, in which a footnote call renders as
         // its text.
@@ -171,9 +182,9 @@ impl<S: AsRef<str>> Document<S> {
                                 unit(&mut map, &mut position, Piece::Syntax, 1);
                             } else {
                                 unit(&mut map, &mut position, Piece::Bracket, characters(&close));
-                                let at = sealing.pop().expect("a sealed reference was entered");
-                                map.sealed[at].2 = position;
                             }
+                            let at = sealing.pop().expect("an unbound reference was entered");
+                            map.references[at].2 = position;
                         }
                         _ => links -= 1,
                     }
@@ -238,10 +249,8 @@ impl<S: AsRef<str>> Document<S> {
                     let piece = if full { Piece::Syntax } else { Piece::Bracket };
                     unit(&mut map, &mut position, piece, open);
                     whole = !full;
-                    if !full {
-                        sealing.push(map.sealed.len());
-                        map.sealed.push((id, start, start));
-                    }
+                    sealing.push(map.references.len());
+                    map.references.push((id, start, start, !full));
                     work.push((id, Some(start)));
                     push_children(&mut work, id);
                 }
@@ -359,8 +368,11 @@ impl<S: AsRef<str>> Document<S> {
         self.nodes[unit.id.index()].next_sibling = Some(new);
     }
 
-    // Wrap, under `root`, each maximal run of siblings that `range` covers whole, and that
-    // attention can hold whole, in attention of `kind`, one run for each parent. A bound shortcut
+    // Wrap, under `root`, each maximal run of siblings that one of `ranges`, which are apart,
+    // covers whole, and that attention can hold whole, in attention of `kind`, one run for each
+    // parent: attention added is held by a link and by a full reference, rather than holding it,
+    // but attention given back to what it held before, where `again`, holds each node it covers
+    // whole, as it did. A bound shortcut
     // or collapsed reference that this enters, to wrap some of its children, becomes a full
     // reference of its label, which shows and binds the same, so that it has a spelling with its
     // children changed. Each node is entered once, so this takes time linear in the block.
@@ -368,7 +380,7 @@ impl<S: AsRef<str>> Document<S> {
         &mut self,
         root: NodeId,
         map: &Map,
-        range: Range<usize>,
+        (ranges, again): (&[Range<usize>], bool),
         kind: &Tag<'static>,
         lookup: &Lookup<'_>,
     ) {
@@ -381,8 +393,13 @@ impl<S: AsRef<str>> Document<S> {
             while let Some(id) = child {
                 child = self.nodes[id.index()].next_sibling;
                 let (start, end, whole) = map.extent(id);
-                let outside = end <= range.start || start >= range.end;
-                if !outside && whole && range.start <= start && end <= range.end {
+                let outside = ranges
+                    .iter()
+                    .all(|range| end <= range.start || start >= range.end);
+                let covered = ranges
+                    .iter()
+                    .any(|range| range.start <= start && end <= range.end);
+                if !outside && (whole || again) && covered {
                     if run.is_empty() {
                         before = previous;
                     }
@@ -473,15 +490,16 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Wrap the characters `range` of the visible text of `block` in attention of `kind`, whose
-    // references `lookup` binds, as `Editor::emphasize` states: plan on a copy of the block,
-    // merge it by normalizing its phrasing, write it under `options`, and only then give the
-    // block the copy's children, returning the block's old ones, now detached. A refusal leaves
-    // the document as it was, the arena too.
+    // Put the characters `range` of the visible text of `block` in attention of `kind`, or take
+    // them out of it where `remove`, whose references `lookup` binds, as `Editor::emphasize` and
+    // `Editor::unemphasize` state: plan on a copy of the block, merge it by normalizing its
+    // phrasing, give the block the copy's children, and check that it has a spelling in its
+    // place under `options`, returning the block's old ones, now detached, or putting them back.
+    // A refusal leaves the document as it was, the arena too.
     pub(crate) fn attend(
         &mut self,
         block: NodeId,
-        range: Range<usize>,
+        (range, remove): (Range<usize>, bool),
         kind: &Tag<'static>,
         lookup: Lookup<'_>,
         options: &MarkdownOptions,
@@ -517,24 +535,40 @@ impl<S: AsRef<str>> Document<S> {
                 .inside(at)
                 .filter(|unit| matches!(unit.piece, Piece::Atom { .. } | Piece::Label))
                 .map(|unit| unit.id);
-            if let Some(id) = inside.or_else(|| map.sealed_around(at)) {
+            // Attention of the kind that holds a full reference that nothing binds holds its
+            // brackets and label, which are syntax, with it, so taking it out of part of the
+            // reference would take it off them too.
+            let held = || {
+                let mut around = map.references_around(at);
+                around
+                    .find(|&(id, sealed)| remove && !sealed && self.held_by(id, block, kind))
+                    .map(|(id, _)| id)
+            };
+            if let Some(id) = inside.or_else(|| map.sealed_around(at)).or_else(held) {
                 let reason = "an end of the range falls inside a node with no spelling cut in two";
                 return Err(refuse(END_INSIDE, reason, Some(id)));
             }
         }
-        let Some(range) = self.trimmed(&map, range) else {
-            let reason = "the range holds only whitespace, breaks and syntax";
-            return Err(refuse(NOTHING_VISIBLE, reason, None));
+        // Attention can leave out whitespace and syntax at the edges of the range it adds, and
+        // cannot hold inline code with a language; taking it out of them is what they need.
+        let range = if remove {
+            range
+        } else {
+            let Some(range) = self.trimmed(&map, range) else {
+                let reason = "the range holds only whitespace, breaks and syntax";
+                return Err(refuse(NOTHING_VISIBLE, reason, None));
+            };
+            if let Some(unit) = map.units.iter().find(|unit| {
+                unit.piece == Piece::Atom { language: true }
+                    && range.start <= unit.start
+                    && unit.end <= range.end
+            }) {
+                let reason =
+                    "the range covers inline code with a language, which attention cannot hold";
+                return Err(refuse(CODE_LANGUAGE, reason, Some(unit.id)));
+            }
+            range
         };
-        if let Some(unit) = map.units.iter().find(|unit| {
-            unit.piece == Piece::Atom { language: true }
-                && range.start <= unit.start
-                && unit.end <= range.end
-        }) {
-            let reason =
-                "the range covers inline code with a language, which attention cannot hold";
-            return Err(refuse(CODE_LANGUAGE, reason, Some(unit.id)));
-        }
         // Plan on a copy.
         let base = self.nodes.len();
         let copy = self.copy_detached(block);
@@ -542,7 +576,20 @@ impl<S: AsRef<str>> Document<S> {
         self.split_at(&map, range.end);
         self.split_at(&map, range.start);
         let map = self.visible(copy, &lookup, base);
-        self.wrap(copy, &map, range, kind, &lookup);
+        if remove {
+            let kept = match self.take_out(copy, &map, range, kind, &lookup) {
+                Ok(kept) => kept,
+                Err(refusal) => {
+                    self.nodes.truncate(base);
+                    self.syntax.split_off(&NodeId::new(base));
+                    return Err(refusal);
+                }
+            };
+            let map = self.visible(copy, &lookup, base);
+            self.wrap(copy, &map, (&kept, true), kind, &lookup);
+        } else {
+            self.wrap(copy, &map, (&[range], false), kind, &lookup);
+        }
         // Merge, as normalizing does.
         self.remove_subtree(copy, &mut Vec::new());
         let task = self.nodes[block.index()]
@@ -566,22 +613,10 @@ impl<S: AsRef<str>> Document<S> {
                 node.previous = None;
             }
         }
-        // Check that it has a spelling in its place.
-        if let Err(message) = crate::markdown::write_node(self, copy, options, false, Some(lookup))
-        {
-            self.nodes.truncate(base);
-            self.syntax.split_off(&NodeId::new(base));
-            return Err(Refusal {
-                message,
-                node: None,
-            });
-        }
-        // Apply.
-        let old: Vec<NodeId> = self.children(block).collect();
-        for &id in &old {
-            let node = &mut self.nodes[id.index()];
-            (node.parent, node.next_sibling, node.previous) = (None, None, None);
-        }
+        // Give the block the copy's children, keeping the old ones linked as they were, and
+        // check that it has a spelling in its place, as its container writes it.
+        let joined = crate::markdown::continues_spread_definition(self, block, options);
+        let old = self.nodes[block.index()].first_child;
         let first = self.nodes[copy.index()].first_child.take();
         self.nodes[block.index()].first_child = first;
         let mut child = first;
@@ -589,7 +624,179 @@ impl<S: AsRef<str>> Document<S> {
             self.nodes[id.index()].parent = Some(block);
             child = self.nodes[id.index()].next_sibling;
         }
+        let refusal = match crate::markdown::check_in_place(self, block, options, lookup) {
+            Err(message) => Some(Refusal {
+                message,
+                node: None,
+            }),
+            Ok(())
+                if !joined
+                    && crate::markdown::continues_spread_definition(self, block, options) =>
+            {
+                let reason = "the block would continue the definition before it on the next \
+                              line, which hides the blank line that shows its list loose";
+                Some(refuse(JOINS_DEFINITION, reason, Some(block)))
+            }
+            Ok(()) => None,
+        };
+        if let Some(refusal) = refusal {
+            self.nodes[block.index()].first_child = old;
+            self.nodes.truncate(base);
+            self.syntax.split_off(&NodeId::new(base));
+            return Err(refusal);
+        }
+        let old: Vec<NodeId> =
+            core::iter::successors(old, |&id| self.nodes[id.index()].next_sibling).collect();
+        for &id in &old {
+            let node = &mut self.nodes[id.index()];
+            (node.parent, node.next_sibling, node.previous) = (None, None, None);
+        }
         Ok(old)
+    }
+
+    // Whether attention of `kind` between `id` and `block` holds `id`.
+    fn held_by(&self, id: NodeId, block: NodeId, kind: &Tag<'static>) -> bool {
+        let wrapper = EventKind::Start(kind.clone());
+        let ancestors = core::iter::successors(self.nodes[id.index()].parent, |&at| {
+            self.nodes[at.index()].parent
+        });
+        ancestors
+            .take_while(|&at| at != block)
+            .any(|at| self.nodes[at.index()].kind == wrapper)
+    }
+
+    // Take the attention of `kind` out of the characters `range` of the copy under `root`, of the
+    // visible text `map`: unwrap each node of it that holds one of them, and return what it held
+    // outside `range`, which is to be wrapped again, at most a stretch before `range` and one
+    // after it. A bound shortcut or collapsed reference whose children this changes becomes full,
+    // as `wrap` makes one; one that nothing binds, whose label is its text, is refused. Each node
+    // is met once, so this takes time linear in the block.
+    fn take_out(
+        &mut self,
+        root: NodeId,
+        map: &Map,
+        range: Range<usize>,
+        kind: &Tag<'static>,
+        lookup: &Lookup<'_>,
+    ) -> Result<Vec<Range<usize>>, Refusal> {
+        let cx = Context {
+            source: self.source.as_ref(),
+            nodes: &self.nodes,
+            root: NodeId::new(0),
+        };
+        let mut scratch = Scratch::default();
+        let mut unwrapped = alloc::vec![false; self.nodes.len() - map.base];
+        let mut full = Vec::new();
+        let (mut before, mut after) = (range.start, range.end);
+        // The nodes to enter, and those to leave; the bound shortcuts around the node, with
+        // whether each is made full already; and how many unbound ones are.
+        let mut work = alloc::vec![(root, false)];
+        let mut shortcuts: Vec<(NodeId, bool)> = Vec::new();
+        let mut sealed = 0usize;
+        while let Some((id, leaving)) = work.pop() {
+            let node = &self.nodes[id.index()];
+            let shortcut = match &node.kind {
+                EventKind::Start(Tag::Link(target) | Tag::Image(target)) => target
+                    .reference()
+                    .filter(|reference| reference.kind != crate::ReferenceKind::Full)
+                    .map(|_| lookup.definition_of(cx, &node.kind, &mut scratch).is_some()),
+                _ => None,
+            };
+            if leaving {
+                match shortcut {
+                    Some(true) => {
+                        shortcuts.pop();
+                    }
+                    _ => sealed -= 1,
+                }
+                continue;
+            }
+            let (start, end, _) = map.extent(id);
+            if id != root && (end <= range.start || start >= range.end) {
+                continue;
+            }
+            if id != root && node.kind == EventKind::Start(kind.clone()) {
+                if sealed > 0 {
+                    let reason = "the range holds attention inside a shortcut or collapsed \
+                                  reference that nothing binds, whose label is its text";
+                    return Err(refuse(IN_LABEL, reason, Some(id)));
+                }
+                unwrapped[id.index() - map.base] = true;
+                before = before.min(start);
+                after = after.max(end);
+                for (shortcut, made) in shortcuts.iter_mut().rev() {
+                    if *made {
+                        break;
+                    }
+                    *made = true;
+                    full.push(*shortcut);
+                }
+            }
+            if let Some(bound) = shortcut {
+                work.push((id, true));
+                if bound {
+                    shortcuts.push((id, false));
+                } else {
+                    sealed += 1;
+                }
+            }
+            let mut child = node.first_child;
+            while let Some(next) = child {
+                work.push((next, false));
+                child = self.nodes[next.index()].next_sibling;
+            }
+        }
+        for id in full {
+            self.make_full(id, lookup);
+        }
+        self.unwrap_marked(root, &unwrapped, map.base);
+        let kept = [before..range.start, range.end..after];
+        Ok(kept
+            .iter()
+            .filter(|kept| !kept.is_empty())
+            .cloned()
+            .collect())
+    }
+
+    // Replace each node under `root` that `marked` marks, by index from `base`, with its
+    // children, which are then met in its place, so that each node is met once.
+    fn unwrap_marked(&mut self, root: NodeId, marked: &[bool], base: usize) {
+        let is_marked = |id: NodeId| marked.get(id.index() - base).copied().unwrap_or(false);
+        let mut parents = alloc::vec![root];
+        while let Some(parent) = parents.pop() {
+            let mut previous: Option<NodeId> = None;
+            let mut current = self.nodes[parent.index()].first_child;
+            while let Some(id) = current {
+                let next = self.nodes[id.index()].next_sibling;
+                if !is_marked(id) {
+                    if self.nodes[id.index()].first_child.is_some() {
+                        parents.push(id);
+                    }
+                    previous = Some(id);
+                    current = next;
+                    continue;
+                }
+                let node = &mut self.nodes[id.index()];
+                let first = node.first_child.take();
+                (node.parent, node.next_sibling) = (None, None);
+                let mut last = None;
+                let mut child = first;
+                while let Some(moved) = child {
+                    self.nodes[moved.index()].parent = Some(parent);
+                    last = Some(moved);
+                    child = self.nodes[moved.index()].next_sibling;
+                }
+                let resume = first.or(next);
+                if let Some(last) = last {
+                    self.nodes[last.index()].next_sibling = next;
+                }
+                match previous {
+                    Some(previous) => self.nodes[previous.index()].next_sibling = resume,
+                    None => self.nodes[parent.index()].first_child = resume,
+                }
+                current = resume;
+            }
+        }
     }
 
     // `range` without the whitespace and breaks at its edges, which attention leaves out, but

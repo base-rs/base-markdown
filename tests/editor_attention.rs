@@ -18,15 +18,33 @@ use base_markdown::{
 use std::collections::BTreeMap;
 use support::corpus::{self, Random};
 use support::round_trip::{round_trip, Outcome};
-use support::unchanged_by_normalize;
 
 // A character of a block's visible text, with the attention around it, emphasis, strong and
-// strikethrough, and whether it is the syntax of a reference that nothing binds.
+// strikethrough, the innermost span of each that holds it, and whether it is the syntax of a
+// reference that nothing binds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Visible {
     character: char,
     attention: [bool; 3],
+    span: [Option<NodeId>; 3],
     syntax: bool,
+}
+
+// Whether the whitespace at `at` of `visible` is at an edge of a span of attention of kind
+// `index`: the run of whitespace around it has the block's edge, a character without that
+// attention, or two different spans of it on its two sides.
+fn at_edge(visible: &[Visible], at: usize, index: usize) -> bool {
+    let blank = |v: &&Visible| v.character.is_whitespace();
+    let before = visible[..at].iter().rev().find(|v| !blank(v));
+    let after = visible[at..].iter().find(|v| !blank(v));
+    match (before, after) {
+        (Some(before), Some(after)) => {
+            !before.attention[index]
+                || !after.attention[index]
+                || before.span[index] != after.span[index]
+        }
+        _ => true,
+    }
 }
 
 fn attention_index(tag: &Tag<'_>) -> Option<usize> {
@@ -51,7 +69,7 @@ fn visible<S: AsRef<str>>(resolution: &Resolution<'_, S>, block: NodeId) -> Vec<
     let mut next = || -> Event<'_> { events.next().expect("an event for each node") };
     assert!(matches!(next().kind, EventKind::Start(_)));
     let mut output = Vec::new();
-    let mut depth = [0usize; 3];
+    let mut spans: [Vec<NodeId>; 3] = Default::default();
     let (mut links, mut images) = (0usize, 0usize);
     let mut work: Vec<(NodeId, bool)> = document.children(block).map(|id| (id, false)).collect();
     work.reverse();
@@ -59,10 +77,12 @@ fn visible<S: AsRef<str>>(resolution: &Resolution<'_, S>, block: NodeId) -> Vec<
         let event = next();
         let push = |output: &mut Vec<Visible>, value: &str, syntax: bool| {
             if images == 0 {
-                let attention = depth.map(|depth| depth > 0);
+                let span = [0, 1, 2].map(|index| spans[index].last().copied());
+                let attention = span.map(|span| span.is_some());
                 output.extend(value.chars().map(|character| Visible {
                     character,
                     attention,
+                    span,
                     syntax,
                 }));
             }
@@ -72,7 +92,9 @@ fn visible<S: AsRef<str>>(resolution: &Resolution<'_, S>, block: NodeId) -> Vec<
                 EventKind::Text(close) => push(&mut output, &resolve(close), true),
                 EventKind::End(_) => match &document.node(id).unwrap().kind {
                     EventKind::Start(tag) => match (tag, attention_index(tag)) {
-                        (_, Some(index)) => depth[index] -= 1,
+                        (_, Some(index)) => {
+                            spans[index].pop();
+                        }
                         (Tag::Link(_), _) => links -= 1,
                         (Tag::Image(_), _) => images -= 1,
                         _ => {}
@@ -100,7 +122,7 @@ fn visible<S: AsRef<str>>(resolution: &Resolution<'_, S>, block: NodeId) -> Vec<
             }
             (EventKind::Start(tag), _) => {
                 match (tag, attention_index(tag)) {
-                    (_, Some(index)) => depth[index] += 1,
+                    (_, Some(index)) => spans[index].push(id),
                     (Tag::Link(_), _) => links += 1,
                     (Tag::Image(_), _) => {
                         push(&mut output, "\u{fffc}", false);
@@ -192,7 +214,19 @@ enum Kind {
     Emphasis,
     Strong,
     Strike,
+    Unemphasis,
+    Unstrong,
+    Unstrike,
 }
+
+const KINDS: [Kind; 6] = [
+    Kind::Emphasis,
+    Kind::Strong,
+    Kind::Strike,
+    Kind::Unemphasis,
+    Kind::Unstrong,
+    Kind::Unstrike,
+];
 
 impl Kind {
     fn apply(
@@ -205,17 +239,27 @@ impl Kind {
             Kind::Emphasis => editor.emphasize(block, range),
             Kind::Strong => editor.strong(block, range),
             Kind::Strike => editor.strike(block, range),
+            Kind::Unemphasis => editor.unemphasize(block, range),
+            Kind::Unstrong => editor.unstrong(block, range),
+            Kind::Unstrike => editor.unstrike(block, range),
         }
     }
 
+    // The kind of attention, as `visible` indexes it.
     fn index(self) -> usize {
-        self as usize
+        self as usize % 3
+    }
+
+    // Whether the operation takes attention out.
+    fn removes(self) -> bool {
+        self as usize >= 3
     }
 }
 
-// Why `block` can have no spelling with attention in it, where it is a reason the design knows:
-// it has none under `options` already, as a footnote call in a link; or it holds inline code with
-// a language (contract 3.3). A shortcut or collapsed reference that nothing binds, whose label is
+// Why `block` can have no spelling with attention in it, or out of it, where it is a reason the
+// design knows: it has none under `options` already, as a footnote call in a link; it holds
+// inline code with a language (contract 3.3); or its first leaf is inline HTML, which taking
+// attention out of can leave starting the block's first line, where it starts an HTML block. A shortcut or collapsed reference that nothing binds, whose label is
 // its text, holds attention whole or is refused before the write (`end-inside`).
 fn known_unwritable(
     document: &Document<String>,
@@ -232,6 +276,17 @@ fn known_unwritable(
         } => Some("code with a language"),
         _ => None,
     };
+    let mut first = document.children(block).next();
+    let attention = |id: NodeId| match &document.node(id).unwrap().kind {
+        EventKind::Start(tag) => attention_index(tag).is_some(),
+        _ => false,
+    };
+    while let Some(id) = first.filter(|&id| attention(id)) {
+        first = document.children(id).next();
+    }
+    if first.is_some_and(|id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. })) {
+        return Some("html start");
+    }
     let mut found: Vec<_> = document.descendants(block).filter_map(kinds).collect();
     found.sort_unstable();
     found.first().copied()
@@ -240,6 +295,8 @@ fn known_unwritable(
 #[derive(Default)]
 struct Tally {
     changed: usize,
+    // The operations that took attention out of a character of their range.
+    taken_out: usize,
     refused: BTreeMap<&'static str, usize>,
 }
 
@@ -288,50 +345,67 @@ fn check(
             tally.changed += 1;
             let resolution = editor.resolution();
             let after = visible(&resolution, block);
-            let text = |visible: &[Visible]| -> Vec<(char, bool)> {
-                visible.iter().map(|v| (v.character, v.syntax)).collect()
+            // The characters, not whether each is syntax: a shortcut that nothing binds, left
+            // directly before a link, a footnote call or another reference, becomes text, which
+            // renders the same.
+            let text = |visible: &[Visible]| -> Vec<char> {
+                visible.iter().map(|v| v.character).collect()
             };
             assert_eq!(text(&after), text(&before), "visible text {}", context);
-            let index = kind.index();
+            let (index, removes) = (kind.index(), kind.removes());
             for (at, (old, new)) in before.iter().zip(&after).enumerate() {
                 // Merging normalizes the block's phrasing, which moves whitespace and breaks out
                 // of attention's edges, so in a block that is not normalized attention can lose
-                // them; in a normalized one it has none to lose.
+                // them; in a normalized one it has none to lose. Taking attention out of a range
+                // leaves whitespace at the new edges of spans, next to the range or where a span
+                // ends at a link that the range cuts, which loses it too.
                 let blank = new.character.is_whitespace();
+                let inside = range.contains(&at);
                 for other in 0..3 {
                     let lost = old.attention[other] && !new.attention[other];
-                    assert!(
-                        !lost || (blank && !normalized),
-                        "{} at {} lost {}",
-                        context,
-                        at,
-                        other
-                    );
+                    let edge = blank && at_edge(&after, at, other);
+                    let may_lose = if removes && other == index {
+                        inside || edge
+                    } else {
+                        edge && !normalized
+                    };
+                    assert!(!lost || may_lose, "{} at {} lost {}", context, at, other);
                     let gained = !old.attention[other] && new.attention[other];
                     assert!(
-                        !gained || (other == index && range.contains(&at)),
+                        !gained || (!removes && other == index && inside),
                         "{} at {} gained {}",
                         context,
                         at,
                         other
                     );
                 }
-                if range.contains(&at) && !new.syntax && !blank {
+                if inside && !removes && !new.syntax && !blank {
                     assert!(new.attention[index], "{} at {} not covered", context, at);
                 }
+                if inside && removes {
+                    assert!(!new.attention[index], "{} at {} not taken out", context, at);
+                }
             }
-            assert!(
-                to_markdown_node(&resolution, block, options).is_ok(),
-                "{} unwritable",
-                context
-            );
+            if removes
+                && range
+                    .clone()
+                    .any(|at| before.get(at).is_some_and(|v| v.attention[index]))
+            {
+                tally.taken_out += 1;
+            }
+            // The block writes in its place, as the whole document does where it did before.
+            if base_markdown::to_markdown_with_options(document, options).is_ok() {
+                let written =
+                    base_markdown::to_markdown_with_options(resolution.document(), options);
+                assert!(written.is_ok(), "{} unwritable {:?}", context, written);
+            }
             let now: Vec<_> = others.iter().map(|&id| events(&resolution, id)).collect();
             assert_eq!(now, before_others, "other blocks {}", context);
             assert_bindings(&mut editor, &context);
             drop(editor);
             if normalized {
                 assert!(
-                    unchanged_by_normalize(&edited),
+                    attached_unchanged_by_normalize(&edited),
                     "{} not normalized",
                     context
                 );
@@ -348,6 +422,30 @@ fn check(
             }
         }
     }
+}
+
+// Whether normalizing `document` changes nothing of its attached tree, as an operation on a
+// normalized document leaves it: the old children it detaches stay as they were, where a
+// reference can be one that nothing binds in their detached tree.
+fn attached_unchanged_by_normalize(document: &Document<String>) -> bool {
+    let mut normalized = document.clone();
+    normalized.normalize();
+    let shape = |document: &Document<String>, id: NodeId| {
+        let node = document.node(id).unwrap();
+        let links = (node.parent(), node.first_child(), node.next_sibling());
+        format!(
+            "{:?} {:?} {:?} {:?}",
+            links,
+            node.span,
+            node.kind,
+            document.syntax(id)
+        )
+    };
+    let root = document.root();
+    document.descendants(root).count() == normalized.descendants(root).count()
+        && document
+            .descendants(root)
+            .all(|id| shape(document, id) == shape(&normalized, id))
 }
 
 // Each block of `document` and ranges of it, as parsed and as normalized, under the default
@@ -374,7 +472,7 @@ fn sweep(document: &Document<String>, random: &mut Random, tally: &mut Tally) {
                 }
             }
             for range in ranges {
-                let kind = [Kind::Emphasis, Kind::Strong, Kind::Strike][random.below(3)];
+                let kind = KINDS[random.below(KINDS.len())];
                 let options = if random.below(2) == 0 {
                     &unwrap
                 } else {
@@ -386,6 +484,40 @@ fn sweep(document: &Document<String>, random: &mut Random, tally: &mut Tally) {
     }
 }
 
+// Attention of each kind, nested, adjacent and around links, references and code, and blocks
+// whose first line starts with inline HTML once attention is taken out of it, after a definition,
+// in a task item and after other blocks.
+const ATTENTION: &[&str] = &[
+    "*a b*",
+    "**c d**",
+    "~~e~~",
+    "*f **g** h*",
+    "**i *j* k**",
+    "_l_*m*",
+    "*n [o p](/u) q*",
+    "[*r* s](/u)",
+    "*[t]*",
+    "[*u*][t]",
+    "*`v`*",
+    "*w:`x`*",
+    " ",
+    " ",
+    "y",
+    "\n",
+    "\n\n",
+    "[t]: /t\n",
+    "- [ ] ",
+    "- ",
+    "> ",
+    "*<div>* z",
+    "**<!-- c -->**",
+    "~~<pre>~~ z",
+    "*1.* z",
+    "*#* z",
+    "*---*",
+    "*[z]: /z*",
+];
+
 #[test]
 fn attention_on_a_range_refuses_or_gives_what_the_oracle_expects() {
     let mut tally = Tally::default();
@@ -396,12 +528,21 @@ fn attention_on_a_range_refuses_or_gives_what_the_oracle_expects() {
         corpus::LANGUAGE,
         corpus::BLOCKY,
         corpus::HTML,
+        ATTENTION,
     ];
     for seed in 0..900u64 {
         let mut random = Random(seed * 2 + 1);
         let options = random.parse_options();
         let pieces = corpora[seed as usize % corpora.len()];
         let source = random.concatenate(pieces, 8);
+        let document = Document::parse(source, &options).unwrap();
+        sweep(&document, &mut random, &mut tally);
+    }
+    // Documents of attention alone, for the operations that take it out.
+    for seed in 0..600u64 {
+        let mut random = Random(seed * 2 + 2);
+        let options = random.parse_options();
+        let source = random.concatenate(ATTENTION, 10);
         let document = Document::parse(source, &options).unwrap();
         sweep(&document, &mut random, &mut tally);
     }
@@ -415,8 +556,12 @@ fn attention_on_a_range_refuses_or_gives_what_the_oracle_expects() {
     {
         sweep(&build(), &mut Random(seed as u64 + 7), &mut tally);
     }
-    eprintln!("changed {}, refused {:?}", tally.changed, tally.refused);
+    eprintln!(
+        "changed {}, taken out {}, refused {:?}",
+        tally.changed, tally.taken_out, tally.refused
+    );
     assert!(tally.changed > 1000, "{} changed", tally.changed);
+    assert!(tally.taken_out > 1000, "{} taken out", tally.taken_out);
 }
 
 fn paragraph_of(document: &mut Document<String>) -> NodeId {
@@ -744,7 +889,8 @@ fn refusals_name_what_is_in_the_way() {
 
 /// An operation on a block that is not normalized normalizes its phrasing, which changes its form,
 /// not the attention of a character outside the range: adjacent attention of a kind merges, and
-/// attention nested in attention of its kind is unwrapped; and what no Markdown reads back as is
+/// attention nested in attention of its kind is unwrapped; a shortcut that nothing binds directly
+/// before a link anywhere in the block becomes text; and what no Markdown reads back as is
 /// removed, empty emphasis and a hard break that ends the paragraph, which the writer could only
 /// write as best it could before.
 #[test]
@@ -773,6 +919,327 @@ fn an_operation_normalizes_a_block_that_is_not_normalized() {
             appended
         );
     }
+    // A shortcut that nothing binds directly before a link, which an edit leaves, anywhere in
+    // the block: `[x]` then `[l](/u)`, once the space between them is detached.
+    let unbound = ParseOptions::default();
+    let mut document = Document::parse(String::from("[x] [l](/u) *a*\n"), &unbound).unwrap();
+    let block = blocks(&document)[0];
+    let space = document.children(block).nth(1).unwrap();
+    document.detach(space).unwrap();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.unemphasize(block, 5..6).unwrap();
+    drop(editor);
+    assert_eq!(
+        base_markdown::to_markdown(&document).unwrap(),
+        "\\[x][l](/u) a\n"
+    );
+}
+
+/// Taking attention out can change how a block's first line starts, which the operation checks
+/// in the block's place: for each construct a line can start with, emphasized, in each place a
+/// block can be, unemphasizing it succeeds exactly where the tree with the emphasis unwrapped by
+/// hand, written whole, reads back, and gives that tree; but for a block that would continue the
+/// definition before it in an item written spread, which the operation refuses
+/// (`joins-definition`), as only writing the whole list could tell whether another blank line
+/// shows it loose. Text that would start a block is escaped; inline HTML that would start an
+/// HTML block has a spelling only after a definition, which it continues, or a task item's
+/// checkbox.
+#[test]
+fn taking_attention_out_checks_the_block_in_its_place() {
+    let constructs = [
+        "<div>",
+        "<!-- c -->",
+        "<pre>",
+        "<?x?>",
+        "<!X y>",
+        "<![CDATA[x]]>",
+        "<a href=\"x\">",
+        "1. a",
+        "- a",
+        "+ a",
+        "---",
+        "# a",
+        "===",
+        "[a]: /u",
+        "```",
+        "~~~",
+        "> a",
+        "\"t\"",
+        "(t)",
+        "| a |",
+        "    a",
+    ];
+    let places = [
+        ("", ""),
+        ("p\n\n", ""),
+        ("[d]: /u\n", ""),
+        ("[d]: /u \"x\"\n", ""),
+        ("- ", ""),
+        ("- [d]: /u\n  ", ""),
+        ("- [d]: /u\n\n  ", ""),
+        ("- [d]: /u\n\n  ", "\n\n- z"),
+        ("- [ ] ", ""),
+        ("> ", ""),
+        ("> [d]: /u\n> ", ""),
+        ("a\n", ""),
+        ("", "\n==="),
+        ("[d]: /u\n", "\n==="),
+        // A heading with a soft break, which only a setext heading writes.
+        ("[d]: /u\n", "\nc\n==="),
+        ("| h |\n| - |\n| ", " |"),
+    ];
+    let html = |document: &Document<String>| {
+        let mut html = String::new();
+        document
+            .render_html(&base_markdown::CompileOptions::default(), &mut html)
+            .unwrap();
+        html
+    };
+    let (mut refused, mut joins) = (0, 0);
+    for options in [ParseOptions::default(), ParseOptions::gfm()] {
+        // With text after the construct, and without, where a complete tag alone on its line
+        // starts an HTML block of kind 7.
+        let cases = places.iter().flat_map(|&(before, after)| {
+            constructs.iter().flat_map(move |&construct| {
+                [" b", ""].map(|tail| format!("{}*{}*{}{}\n", before, construct, tail, after))
+            })
+        });
+        for source in cases {
+            {
+                let mut document = Document::parse(source.clone(), &options).unwrap();
+                document.normalize();
+                let Some(emphasis) = document.descendants(document.root()).find(|&id| {
+                    matches!(
+                        document.node(id).unwrap().kind,
+                        EventKind::Start(Tag::Emphasis)
+                    )
+                }) else {
+                    continue;
+                };
+                let block = document.node(emphasis).unwrap().parent().unwrap();
+                // By hand: the emphasis unwrapped, normalized, written whole and read back.
+                let mut expected = document.clone();
+                for child in expected.children(emphasis).collect::<Vec<_>>() {
+                    expected.attach(block, child, Some(emphasis)).unwrap();
+                }
+                expected.detach(emphasis).unwrap();
+                expected.normalize();
+                let reads_back =
+                    base_markdown::to_markdown(&expected)
+                        .ok()
+                        .is_some_and(|written| {
+                            html(&Document::parse(written, &options).unwrap()) == html(&expected)
+                        });
+                let length = visible(&document.resolve(), block).len();
+                let snapshot_before = snapshot(&document);
+                let mut editor = document.edit(MarkdownOptions::default());
+                let result = editor.unemphasize(block, 0..length);
+                drop(editor);
+                let context = format!("{:?} {:?}", source, options.unbound_references);
+                match result {
+                    Ok(()) => {
+                        assert!(reads_back, "{} taken out, but it has no spelling", context);
+                        assert_eq!(html(&document), html(&expected), "{}", context);
+                        let written = base_markdown::to_markdown(&document).unwrap();
+                        let back = Document::parse(written, &options).unwrap();
+                        assert_eq!(html(&back), html(&document), "{} reads back", context);
+                    }
+                    Err(refusal) => {
+                        assert_eq!(snapshot(&document), snapshot_before, "{}", context);
+                        if refusal.message.rule_id == "joins-definition" {
+                            joins += 1;
+                        } else {
+                            assert!(!reads_back, "{} refused {}", context, refusal);
+                            refused += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    eprintln!("place: {} refused, {} joins", refused, joins);
+    assert!(
+        refused > 0 && joins > 0,
+        "{} refused, {} joins",
+        refused,
+        joins
+    );
+}
+
+/// Emphasizing a range that holds no emphasis and then unemphasizing it gives the block it was,
+/// normalized, for each kind of attention: the same events, the same text, but for a
+/// bound shortcut or collapsed reference that the emphasis made full, which shows and binds the
+/// same, and stays full.
+#[test]
+fn taking_out_what_was_put_in_gives_the_block_back() {
+    // The events of `block`, without their spans, its text by its characters, however stored,
+    // and with every reference of one kind.
+    let shape = |document: &Document<String>, block: NodeId| -> String {
+        let resolution = document.resolve();
+        let kinds: Vec<_> = resolution
+            .subtree_events(block)
+            .map(|event| match event.unwrap().kind {
+                EventKind::Text(value) => {
+                    format!("Text({:?})", value.resolve(document.source()).unwrap())
+                }
+                kind => format!("{:?}", kind),
+            })
+            .collect();
+        kinds
+            .join(" ")
+            .replace("kind: Shortcut", "kind: Full")
+            .replace("kind: Collapsed", "kind: Full")
+    };
+    let mut checked = 0;
+    for seed in 0..600u64 {
+        let mut random = Random(seed * 2 + 3);
+        let options = random.parse_options();
+        let source = random.concatenate(ATTENTION, 8);
+        let mut document = Document::parse(source, &options).unwrap();
+        document.normalize();
+        let blocks = blocks(&document);
+        for block in blocks.iter().flat_map(|&block| [block; 3]) {
+            let before = visible(&document.resolve(), block);
+            if before.is_empty() {
+                continue;
+            }
+            let start = random.below(before.len());
+            let range = start..start + 1 + random.below(before.len() - start);
+            let index = random.below(3);
+            if range.clone().any(|at| before[at].attention[index]) {
+                continue;
+            }
+            let (put, take): (Kind, Kind) = [
+                (Kind::Emphasis, Kind::Unemphasis),
+                (Kind::Strong, Kind::Unstrong),
+                (Kind::Strike, Kind::Unstrike),
+            ][index];
+            let mut edited = document.clone();
+            let mut editor = edited.edit(MarkdownOptions::default());
+            if put.apply(&mut editor, block, range.clone()).is_err() {
+                continue;
+            }
+            let context = format!("{:?} {:?} in {:?}", put, range, document.source());
+            take.apply(&mut editor, block, range.clone())
+                .unwrap_or_else(|refusal| panic!("{} refused {}", context, refusal));
+            drop(editor);
+            assert_eq!(
+                shape(&edited, block),
+                shape(&document, block),
+                "{}",
+                context
+            );
+            checked += 1;
+        }
+    }
+    assert!(checked > 500, "{} checked", checked);
+}
+
+// A source, the options it is parsed under, a range of its first paragraph, and what taking
+// emphasis out of it writes, or the rule that refuses it.
+type TakeOut<'a> = (
+    &'a str,
+    &'a ParseOptions,
+    std::ops::Range<usize>,
+    Result<&'a str, &'a str>,
+);
+
+/// Taking attention out of a range unwraps each span that holds a character of it and wraps
+/// again what the span held outside it, so a span splits around the range, and whitespace at its
+/// new edges is left outside it; a span inside the range goes, with the same kind nested in
+/// another; a link cut by the range keeps the attention of its part outside it; a bound shortcut
+/// whose text changes becomes full; and a range may be whitespace, hold no attention, or cover
+/// code with a language. The range's ends are the coordinates of `emphasize`, and attention
+/// inside a reference that nothing binds, whose label is its text, is refused.
+#[test]
+fn taking_attention_out_splits_spans_around_the_range() {
+    let gfm = ParseOptions::gfm();
+    let unbound = ParseOptions::default();
+    let languages = ParseOptions {
+        inline_code_info: true,
+        ..ParseOptions::gfm()
+    };
+    let definition = "\n\n[*docs*]: /d\n";
+    let cases: &[TakeOut<'_>] = &[
+        ("*a b c*", &gfm, 2..3, Ok("*a* b *c*")),
+        ("*a b*", &gfm, 1..2, Ok("*a* *b*")),
+        ("*a b* c", &gfm, 4..5, Ok("*a b* c")),
+        ("*a [b c](/u) d*", &gfm, 4..5, Ok("*a* [*b* c](/u) *d*")),
+        ("*a [b c](/u) d*", &gfm, 2..7, Ok("*a* [b c](/u) d")),
+        ("[*docs*] x", &gfm, 0..4, Ok("[docs][*docs*] x")),
+        ("[*docs*] x", &gfm, 1..3, Ok("[*d*oc*s*][*docs*] x")),
+        ("*[docs] x*", &unbound, 0..6, Ok("[docs] *x*")),
+        ("[docs *em* more]", &unbound, 0..14, Err("in-label")),
+        ("*w:`x` y*", &languages, 0..1, Ok("w:`x` *y*")),
+        ("**a *b* c**", &gfm, 0..5, Ok("**a b c**")),
+        ("~~a~~ *b*", &gfm, 0..3, Ok("~~a~~ b")),
+        ("*a `bc` d*", &gfm, 3..4, Err("end-inside")),
+        // An unbound full reference that the attention holds holds it whole, its brackets and
+        // label too, so no end may cut it.
+        ("x *[t][q] y* z", &unbound, 2..3, Err("end-inside")),
+        ("x *[t][q] y* z", &unbound, 3..4, Err("end-inside")),
+        ("x *[t][q] y* z", &unbound, 2..8, Ok("x [t][q] *y* z")),
+        ("x [*t*][q] y", &unbound, 3..4, Ok("x [t][q] y")),
+        // Whitespace at a new edge of a span loses the attention away from the range too: here
+        // the space between the links, where the span now ends, four characters before `z`.
+        (
+            "*[a  b](/ab) [x y z](/u)*",
+            &unbound,
+            9..10,
+            Ok("*[a  b](/ab)* [*x y* z](/u)"),
+        ),
+    ];
+    for (source, options, range, expected) in cases {
+        let with = |text: &str| {
+            let tail = if text.contains("docs*]") {
+                definition
+            } else {
+                "\n"
+            };
+            String::from(text) + tail
+        };
+        let mut document = Document::parse(with(source), options).unwrap();
+        document.normalize();
+        let block = blocks(&document)[0];
+        let mut editor = document.edit(MarkdownOptions::default());
+        let result = editor.unemphasize(block, range.clone());
+        drop(editor);
+        let got = result
+            .map(|()| base_markdown::to_markdown(&document).unwrap())
+            .map_err(|refusal| refusal.message.rule_id);
+        let expected = expected.map(with);
+        assert_eq!(got, expected, "{:?} {:?}", source, range);
+    }
+}
+
+/// Taking attention out of two spans inside one bound shortcut makes it full once, and an empty
+/// span inside the range, which only an edit gives, goes with the others.
+#[test]
+fn taking_attention_out_of_spans_inside_one_reference_and_empty_ones() {
+    let gfm = ParseOptions::gfm();
+    let source = "[*a* b *c*] x\n\n[*a* b *c*]: /d\n";
+    let mut document = Document::parse(String::from(source), &gfm).unwrap();
+    document.normalize();
+    let block = blocks(&document)[0];
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.unemphasize(block, 0..5).unwrap();
+    drop(editor);
+    assert_eq!(
+        base_markdown::to_markdown(&document).unwrap(),
+        "[a b c][*a* b *c*] x\n\n[*a* b *c*]: /d\n"
+    );
+    // `a `, empty emphasis and `b`.
+    let mut document = Document::parse(String::new(), &gfm).unwrap();
+    let block = paragraph_of(&mut document);
+    text(&mut document, block, "a ");
+    document
+        .append_child(block, EventKind::Start(Tag::Emphasis))
+        .unwrap();
+    text(&mut document, block, "b");
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.unemphasize(block, 0..3).unwrap();
+    drop(editor);
+    assert_eq!(base_markdown::to_markdown(&document).unwrap(), "a b\n");
 }
 
 /// A shortcut that nothing binds, which merging puts directly before a link or footnote call,
@@ -804,5 +1271,40 @@ fn a_shortcut_merged_before_a_link_becomes_text() {
         let mut back = Document::parse(output, &unbound).unwrap();
         back.normalize();
         assert_eq!(html(&back), html(&document), "{:?}", source);
+    }
+}
+
+/// The check writes references by name, as they bind in the tree, so it sees what they join in
+/// place: under `gfm()`, a footnote call that striking merges with the bound collapsed reference
+/// after it would read back as a full reference, `[^n][r]`, which the check refuses, or the
+/// whole document writes and reads back.
+#[test]
+fn the_check_writes_references_by_name_as_in_place() {
+    let gfm = ParseOptions::gfm();
+    let source = "- [ ] a**st**[q *z*][][^n]~~[r][]~~[R]z\n\n[r]: /r\n\n[^n]: note\n";
+    let html = |document: &Document<String>| {
+        let mut html = String::new();
+        document
+            .render_html(&base_markdown::CompileOptions::default(), &mut html)
+            .unwrap();
+        html
+    };
+    for range in [0..14, 0..12, 5..14] {
+        let mut document = Document::parse(String::from(source), &gfm).unwrap();
+        document.normalize();
+        let block = blocks(&document)[0];
+        let before = snapshot(&document);
+        let mut editor = document.edit(MarkdownOptions::default());
+        let result = editor.strike(block, range.clone());
+        drop(editor);
+        match result {
+            Ok(()) => {
+                let written = base_markdown::to_markdown(&document).unwrap();
+                let mut back = Document::parse(written, &gfm).unwrap();
+                back.normalize();
+                assert_eq!(html(&back), html(&document), "{:?}", range);
+            }
+            Err(_) => assert_eq!(snapshot(&document), before, "{:?}", range),
+        }
     }
 }

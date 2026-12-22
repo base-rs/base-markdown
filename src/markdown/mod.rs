@@ -152,17 +152,44 @@ pub(crate) fn write_node<'a, S: AsRef<str>>(
     check: bool,
     tree: Option<crate::bindings::Lookup<'a>>,
 ) -> Result<(String, bool), Message> {
-    write(document, node, options, check, tree)
+    write(document, node, options, (check, false), tree)
         .map(|(output, state)| (output, state.runs_planned != Some(false)))
 }
 
-/// Write `node` of `document`, as `write_node` does, with the state the write leaves, which the
-/// tests read.
+/// Check that `block`, a paragraph, heading or table cell of `document`, has a spelling in its
+/// place under `options`, as its container writes it after what comes before it, looking its
+/// references up with `tree` (`State::enter_place`). The editor asks it of a block that it has
+/// just changed, which it puts back if this refuses.
+pub(crate) fn check_in_place<'a, S: AsRef<str>>(
+    document: &'a Document<S>,
+    block: NodeId,
+    options: &'a Options,
+    tree: crate::bindings::Lookup<'a>,
+) -> Result<(), Message> {
+    write(document, block, options, (false, true), Some(tree)).map(|_| ())
+}
+
+/// Whether `block`, a paragraph or setext heading of `document`, continues the definition before
+/// it on the next line in an item written spread under `options`, which hides a blank line that
+/// would show the item's list loose (`State::continues_spread_definition`).
+pub(crate) fn continues_spread_definition<S: AsRef<str>>(
+    document: &Document<S>,
+    block: NodeId,
+    options: &Options,
+) -> bool {
+    let mut state = State::new(options);
+    state.parse = document.parse_options().clone();
+    state.continues_spread_definition(document, block)
+}
+
+/// Write `node` of `document`, as `write_node` does, checking its runs of attention where `check`
+/// and writing it as in its place where `place` (`check_in_place`), with the state the write
+/// leaves, which the tests read.
 fn write<'a, S: AsRef<str>>(
     document: &'a Document<S>,
     node: NodeId,
     options: &'a Options,
-    check: bool,
+    (check, place): (bool, bool),
     tree: Option<crate::bindings::Lookup<'a>>,
 ) -> Result<(String, State<'a>), Message> {
     if document.node(node).is_none() {
@@ -198,6 +225,10 @@ fn write<'a, S: AsRef<str>>(
     } else {
         Info::new("\n", "\n")
     };
+    if place {
+        state.in_place = true;
+        state.enter_place(document, node, &info);
+    }
     let mut result = if inline {
         state.phrasing_root(document, node, &info)?
     } else {

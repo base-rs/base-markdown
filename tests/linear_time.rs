@@ -1727,6 +1727,67 @@ fn emphasizing_ranges_is_linear() {
     }
 }
 
+/// Taking attention out of a range takes time linear in its block, as putting it in does: a range
+/// in the middle of one span of a long block, one from the innermost text to the end of attention
+/// nested `count` deep, each level of which keeps what it holds before the range, one block of a
+/// large document against one of a small one, and a loop over every block of a document in one
+/// session.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn unemphasizing_ranges_is_linear() {
+    assert_linear("one span", 1 << 6, |count| {
+        let source = String::from("*") + &"a [b](/u) `c` d ".repeat(count) + "e*\n";
+        let mut document = parse(&source);
+        let block = document.children(document.root()).next().unwrap();
+        timed(|| {
+            let mut editor = document.edit(MarkdownOptions::default());
+            editor.unemphasize(block, 2 * count..6 * count).unwrap();
+        })
+    });
+    assert_linear("nested", 1 << 9, |count| {
+        let mut source = String::new();
+        for level in 0..count {
+            source.push_str(if level % 2 == 0 { "*a " } else { "**a " });
+        }
+        source.push('z');
+        for level in (0..count).rev() {
+            source.push_str(if level % 2 == 0 { " a*" } else { " a**" });
+        }
+        let mut document = parse(&(source + "\n"));
+        let block = document.children(document.root()).next().unwrap();
+        let (z, end) = (2 * count, 4 * count + 1);
+        timed(|| {
+            let mut editor = document.edit(MarkdownOptions::default());
+            black_box(editor.unemphasize(block, z..end).is_ok());
+        })
+    });
+    let unemphasize = |paragraphs: usize| {
+        let source = String::from("*x*\n\n") + &"*[a] b* c\n\n".repeat(paragraphs) + "[a]: /u\n";
+        let mut document = parse(&source);
+        let block = document.children(document.root()).next().unwrap();
+        let mut editor = document.edit(MarkdownOptions::default());
+        black_box(editor.resolution());
+        timed(|| {
+            for _ in 0..100 {
+                editor.unemphasize(block, 0..1).unwrap();
+            }
+        })
+    };
+    assert_against_control("one block of many", 1 << 11, unemphasize, |_| {
+        unemphasize(1)
+    });
+    assert_linear("every block", 1 << 8, |count| {
+        let mut document = parse(&("*[a] b* c\n\n".repeat(count) + "[a]: /u\n"));
+        let paragraphs = children(&document, document.root(), paragraph);
+        timed(|| {
+            let mut editor = document.edit(MarkdownOptions::default());
+            for &paragraph in &paragraphs {
+                editor.unemphasize(paragraph, 1..4).unwrap();
+            }
+        })
+    });
+}
+
 /// A nest of `depth` block quotes, each holding a paragraph and the next, and the quotes,
 /// outermost first.
 fn quote_nest(depth: usize) -> (Document, Vec<NodeId>) {
