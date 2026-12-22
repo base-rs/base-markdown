@@ -419,3 +419,55 @@ fn code_after_open_labels_is_delimited_apart_from_them() {
     state.drop_labels(0);
     assert_eq!(state.guard_free, 1);
 }
+
+/// The check of the runs written in a scope (`check_runs`, which `runs_as_planned` asks) says
+/// that runs which do not pair as written are not the plan's, without panicking: a closing run
+/// with more levels than the opening runs held, as an empty emphasis closed in its parent's run
+/// once gave (#512), one with no opening run at all, and one of another marker. No tree is known to
+/// write such runs since what writes nothing is left out of the runs and of the plan, so this
+/// feeds them to it, and checks a pair that does pair too.
+#[test]
+fn runs_that_do_not_pair_are_not_the_plan() {
+    use super::{Side, WrittenRun};
+    let options = Options::default();
+    let run = |start: usize, marker: u8, size: usize, side: Side| WrittenRun {
+        start,
+        marker,
+        size,
+        side,
+    };
+    let cases = [
+        (
+            "*a*",
+            alloc::vec![(0, b'*', 1, None), (2, b'*', 1, Some(alloc::vec![1]))],
+            true,
+        ),
+        (
+            "*a**",
+            alloc::vec![(0, b'*', 1, None), (2, b'*', 2, Some(alloc::vec![1, 1]))],
+            false,
+        ),
+        ("a*", alloc::vec![(1, b'*', 1, Some(alloc::vec![1]))], false),
+        (
+            "*a_",
+            alloc::vec![(0, b'*', 1, None), (2, b'_', 1, Some(alloc::vec![1]))],
+            false,
+        ),
+    ];
+    for (output, runs, planned) in cases {
+        let mut state = State::new(&options);
+        state.output.push_str(output);
+        state.runs = runs
+            .into_iter()
+            .map(|(start, marker, size, closing)| {
+                run(
+                    start,
+                    marker,
+                    size,
+                    closing.map_or(Side::Opening, Side::Closing),
+                )
+            })
+            .collect();
+        assert_eq!(state.check_runs(0, 0, None, None), planned, "{output:?}");
+    }
+}

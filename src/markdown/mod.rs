@@ -129,7 +129,10 @@ pub fn to_markdown_node<S: AsRef<str>>(
 /// and fuzz sweeps, which ask it of every normalized tree they write: the plan models every
 /// character next to a run, so this holds for a normalized tree, whose round trip the writer
 /// guarantees, while a tree that is not normalized is written as best it can, and its runs need
-/// not be the plan's (#512).
+/// not be the plan's (#512). No tree is known to write runs other than its plan's since what
+/// writes nothing, as attention without children, is left out of the plan, the runs and the
+/// children written, so the check is tested by feeding it runs that do not pair
+/// (`runs_that_do_not_pair_are_not_the_plan`); a tree it finds wrong in is a gap to fix.
 ///
 /// # Errors
 /// As [`to_markdown_node`].
@@ -200,9 +203,26 @@ fn write<'a, S: AsRef<str>>(
     let mut state = State::new(options);
     state.parse = document.parse_options().clone();
     state.serialization_root = Some(node);
-    // The whole document reads nodes from all of the arena; a subtree is sized by its nodes.
+    // The whole document reads nodes from all of the arena; a subtree is sized by its nodes. Only
+    // a tree that an edit gave or that was built holds what writes nothing, which the writer then
+    // looks for, found in the walk over what is written that sizes a subtree's index, so that
+    // nodes the tree does not hold, such as detached ones, do not count. For the whole document,
+    // a pass over the arena, which is cheaper than a walk, finds whether any node with a parent
+    // may, as none of a parsed one does, and only then the walk over the document decides: what
+    // normalizing removed, which is left without a parent, leaves the filter off without it.
+    let holds_nothing = |id: NodeId| state::may_write_nothing(document.node(id).unwrap());
     if node != document.root() {
-        state.local = local::Local::subtree(document, node);
+        let mut nothing = false;
+        state.local = local::Local::subtree(document, node, |id| {
+            nothing = nothing || holds_nothing(id);
+        });
+        state.may_write_nothing = nothing;
+    } else {
+        state.may_write_nothing = document
+            .nodes()
+            .iter()
+            .any(|node| state::may_write_nothing(node) && node.parent().is_some())
+            && document.descendants(node).any(holds_nothing);
     }
     state.tree = tree;
     state.runs_planned = check.then_some(true);
