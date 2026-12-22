@@ -1076,6 +1076,85 @@ fn shortcut_text_is_written_as_its_label() {
     }
 }
 
+/// The round trip is defined after normalizing what is read back (contract 3.3): a shortcut or
+/// collapsed reference in attention of its kind, whose text normalizing unwraps, is written with
+/// its label as authored, which read back without normalizing renders the nesting again, and
+/// normalized is the tree. Only the markup's nesting differs, not what it shows, for bound and
+/// unbound references alike.
+#[test]
+fn shortcut_text_written_as_authored_reads_back_nested_until_normalized() {
+    let tags = |html: &str| {
+        ["<em>", "</em>", "<strong>", "</strong>", "<del>", "</del>"]
+            .iter()
+            .fold(html.to_owned(), |html, tag| html.replace(tag, ""))
+    };
+    for (marker, tag) in [("*", "em"), ("**", "strong"), ("~~", "del")] {
+        for collapsed in ["", "[]"] {
+            for bound in [false, true] {
+                let reference = format!("[q {marker}z{marker}]{collapsed}");
+                let line = format!("{marker}a {reference} b{marker}");
+                let source = if bound {
+                    format!("{line}\n\n[q {marker}z{marker}]: /u\n")
+                } else {
+                    format!("{line}\n")
+                };
+                // Unbound, the reference is a reference only under `unbound_references`.
+                let presets = if bound {
+                    vec![
+                        ParseOptions::default(),
+                        ParseOptions::gfm(),
+                        ParseOptions::commonmark(),
+                    ]
+                } else {
+                    vec![ParseOptions::default()]
+                };
+                for options in presets {
+                    // CommonMark reads no strikethrough.
+                    if marker == "~~" && options.strikethrough == base_markdown::Strikethrough::Off
+                    {
+                        continue;
+                    }
+                    let (open, close) = if bound {
+                        (String::from("<a href=\"/u\">"), "</a>")
+                    } else {
+                        (
+                            String::from("["),
+                            if collapsed.is_empty() { "]" } else { "][]" },
+                        )
+                    };
+                    let mut document = Document::parse(source.clone(), &options).unwrap();
+                    document.normalize();
+                    let normalized = support::round_trip::html(&document);
+                    assert_eq!(
+                        normalized,
+                        format!("<p><{tag}>a {open}q z{close} b</{tag}></p>"),
+                        "{source:?}"
+                    );
+                    let output = to_markdown(&document).unwrap();
+                    assert_eq!(output.lines().next(), Some(line.as_str()), "{source:?}");
+                    // Read back without normalizing, it renders the nesting of its source.
+                    let mut reparsed = Document::parse(output.clone(), &options).unwrap();
+                    let raw = support::round_trip::html(&reparsed);
+                    assert_eq!(
+                        raw,
+                        format!("<p><{tag}>a {open}q <{tag}>z</{tag}>{close} b</{tag}></p>"),
+                        "{source:?}"
+                    );
+                    assert_eq!(tags(&raw), tags(&normalized), "{source:?}");
+                    // Normalized, it is the tree.
+                    reparsed.normalize();
+                    assert_eq!(canonical(&reparsed), canonical(&document), "{source:?}");
+                    assert_eq!(
+                        support::round_trip::html(&reparsed),
+                        normalized,
+                        "{source:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// A label holds a code span, an autolink or HTML that it does not close where what follows
 /// it in its source closes none: code after it is delimited with a run of another size, and
 /// text writes its backticks and `>` as character references, so that the rest of the block
