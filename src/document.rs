@@ -3268,7 +3268,7 @@ impl<S: AsRef<str>> Document<S> {
         self.normalize_subtree(root, None, None, &mut scratch.trailing);
         // With unbound references, what normalizing removed can leave a link or footnote call
         // directly after an unbound shortcut, which then reads back as text (`unbinds`).
-        if self.unbind_shortcuts(root, &scratch.shortcuts) {
+        if self.unbind_shortcuts(root, &scratch.shortcuts, None) {
             self.normalize_subtree(root, None, None, &mut scratch.trailing);
         }
         self.settle_blocks(root, scratch);
@@ -3908,12 +3908,17 @@ impl<S: AsRef<str>> Document<S> {
     // unbound (`unbind_and_unwrap_links`), that is still in it and that no definition binds, where
     // what normalizing removed has put a link or footnote call directly after it, so that it reads
     // back as text (`unbinds`), and return whether any was. Only these are checked, so this takes
-    // time linear in them.
-    fn unbind_shortcuts(&mut self, root: NodeId, shortcuts: &[NodeId]) -> bool {
+    // time linear in them. `lookup` is the bindings of the tree under `root` where they are known.
+    fn unbind_shortcuts(
+        &mut self,
+        root: NodeId,
+        shortcuts: &[NodeId],
+        lookup: Option<crate::bindings::Lookup<'_>>,
+    ) -> bool {
         let cx = self.context();
         let nodes = &self.nodes;
         // Made at the first that is unbound, as few or none are.
-        let mut lookup = None;
+        let mut lookup = lookup;
         let mut scratch = crate::bindings::Scratch::default();
         let mut unbound = Vec::new();
         for &id in shortcuts {
