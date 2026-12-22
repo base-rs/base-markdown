@@ -10,7 +10,7 @@ HTML has no round trip to keep, so it can promise every tree: a caller that rend
 
 ## Scope
 
-`to_html`, `to_html_with_options`, `Document::render_html`, `render_node` and `render_events`, and the `EventHtmlRenderer` they share, for every tree.
+`to_html`, `to_html_with_options`, `Buffer::to_html` and `Buffer::render_html`, `Document::render_html`, `render_node` and `render_events`, and the `EventHtmlRenderer` they share, for every tree. `to_html_with_options` is a `Buffer` used once, and a `Buffer` gives what it, `Document::render_html` and `EventParser::new` give whatever it converted before.
 
 ## Validation
 

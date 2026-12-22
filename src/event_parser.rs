@@ -26,6 +26,16 @@ pub(crate) enum Resumed {
 pub struct EventParser<'a> {
     blocks: Blocks,
     cursor: Cursor<'a>,
+    /// Where the parser leaves its blocks when it is dropped, for another parse to reuse.
+    home: Option<&'a mut Blocks>,
+}
+
+impl Drop for EventParser<'_> {
+    fn drop(&mut self) {
+        if let Some(home) = self.home.take() {
+            *home = core::mem::take(&mut self.blocks);
+        }
+    }
 }
 
 /// Where delivery of events from prepared blocks has reached, with what it needs but the blocks,
@@ -52,7 +62,22 @@ impl<'a> EventParser<'a> {
     /// Prepare Markdown for pull consumption.
     /// Built-in Markdown preparation has no syntax errors.
     pub fn new(source: &'a str, options: &'a ParseOptions) -> Self {
-        let (blocks, definitions) = Blocks::parse(source, options);
+        Self::new_in(source, options, Blocks::default())
+    }
+
+    /// Prepare Markdown in the arrays of `home`, emptied, and leave them there when dropped.
+    pub(crate) fn reusing(
+        source: &'a str,
+        options: &'a ParseOptions,
+        home: &'a mut Blocks,
+    ) -> Self {
+        let mut parser = Self::new_in(source, options, core::mem::take(home));
+        parser.home = Some(home);
+        parser
+    }
+
+    fn new_in(source: &'a str, options: &'a ParseOptions, blocks: Blocks) -> Self {
+        let (blocks, definitions) = blocks.prepare(source, options, Definitions::default());
         let raw = crate::util::line_ending::needs_normalizing(source);
         Self::from_blocks(source, options, blocks, definitions, raw)
     }
@@ -68,6 +93,7 @@ impl<'a> EventParser<'a> {
         Self {
             blocks,
             cursor: Cursor::new(source, options, definitions, raw),
+            home: None,
         }
     }
 }

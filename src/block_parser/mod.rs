@@ -319,13 +319,11 @@ impl Blocks {
                 Body::List { tight: true, .. }
             )
     }
-    pub fn parse<'a>(source: &'a str, options: &'a ParseOptions) -> (Self, Definitions<'a>) {
-        Self::parse_seeded(source, options, Definitions::default())
-    }
-
-    /// Prepare `source` with `seed` holding the definitions of another document, which precede
-    /// its own.
-    pub fn parse_seeded<'a>(
+    /// Prepare `source` in these blocks' arrays, emptied, so that blocks kept from an earlier
+    /// document lend it their room (`Buffer`), with `seed` holding the definitions of
+    /// another document, which precede its own.
+    pub fn prepare<'a>(
+        self,
         source: &'a str,
         options: &'a ParseOptions,
         seed: Definitions<'a>,
@@ -336,16 +334,19 @@ impl Blocks {
             partial: false,
             last_line: usize::MAX,
             definitions: seed,
-            state: State::new(Self::root(source.len() / 64 + 1), false),
+            state: State::new(self.root(source.len() / 64 + 1), false),
         };
         builder.run();
         (builder.state.blocks, builder.definitions)
     }
 
-    /// Blocks with only the document root, and room for `capacity` nodes.
-    fn root(capacity: usize) -> Self {
-        let mut nodes = Vec::with_capacity(capacity);
-        nodes.push(Node {
+    /// These blocks' arrays holding only the document root, with room for at least `capacity`
+    /// nodes, and exactly that when they had less.
+    fn root(mut self, capacity: usize) -> Self {
+        self.nodes.clear();
+        self.codes.clear();
+        self.nodes.reserve_exact(capacity);
+        self.nodes.push(Node {
             start: 0,
             end: 0,
             child: 0,
@@ -353,10 +354,7 @@ impl Blocks {
             parent: 0,
             body: Body::Root,
         });
-        Self {
-            nodes,
-            codes: Vec::new(),
-        }
+        self
     }
 }
 
@@ -364,7 +362,7 @@ impl Preparation {
     /// Preparation of an empty document.
     pub fn new() -> Self {
         Self {
-            state: State::new(Blocks::root(0), true),
+            state: State::new(Blocks::default().root(0), true),
         }
     }
 
@@ -552,7 +550,7 @@ impl Builder<'_> {
     /// Prepare from where preparation starts or resumes to the end of the source, unless it
     /// suspends before a line that a partial source does not have yet.
     fn run(&mut self) {
-        // Expect a node for every 64 bytes, as a whole document does (`Blocks::parse_seeded`).
+        // Expect a node for every 64 bytes, as a whole document does (`Blocks::prepare`).
         let root = &mut self.state.blocks.nodes[0];
         let added = self.source.len() - root.end;
         root.end = self.source.len();

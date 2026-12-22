@@ -21,18 +21,34 @@ fn base_markdown_options(profile: &str) -> base_markdown::Options {
     }
 }
 
-fn renderer(parser: &str, profile: &str) -> Box<dyn Fn(&str) -> String> {
+// The options base-markdown converts a profile with: those of `base_markdown_options`, permitting raw HTML and every
+// protocol but under `default`, and without footnotes under `gfm`, as the other engines' adapters convert.
+fn harness_options(profile: &str) -> base_markdown::Options {
+    let mut options = base_markdown_options(profile);
+    if profile != "default" {
+        options.compile.allow_dangerous_html = true;
+        options.compile.allow_dangerous_protocol = true;
+    }
+    if profile == "gfm" {
+        options.parse.footnote = false;
+    }
+    options
+}
+
+// A conversion, which lends its output to the sink it is given. An engine that returns a string drops it once the sink
+// returns, as its caller would; a `Buffer` lends its own output, which it keeps for the next conversion.
+type Renderer = Box<dyn FnMut(&str, &mut dyn FnMut(&str))>;
+
+// A renderer of an engine that returns its output.
+fn owned(render: impl Fn(&str) -> String + 'static) -> Renderer {
+    Box::new(move |s, sink| sink(&render(s)))
+}
+
+fn renderer(parser: &str, profile: &str) -> Renderer {
     match parser {
         "core-stream" => {
-            let mut options = base_markdown_options(profile);
-            if profile != "default" {
-                options.compile.allow_dangerous_html = true;
-                options.compile.allow_dangerous_protocol = true;
-            }
-            if profile == "gfm" {
-                options.parse.footnote = false;
-            }
-            Box::new(move |s| {
+            let options = harness_options(profile);
+            owned(move |s| {
                 let events = base_markdown::EventParser::new(s, &options.parse);
                 let mut output = String::new();
                 base_markdown::render_events(s, events, &options.compile, &mut output).unwrap();
@@ -44,15 +60,8 @@ fn renderer(parser: &str, profile: &str) -> Box<dyn Fn(&str) -> String> {
             let prepare = parser == "core-prepare";
             let events = parser == "core-events";
             let arena = matches!(parser,"core-arena"|"core-ast");
-            let mut options = base_markdown_options(profile);
-            if profile != "default" {
-                options.compile.allow_dangerous_html = true;
-                options.compile.allow_dangerous_protocol = true;
-            }
-            if profile == "gfm" {
-                options.parse.footnote = false;
-            }
-            Box::new(move |s| {
+            let options = harness_options(profile);
+            owned(move |s| {
                 if prepare || events {
                     let parser = base_markdown::EventParser::new(s, &options.parse);
                     if events {
@@ -82,6 +91,13 @@ fn renderer(parser: &str, profile: &str) -> Box<dyn Fn(&str) -> String> {
                 }
             })
         }
+        // One `Buffer` for the process, kept across documents and iterations, as a caller converting many documents
+        // keeps one: warm after its first conversion.
+        "base-markdown-buffer" => {
+            let options = harness_options(profile);
+            let mut buffer = base_markdown::Buffer::new();
+            Box::new(move |s, sink| sink(buffer.to_html(s, &options)))
+        }
         "markdown-rs" => {
             let mut options = if profile.starts_with("gfm") {
                 markdown::Options::gfm()
@@ -96,7 +112,7 @@ fn renderer(parser: &str, profile: &str) -> Box<dyn Fn(&str) -> String> {
                 options.parse.constructs.gfm_footnote_definition = false;
                 options.parse.constructs.gfm_label_start_footnote = false;
             }
-            Box::new(move |s| markdown::to_html_with_options(s, &options).unwrap())
+            owned(move |s| markdown::to_html_with_options(s, &options).unwrap())
         }
         "comrak" => {
             let mut options = comrak::Options::default();
@@ -110,16 +126,16 @@ fn renderer(parser: &str, profile: &str) -> Box<dyn Fn(&str) -> String> {
                 options.extension.tasklist = true;
                 options.extension.footnotes = profile == "gfm-footnotes";
             }
-            Box::new(move |s| comrak::markdown_to_html(s, &options))
+            owned(move |s| comrak::markdown_to_html(s, &options))
         }
         _ => panic!("unknown parser"),
     }
 }
 
-fn batch(f: &dyn Fn(&str) -> String, s: &str, n: u64) -> usize {
+fn batch(f: &mut Renderer, s: &str, n: u64) -> usize {
     let mut total = 0;
     for _ in 0..n {
-        total += black_box(f(black_box(s))).len();
+        f(black_box(s), &mut |output| total += black_box(output).len());
     }
     black_box(total)
 }
@@ -131,18 +147,18 @@ fn main() {
     }
     let (action, parser, profile, path) = (&a[1], &a[2], &a[3], &a[4]);
     let cases: Vec<Value> = serde_json::from_str(&fs::read_to_string(path).unwrap()).unwrap();
-    let f = renderer(parser, profile);
+    let mut f = renderer(parser, profile);
     if action == "profile" {
         let s = cases.last().unwrap()["markdown"].as_str().unwrap();
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(30) {
-            batch(&f, s, 1);
+            batch(&mut f, s, 1);
         }
     } else if action == "render" {
-        let out: Vec<_> = cases
-            .iter()
-            .map(|c| f(c["markdown"].as_str().unwrap()))
-            .collect();
+        let mut out = Vec::new();
+        for c in &cases {
+            f(c["markdown"].as_str().unwrap(), &mut |output| out.push(output.to_owned()));
+        }
         println!("{}", serde_json::to_string(&out).unwrap());
     } else {
         for c in cases {
@@ -150,7 +166,7 @@ fn main() {
             let start = Instant::now();
             let mut warm = 0;
             while start.elapsed() < Duration::from_millis(200) {
-                batch(&f, s, 1);
+                batch(&mut f, s, 1);
                 warm += 1;
             }
             let n = ((warm as f64 / start.elapsed().as_secs_f64()) * 0.15)
@@ -159,7 +175,7 @@ fn main() {
             let mut times = Vec::new();
             for _ in 0..7 {
                 let start = Instant::now();
-                batch(&f, s, n);
+                batch(&mut f, s, n);
                 times.push(start.elapsed().as_secs_f64() / n as f64);
             }
             times.sort_by(f64::total_cmp);

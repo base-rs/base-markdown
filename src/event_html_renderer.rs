@@ -733,12 +733,14 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
 
     /// Internal parser rendering uses the producer's range and tag invariants.
     /// Keep arbitrary public event sources on the checked path above.
+    /// The parser prepares its blocks in the arrays of `blocks`, and leaves them there.
     pub(crate) fn render_markdown(
         &mut self,
         options: &crate::ParseOptions,
+        blocks: &mut crate::block_parser::Blocks,
     ) -> Result<(), StreamError> {
         // The renderer never reads labels, so the parser need not build them.
-        let events = crate::EventParser::new(self.source, options).skip_labels();
+        let events = crate::EventParser::reusing(self.source, options, blocks).skip_labels();
         self.render_inner::<false>(events)
     }
 
@@ -1522,8 +1524,10 @@ mod tests {
                 remaining,
                 output: String::new(),
             };
-            let result = EventHtmlRenderer::new(source, &options, &mut writer)
-                .render_markdown(&crate::ParseOptions::default());
+            let result = EventHtmlRenderer::new(source, &options, &mut writer).render_markdown(
+                &crate::ParseOptions::default(),
+                &mut crate::block_parser::Blocks::default(),
+            );
             assert!(html.starts_with(&writer.output));
             if result.is_ok() {
                 assert_eq!(writer.output, html);
@@ -1550,8 +1554,10 @@ mod tests {
                     remaining,
                     output: String::new(),
                 };
-                let result = EventHtmlRenderer::new(source, &options, &mut writer)
-                    .render_markdown(&crate::ParseOptions::default());
+                let result = EventHtmlRenderer::new(source, &options, &mut writer).render_markdown(
+                    &crate::ParseOptions::default(),
+                    &mut crate::block_parser::Blocks::default(),
+                );
                 assert!(html.starts_with(&writer.output));
                 if result.is_ok() {
                     assert_eq!(writer.output, html);

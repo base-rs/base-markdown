@@ -411,7 +411,7 @@ impl<S: AsRef<str>> Document<S> {
         let text = source.as_ref();
         let definitions = crate::definitions::Definitions::outside(outside);
         let (blocks, definitions) =
-            crate::block_parser::Blocks::parse_seeded(text, options, definitions);
+            crate::block_parser::Blocks::default().prepare(text, options, definitions);
         let raw = crate::util::line_ending::needs_normalizing(text);
         let events =
             crate::EventParser::from_blocks(text, options, blocks, definitions, raw).names();
