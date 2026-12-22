@@ -30,7 +30,7 @@ use crate::{
     stream::{EventKind, Tag},
     Document, NodeId,
 };
-use alloc::{vec, vec::Vec};
+use alloc::vec::Vec;
 
 /// How an item is written: the spaces before its marker, the padding after it, and whether it
 /// starts with a blank line, after which its content starts one column after the marker.
@@ -268,37 +268,41 @@ pub(super) fn marker_width(number: Option<u64>) -> usize {
     })
 }
 
-/// By node, as `index` and `get` index each node of the walk under `root`, whether it or a flow
-/// sibling after it holds an HTML block (`State::holds_html`).
+/// By node, as `index` indexes each node under `root`, whether it or a flow sibling after it
+/// holds an HTML block (`State::holds_html`), for the nodes up to the last that does, so empty
+/// where none does.
+///
+/// Those are each HTML block, and from it up to `root`, each node that holds it and the siblings
+/// before each. Each is marked once: a node marked has its siblings before it and the nodes that
+/// hold it marked already, so a walk from an HTML block stops at the first.
 fn html_table<S: AsRef<str>>(
     document: &Document<S>,
     root: NodeId,
     index: impl Fn(NodeId) -> usize,
-    get: impl Fn(NodeId) -> Option<usize>,
 ) -> Vec<bool> {
-    let order: Vec<NodeId> = document.descendants(root).collect();
-    let size = order.iter().map(|&id| index(id) + 1).max().unwrap_or(0);
-    let mut holds = vec![false; size];
-    for &id in order.iter().rev() {
-        let node = document.node(id).unwrap();
-        if matches!(node.kind, EventKind::Html { block: true, .. }) {
-            holds[index(id)] = true;
+    let mut after = Vec::new();
+    let mut mark = |id: NodeId| {
+        let at = index(id);
+        if after.len() <= at {
+            after.resize(at + 1, false);
         }
-        // The root's parent is outside the walk.
-        let parent = node.parent().filter(|_| id != root);
-        if let (true, Some(parent)) = (holds[index(id)], parent) {
-            holds[index(parent)] = true;
+        !core::mem::replace(&mut after[at], true)
+    };
+    for block in document.descendants(root) {
+        if !matches!(
+            document.node(block).unwrap().kind,
+            EventKind::Html { block: true, .. }
+        ) {
+            continue;
         }
-    }
-    // Each node's next sibling is after it in document order, and its children too, so the walk
-    // back has them all; the root's is outside the walk.
-    let mut after = holds.clone();
-    for &id in order.iter().rev() {
-        let next = document.node(id).unwrap().next_sibling();
-        let later = next
-            .and_then(&get)
-            .is_some_and(|next| after.get(next) == Some(&true));
-        after[index(id)] |= later;
+        // Back through the siblings before each node, and up from the first, to the root, whose
+        // siblings and parent are outside the write.
+        let mut at = block;
+        while mark(at) && at != root {
+            at = document
+                .previous_sibling(at)
+                .unwrap_or_else(|| document.node(at).unwrap().parent().unwrap());
+        }
     }
     after
 }
@@ -317,9 +321,9 @@ impl State<'_> {
             // A write of the whole document indexes each node by its place in the arena, which
             // needs no lookup.
             if local.is_arena() {
-                html_table(document, root, NodeId::index, |id| Some(id.index()))
+                html_table(document, root, NodeId::index)
             } else {
-                html_table(document, root, |id| local.index(id), |id| local.get(id))
+                html_table(document, root, |id| local.index(id))
             }
         });
         let holds = |id: NodeId| {
