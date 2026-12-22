@@ -10,6 +10,7 @@ use crate::block_parser::{indentation_width, HtmlBlockShape};
 use crate::markdown::{
     attention::{self, Edge, Piece},
     construct_name::ConstructName,
+    local::{slot, Local},
     util::{
         format_code_as_indented::format_code_as_indented,
         format_heading_as_setext::{format_heading_as_setext, heading_as_setext},
@@ -91,9 +92,11 @@ pub struct State<'a> {
     /// Whether the text being written leaves literal autolinks to its caller, which edits its
     /// start first.
     defer_literals: bool,
-    /// By node index, what the plan of the scope being written chose for attention and the text
-    /// next to it (`attention::plan`).
+    /// By node (`Local`), what the plan of the scope being written chose for attention and the
+    /// text next to it (`attention::plan`).
     attention_plan: Vec<attention::Choice>,
+    /// The index of each node that the write keeps something for, by which it keeps it.
+    pub(super) local: Local,
     /// The runs of attention written in the scopes being written, in order, which `check_runs`
     /// checks once their scope is written.
     runs: Vec<WrittenRun>,
@@ -195,10 +198,10 @@ pub struct State<'a> {
     pub(super) quote_lines: Vec<(usize, usize)>,
     /// What the plan of containers' columns has worked out (`plan.rs`).
     pub(super) plans: super::plan::Plans,
-    /// By node index, the shape of each HTML block asked for (`html_parts`).
+    /// By node (`Local`), the shape of each HTML block asked for (`html_parts`).
     shapes: core::cell::RefCell<Vec<Option<Option<HtmlBlockShape>>>>,
-    /// By node index, for each loose list asked about, the item written spread to show that it is
-    /// loose, if any (`spread_to_show_loose`).
+    /// By node (`Local`), for each loose list asked about, the item written spread to show that
+    /// it is loose, if any (`spread_to_show_loose`).
     loose_spreads: core::cell::RefCell<Vec<Option<Option<NodeId>>>>,
     /// For each list being written, whether one of its joins, or one of its items', is written
     /// as a blank line, and whether one that would be is not, as an HTML block of kinds 1–5 that
@@ -491,8 +494,12 @@ impl<'a> State<'a> {
         document: &Document<S>,
         list: NodeId,
     ) -> Option<NodeId> {
-        if let Some(Some(item)) = self.loose_spreads.borrow().get(list.index()) {
-            return *item;
+        let known = self
+            .local
+            .get(list)
+            .and_then(|at| self.loose_spreads.borrow().get(at).copied());
+        if let Some(Some(item)) = known {
+            return item;
         }
         let mut items = flow_children(document, list).peekable();
         let mut chosen = None;
@@ -524,10 +531,7 @@ impl<'a> State<'a> {
             }
         }
         let chosen = chosen.or(fallback).filter(|_| !shown);
-        let mut spreads = self.loose_spreads.borrow_mut();
-        let length = spreads.len().max(list.index() + 1);
-        spreads.resize(length, None);
-        spreads[list.index()] = Some(chosen);
+        *slot(&mut self.loose_spreads.borrow_mut(), self.local.index(list)) = Some(chosen);
         chosen
     }
 
@@ -1218,9 +1222,23 @@ impl<'a> State<'a> {
         })
     }
 
+    /// How many slots the write keeps by node, for the tests.
+    #[cfg(test)]
+    pub(super) fn kept_by_node(&self) -> usize {
+        self.attention_plan.len()
+            + self.plans.kept_by_node()
+            + self.shapes.borrow().len()
+            + self.loose_spreads.borrow().len()
+    }
+
     /// The choice the plan of the scope being written made for `id` (`attention::plan`).
+    #[inline]
     fn planned(&self, id: NodeId) -> attention::Choice {
-        self.attention_plan.get(id.index()).copied().unwrap_or(0)
+        self.local
+            .get(id)
+            .and_then(|at| self.attention_plan.get(at))
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Write an opening or closing sequence of attention, recording where it is so that `check_runs` can check it once its scope is written.
@@ -1281,19 +1299,17 @@ impl<'a> State<'a> {
                 .expect("the scope has attention");
             self.no_spelling_of(first);
             for id in ids {
-                if let Some(plan) = self.attention_plan.get_mut(id.index()) {
+                if let Some(plan) = self
+                    .local
+                    .get(*id)
+                    .and_then(|at| self.attention_plan.get_mut(at))
+                {
                     *plan = 0;
                 }
             }
             return false;
         };
-        for (id, choice) in ids.iter().zip(choices) {
-            let index = id.index();
-            if self.attention_plan.len() <= index {
-                self.attention_plan.resize(index + 1, 0);
-            }
-            self.attention_plan[index] = choice;
-        }
+        self.local.set_each(&mut self.attention_plan, ids, choices);
         true
     }
 
@@ -3289,6 +3305,7 @@ impl<'a> State<'a> {
             literal_markers: Vec::new(),
             defer_literals: false,
             attention_plan: Vec::new(),
+            local: Local::arena(),
             runs: Vec::new(),
             phrasing_start: 0,
             runs_planned: None,
@@ -4722,10 +4739,7 @@ impl State<'_> {
         };
         let value = value.resolve(document.source()).unwrap();
         let mut shapes = self.shapes.borrow_mut();
-        if shapes.len() <= id.index() {
-            shapes.resize(id.index() + 1, None);
-        }
-        let shape = *shapes[id.index()]
+        let shape = *slot(&mut shapes, self.local.index(id))
             .get_or_insert_with(|| HtmlBlockShape::of(value, document.parse_options()));
         shape.map(|shape| (value, shape))
     }
