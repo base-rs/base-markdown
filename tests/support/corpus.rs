@@ -1,7 +1,33 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! Deterministic source corpora shared by the round-trip fuzz and the contract tests.
+//! Deterministic source corpora shared by the round-trip fuzz, the contract tests and the
+//! `Buffer` tests.
+
+/// A corpus: what makes each of its inputs from a generator's state.
+pub type Generator = fn(&mut Random) -> String;
+
+/// The corpora that the contract tests and the `Buffer` tests sample, each with its name and
+/// the seed its inputs start from.
+pub const CORPORA: [(&str, u64, Generator); 7] = [
+    ("realistic", 1, realistic),
+    ("soup", 2, soup),
+    ("edge", 3, edge),
+    ("strike", 4, strike),
+    ("blocky", 5, blocky),
+    ("html", 6, html),
+    ("html blocks", 7, html_blocks),
+];
+
+/// The first `samples` inputs of each corpus, with its name, in order.
+pub fn inputs(samples: usize) -> Vec<(&'static str, String)> {
+    let mut inputs = Vec::with_capacity(CORPORA.len() * samples);
+    for (name, seed, generate) in CORPORA {
+        let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        inputs.extend((0..samples).map(|_| (name, generate(&mut random))));
+    }
+    inputs
+}
 
 /// A xorshift generator: deterministic, portable and dependency free.
 pub struct Random(pub u64);

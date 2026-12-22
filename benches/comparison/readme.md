@@ -49,7 +49,7 @@ python3 run.py base-markdown inkmark
 python3 check.py --all
 ```
 
-Omit parser names from `run.py` to run all six engines. It regenerates deterministic inputs with [prepare.py](prepare.py), builds the release adapter with `--locked`, runs the engines sequentially, and writes raw batch timings to `results/`. The original mixed workloads repeat prose, emphasis, links, inline code, Unicode, entities, block quotes, nested lists, and fenced Rust code; the GFM workload adds tables, tasks, and literal autolinks. Additional generated inputs isolate long prose, code, references, definitions, and linked emphasis.
+Omit parser names from `run.py` to run all six engines, and the warm buffer beside `base-markdown`. It regenerates deterministic inputs with [prepare.py](prepare.py), builds the release adapter with `--locked`, runs the engines sequentially, and writes raw batch timings to `results/`. The original mixed workloads repeat prose, emphasis, links, inline code, Unicode, entities, block quotes, nested lists, and fenced Rust code; the GFM workload adds tables, tasks, and literal autolinks. Additional generated inputs isolate long prose, code, references, definitions, and linked emphasis.
 
 To reproduce a saved study, use its recorded source revisions, toolchain, lockfiles, and measurement driver. Keep immutable executables outside Cargo target directories, alternate engine order across rounds, and keep builds, tests, profiling, and allocation diagnostics outside the timing window. The [recorded study instructions](measurements/2026-10-25-event-delivery/readme.md#validation-and-reproduction) document its three-round run; the quick command above performs one process run per engine/profile.
 
@@ -61,7 +61,7 @@ target/release/markdown-comparison profile base-markdown commonmark data/bench-c
 bundle exec ruby adapter.rb inkmark render commonmark data/commonmark.json
 ```
 
-Inputs are JSON arrays containing `markdown` and, for timing, `name`. Diagnostic engines measure complete operations, including disposal: `core-prepare` constructs and drops the parser; `core-events` additionally consumes every semantic event without rendering; `core-arena` builds a `Document` and renders its event traversal; `base-markdown-output` builds a document and serializes Markdown. `core-ast` aliases `core-arena`. These operations are independent measurements, not additive phases.
+Inputs are JSON arrays containing `markdown` and, for timing, `name`. `base-markdown` times `to_html_with_options`, one conversion with buffers of its own, as the other engines' adapters convert, and is the headline row; `base-markdown-buffer` times a warm `Buffer`: one that the process keeps across documents and iterations, as a caller converting many documents would, so that each conversion after its first reuses the parser's block arrays and the output; it is reported beside `base-markdown`, never in its place, as it compares another memory model. Diagnostic engines measure complete operations, including disposal: `core-prepare` constructs and drops the parser; `core-events` additionally consumes every semantic event without rendering; `core-arena` builds a `Document` and renders its event traversal; `base-markdown-output` builds a document and serializes Markdown. `core-ast` aliases `core-arena`. These operations are independent measurements, not additive phases.
 
 ## Method and output checks
 
@@ -136,3 +136,5 @@ Historical directories retain their original measurements, source identities, va
 - [Performance history from 2026-10-25 to `main`, stage by stage and PR by PR](measurements/2026-12-20-performance-history/readme.md).
 
 - [Release 0.7.0 against 0.6.0 and Inkmark](measurements/2026-12-21-release-0.7/readme.md).
+
+- [A warm `Buffer`, beside `to_html_with_options`, against Inkmark](measurements/2026-12-22-buffer/readme.md).

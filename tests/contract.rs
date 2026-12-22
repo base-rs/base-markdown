@@ -30,33 +30,11 @@ use support::round_trip::{self, round_trip, unwrapped, Failure, Outcome};
 /// How many inputs each corpus test takes from each corpus, and the sweeps of `INPUTS` where they run at their full size; the fuzz in `roundtrip_fuzz.rs` takes many more.
 const SAMPLES: usize = 3000;
 
-type Generator = fn(&mut Random) -> String;
-
-const CORPORA: [(&str, u64, Generator); 7] = [
-    ("realistic", 1, corpus::realistic),
-    ("soup", 2, corpus::soup),
-    ("edge", 3, corpus::edge),
-    ("strike", 4, corpus::strike),
-    ("blocky", 5, corpus::blocky),
-    ("html", 6, corpus::html),
-    ("html blocks", 7, corpus::html_blocks),
-];
-
 /// The inputs the sweeps share: of each corpus, with its name, generated once, in order, the first
 /// 1,000 samples, or `SAMPLES` where the sweeps run at their full size, as `cargo bake test:fuzz`
 /// runs them (#201).
 static INPUTS: LazyLock<Vec<(&str, String)>> =
-    LazyLock::new(|| inputs(sweep::size(1_000, SAMPLES)));
-
-/// The first `samples` inputs of each corpus, with its name, in order.
-fn inputs(samples: usize) -> Vec<(&'static str, String)> {
-    let mut inputs = Vec::with_capacity(CORPORA.len() * samples);
-    for (name, seed, generate) in CORPORA {
-        let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-        inputs.extend((0..samples).map(|_| (name, generate(&mut random))));
-    }
-    inputs
-}
+    LazyLock::new(|| corpus::inputs(sweep::size(1_000, SAMPLES)));
 
 /// Each of `INPUTS` parsed with the default options and normalized, which the sweeps that start
 /// from that share (`normalized_input`), or the message of the panic that parsing or normalizing
@@ -1021,7 +999,7 @@ fn clause_1_2_parsed_values_are_valid() {
         .unwrap_or(SAMPLES);
     // The samples and their random options are drawn in order, and then checked on a few threads.
     let mut cases = Vec::new();
-    for (name, seed, generate) in CORPORA {
+    for (name, seed, generate) in corpus::CORPORA {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         for _ in 0..samples {
             let mut source = generate(&mut random);
@@ -1744,7 +1722,7 @@ fn random_edit(document: &mut Document<&str>, random: &mut Random) {
 fn clause_3_2_normalize_is_idempotent_after_edits() {
     // Each input's edits draw on a generator of their own, seeded by the input's corpus and its
     // place in it, so that each input gets the same edits whatever the number of samples.
-    let samples = INPUTS.len() / CORPORA.len();
+    let samples = INPUTS.len() / corpus::CORPORA.len();
     each_input_map(|name, source, index| {
         let (corpus, place) = (index / samples, index % samples);
         let seed = (corpus as u64) << 32 | place as u64;
@@ -2129,7 +2107,7 @@ fn clause_3_3_unwrap_writes_soft_breaks_and_line_endings_in_text_as_spaces() {
     ];
     let mut sources: Vec<&str> = soft.iter().chain(&ROUND_TRIP_SAMPLES).copied().collect();
     let mut generated = Vec::new();
-    for (_, seed, generate) in &CORPORA[..4] {
+    for (_, seed, generate) in &corpus::CORPORA[..4] {
         let mut random = Random(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
         generated.extend((0..SAMPLES / 3).map(|_| generate(&mut random)));
     }

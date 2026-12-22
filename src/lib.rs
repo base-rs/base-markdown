@@ -6,7 +6,7 @@
 
 //! A pull parser, source-backed document AST, and shared HTML writer.
 //!
-//! Use [`to_html`] for direct rendering, [`EventParser`] for custom pull consumers, and [`Document::parse`] when inspecting or editing a syntax tree. Documents traverse the same semantic event contract as the parser. [`to_markdown`] serializes documents, and [`normalize_markdown`] rewrites source into canonical Markdown; [`render_events`] accepts parser or document events.
+//! Use [`to_html`] for direct rendering, a [`Buffer`] to render many documents, [`EventParser`] for custom pull consumers, and [`Document::parse`] when inspecting or editing a syntax tree. Documents traverse the same semantic event contract as the parser. [`to_markdown`] serializes documents, and [`normalize_markdown`] rewrites source into canonical Markdown; [`render_events`] accepts parser or document events.
 //!
 //! ## Pull events and build a source-backed AST
 //!
@@ -61,6 +61,7 @@ extern crate alloc;
 mod align_kind;
 mod bindings;
 mod block_parser;
+mod buffer;
 mod byte_scan;
 mod code_fence;
 mod configuration;
@@ -99,6 +100,7 @@ pub use util::sanitize_uri::sanitize;
 pub use util::line_ending::LineEnding;
 
 pub use align_kind::AlignKind;
+pub use buffer::Buffer;
 pub use code_fence::CodeFence;
 pub use configuration::{
     CompileOptions, HtmlTagName, InvalidHtmlTagName, Options, ParseOptions, Strikethrough,
@@ -144,7 +146,8 @@ pub fn to_html(value: &str) -> String {
 
 /// Turn markdown into HTML, with configuration.
 ///
-/// Markdown has no syntax errors, so this returns the rendered string directly.
+/// Markdown has no syntax errors, so this returns the rendered string directly. To convert many
+/// documents in one process, a [`Buffer`] keeps the buffers each conversion needs.
 ///
 /// ## Examples
 ///
@@ -169,14 +172,5 @@ pub fn to_html(value: &str) -> String {
 /// assert_eq!(result, "<div>\n<h1>Hi Jupiter!</h1>\n</div>");
 /// ```
 pub fn to_html_with_options(value: &str, options: &Options) -> String {
-    // Skip early growth steps while bounding spare capacity for mostly invisible input.
-    let mut output = String::with_capacity(value.len().min(4096));
-    let result = EventHtmlRenderer::new(value, &options.compile, &mut output)
-        .render_markdown(&options.parse);
-    match result {
-        Ok(()) => output,
-        Err(_) => unreachable!(
-            "parser events are balanced and source-valid; writing to String cannot fail"
-        ),
-    }
+    buffer::to_html(value, options)
 }
