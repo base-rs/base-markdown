@@ -107,7 +107,7 @@ pub use document::{
     AstBuilder, BuildProgress, Children, Descendants, Document, DocumentEvents, InsertOptions,
     Inserted, Node as DocumentNode, NodeId,
 };
-pub use editor::Editor;
+pub use editor::{Editor, Refusal};
 pub use event_html_renderer::{render_events, EventHtmlRenderer};
 pub use event_parser::EventParser;
 pub use headings::{HeadingEntry, HeadingOptions};

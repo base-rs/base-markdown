@@ -1652,6 +1652,81 @@ fn editing_in_one_session_is_linear() {
     }
 }
 
+/// Emphasis on a range takes time linear in its block: in a session whose bindings are built,
+/// emphasizing a range of one block of a large document takes time independent of the other
+/// blocks, a loop of it over every block of a document takes time linear in the document, and so
+/// does a batch of edits that mark the bindings to be rebuilt followed by a batch of emphasis,
+/// which rebuilds them once. A block of attention nested `count` deep, each level holding some of
+/// the range, is entered once at each level, though the writer refuses so deep a nest.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn emphasizing_ranges_is_linear() {
+    assert_linear("one block", 1 << 6, |count| {
+        let source = "a [b](/u) `c` *d* e ".repeat(count) + "\n";
+        let mut document = parse(&source);
+        let block = document.children(document.root()).next().unwrap();
+        timed(|| {
+            let mut editor = document.edit(MarkdownOptions::default());
+            editor.emphasize(block, 1..9 * count).unwrap();
+        })
+    });
+    assert_linear("nested", 1 << 9, |count| {
+        let mut source = String::new();
+        for level in 0..count {
+            source.push_str(if level % 2 == 0 { "*a " } else { "**a " });
+        }
+        source.push('z');
+        for level in (0..count).rev() {
+            source.push_str(if level % 2 == 0 { " a*" } else { " a**" });
+        }
+        let mut document = parse(&(source + "\n"));
+        let block = document.children(document.root()).next().unwrap();
+        // From `z` to the end of the block.
+        let (z, end) = (2 * count, 4 * count + 1);
+        timed(|| {
+            let mut editor = document.edit(MarkdownOptions::default());
+            black_box(editor.strike(block, z..end).is_ok());
+        })
+    });
+    // Emphasizing the first paragraph, of one character, a hundred times, in a document of
+    // `count` paragraphs more, against the same in a document of one: the operation and the write
+    // of its block take room for the nodes they add, not for the arena before them.
+    let emphasize = |paragraphs: usize| {
+        let source = String::from("x\n\n") + &"[a] b c\n\n".repeat(paragraphs) + "[a]: /u\n";
+        let mut document = parse(&source);
+        let block = document.children(document.root()).next().unwrap();
+        let mut editor = document.edit(MarkdownOptions::default());
+        black_box(editor.resolution());
+        timed(|| {
+            for _ in 0..100 {
+                editor.emphasize(block, 0..1).unwrap();
+            }
+        })
+    };
+    assert_against_control("one block of many", 1 << 11, emphasize, |_| emphasize(1));
+    let source = |count: usize| "[a] b c\n\n".repeat(count) + "[a]: /u\n";
+    for batch in [false, true] {
+        assert_linear(("every block", batch), 1 << 8, |count| {
+            let mut document = parse(&source(count));
+            let root = document.root();
+            let paragraphs = children(&document, root, paragraph);
+            let definition = document.children(root).last().unwrap();
+            let kind = document.node(definition).unwrap().kind.clone();
+            timed(|| {
+                let mut editor = document.edit(MarkdownOptions::default());
+                if batch {
+                    for _ in &paragraphs {
+                        editor.set_kind(definition, kind.clone()).unwrap();
+                    }
+                }
+                for &paragraph in &paragraphs {
+                    editor.emphasize(paragraph, 2..5).unwrap();
+                }
+            })
+        });
+    }
+}
+
 /// A nest of `depth` block quotes, each holding a paragraph and the next, and the quotes,
 /// outermost first.
 fn quote_nest(depth: usize) -> (Document, Vec<NodeId>) {

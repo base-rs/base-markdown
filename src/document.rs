@@ -16,6 +16,7 @@ use alloc::{
 };
 use core::{num::NonZeroUsize, ops::Range};
 
+mod attention;
 #[cfg(test)]
 mod edit_tests;
 mod insert;
@@ -2853,7 +2854,7 @@ fn normalize_label(
     nodes: &mut [Node],
     root: NodeId,
     id: NodeId,
-    lookup: &mut Option<crate::bindings::Lookup<'static>>,
+    lookup: &mut Option<crate::bindings::Lookup<'_>>,
     source: &str,
     one_line: bool,
 ) {
@@ -3264,11 +3265,11 @@ impl<S: AsRef<str>> Document<S> {
     fn normalize_tree(&mut self, root: NodeId, scratch: &mut Scratch) {
         self.unbind_and_unwrap_links(root, &mut scratch.shortcuts);
         self.remove_subtree(root, &mut scratch.blocks);
-        self.normalize_subtree(root, &mut scratch.trailing);
+        self.normalize_subtree(root, None, None, &mut scratch.trailing);
         // With unbound references, what normalizing removed can leave a link or footnote call
         // directly after an unbound shortcut, which then reads back as text (`unbinds`).
         if self.unbind_shortcuts(root, &scratch.shortcuts) {
-            self.normalize_subtree(root, &mut scratch.trailing);
+            self.normalize_subtree(root, None, None, &mut scratch.trailing);
         }
         self.settle_blocks(root, scratch);
     }
@@ -4084,14 +4085,21 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Normalize each child list from the top down, so that children moved into attention are normalized with its own children, counting the strikethrough, emphasis, strong and table cells that enclose each node so that attention inside attention of its kind is unwrapped without searching ancestors. Each node met gets the label shape that reads back wherever it is written (`normalize_label`): no rule after this changes a label, or whether it is written on one line.
-    fn normalize_subtree(&mut self, root: NodeId, scratch: &mut Trailing) {
+    // `task` is the paragraph of a task item that holds `root`, if `root` is that paragraph, and
+    // `lookup` the bindings of the tree under `root` where they are known: only a reference whose
+    // label is dropped looks up its binding, so otherwise they are made at the first one.
+    fn normalize_subtree(
+        &mut self,
+        root: NodeId,
+        task: Option<NodeId>,
+        lookup: Option<crate::bindings::Lookup<'_>>,
+        scratch: &mut Trailing,
+    ) {
+        let mut lookup = lookup;
         let mut enclosing = Enclosing::default();
         let mut current = Some(root);
         // The paragraph of the task item last met. It is the item's first child other than separators, so no other item is met before it.
-        let mut task = None;
-        // Only a reference whose label is dropped looks up its binding, so the tree's lookup is
-        // made at the first one.
-        let mut lookup = None;
+        let mut task = task;
         while let Some(id) = current {
             normalize_label(
                 &mut self.nodes,
