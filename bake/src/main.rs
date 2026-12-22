@@ -138,6 +138,13 @@ const STAGES: [&str; 5] = ["events", "parse", "html", "normalize", "markdown"];
 /// `default`, made for the extensions that only that preset reads, runs under it alone.
 const PRESETS: [&str; 2] = ["harness", "default"];
 
+/// How `bench:instructions` unpacks the base's archive: with `-m`, which gives each file the time
+/// it is unpacked, rather than the base commit's time, which the archive records. The base is
+/// unpacked at the same paths on every run and built into the same target directory, so with
+/// the commit's times an older base than the last one's would look built already to cargo, which
+/// compares times, and the last base's library would be counted in its place.
+const UNPACK: &str = "tar -x -m";
+
 /// Count the user-space instructions of each stage on each workload of the performance history
 /// (`benches/comparison/workloads.py`), under each of `PRESETS`, under callgrind, which counts them
 /// alike on every machine and in every run, at `--base REV` and at the working tree, built with
@@ -165,7 +172,7 @@ fn instructions(context: &mut bake::Context, base: String) -> bake::Result<Strin
     std::fs::create_dir_all(&tree)?;
     run(context
         .command("sh")
-        .args(["-c", "git archive \"$0\" | tar -x -C \"$1\""])
+        .args(["-c", &format!("git archive \"$0\" | {UNPACK} -C \"$1\"")])
         .arg(&base)
         .arg(&tree))?;
     // The base runs the working tree's driver, so that a change to the driver counts the same
@@ -455,6 +462,47 @@ fn a_reason_names_each_stage_as_a_word() {
     assert!(!names("the driver runs more presets", "html"));
     assert!(!names("normalizes more", "normalize"));
     assert!(!names("the drivers changed", "driver"));
+}
+
+#[test]
+fn an_unpacked_base_has_the_time_it_is_unpacked() {
+    let work = std::env::temp_dir().join(format!("bake-unpack-{}", std::process::id()));
+    let (packed, unpacked) = (work.join("packed"), work.join("unpacked"));
+    std::fs::create_dir_all(&packed).unwrap();
+    std::fs::create_dir_all(&unpacked).unwrap();
+    // A file as an archive of an old commit holds it, with the commit's time.
+    let old = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    std::fs::write(packed.join("lib.rs"), "").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(packed.join("lib.rs"))
+        .unwrap()
+        .set_modified(old)
+        .unwrap();
+    let archive = work.join("base.tar");
+    let pack = std::process::Command::new("tar")
+        .arg("-c")
+        .arg("-f")
+        .arg(&archive)
+        .arg("-C")
+        .arg(&packed)
+        .arg("lib.rs")
+        .status()
+        .unwrap();
+    assert!(pack.success());
+    let unpack = std::process::Command::new("sh")
+        .args(["-c", &format!("{UNPACK} -C \"$0\" < \"$1\"")])
+        .arg(&unpacked)
+        .arg(&archive)
+        .status()
+        .unwrap();
+    assert!(unpack.success());
+    let modified = std::fs::metadata(unpacked.join("lib.rs"))
+        .unwrap()
+        .modified()
+        .unwrap();
+    std::fs::remove_dir_all(&work).unwrap();
+    assert!(modified > old + std::time::Duration::from_secs(86_400));
 }
 
 /// Run `command`, failing unless it succeeds.
