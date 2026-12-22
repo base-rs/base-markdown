@@ -5,7 +5,7 @@
 use crate::bindings::{Lookup, Scratch, Table};
 use crate::document::{Document, DocumentEvents, NodeId};
 use crate::stream::StreamError;
-use alloc::{boxed::Box, string::String, vec::Vec};
+use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
 use core::convert::TryFrom;
 
 /// The bindings of a document's references and footnote calls, in each of its trees, the
@@ -29,15 +29,24 @@ use core::convert::TryFrom;
 #[derive(Clone, Debug)]
 pub struct Resolution<'d, S = String> {
     document: &'d Document<S>,
-    // The tree of each node of the arena, an index into `tables`.
-    trees: Vec<u32>,
-    // The table of each tree's definitions, in the order of their roots in the arena.
-    tables: Vec<Table>,
+    // Its own, or those of an editing session, which keeps them valid (`crate::editor`).
+    bindings: Cow<'d, Bindings>,
 }
 
-impl<'d, S: AsRef<str>> Resolution<'d, S> {
-    // The resolution of `document`, in one walk of each of its trees.
-    pub(crate) fn new(document: &'d Document<S>) -> Self {
+// What a resolution reads of a document, which owns nothing of it: the tree of each node and
+// the table of each tree's definitions.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Bindings {
+    // The tree of each node of the arena, an index into `tables`.
+    pub(crate) trees: Vec<u32>,
+    // The table of each tree's definitions.
+    pub(crate) tables: Vec<Table>,
+}
+
+impl Bindings {
+    // The bindings of `document`, in one walk of each of its trees, numbered in the order of
+    // their roots in the arena.
+    pub(crate) fn new<S: AsRef<str>>(document: &Document<S>) -> Self {
         let nodes = document.nodes();
         let mut trees = alloc::vec![0; nodes.len()];
         let mut tables = Vec::new();
@@ -53,11 +62,24 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
             }
             tables.push(Table::new(document.source(), nodes, root));
         }
-        Self {
-            document,
-            trees,
-            tables,
-        }
+        Self { trees, tables }
+    }
+
+    // The lookup of the tree that holds `id`, a node of the document.
+    pub(crate) fn lookup(&self, id: NodeId) -> Lookup<'_> {
+        Lookup::Borrowed(&self.tables[self.trees[id.index()] as usize])
+    }
+}
+
+impl<'d, S: AsRef<str>> Resolution<'d, S> {
+    // The resolution of `document`, with bindings of its own.
+    pub(crate) fn new(document: &'d Document<S>) -> Self {
+        Self::with(document, Cow::Owned(Bindings::new(document)))
+    }
+
+    // The resolution of `document` with `bindings`, which must be its own.
+    pub(crate) fn with(document: &'d Document<S>, bindings: Cow<'d, Bindings>) -> Self {
+        Self { document, bindings }
     }
 
     /// The document that this resolves.
@@ -67,7 +89,7 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
 
     // The lookup of the tree that holds `id`, a node of the document.
     pub(crate) fn lookup(&self, id: NodeId) -> Lookup<'_> {
-        Lookup::Borrowed(&self.tables[self.trees[id.index()] as usize])
+        self.bindings.lookup(id)
     }
 
     /// The link reference definition that a reference labelled `label` leads to in the attached

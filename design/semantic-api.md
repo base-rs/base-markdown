@@ -60,14 +60,14 @@ Merging by `normalize`'s own rules, and leaving the marker to the writer, keeps 
 
 ## Scope
 
-**What exists today: nothing of this layer.** The building blocks are in place:
+**What exists today: the editing session** (`src/editor.rs`): `Document::edit` and `Editor`, which keeps the bindings of a `Resolution` (`resolution::Bindings`) and lends a `Resolution` over them, and forwards the tree's edits, keeping the bindings or marking them to be rebuilt (*Low-level edits through the session*). No semantic operation exists yet. The building blocks are in place:
 
 - `Document::resolve` and `Resolution` (`src/resolution.rs`), with `text_content`, `subtree_events`, `render_node`, `parse_children` and `to_markdown_node`, which takes a `&Resolution`;
 - the tree's edits, `extract_children`, `attach`, `set_kind`, and `insert_from`, which copies as pasting (contract 6.3);
 - `normalize`'s rules for phrasing, `normalize_subtree` in `src/document.rs`, which unwrap attention in attention of its kind, join adjacent text and attention, and move whitespace out of attention's edges, top-down over one subtree;
 - the writer (`src/markdown/`), with its attention planner (`plan.rs`, #294), which chooses each run's marker, and its checks of a block's place, as `continues_definition` (`state.rs`).
 
-**The first PR** would add, in a module of its own:
+**The first PRs** add, in a module of their own, the session first:
 
 - `Editor`, `Document::edit` and `Refusal`;
 - the bindings that a `Resolution` holds, its tree of each node and each tree's table of definitions, as a value that the editor owns, of which it lends a `Resolution` borrowing its document, so `Resolution` itself is unchanged for its callers;
@@ -107,7 +107,7 @@ A planned parse option reads bracket shapes as references independently of what 
 
 **Ending the session.** Dropping the editor ends its borrow, and leaves the document holding only data, as `design/derived-state.md` asks: the bindings are derived state outside the document, built when needed and borrowed while used, so the borrow checker keeps them fresh, and the options are the caller's, which the document never held. The document cannot be edited, rendered or resolved past the editor while it lives; the editor lends `&Document`, and a `Resolution` over its bindings, rebuilt first if they are marked, for reading.
 
-**Low-level edits through the session.** *Recommended:* the editor also offers the tree's edits, `append_child`, `set_kind`, `set_text`, `set_syntax`, `attach`, `detach`, `extract_children`, `insert_from` and the rest, which forward to the document's and keep the bindings or mark them to be rebuilt, so a caller has one place to edit, and need not end a session to make a structural edit and start another, whose bindings would be built again. These are the tree's edits, of layer 1, with its checks of what is local only: the guarantee of a spelling covers the editor's semantic operations, not them. To start, an edit keeps the bindings where it adds a node, or sets a kind or text, and no definition is among what it adds or changes, or becomes one; every other edit marks them, as `detach`, `attach` and `insert_from` move or copy subtrees between trees. The alternative, an editor with only semantic operations, needs the session dropped for every low-level edit, and its bindings built again after it.
+**Low-level edits through the session.** *Recommended:* the editor also offers the tree's edits, `append_child`, `set_kind`, `set_text`, `set_syntax`, `attach`, `detach`, `extract_children`, `insert_from` and the rest, which forward to the document's and keep the bindings or mark them to be rebuilt, so a caller has one place to edit, and need not end a session to make a structural edit and start another, whose bindings would be built again. These are the tree's edits, of layer 1, with its checks of what is local only: the guarantee of a spelling covers the editor's semantic operations, not them. An edit keeps the bindings where it adds a node, or sets a kind, text or syntax, and no definition is among what it adds or changes, or becomes one, filing a node it adds in the tree that holds its parent; every other edit marks them, as `detach`, `attach` and `insert_from` move or copy subtrees between trees, and `set_parse_options` and `normalize` change what is bound. The alternative, an editor with only semantic operations, needs the session dropped for every low-level edit, and its bindings built again after it.
 
 ## Validation
 
