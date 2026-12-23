@@ -12,6 +12,8 @@ Speed is regained by redesigning a hot path to the simplest structure that passe
 
 Tuning a complex path makes it faster and more complex, and its next change slower to make and to check. A simpler structure is usually faster too, as it does less, and the tests say whether it still does everything it must. Instruction counts, unlike times, do not move with the load of the machine, so a gate can hold them to about 1%.
 
+*Considered and rejected:* a compact block tree. A prototype made each node of the block parser's tree 32 bytes: in place of its first-child and next-sibling links, one link to the index after its last descendant, and its parent link and the payloads of its kinds, such as where an HTML block ends, as `u32`, so that the parser had to reject, up front, a source longer than the tree could hold, 2 GiB. It gained 2–6%, by an amount that glibc's allocator made unpredictable, for a limit on the source that the parser otherwise has no need of and 73 more lines, so it was dropped, as the rule above weighs such a trade.
+
 ## Scope
 
 The parser, `Document::parse`, the HTML renderer, `normalize` and the writer, and the workloads of `benches/comparison/`. `design/linear-time.md` states the bounds on how each operation's time grows, which this does not relax.
