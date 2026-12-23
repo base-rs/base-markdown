@@ -147,9 +147,12 @@ const PRESETS: [&str; 2] = ["harness", "default"];
 const UNPACK: &str = "tar -x -m";
 
 /// Count the user-space instructions of each stage on each workload of the performance history
-/// and on `extensions` (`workloads`), under each of `PRESETS`, under callgrind, which counts them
-/// alike on every machine and in every run, at `--base REV` and at the working tree, built with
-/// the same toolchain. Where the geometric mean over the workloads of a stage's growth under a
+/// and on `extensions` (`workloads`), under each of `PRESETS`, under callgrind, at `--base REV`
+/// and at the working tree, built with the same toolchain. Callgrind's counts are deterministic on
+/// one host with one toolchain and the same paths, but not across hosts, as glibc picks its string
+/// functions by the CPU's features, and the length of the driver's arguments moves them a little
+/// too; so both trees are counted in one run, each driver from a target directory whose path has
+/// the same length, on the same workloads, and only their counts are compared. Where the geometric mean over the workloads of a stage's growth under a
 /// preset is more than 1%, it fails, unless the pull request states why: a line of
 /// `PULL_REQUEST_BODY`, which CI sets to its description, that starts with `Instructions:` and
 /// gives a reason (`design/performance.md`). Both trees run the working tree's driver,
@@ -385,7 +388,7 @@ fn count(
                 };
                 let run = std::process::Command::new("valgrind")
                     .args(["--tool=callgrind", "--callgrind-out-file=/dev/null"])
-                    .arg(format!("--toggle-collect=*stage_{name}*"))
+                    .arg(format!("--toggle-collect=*::stage_{name}"))
                     .arg(driver)
                     .args([name, dialect])
                     .arg(workloads.join(format!("{workload}.md")))
