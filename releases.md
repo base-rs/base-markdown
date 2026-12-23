@@ -2,6 +2,24 @@
 
 Earlier history, from before the package was renamed from `socketry-markdown`, is in [releases/socketry-markdown.md](releases/socketry-markdown.md).
 
+## v0.8.0
+
+- Run the instruction gate through base-benchmark's shared gate, and delete the private bench:instructions task. ([#572](https://github.com/base-rs/base-markdown/pull/572))
+- Count each stage of bench:instructions from its function alone, and say counts are deterministic on one host, not every machine. ([#571](https://github.com/base-rs/base-markdown/pull/571))
+- Make the instruction gate's workloads in Rust, so bench:instructions runs no Python. ([#570](https://github.com/base-rs/base-markdown/pull/570))
+- Leave what writes nothing out of the children the writer plans, peeks at and writes, so unnormalized trees write in linear time. ([#568](https://github.com/base-rs/base-markdown/pull/568))
+- Record the Markdown writer's allocations, instructions and time before and after #565 and #566. ([#567](https://github.com/base-rs/base-markdown/pull/567))
+- Find the nodes that hold an HTML block in one forward walk, rather than copying the subtree on every write. ([#566](https://github.com/base-rs/base-markdown/pull/566))
+- Reuse one attention scratch across a write's scopes, and record attention runs only when they are checked. ([#565](https://github.com/base-rs/base-markdown/pull/565))
+- Add unemphasize, unstrong and unstrike, and check each attention edit's block in its place. ([#564](https://github.com/base-rs/base-markdown/pull/564))
+- Make an unbound shortcut that an emphasis operation leaves before a link or call into text, as normalize makes it. ([#563](https://github.com/base-rs/base-markdown/pull/563))
+- Say in contract 3.3 that the round trip normalizes what is read back, so a shortcut written as its label renders nested until then, and test it. ([#562](https://github.com/base-rs/base-markdown/pull/562))
+- Add Buffer, buffers reused across conversions, with to_html, render_html and events mirroring the free functions. ([#561](https://github.com/base-rs/base-markdown/pull/561))
+- Add emphasis on a range: Editor::emphasize, strong and strike, merged by normalize's phrasing rules and refusing what has no spelling. ([#560](https://github.com/base-rs/base-markdown/pull/560))
+- Add the editing session, Document::edit, which keeps a resolution's bindings across its edits. ([#559](https://github.com/base-rs/base-markdown/pull/559))
+- Size what the writer keeps per node by the subtree it writes, so writing one block is linear in that block. ([#558](https://github.com/base-rs/base-markdown/pull/558))
+- Record that the instruction gate is a required check, and how to apply the ruleset without dropping it. ([#557](https://github.com/base-rs/base-markdown/pull/557))
+
 ## v0.7.0
 
 **Breaking changes**
