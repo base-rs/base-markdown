@@ -170,6 +170,20 @@ impl KeyMap {
         }
     }
 
+    // Room for `count` keys and `bytes` bytes of their names before any is filed, so that filing
+    // them places none again; the names grow only where a key folds longer than its label.
+    fn with_capacity(count: usize, bytes: usize) -> Self {
+        let mut map = Self {
+            entries: Vec::with_capacity(count),
+            names: String::with_capacity(bytes),
+            ..Self::default()
+        };
+        if count > 0 {
+            map.reserve(count);
+        }
+        map
+    }
+
     // Room for `count` keys, each group at most half full on average, with every key placed
     // again. Only ever called for more groups than there are.
     fn reserve(&mut self, count: usize) {
@@ -186,50 +200,10 @@ impl KeyMap {
     }
 }
 
-// The key of definition or footnote definition `id`, and whether it is a footnote definition.
-fn indexed_key<'v>(
-    source: &'v str,
-    nodes: &'v [Node],
-    id: NodeId,
-    scratch: &'v mut String,
-) -> (bool, &'v str) {
-    defined_key(&nodes[id.index()].kind, source, scratch)
-}
-
-// The key that `kind`, a definition or footnote definition, defines, and whether it is a
-// footnote definition.
-fn defined_key<'v>(
-    kind: &'v EventKind<'_>,
-    source: &'v str,
-    scratch: &'v mut String,
-) -> (bool, &'v str) {
-    match kind {
-        EventKind::Definition { label, .. } => {
-            (false, scratch_reference_key(text(label, source), scratch))
-        }
-        EventKind::Start(Tag::FootnoteDefinition { identifier, .. }) => {
-            (true, text(identifier, source))
-        }
-        _ => unreachable!("only definitions are filed"),
-    }
-}
-
 // Whether a node of `kind` can hold a definition: only containers of blocks can.
 pub(crate) fn holds_blocks(kind: &EventKind<'_>) -> bool {
     matches!(kind, EventKind::Start(tag)
         if matches!(tag.kind().content(), Content::Root | Content::Blocks | Content::Items))
-}
-
-// The next node after `id` in preorder under `root` that is not in a container that cannot hold
-// a definition, such as a paragraph.
-pub(crate) fn next_block(nodes: &[Node], root: NodeId, id: NodeId) -> Option<NodeId> {
-    let node = &nodes[id.index()];
-    if holds_blocks(&node.kind) {
-        if let Some(child) = node.first_child() {
-            return Some(child);
-        }
-    }
-    next_after(nodes, root, id)
 }
 
 // The next node in preorder under `root` after `id` and what it holds.
@@ -260,29 +234,37 @@ fn each_definition(nodes: &[Node], root: NodeId, mut visit: impl FnMut(NodeId)) 
             EventKind::Start(Tag::FootnoteDefinition { .. })
         )
     };
-    let mut current = Some(root);
-    while let Some(id) = current {
-        if matches!(nodes[id.index()].kind, EventKind::Definition { .. }) {
+    let mut id = root;
+    loop {
+        let node = &nodes[id.index()];
+        if matches!(node.kind, EventKind::Definition { .. }) {
             visit(id);
         }
-        // Each footnote definition this leaves, from the deepest, ends here.
-        let next = next_block(nodes, root, id);
-        let node = &nodes[id.index()];
-        if !(holds_blocks(&node.kind) && node.first_child().is_some()) {
-            let mut at = id;
-            loop {
-                if footnote(at) {
-                    visit(at);
-                }
-                if at == root || nodes[at.index()].next_sibling().is_some() {
-                    break;
-                }
-                at = nodes[at.index()]
-                    .parent()
-                    .expect("a descendant has a parent before its subtree root");
+        if holds_blocks(&node.kind) {
+            if let Some(child) = node.first_child() {
+                id = child;
+                continue;
             }
         }
-        current = next;
+        // Climb to the next block, each footnote definition left on the way ending here, from
+        // the deepest, in the one climb that finds the next block.
+        let mut at = id;
+        loop {
+            if footnote(at) {
+                visit(at);
+            }
+            if at == root {
+                return;
+            }
+            let node = &nodes[at.index()];
+            if let Some(next) = node.next_sibling() {
+                id = next;
+                break;
+            }
+            at = node
+                .parent()
+                .expect("a descendant has a parent before its subtree root");
+        }
     }
 }
 
@@ -296,18 +278,38 @@ pub(crate) struct Table {
 
 impl Table {
     // The table of the tree under `root`, or of a subtree whose own bindings are wanted.
+    // The definitions are collected first, so that each map is made once with room for them, as
+    // growing one places every key filed again. A label defined more than once has room for each
+    // copy, so a map is sized by the definitions rather than the keys, which is linear in them.
     pub(crate) fn new(source: &str, nodes: &[Node], root: NodeId) -> Self {
-        let mut table = Self::default();
-        let mut scratch = Scratch::default();
+        // Each definition with its label, and whether it is a footnote definition.
+        let mut found = Vec::new();
+        // How many of each kind, and their labels' length, which their keys usually have.
+        let (mut counts, mut bytes) = ([0; 2], [0; 2]);
         each_definition(nodes, root, |id| {
-            let (footnote, key) = indexed_key(source, nodes, id, &mut scratch.key);
-            let map = if footnote {
-                &mut table.footnotes
-            } else {
-                &mut table.definitions
+            let (footnote, label) = match &nodes[id.index()].kind {
+                EventKind::Definition { label, .. } => (false, label),
+                EventKind::Start(Tag::FootnoteDefinition { identifier, .. }) => (true, identifier),
+                _ => unreachable!("only definitions are filed"),
             };
-            map.file(key, id);
+            let label = text(label, source);
+            counts[usize::from(footnote)] += 1;
+            bytes[usize::from(footnote)] += label.len();
+            found.push((id, footnote, label));
         });
+        let mut table = Self {
+            definitions: KeyMap::with_capacity(counts[0], bytes[0]),
+            footnotes: KeyMap::with_capacity(counts[1], bytes[1]),
+        };
+        let mut scratch = Scratch::default();
+        for (id, footnote, label) in found {
+            if footnote {
+                table.footnotes.file(label, id);
+            } else {
+                let key = scratch_reference_key(label, &mut scratch.key);
+                table.definitions.file(key, id);
+            }
+        }
         table
     }
 

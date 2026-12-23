@@ -322,25 +322,122 @@ pub(crate) fn scratch_reference_key<'v>(value: &'v str, scratch: &'v mut String)
     }
 }
 
+// Whether `value` is its own reference key: ASCII without an uppercase letter, a tab or a line
+// ending, with no space at either end and no two spaces in a row.
 fn is_canonical_reference_key(value: &str) -> bool {
-    let mut previous = b' ';
-    for byte in value.bytes() {
-        if !byte.is_ascii()
-            || byte.is_ascii_uppercase()
-            || matches!(byte, b'\t' | b'\r' | b'\n')
-            || byte == b' ' && previous == b' '
-        {
-            return false;
-        }
-        previous = byte;
-    }
-    value.is_empty() || previous != b' '
+    let bytes = value.as_bytes();
+    bytes
+        .iter()
+        .all(|&byte| !matches!(byte, b'A'..=b'Z' | b'\t' | b'\n' | b'\r' | 0x80..=0xff))
+        && bytes.first() != Some(&b' ')
+        && bytes.last() != Some(&b' ')
+        && !bytes.windows(2).any(|pair| pair == b"  ")
 }
 
 #[cfg(test)]
 mod tests {
     use super::{normalize_reference_identifier_into, reference_key};
     use alloc::{borrow::Cow, string::String};
+
+    // 20,000 labels of up to 23 characters of `alphabet`, from a generator seeded with `seed`.
+    fn random_labels(seed: u64, alphabet: &[char]) -> impl Iterator<Item = String> + '_ {
+        use core::convert::TryFrom;
+        let mut state = seed;
+        (0..20_000).map(move |_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            let pick = |value: u64, count: usize| {
+                usize::try_from(value % u64::try_from(count).unwrap()).unwrap()
+            };
+            (0..pick(state, 24))
+                .map(|index| alphabet[pick(state >> (index * 2 % 60), alphabet.len())])
+                .collect()
+        })
+    }
+
+    // The byte at a time test that `is_canonical_reference_key` was, which it follows.
+    fn canonical_one_byte_at_a_time(value: &str) -> bool {
+        let mut previous = b' ';
+        for byte in value.bytes() {
+            if !byte.is_ascii()
+                || byte.is_ascii_uppercase()
+                || matches!(byte, b'\t' | b'\r' | b'\n')
+                || byte == b' ' && previous == b' '
+            {
+                return false;
+            }
+            previous = byte;
+        }
+        value.is_empty() || previous != b' '
+    }
+
+    // The test agrees with the byte at a time one on every ASCII byte, followed by each of a few,
+    // in labels of up to 19 bytes, and on random labels.
+    #[test]
+    fn canonical_keys_follow_the_byte_at_a_time_test() {
+        let bytes: alloc::vec::Vec<u8> = (0u8..=0x7f).collect();
+        for length in 0..20 {
+            for at in 0..length.max(1) {
+                for &first in &bytes {
+                    for &second in &[b' ', b'a', b'A', b'Z', b'[', b'@', b'\t', 0] {
+                        let mut label = alloc::vec![b'x'; length];
+                        if length > 0 {
+                            label[at] = first;
+                            if at + 1 < length {
+                                label[at + 1] = second;
+                            }
+                        }
+                        let label = core::str::from_utf8(&label).unwrap();
+                        assert_eq!(
+                            super::is_canonical_reference_key(label),
+                            canonical_one_byte_at_a_time(label),
+                            "{label:?}"
+                        );
+                    }
+                }
+            }
+        }
+        let alphabet = [
+            'a', 'b', 'A', ' ', '\t', '\n', '\r', '\u{b}', 'é', '[', '@', 'z', '0',
+        ];
+        for label in random_labels(0x9e37_79b9_7f4a_7c15, &alphabet) {
+            assert_eq!(
+                super::is_canonical_reference_key(&label),
+                canonical_one_byte_at_a_time(&label),
+                "{label:?}"
+            );
+        }
+    }
+
+    // The key that `scratch_reference_key` gives, borrowed or not, is the one that normalizing
+    // gives, on every pair of bytes and on random labels.
+    #[test]
+    fn scratch_keys_are_the_normalized_keys() {
+        let check = |label: &str| {
+            let mut scratch = String::new();
+            let mut normalized = String::new();
+            super::normalize_reference_identifier_into(label, &mut normalized);
+            assert_eq!(
+                super::scratch_reference_key(label, &mut scratch),
+                normalized,
+                "{label:?}"
+            );
+        };
+        for first in 0u8..=0x7f {
+            for second in 0u8..=0x7f {
+                for label in [[first, second], [b'a', first], [second, b'B']] {
+                    check(core::str::from_utf8(&label).unwrap());
+                }
+            }
+        }
+        let alphabet = [
+            'a', 'B', 'Z', ' ', '\t', '\n', 'é', 'É', 'ß', '[', '@', '0', 'K',
+        ];
+        for label in random_labels(0x2545_f491_4f6c_dd1d, &alphabet) {
+            check(&label);
+        }
+    }
 
     #[test]
     fn reference_keys_borrow_canonical_ascii_and_normalize_other_labels() {
