@@ -51,6 +51,9 @@ pub(crate) struct Cursor<'a> {
     /// The node that delivery is at, starting or, when `closing`, ending it.
     node: usize,
     closing: bool,
+    /// The block that delivery last left for its parent, as it leaves each container's last
+    /// block: at the document's end, the last document-level block (`document_boundary`).
+    up: usize,
     phase: Phase,
     // Whether the source has a CR or NUL, so that values need the form the parser stores.
     raw: bool,
@@ -136,6 +139,7 @@ impl<'a> Cursor<'a> {
             } != ParseOptions::commonmark(),
             node: 0,
             closing: false,
+            up: 0,
             phase: Phase::Start,
             raw,
             #[cfg(test)]
@@ -192,6 +196,8 @@ impl Cursor<'_> {
             }
             // Frontmatter is carried on the document start, with no separator after it.
             Body::Opaque => {
+                // The first block, and the last if nothing follows it.
+                self.up = index;
                 self.node = node.next;
                 Resumed::Next
             }
@@ -274,6 +280,7 @@ impl Cursor<'_> {
             self.node = node.next;
             self.closing = false;
         } else {
+            self.up = self.node;
             self.node = node.parent;
             self.closing = true;
         }
@@ -340,6 +347,8 @@ impl Cursor<'_> {
                 }
                 self.node = first;
                 self.closing = self.node == 0;
+                // With no block to deliver, the frontmatter, if any, is the last.
+                self.up = blocks.nodes[0].child;
                 // Parsed values store every line ending as LF, so the output line ending is LF too, and
                 // only a document without line endings leaves it to the renderer's default. The
                 // incremental parser prepares a source that ends in a line ending on every push
@@ -360,7 +369,8 @@ impl Cursor<'_> {
             Phase::Done => None,
             Phase::Body => {
                 self.phase = Phase::DocumentEnd;
-                let last = blocks.children(0).last().map_or(0, |(index, _)| index);
+                // Delivery reaches the end by leaving the last document-level block for the root.
+                let last = self.up;
                 let mut leaf = last;
                 while matches!(
                     blocks.nodes[leaf].body,
