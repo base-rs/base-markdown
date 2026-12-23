@@ -13,6 +13,11 @@
 //! footnotes, or `default`, [`Options::default`], which most callers use; each with raw HTML and
 //! every protocol allowed. What a stage needs first, such as the document that `normalize` and
 //! `markdown` take, is made outside its function.
+//!
+//! The gate counts each stage with `--toggle-collect=*::stage_NAME`, which toggles callgrind's
+//! counting at each entry to a function the pattern names and at its exit, nested ones too. So a
+//! stage's function must be neither generic nor recursive, and hold no closure named after it, so
+//! that the pattern names it once and nothing inside it.
 
 use base_markdown::{Document, EventParser, Options};
 use std::hint::black_box;
