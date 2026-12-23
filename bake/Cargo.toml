@@ -8,3 +8,7 @@ publish = false
 bake = ">=0.24"
 base-project = ">=0.1.8"
 serde_json = "1"
+# SHA-256 for the workloads' checks. `ring` costs nothing today, as `base-project` already builds
+# it, through `bake-cargo`, `ureq` and `rustls`; were that path to go, it would be a compiled
+# dependency of its own, and a smaller SHA-256 crate would do.
+ring = "0.17"
