@@ -3314,7 +3314,7 @@ impl<S: AsRef<str>> Document<S> {
         scratch.chains.clear();
         let source = self.source.as_ref();
         for id in scratch.codes.drain(..) {
-            let last = attached && crate::bindings::next_block(&self.nodes, root, id).is_none();
+            let last = attached && crate::bindings::next_after(&self.nodes, root, id).is_none();
             settle_code(&mut self.nodes[id.index()], source, last);
         }
     }
