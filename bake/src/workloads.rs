@@ -1,8 +1,9 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! The workloads of `bench:instructions`: the twelve of the performance history and `extensions`,
-//! each checked against the SHA-256 recorded for it, so that they are the same on every machine.
+//! The workloads of the instruction gate, which `bench:workloads` writes: the twelve of the
+//! performance history and `extensions`, each checked against the SHA-256 recorded for it, so that
+//! they are the same on every machine.
 //!
 //! The twelve are made as the history study made them
 //! (`benches/comparison/measurements/2026-12-20-performance-history`): the generated documents as

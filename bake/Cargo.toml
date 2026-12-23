@@ -7,6 +7,8 @@ publish = false
 [dependencies]
 bake = ">=0.24"
 base-project = ">=0.1.8"
+# `benchmark:instructions`, the instruction gate, which 0.3.2 is the first release to have.
+bake-benchmark = ">=0.3.2"
 serde_json = "1"
 # SHA-256 for the workloads' checks. `ring` costs nothing today, as `base-project` already builds
 # it, through `bake-cargo`, `ureq` and `rustls`; were that path to go, it would be a compiled
