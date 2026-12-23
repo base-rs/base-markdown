@@ -7,6 +7,7 @@ fn main() -> std::process::ExitCode {
 
 #[path = "bake_generated_tasks/mod.rs"]
 mod bake_generated_tasks;
+mod workloads;
 
 /// Run the timing tests, which assert how time grows with input (`design/linear-time.md`): the
 /// tests whose names hold `linear`, under `--cfg linear_time`, which `cargo test` otherwise
@@ -146,7 +147,7 @@ const PRESETS: [&str; 2] = ["harness", "default"];
 const UNPACK: &str = "tar -x -m";
 
 /// Count the user-space instructions of each stage on each workload of the performance history
-/// (`benches/comparison/workloads.py`), under each of `PRESETS`, under callgrind, which counts them
+/// and on `extensions` (`workloads`), under each of `PRESETS`, under callgrind, which counts them
 /// alike on every machine and in every run, at `--base REV` and at the working tree, built with
 /// the same toolchain. Where the geometric mean over the workloads of a stage's growth under a
 /// preset is more than 1%, it fails, unless the pull request states why: a line of
@@ -158,13 +159,7 @@ fn instructions(context: &mut bake::Context, base: String) -> bake::Result<Strin
     let root = context.root().to_path_buf();
     let work = root.join("target/instructions");
     let workloads = work.join("workloads");
-    run(context
-        .command("python3")
-        .args(["-I", "benches/comparison/workloads.py"])
-        .arg(&workloads))?;
-    let dialects: std::collections::BTreeMap<String, String> =
-        serde_json::from_str(&std::fs::read_to_string(workloads.join("dialects.json"))?)
-            .map_err(|error| bake::Error::new(format!("dialects.json: {error}")))?;
+    let dialects = workloads::write(&root, &workloads)?;
     let tree = work.join("base");
     if tree.exists() {
         std::fs::remove_dir_all(&tree)?;

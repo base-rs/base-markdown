@@ -45,8 +45,8 @@ jobs:
         run: sudo apt-get update && sudo apt-get install --yes valgrind
       - name: Install Bake launcher
         run: cargo install cargo-bake --locked
-      # The workloads' real documents, downloaded at their pinned revisions and checked against
-      # their recorded SHA-256 (benches/comparison/workloads.py), so that a run reaches the network
+      # The workloads' real documents, downloaded with curl at their pinned revisions and checked
+      # against their recorded SHA-256 (bake/src/workloads.rs), so that a run reaches the network
       # only when they change.
       - uses: actions/cache@v6
         with:
