@@ -46,6 +46,24 @@ Prepare a release with `cargo bake cargo:release:patch` (or `minor`, `major`, or
 
 See [releases.md](releases.md) for the full release history.
 
+### v0.8.0
+
+- Run the instruction gate through base-benchmark's shared gate, and delete the private bench:instructions task. ([#572](https://github.com/base-rs/base-markdown/pull/572))
+- Count each stage of bench:instructions from its function alone, and say counts are deterministic on one host, not every machine. ([#571](https://github.com/base-rs/base-markdown/pull/571))
+- Make the instruction gate's workloads in Rust, so bench:instructions runs no Python. ([#570](https://github.com/base-rs/base-markdown/pull/570))
+- Leave what writes nothing out of the children the writer plans, peeks at and writes, so unnormalized trees write in linear time. ([#568](https://github.com/base-rs/base-markdown/pull/568))
+- Record the Markdown writer's allocations, instructions and time before and after #565 and #566. ([#567](https://github.com/base-rs/base-markdown/pull/567))
+- Find the nodes that hold an HTML block in one forward walk, rather than copying the subtree on every write. ([#566](https://github.com/base-rs/base-markdown/pull/566))
+- Reuse one attention scratch across a write's scopes, and record attention runs only when they are checked. ([#565](https://github.com/base-rs/base-markdown/pull/565))
+- Add unemphasize, unstrong and unstrike, and check each attention edit's block in its place. ([#564](https://github.com/base-rs/base-markdown/pull/564))
+- Make an unbound shortcut that an emphasis operation leaves before a link or call into text, as normalize makes it. ([#563](https://github.com/base-rs/base-markdown/pull/563))
+- Say in contract 3.3 that the round trip normalizes what is read back, so a shortcut written as its label renders nested until then, and test it. ([#562](https://github.com/base-rs/base-markdown/pull/562))
+- Add Buffer, buffers reused across conversions, with to_html, render_html and events mirroring the free functions. ([#561](https://github.com/base-rs/base-markdown/pull/561))
+- Add emphasis on a range: Editor::emphasize, strong and strike, merged by normalize's phrasing rules and refusing what has no spelling. ([#560](https://github.com/base-rs/base-markdown/pull/560))
+- Add the editing session, Document::edit, which keeps a resolution's bindings across its edits. ([#559](https://github.com/base-rs/base-markdown/pull/559))
+- Size what the writer keeps per node by the subtree it writes, so writing one block is linear in that block. ([#558](https://github.com/base-rs/base-markdown/pull/558))
+- Record that the instruction gate is a required check, and how to apply the ruleset without dropping it. ([#557](https://github.com/base-rs/base-markdown/pull/557))
+
 ### v0.7.0
 
 **Breaking changes**
@@ -114,26 +132,6 @@ See [releases.md](releases.md) for the full release history.
 - Check in debug builds that `normalize` leaves a valid tree. ([#505](https://github.com/base-rs/base-markdown/pull/505))
 - Write a line ending in text in image text as a character reference, so that it reads back as text. ([#503](https://github.com/base-rs/base-markdown/pull/503))
 - Record the library's layers: the tree, normalize, the two writes and the semantic editing API. ([#501](https://github.com/base-rs/base-markdown/pull/501))
-
-### v0.5.0
-
-**Breaking changes**
-
-- values in table cells change where the source has `\|` in an autolink, inline HTML or a URL or `www.` literal. `| <b t="a\|b"> |` now stores the inline HTML `<b t="a|b">`, where 0.4.0 stored `<b t="a\|b">`, and `| <http://a/\|> |` links `http://a/|`, where 0.4.0 linked `http://a/\|`. Inline HTML or code in a table cell whose value holds a `|` after an odd number of backslashes, such as HTML that 0.4.0 stored in JSON or an event stream, is now rejected with `StreamError::InvalidNesting` wherever it enters a document or renderer: when a `Document` is deserialized, when `AstBuilder::finish` builds one from an event stream, by `Document::attach`, `Document::append_child` and `Document::set_kind`, and by `render_events`. ([#488](https://github.com/base-rs/base-markdown/pull/488))
-- `CompileOptions::footnote_label_tag_name` is an `Option<HtmlTagName>`, not an `Option<String>`: write `Some(HtmlTagName::new("h1")?)` for `Some("h1".into())`. Some names that rendered before are now refused, by `HtmlTagName::new` and when deserializing a `footnoteLabelTagName`: names with `_`, `.` or `:`, such as `my_label` or `svg:title`, names with characters outside ASCII, and the empty string, besides names that added attributes, such as `h2 onclick=alert(1)`. ([#487](https://github.com/base-rs/base-markdown/pull/487))
-
-**Changes**
-
-- State the round trip the writer guarantees for parsed, normalized and other trees. ([#498](https://github.com/base-rs/base-markdown/pull/498))
-- Count only a soft break that directly follows a hard break as its line ending when the harness compares unwrapped trees. ([#497](https://github.com/base-rs/base-markdown/pull/497))
-- Escape a `<` where later siblings complete an email autolink, and move recorded offsets with every edit of written output. ([#491](https://github.com/base-rs/base-markdown/pull/491))
-- Read an escaped pipe in a table cell as a pipe in autolinks, inline HTML and literals, as cmark-gfm does. ([#488](https://github.com/base-rs/base-markdown/pull/488))
-- Escape HTML in an image's alternative text whatever the options, and take only a tag name for the footnote label's tag. ([#487](https://github.com/base-rs/base-markdown/pull/487))
-- List the backslash hard break before a lazy continuation line among cmark-gfm's inconsistencies. ([#486](https://github.com/base-rs/base-markdown/pull/486))
-- Close an unclosed fenced code block that an edit has put anything after, so that a normalized document renders as it reads back. ([#482](https://github.com/base-rs/base-markdown/pull/482))
-- Find the blank line an unclosed HTML block takes last through footnote definitions too, so that the list it shows loose is written loose. ([#481](https://github.com/base-rs/base-markdown/pull/481))
-- Let a `>` line end a block quote's last paragraph wherever the quote ends the block before, so that such a tight list stays tight. ([#479](https://github.com/base-rs/base-markdown/pull/479))
-- Find the next sibling that writes anything once per run, so that writing a run of siblings that write nothing takes linear time. ([#475](https://github.com/base-rs/base-markdown/pull/475))
 
 <!-- bake-readme:releases:end -->
 
