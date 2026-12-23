@@ -57,3 +57,13 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.regex-syntax]
 opt-level = 3
+
+# The instruction gate, `cargo bake benchmark:instructions` (design/performance.md): the five stages
+# of `examples/instructions.rs` under the harness's profile and the default preset, on the runs that
+# `bench:workloads` writes, built with the gate's own Cargo.
+[workspace.metadata.base-benchmark.instructions]
+package = "base-markdown"
+driver = { example = "instructions" }
+driver-paths = ["examples/instructions.rs"]
+threshold = 0.01
+workloads-command = ["sh", "-c", "exec \"${CARGO:-cargo}\" bake --locked bench:workloads --output \"$0\"", "{directory}"]

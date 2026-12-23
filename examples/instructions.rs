@@ -1,8 +1,9 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! Run one stage on one workload, for `cargo bake bench:instructions`, which counts the
-//! instructions of the stage's function alone under callgrind (`design/performance.md`):
+//! Run one stage on one workload, for the instruction gate, `cargo bake benchmark:instructions`,
+//! which counts the instructions of the stage's function alone under callgrind
+//! (`design/performance.md`):
 //!
 //! ```sh
 //! instructions STAGE PRESET FILE
