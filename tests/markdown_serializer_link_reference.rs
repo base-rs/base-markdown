@@ -2177,3 +2177,93 @@ fn a_reference_whose_label_holds_an_encoded_line_ending_is_written_full_when_unw
         );
     }
 }
+
+/// Nodes that write nothing in the text of a shortcut or collapsed reference, empty text, inline
+/// HTML without a value and attention that holds only such nodes, change nothing in how its label
+/// is compared with its text, so it is written as it is without them.
+#[test]
+fn what_writes_nothing_in_a_references_text_leaves_its_label() {
+    let html = || EventKind::Html {
+        value: EventText::Literal(""),
+        block: false,
+    };
+    let silent = [
+        vec![EventKind::Text(EventText::Literal(""))],
+        vec![html()],
+        vec![EventKind::Start(Tag::Emphasis)],
+        vec![EventKind::Start(Tag::Strong), html()],
+        vec![
+            EventKind::Start(Tag::Strong),
+            EventKind::Start(Tag::Delete),
+            html(),
+        ],
+    ];
+    for source in [
+        "[a\\!b] x\n\n[a\\!b]: /u\n",
+        "[a&amp;b][] x\n\n[a&amp;b]: /u\n",
+        "![a\\!b] x\n\n[a\\!b]: /u\n",
+        "[*a\\!* b] x\n\n[*a\\!* b]: /u\n",
+        "[`a`\\!] x\n\n[`a`\\!]: /u\n",
+    ] {
+        let parsed = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        assert_eq!(to_markdown(&parsed).unwrap(), source);
+        let reference = parsed
+            .descendants(parsed.root())
+            .find(|&id| {
+                matches!(
+                    parsed.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Link(_) | Tag::Image(_))
+                )
+            })
+            .unwrap();
+        for before in parsed.children(reference).map(Some).chain([None]) {
+            for kinds in &silent {
+                let mut document = parsed.clone();
+                let node = document.append_child(reference, kinds[0].clone()).unwrap();
+                let mut parent = node;
+                for kind in &kinds[1..] {
+                    parent = document.append_child(parent, kind.clone()).unwrap();
+                }
+                document.detach(node).unwrap();
+                document.attach(reference, node, before).unwrap();
+                assert_eq!(
+                    to_markdown(&document).unwrap(),
+                    source,
+                    "{source:?}, {kinds:?} at {before:?}"
+                );
+            }
+        }
+    }
+}
+
+/// An image or link without children in the text of a shortcut reference is content, unlike
+/// attention without children, so the label, which does not hold it, is no spelling of the text,
+/// and the reference has none.
+#[test]
+fn an_empty_image_or_link_in_a_references_text_is_content() {
+    let target = || Target::Resource {
+        destination: EventText::Literal("/r"),
+        title: None,
+    };
+    for kind in [Tag::Image(target()), Tag::Link(target())] {
+        let source = "[a\\!b] x\n\n[a\\!b]: /u\n";
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        let reference = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Link(_))
+                )
+            })
+            .unwrap();
+        document
+            .append_child(reference, EventKind::Start(kind.clone()))
+            .unwrap();
+        assert_eq!(
+            to_markdown(&document).unwrap_err().rule_id,
+            "unwritable-node",
+            "{kind:?}"
+        );
+    }
+}
