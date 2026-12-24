@@ -174,7 +174,14 @@ pub const HTML_RAW_NAMES: [&str; 4] = ["pre", "script", "style", "textarea"];
 /// them, where `CommonMark` says 999 characters. The bytes are those the label is stored as, which
 /// cmark-gfm reads it as: a NUL is the three of U+FFFD, which it is replaced with before anything
 /// is read (`CommonMark` §2.3), a line ending counts as one, and the spaces and tabs that start the
-/// line after it as none (`node_syntax::label_byte_length`, `node_syntax::label_length`).
+/// line after it as none (`node_syntax::label_byte_length`, `node_syntax::label_length`). That is
+/// how cmark-gfm counts, but for one kind of line: on a lazy continuation line, which continues a
+/// paragraph without its container's prefix, cmark-gfm keeps the leading spaces and tabs in the
+/// paragraph and counts them, where it drops them from any other line before it counts. Here they
+/// count as nothing on every line, as the label is counted as it is stored, and the stored label
+/// holds the leading whitespace of each line after the first, lazy or not, so it cannot tell the
+/// two apart: a label that is one by this count reads as one wherever it is checked, though
+/// cmark-gfm may read text where a lazy line brings it past 1,000 bytes.
 pub const LINK_LABEL_LENGTH_LIMIT: usize = 1000;
 
 /// The largest start an ordered list has: `CommonMark` reads at most 9 digits as a list marker's
