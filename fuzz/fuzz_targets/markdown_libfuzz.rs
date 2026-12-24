@@ -5,9 +5,9 @@
 // Copyright, 2026, by Samuel Williams.
 
 // Run with `cargo +nightly fuzz run markdown_libfuzz` from `fuzz/` (see `readme.md`), without `-O`,
-// which would turn off the debug assertions that check each parsed document's values against its
-// source, as release builds trust them as the parser's output. Parsing any string succeeds, so
-// an error from it is a crash.
+// which would turn off the debug assertions that check each parsed document's spans and values
+// against its source, as release builds trust them as the parser's output. Parsing any string
+// succeeds, so an error from it is a crash.
 
 #![no_main]
 
