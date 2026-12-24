@@ -90,14 +90,17 @@ impl NodeSyntax<'_> {
     }
 }
 
-/// The length of `label` as the parser counts a label's, as cmark-gfm does: its bytes, each line
-/// ending one, but for the spaces and tabs that start a line after the first, which are none.
+/// The length of `label` as the parser counts a label's, as cmark-gfm does but for a lazy
+/// continuation line, whose leading spaces and tabs cmark-gfm counts
+/// ([`LINK_LABEL_LENGTH_LIMIT`](crate::util::constant::LINK_LABEL_LENGTH_LIMIT) says why): its
+/// bytes as stored (`label_byte_length`), each line ending one, but for the spaces and tabs that
+/// start a line after the first, which are none.
 fn label_length(label: &str) -> usize {
     let bytes = label.as_bytes();
     let mut length = 0;
     let mut at = 0;
     while at < bytes.len() {
-        length += 1;
+        length += label_byte_length(bytes[at]);
         at += 1;
         if bytes[at - 1] == b'\n' {
             while at < bytes.len() && matches!(bytes[at], b' ' | b'\t') {
@@ -106,6 +109,20 @@ fn label_length(label: &str) -> usize {
         }
     }
     length
+}
+
+/// How many bytes of a label as it is stored a byte of it is, which the limit on a label's length
+/// counts, wherever a label is read or checked: a NUL, which the parser stores as U+FFFD, as
+/// `CommonMark` asks (§2.3), is that character's three bytes, as cmark-gfm counts it, having
+/// replaced it before it reads; any other byte is one. So a label counts the same in its source and
+/// as stored, where no NUL is left.
+#[inline]
+pub(crate) fn label_byte_length(byte: u8) -> usize {
+    if byte == 0 {
+        char::REPLACEMENT_CHARACTER.len_utf8()
+    } else {
+        1
+    }
 }
 
 /// Whether `label`, which reads back as [`valid_label`] checks, is no longer than the parser

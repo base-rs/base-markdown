@@ -57,7 +57,7 @@ FUZZ_BLESS=1 cargo test --test roundtrip_fuzz round_trip_fuzz
 FUZZ_BLESS=1 FULL_SWEEPS=1 cargo test --test roundtrip_fuzz round_trip_fuzz
 ```
 
-Run large sizes in release with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`, as above. `Document::parse` trusts the values the parser gives as its own output and checks them against the source only with debug assertions (#212); `cargo test` and `cargo bake test:fuzz` build with them, and a release build without them would let a parser that gives an invalid value pass unseen.
+Run large sizes in release with `CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS=true`, as above. `Document::parse` trusts the spans and values the parser gives as its own output and checks them against the source only with debug assertions (#212); `cargo test` and `cargo bake test:fuzz` build with them, and a release build without them would let a parser that gives an invalid span or value pass unseen.
 
 `FUZZ_OUTPUT=directory` writes, for each corpus, `<corpus>.txt`, its sorted and deduplicated failing inputs as one Rust string literal per line, and `<corpus>-details.txt`, each failure with its kind, bucket, output and both HTML renderings, separated by tabs. The files are largest for the tree corpora, about 350 KB of details and 240 KB of inputs each at 200,000 inputs.
 

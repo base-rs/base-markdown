@@ -16,6 +16,11 @@ static WHITESPACE: AsciiSet = AsciiSet::new(b" \t\r\n");
 /// then performs unicode case folding twice: first by lowercasing uppercase
 /// characters, and then uppercasing lowercase characters.
 ///
+/// The identifier is that of the label as the parser stores it, where a NUL
+/// is U+FFFD, as `CommonMark` asks (§2.3), so a label read from the source,
+/// which holds the NUL, and one stored, which holds U+FFFD, normalize alike.
+/// Line endings need nothing of the kind, as whitespace is collapsed.
+///
 /// Some characters are considered “uppercase”, such as U+03F4 (`ϴ`), but if
 /// their lowercase counterpart (U+03B8 (`θ`)) is uppercased will result in a
 /// different uppercase character (U+0398 (`Θ`)).
@@ -59,7 +64,7 @@ pub fn normalize_identifier(value: &str) -> String {
 /// the normalized form where `value` is ASCII, as every label of most documents is, which a
 /// document checks for each footnote call and definition it is given (#212).
 pub(crate) fn normalizes_to(value: &str, identifier: &str) -> bool {
-    if !value.is_ascii() {
+    if !plain(value.as_bytes()) {
         return normalize_identifier(value) == identifier;
     }
     // The words of `value`, apart by runs of whitespace, uppercased, with one space between them.
@@ -80,9 +85,10 @@ pub(crate) fn normalizes_to(value: &str, identifier: &str) -> bool {
 
 pub(crate) fn normalize_identifier_into(value: &str, result: &mut String) {
     collapse_whitespace_into(value, result);
-    if result.is_ascii() {
+    if plain(result.as_bytes()) {
         result.make_ascii_uppercase();
     } else {
+        store_nul(result);
         *result = fold_unicode_identifier(result);
     }
 }
@@ -91,11 +97,38 @@ pub(crate) fn normalize_identifier_into(value: &str, result: &mut String) {
 /// Footnote identifiers retain the original uppercase form because it is visible in HTML.
 pub(crate) fn normalize_reference_identifier_into(value: &str, result: &mut String) {
     collapse_whitespace_into(value, result);
-    if result.is_ascii() {
+    if plain(result.as_bytes()) {
         result.make_ascii_lowercase();
     } else {
+        store_nul(result);
         *result = fold_unicode_identifier(result);
         result.make_ascii_lowercase();
+    }
+}
+
+/// Whether `bytes` are ASCII without a NUL, each in `1..=0x7F`, as nearly every label is, whose
+/// identifier needs no Unicode folding and no U+FFFD ([`normalize_identifier`]). It costs what
+/// [`str::is_ascii`] does, eight bytes at a time: a word's bytes are all in the range exactly where
+/// neither it nor it less one in each byte has a high bit set, as a zero byte borrows into its own.
+#[inline]
+fn plain(bytes: &[u8]) -> bool {
+    const ONES: u64 = u64::from_ne_bytes([0x01; 8]);
+    const HIGHS: u64 = u64::from_ne_bytes([0x80; 8]);
+    let plain_word = |word: &[u8; 8]| {
+        let word = u64::from_ne_bytes(*word);
+        (word | word.wrapping_sub(ONES)) & HIGHS == 0
+    };
+    match bytes.as_rchunks::<8>().1.last() {
+        // The last eight bytes, which may overlap the words before them, end the check.
+        Some(last) => bytes.as_chunks::<8>().0.iter().all(plain_word) && plain_word(last),
+        None => bytes.iter().all(|&byte| byte.wrapping_sub(1) < 0x7F),
+    }
+}
+
+/// Write each NUL of `value` as the U+FFFD it is stored as.
+fn store_nul(value: &mut String) {
+    if memchr::memchr(0, value.as_bytes()).is_some() {
+        *value = value.replace('\0', "\u{FFFD}");
     }
 }
 
@@ -135,10 +168,33 @@ fn collapse_whitespace_into(value: &str, result: &mut String) {
 mod tests {
     use alloc::string::String;
 
+    // `plain` reads bytes eight at a time, the last eight overlapping, and finds a label ASCII
+    // without a NUL exactly where every byte is in `1..=0x7F`: every byte, at each place in labels
+    // of up to 24 bytes, short and long, which the words and the last of them cover.
+    #[test]
+    fn plain_bytes_are_ascii_without_nul() {
+        for length in 0..=24 {
+            for at in 0..length {
+                for byte in 0..=u8::MAX {
+                    let mut bytes = alloc::vec![b'a'; length];
+                    bytes[at] = byte;
+                    assert_eq!(
+                        super::plain(&bytes),
+                        (1..=0x7F).contains(&byte),
+                        "{byte:#x} at {at} of {length}"
+                    );
+                }
+            }
+            assert!(super::plain(&alloc::vec![0x7F; length]));
+        }
+    }
+
     #[test]
     fn unicode_folding_matches_string_casing_for_every_scalar() {
         use core::convert::TryFrom;
-        // The scalars are checked in blocks, on a few threads.
+        // Each scalar folds as `str` casing folds it, but for whitespace, which collapses to
+        // nothing, and NUL, which is the U+FFFD it is stored as. The scalars are checked in
+        // blocks, on a few threads.
         const BLOCK: u32 = 0x1000;
         let blocks = usize::try_from(u32::from(char::MAX) / BLOCK + 1).unwrap();
         crate::test_parallel::map(blocks, |block| {
@@ -150,6 +206,8 @@ mod tests {
                 value.push(character);
                 let expected = if matches!(character, ' ' | '\t' | '\r' | '\n') {
                     String::new()
+                } else if character == '\0' {
+                    String::from('\u{FFFD}')
                 } else {
                     value.to_lowercase().to_uppercase()
                 };

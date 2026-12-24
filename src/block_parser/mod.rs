@@ -2140,15 +2140,21 @@ pub(crate) fn footnote_prefix(bytes: &[u8], start: usize) -> Option<(Range<usize
     }
     let begin = start + 2;
     let mut at = begin;
-    while at < bytes.len() && at - begin <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT {
+    // Counted as a label is, as it is stored (`label_byte_length`).
+    let mut length = 0;
+    while at < bytes.len() && length <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT {
         match bytes[at] {
             b']' if at > begin && bytes.get(at + 1) == Some(&b':') => {
                 return Some((begin..at, at + 2))
             }
             b']' | b'[' | b' ' | b'\t' | b'\r' | b'\n' => return None,
-            b'\\' if matches!(bytes.get(at + 1), Some(b'[' | b']' | b'\\')) => at += 1,
+            b'\\' if matches!(bytes.get(at + 1), Some(b'[' | b']' | b'\\')) => {
+                at += 1;
+                length += 1;
+            }
             _ => {}
         }
+        length += crate::node_syntax::label_byte_length(bytes[at]);
         at += 1;
     }
     None

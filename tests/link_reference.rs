@@ -638,3 +638,163 @@ fn link_reference() -> Result<(), message::Message> {
 
     Ok(())
 }
+
+/// A label is at most 1,000 bytes as it is stored, which is how cmark-gfm counts it, having
+/// replaced each NUL with U+FFFD first: a NUL is three bytes of the limit. The parser counts a
+/// label so, as the checks of a document's values and the writer do, so a label of 334 NULs, 1,002
+/// bytes as stored, is too long for a definition, a full reference or a footnote, and one of 333 is
+/// read, under every preset, where the parser read the first as one and the document refused it,
+/// in debug builds a panic. Each shape reads as cmark-gfm reads it, and writes and reads back.
+#[test]
+fn a_label_counts_each_nul_as_the_replacement_character_it_is_stored_as() {
+    let presets = [
+        ("default", ParseOptions::default()),
+        ("gfm", ParseOptions::gfm()),
+        ("commonmark", ParseOptions::commonmark()),
+    ];
+    // A definition and a reference to it, as a shortcut, collapsed and full reference, where the
+    // reference is a link exactly where the label fits.
+    let shapes = [
+        "[{0}]\n\n[{0}]: /u\n",
+        "[{0}][]\n\n[{0}]: /u\n",
+        "[x][{0}]\n\n[{0}]: /u\n",
+    ];
+    for (name, options) in &presets {
+        for (label, fits) in [
+            ("\0".repeat(333), true),
+            ("\0".repeat(334), false),
+            ("a".repeat(997) + "\0", true),
+            ("a".repeat(998) + "\0", false),
+        ] {
+            for shape in shapes {
+                let source = shape.replace("{0}", &label);
+                let html = to_html_with_options(
+                    &source,
+                    &Options {
+                        parse: options.clone(),
+                        ..Options::default()
+                    },
+                );
+                assert_eq!(
+                    html.contains("<a href=\"/u\""),
+                    fits,
+                    "{name} {shape:?} {} bytes",
+                    label.len()
+                );
+                let mut document =
+                    base_markdown::Document::parse(source.as_str(), options).unwrap();
+                document.normalize();
+                let written = base_markdown::to_markdown(&document).unwrap();
+                let mut reparsed =
+                    base_markdown::Document::parse(written.as_str(), options).unwrap();
+                reparsed.normalize();
+                let render = |document: &base_markdown::Document<&str>| {
+                    let mut html = String::new();
+                    document
+                        .render_html(&CompileOptions::default(), &mut html)
+                        .unwrap();
+                    html
+                };
+                assert_eq!(render(&reparsed), render(&document), "{name} {shape:?}");
+                assert_eq!(base_markdown::to_markdown(&reparsed).unwrap(), written);
+            }
+        }
+        // Footnote calls and definitions, and a definition alone, parse whatever their size.
+        for count in [333, 334] {
+            let label = "\0".repeat(count);
+            for shape in [
+                "[^{0}]\n\n[^{0}]: n\n",
+                "[^{0}]: n\n",
+                "[{0}]: /u\n",
+                "[][e{0}]",
+            ] {
+                let source = shape.replace("{0}", &label);
+                base_markdown::Document::parse(source.as_str(), options).unwrap();
+            }
+        }
+    }
+}
+
+/// A label is keyed as it is stored, with each NUL as U+FFFD, whichever form the parser holds it
+/// in: as source, for a label within one line, or as a value built from pieces, for one that
+/// crosses a container's prefix or a tab partly read as indentation, which holds U+FFFD. So a
+/// definition whose label crosses a block quote's or list item's prefix and holds a NUL binds its
+/// references, as in cmark-gfm, under every preset, where it bound none and, with unbound
+/// references, the tree, whose links bind by their stored labels, rendered a link where the
+/// parser's HTML had text, and was written as a shape that read back as a link. The parser's HTML
+/// is the tree's, and each writes and reads back as itself. A footnote's call and definition, one
+/// with the NUL and one with U+FFFD, are the same label too.
+#[test]
+fn a_label_holding_nul_keys_alike_in_source_and_built_from_pieces() {
+    let presets = [
+        ("default", ParseOptions::default()),
+        ("gfm", ParseOptions::gfm()),
+        ("gfm with unbound references", {
+            let mut options = ParseOptions::gfm();
+            options.unbound_references = true;
+            options
+        }),
+        ("commonmark", ParseOptions::commonmark()),
+    ];
+    let sources = [
+        // The definition's label crosses a block quote's prefix, and the references' do not.
+        "> [a\n> \0]: /u\n>\n> [a \0]\n",
+        "> [a\n> \0]: /u\n>\n> [a \0][]\n",
+        "> [a\n> \0]: /u\n>\n> [x][a \0]\n",
+        "> [a\n> \0]: /u\n>\n> ![a \0]\n",
+        "> [a\n> \0]: /u\n\n[a \0]\n",
+        "> [\0\n> \0]: /u\n>\n> [\0 \0]\n",
+        "> [A\n> \0B]: /u\n>\n> [a \0b]\n",
+        // A reference's label crosses one, and the definition's does not.
+        "> [a \0]: /u\n>\n> [a\n> \0]\n",
+        // The label holds U+FFFD itself on one side.
+        "> [a\n> \u{FFFD}]: /u\n>\n> [a \0]\n",
+        "> [a\n> \0]: /u\n>\n> [a \u{FFFD}]\n",
+        // A tab partly read as a list item's indentation.
+        "- [\n\t\0]:u\n  [\n\t\0]\n",
+        "- [\n\t\0]:u\n  [\0]\n",
+        "- [\0\n\tb]: /u\n\n  [\0 b]\n",
+        // A footnote's call and definition, one written with U+FFFD.
+        "[^\u{FFFD}]\n\n[^\0]: n\n",
+        "[^\0]\n\n[^\u{FFFD}]: n\n",
+        "> [^a\0]\n>\n> [^A\u{FFFD}]: n\n",
+    ];
+    for (name, options) in &presets {
+        let options_html = Options {
+            parse: options.clone(),
+            ..Options::default()
+        };
+        for source in sources {
+            let html = to_html_with_options(source, &options_html);
+            // A footnote's sources bind where footnotes are read, and the others always.
+            let bound = if source.contains("[^") {
+                !options.footnote || html.contains("data-footnote-ref")
+            } else {
+                ["<a href=\"u\"", "<a href=\"/u\"", "<img src=\"/u\""]
+                    .iter()
+                    .any(|form| html.contains(form))
+            };
+            assert!(bound, "{} {:?}: {}", name, source, html);
+            let render = |document: &base_markdown::Document<&str>| {
+                let mut html = String::new();
+                document
+                    .render_html(&CompileOptions::default(), &mut html)
+                    .unwrap();
+                html
+            };
+            let mut document = base_markdown::Document::parse(source, options).unwrap();
+            assert_eq!(render(&document), html, "{name} {source:?}");
+            document.normalize();
+            let written = base_markdown::to_markdown(&document).unwrap();
+            assert_eq!(
+                to_html_with_options(&written, &options_html),
+                html,
+                "{name} {source:?}"
+            );
+            let mut reparsed = base_markdown::Document::parse(written.as_str(), options).unwrap();
+            reparsed.normalize();
+            assert_eq!(render(&reparsed), render(&document), "{name} {source:?}");
+            assert_eq!(base_markdown::to_markdown(&reparsed).unwrap(), written);
+        }
+    }
+}

@@ -89,6 +89,10 @@ pub struct AstBuilder {
     failed: bool,
     // The options that the document is valid under, which it records.
     options: crate::ParseOptions,
+    // The slots of the links and images given with their resolved targets, which the document
+    // stores as names where they read so (`Document::store_resolved`), collected as they are
+    // appended.
+    resolved: Vec<usize>,
 }
 
 impl AstBuilder {
@@ -210,6 +214,12 @@ impl AstBuilder {
         let id = NodeId::new(self.nodes.len());
         let parent = self.open.last().copied();
         let start = matches!(event.kind, EventKind::Start(_));
+        if matches!(
+            event.kind,
+            EventKind::Start(Tag::Link(Target::Resolved(_)) | Tag::Image(Target::Resolved(_)))
+        ) {
+            self.resolved.push(id.index());
+        }
         self.nodes.push(Node {
             kind: event.kind,
             span: event.span,
@@ -264,12 +274,19 @@ impl AstBuilder {
     /// # Errors
     /// Returns [`StreamError::Unbalanced`] if consumption failed or has not reached EOF, or [`StreamError::InvalidRange`] for invalid source-backed values.
     pub fn finish<S: AsRef<str>>(self, source: S) -> Result<Document<S>, StreamError> {
-        self.build(source, false)
+        self.build(source, true)
     }
 
-    // Finish a document from the stream of the built-in parser when `parsed` is set, whose values
-    // are trusted as its output.
-    fn build<S: AsRef<str>>(self, source: S, parsed: bool) -> Result<Document<S>, StreamError> {
+    // Finish a document, checking each node's span and values against the source when `check` is
+    // set: always for other producers, whose offsets can be anything, and whose events come
+    // before the source does, so that this is the first point at which they can be checked; and
+    // for the built-in parser in debug builds, which tests and fuzzing run, where a parser that
+    // gives an invalid one fails as any producer does. Its spans and values are valid by
+    // construction, so a release build trusts them as its output, and finishes the document
+    // without a walk over the arena it has just built (#212). It checks only that the source
+    // still has the length the parser read, the root's span: a source whose text changes
+    // between calls, which `Document` rules out, would leave spans that point past its end.
+    fn build<S: AsRef<str>>(self, source: S, check: bool) -> Result<Document<S>, StreamError> {
         if self.failed || !self.complete {
             return Err(StreamError::Unbalanced);
         }
@@ -279,37 +296,18 @@ impl AstBuilder {
             syntax: BTreeMap::new(),
             options: self.options,
         };
-        // Public producers can supply arbitrary offsets. Validate their contract once before
-        // exposing the document, node by node, as the events of the document would be. The
-        // values the built-in parser gives are valid by construction, so they are trusted as its
-        // output and checked against the source only in debug builds, which tests and fuzzing
-        // run, where a parser that gives an invalid one fails as any producer does (#212). Each
-        // build has only its own path, so neither leaves code the other never runs; the release
-        // one is linted and tested by the `release` job in CI.
-        let source = document.source.as_ref();
-        let options = &document.options;
-        let check_values = |node: &Node| node.kind.validate(Some(source), Some(options));
-        let mut resolved = Vec::new();
-        for (index, node) in document.nodes.iter().enumerate() {
-            if node.span.start > node.span.end || source.get(node.span.clone()).is_none() {
-                return Err(StreamError::InvalidRange);
+        if check {
+            let source = document.source.as_ref();
+            for node in &document.nodes {
+                if node.span.start > node.span.end || source.get(node.span.clone()).is_none() {
+                    return Err(StreamError::InvalidRange);
+                }
+                node.kind.validate(Some(source), Some(&document.options))?;
             }
-            #[cfg(debug_assertions)]
-            check_values(node)?;
-            #[cfg(not(debug_assertions))]
-            if !parsed {
-                check_values(node)?;
-            }
-            #[cfg(debug_assertions)]
-            let _ = parsed;
-            if matches!(
-                node.kind,
-                EventKind::Start(Tag::Link(Target::Resolved(_)) | Tag::Image(Target::Resolved(_)))
-            ) {
-                resolved.push(index);
-            }
+        } else if document.nodes[0].span.end != document.source.as_ref().len() {
+            return Err(StreamError::InvalidRange);
         }
-        document.store_resolved(&resolved);
+        document.store_resolved(&self.resolved);
         Ok(document)
     }
 
@@ -328,9 +326,10 @@ impl AstBuilder {
 /// [The contract](crate::contract) states what a document holds and what normalizing, writing and rendering it guarantee.
 ///
 /// The source `S` must give the same text from `as_ref` on every call: a document is parsed from
-/// the text of one call and resolves its values against the text of later ones, and a parsed
-/// document's values are trusted as the parser's output in release builds (#212), so a source
-/// that gives other text later leaves values that do not resolve to what was parsed.
+/// the text of one call and resolves its spans and values against the text of later ones, and a
+/// parsed document's spans and values are trusted as the parser's output in release builds
+/// (#212), so a source that gives other text later leaves spans and values that do not resolve
+/// to what was parsed. [`Document::parse`] refuses one whose text has another length by then.
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Document<S = String> {
@@ -345,16 +344,20 @@ impl<S: AsRef<str>> Document<S> {
     /// Parse an owned or borrowed UTF-8 buffer into an arena document, which records `options`
     /// as its [`Document::parse_options`].
     ///
-    /// The values the parser gives, as text and labels, are trusted as its own output, which is
-    /// valid by construction, and checked against the source only in debug builds, where a
-    /// parser that gave an invalid one returns the error [`AstBuilder::finish`] would; the
-    /// builder, deserialization and every edit check them in any build.
+    /// The spans and values the parser gives, as text and labels, are trusted as its own output,
+    /// which is valid by construction, and checked only in debug builds, where a parser that gave
+    /// a value invalid on its own would panic, and one that gave a span or value that the source
+    /// shows invalid returns the error [`AstBuilder::finish`] would; the builder, deserialization
+    /// and every edit check them in any build.
     ///
     /// # Errors
-    /// Returns stream validation errors; built-in Markdown parsing has no syntax errors.
+    /// Returns [`StreamError::InvalidRange`] where `source` gives text of another length on a
+    /// later call of `as_ref` than on the first, which the source's contract rules out
+    /// ([`Document`]); built-in Markdown parsing has no syntax errors.
     pub fn parse(source: S, options: &crate::ParseOptions) -> Result<Self, StreamError> {
         let events = crate::EventParser::new(source.as_ref(), options).names();
-        AstBuilder::parsed(options.clone(), events, cfg!(debug_assertions)).build(source, true)
+        AstBuilder::parsed(options.clone(), events, cfg!(debug_assertions))
+            .build(source, cfg!(debug_assertions))
     }
 
     /// The options the document is valid under, which it records: every node is one that a parse
@@ -416,7 +419,7 @@ impl<S: AsRef<str>> Document<S> {
         let events =
             crate::EventParser::from_blocks(text, options, blocks, definitions, raw).names();
         AstBuilder::parsed(options.clone(), events, cfg!(debug_assertions))
-            .build(source, true)
+            .build(source, cfg!(debug_assertions))
             .expect("the built-in Markdown producer yields a valid document")
     }
 
@@ -4385,14 +4388,15 @@ mod tests {
     use crate::stream::{EventKind, StreamError, Tag, Text};
     use crate::ParseOptions;
 
-    // The values of a document built from the parser's own events are trusted as its output in
-    // release builds and checked against the source in debug builds, where an invalid one, here
-    // a range of the source that holds NUL, which no event checked without the source, is the
-    // error it is from any other producer, which is checked in any build (#212).
+    // A document is finished checking its values against the source where `check` is set, as for
+    // other producers in any build and for the built-in parser in debug builds, where an invalid
+    // one, here a range of the source that holds NUL, which no event checked without the source,
+    // is an error, and trusting them where it is not, as a release build trusts the parser's
+    // (#212).
     #[test]
-    fn parsed_values_are_checked_in_debug_builds() {
+    fn values_are_checked_against_the_source_where_asked() {
         use crate::stream::{Event, TagKind};
-        let build = |parsed: bool| {
+        let build = |check: bool| {
             let events = alloc::vec![
                 EventKind::Start(Tag::Document {
                     line_ending: None,
@@ -4415,13 +4419,38 @@ mod tests {
             });
             let consumed = builder.consume(&mut events, usize::MAX);
             assert!(consumed.is_ok(), "{:?}", consumed);
-            builder.build("a\0", parsed).map(|_| ())
+            builder.build("a\0", check).map(|_| ())
         };
-        assert!(matches!(build(false), Err(StreamError::InvalidValue)));
-        #[cfg(debug_assertions)]
         assert!(matches!(build(true), Err(StreamError::InvalidValue)));
-        #[cfg(not(debug_assertions))]
-        assert!(build(true).is_ok());
+        assert!(build(false).is_ok());
+    }
+
+    // A source whose text has another length on a later call than on the first, which
+    // `Document` rules out, is refused with the error that its spans give: by `Document::parse`
+    // in either profile, by the check of every span in debug builds and by the root's in release
+    // builds, and by the root's alone where the parser's events are finished unchecked, as a
+    // release build finishes them, in either.
+    #[test]
+    fn a_source_whose_text_changes_length_is_refused() {
+        struct Shifting(core::cell::Cell<bool>);
+        impl AsRef<str> for Shifting {
+            fn as_ref(&self) -> &str {
+                if self.0.replace(true) {
+                    ""
+                } else {
+                    "[a](/u)\n"
+                }
+            }
+        }
+        let shifting = || Shifting(core::cell::Cell::new(false));
+        let options = ParseOptions::default();
+        let parsed = super::Document::parse(shifting(), &options);
+        assert!(matches!(parsed, Err(StreamError::InvalidRange)));
+        let source = shifting();
+        let events = crate::EventParser::new(source.as_ref(), &options).names();
+        let unchecked =
+            super::AstBuilder::parsed(options.clone(), events, false).build(source, false);
+        assert!(matches!(unchecked, Err(StreamError::InvalidRange)));
     }
 
     // The parser's events built unchecked, as a release build builds them, give the document
@@ -4433,7 +4462,7 @@ mod tests {
         let build = |check: bool| {
             let events = crate::EventParser::new(source, &options).names();
             let document = super::AstBuilder::parsed(options.clone(), events, check)
-                .build(source, true)
+                .build(source, check)
                 .unwrap();
             alloc::format!("{document:?}")
         };

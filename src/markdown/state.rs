@@ -879,6 +879,25 @@ impl<'a> State<'a> {
         }));
     }
 
+    /// The nearest of phrasing node `from` and the siblings after it, or before it where `back`,
+    /// that writes something. A link written on its own is judged by siblings outside the nodes
+    /// written, which `may_write_nothing` does not cover, so each is asked (`writes_nothing`).
+    pub(super) fn nearest_written<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        from: Option<NodeId>,
+        back: bool,
+    ) -> Option<NodeId> {
+        core::iter::successors(from, |&id| {
+            if back {
+                document.previous_sibling(id)
+            } else {
+                document.node(id).unwrap().next_sibling()
+            }
+        })
+        .find(|&id| !self.writes_nothing(document, id))
+    }
+
     /// Whether phrasing node `id` writes nothing, as the tree says without writing it: empty text,
     /// inline HTML without a value, and attention whose children all write nothing, as attention
     /// without children does, which a normalized tree has none of. A leaf is judged by its value;
@@ -887,7 +906,7 @@ impl<'a> State<'a> {
     /// nodes asked about. Attention nested deeper than the writer writes is taken to write
     /// something, as the writer refuses it.
     #[inline]
-    fn writes_nothing<S: AsRef<str>>(&self, document: &Document<S>, id: NodeId) -> bool {
+    pub(super) fn writes_nothing<S: AsRef<str>>(&self, document: &Document<S>, id: NodeId) -> bool {
         self.writes_nothing_at(document, id, 0)
     }
 
@@ -1821,6 +1840,7 @@ impl<'a> State<'a> {
                         next,
                         destination.resolve(document.source()).unwrap(),
                         value,
+                        self,
                     )
                 }) =>
             {
@@ -2373,6 +2393,7 @@ impl<'a> State<'a> {
                             next.unwrap(),
                             destination.resolve(document.source()).unwrap(),
                             &self.output[start..],
+                            self,
                         )
                     }) =>
             {

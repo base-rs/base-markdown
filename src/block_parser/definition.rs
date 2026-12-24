@@ -7,7 +7,7 @@ use crate::stream::Text;
 use crate::value_builder::{decode_string, ValueBuilder};
 use core::ops::Range;
 
-static LABEL_MARKERS: AsciiSet = AsciiSet::new(b"[]\\\r\n \t");
+static LABEL_MARKERS: AsciiSet = AsciiSet::new(b"[]\\\r\n \t\0");
 static DOUBLE_TITLE_MARKERS: AsciiSet = AsciiSet::new(b"\"\\\r\n");
 static SINGLE_TITLE_MARKERS: AsciiSet = AsciiSet::new(b"'\\\r\n");
 static PAREN_TITLE_MARKERS: AsciiSet = AsciiSet::new(b"()\\\r\n");
@@ -160,7 +160,7 @@ pub(super) fn scan(
     cursor.bump();
     let label_start = cursor.clone();
     let mut content = false;
-    // Counted as `InlineParser`'s `label` counts it, as cmark-gfm does.
+    // Counted as `InlineParser`'s `label` counts it, which says where cmark-gfm counts otherwise.
     let mut length = 0;
     loop {
         if length > crate::util::constant::LINK_LABEL_LENGTH_LIMIT {
@@ -185,6 +185,12 @@ pub(super) fn scan(
                     return None;
                 }
                 length += 1;
+            }
+            // Stored as U+FFFD, three bytes of the limit (`label_byte_length`).
+            0 => {
+                content = true;
+                cursor.bump();
+                length += crate::node_syntax::label_byte_length(0);
             }
             byte => {
                 content |= !matches!(byte, b' ' | b'\t');
