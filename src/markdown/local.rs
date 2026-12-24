@@ -296,6 +296,29 @@ mod tests {
         list
     }
 
+    // An item whose list ends in an empty item before an HTML block, of which the planner asks
+    // how the item joins its blocks.
+    fn item_of_empty_item(document: &mut Document<String>) -> NodeId {
+        let list = || {
+            EventKind::Start(Tag::List {
+                start: None,
+                tight: true,
+            })
+        };
+        let item = || {
+            EventKind::Start(Tag::Item {
+                checked: None,
+                spread: false,
+            })
+        };
+        let outer = add(document, document.root(), list());
+        let holder = add(document, outer, item());
+        let inner = add(document, holder, list());
+        add(document, inner, item());
+        add(document, holder, html("<div>"));
+        outer
+    }
+
     // The first paragraph, with attention added at the end of the arena.
     fn early_edited(document: &mut Document<String>) -> NodeId {
         let first = document.children(document.root()).next().unwrap();
@@ -320,12 +343,13 @@ mod tests {
     /// indexed apart from them, in at most twice as many.
     #[test]
     fn writing_a_late_block_keeps_room_linear_in_the_block() {
-        let shapes: [(&str, Shape); 7] = [
+        let shapes: [(&str, Shape); 8] = [
             ("parsed", parsed),
             ("paragraph", paragraph),
             ("loose list", loose_list),
             ("quote of HTML", quote_of_html),
             ("item of HTML", item_of_html),
+            ("item of an empty item", item_of_empty_item),
             ("early edited", early_edited),
             ("early moved", early_moved),
         ];

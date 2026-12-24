@@ -1259,7 +1259,9 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
 
 /// An item that holds many lists that end in an empty item, before an HTML block, is written in
 /// time linear in it: the planner asks of each list whether a blank line ends its empty item,
-/// which depends on how the item joins its blocks, and that is worked out once for the item.
+/// which depends on how the item joins its blocks, and that is worked out once for the item. In
+/// the first shape, a loose list's item that records no spread, every block is looked at to work
+/// it out; an item that records spread and one of a tight list, which look at few, are controls.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_many_lists_that_end_in_an_empty_item_is_linear() {
