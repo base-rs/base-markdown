@@ -1851,6 +1851,35 @@ fn unemphasizing_ranges_is_linear() {
             }
         })
     });
+    // A definition, a run of `separators` separators, which a built or edited tree can hold, and
+    // a paragraph, whose check looks back past at most one of them (#605).
+    let after_separators = |separators: usize| {
+        let mut document = parse("[a]: /u\n");
+        let root = document.root();
+        for _ in 0..separators {
+            let separator = EventKind::Separator {
+                value: Text::Literal("\n"),
+                conditional: false,
+            };
+            document.append_child(root, separator).unwrap();
+        }
+        let block = document
+            .append_child(root, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        document
+            .append_child(block, EventKind::Text(Text::Literal("x y")))
+            .unwrap();
+        let mut editor = document.edit(MarkdownOptions::default());
+        timed(|| {
+            for _ in 0..100 {
+                editor.emphasize(block, 0..1).unwrap();
+                editor.unemphasize(block, 0..1).unwrap();
+            }
+        })
+    };
+    assert_against_control("after separators", 1 << 10, after_separators, |_| {
+        after_separators(1)
+    });
 }
 
 /// A nest of `depth` block quotes, each holding a paragraph and the next, and the quotes,

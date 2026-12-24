@@ -1308,3 +1308,75 @@ fn the_check_writes_references_by_name_as_in_place() {
         }
     }
 }
+
+/// The definition before a block is its previous sibling, past at most one separator, as
+/// `normalize` leaves at most one between two blocks: past one, a block that would start an HTML
+/// block has a spelling on the line after the definition, which it continues; past two, in a tree
+/// that is not normalized, the definition counts as none, so it is refused, changing nothing.
+#[test]
+fn the_definition_before_a_block_is_past_at_most_one_separator() {
+    for separators in 0..3 {
+        let unbound = ParseOptions::default();
+        let source = String::from("[d]: /u\n*<div>* a\n");
+        let mut document = Document::parse(source, &unbound).unwrap();
+        let root = document.root();
+        let block = blocks(&document)[0];
+        for _ in 0..separators {
+            let separator = EventKind::Separator {
+                value: Text::Literal("\n"),
+                conditional: false,
+            };
+            let separator = document.append_child(root, separator).unwrap();
+            document.detach(separator).unwrap();
+            document.attach(root, separator, Some(block)).unwrap();
+        }
+        let before = snapshot(&document);
+        let mut editor = document.edit(MarkdownOptions::default());
+        let result = editor.unemphasize(block, 0..1);
+        drop(editor);
+        match separators {
+            0 | 1 => {
+                assert_eq!(result, Ok(()), "{}", separators);
+                let written = base_markdown::to_markdown(&document).unwrap();
+                assert_eq!(written, "[d]: /u\n    <div> a\n", "{}", separators);
+            }
+            _ => {
+                let rule = result.unwrap_err().message.rule_id;
+                assert_eq!(rule, "unwritable-node");
+                assert_eq!(snapshot(&document), before);
+            }
+        }
+    }
+}
+
+/// A block with no parent, detached or built and then detached, has no place, so it is checked
+/// alone: it has no definition before it, and its edit is done as for a block alone, or
+/// refused where alone it has no spelling.
+#[test]
+fn an_edit_of_a_detached_block_checks_it_alone() {
+    let unbound = ParseOptions::default();
+    for (source, expected) in [
+        ("[d]: /u\n*a* b\n", Ok(())),
+        ("[d]: /u\n*<div>* b\n", Err("unwritable-node")),
+    ] {
+        let mut document = Document::parse(String::from(source), &unbound).unwrap();
+        let block = blocks(&document)[0];
+        document.detach(block).unwrap();
+        let before = snapshot(&document);
+        let mut editor = document.edit(MarkdownOptions::default());
+        let result = editor.unemphasize(block, 0..1);
+        drop(editor);
+        assert_eq!(result.map_err(|refusal| refusal.message.rule_id), expected);
+        if expected.is_err() {
+            assert_eq!(snapshot(&document), before, "{:?}", source);
+        }
+    }
+    // Built with `append_child`, then detached.
+    let mut document = Document::parse(String::from("[d]: /u\n"), &unbound).unwrap();
+    let block = paragraph_of(&mut document);
+    text(&mut document, block, "a b");
+    document.detach(block).unwrap();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.emphasize(block, 0..1).unwrap();
+    editor.strong(block, 2..3).unwrap();
+}
