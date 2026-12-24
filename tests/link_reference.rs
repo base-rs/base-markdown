@@ -638,3 +638,79 @@ fn link_reference() -> Result<(), message::Message> {
 
     Ok(())
 }
+
+/// A label is at most 1,000 bytes as it is stored, which is how cmark-gfm counts it, having
+/// replaced each NUL with U+FFFD first: a NUL is three bytes of the limit. The parser counts a
+/// label so, as the checks of a document's values and the writer do, so a label of 334 NULs, 1,002
+/// bytes as stored, is too long for a definition, a full reference or a footnote, and one of 333 is
+/// read, under every preset, where the parser read the first as one and the document refused it,
+/// in debug builds a panic. Each shape reads as cmark-gfm reads it, and writes and reads back.
+#[test]
+fn a_label_counts_each_nul_as_the_replacement_character_it_is_stored_as() {
+    let presets = [
+        ("default", ParseOptions::default()),
+        ("gfm", ParseOptions::gfm()),
+        ("commonmark", ParseOptions::commonmark()),
+    ];
+    // A definition and a reference to it, as a shortcut, collapsed and full reference, where the
+    // reference is a link exactly where the label fits.
+    let shapes = [
+        "[{0}]\n\n[{0}]: /u\n",
+        "[{0}][]\n\n[{0}]: /u\n",
+        "[x][{0}]\n\n[{0}]: /u\n",
+    ];
+    for (name, options) in &presets {
+        for (label, fits) in [
+            ("\0".repeat(333), true),
+            ("\0".repeat(334), false),
+            ("a".repeat(997) + "\0", true),
+            ("a".repeat(998) + "\0", false),
+        ] {
+            for shape in shapes {
+                let source = shape.replace("{0}", &label);
+                let html = to_html_with_options(
+                    &source,
+                    &Options {
+                        parse: options.clone(),
+                        ..Options::default()
+                    },
+                );
+                assert_eq!(
+                    html.contains("<a href=\"/u\""),
+                    fits,
+                    "{name} {shape:?} {} bytes",
+                    label.len()
+                );
+                let mut document =
+                    base_markdown::Document::parse(source.as_str(), options).unwrap();
+                document.normalize();
+                let written = base_markdown::to_markdown(&document).unwrap();
+                let mut reparsed =
+                    base_markdown::Document::parse(written.as_str(), options).unwrap();
+                reparsed.normalize();
+                let render = |document: &base_markdown::Document<&str>| {
+                    let mut html = String::new();
+                    document
+                        .render_html(&CompileOptions::default(), &mut html)
+                        .unwrap();
+                    html
+                };
+                assert_eq!(render(&reparsed), render(&document), "{name} {shape:?}");
+                assert_eq!(base_markdown::to_markdown(&reparsed).unwrap(), written);
+            }
+        }
+        // Footnote calls and definitions, and a definition alone, parse whatever their size.
+        for count in [333, 334] {
+            let label = "\0".repeat(count);
+            for shape in [
+                "[^{0}]\n\n[^{0}]: n\n",
+                "[^{0}]: n\n",
+                "[{0}]: /u\n",
+                "[][e{0}]",
+            ] {
+                let source = shape.replace("{0}", &label);
+                base_markdown::Document::parse(source.as_str(), options).unwrap();
+            }
+        }
+    }
+}

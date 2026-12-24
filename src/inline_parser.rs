@@ -2068,12 +2068,13 @@ enum NoLabel {
 
 /// Whether the text `text` of a shortcut or collapsed reference, whose `]` ends it, is a label as
 /// `label` reads one: not blank, nor too long, and without unescaped brackets, as a footnote call
-/// in it can hold. Text no longer than the limit is never too long, as `label` counts no more than
-/// its bytes, so text without brackets needs only content.
+/// in it can hold. Text no longer than the limit and without NUL is never too long, as `label`
+/// counts no more than its bytes but for a NUL (`label_byte_length`), so such text without brackets
+/// needs only content.
 fn readable(bytes: &[u8], text: Range<usize>, end: usize) -> bool {
     let value = &bytes[text.clone()];
     if value.len() <= crate::util::constant::LINK_LABEL_LENGTH_LIMIT
-        && memchr::memchr2(b'[', b']', value).is_none()
+        && memchr::memchr3(b'[', b']', 0, value).is_none()
     {
         return value
             .iter()
@@ -2082,9 +2083,10 @@ fn readable(bytes: &[u8], text: Range<usize>, end: usize) -> bool {
     matches!(label(bytes, text.start - 1, end), Ok((after, _)) if after == text.end + 1)
 }
 
-/// A label is at most 1,000 bytes long, counted as cmark-gfm counts them: each line ending is one,
-/// and the spaces and tabs that start the line after it are none, as a paragraph's lines are read
-/// without them, so a tab is one, wherever it is.
+/// A label is at most 1,000 bytes long, counted as cmark-gfm counts them, as it is stored
+/// (`label_byte_length`): each line ending is one, and the spaces and tabs that start the line
+/// after it are none, as a paragraph's lines are read without them, so a tab is one, wherever it
+/// is, and a NUL is three.
 fn label(bytes: &[u8], start: usize, end: usize) -> Result<(usize, Range<usize>), NoLabel> {
     let begin = start + 1;
     let mut at = begin;
@@ -2118,7 +2120,7 @@ fn label(bytes: &[u8], start: usize, end: usize) -> Result<(usize, Range<usize>)
             b' ' | b'\t' => {}
             _ => content = true,
         }
-        length += 1;
+        length += crate::node_syntax::label_byte_length(bytes[at]);
         at += 1;
     }
     Err(NoLabel::Other)
@@ -2148,6 +2150,10 @@ mod tests {
             &(long.clone() + "a"),
             &(long.clone() + " "),
             &(lines.clone() + "b"),
+            &"\0".repeat(333),
+            &"\0".repeat(334),
+            &("a".repeat(997) + "\0"),
+            &("a".repeat(998) + "\0"),
         ] {
             let source = alloc::format!("[{text}]");
             let bytes = source.as_bytes();
@@ -2157,6 +2163,40 @@ mod tests {
                 matches!(label(bytes, 0, source.len()), Ok((after, _)) if after == source.len()),
                 "{:?}",
                 &source[text]
+            );
+        }
+    }
+
+    // The parser reads a label exactly where the label it stores fits (`label_fits`), which the
+    // writer and the checks of a document's values ask: they count it in one unit, its bytes as
+    // stored, so a NUL, stored as U+FFFD, is three, as cmark-gfm counts it, and a line ending one.
+    #[test]
+    fn a_label_is_read_where_its_stored_form_fits() {
+        let limit = crate::util::constant::LINK_LABEL_LENGTH_LIMIT;
+        for text in [
+            "\0".repeat(333),
+            "\0".repeat(334),
+            "a".repeat(997) + "\0",
+            "a".repeat(998) + "\0",
+            "\0".repeat(332) + "ab",
+            "\0".repeat(332) + "abc",
+            "\u{e9}".repeat(500),
+            "\u{e9}".repeat(500) + "a",
+            "a".repeat(limit),
+            "a".repeat(limit + 1),
+            "\0\n   ".repeat(250),
+            "\0\n   ".repeat(251),
+            "\0".repeat(300) + "\r\n" + &"a".repeat(99),
+            "\0".repeat(300) + "\r\n" + &"a".repeat(100),
+        ] {
+            let source = alloc::format!("[{text}]");
+            let read = matches!(label(source.as_bytes(), 0, source.len()), Ok((after, _)) if after == source.len());
+            let stored = text.replace('\0', "\u{FFFD}").replace("\r\n", "\n");
+            assert_eq!(
+                read,
+                crate::node_syntax::label_fits(&stored),
+                "{} bytes",
+                text.len()
             );
         }
     }

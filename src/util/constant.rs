@@ -171,8 +171,10 @@ pub const HTML_BLOCK_NAMES: [&str; 62] = [
 pub const HTML_RAW_NAMES: [&str; 4] = ["pre", "script", "style", "textarea"];
 
 /// To safeguard performance, labels are capped at a large number: `1000` bytes, as cmark-gfm caps
-/// them, where `CommonMark` says 999 characters. A line ending counts as one, and the spaces and
-/// tabs that start the line after it as none.
+/// them, where `CommonMark` says 999 characters. The bytes are those the label is stored as, which
+/// cmark-gfm reads it as: a NUL is the three of U+FFFD, which it is replaced with before anything
+/// is read (`CommonMark` §2.3), a line ending counts as one, and the spaces and tabs that start the
+/// line after it as none (`node_syntax::label_byte_length`, `node_syntax::label_length`).
 pub const LINK_LABEL_LENGTH_LIMIT: usize = 1000;
 
 /// The largest start an ordered list has: `CommonMark` reads at most 9 digits as a list marker's
