@@ -49,7 +49,7 @@ pub fn written_link<'a, S: AsRef<str>>(
     state: &State,
 ) -> WrittenLink<'a> {
     let literal = |www_start: bool| {
-        link_text(document, id).filter(|text| {
+        link_text(document, id, state).filter(|text| {
             state.parse.autolink_literal
                 && !has_title
                 && reads_back_bare(text, destination, www_start)
@@ -58,8 +58,8 @@ pub fn written_link<'a, S: AsRef<str>>(
         })
     };
     let bare = || {
-        if before_language(document, id) {
-            let before = before_link(document, id, destination);
+        if before_language(document, id, state) {
+            let before = before_link(document, id, destination, state);
             literal(before.www_start() && state.www_starts()).filter(|text| before.starts(text))
         } else {
             // A `:` and a backtick in the literal would read as a language and code after
@@ -71,7 +71,7 @@ pub fn written_link<'a, S: AsRef<str>>(
                         id,
                         state.options.line_wrapping == LineWrapping::Unwrap,
                         !is_email(destination, text),
-                        crate::markdown::escape::line_endings_encoded(&state.stack),
+                        state,
                     )
                     && !(is_email(destination, text) && underscores(text, Kind::Whitespace).0)
                     && !(state.parse.inline_code_info && text.contains(":`"))
@@ -138,14 +138,19 @@ pub fn ends_at_boundary<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> 
 /// one: every line ending where they are all written so (`encoded`), as in a table cell or an ATX
 /// heading, and one that ends a paragraph, heading or inline document, as a soft break at the end
 /// of an inline document, which normalizing keeps, or text that ends in one, which only an edit
-/// gives (#347).
+/// gives (#347). What writes nothing (`State::writes_nothing`) is passed over.
 fn boundary_after<S: AsRef<str>>(
     document: &Document<S>,
     id: NodeId,
     unwrap: bool,
     references: bool,
-    encoded: bool,
+    state: &State,
 ) -> bool {
+    let encoded = crate::markdown::escape::line_endings_encoded(&state.stack);
+    let written_after = |node: NodeId| {
+        let next = document.node(node).unwrap().next_sibling();
+        state.nearest_written(document, next, false)
+    };
     let node = document.node(id).expect("link exists");
     let kind = |sibling: NodeId| &document.node(sibling).unwrap().kind;
     // Whether the line ending that starts `sibling`, which it ends with when `last`, is written
@@ -154,7 +159,7 @@ fn boundary_after<S: AsRef<str>>(
         references
             && (encoded
                 || last
-                    && document.node(sibling).unwrap().next_sibling().is_none()
+                    && written_after(sibling).is_none()
                     && node.parent().is_some_and(|parent| {
                         matches!(
                             document.node(parent).unwrap().kind,
@@ -169,7 +174,7 @@ fn boundary_after<S: AsRef<str>>(
     } else {
         &[' ', '\t']
     };
-    let mut next = node.next_sibling();
+    let mut next = written_after(id);
     // Whether spaces or tabs come first. Normalized text is not followed by more text, so after
     // text of only spaces and tabs comes another kind of node, or the end; unwrapped, soft breaks
     // and such text can alternate, and text that is not normalized is split at escapes and
@@ -202,19 +207,19 @@ fn boundary_after<S: AsRef<str>>(
                 })
             }
         }
-        next = document.node(next.unwrap()).unwrap().next_sibling();
+        next = written_after(next.unwrap());
     }
 }
 
 /// Whether only the closing runs of emphasis, strong or strikethrough, at least one, come between
-/// link `id` and code with a language after it.
-fn before_language<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
+/// link `id` and code with a language after it, but for what writes nothing.
+fn before_language<S: AsRef<str>>(document: &Document<S>, id: NodeId, state: &State) -> bool {
     let kind = |node: NodeId| &document.node(node).unwrap().kind;
     let mut node = id;
     let mut closes = false;
     loop {
         let entry = document.node(node).expect("link exists");
-        if let Some(next) = entry.next_sibling() {
+        if let Some(next) = state.nearest_written(document, entry.next_sibling(), false) {
             return closes
                 && matches!(
                     kind(next),
@@ -321,35 +326,27 @@ impl Before<'_> {
 /// run; code, a backtick; inline HTML, `>`; a footnote call, `]`, or a link or image, `)`, `>` or
 /// `]`, all as `)`, which lets the fewest literals start, and no more than `]`, as no `www.`
 /// literal starts after either (#298); and a break, a line ending.
-/// Empty text, which a normalized tree has none of, writes nothing, so what is before it counts.
+/// What is before a node that writes nothing (`State::writes_nothing`) counts instead of it.
 fn before_link<'a, S: AsRef<str>>(
     document: &'a Document<S>,
     id: NodeId,
     destination: &str,
+    state: &State,
 ) -> Before<'a> {
-    // A link before a language is in attention, so it has a parent.
-    let parent = document.node(id).expect("link exists").parent().unwrap();
-    let text = |child: NodeId| match &document.node(child).unwrap().kind {
-        EventKind::Text(value) => Some(value.resolve(document.source()).unwrap()),
-        _ => None,
-    };
-    let Some(previous) = document
-        .children(parent)
-        .take_while(|&child| child != id)
-        .filter(|&child| text(child) != Some(""))
-        .last()
-    else {
+    // A link before a language is in attention, so it has a parent, and may have siblings.
+    let previous = state.nearest_written(document, document.previous_sibling(id), true);
+    let Some(previous) = previous else {
         return Before {
             last: '*',
             text: None,
         };
     };
     let last = match &document.node(previous).unwrap().kind {
-        EventKind::Text(_) => {
-            let text = text(previous).unwrap();
+        EventKind::Text(value) => {
+            let text = value.resolve(document.source()).unwrap();
             let last = text.chars().next_back().unwrap();
             // A CR is written as a reference.
-            let last = if last == '\r' || encodes_before(document, id, destination, text) {
+            let last = if last == '\r' || encodes_before(document, id, destination, text, state) {
                 ';'
             } else {
                 last
@@ -408,10 +405,11 @@ pub fn encodes_before<S: AsRef<str>>(
     id: NodeId,
     destination: &str,
     text: &str,
+    state: &State,
 ) -> bool {
     let last = text.chars().next_back().expect("the text is not empty");
-    before_language(document, id)
-        && link_text(document, id).is_some_and(|link| {
+    before_language(document, id, state)
+        && link_text(document, id, state).is_some_and(|link| {
             if destination.strip_prefix("mailto:") == Some(link) {
                 last == '@'
             } else {
@@ -420,9 +418,15 @@ pub fn encodes_before<S: AsRef<str>>(
         })
 }
 
-/// The text of a link whose only child is text.
-fn link_text<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Option<&str> {
-    let mut children = document.children(id);
+/// The text of a link whose only child that writes anything is text.
+fn link_text<'a, S: AsRef<str>>(
+    document: &'a Document<S>,
+    id: NodeId,
+    state: &State,
+) -> Option<&'a str> {
+    let mut children = document
+        .children(id)
+        .filter(|&child| !state.writes_nothing(document, child));
     let child = children.next()?;
     if children.next().is_some() {
         return None;
@@ -445,7 +449,7 @@ fn auto_link_text<'a, S: AsRef<str>>(
     if destination.is_empty() || has_title {
         return None;
     }
-    let text = link_text(document, id)?;
+    let text = link_text(document, id, state)?;
     // GFM splits table cells at `|` before parsing autolinks, so in a cell each `|` is written
     // escaped, and the parser takes the backslash out again, as cmark-gfm does; a `|` after an odd
     // number of backslashes cannot be written so, and keeps the resource form (#477).
