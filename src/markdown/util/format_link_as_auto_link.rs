@@ -418,15 +418,25 @@ pub fn encodes_before<S: AsRef<str>>(
         })
 }
 
-/// The text of a link whose only child that writes anything is text.
+/// The text of a link whose only child that writes anything is text. A link's children are
+/// written with it, so they are inside the nodes written, which `State::may_write_nothing` covers
+/// in any write, of a subtree or the whole document: where it is off, every child writes
+/// something, and none is asked.
 fn link_text<'a, S: AsRef<str>>(
     document: &'a Document<S>,
     id: NodeId,
     state: &State,
 ) -> Option<&'a str> {
+    // The flag is found only by `write`, which sets `serialization_root` too: a state made
+    // otherwise, as `Spreads` is, has not looked, and its flag, off, would skip children that write
+    // nothing. None reaches here today; this keeps one from doing so unseen.
+    debug_assert!(
+        state.serialization_root.is_some(),
+        "a link's text is judged only in a write, which finds `may_write_nothing`"
+    );
     let mut children = document
         .children(id)
-        .filter(|&child| !state.writes_nothing(document, child));
+        .filter(|&child| !state.may_write_nothing || !state.writes_nothing(document, child));
     let child = children.next()?;
     if children.next().is_some() {
         return None;
