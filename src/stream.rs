@@ -561,7 +561,9 @@ impl<'s> Target<'s> {
 /// closing bracket. An edited label may have a line after the first that looks like the start
 /// of a block, such as `# b`. `Document::normalize` indents it so it reads back as part of the
 /// label. A full reference's label is also at most 1,000 bytes, counting a line ending as one,
-/// but not the spaces and tabs after line endings, as cmark-gfm counts it; the parser reads a
+/// but not the spaces and tabs after line endings, as cmark-gfm counts it but for a lazy
+/// continuation line, whose leading spaces and tabs cmark-gfm counts and the parser does not, as
+/// a label does not record which of its lines were lazy; the parser reads a
 /// shortcut or collapsed one at any size. A label that is not is rejected with
 /// [`StreamError::InvalidValue`] wherever an event enters a document or renderer. A shortcut or
 /// collapsed reference takes its label from its text as written, so the serializer writes its text

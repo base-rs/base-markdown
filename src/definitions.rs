@@ -322,13 +322,14 @@ pub(crate) fn scratch_reference_key<'v>(value: &'v str, scratch: &'v mut String)
     }
 }
 
-// Whether `value` is its own reference key: ASCII without an uppercase letter, a tab or a line
-// ending, with no space at either end and no two spaces in a row.
+// Whether `value` is its own reference key: ASCII without an uppercase letter, a NUL, which a key
+// holds as the U+FFFD it is stored as, a tab or a line ending, with no space at either end and no
+// two spaces in a row.
 fn is_canonical_reference_key(value: &str) -> bool {
     let bytes = value.as_bytes();
     bytes
         .iter()
-        .all(|&byte| !matches!(byte, b'A'..=b'Z' | b'\t' | b'\n' | b'\r' | 0x80..=0xff))
+        .all(|&byte| !matches!(byte, 0 | b'A'..=b'Z' | b'\t' | b'\n' | b'\r' | 0x80..=0xff))
         && bytes.first() != Some(&b' ')
         && bytes.last() != Some(&b' ')
         && !bytes.windows(2).any(|pair| pair == b"  ")
@@ -362,7 +363,7 @@ mod tests {
         for byte in value.bytes() {
             if !byte.is_ascii()
                 || byte.is_ascii_uppercase()
-                || matches!(byte, b'\t' | b'\r' | b'\n')
+                || matches!(byte, 0 | b'\t' | b'\r' | b'\n')
                 || byte == b' ' && previous == b' '
             {
                 return false;
@@ -399,7 +400,7 @@ mod tests {
             }
         }
         let alphabet = [
-            'a', 'b', 'A', ' ', '\t', '\n', '\r', '\u{b}', 'é', '[', '@', 'z', '0',
+            'a', 'b', 'A', ' ', '\t', '\n', '\r', '\u{b}', 'é', '[', '@', 'z', '0', '\0',
         ];
         for label in random_labels(0x9e37_79b9_7f4a_7c15, &alphabet) {
             assert_eq!(
@@ -407,6 +408,26 @@ mod tests {
                 canonical_one_byte_at_a_time(&label),
                 "{label:?}"
             );
+        }
+    }
+
+    // A label keys alike as it is read from the source and as it is stored, with each NUL as
+    // U+FFFD and each line ending as LF, whichever form a definition, a reference or the writer
+    // holds, for references and footnotes alike, and `normalizes_to` agrees.
+    #[test]
+    fn a_label_keys_alike_from_the_source_and_as_stored() {
+        use crate::util::normalize_identifier::{normalize_identifier, normalizes_to};
+        let alphabet = ['a', 'B', ' ', '\t', '\n', '\r', '\0', '\u{FFFD}', 'é'];
+        for label in random_labels(0x6a09_e667_f3bc_c908, &alphabet)
+            .chain(["\0", "a\n\0", "\n\t\0", " \0 ", "\0\r\n\0", "A\0b"].map(String::from))
+        {
+            let mut stored = String::new();
+            crate::util::line_ending::push_normalized(&mut stored, &label);
+            assert_eq!(reference_key(&label), reference_key(&stored), "{label:?}");
+            let identifier = normalize_identifier(&stored);
+            assert_eq!(normalize_identifier(&label), identifier, "{label:?}");
+            assert!(normalizes_to(&label, &identifier), "{:?}", label);
+            assert!(!reference_key(&label).contains('\0'), "{:?}", label);
         }
     }
 
@@ -432,7 +453,7 @@ mod tests {
             }
         }
         let alphabet = [
-            'a', 'B', 'Z', ' ', '\t', '\n', 'é', 'É', 'ß', '[', '@', '0', 'K',
+            'a', 'B', 'Z', ' ', '\t', '\n', 'é', 'É', 'ß', '[', '@', '0', 'K', '\0',
         ];
         for label in random_labels(0x2545_f491_4f6c_dd1d, &alphabet) {
             check(&label);

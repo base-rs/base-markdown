@@ -3,9 +3,9 @@
 // Copyright, 2026, by Samuel Williams.
 
 // Run with `cargo hfuzz run markdown_honggfuzz` from `fuzz/` (see `readme.md`), which builds with
-// the debug assertions that check each parsed document's values against its source, as release
-// builds trust them as the parser's output. Parsing any string succeeds, so an error from it is
-// a crash.
+// the debug assertions that check each parsed document's spans and values against its source, as
+// release builds trust them as the parser's output. Parsing any string succeeds, so an error from
+// it is a crash.
 
 use honggfuzz::fuzz;
 
