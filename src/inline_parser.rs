@@ -2086,7 +2086,10 @@ fn readable(bytes: &[u8], text: Range<usize>, end: usize) -> bool {
 /// A label is at most 1,000 bytes long, counted as cmark-gfm counts them, as it is stored
 /// (`label_byte_length`): each line ending is one, and the spaces and tabs that start the line
 /// after it are none, as a paragraph's lines are read without them, so a tab is one, wherever it
-/// is, and a NUL is three.
+/// is, and a NUL is three. On a lazy continuation line, cmark-gfm counts those spaces and tabs, and
+/// here they are none all the same, as the stored label, which the count agrees with, cannot tell a
+/// lazy line from another
+/// ([`LINK_LABEL_LENGTH_LIMIT`](crate::util::constant::LINK_LABEL_LENGTH_LIMIT)).
 fn label(bytes: &[u8], start: usize, end: usize) -> Result<(usize, Range<usize>), NoLabel> {
     let begin = start + 1;
     let mut at = begin;

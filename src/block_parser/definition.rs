@@ -160,7 +160,7 @@ pub(super) fn scan(
     cursor.bump();
     let label_start = cursor.clone();
     let mut content = false;
-    // Counted as `InlineParser`'s `label` counts it, as cmark-gfm does.
+    // Counted as `InlineParser`'s `label` counts it, which says where cmark-gfm counts otherwise.
     let mut length = 0;
     loop {
         if length > crate::util::constant::LINK_LABEL_LENGTH_LIMIT {

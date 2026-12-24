@@ -90,9 +90,11 @@ impl NodeSyntax<'_> {
     }
 }
 
-/// The length of `label` as the parser counts a label's, as cmark-gfm does: its bytes as stored
-/// (`label_byte_length`), each line ending one, but for the spaces and tabs that start a line after
-/// the first, which are none.
+/// The length of `label` as the parser counts a label's, as cmark-gfm does but for a lazy
+/// continuation line, whose leading spaces and tabs cmark-gfm counts
+/// ([`LINK_LABEL_LENGTH_LIMIT`](crate::util::constant::LINK_LABEL_LENGTH_LIMIT) says why): its
+/// bytes as stored (`label_byte_length`), each line ending one, but for the spaces and tabs that
+/// start a line after the first, which are none.
 fn label_length(label: &str) -> usize {
     let bytes = label.as_bytes();
     let mut length = 0;
