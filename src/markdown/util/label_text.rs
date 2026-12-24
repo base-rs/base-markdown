@@ -455,7 +455,8 @@ enum Token {
 }
 
 /// The pieces of the children of `id`, in document order, or, with `unwrap`, of the text that
-/// `LineWrapping::Unwrap` writes them as.
+/// `LineWrapping::Unwrap` writes them as. What writes nothing, as inline HTML without a value and
+/// attention that holds nothing else, is no piece, so the text on either side of it is joined.
 fn tokens<S: AsRef<str>>(
     document: &Document<S>,
     id: NodeId,
@@ -472,8 +473,24 @@ fn tokens<S: AsRef<str>>(
             let Some(parent) = open.pop() else {
                 break;
             };
-            output.push(Token::End);
-            next = document.node(parent).unwrap().next_sibling();
+            let parent = document.node(parent).unwrap();
+            if matches!(
+                (&parent.kind, output.last()),
+                (
+                    EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete),
+                    Some(Token::Node(EventKind::Start(_)))
+                )
+            ) {
+                output.pop();
+                if let Some(Token::Text(before)) =
+                    output.pop_if(|token| matches!(token, Token::Text(_)))
+                {
+                    text = before;
+                }
+            } else {
+                output.push(Token::End);
+            }
+            next = parent.next_sibling();
             continue;
         };
         let kind = &document.node(node).unwrap().kind;
@@ -485,6 +502,13 @@ fn tokens<S: AsRef<str>>(
             ),
             EventKind::Text(value) => text.push_str(value.resolve(source).unwrap()),
             EventKind::SoftBreak(_) => text.push(if unwrap { ' ' } else { '\n' }),
+            // What `State::writes_nothing` leaves out of what is written, by the same rule, as is
+            // attention left without pieces, above. The two are one rule once the writer has one
+            // list of the children it writes (#574).
+            EventKind::Html {
+                value,
+                block: false,
+            } if value.resolve(source).unwrap().is_empty() => {}
             _ => {
                 flush(&mut text, output);
                 output.push(Token::Node(kind.clone().map_text(|value| {
