@@ -1861,11 +1861,11 @@ fn what_is_written_after_another_node_is_not_first_in_an_item() {
     );
 }
 
-/// A soft break that is all that is written after a checkbox is written as a reference, which
-/// reads back, whatever nodes that write nothing are beside it: a line ending would end the
-/// paragraph.
+/// Nothing is written for a soft break that is all a task item's paragraph holds but nodes that
+/// write nothing, as normalizing removes it: a line ending would leave a blank line before the list
+/// after it, which makes the list loose, and a reference would read back as text.
 #[test]
-fn a_break_alone_after_a_checkbox_is_written_as_a_reference() {
+fn a_break_alone_after_a_checkbox_is_not_written() {
     let empty = || EventKind::Text(Value::Literal(""));
     let soft = || EventKind::SoftBreak(Value::Literal("\n"));
     for kinds in [
@@ -1887,7 +1887,7 @@ fn a_break_alone_after_a_checkbox_is_written_as_a_reference() {
         }
         assert_eq!(
             base_markdown::to_markdown(&document).unwrap(),
-            "1. [x] &#xA;\n   - b\n",
+            "1. [x]\n   - b\n",
             "{kinds:?}"
         );
     }
