@@ -1257,6 +1257,26 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
     });
 }
 
+/// An item that holds many lists that end in an empty item, before an HTML block, is written in
+/// time linear in it: the planner asks of each list whether a blank line ends its empty item,
+/// which depends on how the item joins its blocks, and that is worked out once for the item.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_many_lists_that_end_in_an_empty_item_is_linear() {
+    for (prefix, unit, suffix) in [
+        ("- a\n  - b\n", "  *\n  -\n", "  <div>\n\n- c\n"),
+        ("- a\n\n  - b\n", "  *\n  -\n", "  <div>\n- c\n"),
+        ("- a\n  - b\n", "  *\n  -\n", "  <div>\n- c\n"),
+    ] {
+        assert_linear("normalize_markdown", 1 << 8, |count| {
+            let source = format!("{prefix}{}{suffix}", unit.repeat(count));
+            timed(|| {
+                black_box(normalize_markdown(&source).unwrap());
+            })
+        });
+    }
+}
+
 /// Whether a block ends in a blank line that an HTML block took last is looked for through the
 /// last blocks of the lists, items and footnote definitions in it, at each level of a nest of
 /// them, which the writer's nesting limit bounds, so a deep nest and a long list of such items
