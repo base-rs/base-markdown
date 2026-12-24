@@ -976,10 +976,8 @@ impl<'a> State<'a> {
         document: &Document<S>,
         id: NodeId,
     ) -> bool {
-        core::iter::successors(document.previous_sibling(id), |&before| {
-            document.previous_sibling(before)
-        })
-        .all(|before| self.writes_nothing(document, before))
+        self.nearest_written(document, document.previous_sibling(id), true)
+            .is_none()
     }
 
     /// Take back a list of `children`, to collect others into.
@@ -3080,12 +3078,16 @@ impl<'a> State<'a> {
             // A soft break is a line ending, which is LF whatever value a constructed one has.
             // First in a task item's paragraph, it follows the checkbox and its space, which the
             // parser reads as the line's trailing whitespace, so it is written as it is, unless
-            // unwrapping writes it as a space, as any other.
+            // unwrapping writes it as a space, as any other, or nothing is written after it, where
+            // the line ending would end the paragraph and be lost.
             EventKind::SoftBreak(_)
                 if self.options.line_wrapping != crate::markdown::LineWrapping::Unwrap
                     && node.parent().is_some_and(|parent| {
                         self.is_task_paragraph(document, parent)
                             && self.is_written_first(document, id)
+                            && self
+                                .nearest_written(document, node.next_sibling(), false)
+                                .is_some()
                     }) =>
             {
                 self.output.push('\n');

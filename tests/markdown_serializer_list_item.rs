@@ -1860,3 +1860,35 @@ fn what_is_written_after_another_node_is_not_first_in_an_item() {
         "- [ ]\n  &#xA;b\n"
     );
 }
+
+/// A soft break that is all that is written after a checkbox is written as a reference, which
+/// reads back, whatever nodes that write nothing are beside it: a line ending would end the
+/// paragraph.
+#[test]
+fn a_break_alone_after_a_checkbox_is_written_as_a_reference() {
+    let empty = || EventKind::Text(Value::Literal(""));
+    let soft = || EventKind::SoftBreak(Value::Literal("\n"));
+    for kinds in [
+        vec![soft()],
+        vec![empty(), soft()],
+        vec![soft(), empty()],
+        vec![empty(), soft(), EventKind::Start(Tag::Emphasis)],
+    ] {
+        let mut document =
+            Document::parse("1. [x] a\n   - b\n".to_owned(), &ParseOptions::default()).unwrap();
+        let first = document
+            .descendants(document.root())
+            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
+            .unwrap();
+        let paragraph = document.node(first).unwrap().parent().unwrap();
+        document.detach(first).unwrap();
+        for kind in &kinds {
+            document.append_child(paragraph, kind.clone()).unwrap();
+        }
+        assert_eq!(
+            base_markdown::to_markdown(&document).unwrap(),
+            "1. [x] &#xA;\n   - b\n",
+            "{kinds:?}"
+        );
+    }
+}
