@@ -1,0 +1,41 @@
+## uname
+Linux hana.oriontransfer.co.nz 7.2.14-arch1-1 #1 SMP PREEMPT_DYNAMIC Fri, 30 Oct 2026 14:32:40 +0000 x86_64 GNU/Linux
+## model
+model name	: Intel(R) Xeon(R) CPU E3-1240 v6 @ 3.70GHz
+microcode	: 0xf8
+## siblings
+0,4
+1,5
+2,6
+3,7
+## cpufreq
+intel_pstate
+powersave
+balance_performance
+800000
+4100000
+3700000
+active
+0
+1
+## smt isolated nohz_full
+on
+
+
+## os
+NAME="Arch Linux"
+PRETTY_NAME="Arch Linux"
+ID=arch
+BUILD_ID=rolling
+## memory
+MemTotal:       65653900 kB
+## glibc
+ldd (GNU libc) 2.44
+## perf
+perf version 7.3.1-1
+## ruby
+ruby 4.0.5 (2026-05-20 revision 64336ffd0e) +PRISM [x86_64-linux]
+## python
+Python 3.14.9
+## uptime
+ 04:46:09 up 50 days, 19:09,  7 users,  load average: 0.17, 0.50, 0.78

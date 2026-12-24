@@ -1,0 +1,17 @@
+[package]
+name = "driver"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+# The warm `Buffer` stage, which 0.7.0 does not have.
+buffer = []
+
+[dependencies]
+base-markdown = { path = "../../../../../.." }
+
+[profile.release]
+debug = 1
