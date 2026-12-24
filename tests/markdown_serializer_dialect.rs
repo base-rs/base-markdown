@@ -631,6 +631,97 @@ fn bullets_all_ruled_out() {
     ));
 }
 
+/// An empty first item leaves its marker last on the line of the markers before it, which no
+/// bullet may make a thematic break with them, whichever bullets the lists around it took: here
+/// the outer list's other bullet, to differ from the list before it, and the inner list's,
+/// because its preferred bullet is the rule's character and an item holds a rule. That other
+/// bullet was written, as `- - -`, which read back as a thematic break. In a block quote, only
+/// the markers after its `>` are on the line with it.
+#[test]
+fn bullets_of_empty_items_after_the_other_bullet() {
+    let star = MarkdownOptions {
+        bullet: '*',
+        bullet_other: '-',
+        rule: '*',
+        ..MarkdownOptions::default()
+    };
+    let dash = MarkdownOptions {
+        bullet: '-',
+        bullet_other: '*',
+        rule: '-',
+        ..MarkdownOptions::default()
+    };
+    for (source, options, written) in [
+        ("* a\n+ * -\n  * ---\n", &star, "* a\n\n- - *\n  - ***\n"),
+        ("- a\n+ - *\n  - ***\n", &dash, "- a\n\n* * -\n  * ---\n"),
+        (
+            "> * a\n> + * -\n>   * ---\n",
+            &star,
+            "> * a\n>\n> - - *\n>   - ***\n",
+        ),
+        (
+            "- > * a\n  > + * -\n  >   * ---\n",
+            &star,
+            "* > * a\n  >\n  > - - *\n  >   - ***\n",
+        ),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        document.normalize();
+        assert_eq!(
+            to_markdown_with_options(&document, options).unwrap(),
+            written
+        );
+        assert!(matches!(
+            round_trip(document, options, false),
+            Outcome::Pass
+        ));
+    }
+}
+
+/// A list in a block quote takes its bullet by the markers on its line after the quote's `>`,
+/// which is written after the quote's content, and not by those before it, which are outside the
+/// quote and join no thematic break in it: `- > - -` is written as it is, where the outer `-`
+/// had ruled out the inner one, as `- > - *`.
+#[test]
+fn bullets_in_a_quote_after_markers_outside_it() {
+    for source in ["- > - -\n", "- > > - -\n", "- - > - -\n", "- >\n  > - -\n"] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        document.normalize();
+        let written = to_markdown(&document).unwrap();
+        assert_eq!(written, source.replace(">\n  > ", "> "));
+        assert!(matches!(
+            round_trip(document, &MarkdownOptions::default(), false),
+            Outcome::Pass
+        ));
+    }
+}
+
+/// Every bullet is checked against the line, so that none is ruled out where it reads back: the
+/// first list's innermost here, under `rule: '-'` with fences off, takes `-` after `* *`, which
+/// was ruled out without looking at the line, leaving no bullet, as `*` would make that line a
+/// thematic break and `+` join the list after it.
+#[test]
+fn bullets_of_empty_items_are_checked_against_the_line() {
+    let options = MarkdownOptions {
+        bullet: '-',
+        bullet_other: '*',
+        rule: '-',
+        fences: false,
+        ..MarkdownOptions::default()
+    };
+    let source = "+ + +\n    -     **\n    - ***\n  + ___\n+     --\n";
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    document.normalize();
+    assert_eq!(
+        to_markdown_with_options(&document, &options).unwrap(),
+        "* * -\n    +     **\n    + ---\n  * ---\n*     --\n"
+    );
+    assert!(matches!(
+        round_trip(document, &options, false),
+        Outcome::Pass
+    ));
+}
+
 /// Whether writing `document` returns `unwritable-node`.
 fn unwritable(document: &Document<String>) -> bool {
     to_markdown(document).is_err_and(|error| error.rule_id == "unwritable-node")
