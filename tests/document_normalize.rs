@@ -6782,6 +6782,135 @@ fn runs_are_checked_after_random_moves_and_appends() {
     });
 }
 
+/// A link is written in the form it has without the nodes that write nothing in it and around it:
+/// bare or in angle brackets as its source, and bare before a language, where no other form has a
+/// spelling. A link written alone is judged by the siblings around it too, which are not among the
+/// nodes written.
+#[test]
+fn what_writes_nothing_changes_no_form_of_a_link() {
+    let is_link = |document: &Document<String>, id| {
+        matches!(
+            document.node(id).unwrap().kind,
+            EventKind::Start(Tag::Link(_))
+        )
+    };
+    let alone = |document: &Document<String>, id| {
+        base_markdown::to_markdown_node(&document.resolve(), id, &Default::default()).unwrap()
+    };
+    let html = || EventKind::Html {
+        value: Text::Literal(""),
+        block: false,
+    };
+    let silent = [
+        (EventKind::Text(Text::Literal("")), None),
+        (html(), None),
+        (EventKind::Start(Tag::Emphasis), None),
+        (EventKind::Start(Tag::Strong), Some(html())),
+    ];
+    for source in [
+        "see https://a.bc now\n",
+        "https://a.bc\nnext\n",
+        "<https://a.bc> x\n",
+        "*https://a.bc*rust:`v`\n",
+        "x *y www.a.bc*k:`c`\n",
+        "x ***a@b.cd***k:`c`\n",
+        "| https://a.bc |\n| --- |\n",
+    ] {
+        let parsed = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        assert_eq!(to_markdown(&parsed).unwrap(), source);
+        let link = parsed
+            .descendants(parsed.root())
+            .find(|&id| is_link(&parsed, id))
+            .unwrap();
+        let parents = parsed.descendants(parsed.root()).filter(|&id| {
+            matches!(
+                parsed.node(id).unwrap().kind,
+                EventKind::Start(
+                    Tag::Paragraph | Tag::TableCell | Tag::Emphasis | Tag::Strong | Tag::Link(_)
+                )
+            )
+        });
+        for parent in parents {
+            let places = parsed.children(parent).map(Some).chain([None]);
+            for before in places {
+                for (kind, child) in &silent {
+                    let mut document = parsed.clone();
+                    let node = document.append_child(parent, kind.clone()).unwrap();
+                    if let Some(child) = child {
+                        document.append_child(node, child.clone()).unwrap();
+                    }
+                    document.detach(node).unwrap();
+                    document.attach(parent, node, before).unwrap();
+                    let context = format!("{source:?}, {kind:?} in {parent:?} at {before:?}");
+                    assert_eq!(to_markdown(&document).unwrap(), source, "{context}");
+                    assert_eq!(alone(&document, link), alone(&parsed, link), "{context}");
+                }
+            }
+        }
+    }
+}
+
+/// What writes nothing after whitespace that follows a link does not hide that the whitespace ends
+/// the paragraph, where it is written as a reference, which a bare link would take.
+#[test]
+fn what_writes_nothing_after_whitespace_keeps_a_link_from_it() {
+    let html = || EventKind::Html {
+        value: Text::Literal(""),
+        block: false,
+    };
+    // The link's source, the text that replaces what follows it on its line, if any, and what the
+    // paragraph is then written as.
+    for (source, text, expected) in [
+        ("https://a.bc x", Some(" "), "<https://a.bc>&#x20;\n"),
+        ("https://a.bc\nx", None, "<https://a.bc>&#xA;\n"),
+    ] {
+        for silent in [false, true] {
+            let mut document =
+                Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+            let paragraph = document.children(document.root()).next().unwrap();
+            let last = document.children(paragraph).last().unwrap();
+            if let Some(text) = text {
+                document.set_text(last, text).unwrap();
+            } else {
+                document.detach(last).unwrap();
+            }
+            if silent {
+                document.append_child(paragraph, html()).unwrap();
+            }
+            assert_eq!(
+                to_markdown(&document).unwrap(),
+                expected,
+                "{source:?}, {silent}"
+            );
+        }
+    }
+}
+
+/// A link before a language is judged by what is written around it in time linear in the nodes
+/// between them that write nothing.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_a_link_among_what_writes_nothing_is_linear() {
+    assert_linear("to_markdown of a link among empty nodes", 64, |count| {
+        let source = "*x https://a.bc*rust:`v`\n";
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        let paragraph = document.children(document.root()).next().unwrap();
+        let emphasis = document.children(paragraph).next().unwrap();
+        let code = document.children(paragraph).last();
+        let link = document.children(emphasis).last();
+        for (parent, before) in [(emphasis, link), (emphasis, None), (paragraph, code)] {
+            for _ in 0..count {
+                let node = document
+                    .append_child(parent, EventKind::Start(Tag::Strong))
+                    .unwrap();
+                document.detach(node).unwrap();
+                document.attach(parent, node, before).unwrap();
+            }
+        }
+        timed(|| assert_eq!(to_markdown(&document).unwrap(), source))
+    });
+}
+
 /// Writing a long run of nodes that write nothing between two that do, and attention that holds
 /// only such a run, takes time linear in the run: each is found to write nothing once, and left
 /// out of the children written before anything peeks past it.
