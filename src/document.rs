@@ -1992,15 +1992,35 @@ fn empty_code(kind: &EventKind<'_>) -> bool {
 }
 
 // Whether a child of a container that does not hold phrasing is a block that Markdown cannot write: a list without items, not counting separators, which is written as nothing, or as a lone `-` where it is the only block of an item, and a table without a row, which is written as nothing; a table of rows without cells gets a cell in each (`shape_table`). An HTML block is one HTML construct ([`EventKind::Html`]), so it is never empty or blank.
+// No block this removes is or holds a definition or footnote definition, which `remove_subtree`
+// relies on, as it finds a tree's bindings after some of its removals (see its order argument),
+// and debug builds check it.
 fn unwritable_block(nodes: &[Node], node: &Node) -> bool {
-    match &node.kind {
+    let unwritable = match &node.kind {
         EventKind::Start(Tag::List { .. }) => {
             core::iter::successors(node.first_child, |id| nodes[id.index()].next_sibling)
                 .all(|id| matches!(nodes[id.index()].kind, EventKind::Separator { .. }))
         }
         EventKind::Start(Tag::Table { .. }) => table_rows(nodes, node).next().is_none(),
         _ => false,
-    }
+    };
+    #[cfg(debug_assertions)]
+    assert!(
+        !unwritable || !holds_binding(nodes, node),
+        "removing an unwritable block takes a binding"
+    );
+    unwritable
+}
+
+// Whether `node` is or holds a definition or footnote definition, a binding, which no rule of
+// `remove_subtree` may remove (`removed`, `unwritable_block`), as debug builds check.
+#[cfg(debug_assertions)]
+fn holds_binding(nodes: &[Node], node: &Node) -> bool {
+    matches!(
+        node.kind,
+        EventKind::Definition { .. } | EventKind::Start(Tag::FootnoteDefinition { .. })
+    ) || core::iter::successors(node.first_child, |id| nodes[id.index()].next_sibling)
+        .any(|id| holds_binding(nodes, &nodes[id.index()]))
 }
 
 // The rows of a table, through its heads and bodies, in order.
@@ -2098,6 +2118,9 @@ fn delete(kind: &EventKind<'_>) -> bool {
 }
 
 // Whether normalization removes a child, in a container that holds phrasing or not, without joining it into another: empty text, a separator, or HTML or code without a value, in phrasing, and attention without children.
+// None of these is or holds a definition or footnote definition, which `remove_subtree` relies
+// on, as it finds a tree's bindings after some of its removals (see its order argument), and debug
+// builds check it where they are removed (`remove_children`).
 fn removed(node: &Node, phrasing: bool) -> bool {
     empty_text(&node.kind)
         || (phrasing
@@ -2454,14 +2477,6 @@ fn last_child(nodes: &[Node], id: NodeId) -> Option<NodeId> {
         nodes[id.index()].next_sibling
     })
     .last()
-}
-
-// The first node of the subtree at `id` in post-order: its deepest first descendant.
-fn first_leaf(nodes: &[Node], mut id: NodeId) -> NodeId {
-    while let Some(child) = nodes[id.index()].first_child {
-        id = child;
-    }
-    id
 }
 
 // The span of two joined nodes. Constructed nodes have an empty span, which joining does not extend.
@@ -3266,8 +3281,7 @@ impl<S: AsRef<str>> Document<S> {
     // Normalize the tree under `root`, making each reference in it that its tree does not bind
     // text, unless it reads back as itself so (`unbinds`).
     fn normalize_tree(&mut self, root: NodeId, scratch: &mut Scratch) {
-        self.unbind_and_unwrap_links(root, &mut scratch.shortcuts);
-        self.remove_subtree(root, &mut scratch.blocks);
+        self.remove_subtree(root, &mut scratch.blocks, Some(&mut scratch.shortcuts));
         self.normalize_subtree(root, None, None, &mut scratch.trailing);
         // With unbound references, what normalizing removed can leave a link or footnote call
         // directly after an unbound shortcut, which then reads back as text (`unbinds`).
@@ -3471,36 +3485,126 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Remove the children that are dropped without joining from each child list, from the bottom up, so that attention whose children are all removed is removed in turn, and the blocks that Markdown cannot write from each child list that does not hold phrasing, each with one separator beside it, so that an item left empty is empty before the rules that look at items run. No later rule makes a list empty without removing it, or makes HTML blank, so nothing removed here is left to remove again. Each removed node has no children left, so it stays detached and normalized. `kept` is scratch storage for the children kept so far in a list.
-    fn remove_subtree(&mut self, root: NodeId, kept: &mut Vec<NodeId>) {
-        let mut id = first_leaf(&self.nodes, root);
-        loop {
-            if self.nodes[id.index()].first_child.is_some() {
-                let node = &self.nodes[id.index()];
-                let phrasing = inline_root(&self.nodes, node) || phrasing_container(&node.kind);
-                self.remove_children(id, phrasing);
-                if !phrasing {
-                    self.remove_empty_children(id, kept, |nodes, node, _| {
-                        unwritable_block(nodes, node)
-                    });
+    //
+    // Where `shortcuts` is given, the walk also unbinds and unwraps, from the top down: each
+    // reference and footnote call that no definition in the tree under `root` binds, other than
+    // `root` itself, becomes the text it reads back as (`unbind_node`), and each link inside
+    // another link that is not written as an autolink is unwrapped, so that its children take its
+    // place and are checked in turn; the shortcuts that stay are listed in `shortcuts`, for
+    // `unbind_shortcuts`. Both are done to a node's children when the walk first meets the node,
+    // before it goes down into them, and the removals once it is back, so that what either leaves,
+    // such as attention left empty, is removed. Each child of a node is unbound before the node's
+    // links are checked, so a link that an unbound reference held is no longer inside it. A node's
+    // removals change only its own subtree, which the walk has left and no step on its way down
+    // reads again, and never take a definition or footnote definition (`removed`,
+    // `unwritable_block`, which debug builds check), so each of those steps reads what it would
+    // if all of them came first, and the tree is the one that would give. Only the arena slots of
+    // new nodes can differ: unbinding adds the text after a reference's children, and shaping a
+    // table, which only an edit leaves unshaped, adds its parts, and each is numbered in the order
+    // the walk meets it. The tree's definitions are found at its first reference or footnote call,
+    // in one pass over its blocks.
+    fn remove_subtree(
+        &mut self,
+        root: NodeId,
+        kept: &mut Vec<NodeId>,
+        mut shortcuts: Option<&mut Vec<NodeId>>,
+    ) {
+        let unbound_references = self.options.unbound_references;
+        if let Some(shortcuts) = shortcuts.as_deref_mut() {
+            shortcuts.clear();
+        }
+        let mut lookup: Option<crate::bindings::Lookup<'static>> = None;
+        let mut scratch = crate::bindings::Scratch::default();
+        // The strikethrough, emphasis, strong, links and cells that enclose `id`.
+        let mut enclosing = Enclosing::default();
+        let mut id = root;
+        'walk: loop {
+            let mut inner = enclosing;
+            inner.enter(&self.nodes[id.index()].kind);
+            if let Some(shortcuts) = shortcuts.as_deref_mut() {
+                let mut linked: Option<NodeId> = None;
+                let mut child = self.nodes[id.index()].first_child;
+                while let Some(link) = child {
+                    let kind = &self.nodes[link.index()].kind;
+                    if names(kind) {
+                        let shortcut = unbound_references && shortcut_reference(kind);
+                        let cx = self.context();
+                        let unbound = unbinds(cx.nodes, link, cx.source, unbound_references)
+                            && lookup
+                                .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
+                                .unbound(cx, kind, &mut scratch);
+                        if unbound {
+                            // It becomes text, its children after it, which the loop meets next.
+                            self.unbind_node(link);
+                        } else if shortcut {
+                            shortcuts.push(link);
+                        }
+                    }
+                    child = self.nodes[link.index()].next_sibling;
+                    if inner.links == 0
+                        || !unwrapped(&self.syntax, self.source.as_ref(), &self.nodes, link, inner)
+                    {
+                        linked = Some(link);
+                        continue;
+                    }
+                    let nodes = &mut self.nodes;
+                    nodes[link.index()].parent = None;
+                    nodes[link.index()].next_sibling = None;
+                    // Link its children in its place, and continue from the first of them.
+                    let first = nodes[link.index()].first_child.take();
+                    let mut last = first;
+                    while let Some(node) = last {
+                        nodes[node.index()].parent = Some(id);
+                        last = nodes[node.index()].next_sibling;
+                        if last.is_none() {
+                            nodes[node.index()].next_sibling = child;
+                        }
+                    }
+                    if first.is_some() {
+                        child = first;
+                    }
+                    match linked {
+                        Some(linked) => nodes[linked.index()].next_sibling = child,
+                        None => nodes[id.index()].first_child = child,
+                    }
                 }
             }
-            let node = &self.nodes[id.index()];
-            if matches!(node.kind, EventKind::Start(Tag::Table { .. }))
-                && !unwritable_block(&self.nodes, node)
-                && !table_shaped(self.source(), &self.nodes, node)
-            {
-                self.shape_table(id, kept);
+            if let Some(child) = self.nodes[id.index()].first_child {
+                enclosing = inner;
+                id = child;
+                continue;
             }
-            if id == root {
-                return;
-            }
-            let node = &self.nodes[id.index()];
-            id = match node.next_sibling {
-                Some(next) => first_leaf(&self.nodes, next),
-                None => node
+            loop {
+                if self.nodes[id.index()].first_child.is_some() {
+                    let node = &self.nodes[id.index()];
+                    let phrasing = inline_root(&self.nodes, node) || phrasing_container(&node.kind);
+                    self.remove_children(id, phrasing);
+                    if !phrasing {
+                        self.remove_empty_children(id, kept, |nodes, node, _| {
+                            unwritable_block(nodes, node)
+                        });
+                    }
+                }
+                let node = &self.nodes[id.index()];
+                if matches!(node.kind, EventKind::Start(Tag::Table { .. }))
+                    && !unwritable_block(&self.nodes, node)
+                    && !table_shaped(self.source(), &self.nodes, node)
+                {
+                    self.shape_table(id, kept);
+                }
+                if id == root {
+                    break 'walk;
+                }
+                let node = &self.nodes[id.index()];
+                if let Some(next) = node.next_sibling {
+                    id = next;
+                    continue 'walk;
+                }
+                id = node
                     .parent
-                    .expect("a descendant has a parent before its subtree root"),
-            };
+                    .expect("a descendant has a parent before its subtree root");
+                enclosing.leave(&self.nodes[id.index()].kind);
+            }
         }
     }
 
@@ -3830,6 +3934,12 @@ impl<S: AsRef<str>> Document<S> {
                 linked = Some(id);
                 continue;
             }
+            // No removal takes a binding (`removed`).
+            #[cfg(debug_assertions)]
+            assert!(
+                !holds_binding(nodes, &nodes[id.index()]),
+                "removing a child takes a binding"
+            );
             match linked {
                 Some(linked) => nodes[linked.index()].next_sibling = current,
                 None => nodes[parent.index()].first_child = current,
@@ -3839,76 +3949,8 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // From the top down, make each reference and footnote call that no definition in the tree
-    // under `root` binds, other than `root` itself, the text it reads back as (`unbind_node`), and
-    // unwrap each link inside another link that is not written as an autolink, so that its
-    // children take its place and are checked in turn. Each child of a node is unbound before the
-    // node's links are checked, so a link that an unbound reference held is no longer inside it,
-    // and before anything else is normalized, so that what either leaves, such as text that joins
-    // its neighbours or attention left empty, is normalized too. The tree's definitions are found
-    // at its first reference or footnote call, in one pass over its blocks.
-    fn unbind_and_unwrap_links(&mut self, root: NodeId, shortcuts: &mut Vec<NodeId>) {
-        let unbound_references = self.options.unbound_references;
-        shortcuts.clear();
-        let mut lookup: Option<crate::bindings::Lookup<'static>> = None;
-        let mut scratch = crate::bindings::Scratch::default();
-        let mut enclosing = Enclosing::default();
-        let mut current = Some(root);
-        while let Some(id) = current {
-            let mut inner = enclosing;
-            inner.enter(&self.nodes[id.index()].kind);
-            let mut linked: Option<NodeId> = None;
-            let mut child = self.nodes[id.index()].first_child;
-            while let Some(link) = child {
-                let kind = &self.nodes[link.index()].kind;
-                if names(kind) {
-                    let shortcut = unbound_references && shortcut_reference(kind);
-                    let cx = self.context();
-                    let unbound = unbinds(cx.nodes, link, cx.source, unbound_references)
-                        && lookup
-                            .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
-                            .unbound(cx, kind, &mut scratch);
-                    if unbound {
-                        // It becomes text, its children after it, which the loop meets next.
-                        self.unbind_node(link);
-                    } else if shortcut {
-                        shortcuts.push(link);
-                    }
-                }
-                child = self.nodes[link.index()].next_sibling;
-                if inner.links == 0
-                    || !unwrapped(&self.syntax, self.source.as_ref(), &self.nodes, link, inner)
-                {
-                    linked = Some(link);
-                    continue;
-                }
-                let nodes = &mut self.nodes;
-                nodes[link.index()].parent = None;
-                nodes[link.index()].next_sibling = None;
-                // Link its children in its place, and continue from the first of them.
-                let first = nodes[link.index()].first_child.take();
-                let mut last = first;
-                while let Some(node) = last {
-                    nodes[node.index()].parent = Some(id);
-                    last = nodes[node.index()].next_sibling;
-                    if last.is_none() {
-                        nodes[node.index()].next_sibling = child;
-                    }
-                }
-                if first.is_some() {
-                    child = first;
-                }
-                match linked {
-                    Some(linked) => nodes[linked.index()].next_sibling = child,
-                    None => nodes[id.index()].first_child = child,
-                }
-            }
-            current = next_enclosed(&self.nodes, root, id, &mut enclosing);
-        }
-    }
-
     // Make text of each of `shortcuts`, those that the tree under `root` held when its names were
-    // unbound (`unbind_and_unwrap_links`), that is still in it and that no definition binds, where
+    // unbound (`remove_subtree`), that is still in it and that no definition binds, where
     // what normalizing removed has put a link or footnote call directly after it, so that it reads
     // back as text (`unbinds`), and return whether any was. Only these are checked, so this takes
     // time linear in them. `lookup` is the bindings of the tree under `root` where they are known.
@@ -4039,7 +4081,7 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Replace the reference or footnote call `id`, which has a parent, with the text it reads
-    // back as, as `unbind_and_unwrap_links` does.
+    // back as, as `remove_subtree` does.
     fn unbind_node(&mut self, id: NodeId) {
         let source = self.source.as_ref();
         let nodes = &mut self.nodes;
