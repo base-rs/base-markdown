@@ -7,7 +7,7 @@ use crate::stream::Text;
 use crate::value_builder::{decode_string, ValueBuilder};
 use core::ops::Range;
 
-static LABEL_MARKERS: AsciiSet = AsciiSet::new(b"[]\\\r\n \t");
+static LABEL_MARKERS: AsciiSet = AsciiSet::new(b"[]\\\r\n \t\0");
 static DOUBLE_TITLE_MARKERS: AsciiSet = AsciiSet::new(b"\"\\\r\n");
 static SINGLE_TITLE_MARKERS: AsciiSet = AsciiSet::new(b"'\\\r\n");
 static PAREN_TITLE_MARKERS: AsciiSet = AsciiSet::new(b"()\\\r\n");
@@ -185,6 +185,12 @@ pub(super) fn scan(
                     return None;
                 }
                 length += 1;
+            }
+            // Stored as U+FFFD, three bytes of the limit (`label_byte_length`).
+            0 => {
+                content = true;
+                cursor.bump();
+                length += crate::node_syntax::label_byte_length(0);
             }
             byte => {
                 content |= !matches!(byte, b' ' | b'\t');
