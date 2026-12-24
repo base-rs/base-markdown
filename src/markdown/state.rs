@@ -949,6 +949,20 @@ impl<'a> State<'a> {
         silent
     }
 
+    /// Whether no sibling before phrasing node `id` writes anything (`writes_nothing`). The walk
+    /// back stops at the nearest that does, so asking it of each child that writes something takes
+    /// time linear in the children.
+    pub(super) fn is_written_first<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeId,
+    ) -> bool {
+        core::iter::successors(document.previous_sibling(id), |&before| {
+            document.previous_sibling(before)
+        })
+        .all(|before| self.writes_nothing(document, before))
+    }
+
     /// Take back a list of `children`, to collect others into.
     fn done_with(&mut self, mut children: Vec<NodeId>) {
         children.clear();
@@ -3049,8 +3063,8 @@ impl<'a> State<'a> {
             EventKind::SoftBreak(_)
                 if self.options.line_wrapping != crate::markdown::LineWrapping::Unwrap
                     && node.parent().is_some_and(|parent| {
-                        document.node(parent).unwrap().first_child() == Some(id)
-                            && self.is_task_paragraph(document, parent)
+                        self.is_task_paragraph(document, parent)
+                            && self.is_written_first(document, id)
                     }) =>
             {
                 self.output.push('\n');

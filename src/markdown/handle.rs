@@ -1444,9 +1444,10 @@ impl State<'_> {
     }
 
     /// Whether `[text]` written for phrasing `node` before `after` reads as a task item's
-    /// checkbox: `node` starts the paragraph that starts the item being written, which has no
-    /// checkbox of its own written before it, and the parser reads `[text]` and the character after
-    /// it as one (`task_checked`), as it does `[x]` before whitespace or the end of the paragraph.
+    /// checkbox: `node` is written first in the paragraph that starts the item being written, which
+    /// has no checkbox of its own written before it, and the parser reads `[text]` and the character
+    /// after it as one (`task_checked`), as it does `[x]` before whitespace or the end of the
+    /// paragraph.
     fn checkbox_at<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -1463,10 +1464,11 @@ impl State<'_> {
                 matches!(
                     document.node(paragraph).unwrap().kind,
                     EventKind::Start(Tag::Paragraph)
-                ) && document.node(paragraph).unwrap().first_child() == Some(node)
+                )
             })
             // A checkbox holds one character, which saves writing out most labels to ask.
             && text.len() == 1
+            && self.is_written_first(document, node)
             && {
                 let next = &after[..after.chars().next().map_or(0, char::len_utf8)];
                 let written = alloc::format!("[{text}]{next}");

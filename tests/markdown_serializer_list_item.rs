@@ -6,7 +6,7 @@
 mod support;
 use base_markdown::markdown::{IndentOptions, Options};
 use base_markdown::{
-    stream::{EventKind, Tag, Text as Value},
+    stream::{EventKind, Reference, Tag, Target, Text as Value},
     Document, ParseOptions,
 };
 use pretty_assertions::assert_eq;
@@ -1723,5 +1723,140 @@ fn whether_a_chain_of_items_starts_with_a_blank_line_is_linear() {
                 let _ = base_markdown::to_markdown(&document);
             })
         },
+    );
+}
+
+/// A shortcut reference that starts an item, which would read as its checkbox, is written
+/// collapsed whatever nodes that write nothing are before it.
+#[test]
+fn what_writes_nothing_before_a_reference_leaves_it_no_checkbox() {
+    let html = || EventKind::Html {
+        value: Value::Literal(""),
+        block: false,
+    };
+    let silent = [
+        vec![],
+        vec![EventKind::Text(Value::Literal(""))],
+        vec![html()],
+        vec![EventKind::Start(Tag::Emphasis)],
+        vec![EventKind::Start(Tag::Strong), html()],
+    ];
+    let source = "- [x][] a\n\n[x]: /u\n";
+    for kinds in &silent {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        let link = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Link(_))
+                )
+            })
+            .unwrap();
+        let paragraph = document.node(link).unwrap().parent().unwrap();
+        let shortcut = EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+            kind: base_markdown::ReferenceKind::Shortcut,
+            label: Value::Literal("x"),
+        }))));
+        document.set_kind(link, shortcut).unwrap();
+        let mut parent = paragraph;
+        for (depth, kind) in kinds.iter().enumerate() {
+            let node = document.append_child(parent, kind.clone()).unwrap();
+            if depth == 0 {
+                document.detach(node).unwrap();
+                document.attach(paragraph, node, Some(link)).unwrap();
+            }
+            parent = node;
+        }
+        assert_eq!(
+            base_markdown::to_markdown(&document).unwrap(),
+            source,
+            "{kinds:?}"
+        );
+    }
+}
+
+/// A soft break first in a task item's paragraph is written as a line ending after the checkbox
+/// whatever nodes that write nothing are before it.
+#[test]
+fn what_writes_nothing_before_a_break_after_a_checkbox_leaves_it() {
+    let source = "- [ ] a\n  b\n";
+    for kind in [
+        None,
+        Some(EventKind::Text(Value::Literal(""))),
+        Some(EventKind::Html {
+            value: Value::Literal(""),
+            block: false,
+        }),
+        Some(EventKind::Start(Tag::Emphasis)),
+    ] {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        let first = document
+            .descendants(document.root())
+            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
+            .unwrap();
+        let paragraph = document.node(first).unwrap().parent().unwrap();
+        document.detach(first).unwrap();
+        if let Some(kind) = kind.clone() {
+            let next = document.children(paragraph).next();
+            let node = document.append_child(paragraph, kind).unwrap();
+            document.detach(node).unwrap();
+            document.attach(paragraph, node, next).unwrap();
+        }
+        assert_eq!(
+            base_markdown::to_markdown(&document).unwrap(),
+            "- [ ]\n  b\n",
+            "{kind:?}"
+        );
+    }
+}
+
+/// Only what is written first in an item is judged so: a reference after text, whatever writes
+/// nothing between them, is no checkbox and stays a shortcut, and a second soft break after a
+/// checkbox is written as a reference, as a line ending there would end the paragraph.
+#[test]
+fn what_is_written_after_another_node_is_not_first_in_an_item() {
+    let mut document = Document::parse(
+        "- a [x] b\n\n[x]: /u\n".to_owned(),
+        &ParseOptions::default(),
+    )
+    .unwrap();
+    let link = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Link(_))
+            )
+        })
+        .unwrap();
+    let paragraph = document.node(link).unwrap().parent().unwrap();
+    let empty = document
+        .append_child(paragraph, EventKind::Text(Value::Literal("")))
+        .unwrap();
+    document.detach(empty).unwrap();
+    document.attach(paragraph, empty, Some(link)).unwrap();
+    assert_eq!(
+        base_markdown::to_markdown(&document).unwrap(),
+        "- a [x] b\n\n[x]: /u\n"
+    );
+
+    let mut document =
+        Document::parse("- [ ] a\n  b\n".to_owned(), &ParseOptions::default()).unwrap();
+    let first = document
+        .descendants(document.root())
+        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
+        .unwrap();
+    let paragraph = document.node(first).unwrap().parent().unwrap();
+    let next = document.node(first).unwrap().next_sibling();
+    let soft = document
+        .append_child(paragraph, EventKind::SoftBreak(Value::Literal("\n")))
+        .unwrap();
+    document.detach(soft).unwrap();
+    document.attach(paragraph, soft, next).unwrap();
+    document.detach(first).unwrap();
+    assert_eq!(
+        base_markdown::to_markdown(&document).unwrap(),
+        "- [ ]\n  &#xA;b\n"
     );
 }
