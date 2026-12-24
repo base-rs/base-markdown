@@ -1,0 +1,16 @@
+--- a/src/main.rs	2026-12-24 14:59:18.187721867 +1300
++++ b/src/main.rs	2026-12-24 14:59:18.188162227 +1300
+@@ -91,13 +91,6 @@
+                 }
+             })
+         }
+-        // One `Buffer` for the process, kept across documents and iterations, as a caller converting many documents
+-        // keeps one: warm after its first conversion.
+-        "base-markdown-buffer" => {
+-            let options = harness_options(profile);
+-            let mut buffer = base_markdown::Buffer::new();
+-            Box::new(move |s, sink| sink(buffer.to_html(s, &options)))
+-        }
+         "markdown-rs" => {
+             let mut options = if profile.starts_with("gfm") {
+                 markdown::Options::gfm()
