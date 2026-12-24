@@ -1147,13 +1147,18 @@ impl State<'_> {
     /// The bullets that the unordered list after `list`, directly, can be written with, such
     /// that each list after it has one too, as a set of [`bit`]s, or `None` without one. The sets
     /// of a run of lists are worked out at its first list, last to first, and kept for the
-    /// others, so each list is looked at once.
+    /// others, so each list is looked at once. A list written alone (`to_markdown_node`) has none:
+    /// the lists after it are not written, so none can join it, as none before it can, and a
+    /// write reads nothing outside what it writes (`design/linear-time.md`, #594).
     fn next_bullets<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
         list: NodeId,
         rule: char,
     ) -> Option<u8> {
+        if self.serialization_root == Some(list) {
+            return None;
+        }
         let unordered = |id: NodeId| {
             matches!(
                 document.node(id).unwrap().kind,

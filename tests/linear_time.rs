@@ -792,6 +792,49 @@ fn writing_a_late_block_is_linear_in_the_block() {
     }
 }
 
+/// Writing each list or each item of a document alone takes time linear in what it writes, not
+/// in the lists or items beside it (#594): a list written alone chooses no bullet for the lists
+/// after it, which are not written, and an item written alone is not written spread to show its
+/// list loose, as its list is not written either. The shapes are a run of lists of `* a` and
+/// `- b`, each of which a write of the whole document keeps a bullet for the next, and a loose
+/// list of items that each end in a comment that no line closes, so that no join between them
+/// shows the list loose; the controls keep the lists apart with paragraphs and close the comments.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_each_list_or_item_alone_is_linear() {
+    let options = MarkdownOptions::default();
+    let each = |source: String, lists: bool| {
+        let mut document = parse(&source);
+        document.normalize();
+        let resolution = document.resolve();
+        let nodes: Vec<NodeId> = document
+            .descendants(document.root())
+            .filter(|&id| match document.node(id).unwrap().kind {
+                EventKind::Start(Tag::List { .. }) => lists,
+                EventKind::Start(Tag::Item { .. }) => !lists,
+                _ => false,
+            })
+            .collect();
+        timed(|| {
+            for &id in &nodes {
+                black_box(base_markdown::to_markdown_node(&resolution, id, &options).unwrap());
+            }
+        })
+    };
+    assert_against_control(
+        "lists",
+        1 << 9,
+        |count| each("* a\n- b\n".repeat(count), true),
+        |count| each("* a\n\np\n\n- b\n\np\n\n".repeat(count), true),
+    );
+    assert_against_control(
+        "items",
+        1 << 9,
+        |count| each("- # h\n  <!--\n".repeat(count) + "- x\n\n  y\n", false),
+        |count| each("- # h\n  <!-- -->\n".repeat(count) + "- x\n\n  y\n", false),
+    );
+}
+
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 // The queries of a node take time in the subtree they read, given a `Resolution`, which one

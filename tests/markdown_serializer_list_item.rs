@@ -769,6 +769,50 @@ fn writes_the_only_item_of_a_loose_list_spread() {
     );
 }
 
+/// An item written alone (`to_markdown_node`) is written without its list, so it is not written
+/// spread to show the list loose, as the whole document writes it, but as its own joins and the
+/// spread it records say, and reads back with that spread: here a list made loose by an edit, of
+/// one item of two blocks that records none, which it read the items of the list to find (#594).
+#[test]
+fn an_item_written_alone_is_not_spread_to_show_its_list_loose() {
+    let parse = ParseOptions::default();
+    let mut document = Document::parse(String::from("- a\n  # a\n"), &parse).unwrap();
+    let list = document.children(document.root()).next().unwrap();
+    document
+        .set_kind(
+            list,
+            EventKind::Start(Tag::List {
+                start: None,
+                tight: false,
+            }),
+        )
+        .unwrap();
+    let item = document.children(list).next().unwrap();
+    assert_eq!(
+        to_markdown_with_options(&document, &Options::default()).unwrap(),
+        "- a\n\n  # a\n"
+    );
+    let alone = support::fixture::to_markdown_node(&document, item, &Options::default()).unwrap();
+    assert_eq!(alone, "- a\n  # a\n");
+    let read = Document::parse(alone.as_str(), &parse).unwrap();
+    let read_item = read
+        .descendants(read.root())
+        .find(|&id| {
+            matches!(
+                read.node(id).unwrap().kind,
+                EventKind::Start(Tag::Item { .. })
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        read.node(read_item).unwrap().kind,
+        EventKind::Start(Tag::Item {
+            checked: None,
+            spread: false
+        })
+    );
+}
+
 /// A block of a tight item, before the block `next` builds after it and an item `q`.
 enum Before {
     Definition(&'static str),

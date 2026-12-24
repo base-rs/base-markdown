@@ -379,7 +379,8 @@ impl<'a> State<'a> {
     /// (`takes_blank_line`) cannot write, or between two blocks of an item. Where no join does,
     /// as for the only item of a loose list, the first item of two blocks or more is written
     /// spread (`spread_to_show_loose`): `1. <pre>\n2. >     a\n   >\n   b`, made loose by an edit,
-    /// is written with a blank line before `b`.
+    /// is written with a blank line before `b`. An item written alone is written without its list,
+    /// so it is not written spread to show the list loose: only its own joins can show it.
     ///
     /// `spread` is what `records_spread` gives for `item`.
     pub(super) fn spreads_item<S: AsRef<str>>(
@@ -402,7 +403,13 @@ impl<'a> State<'a> {
             return false;
         }
         let (shows, joined, _) = self.item_joins(document, item, spread);
-        shows || joined && self.spread_to_show_loose(document, list) == Some(item)
+        // An item written alone (`to_markdown_node`) is written without its list, whose
+        // looseness is the list's to show, so it is spread only where its own joins show it, and
+        // the write reads no other item of its list (`design/linear-time.md`, #594).
+        shows
+            || joined
+                && self.serialization_root != Some(item)
+                && self.spread_to_show_loose(document, list) == Some(item)
     }
 
     /// Whether item `item`, of a loose list, is written with a blank line between two of its
