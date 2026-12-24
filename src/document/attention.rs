@@ -591,7 +591,7 @@ impl<S: AsRef<str>> Document<S> {
             self.wrap(copy, &map, (&[range], false), kind, &lookup);
         }
         // Merge, as normalizing does.
-        self.remove_subtree(copy, &mut Vec::new());
+        self.remove_subtree(copy, &mut Vec::new(), None);
         let task = self.nodes[block.index()]
             .parent
             .and_then(|item| task_paragraph(&self.nodes, item))
