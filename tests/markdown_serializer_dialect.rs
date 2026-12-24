@@ -680,6 +680,47 @@ fn bullets_looking_ahead() {
     );
 }
 
+/// A list written alone (`to_markdown_node`) chooses its bullet as if no list came after it, as
+/// none is written: here the list after `+ a` can take only `+`, as its indented code makes `-`
+/// and `*` thematic breaks, so the whole document writes `* a` before it, and `+ a`, its preferred
+/// bullet, alone, which it read the lists after it to rule out before (#594).
+#[test]
+fn a_list_written_alone_keeps_no_bullet_for_the_lists_after_it() {
+    let options = MarkdownOptions {
+        bullet: '+',
+        fences: false,
+        ..MarkdownOptions::default()
+    };
+    let mut document =
+        Document::parse("* a\n+     - -\n+     * *\n", &ParseOptions::default()).unwrap();
+    document.normalize();
+    assert_eq!(
+        to_markdown_with_options(&document, &options).unwrap(),
+        "* a\n\n+     - -\n+     * *\n"
+    );
+    let lists: Vec<_> = document.children(document.root()).collect();
+    for (list, written) in lists
+        .iter()
+        .filter(|&&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::List { .. })
+            )
+        })
+        .zip(["+ a\n", "+     - -\n+     * *\n"])
+    {
+        let alone = support::fixture::to_markdown_node(&document, *list, &options).unwrap();
+        assert_eq!(alone, written);
+        let mut read = Document::parse(alone.as_str(), &ParseOptions::default()).unwrap();
+        read.normalize();
+        let blocks = read
+            .children(read.root())
+            .filter(|&id| !matches!(read.node(id).unwrap().kind, EventKind::Separator { .. }))
+            .count();
+        assert_eq!(blocks, 1, "{alone:?}");
+    }
+}
+
 /// A definition whose label starts with `^` is joined to the definition before it, indented so
 /// it starts no footnote definition, and otherwise has no spelling (#208).
 #[test]
