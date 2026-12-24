@@ -882,12 +882,18 @@ impl<'a> State<'a> {
     /// The nearest of phrasing node `from` and the siblings after it, or before it where `back`,
     /// that writes something. A link written on its own is judged by siblings outside the nodes
     /// written, which `may_write_nothing` does not cover, so each is asked (`writes_nothing`).
+    /// Writing the whole document, the flag covers them: it is found over every node of the
+    /// attached tree (`write`), every sibling of which is one, so where it is off, no sibling
+    /// writes nothing and `from` is the nearest, as for every parsed or normalized tree.
     pub(super) fn nearest_written<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         from: Option<NodeId>,
         back: bool,
     ) -> Option<NodeId> {
+        if !self.may_write_nothing && self.serialization_root == Some(document.root()) {
+            return from;
+        }
         core::iter::successors(from, |&id| {
             if back {
                 document.previous_sibling(id)
