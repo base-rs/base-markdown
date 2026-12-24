@@ -502,7 +502,13 @@ fn tokens<S: AsRef<str>>(
             ),
             EventKind::Text(value) => text.push_str(value.resolve(source).unwrap()),
             EventKind::SoftBreak(_) => text.push(if unwrap { ' ' } else { '\n' }),
-            EventKind::Html { value, .. } if value.resolve(source).unwrap().is_empty() => {}
+            // What `State::writes_nothing` leaves out of what is written, by the same rule, as is
+            // attention left without pieces, above. The two are one rule once the writer has one
+            // list of the children it writes (#574).
+            EventKind::Html {
+                value,
+                block: false,
+            } if value.resolve(source).unwrap().is_empty() => {}
             _ => {
                 flush(&mut text, output);
                 output.push(Token::Node(kind.clone().map_text(|value| {
