@@ -4,7 +4,7 @@
 //! A source-backed arena document and its incremental pull consumer.
 use crate::stream::{Event, EventKind, Resolved, StreamError, Target, Text};
 use crate::{
-    markdown::{angle_reads_back, heading_as_setext, needs_blank_line, Spreads},
+    markdown::{angle_reads_back, Spacing},
     stream::{Tag, TagKind},
     NodeSyntax, Resolution,
 };
@@ -2146,62 +2146,6 @@ fn empty_paragraph(nodes: &[Node], node: &Node, first: bool) -> bool {
             }))
 }
 
-// Whether `list` is loose with one item that holds fewer than two blocks, not counting separators or the empty paragraphs normalizing removes, nor a definition whose label would read as a footnote definition's under `options` after another definition, which is written as that one's continuation line, so with it as one block (#281). No blank line can be written between its items or between the blocks of its item, so it reads back tight.
-#[inline]
-fn reads_back_tight(
-    nodes: &[Node],
-    list: &Node,
-    source: &str,
-    options: &crate::ParseOptions,
-) -> bool {
-    matches!(list.kind, EventKind::Start(Tag::List { tight: false, .. }))
-        && lone_item_reads_back_tight(nodes, list, source, options)
-}
-
-// Whether `list`, loose, has one item that holds fewer than two blocks, as `reads_back_tight`
-// counts them.
-fn lone_item_reads_back_tight(
-    nodes: &[Node],
-    list: &Node,
-    source: &str,
-    options: &crate::ParseOptions,
-) -> bool {
-    let mut items = blocks(nodes, list.first_child);
-    let (Some(item), None) = (items.next(), items.next()) else {
-        return false;
-    };
-    holds_one_block(nodes, item, source, options, |_| true)
-}
-
-// Whether `item` holds fewer than two blocks that `held` holds, as `reads_back_tight` counts them.
-fn holds_one_block(
-    nodes: &[Node],
-    item: NodeId,
-    source: &str,
-    options: &crate::ParseOptions,
-    held: impl Fn(NodeId) -> bool,
-) -> bool {
-    let mut previous: Option<NodeId> = None;
-    blocks(nodes, nodes[item.index()].first_child)
-        .filter(|&id| held(id))
-        .filter(|&id| {
-            let continued = previous.is_some_and(|previous| {
-                matches!(nodes[previous.index()].kind, EventKind::Definition { .. })
-            }) && matches!(
-                &nodes[id.index()].kind,
-                EventKind::Definition { label, .. }
-                    if crate::block_parser::caret_definition_label(
-                        label.resolve(source).expect("document text is validated"),
-                        options,
-                    )
-            );
-            previous = Some(id);
-            !continued
-        })
-        .nth(1)
-        .is_none()
-}
-
 // The children from `first`, a first child, on, without separators or the empty paragraphs normalizing removes.
 fn blocks(nodes: &[Node], first: Option<NodeId>) -> impl Iterator<Item = NodeId> + '_ {
     let mut before = false;
@@ -2441,7 +2385,7 @@ fn tight_item_pair(nodes: &[Node], node: &Node, pair: impl Fn(NodeId, NodeId) ->
 }
 
 // Whether the item `item`, of a tight list, holds two blocks in a row, not counting separators, that can be written apart only with a blank line between them, which makes the list loose, as the serializer decides with `needs_blank_line`, other than two paragraphs, which normalizing joins instead. A heading counts as written setext only when it holds a soft or hard break: the serializer writes any other heading there ATX, whatever its options, and options that write one with a break ATX too, such as unwrapping, write the list loose once it is.
-fn loosens<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
+fn loosens<S: AsRef<str>>(document: &Document<S>, item: NodeId, spacing: &Spacing<'_>) -> bool {
     let nodes = &document.nodes;
     let paragraph = |id: NodeId| {
         matches!(
@@ -2450,10 +2394,7 @@ fn loosens<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
         )
     };
     tight_item_pair(nodes, &nodes[item.index()], |left, right| {
-        !(paragraph(left) && paragraph(right))
-            && needs_blank_line(document, left, right, |heading| {
-                heading_as_setext(document, heading, false)
-            })
+        !(paragraph(left) && paragraph(right)) && spacing.needs_blank_line(document, left, right)
     })
 }
 
@@ -2928,8 +2869,6 @@ fn normalize_label(
 struct Scratch {
     trailing: Trailing,
     blocks: Vec<NodeId>,
-    // The lists made tight on entering them, until they are left (`enter_block`).
-    lists: Vec<NodeId>,
     // The chains of the blocks left whose parents are not yet left (`settle_chains`).
     chains: Vec<Chain>,
     // The code blocks met, whose values wait for the end of the walk.
@@ -3235,7 +3174,7 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// Markdown cannot write whitespace at the edges of emphasis, strong or strikethrough, so it moves out: Unicode whitespace in text and soft breaks at either edge, and hard breaks at the end, move out through any attention nested at that edge to just before or after the outermost attention whose edge they are. Attention left empty is removed, and what moved out takes its place. A hard break at the start of attention stays, and links and images keep whitespace at their edges. The parser reads no break at the edges of a paragraph, heading or table cell, so soft breaks at either edge of its phrasing are removed, and so are hard breaks at the end of a paragraph or heading, including those that moved out of attention; a hard break at the start stays. An inline document, whose root holds phrasing, is written as a paragraph's content, so its phrasing is normalized as a paragraph's: the breaks at its edges are removed so, and inline code and HTML without a value in it (#347).
     ///
-    /// Children that meet where a node was removed, moved, unwrapped or merged are normalized in turn, so text, code or attention on either side is joined or merged too. A separator sits between blocks, where it is skipped when looking for an adjacent child. Then each item records the spread it is written with, which it reads back with (contract 3.1, rule 11): one that the writer spreads, as when a paragraph is followed by a list that cannot interrupt it, records spread, and one whose blocks cannot show the spread it records, in a tight list, with fewer than two blocks or after an HTML block that takes the blank line, records none. Once the rules here have run, each place in a container of blocks, before, between and after its blocks, gets the separators the parser puts there, whatever an edit left: none before the first block, but for at most one that only ends the output in a document that holds only frontmatter; between two blocks, a line ending, unless the first is a link reference definition, a footnote definition, an item or a paragraph in an item of a tight list, and then none, as the parser parts a list from a link reference definition after it too (#260); and none after the last block, but for at most one, where whether the parser puts one depends on the source: a line ending after a table that ends any other container, such as a block quote, an item or a footnote definition, which a blank line after it in the container gives, and at the end of the attached document, a line ending or one that only ends the output after a block whose last leaf, through block quotes, lists and items, is a paragraph, heading, table, rule, code block or HTML block, and one that only ends the output after any other, such as a link reference definition. The first separators already in a place stay, each taking the value and kind the parser gives there if it has another, as the renderer renders both, the others are removed, and a missing one between two blocks is added as a new line ending, so a root emptied of its children holds none and takes phrasing, so two separators that detaching a block between them leaves become one (#283), one appended at the end of an item or left at the start of the document goes (#216, #231), and blocks appended one after the other get the line ending the parser puts between them (#149), each changing the line endings that the HTML has between blocks as the written output reads back. A parsed document has these already. A paragraph with no children left, such as one of breaks alone, cannot be written, so it is removed with one separator beside it, the one after it if there is one, as the blocks around it render the same without it. Inline HTML without a value writes nothing, and inline code without one could be written only as a run of backticks, which is not code, so each is removed, before anything above, and what was on either side meets: text joins, attention merges, and attention or a paragraph it leaves empty is removed, so a link reference after it starts its paragraph and is escaped as such, `[r]\: /u` rather than `[r]: /u`, which reads back as a definition. An HTML block is never empty or blank, as its value is one block construct ([`EventKind::Html`]). A list without items, not counting separators, is written as nothing, or as a lone `-` where it is the only block of an item, so it is removed with one separator beside it, like an empty paragraph, and also before anything above, so the rules below see the items they leave empty: an item of `p` and a list whose only item holds a list without items is written `- p`, where `- p\n  -` read back as a heading. The parser produces none of these. A loose list whose only item is left with fewer than two blocks, not counting separators, nor a definition whose label would read as a footnote definition's after another definition, which is written as that one's continuation line (#281), cannot be written loose, as no blank line can be written between its items or its item's blocks, so it is made tight, which changes only how that item's paragraph renders; a lone item with two blocks or more is written with a blank line between them instead, and a list with other items is written with blank lines between them. An empty item cannot interrupt a paragraph, and a `-` alone under one is a setext underline, so in an item of a tight list, where no blank line can come between them, a list directly after a paragraph or a link reference definition, which is read from the front of a paragraph, not counting separators, cannot start with an empty item, one with no blocks once its empty paragraphs are removed: such a list's leading empty items are removed, as each next one becomes the first, so items of `p` and a list of an empty item and `a` are written `- p\n  - a`, where `- p\n  -` read back as a heading. Later empty items stay. A list left with no item is removed with one separator beside it, the one after it if there is one, and a list after it then follows the paragraph in turn. Only an ordered list that starts at 1 can interrupt a paragraph, so in an item of a tight list, an ordered list directly after a paragraph or link reference definition, not counting separators, that starts at another number, including one whose leading empty items were removed, is made to start at 1: `- p\n  3. a` reads back as text, so it is written `- p\n  1. a`. Its items and text stay; only its numbering changes. In an item of a tight list, two paragraphs in a row, not counting separators, cannot be written either, as the blank line between them would make the list loose, so once the rules above have run, each run of them is joined into its first paragraph, with a soft break between each, and the separators between them are removed: a tight list has no `<p>`, so this renders almost the same, and items of `a` and `b` are written `- a\n  b`. An empty task's paragraph, the item's first block, takes the children of the paragraph after it with no soft break, as nothing comes before them, so they follow the checkbox on its line and render as they did: a task of an empty paragraph and `a` is written `- [ ] a` (#448). Some blocks in a row in an item of a tight list can be written apart only with a blank line between them, which makes the list loose, and the serializer decides which with the same rule: two block quotes or two tables, which would otherwise read back as one; a link reference definition, a heading that only a setext heading can write, as it holds a soft or hard break, or an HTML block of kind 7, after a paragraph, which none of them can interrupt, and an HTML block of kind 7 after a link reference definition, for the same reason, and a paragraph, link reference definition or such a heading after a table, whose rows it would be read as, unless the parser ends the table after its last row, as it does once its rows lack more than 16,384 cells of its columns, which is how the parser gives one there; any block after an HTML block of kind 6 or 7, which ends only at a blank line, as it would take the block as more of its lines, so `- <div>\n  a` reads back as one HTML block; and a paragraph, table, link reference definition, such a heading or an HTML block of kind 7 after a list or footnote definition that ends in a paragraph or link reference definition, through the last blocks of any containers in it, which would otherwise continue it lazily, as the parser reads an HTML block of kind 7 there as more of the paragraph (#420). Such a list is made loose, with the paragraphs of all its items, and its paragraphs in a row are then left apart. Any other heading there is written as an ATX heading, which interrupts a paragraph and ends the containers around it, with a line ending in its text written as `&#xA;`, so it leaves the list tight, as a parsed heading there always does; the serializer's options are not known here, so a heading with a soft break makes the list loose even when unwrapping would write it as a space. A block after a list that does not end in a paragraph or definition, such as one whose last item is empty or a heading, is written on the next line, a table after a paragraph or link reference definition is written on the next line, its head row escaped where it would read as a delimiter row, and a block after a block quote that ends in a paragraph or link reference definition, through the last blocks of any containers in it, is written after a line of `>`, which is a blank line in a list or footnote definition that ends the quote but makes no list outside the quote loose, as in cmark (#421), so these stay in a tight list. A task item's checkbox is written before its first block other than separators, which the parser reads only as a paragraph, as the GFM spec does, with the spaces and tabs after it, which are the marker's syntax, not text of the paragraph: the parser keeps none of them, and the serializer writes one space, so a built text that starts with a space or tab after it is written encoded. A checkbox with nothing after it is an empty task, which the parser reads where the marker ends its paragraph, so when that paragraph is only breaks, the breaks are removed as above and the paragraph is kept, the only empty paragraph that is: an item of a checkbox alone, or of a checkbox and a hard break, is written `- [ ]`. Attention holding only whitespace and breaks has none left by then, as they move out of it. Anything else after the checkbox keeps it, whitespace text too, which the serializer encodes, so a checkbox and text ` ` is written `- [ ] &#x20;`, and only trailing breaks are removed. Once the rules above have run, a task item whose first block other than separators is not a paragraph, such as one that starts with a definition, stops being a task item. No value is rewritten but as follows, as each already has the form the parser stores, so no character of one changes ([`EventKind`]). The parser stores the last line of a closed fence with its line ending, so a code block value that is not empty and has no final line ending gets LF added: `a` becomes `a\n`. A fence the parser left unclosed runs to the end of its container, so where an edit puts a block or separator after one, as after `` ```\na ``, it is closed, as the writer writes it: the renderer ends an unclosed fence with a line ending in place of the separator a closed one has (#478). An empty value stays, as `` ```\n``` `` reads back as one. An HTML block of kinds 1–5 whose last line does not hold its end condition takes every line after it in its container, blank or not, until one does, so one that a block follows in its container, not counting separators, which only an edit gives, gets a line of its end condition added, before the rules for tight items run, a copy counting as such a block like any other (#467), so that it ends where it did: `<pre>` becomes `<pre>\n</pre>`, with the name of the tag that opens it, and a comment, processing instruction, declaration or CDATA section gets `-->`, `?>`, `>` or `]]>` (#191). So does an HTML block of kind 6 or 7 that ends in a block of kinds 1–5 that continues it under [`ParseOptions::html_block_blank_lines`](crate::ParseOptions::html_block_blank_lines) and that its last line does not close, with the end condition of that block. The last node of the document, attached, keeps a value without a final line ending, as the parser stores one for an unclosed fence or indented code that ends the source without a line ending, such as `` ```\na ``, so normalizing a parsed document leaves it as it is. A label of a link, image, definition or footnote call is written as it is, so it is given the shape that reads back wherever it is written with the default parse options: a line of it after the first that would start a block there, such as `# b`, `> b`, a fence, a list item or an HTML block, which an edit can put in the label, or whose leading tabs would start one at some columns and not at others, or that could be a table's delimiter row under whatever line is written before it, has its leading whitespace written as four spaces, which starts none. An ATX heading or table cell cannot hold a line ending, so in a label there each run of whitespace that holds one becomes one space. A link or image whose label is longer than a full reference's can be, 1,000 bytes as the parser counts them, cannot be written as a reference, so it becomes a resource, with the destination and title of the definition it is bound to, which renders the same: only a shortcut or collapsed reference's can be, as a label is no longer on one line. Other lines are left as they are, so a parsed label changes only where one of these holds, such as a line `|-|` under a head of another number of cells, which a head of the right number, written before the label, would make a table. Nothing else changes: text keeps its value, as whitespace that moves out of attention is split off whole and keeps its characters, and the serializer encodes whitespace at the edges of a block, which the parser would otherwise trim. Detached subtrees are normalized too, though the root of a detached subtree is never removed or unwrapped, and a detached root that is attention keeps whitespace at its own edges.
+    /// Children that meet where a node was removed, moved, unwrapped or merged are normalized in turn, so text, code or attention on either side is joined or merged too. A separator sits between blocks, where it is skipped when looking for an adjacent child. Then each list and item records the spacing it reads back with (contract 3.1, rule 11): the writer puts a blank line where they ask for one and one can go, and where two blocks need one, so a list made loose that no blank line shows loose, as one whose only item holds one block, is made tight, and an item records spread exactly where a blank line comes between two of its blocks. Once the rules here have run, each place in a container of blocks, before, between and after its blocks, gets the separators the parser puts there, whatever an edit left: none before the first block, but for at most one that only ends the output in a document that holds only frontmatter; between two blocks, a line ending, unless the first is a link reference definition, a footnote definition, an item or a paragraph in an item of a tight list, and then none, as the parser parts a list from a link reference definition after it too (#260); and none after the last block, but for at most one, where whether the parser puts one depends on the source: a line ending after a table that ends any other container, such as a block quote, an item or a footnote definition, which a blank line after it in the container gives, and at the end of the attached document, a line ending or one that only ends the output after a block whose last leaf, through block quotes, lists and items, is a paragraph, heading, table, rule, code block or HTML block, and one that only ends the output after any other, such as a link reference definition. The first separators already in a place stay, each taking the value and kind the parser gives there if it has another, as the renderer renders both, the others are removed, and a missing one between two blocks is added as a new line ending, so a root emptied of its children holds none and takes phrasing, so two separators that detaching a block between them leaves become one (#283), one appended at the end of an item or left at the start of the document goes (#216, #231), and blocks appended one after the other get the line ending the parser puts between them (#149), each changing the line endings that the HTML has between blocks as the written output reads back. A parsed document has these already. A paragraph with no children left, such as one of breaks alone, cannot be written, so it is removed with one separator beside it, the one after it if there is one, as the blocks around it render the same without it. Inline HTML without a value writes nothing, and inline code without one could be written only as a run of backticks, which is not code, so each is removed, before anything above, and what was on either side meets: text joins, attention merges, and attention or a paragraph it leaves empty is removed, so a link reference after it starts its paragraph and is escaped as such, `[r]\: /u` rather than `[r]: /u`, which reads back as a definition. An HTML block is never empty or blank, as its value is one block construct ([`EventKind::Html`]). A list without items, not counting separators, is written as nothing, or as a lone `-` where it is the only block of an item, so it is removed with one separator beside it, like an empty paragraph, and also before anything above, so the rules below see the items they leave empty: an item of `p` and a list whose only item holds a list without items is written `- p`, where `- p\n  -` read back as a heading. The parser produces none of these. An empty item cannot interrupt a paragraph, and a `-` alone under one is a setext underline, so in an item of a tight list, where no blank line can come between them, a list directly after a paragraph or a link reference definition, which is read from the front of a paragraph, not counting separators, cannot start with an empty item, one with no blocks once its empty paragraphs are removed: such a list's leading empty items are removed, as each next one becomes the first, so items of `p` and a list of an empty item and `a` are written `- p\n  - a`, where `- p\n  -` read back as a heading. Later empty items stay. A list left with no item is removed with one separator beside it, the one after it if there is one, and a list after it then follows the paragraph in turn. Only an ordered list that starts at 1 can interrupt a paragraph, so in an item of a tight list, an ordered list directly after a paragraph or link reference definition, not counting separators, that starts at another number, including one whose leading empty items were removed, is made to start at 1: `- p\n  3. a` reads back as text, so it is written `- p\n  1. a`. Its items and text stay; only its numbering changes. In an item of a tight list, two paragraphs in a row, not counting separators, cannot be written either, as the blank line between them would make the list loose, so once the rules above have run, each run of them is joined into its first paragraph, with a soft break between each, and the separators between them are removed: a tight list has no `<p>`, so this renders almost the same, and items of `a` and `b` are written `- a\n  b`. An empty task's paragraph, the item's first block, takes the children of the paragraph after it with no soft break, as nothing comes before them, so they follow the checkbox on its line and render as they did: a task of an empty paragraph and `a` is written `- [ ] a` (#448). Some blocks in a row in an item of a tight list can be written apart only with a blank line between them, which makes the list loose, and the serializer decides which with the same rule: two block quotes or two tables, which would otherwise read back as one; a link reference definition, a heading that only a setext heading can write, as it holds a soft or hard break, or an HTML block of kind 7, after a paragraph, which none of them can interrupt, and an HTML block of kind 7 after a link reference definition, for the same reason, and a paragraph, link reference definition or such a heading after a table, whose rows it would be read as, unless the parser ends the table after its last row, as it does once its rows lack more than 16,384 cells of its columns, which is how the parser gives one there; any block after an HTML block of kind 6 or 7, which ends only at a blank line, as it would take the block as more of its lines, so `- <div>\n  a` reads back as one HTML block; and a paragraph, table, link reference definition, such a heading or an HTML block of kind 7 after a list or footnote definition that ends in a paragraph or link reference definition, through the last blocks of any containers in it, which would otherwise continue it lazily, as the parser reads an HTML block of kind 7 there as more of the paragraph (#420). Such a list is made loose, with the paragraphs of all its items, and its paragraphs in a row are then left apart. Any other heading there is written as an ATX heading, which interrupts a paragraph and ends the containers around it, with a line ending in its text written as `&#xA;`, so it leaves the list tight, as a parsed heading there always does; the serializer's options are not known here, so a heading with a soft break makes the list loose even when unwrapping would write it as a space. A block after a list that does not end in a paragraph or definition, such as one whose last item is empty or a heading, is written on the next line, a table after a paragraph or link reference definition is written on the next line, its head row escaped where it would read as a delimiter row, and a block after a block quote that ends in a paragraph or link reference definition, through the last blocks of any containers in it, is written after a line of `>`, which is a blank line in a list or footnote definition that ends the quote but makes no list outside the quote loose, as in cmark (#421), so these stay in a tight list. A task item's checkbox is written before its first block other than separators, which the parser reads only as a paragraph, as the GFM spec does, with the spaces and tabs after it, which are the marker's syntax, not text of the paragraph: the parser keeps none of them, and the serializer writes one space, so a built text that starts with a space or tab after it is written encoded. A checkbox with nothing after it is an empty task, which the parser reads where the marker ends its paragraph, so when that paragraph is only breaks, the breaks are removed as above and the paragraph is kept, the only empty paragraph that is: an item of a checkbox alone, or of a checkbox and a hard break, is written `- [ ]`. Attention holding only whitespace and breaks has none left by then, as they move out of it. Anything else after the checkbox keeps it, whitespace text too, which the serializer encodes, so a checkbox and text ` ` is written `- [ ] &#x20;`, and only trailing breaks are removed. Once the rules above have run, a task item whose first block other than separators is not a paragraph, such as one that starts with a definition, stops being a task item. No value is rewritten but as follows, as each already has the form the parser stores, so no character of one changes ([`EventKind`]). The parser stores the last line of a closed fence with its line ending, so a code block value that is not empty and has no final line ending gets LF added: `a` becomes `a\n`. A fence the parser left unclosed runs to the end of its container, so where an edit puts a block or separator after one, as after `` ```\na ``, it is closed, as the writer writes it: the renderer ends an unclosed fence with a line ending in place of the separator a closed one has (#478). An empty value stays, as `` ```\n``` `` reads back as one. An HTML block of kinds 1–5 whose last line does not hold its end condition takes every line after it in its container, blank or not, until one does, so one that a block follows in its container, not counting separators, which only an edit gives, gets a line of its end condition added, before the rules for tight items run, a copy counting as such a block like any other (#467), so that it ends where it did: `<pre>` becomes `<pre>\n</pre>`, with the name of the tag that opens it, and a comment, processing instruction, declaration or CDATA section gets `-->`, `?>`, `>` or `]]>` (#191). So does an HTML block of kind 6 or 7 that ends in a block of kinds 1–5 that continues it under [`ParseOptions::html_block_blank_lines`](crate::ParseOptions::html_block_blank_lines) and that its last line does not close, with the end condition of that block. The last node of the document, attached, keeps a value without a final line ending, as the parser stores one for an unclosed fence or indented code that ends the source without a line ending, such as `` ```\na ``, so normalizing a parsed document leaves it as it is. A label of a link, image, definition or footnote call is written as it is, so it is given the shape that reads back wherever it is written with the default parse options: a line of it after the first that would start a block there, such as `# b`, `> b`, a fence, a list item or an HTML block, which an edit can put in the label, or whose leading tabs would start one at some columns and not at others, or that could be a table's delimiter row under whatever line is written before it, has its leading whitespace written as four spaces, which starts none. An ATX heading or table cell cannot hold a line ending, so in a label there each run of whitespace that holds one becomes one space. A link or image whose label is longer than a full reference's can be, 1,000 bytes as the parser counts them, cannot be written as a reference, so it becomes a resource, with the destination and title of the definition it is bound to, which renders the same: only a shortcut or collapsed reference's can be, as a label is no longer on one line. Other lines are left as they are, so a parsed label changes only where one of these holds, such as a line `|-|` under a head of another number of cells, which a head of the right number, written before the label, would make a table. Nothing else changes: text keeps its value, as whitespace that moves out of attention is split off whole and keeps its characters, and the serializer encodes whitespace at the edges of a block, which the parser would otherwise trim. Detached subtrees are normalized too, though the root of a detached subtree is never removed or unwrapped, and a detached root that is attention keeps whitespace at its own edges.
     ///
     /// A reference is a name, and leads where the first definition of its label in document order does, so being normalized is a property of the whole document, not of each node: removing or relabelling a definition anywhere can leave references elsewhere unbound. A reference that no link reference definition in its tree binds, the document for an attached node and its own detached subtree for a detached one, reads back as text, so before anything above it becomes that text: the reference keeps its ID, as text of its opening bracket, `[`, or `![` for an image, followed by its children and then new text of `]`, `][]` or `][` with its label and `]` after, for a shortcut, collapsed or full reference, with the label's character escapes and references decoded and each run of whitespace in it that holds a line ending written as one space, as the text around it is then normalized with it. A footnote call that no footnote definition in its tree binds becomes text of `[^`, its label, or its identifier without one, decoded the same way, and `]`, with its ID. The root of a detached subtree stays, like any other node there. So `[b][x]` without a definition of `x` becomes text `[b][x]`, which the serializer writes `\[b]\[x]`. Under [`ParseOptions::unbound_references`](crate::ParseOptions::unbound_references), which the default options turn on, a reference or call that reads back as itself unbound stays, and is written as a bound one is: a reference whose label, once normalized, fits a full reference's, but a shortcut directly before a link or footnote call, which is written collapsed, and a footnote call whose identifier holds no whitespace. A tree may hold copies of a binding, later definitions or footnote definitions of a label or identifier, which a parsed, built or loaded document may have and no edit adds; they bind nothing and render nothing, and stay where they are, with what they hold: a copy's lines can be the only spelling of what is around it, as the continuation of a definition before it or the blank line that shows a list loose, so the tree stays written as its source writes it. A footnote definition binds its identifier when it is the first to end, so of one nested in another of its identifier, the nested one binds and the other is the copy. The renderer counts no footnote call in a copy, so a copy that holds calls changes no footnote number (#225).
     ///
@@ -3265,6 +3204,15 @@ impl<S: AsRef<str>> Document<S> {
     // Normalize every tree.
     fn normalize_pass(&mut self) {
         let mut scratch = Scratch::default();
+        // One judge for all trees, as it keeps the shape of each HTML block it reads by the block's
+        // place in the arena, so one for each tree would take time in the arena for each. The shape
+        // stays the block's, as the judge reads only blocks that end their container, and
+        // `close_html_blocks`, all that changes one, changes only a block that another follows. It
+        // keeps by node whether attention writes nothing too, which stays so: a tree's phrasing is
+        // normalized before the judge reads it, which leaves no attention that writes nothing, and
+        // nothing after that empties any.
+        let options = crate::MarkdownOptions::default();
+        let spacing = Spacing::new(&options, &self.options);
         // The trees are normalized in the order of their roots in the arena, and what normalizing
         // one removes is left without a parent, a tree of its own, which the walk reaches later
         // where its slot comes after that root, and is normalized at once where it comes before,
@@ -3289,7 +3237,7 @@ impl<S: AsRef<str>> Document<S> {
                             .filter(|id| id.index() < index),
                     );
                 }
-                self.normalize_tree(root, &mut scratch);
+                self.normalize_tree(root, &spacing, &mut scratch);
                 pending.extend(
                     before
                         .iter()
@@ -3307,7 +3255,7 @@ impl<S: AsRef<str>> Document<S> {
 
     // Normalize the tree under `root`, making each reference in it that its tree does not bind
     // text, unless it reads back as itself so (`unbinds`).
-    fn normalize_tree(&mut self, root: NodeId, scratch: &mut Scratch) {
+    fn normalize_tree(&mut self, root: NodeId, spacing: &Spacing<'_>, scratch: &mut Scratch) {
         self.remove_subtree(root, &mut scratch.blocks, Some(&mut scratch.shortcuts));
         self.normalize_subtree(root, None, None, &mut scratch.trailing);
         // With unbound references, what normalizing removed can leave a link or footnote call
@@ -3315,7 +3263,7 @@ impl<S: AsRef<str>> Document<S> {
         if self.unbind_shortcuts(root, &scratch.shortcuts, None) {
             self.normalize_subtree(root, None, None, &mut scratch.trailing);
         }
-        self.settle_blocks(root, scratch);
+        self.settle_blocks(root, spacing, scratch);
     }
 
     // Settle the blocks of the tree under `root` in one walk over them, each rule running where
@@ -3324,10 +3272,8 @@ impl<S: AsRef<str>> Document<S> {
     // Then every block's siblings are final, so each code block gets the final line ending it
     // needs where it is, unless it is the last node of the attached document, and a fence the
     // parser left unclosed with a sibling after it is closed (`settle_code`).
-    fn settle_blocks(&mut self, root: NodeId, scratch: &mut Scratch) {
+    fn settle_blocks(&mut self, root: NodeId, spacing: &Spacing<'_>, scratch: &mut Scratch) {
         let attached = root == self.root();
-        let options = crate::MarkdownOptions::default();
-        let spreads = Spreads::new(&options, &self.options);
         let mut id = root;
         'walk: loop {
             self.enter_block(id, scratch);
@@ -3340,7 +3286,7 @@ impl<S: AsRef<str>> Document<S> {
                 continue;
             }
             loop {
-                self.leave_block(id, attached && id == root, &spreads, scratch);
+                self.leave_block(id, attached && id == root, spacing, scratch);
                 if id == root {
                     break 'walk;
                 }
@@ -3363,13 +3309,8 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // On entering `id`, remove each of its children that is a paragraph without children, which is left once its phrasing is removed or its breaks are, as removing one empties nothing else, and first make it tight if it is a loose list that reads back tight once they are gone, pushing it to `lists` for its leave. In an item of a tight list, then remove the leading empty items of each list after a paragraph, and renumber such an ordered list, from the top down, as these read the tightness of the item's list before it is loosened or joined on leaving it, and removing items can empty the lists below them. Once its children are removed, which nothing after this changes, close each of its HTML blocks that a block follows (`close_html_blocks`), and if it is a task item whose first block, other than separators, is not a paragraph, so that its checkbox cannot be written, make it an ordinary item, as nothing after this changes its first block.
+    // On entering `id`, remove each of its children that is a paragraph without children, which is left once its phrasing is removed or its breaks are, as removing one empties nothing else. In an item of a tight list, then remove the leading empty items of each list after a paragraph, and renumber such an ordered list, from the top down, as these read the tightness of the item's list before it is loosened or joined on leaving it, and removing items can empty the lists below them. Once its children are removed, which nothing after this changes, close each of its HTML blocks that a block follows (`close_html_blocks`), and if it is a task item whose first block, other than separators, is not a paragraph, so that its checkbox cannot be written, make it an ordinary item, as nothing after this changes its first block.
     fn enter_block(&mut self, id: NodeId, scratch: &mut Scratch) {
-        let node = &self.nodes[id.index()];
-        if reads_back_tight(&self.nodes, node, self.source.as_ref(), &self.options) {
-            self.set_tight(id, true);
-            scratch.lists.push(id);
-        }
         let node = &self.nodes[id.index()];
         if crate::bindings::holds_blocks(&node.kind) && node.first_child.is_some() {
             self.remove_empty_children(id, &mut scratch.blocks, empty_paragraph);
@@ -3392,17 +3333,16 @@ impl<S: AsRef<str>> Document<S> {
 
     // On leaving `id`, whose subtree is final but for the separators after the tables that end
     // its blocks, which containers above settle (`settle_chains`): a tight list is made loose, or
-    // its items' paragraphs in a row are joined (`join_tight_items`); then its items get the
-    // spread that the canonical write gives them, which they read back with (contract 3.3): a
-    // blank line between two of an item's blocks as written, or taken in by an HTML block that
-    // ends one before the last (`Spreads`); and its items' places are settled, as its tightness,
-    // which they read, is now final. Then any block settles its children's chains, and its own
-    // places, but an item of a list, which its list settles.
+    // its items' paragraphs in a row are joined (`join_tight_items`); then a list and its items
+    // record the spacing that they read back with (`Spacing`, contract 3.1, rule 11), and its
+    // items' places are settled, as its tightness, which they read, is now final. Then any block
+    // settles its children's chains, and its own places, but an item of a list, which its list
+    // settles.
     fn leave_block(
         &mut self,
         id: NodeId,
         at_root: bool,
-        spreads: &Spreads<'_>,
+        spacing: &Spacing<'_>,
         scratch: &mut Scratch,
     ) {
         let node = &self.nodes[id.index()];
@@ -3420,12 +3360,18 @@ impl<S: AsRef<str>> Document<S> {
                 changed: false,
             }),
             EventKind::Start(Tag::List { tight, .. }) => {
-                changed = scratch.lists.last() == Some(&id);
-                if changed {
-                    scratch.lists.pop();
+                changed = tight && self.join_tight_items(id, spacing);
+                let tight = tight && !changed;
+                let loose = spacing.read_back(self, id, &mut scratch.unsettled);
+                if loose == tight {
+                    self.set_tight(id, !loose);
+                    // A table that ends one of its items gets the separator the parser gives one
+                    // there (`settle_chains`), so that the tree has the events it reads back with.
+                    changed = true;
+                    // Whether its items are written as spread as they record depends on it.
+                    scratch.unsettled.clear();
+                    spacing.read_back(self, id, &mut scratch.unsettled);
                 }
-                changed |= tight && self.join_tight_items(id);
-                spreads.unsettled(self, id, &mut scratch.unsettled);
                 for (item, written) in scratch.unsettled.drain(..) {
                     let EventKind::Start(Tag::Item { spread, .. }) =
                         &mut self.nodes[item.index()].kind
@@ -3737,13 +3683,13 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Make `list`, tight, loose if it has an item with two blocks in a row, not counting separators, that can be written apart only in a loose list, and return whether it did, and otherwise join each run of paragraphs in a row in an item, not counting separators, into its first paragraph, with a soft break between each. This runs on leaving the list, once removing empty paragraphs and lists has left what paragraphs in a row it leaves, and a block quote ends in a list in a paragraph only once those rules have run in it. Making a list loose and joining paragraphs change no block before or after them, nor what decides any other list, so the lists below, decided first, are decided as they would be after it.
-    fn join_tight_items(&mut self, list: NodeId) -> bool {
+    fn join_tight_items(&mut self, list: NodeId, spacing: &Spacing<'_>) -> bool {
         let items = || {
             core::iter::successors(self.nodes[list.index()].first_child, |id| {
                 self.nodes[id.index()].next_sibling
             })
         };
-        if items().any(|item| loosens(self, item)) {
+        if items().any(|item| loosens(self, item, spacing)) {
             self.set_tight(list, false);
             return true;
         }

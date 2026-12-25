@@ -96,7 +96,6 @@ pub(crate) const END_INSIDE: &str = "end-inside";
 pub(crate) const CODE_LANGUAGE: &str = "code-language";
 pub(crate) const NOT_READ: &str = "not-read";
 pub(crate) const IN_LABEL: &str = "in-label";
-pub(crate) const JOINS_DEFINITION: &str = "joins-definition";
 
 fn refuse(rule_id: &'static str, reason: &'static str, node: Option<NodeId>) -> Refusal {
     Refusal {
@@ -611,7 +610,6 @@ impl<S: AsRef<str>> Document<S> {
         }
         // Give the block the copy's children, keeping the old ones linked as they were, and
         // check that it has a spelling in its place, as its container writes it.
-        let joined = crate::markdown::continues_spread_definition(self, block, options);
         let old = self.nodes[block.index()].first_child;
         let first = self.nodes[copy.index()].first_child.take();
         self.nodes[block.index()].first_child = first;
@@ -620,26 +618,14 @@ impl<S: AsRef<str>> Document<S> {
             self.nodes[id.index()].parent = Some(block);
             child = self.nodes[id.index()].next_sibling;
         }
-        let refusal = match crate::markdown::check_in_place(self, block, options, lookup) {
-            Err(message) => Some(Refusal {
-                message,
-                node: None,
-            }),
-            Ok(())
-                if !joined
-                    && crate::markdown::continues_spread_definition(self, block, options) =>
-            {
-                let reason = "the block would continue the definition before it on the next \
-                              line, which hides the blank line that shows its list loose";
-                Some(refuse(JOINS_DEFINITION, reason, Some(block)))
-            }
-            Ok(()) => None,
-        };
-        if let Some(refusal) = refusal {
+        if let Err(message) = crate::markdown::check_in_place(self, block, options, lookup) {
             self.nodes[block.index()].first_child = old;
             self.nodes.truncate(base);
             self.syntax.split_off(&NodeId::new(base));
-            return Err(refusal);
+            return Err(Refusal {
+                message,
+                node: None,
+            });
         }
         let old: Vec<NodeId> =
             core::iter::successors(old, |&id| self.nodes[id.index()].next_sibling).collect();

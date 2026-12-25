@@ -10,31 +10,20 @@ use crate::{
     Document, NodeId,
 };
 
+/// Whether heading `id` must be written as a setext heading, under the document's options and those
+/// of `state`, which say whether soft breaks are written as spaces. Headings are written ATX, but
+/// only a setext heading can hold a line ending, so a heading of rank 1 or 2 that holds a soft or
+/// hard break, or inline HTML with a line ending, is written setext. A line ending in text is
+/// written `&#xA;` in either, so it needs none (#609). A full reference's or footnote call's label
+/// is written as it is, so one that holds a line ending always makes the heading setext. A shortcut
+/// or collapsed reference is written with a spelling of its text, which an ATX heading writes on
+/// one line (`State::reference`), so its text decides, as any text does.
 pub fn format_heading_as_setext<S: AsRef<str>>(
     document: &Document<S>,
     id: NodeId,
     state: &State,
 ) -> bool {
-    heading_as_setext(
-        document,
-        id,
-        state.options.line_wrapping == LineWrapping::Unwrap,
-    )
-}
-
-/// Whether heading `id` must be written as a setext heading, when `unwrap` is whether soft breaks
-/// are written as spaces, under the document's options. Headings are written ATX, but only a
-/// setext heading can hold a line ending, so a heading of rank 1 or 2 that holds a soft or hard
-/// break, or inline HTML with a line ending, is written setext. A line ending in text is written
-/// `&#xA;` in either, so it needs none (#609). A full reference's or footnote call's label is
-/// written as it is, so one that holds a line ending always makes the heading setext. A shortcut
-/// or collapsed reference is written with a spelling of its text, which an ATX heading writes on
-/// one line (`State::reference`), so its text decides, as any text does.
-pub(crate) fn heading_as_setext<S: AsRef<str>>(
-    document: &Document<S>,
-    id: NodeId,
-    unwrap: bool,
-) -> bool {
+    let unwrap = state.options.line_wrapping == LineWrapping::Unwrap;
     if !matches!(
         document.node(id).unwrap().kind,
         EventKind::Start(Tag::Heading(1 | 2))

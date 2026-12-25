@@ -27,7 +27,7 @@ Trade-offs:
 
 ## Scope
 
-`ParseOptions::html_block_blank_lines` and `ParseOptions::html_tag_namespaces`, the presets that set them, the block and inline HTML scanners and value validators that share their grammar, and the writer's joins after HTML blocks and its loose-list rule.
+`ParseOptions::html_block_blank_lines` and `ParseOptions::html_tag_namespaces`, the presets that set them, the block and inline HTML scanners and value validators that share their grammar, and the writer's joins after HTML blocks.
 
 ## Validation
 

@@ -6,7 +6,7 @@
 // larger one, an operation either refuses, changing nothing, or changes the block so that it
 // writes, its visible text stays, the attention of its kind gains the range but for whitespace and
 // syntax, and no other attention or block changes, by an oracle over the block's events; and a
-// normalized document stays normalized and reads back as itself.
+// normalized document stays normalized, but for the spacing of its lists, and reads back as itself.
 
 mod support;
 
@@ -424,20 +424,31 @@ fn check(
     }
 }
 
-// Whether normalizing `document` changes nothing of its attached tree, as an operation on a
-// normalized document leaves it: the old children it detaches stay as they were, where a
-// reference can be one that nothing binds in their detached tree.
+// Whether normalizing `document` changes nothing of its attached tree but its lists' spacing, as an
+// operation on a normalized document leaves it: the old children it detaches stay as they were,
+// where a reference can be one that nothing binds in their detached tree.
 fn attached_unchanged_by_normalize(document: &Document<String>) -> bool {
     let mut normalized = document.clone();
     normalized.normalize();
     let shape = |document: &Document<String>, id: NodeId| {
         let node = document.node(id).unwrap();
         let links = (node.parent(), node.first_child(), node.next_sibling());
+        let kind = match &node.kind {
+            EventKind::Start(Tag::List { start, .. }) => EventKind::Start(Tag::List {
+                start: *start,
+                tight: true,
+            }),
+            EventKind::Start(Tag::Item { checked, .. }) => EventKind::Start(Tag::Item {
+                checked: *checked,
+                spread: false,
+            }),
+            kind => kind.clone(),
+        };
         format!(
             "{:?} {:?} {:?} {:?}",
             links,
             node.span,
-            node.kind,
+            kind,
             document.syntax(id)
         )
     };
@@ -938,12 +949,9 @@ fn an_operation_normalizes_a_block_that_is_not_normalized() {
 /// Taking attention out can change how a block's first line starts, which the operation checks
 /// in the block's place: for each construct a line can start with, emphasized, in each place a
 /// block can be, unemphasizing it succeeds exactly where the tree with the emphasis unwrapped by
-/// hand, written whole, reads back, and gives that tree; but for a block that would continue the
-/// definition before it in an item written spread, which the operation refuses
-/// (`joins-definition`), as only writing the whole list could tell whether another blank line
-/// shows it loose. Text that would start a block is escaped; inline HTML that would start an
-/// HTML block has a spelling only after a definition, which it continues, or a task item's
-/// checkbox.
+/// hand, written whole, reads back, and gives that tree, once normalizing has settled the spacing
+/// of its lists. Text that would start a block is escaped; inline HTML that would start an HTML
+/// block has a spelling only after a definition, which it continues, or a task item's checkbox.
 #[test]
 fn taking_attention_out_checks_the_block_in_its_place() {
     let constructs = [
@@ -995,7 +1003,7 @@ fn taking_attention_out_checks_the_block_in_its_place() {
             .unwrap();
         html
     };
-    let (mut refused, mut joins) = (0, 0);
+    let mut refused = 0;
     for options in [ParseOptions::default(), ParseOptions::gfm()] {
         // With text after the construct, and without, where a complete tag alone on its line
         // starts an HTML block of kind 7.
@@ -1039,30 +1047,315 @@ fn taking_attention_out_checks_the_block_in_its_place() {
                 match result {
                     Ok(()) => {
                         assert!(reads_back, "{} taken out, but it has no spelling", context);
+                        let edited = base_markdown::to_markdown(&document).unwrap();
+                        document.normalize();
                         assert_eq!(html(&document), html(&expected), "{}", context);
                         let written = base_markdown::to_markdown(&document).unwrap();
+                        assert_eq!(written, edited, "{} written before normalizing", context);
                         let back = Document::parse(written, &options).unwrap();
                         assert_eq!(html(&back), html(&document), "{} reads back", context);
                     }
                     Err(refusal) => {
                         assert_eq!(snapshot(&document), snapshot_before, "{}", context);
-                        if refusal.message.rule_id == "joins-definition" {
-                            joins += 1;
-                        } else {
-                            assert!(!reads_back, "{} refused {}", context, refusal);
-                            refused += 1;
-                        }
+                        assert!(!reads_back, "{} refused {}", context, refusal);
+                        refused += 1;
                     }
                 }
             }
         }
     }
-    eprintln!("place: {} refused, {} joins", refused, joins);
+    assert!(refused > 0);
+}
+
+// The lists and items of `document`, as they record their spacing.
+fn spacing(document: &Document<String>) -> Vec<(NodeId, EventKind<'static>)> {
+    document
+        .descendants(document.root())
+        .map(|id| (id, document.node(id).unwrap().kind.clone()))
+        .filter(|(_, kind)| matches!(kind, EventKind::Start(Tag::List { .. } | Tag::Item { .. })))
+        .collect()
+}
+
+/// An operation is never refused for the spacing of a list, and never changes it: taking the
+/// emphasis off a block so that it continues the definition before it takes the blank line between
+/// them, and only the next `normalize` records whether that leaves the item spread and its list
+/// loose (#575, #600, #601).
+#[test]
+fn an_operation_leaves_the_spacing_of_lists_to_normalizing() {
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for (source, options, written, settled) in [
+        // The only blank line.
+        (
+            "- [a]: /u\n\n  *<div>* x\n",
+            MarkdownOptions::default(),
+            "- [a]: /u\n      <div> x\n",
+            &[(true, false)][..],
+        ),
+        // Others show the item spread, or the list loose (#575).
+        (
+            "- [a]: /u\n\n  *<div>* x\n\n  more\n",
+            MarkdownOptions::default(),
+            "- [a]: /u\n      <div> x\n\n  more\n",
+            &[(false, true)],
+        ),
+        (
+            "- x\n\n  more\n\n  [a]: /u\n\n  *<div>* x\n",
+            MarkdownOptions::default(),
+            "- x\n\n  more\n\n  [a]: /u\n      <div> x\n",
+            &[(false, true)],
+        ),
+        (
+            "- [a]: /u\n\n  *<div>* x\n- y\n",
+            MarkdownOptions::default(),
+            "- [a]: /u\n      <div> x\n\n- y\n",
+            &[(false, false), (false, false)],
+        ),
+        // The item before ends in HTML that takes the blank line after it (#600).
+        (
+            "- <!--\n- [a]: /u\n\n  *<div>* x\n",
+            MarkdownOptions::default(),
+            "- <!--\n- [a]: /u\n      <div> x\n",
+            &[(true, false), (true, false)],
+        ),
+        // Unwrapped, the paragraph starts no HTML block, so it needs no join (#601).
+        (
+            "- [a]: /u\n- [b]: /u\n\n  *<b>*\n  y\n",
+            unwrap,
+            "- [a]: /u\n\n- [b]: /u\n\n  <b> y\n",
+            &[(false, false), (false, false)],
+        ),
+    ] {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        document.normalize();
+        let before = spacing(&document);
+        let block = *blocks(&document)
+            .iter()
+            .find(|&&block| {
+                document.children(block).any(|id| {
+                    matches!(
+                        document.node(id).unwrap().kind,
+                        EventKind::Start(Tag::Emphasis)
+                    )
+                })
+            })
+            .unwrap();
+        document
+            .edit(options.clone())
+            .unemphasize(block, 0..1)
+            .unwrap_or_else(|refusal| panic!("{:?} refused {}", source, refusal));
+        assert_eq!(spacing(&document), before, "{:?}", source);
+        assert_eq!(
+            base_markdown::to_markdown_with_options(&document, &options).unwrap(),
+            written
+        );
+        document.normalize();
+        let lists: Vec<_> = spacing(&document)
+            .windows(2)
+            .filter_map(|pair| match (&pair[0].1, &pair[1].1) {
+                (_, EventKind::Start(Tag::Item { spread, .. })) => Some(*spread),
+                _ => None,
+            })
+            .collect();
+        let tight = matches!(
+            spacing(&document)[0].1,
+            EventKind::Start(Tag::List { tight: true, .. })
+        );
+        let expected: Vec<_> = settled.iter().map(|&(_, spread)| spread).collect();
+        assert_eq!((tight, lists), (settled[0].0, expected), "{:?}", source);
+        assert!(
+            matches!(round_trip(document, &options, false), Outcome::Pass),
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// Taking attention off a complete tag before a soft break, which is written as a line ending,
+/// leaves the tag alone on the block's first line, where it would start an HTML block. So the
+/// operation is refused, changing nothing, where the block follows no definition (#609), is
+/// accepted after one, which it continues, and under `LineWrapping::Unwrap`, which writes the
+/// break as a space, anywhere.
+#[test]
+fn a_tag_before_a_soft_break_is_taken_out_only_where_it_has_a_spelling() {
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for (source, written, unwrapped) in [
+        ("*<b>*\ny\n", None, "<b> y\n"),
+        ("- p\n\n  *<b>*\n  y\n", None, "- p\n\n  <b> y\n"),
+        ("*<b>*\ny\n===\n", None, "# <b> y\n"),
+        (
+            "- [a]: /u\n\n  *<b>*\n  y\n\n  z\n",
+            Some("- [a]: /u\n      <b>\n  y\n\n  z\n"),
+            "- [a]: /u\n\n  <b> y\n\n  z\n",
+        ),
+    ] {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        document.normalize();
+        let block = *blocks(&document)
+            .iter()
+            .find(|&&block| {
+                matches!(
+                    document
+                        .children(block)
+                        .next()
+                        .map(|id| &document.node(id).unwrap().kind),
+                    Some(EventKind::Start(Tag::Emphasis))
+                )
+            })
+            .unwrap();
+        for (options, expected) in [
+            (MarkdownOptions::default(), written),
+            (unwrap.clone(), Some(unwrapped)),
+        ] {
+            let mut edited = document.clone();
+            let result = edited.edit(options.clone()).unemphasize(block, 0..1);
+            match expected {
+                None => {
+                    assert_eq!(result.unwrap_err().message.rule_id, "unwritable-node");
+                    assert_eq!(snapshot(&edited), snapshot(&document), "{:?}", source);
+                }
+                Some(expected) => {
+                    result.unwrap();
+                    assert_eq!(
+                        base_markdown::to_markdown_with_options(&edited, &options).unwrap(),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// Normalizing judges spacing under the default options, whatever the editor's, so it can take away
+/// a blank line that those would keep: unwrapped, the paragraph starts no HTML block, but with its
+/// soft break kept, a complete tag alone on its line does, and it continues the definition.
+#[test]
+fn normalizing_after_an_operation_judges_spacing_under_the_default_options() {
+    let options = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    let source = "- [a]: /u\n\n  *<b>*\n  y\n".to_owned();
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    document.normalize();
+    let block = blocks(&document)[0];
+    let mut editor = document.edit(options.clone());
+    editor.unemphasize(block, 0..1).unwrap();
+    drop(editor);
+    let write = |document: &Document<String>| {
+        base_markdown::to_markdown_with_options(document, &options).unwrap()
+    };
+    assert_eq!(write(&document), "- [a]: /u\n\n  <b> y\n");
+    document.normalize();
+    assert_eq!(write(&document), "- [a]: /u\n  <b> y\n");
+    assert!(matches!(
+        round_trip(document, &options, false),
+        Outcome::Pass
+    ));
+}
+
+/// Normalizing after an operation changes how one paragraph of the document at most renders, the
+/// one that the operation was of: its list turns tight only where it is the last block of the only
+/// item, which holds no other paragraph, as a blank line would come after it. The one exception is a
+/// list each of whose items but the last ends in HTML that no line closes, which takes the blank
+/// line after the item, so that nothing between them shows the list loose.
+#[test]
+fn an_operation_changes_the_spacing_of_no_other_paragraph() {
+    let pieces = [
+        "- p",
+        "\n- q",
+        "\n\n- q",
+        "\n\n  p",
+        "\n  - [d]: /d\n\n    *<div>* x",
+        "\n\n  [d]: /d\n\n  *<div>* x",
+        "\n\n  [d]: /d\n\n  **<b>**",
+        "\n- [d]: /d\n\n  *<div>* x",
+        "\n- [d]: /d\n\n  *<!-- c -->*\n  y\n  ===",
+        "\n  - r",
+        "\n\n1. [d]: /d\n\n   ~~<b>~~",
+        "\n\n> - [d]: /d\n>\n>   *<div>*",
+    ];
+    // The paragraphs of a document, with whether each renders without `<p>`.
+    let paragraphs = |document: &Document<String>| -> BTreeMap<NodeId, bool> {
+        let tight = |id: NodeId| {
+            let item = document.node(id).unwrap().parent();
+            let list = item.and_then(|item| document.node(item).unwrap().parent());
+            list.is_some_and(|list| {
+                matches!(
+                    document.node(list).unwrap().kind,
+                    EventKind::Start(Tag::List { tight: true, .. })
+                )
+            })
+        };
+        document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Paragraph)
+                )
+            })
+            .map(|id| (id, tight(id)))
+            .collect()
+    };
+    let (mut accepted, mut changed) = (0, 0);
+    let mut random = Random(7);
+    for _ in 0..4_000 {
+        let source = random.concatenate(&pieces, 6);
+        let mut document = Document::parse(source.clone(), &ParseOptions::default()).unwrap();
+        document.normalize();
+        for block in blocks(&document) {
+            for operation in [Kind::Unemphasis, Kind::Unstrong, Kind::Unstrike] {
+                let mut edited = document.clone();
+                let mut editor = edited.edit(MarkdownOptions::default());
+                if operation.apply(&mut editor, block, 0..1).is_err() {
+                    continue;
+                }
+                drop(editor);
+                accepted += 1;
+                assert_eq!(spacing(&edited), spacing(&document), "{:?}", source);
+                edited.normalize();
+                let after = paragraphs(&edited);
+                for (id, tight) in paragraphs(&document) {
+                    if after[&id] != tight {
+                        assert_eq!(id, block, "{:?} changes another paragraph", source);
+                        changed += 1;
+                    }
+                }
+                assert!(
+                    matches!(
+                        round_trip(edited, &MarkdownOptions::default(), false),
+                        Outcome::Pass
+                    ),
+                    "{:?}",
+                    source
+                );
+            }
+        }
+    }
     assert!(
-        refused > 0 && joins > 0,
-        "{} refused, {} joins",
-        refused,
-        joins
+        accepted > 1_000 && changed > 100,
+        "{} accepted, {} changed",
+        accepted,
+        changed
+    );
+    // The exception.
+    let source = "- p\n  - <!--\n- [d]: /d\n\n  *<div>* x\n".to_owned();
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let paragraph = blocks(&document)[1];
+    document
+        .edit(MarkdownOptions::default())
+        .unemphasize(paragraph, 0..1)
+        .unwrap();
+    document.normalize();
+    assert_eq!(
+        paragraphs(&document).into_values().collect::<Vec<_>>(),
+        [true, true]
     );
 }
 

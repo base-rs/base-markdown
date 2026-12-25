@@ -194,8 +194,7 @@ fn joins_code_and_spread_items_consistently() {
             }),
         )
         .unwrap();
-    // In a tight list, the spread an item records is a blank line a block took in, which its
-    // joins do not write (#287).
+    // An item of a tight list asks for no blank line, whatever it records (#287).
     assert!(matches!(
         state.default_separator(
             &document,

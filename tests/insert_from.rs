@@ -323,7 +323,8 @@ fn copies_follow_the_content_model() {
 #[test]
 fn copies_into_containers_keep_separators_and_spread() {
     let other = parse("One.\n\n[x]: /x\n\nTwo.\n\n[^n]: n\n");
-    // Into an item of a loose list, the blank line between the copied blocks spreads the item.
+    // Into an item of a loose list that records no spread: only the blocks that need a blank line
+    // between them get one until normalizing records that it reads back spread.
     let mut document = parse("- a\n\n- b\n");
     let item = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Item { .. }))
@@ -349,9 +350,14 @@ fn copies_into_containers_keep_separators_and_spread() {
     assert_eq!(kinds, [false, true, false, true, false, false, true, false]);
     assert_eq!(
         to_markdown(&document).unwrap(),
-        "- a\n\n  One.\n\n  [x]: /x\n\n  Two.\n\n  [^n]: n\n\n- b\n"
+        "- a\n\n  One.\n\n  [x]: /x\n  Two.\n  [^n]: n\n\n- b\n"
     );
     check(&document, "loose item");
+    document.normalize();
+    assert_eq!(
+        to_markdown(&document).unwrap(),
+        "- a\n\n  One.\n\n  [x]: /x\n\n  Two.\n\n  [^n]: n\n\n- b\n"
+    );
     // Into an item of a tight list, paragraphs are joined only by a separator between them.
     let mut document = parse("- a\n- b\n");
     let item = find(&document, |kind| {

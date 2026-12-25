@@ -794,8 +794,8 @@ fn writing_a_late_block_is_linear_in_the_block() {
 
 /// Writing each list or each item of a document alone takes time linear in what it writes, not
 /// in the lists or items beside it (#594): a list written alone chooses no bullet for the lists
-/// after it, which are not written, and an item written alone is not written spread to show its
-/// list loose, as its list is not written either. The shapes are a run of lists of `* a` and
+/// after it, which are not written, and an item written alone asks nothing of its list's other items.
+/// The shapes are a run of lists of `* a` and
 /// `- b`, each of which a write of the whole document keeps a bullet for the next, and a loose
 /// list of items that each end in a comment that no line closes, so that no join between them
 /// shows the list loose; the controls keep the lists apart with paragraphs and close the comments.
@@ -1301,10 +1301,10 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
 }
 
 /// An item that holds many lists that end in an empty item, before an HTML block, is written in
-/// time linear in it: the planner asks of each list whether a blank line ends its empty item,
-/// which depends on how the item joins its blocks, and that is worked out once for the item. In
-/// the first shape, a loose list's item that records no spread, every block is looked at to work
-/// it out; an item that records spread and one of a tight list, which look at few, are controls.
+/// time linear in it: the planner asks of each list whether a blank line ends its empty item, which
+/// it tells from that list, the block after it and what the item records, not from the item's other
+/// blocks. The item of the first shape records no spread, the second does, and the third is in a
+/// tight list.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_many_lists_that_end_in_an_empty_item_is_linear() {
@@ -1790,6 +1790,250 @@ fn emphasizing_ranges_is_linear() {
             })
         });
     }
+}
+
+/// An attention edit takes time in its block, not in its item or its list, whatever they record of
+/// their spacing: blocks of one large item of a loose list that asks for no blank lines (#593), or
+/// that come to continue the definitions before them, in one item, in as many items of one list, in
+/// as many lists, and one after many items that end in HTML that takes the blank line after it.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn editing_blocks_of_one_large_list_is_linear() {
+    let edit = |label: &str, size: usize, taking: bool, source: &dyn Fn(usize) -> String| {
+        assert_linear(label, size, |count| {
+            let mut document = parse(&source(count));
+            document.normalize();
+            let blocks: Vec<_> = document
+                .descendants(document.root())
+                .filter(|&id| {
+                    matches!(
+                        document.node(id).unwrap().kind,
+                        EventKind::Start(Tag::Paragraph | Tag::Heading(_))
+                    )
+                })
+                .collect();
+            let mut editor = document.edit(MarkdownOptions::default());
+            black_box(editor.resolution());
+            timed(|| {
+                // One block is edited as often as the list is long.
+                for &block in blocks.iter().cycle().take(blocks.len().max(count)) {
+                    if taking {
+                        editor.unemphasize(block, 0..1).unwrap();
+                    }
+                    editor.emphasize(block, 0..1).unwrap();
+                }
+            })
+        });
+    };
+    edit("one item that records no spread", 1 << 9, false, &|count| {
+        format!(
+            "- ***\n{}\n- c\n",
+            "  [a]: /u\n  x\n  y\n  ===\n".repeat(count)
+        )
+    });
+    edit("one item of continued headings", 1 << 9, true, &|count| {
+        format!(
+            "- ***\n{}\n- c\n",
+            "  [a]: /u\n  *<div>* x\n  y\n  ===\n".repeat(count)
+        )
+    });
+    edit("one spread item", 1 << 9, true, &|count| {
+        "- p\n".to_owned() + &"\n  [a]: /u\n\n  *<div>* x\n".repeat(count)
+    });
+    edit("many items of one list", 1 << 9, true, &|count| {
+        "- [a]: /u\n\n  *<div>* x\n\n".repeat(count)
+    });
+    edit("many lists", 1 << 9, true, &|count| {
+        "- [a]: /u\n\n  *<div>* x\n\n***\n\n".repeat(count)
+    });
+    edit("one block after many items", 1 << 9, true, &|count| {
+        "- <!--\n".repeat(count) + "- [a]: /u\n\n  *<div>* x\n"
+    });
+}
+
+/// Normalizing and writing lists whose tightness an edit has flipped takes linear time:
+/// one of many items, many of one item, and many nested in one another.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn settling_the_spacing_of_lists_is_linear() {
+    let settle = |label: &str, size: usize, source: &dyn Fn(usize) -> String| {
+        assert_linear(label, size, |count| {
+            let mut document = parse(&source(count));
+            for id in document.descendants(document.root()).collect::<Vec<_>>() {
+                if let EventKind::Start(Tag::List { start, tight }) =
+                    document.node(id).unwrap().kind
+                {
+                    let kind = Tag::List {
+                        start,
+                        tight: !tight,
+                    };
+                    document.set_kind(id, EventKind::Start(kind)).unwrap();
+                }
+            }
+            timed(|| {
+                document.normalize();
+                black_box(to_markdown(&document).ok());
+            })
+        });
+    };
+    settle("many items", 1 << 10, &|count| "- <!--\n".repeat(count));
+    settle("many loose items", 1 << 10, &|count| {
+        "- a\n  - b\n".repeat(count)
+    });
+    settle("many lists", 1 << 10, &|count| {
+        "- [a]: /u\n      <div> x\n\n***\n\n".repeat(count)
+    });
+    settle("one item of many lists", 1 << 10, &|count| {
+        "- ***\n".to_owned() + &"  - <!--\n  * <!--\n".repeat(count)
+    });
+    settle("nested lists", 1 << 9, &|count| {
+        "- ".repeat(count) + "<!--\n"
+    });
+}
+
+/// Normalizing many detached lists that hold HTML blocks takes linear time, as one judge of their
+/// spacing serves them all: what it keeps of each block, by the block's place in the arena, would
+/// take time in the arena for each tree (`Spacing`).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn normalizing_many_detached_lists_of_html_is_linear() {
+    for list in ["- <!--\n- b\n", "- - <!--\n  > b\n\n- c\n"] {
+        assert_linear(list, 1 << 10, |count| {
+            let mut document = parse(&(list.to_owned() + "\n***\n\n").repeat(count));
+            for list in children(&document, document.root(), |kind| {
+                matches!(kind, EventKind::Start(Tag::List { .. }))
+            }) {
+                document.detach(list).unwrap();
+            }
+            timed(|| document.normalize())
+        });
+    }
+}
+
+/// Writing lists beside paragraphs that write nothing takes linear time: many lists after one long
+/// paragraph of empty text, or of empty attention nested in attention, which each list's place asks
+/// about, many lists that each start with one, one item that starts with many, and many detached
+/// lists, whose attention the judge of their spacing keeps by node (`State::block_writes_nothing`).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_blocks_that_write_nothing_is_linear() {
+    /// Append a paragraph of `count` nodes that write nothing to `parent`.
+    fn silent(document: &mut Document, parent: NodeId, count: usize, attention: bool) {
+        let paragraph = document
+            .append_child(parent, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        for _ in 0..count {
+            if attention {
+                let outer = document
+                    .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+                    .unwrap();
+                document
+                    .append_child(outer, EventKind::Start(Tag::Strong))
+                    .unwrap();
+            } else {
+                document
+                    .append_child(paragraph, EventKind::Text(Text::Literal("")))
+                    .unwrap();
+            }
+        }
+    }
+    /// Append a list of one item to `parent`, and return the item.
+    fn list(document: &mut Document, parent: NodeId) -> NodeId {
+        let list = Tag::List {
+            start: None,
+            tight: false,
+        };
+        let item = Tag::Item {
+            checked: None,
+            spread: false,
+        };
+        let list = document
+            .append_child(parent, EventKind::Start(list))
+            .unwrap();
+        document.append_child(list, EventKind::Start(item)).unwrap()
+    }
+    for attention in [false, true] {
+        type Build = fn(&mut Document, NodeId, usize, bool);
+        let shapes: [(&str, Build); 4] = [
+            (
+                "one paragraph before many lists",
+                |document, item, count, attention| {
+                    silent(document, item, count, attention);
+                    for _ in 0..count {
+                        list(document, item);
+                    }
+                },
+            ),
+            (
+                "many lists that start with one",
+                |document, item, count, attention| {
+                    for _ in 0..count {
+                        let inner = list(document, item);
+                        silent(document, inner, 1, attention);
+                    }
+                },
+            ),
+            ("one item of many", |document, item, count, attention| {
+                let inner = list(document, item);
+                for _ in 0..count {
+                    silent(document, inner, 1, attention);
+                }
+                list(document, item);
+            }),
+            ("first items nested", |document, item, count, attention| {
+                let mut inner = item;
+                for _ in 0..50 {
+                    inner = list(document, inner);
+                }
+                silent(document, inner, count, attention);
+            }),
+        ];
+        for (label, build) in shapes {
+            assert_linear(label, 1 << 10, |count| {
+                let mut document = parse("");
+                let root = document.root();
+                let item = list(&mut document, root);
+                build(&mut document, item, count, attention);
+                timed(|| {
+                    black_box(to_markdown(&document).unwrap());
+                })
+            });
+        }
+    }
+    assert_linear(
+        "a task item of many after many separators",
+        1 << 10,
+        |count| {
+            let mut document = parse("- [ ] a\n");
+            let item = children(&document, document.root(), |_| true)[0];
+            let item = children(&document, item, |_| true)[0];
+            let task = children(&document, item, paragraph)[0];
+            document.detach(task).unwrap();
+            for _ in 0..count {
+                let separator = EventKind::Separator {
+                    value: Text::Literal("\n"),
+                    conditional: false,
+                };
+                document.append_child(item, separator).unwrap();
+            }
+            document.attach(item, task, None).unwrap();
+            for _ in 0..count {
+                silent(&mut document, item, 1, false);
+            }
+            timed(|| {
+                black_box(to_markdown(&document).unwrap());
+            })
+        },
+    );
+    assert_linear("many detached lists", 1 << 10, |count| {
+        let mut document = parse(&"- ***a***\n  - ***b***\n\n***\n\n".repeat(count));
+        for list in children(&document, document.root(), |kind| {
+            matches!(kind, EventKind::Start(Tag::List { .. }))
+        }) {
+            document.detach(list).unwrap();
+        }
+        timed(|| document.normalize())
+    });
 }
 
 /// Taking attention out of a range takes time linear in its block, as putting it in does: a range

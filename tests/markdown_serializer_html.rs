@@ -450,23 +450,6 @@ fn html_blocks_with_no_column_are_unwritable() {
         to_markdown(&document).unwrap_err().rule_id,
         "unwritable-node"
     );
-    // A loose list that only a blank line after an unclosed block would show loose.
-    let mut document = Document::parse("- <pre>\n- a\n", &options).unwrap();
-    let list = document.children(document.root()).next().unwrap();
-    document
-        .set_kind(
-            list,
-            base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::List {
-                start: None,
-                tight: false,
-            }),
-        )
-        .unwrap();
-    document.normalize();
-    assert_eq!(
-        to_markdown(&document).unwrap_err().rule_id,
-        "unwritable-node"
-    );
 }
 
 /// Sets the kind of the HTML block at `path`, by child index from the root, to one of `value`.
@@ -489,13 +472,16 @@ fn set_html(document: &mut Document<String>, path: &[usize], value: &'static str
 #[test]
 fn html_block_containers_that_cannot_be_written_are_unwritable() {
     let options = ParseOptions::default();
-    // An item that starts with a blank line cannot interrupt the paragraph before its list.
+    // An item that starts with a blank line cannot interrupt the paragraph before its list, so a
+    // blank line comes between them, which makes the list around them loose.
     let mut document = Document::parse(String::from("- a\n  - <pre>\n"), &options).unwrap();
     set_html(&mut document, &[0, 0, 1, 0, 0], " <pre>");
-    assert_eq!(
-        to_markdown(&document).unwrap_err().rule_id,
-        "unwritable-node"
-    );
+    document.normalize();
+    assert_eq!(to_markdown(&document).unwrap(), "- a\n\n  -\n     <pre>\n");
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), true),
+        Outcome::Pass
+    ));
     // The block in the item fits only the columns that a line indented 3 columns, which the
     // item must be wider than, takes.
     let mut document = Document::parse(String::from("- <div>\n\n<div>\n"), &options).unwrap();
@@ -862,11 +848,10 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
 }
 
 /// A loose list shows that it is loose by a blank line between two of its items, which an HTML
-/// block of kinds 1–5 that no line closes at the end of an item takes, or between two blocks of
-/// an item. Where no join would show it, the first item of two blocks or more is written spread,
-/// and only then.
+/// block of kinds 1–5 that no line closes at the end of an item takes. Where none is written, and
+/// no item records spread, it reads back tight.
 #[test]
-fn loose_lists_show_that_they_are_loose() {
+fn loose_lists_show_that_they_are_loose_between_their_items() {
     // Each list reads tight, as in cmark, as a line of `>` alone in a block quote is no blank line
     // in the item around the quote (#421), and is made loose here.
     for (source, written) in [
@@ -876,18 +861,18 @@ fn loose_lists_show_that_they_are_loose() {
         ),
         (
             "1. <pre>\n2. >     a\n   >\n   b",
-            "1. <pre>\n2. > ```\n   > a\n   > ```\n\n   b\n",
+            "1. <pre>\n2. > ```\n   > a\n   > ```\n   b\n",
         ),
         (
             "- <pre>\n- <!--\n- >     c\n  >\n  d",
-            "- <pre>\n- <!--\n- > ```\n  > c\n  > ```\n\n  d\n",
+            "- <pre>\n- <!--\n- > ```\n  > c\n  > ```\n  d\n",
         ),
-        // The join after the second item shows it, so no item is written spread.
+        // The join after the second item shows it.
         (
             "- <pre>\n- >     a\n  >\n  b\n- <!--\n- >     c\n  >\n  d",
             "- <pre>\n- > ```\n  > a\n  > ```\n  b\n\n- <!--\n- > ```\n  > c\n  > ```\n  d\n",
         ),
-        // A join between items shows it, so no item is written spread.
+        // As does the one after the second here.
         (
             "1. > a\n   <!--x\n2. b\n\n3. c",
             "1. > a\n   <!--x\n2. b\n\n3. c\n",
@@ -1215,8 +1200,8 @@ fn html_after_a_line_ending_written_as_a_reference_is_not_indented() {
 /// of that item, which makes a list loose where a blank line there would, as in cmark: the list
 /// of the item when another item follows, and the list around it when a block follows the item's
 /// list in an item. Only an item passes that on, not a block quote or a footnote definition. The
-/// join after the block, a single line ending, shows the list loose, so a tight list with one
-/// has no spelling (#285).
+/// join after the block, a single line ending, shows the list loose, so a tight list with one,
+/// which only an edit gives, is made loose (#285).
 #[test]
 fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
     let options = base_markdown::Options {
@@ -1301,7 +1286,7 @@ fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
     assert!(html.starts_with("<ul>\n<li>ab</li>\n</ul>"), "{:?}", html);
     // The writer writes the loose list as it is, the join after the block showing it loose.
     assert_written("- <pre>\n  c\n\n- a\n", "- <pre>\n  c\n  \n- a\n");
-    // A tight list with such a block, which only an edit gives, has no spelling.
+    // A tight list with such a block, which only an edit gives, reads back loose.
     for source in [
         "- - <pre>\n\n  x\n",
         "- <pre>\n\n- b\n",
@@ -1336,8 +1321,18 @@ fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
             )
             .unwrap();
         document.normalize();
-        let error = to_markdown(&document).unwrap_err();
-        assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
+        assert!(matches!(
+            document.node(list).unwrap().kind,
+            EventKind::Start(Tag::List { tight: false, .. })
+        ));
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), true),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
     }
 }
 
@@ -1386,8 +1381,8 @@ fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definiti
         &ParseOptions::default(),
         &MarkdownOptions::default(),
     );
-    // A tight list whose join after a definition shows it loose, which only an edit gives, has
-    // no spelling, where it was written as one that reads back loose.
+    // A tight list whose join after a definition shows it loose, which only an edit gives, is made
+    // loose.
     let mut document = Document::parse("- [^1]:* <!--\n\n  -\n", &ParseOptions::default()).unwrap();
     let list = document.children(document.root()).next().unwrap();
     document
@@ -1400,10 +1395,14 @@ fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definiti
         )
         .unwrap();
     document.normalize();
-    assert_eq!(
-        to_markdown(&document).unwrap_err().rule_id,
-        "unwritable-node"
-    );
+    assert!(matches!(
+        document.node(list).unwrap().kind,
+        EventKind::Start(Tag::List { tight: false, .. })
+    ));
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), true),
+        Outcome::Pass
+    ));
     // Normalizing keeps the copy of a footnote definition that holds its own binding, so the list
     // is written as its source writes it (#480).
     for source in [
@@ -1418,14 +1417,12 @@ fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definiti
     }
 }
 
-/// A loose list that no join between its items can show loose is shown loose by the first item
-/// that can write a blank line between two of its blocks, whatever it records: the first item
-/// here ends in an HTML block that takes the blank line after it, and its only join follows a list
-/// that ends in one too, so the second item, whose block an edit moved into the first, is written
-/// spread, in each of these shapes, which a writer that picks the first item of two blocks
-/// refuses.
+/// A loose list that no join between its items can show loose is shown loose by an item that asks
+/// for a blank line between its blocks and can have one: the first item here ends in an HTML block
+/// that takes the blank line after it, and its only join follows a list that ends in one too, so
+/// the second item, which records spread and whose block an edit moved into the first, shows it.
 #[test]
-fn a_loose_list_is_shown_loose_by_the_first_item_that_can() {
+fn a_loose_list_is_shown_loose_by_an_item_that_records_spread() {
     for (source, expected) in [
         (
             "- 1. [x]:2\n  <pre\n-\n  ***\n\n  r\n  <pre",
@@ -1489,52 +1486,62 @@ fn a_loose_list_is_shown_loose_by_the_first_item_that_can() {
     }
 }
 
-/// A paragraph whose first line would start an HTML block, after a definition, is written on
-/// the line after it, so that join shows no list loose, and a loose list that only it could show
-/// loose has no spelling, as an edit making a list of one such item loose gives (#420). Another
-/// join that shows it, as between two items, leaves the list writable.
+/// The blank line that an item asks for after a list that ends in an empty item ends that item, so
+/// an HTML block after it can be indented past the item, and is planned so: written as it is, not in
+/// an item that starts with a blank line to make room for it.
 #[test]
-fn a_loose_list_that_only_a_definition_continued_by_html_could_show_has_no_spelling() {
-    let loosened = |source: &'static str| {
+fn html_after_an_empty_item_and_a_blank_line_is_planned_so() {
+    for source in ["- -\n\n    <div\n", "- -\n\n    <div>\n"] {
+        assert_written(source, source);
+    }
+}
+
+/// A loose list that no blank line shows loose, which only an edit gives, is written all the same,
+/// and reads back tight, as normalizing makes it: one of a definition and a paragraph that starts
+/// with inline HTML, which has no spelling but on the line after it (#420), of an item that ends in
+/// an HTML block that takes the blank line after it (#273), or of blocks that ask for none. One that
+/// a blank line shows stays loose.
+#[test]
+fn a_loose_list_that_nothing_shows_loose_reads_back_tight() {
+    for (source, tight, written) in [
+        ("- [x]: /u\n  <x>\n", true, "- [x]: /u\n      <x>\n"),
+        (
+            "- [x]: /u\n  <x>\n  b\n",
+            true,
+            "- [x]: /u\n      <x>\n  b\n",
+        ),
+        ("1. [x]: /u\n   <x>\n", true, "1. [x]: /u\n       <x>\n"),
+        ("- <pre>\n- a\n", true, "- <pre>\n- a\n"),
+        ("- [x]: /u\n  x\n", true, "- [x]: /u\n  x\n"),
+        (
+            "- [x]: /u\n  <x>\n- q\n",
+            false,
+            "- [x]: /u\n      <x>\n\n- q\n",
+        ),
+    ] {
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         let list = document.children(document.root()).next().unwrap();
-        let EventKind::Start(Tag::List { start, .. }) = document.node(list).unwrap().kind else {
+        let kind = document.node(list).unwrap().kind.clone();
+        let EventKind::Start(Tag::List { start, .. }) = kind else {
             panic!("{:?} starts with a list", source);
         };
-        document
-            .set_kind(
-                list,
-                EventKind::Start(Tag::List {
-                    start,
-                    tight: false,
-                }),
-            )
-            .unwrap();
+        let loose = EventKind::Start(Tag::List {
+            start,
+            tight: false,
+        });
+        document.set_kind(list, loose.clone()).unwrap();
+        assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
         document.normalize();
-        document
-    };
-    for source in [
-        "- [x]: /u\n  <x>\n",
-        "- [x]: /u\n  <x>\n  b\n",
-        "1. [x]: /u\n   <x>\n",
-    ] {
-        let error = to_markdown(&loosened(source)).unwrap_err();
-        assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
-    }
-    for (source, written) in [
-        ("- [x]: /u\n  <x>\n- q\n", "- [x]: /u\n      <x>\n\n- q\n"),
-        ("- [x]: /u\n  x\n", "- [x]: /u\n\n  x\n"),
-    ] {
-        assert_eq!(
-            to_markdown(&loosened(source)).unwrap(),
-            written,
+        let expected = if tight { &kind } else { &loose };
+        assert_eq!(&document.node(list).unwrap().kind, expected, "{:?}", source);
+        assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), true),
+                Outcome::Pass
+            ),
             "{:?}",
             source
-        );
-        assert_writes(
-            written,
-            &ParseOptions::default(),
-            &MarkdownOptions::default(),
         );
     }
 }
@@ -1696,39 +1703,56 @@ fn a_tag_before_a_line_ending_reads_back_with_what_follows_it() {
             source
         );
     }
-    // Loosened, the list shows that it is loose by the blank line after the definition, which
-    // the paragraph needs only where its tag is alone on its first line: before text it is not,
-    // and before a soft break it is, which leaves the list no spelling, as before (#420).
-    for (source, written) in [
-        ("- [x]: /u\n  <x>&#xA;b\n", Ok("- [x]: /u\n\n  <x>&#xA;b\n")),
-        ("- [x]: /u\n  <x>\n  b\n", Err("unwritable-node")),
+    // An item that asks for a blank line has one after the definition, which shows its list loose,
+    // but where the tag is alone on the paragraph's first line, as before a soft break, which
+    // leaves the list to read back tight (#420, 3.1, rule 11).
+    for (source, tight, written) in [
+        (
+            "- [x]: /u\n  <x>&#xA;b\n",
+            false,
+            "- [x]: /u\n\n  <x>&#xA;b\n",
+        ),
+        (
+            "- [x]: /u\n  <x>\n  b\n",
+            true,
+            "- [x]: /u\n      <x>\n  b\n",
+        ),
     ] {
         let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
         let list = document.children(document.root()).next().unwrap();
-        document
-            .set_kind(
+        let item = document.children(list).next().unwrap();
+        for (id, kind) in [
+            (
                 list,
-                EventKind::Start(Tag::List {
+                Tag::List {
                     start: None,
                     tight: false,
-                }),
-            )
-            .unwrap();
+                },
+            ),
+            (
+                item,
+                Tag::Item {
+                    checked: None,
+                    spread: true,
+                },
+            ),
+        ] {
+            document.set_kind(id, EventKind::Start(kind)).unwrap();
+        }
         document.normalize();
+        assert_eq!(to_markdown(&document).unwrap(), written, "{source:?}");
         assert_eq!(
-            to_markdown(&document).map_err(|error| error.rule_id),
-            written.map(str::to_owned),
+            document.node(list).unwrap().kind,
+            EventKind::Start(Tag::List { start: None, tight }),
             "{source:?}"
         );
-        if written.is_ok() {
-            assert!(
-                matches!(
-                    round_trip(document, &Default::default(), true),
-                    Outcome::Pass
-                ),
-                "{:?}",
-                source
-            );
-        }
+        assert!(
+            matches!(
+                round_trip(document, &Default::default(), true),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
     }
 }

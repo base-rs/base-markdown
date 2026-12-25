@@ -6,7 +6,7 @@ use super::{
     configure::IndentOptions,
     construct_name::ConstructName,
     plan::{marker_width, ItemPlan, ItemPlans, QuotePlan},
-    state::{flow_children, item_starts_blank, Info, Position, State},
+    state::{flow_children, Info, Position, State},
     util::{
         contains_control_or_whitespace::contains_control_or_whitespace,
         format_code_as_indented::format_code_as_indented,
@@ -1020,19 +1020,8 @@ impl State<'_> {
         self.bullet_current = Some(bullet);
         let position = self.position;
         self.frames.push(position);
-        self.looseness.push((false, false));
         let result = self.container_flow(document, node);
         self.frames.pop();
-        // A loose list shows that it is only by a blank line between its items or between the
-        // blocks of one, and none can follow an HTML block of kinds 1–5 that no line closes.
-        let (shown, lost) = self.looseness.pop().unwrap();
-        let loose = matches!(
-            document.node(node).unwrap().kind,
-            EventKind::Start(Tag::List { tight: false, .. })
-        );
-        if loose && lost && !shown {
-            self.no_spelling_of(node);
-        }
         if fenced {
             self.fenced_lists.pop();
         }
@@ -1337,13 +1326,12 @@ impl State<'_> {
     ) -> usize {
         let expand = match self.options.list_item_indent {
             IndentOptions::Mixed => {
-                self.written_spread(document, node)
-                    || document.node(node).unwrap().parent().is_some_and(|parent| {
-                        matches!(
-                            document.node(parent).unwrap().kind,
-                            EventKind::Start(Tag::List { tight: false, .. })
-                        )
-                    })
+                self.records_spread(document, node)
+                    || document
+                        .node(node)
+                        .unwrap()
+                        .parent()
+                        .is_some_and(|list| self.records_spread(document, list))
             }
             IndentOptions::Tab => true,
             IndentOptions::One => false,
@@ -1418,7 +1406,7 @@ impl State<'_> {
             return result;
         };
         let preferred = self.preferred_padding(document, node, marker);
-        let blank = item_starts_blank(document, node);
+        let blank = self.item_starts_blank(document, node);
         match &document.node(first).unwrap().kind {
             EventKind::CodeBlock { .. } => {
                 // Indented code that starts an item puts its content one column after the

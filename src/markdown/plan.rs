@@ -23,9 +23,7 @@
 //! search recurses only into the nesting, not along a run of siblings.
 
 use super::local::{slot, Local};
-use super::state::{
-    flow_children, left_width, writes_blank_line, After, Position, State, NESTING_DEPTH_LIMIT,
-};
+use super::state::{flow_children, writes_blank_line, After, Position, State, NESTING_DEPTH_LIMIT};
 use crate::{
     stream::{EventKind, Tag},
     Document, NodeId,
@@ -168,17 +166,13 @@ pub(super) struct Plans {
     /// the entry before it for the same node, plus one. A node is asked at few positions, so
     /// each has a short chain, and all share one allocation.
     entries: Vec<(u16, bool, u32)>,
-    /// By node (`Local`), for each container whose joins were asked about (`blank_between`),
-    /// whether they are blank lines and whether its adjacent definitions are joined by a line
-    /// ending (`State::joins`).
-    joins: Vec<Option<(bool, bool)>>,
 }
 
 impl Plans {
     /// How many slots the plans keep by node (`State::kept_by_node`).
     #[cfg(test)]
     pub(super) fn kept_by_node(&self) -> usize {
-        self.known.len() + self.html.as_ref().map_or(0, Vec::len) + self.joins.len()
+        self.known.len() + self.html.as_ref().map_or(0, Vec::len)
     }
 
     fn get(&self, local: &Local, node: NodeId, key: u16) -> Option<bool> {
@@ -254,15 +248,6 @@ fn leaves_width<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> bool {
         document.node(node).unwrap().kind,
         EventKind::Start(Tag::Item { .. } | Tag::List { .. })
     )
-}
-
-/// Whether `node` is an empty item or a list whose last item is empty, which a blank line ends.
-fn ends_empty<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> bool {
-    let last = match document.node(node).unwrap().kind {
-        EventKind::Start(Tag::List { .. }) => flow_children(document, node).last(),
-        _ => Some(node),
-    };
-    last.is_some_and(|last| flow_children(document, last).next().is_none())
 }
 
 /// The width of an item's marker: a bullet, or `number` and its delimiter.
@@ -537,10 +522,8 @@ impl State<'_> {
         let Some(next) = next_flow(document, node) else {
             return true;
         };
-        let blank = width.is_some()
-            && ends_empty(document, node)
-            && self.blank_between(document, node, next);
-        let prev = left_width(document, node, width, blank);
+        let blank = || self.blank_between(document, node, next);
+        let prev = self.left_width(document, node, width, blank);
         self.writable(document, next, Position::after(position, node, prev), depth)
     }
 
@@ -695,22 +678,15 @@ impl State<'_> {
 
     /// Whether `left`, a list or item that ends in an empty item, and the flow sibling after it,
     /// `right`, are joined by a blank line, which ends the empty item, as `container_flow` joins
-    /// them. How their container joins its blocks is worked out from all of them, so it is worked
-    /// out once for the container, however many of its blocks end in an empty item.
+    /// them.
     fn blank_between<S: AsRef<str>>(
-        &mut self,
+        &self,
         document: &Document<S>,
         left: NodeId,
         right: NodeId,
     ) -> bool {
         let parent = document.node(left).unwrap().parent().unwrap();
-        let at = self.local.index(parent);
-        let known = self.plans.joins.get(at).copied().flatten();
-        let (spread, tight_definitions) = known.unwrap_or_else(|| {
-            let (records, spread, tight_definitions) = self.joins(document, parent);
-            (records || spread, tight_definitions)
-        });
-        *slot(&mut self.plans.joins, at) = Some((spread, tight_definitions));
-        writes_blank_line(self.join(document, parent, left, right, spread, tight_definitions))
+        let spread = self.records_spread(document, parent);
+        writes_blank_line(self.default_separator(document, left, right, parent, spread))
     }
 }

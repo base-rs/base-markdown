@@ -2681,7 +2681,7 @@ fn tight_of_first_list<S: AsRef<str>>(document: &Document<S>) -> bool {
 }
 
 #[test]
-fn a_loose_list_reads_back_loose_after_empty_paragraphs_are_removed() {
+fn a_loose_list_records_how_it_reads_back_after_empty_paragraphs_are_removed() {
     use Block::{Code, List, Paragraph, Task};
     let text = |value: &str| EventKind::Text(Text::from(value.to_owned()));
     let p = |value: &str| Paragraph(vec![text(value)]);
@@ -2730,30 +2730,49 @@ fn a_loose_list_reads_back_loose_after_empty_paragraphs_are_removed() {
             ))),
             "3. b\n"
         );
-        // An item left with two blocks or more is written with a blank line between them, so the list stays loose, whatever spread it records.
-        for (blocks, expected) in [
-            (vec![Paragraph(vec![]), p("b"), p("c")], "- b\n\n  c\n"),
-            (vec![p("b"), Paragraph(vec![]), nested()], "- b\n\n  - c\n"),
+        // An item left with two blocks or more is written with a blank line between them where it records spread or they need one, as two paragraphs do, and the list stays loose; otherwise it reads back tight.
+        for (blocks, needed, expected) in [
+            (
+                vec![Paragraph(vec![]), p("b"), p("c")],
+                true,
+                "- b\n\n  c\n",
+            ),
+            (
+                vec![p("b"), Paragraph(vec![]), nested()],
+                false,
+                "- b\n\n  - c\n",
+            ),
             (
                 vec![Paragraph(vec![]), p("b"), Code],
+                false,
                 "- b\n\n  ```\n  x\n  ```\n",
             ),
             (
                 vec![Paragraph(vec![]), Code, Code],
+                false,
                 "- ```\n  x\n  ```\n\n  ```\n  x\n  ```\n",
             ),
-            (vec![Paragraph(vec![]), nested(), p("b")], "- - c\n\n  b\n"),
+            (
+                vec![Paragraph(vec![]), nested(), p("b")],
+                true,
+                "- - c\n\n  b\n",
+            ),
             (
                 vec![Task(vec![text("x")]), Paragraph(vec![]), p("b")],
+                true,
                 "- [ ] x\n\n  b\n",
             ),
-            (vec![p("a"), nested()], "- a\n\n  - c\n"),
+            (vec![p("a"), nested()], false, "- a\n\n  - c\n"),
         ] {
-            let document = build_list(&lone(blocks));
+            let mut document = build_list(&lone(blocks));
+            let loose = spread || needed;
+            let expected = match loose {
+                true => expected.to_owned(),
+                false => expected.replace("\n\n", "\n"),
+            };
             assert_eq!(reads_back(document.clone()), expected);
-            let mut document = document;
             document.normalize();
-            assert!(!tight_of_first_list(&document));
+            assert_eq!(tight_of_first_list(&document), !loose);
         }
         // With other items, the blank lines between items keep the list loose, wherever the emptied item is.
         for (items, expected) in [
@@ -2958,7 +2977,7 @@ fn tightening_lone_loose_items_is_linear() {
         ))]));
         build_list(&Block::List(None, false, vec![(false, blocks)]))
     });
-    // A lone item of many blocks, which is written spread.
+    // A lone item of many blocks.
     assert_normalize_linear("a lone item of many blocks", 1 << 8, |size| {
         build_list(&Block::List(
             None,
@@ -3456,7 +3475,7 @@ fn a_built_footnote_definition_in_a_list_item_keeps_a_paragraph_after_it() {
             assert_eq!(reads_back(build_list(&list(blocks))), expected);
         }
         // Where the definition ends in a block quote that ends in one, a line of `>` alone ends
-        // it instead, unless the item is written spread (#474).
+        // it instead, unless the item asks for a blank line (#474).
         let blocks = vec![Footnote(vec![Quote(vec![p("a")])]), p("b")];
         assert_eq!(
             reads_back(build_list(&list(blocks))),
@@ -3492,7 +3511,7 @@ fn a_footnote_definition_in_the_only_item_of_a_loose_list_keeps_the_item_spread(
             title: None,
         })
     };
-    // The blank line written after a footnote definition is taken in by the definition when read back, so it does not count as showing that the only item of a loose list is spread: the item's other blocks are still written spread. Without that, an ordered list not starting at 1 or a list with a leading empty item would read back as text in the paragraph, and blocks after an empty definition would be joined differently on the next write.
+    // The blank line written after a footnote definition is taken in by the definition when read back, but comes between two blocks of the item all the same, so it reads back spread, and its list loose, whatever it records, and each of its blocks comes after a blank line.
     for spread in [false, true] {
         for (blocks, expected) in [
             (
@@ -3573,7 +3592,7 @@ fn a_list_that_cannot_interrupt_a_paragraph_in_a_loose_item_is_written_after_a_b
             items.into_iter().map(|blocks| (false, blocks)).collect(),
         )
     };
-    // A list that starts with an empty item, or is ordered and starts at a number other than 1, cannot interrupt a paragraph. In a loose list of more than one item whose items record no spread, nothing wrote a blank line between them, so `- p\n  -` read back as a heading and `- p\n  3. a` as text (#151). The list is loose, so the item is written spread, which renders the same and reads back spread.
+    // A list that starts with an empty item, or is ordered and starts at a number other than 1, cannot interrupt a paragraph, so in a loose list a blank line comes between them, whatever the item records: `- p\n  -` would read back as a heading and `- p\n  3. a` as text (#151). The item reads back spread, as normalizing records.
     for spread in [None, Some(false), Some(true)] {
         let loose = |first: Vec<Block>| {
             List(
@@ -3614,7 +3633,7 @@ fn a_list_that_cannot_interrupt_a_paragraph_in_a_loose_item_is_written_after_a_b
                 loose(vec![p("p"), tight(None, vec![vec![Paragraph(vec![])]])]),
                 "- p\n\n  -\n\n- q\n",
             ),
-            // The other blocks of the item are written spread too, so it reads back the same.
+            // The item then records spread, so a blank line comes before its other blocks too.
             (
                 loose(vec![p("p"), tight(Some(3), vec![vec![p("a")]]), Code]),
                 "- p\n\n  3. a\n\n  ```\n  x\n  ```\n\n- q\n",
@@ -3699,7 +3718,7 @@ fn a_list_that_cannot_interrupt_a_paragraph_in_a_loose_item_is_written_after_a_b
             }
             assert_eq!(reads_back(document), expected, "{:?}", spread);
         }
-        // The only item of a loose list is written spread, as before, also with a block after the list, which is already written after a blank line.
+        // So does the only item of a loose list, also with a block after the list, which any loose list has a blank line before.
         for (blocks, expected) in [
             (
                 vec![p("p"), tight(Some(3), vec![vec![p("a")]])],
@@ -3768,7 +3787,7 @@ fn a_tight_list_after_a_paragraph_in_a_tight_item_stays_tight() {
 
 #[test]
 fn a_spread_item_fences_code_after_a_nested_list() {
-    // An item written spread because of a list that cannot interrupt a paragraph, here an ordered list that starts at 3, fences code after the list, which would take it in indented as part of its last item (#157).
+    // An item that is spread, here by the blank line before an ordered list that starts at 3, fences code after the list, which would take it in indented as part of its last item (#157).
     // With `tight_definitions`, which does not change this join, it is the same (#160).
     for (source, expected, tight_definitions) in [false, true].iter().flat_map(|&tight| {
         [
@@ -3866,7 +3885,7 @@ fn tight_definitions_joins_other_blocks_as_without_it() {
             source
         );
     }
-    // An item of a loose list that records no spread is written spread when it writes a blank line between two of its blocks, here two paragraphs, so the join after a definition is a blank line too and the item is written the same again (#157).
+    // An item that records no spread, with two blocks that need a blank line between them, here two paragraphs, reads back spread, as normalizing records, so the join after a definition is a blank line too, and the item is written the same again (#157).
     use Block::{Leaf, List, Paragraph};
     let text = |value: &str| EventKind::Text(Text::from(value.to_owned()));
     let p = |value: &str| Paragraph(vec![text(value)]);
@@ -4431,7 +4450,7 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
         assert!(tight_of_first_list(&document), "{:?}", source);
         reads_back(document);
     }
-    // In a loose list, these are written with a blank line between them. An item that does not record spread is written spread when it holds two block quotes in a row, as the blank line between them makes it read back spread, so normalizing records its spread.
+    // In a loose list, these have a blank line between them too, whatever their item records, so it reads back spread, as normalizing records.
     for (block, expected) in [
         (
             List(
@@ -4489,7 +4508,7 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
 
 #[test]
 fn a_paragraph_after_a_block_quote_in_an_item_is_written_after_a_line_of_quote_marker() {
-    // In an item that is not written spread, a paragraph directly after a block quote that ends in a paragraph would continue it lazily: `- > a\n  p` reads back as one quote of `a p` (#154). A line of `>` alone ends the quote's paragraph without a blank line in the item, so a tight list stays tight. This holds for a table, a definition and a setext heading, which would continue it too, for block quotes and lists in the item, and for a quote that ends in a list, where the line is a blank line in the list's last item, which makes no list outside the quote loose (#421).
+    // In an item that asks for no blank line, a paragraph directly after a block quote that ends in a paragraph would continue it lazily: `- > a\n  p` reads back as one quote of `a p` (#154). A line of `>` alone ends the quote's paragraph without a blank line in the item, so a tight list stays tight. This holds for a table, a definition and a setext heading, which would continue it too, for block quotes and lists in the item, and for a quote that ends in a list, where the line is a blank line in the list's last item, which makes no list outside the quote loose (#421).
     for source in [
         "- > a\n  >\n  p\n",
         "- > a\n  >\n  p\n- q\n",
@@ -4582,7 +4601,7 @@ fn a_block_after_a_list_that_ends_in_a_block_quote_keeps_a_tight_list_tight() {
         assert!(unchanged_by_normalize(&parsed), "{:?}", source);
         assert_eq!(reads_back(parsed), source);
     }
-    // After a list in a loose list, the item is written spread, as after any list there, so it
+    // In a loose list, a blank line comes after the nested list, as after any there, so the item
     // reads back spread, which normalizing records.
     let source = "- - > a\n    >\n  b\n\n- q\n";
     let parsed = Document::parse(source, &ParseOptions::default()).unwrap();
@@ -5807,8 +5826,8 @@ fn shaping_tables_is_linear() {
 }
 
 /// A definition whose label would read as a footnote definition's is written as a continuation
-/// line of the definition before it, so the two are one block to the writer, and a loose list
-/// whose only item holds them and nothing else is made tight, as it reads back (#281).
+/// line of the definition before it, with no blank line between them, so a loose list whose only
+/// item holds them and nothing else is made tight, as it reads back (#281).
 #[test]
 fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
     let options = base_markdown::MarkdownOptions::default();
@@ -5861,9 +5880,7 @@ fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
             written
         );
     }
-    // Without footnotes, `[^b]` is an ordinary definition, written on a line of its own, so the
-    // item holds two blocks and stays loose, written spread to show it, which normalizing
-    // records.
+    // Without footnotes, `[^b]` is an ordinary definition, written on a line of its own.
     let parse = ParseOptions {
         footnote: false,
         ..ParseOptions::default()
@@ -5872,7 +5889,7 @@ fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
     assert!(!unchanged_by_normalize(&document));
     assert_eq!(
         reads_back_with(document, &parse, &options),
-        "- [a]: /u\n\n  [^b]: #\n"
+        "- [a]: /u\n  [^b]: #\n"
     );
 }
 
@@ -6260,6 +6277,125 @@ fn a_table_that_ends_an_item_gets_its_separator_when_its_list_changes() {
         document.detach(x).unwrap();
         assert_eq!(normalizes_once(document), written, "{:?}", source);
     }
+}
+
+/// Where normalizing makes a list tight or loose, a table that ends one of its items has a separator
+/// after it exactly where it has one read back, so that the tree has the events it reads back with.
+#[test]
+fn a_table_that_ends_an_item_has_the_separator_it_reads_back_with() {
+    let separated = |document: &Document<String>| -> Vec<bool> {
+        document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Table { .. })
+                )
+            })
+            .map(|id| document.node(id).unwrap().next_sibling().is_some())
+            .collect()
+    };
+    let check = |mut document: Document<String>, tight: bool, expected: &[bool]| {
+        document.normalize();
+        assert_eq!(tight_of_first_list(&document), tight);
+        assert_eq!(separated(&document), expected);
+        let written = reads_back(document);
+        let mut read = Document::parse(written, &ParseOptions::default()).unwrap();
+        read.normalize();
+        assert_eq!(separated(&read), expected);
+    };
+    // Detaching the second item leaves a loose list that nothing shows loose.
+    let source = "- | a |\n  | - |\n\n- x\n".to_owned();
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let list = document.children(document.root()).next().unwrap();
+    let last = document.children(list).last().unwrap();
+    document.detach(last).unwrap();
+    check(document, true, &[false]);
+    // An HTML block that ends in a blank line makes a tight list loose.
+    let source = "- | a |\n  | - |\n- <!--\n- b\n".to_owned();
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let html = document
+        .descendants(document.root())
+        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
+        .unwrap();
+    let kind = EventKind::Html {
+        value: Text::Literal("<!--\n"),
+        block: true,
+    };
+    document.set_kind(html, kind).unwrap();
+    check(document, false, &[true]);
+}
+
+/// Whether each list of a document is tight, and each item of it spread, in document order.
+fn spacing_of(document: &Document<String>) -> Vec<(char, bool)> {
+    document
+        .descendants(document.root())
+        .filter_map(|id| match document.node(id).unwrap().kind {
+            EventKind::Start(Tag::List { tight, .. }) => Some(('t', tight)),
+            EventKind::Start(Tag::Item { spread, .. }) => Some(('s', spread)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `source`, parsed, with every list `tight` and every item `spread`.
+fn with_spacing(source: &str, tight: bool, spread: bool) -> Document<String> {
+    let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+    for id in document.descendants(document.root()).collect::<Vec<_>>() {
+        let kind = match document.node(id).unwrap().kind {
+            EventKind::Start(Tag::List { start, .. }) => Tag::List { start, tight },
+            EventKind::Start(Tag::Item { checked, .. }) => Tag::Item { checked, spread },
+            _ => continue,
+        };
+        document.set_kind(id, EventKind::Start(kind)).unwrap();
+    }
+    document
+}
+
+/// A list that cannot interrupt a definition, which is read from a paragraph's text, comes after a
+/// blank line whatever its item records, or it would read back as that paragraph's text.
+#[test]
+fn a_list_that_cannot_interrupt_a_definition_comes_after_a_blank_line() {
+    for source in ["- [a]: /u\n\n  3. b\n", "- [a]: /u\n\n  -\n"] {
+        assert_eq!(reads_back(with_spacing(source, false, false)), source);
+    }
+}
+
+/// Making a tight list loose lets its items ask for the blank lines they record, so what each reads
+/// back with is judged again: here the first item's HTML takes in a blank line that makes the list
+/// loose, and the second's nested list needs none before `x`, in a loose list, unless it asks.
+#[test]
+fn items_are_judged_by_the_tightness_that_their_list_ends_with() {
+    let source = "- <!--\n\n- -\n  x\n";
+    for spread in [false, true] {
+        let mut document = with_spacing(source, true, spread);
+        document.normalize();
+        assert!(unchanged_by_normalize(&document), "{:?}", spread);
+        assert_eq!(
+            spacing_of(&document),
+            [
+                ('t', false),
+                ('s', false),
+                ('s', true),
+                ('t', true),
+                ('s', false)
+            ],
+            "{:?}",
+            spread
+        );
+        reads_back(document);
+    }
+}
+
+/// A definition whose label would read as a footnote definition's is written on the line after the
+/// definition before it, which it continues, whatever its item records, so an item that holds no
+/// other blocks reads back not spread, and its list tight (#281).
+#[test]
+fn a_definition_that_continues_another_shows_no_item_spread() {
+    let mut document = with_spacing("- [a]: u\n      [^a]: x\n", false, true);
+    document.normalize();
+    assert_eq!(spacing_of(&document), [('t', true), ('s', false)]);
+    assert_eq!(reads_back(document), "- [a]: u\n      [^a]: x\n");
 }
 
 /// Inline code in a table cell holds no `|` after an odd number of backslashes (contract 1.2), so
@@ -6791,6 +6927,409 @@ fn runs_are_checked_after_random_moves_and_appends() {
     });
 }
 
+/// A block that writes nothing, a list without items or a paragraph holding only what writes
+/// nothing, leaves its line empty, so in an item nothing is kept from it: an item that starts with
+/// one is written as one that starts with an empty line, which cannot interrupt a paragraph and
+/// which a blank line would end. A task item's checkbox is on its paragraph's line, so an empty
+/// task's paragraph is no such block. Normalizing removes these blocks, so only writing a tree that
+/// is not normalized, which is best effort (5.2), meets them.
+#[test]
+fn blocks_that_write_nothing_leave_an_empty_line() {
+    let list = |start, tight| EventKind::Start(Tag::List { start, tight });
+    let item = |checked| {
+        EventKind::Start(Tag::Item {
+            checked,
+            spread: false,
+        })
+    };
+    let paragraph = || EventKind::Start(Tag::Paragraph);
+    let text = |value| EventKind::Text(Text::Literal(value));
+    let html = |value| EventKind::Html {
+        value: Text::Literal(value),
+        block: true,
+    };
+    let definition = || EventKind::Definition {
+        label: Text::Literal("a"),
+        destination: Text::Literal("/d"),
+        title: None,
+    };
+    // Each tree, as the depth and kind of its nodes in document order, `None` for a block that
+    // writes nothing, and what it is written as.
+    type Tree = Vec<(usize, Option<EventKind<'static>>)>;
+    let trees: Vec<(Tree, &str)> = vec![
+        (
+            vec![
+                (0, Some(list(None, true))),
+                (1, Some(item(None))),
+                (2, None),
+                (2, Some(list(Some(10), true))),
+                (3, Some(item(None))),
+                (4, Some(paragraph())),
+                (5, Some(text("a"))),
+            ],
+            "-\n  10. a\n",
+        ),
+        (
+            vec![
+                (0, Some(list(None, false))),
+                (1, Some(item(None))),
+                (2, Some(definition())),
+                (2, Some(list(None, true))),
+                (3, Some(item(None))),
+                (4, None),
+                (4, Some(html("<!-- c"))),
+            ],
+            "- [a]: /d\n\n  -\n    <!-- c\n",
+        ),
+        (
+            vec![
+                (0, Some(list(None, false))),
+                (1, Some(item(None))),
+                (2, Some(paragraph())),
+                (3, Some(text("a"))),
+                (2, Some(list(None, true))),
+                (3, Some(item(None))),
+                (4, None),
+                (1, Some(item(None))),
+                (2, Some(paragraph())),
+                (3, Some(text("b"))),
+            ],
+            "- a\n\n  -\n\n- b\n",
+        ),
+        // The spaces after a marker alone on its line do not move the item's content.
+        (
+            vec![
+                (0, Some(list(None, true))),
+                (1, Some(item(None))),
+                (2, Some(list(None, true))),
+                (3, Some(item(None))),
+                (4, None),
+                (2, Some(html("  <div>"))),
+            ],
+            "-\n   -\n    <div>\n",
+        ),
+        // The empty paragraph is no text that the list after it would have to interrupt.
+        (
+            vec![
+                (0, Some(list(None, true))),
+                (1, Some(item(None))),
+                (2, None),
+                (2, Some(list(None, true))),
+                (3, Some(item(None))),
+                (4, Some(list(None, true))),
+                (5, Some(item(None))),
+                (4, Some(html("   <div>"))),
+            ],
+            "-\n  -\n      -\n       <div>\n",
+        ),
+        // An empty item takes the HTML block after its list where the item around both asks for no
+        // blank line, in a loose list too, so that item starts with an empty line as well, which
+        // cannot interrupt the definition.
+        (
+            vec![
+                (0, Some(list(None, false))),
+                (1, Some(item(None))),
+                (2, Some(definition())),
+                (2, Some(list(None, false))),
+                (3, Some(item(None))),
+                (4, Some(list(None, false))),
+                (5, Some(item(None))),
+                (4, Some(html("   <div>"))),
+            ],
+            "- [a]: /d\n\n  -\n      -\n       <div>\n",
+        ),
+        // An item that holds only what writes nothing ends at a blank line, as an empty one does, so
+        // it takes no HTML block after one.
+        (
+            vec![
+                (0, Some(list(None, false))),
+                (1, Some(item(None))),
+                (2, Some(paragraph())),
+                (3, Some(text("a"))),
+                (2, Some(list(None, false))),
+                (
+                    3,
+                    Some(EventKind::Start(Tag::Item {
+                        checked: None,
+                        spread: true,
+                    })),
+                ),
+                (4, Some(list(None, false))),
+                (5, Some(item(None))),
+                (6, None),
+                (4, Some(html("   <div>"))),
+            ],
+            "- a\n  - -\n\n       <div>\n",
+        ),
+        // An empty task's checkbox is text on the line.
+        (
+            vec![
+                (0, Some(list(None, false))),
+                (1, Some(item(Some(false)))),
+                (2, None),
+                (2, Some(list(Some(10), true))),
+                (3, Some(item(None))),
+                (4, Some(paragraph())),
+                (5, Some(text("a"))),
+            ],
+            "- [ ]\n\n  10. a\n",
+        ),
+    ];
+    let emphasis = || EventKind::Start(Tag::Emphasis);
+    let empty_html = || EventKind::Html {
+        value: Text::Literal(""),
+        block: false,
+    };
+    // Each block that writes nothing, as its nodes below it.
+    let silent: Vec<Tree> = vec![
+        vec![(0, Some(paragraph()))],
+        vec![(0, Some(paragraph())), (1, Some(text("")))],
+        vec![
+            (0, Some(paragraph())),
+            (1, Some(empty_html())),
+            (1, Some(emphasis())),
+            (2, Some(EventKind::Start(Tag::Strong))),
+            (3, Some(text(""))),
+        ],
+        vec![(0, Some(list(None, true)))],
+    ];
+    for (tree, written) in trees {
+        for block in &silent {
+            let task = tree.iter().any(|(_, kind)| {
+                matches!(
+                    kind,
+                    Some(EventKind::Start(Tag::Item {
+                        checked: Some(_),
+                        ..
+                    }))
+                )
+            });
+            if task && matches!(block[0].1, Some(EventKind::Start(Tag::List { .. }))) {
+                continue;
+            }
+            let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+            let mut parents = vec![document.root()];
+            for (depth, kind) in &tree {
+                let nodes = match kind {
+                    Some(kind) => vec![(0, Some(kind.clone()))],
+                    None => block.clone(),
+                };
+                for (below, kind) in nodes {
+                    parents.truncate(depth + below + 1);
+                    let parent = *parents.last().unwrap();
+                    parents.push(document.append_child(parent, kind.unwrap()).unwrap());
+                }
+            }
+            // A list after one without items takes the other bullet.
+            let output = to_markdown(&document).unwrap().replace('*', "-");
+            assert_eq!(output, written, "{:?}", block);
+            let mut read = Document::parse(written, &ParseOptions::default()).unwrap();
+            read.normalize();
+            document.normalize();
+            assert_eq!(rendered(&read), rendered(&document), "{:?}", written);
+            assert!(to_markdown(&document).is_ok(), "{:?}", written);
+        }
+    }
+}
+
+/// An empty task whose paragraph comes first only once normalizing has removed what was before it,
+/// a list without items, keeps its checkbox apart from what follows, and its list records that.
+#[test]
+fn an_empty_task_after_a_removed_list_is_normalized() {
+    let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+    let list = |tight| EventKind::Start(Tag::List { start: None, tight });
+    let separator = || EventKind::Separator {
+        value: Text::Literal("\n"),
+        conditional: false,
+    };
+    let root = document.root();
+    let tasks = document.append_child(root, list(false)).unwrap();
+    let item = EventKind::Start(Tag::Item {
+        checked: Some(false),
+        spread: true,
+    });
+    let item = document.append_child(tasks, item).unwrap();
+    for kind in [
+        separator(),
+        list(true),
+        separator(),
+        separator(),
+        EventKind::Start(Tag::Paragraph),
+    ] {
+        document.append_child(item, kind).unwrap();
+    }
+    let paragraph = EventKind::Start(Tag::Paragraph);
+    let paragraph = document.append_child(item, paragraph).unwrap();
+    let text = EventKind::Text(Text::Literal("a"));
+    document.append_child(paragraph, text).unwrap();
+    document.normalize();
+    assert_eq!(to_markdown(&document).unwrap(), "- [ ]\n\n  a\n");
+    assert!(unchanged_by_normalize(&document));
+}
+
+/// An item that starts with one or two empty items before an HTML block that the last would take
+/// starts with an empty line, which lets their markers move past the HTML block: after one, an HTML
+/// block indented two columns or more, and after two, in one list or two, one indented three. After
+/// a definition or paragraph, which such an item cannot interrupt, its list is then written after a
+/// blank line, whether an item asks for one or not, so each of these trees is written.
+#[test]
+fn an_item_starts_empty_before_html_that_the_empty_items_in_it_would_take() {
+    let build = |definition: bool, tight: bool, spread: bool, lists: &[usize], html| {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        // Append a list of `count` items to `parent`, and return the last.
+        let list = |document: &mut Document, parent, spread, count| {
+            let list = EventKind::Start(Tag::List { start: None, tight });
+            let list = document.append_child(parent, list).unwrap();
+            let mut last = list;
+            for _ in 0..count {
+                let item = EventKind::Start(Tag::Item {
+                    checked: None,
+                    spread,
+                });
+                last = document.append_child(list, item).unwrap();
+            }
+            last
+        };
+        let root = document.root();
+        let outer = list(&mut document, root, spread, 1);
+        if definition {
+            let definition = EventKind::Definition {
+                label: Text::Literal("a"),
+                destination: Text::Literal("/d"),
+                title: None,
+            };
+            document.append_child(outer, definition).unwrap();
+        } else {
+            let paragraph = EventKind::Start(Tag::Paragraph);
+            let paragraph = document.append_child(outer, paragraph).unwrap();
+            let text = EventKind::Text(Text::Literal("p"));
+            document.append_child(paragraph, text).unwrap();
+        }
+        let inner = list(&mut document, outer, false, 1);
+        for &count in lists {
+            list(&mut document, inner, false, count);
+        }
+        let html = EventKind::Html {
+            value: Text::Literal(html),
+            block: true,
+        };
+        document.append_child(inner, html).unwrap();
+        document
+    };
+    // Each inner item's lists, as the items each holds, and HTML block, and what follows the text
+    // in a tight list. Where the last marker can move past the HTML block, the list interrupts the
+    // text.
+    for (lists, html, written) in [
+        (&[1][..], " <div>", "\n  - -\n     <div>\n"),
+        (&[1], "  <div>", "\n\n  -\n     -\n      <div>\n"),
+        (&[1], "   <div>", "\n\n  -\n      -\n       <div>\n"),
+        (&[2], "  <div>", "\n  - -\n     -\n      <div>\n"),
+        (&[2], "   <div>", "\n\n  -\n     -\n      -\n       <div>\n"),
+        (&[1, 1], "  <div>", "\n  - -\n     *\n      <div>\n"),
+        (
+            &[1, 1],
+            "   <div>",
+            "\n\n  -\n     -\n      *\n       <div>\n",
+        ),
+        (&[3], "   <div>", "\n  - -\n     -\n      -\n       <div>\n"),
+    ] {
+        for (definition, before) in [(true, "[a]: /d"), (false, "p")] {
+            for (tight, spread) in [(true, false), (false, false), (false, true)] {
+                let mut document = build(definition, tight, spread, lists, html);
+                to_markdown(&document).unwrap();
+                document.normalize();
+                let output = to_markdown(&document).unwrap();
+                if tight {
+                    assert_eq!(output, format!("- {before}{written}"));
+                }
+                let mut read = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
+                assert_eq!(rendered(&read), rendered(&document), "{output:?}");
+                read.normalize();
+                assert_eq!(rendered(&read), rendered(&document), "{output:?}");
+                assert_eq!(to_markdown(&read).unwrap(), output);
+            }
+        }
+    }
+}
+
+/// A list of empty items before an HTML block that they do not take, as the source has moved the
+/// later markers further in, interrupts the paragraph before it, so its list stays tight and no
+/// blank line or empty line is added.
+#[test]
+fn html_after_empty_items_that_do_not_take_it_adds_no_blank_line() {
+    for source in [
+        "- a\n  - -\n     -\n      <div>\n\n  -\n",
+        "- -\n   -\n    <div>\n\n-\n",
+        "- a\n  - -\n     -\n      <div>\n",
+        "- -\n   -\n    <div>\n",
+        "- a\n  - -\n     *\n      <div>\n",
+        "- a\n  - -\n\n      *\n         <b>\n\n       <div>\n",
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let html = rendered(&document);
+        for _ in 0..2 {
+            assert_eq!(to_markdown(&document).unwrap(), source);
+            document.normalize();
+            assert_eq!(rendered(&document), html, "{source:?}");
+        }
+    }
+}
+
+/// An item after an empty one, before an HTML block that is indented as far as its content could
+/// start, does not take the HTML where it holds a block, as its padding then puts its content
+/// further in, so nothing is added before the list.
+#[test]
+fn html_after_an_item_with_content_that_follows_an_empty_one_adds_no_blank_line() {
+    let source = "- a\n  - -\n    -   # h\n       <div>\n";
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let html = rendered(&document);
+    document.normalize();
+    assert_eq!(rendered(&document), html);
+    let written = to_markdown(&document).unwrap();
+    let read = Document::parse(written.clone(), &ParseOptions::default()).unwrap();
+    assert_eq!(rendered(&read), html, "{written:?}");
+}
+
+/// Normalizing leaves what a parsed document renders as, and it is written and reads back so,
+/// where empty items nested in one another come before an HTML block, each marker and the HTML
+/// block at each indentation, after text or not, and before another item or not.
+#[test]
+fn normalizing_keeps_nested_empty_items_before_html_as_parsed() {
+    for lead in ["", "- a\n", "- [a]: /u\n"] {
+        let from = if lead.is_empty() { 0 } else { 2 };
+        for first in ["-", "- -", "- *", "- - -", "- 1."] {
+            let seconds = (0..6).flat_map(|column| {
+                ["", "\n"].iter().flat_map(move |blank| {
+                    ["-", "*", "- -"]
+                        .map(|marker| format!("{blank}{}{marker}\n", " ".repeat(from + column)))
+                })
+            });
+            for second in core::iter::once(String::new()).chain(seconds) {
+                for column in 0..8 {
+                    for end in ["", "\n  -\n", "\n-\n"] {
+                        let source = format!(
+                            "{lead}{}{first}\n{second}{}<div>\n{end}",
+                            " ".repeat(from),
+                            " ".repeat(from + column)
+                        );
+                        let mut document =
+                            Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+                        let html = rendered(&document);
+                        document.normalize();
+                        assert_eq!(rendered(&document), html, "{source:?}");
+                        let written = to_markdown(&document).unwrap();
+                        let mut read =
+                            Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
+                        assert_eq!(rendered(&read), html, "{source:?}");
+                        read.normalize();
+                        assert_eq!(to_markdown(&read).unwrap(), written, "{source:?}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// A link is written in the form it has without the nodes that write nothing in it and around it:
 /// bare or in angle brackets as its source, and bare before a language, where no other form has a
 /// spelling. A link written alone is judged by the siblings around it too, which are not among the
@@ -6996,8 +7535,8 @@ fn writing_each_node_of_unnormalized_attention_is_linear() {
 
 /// Normalizing gives each item the spread it is written with, which it reads back with, as
 /// recorded spread is part of the tree that the write reads back as (contract 3.3): a parsed item
-/// that the write spreads, as after clearing an empty task its paragraph is followed by a list
-/// that cannot interrupt it, and an edited item whose blocks no longer show the spread it records.
+/// of a loose list that the write spreads, as it puts a blank line after a nested list before a
+/// paragraph, and an edited item whose blocks no longer show the spread it records.
 #[test]
 fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
     let spreads = |document: &Document<String>| -> Vec<bool> {
@@ -7010,7 +7549,7 @@ fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
             .collect()
     };
     let parsed = Document::parse(
-        "- [x] 1. a\n\n\n- q r\n  - [ ]\n\nafter".to_owned(),
+        "- a\n\n- q r\n  - b\n  -\n  p\n".to_owned(),
         &ParseOptions::gfm(),
     )
     .unwrap();

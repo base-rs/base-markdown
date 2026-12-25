@@ -780,7 +780,7 @@ fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
 }
 
 #[test]
-fn writes_the_only_item_of_a_loose_list_spread() {
+fn writes_the_only_item_of_a_loose_list_as_spread_as_it_records() {
     let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let root = document.root();
     let list = document
@@ -817,54 +817,39 @@ fn writes_the_only_item_of_a_loose_list_spread() {
             },
         )
         .is_err());
-    assert_eq!(
-        to_markdown_with_options(&document, &Options::default()).unwrap(),
-        "- a\n\n  # a\n"
-    );
+    for (spread, written) in [(false, "- a\n  # a\n"), (true, "- a\n\n  # a\n")] {
+        let kind = Tag::Item {
+            checked: None,
+            spread,
+        };
+        document.set_kind(item, EventKind::Start(kind)).unwrap();
+        assert_eq!(
+            to_markdown_with_options(&document, &Options::default()).unwrap(),
+            written
+        );
+    }
 }
 
-/// An item written alone (`to_markdown_node`) is written without its list, so it is not written
-/// spread to show the list loose, as the whole document writes it, but as its own joins and the
-/// spread it records say, and reads back with that spread: here a list made loose by an edit, of
-/// one item of two blocks that records none, which it read the items of the list to find (#594).
+/// A spread item without a list, which an edit detached, is padded to the tab stop with
+/// `IndentOptions::Mixed`, as in the loose list it reads back in, and one that is not spread by one
+/// space.
 #[test]
-fn an_item_written_alone_is_not_spread_to_show_its_list_loose() {
-    let parse = ParseOptions::default();
-    let mut document = Document::parse(String::from("- a\n  # a\n"), &parse).unwrap();
-    let list = document.children(document.root()).next().unwrap();
-    document
-        .set_kind(
-            list,
-            EventKind::Start(Tag::List {
-                start: None,
-                tight: false,
-            }),
-        )
-        .unwrap();
-    let item = document.children(list).next().unwrap();
-    assert_eq!(
-        to_markdown_with_options(&document, &Options::default()).unwrap(),
-        "- a\n\n  # a\n"
-    );
-    let alone = support::fixture::to_markdown_node(&document, item, &Options::default()).unwrap();
-    assert_eq!(alone, "- a\n  # a\n");
-    let read = Document::parse(alone.as_str(), &parse).unwrap();
-    let read_item = read
-        .descendants(read.root())
-        .find(|&id| {
-            matches!(
-                read.node(id).unwrap().kind,
-                EventKind::Start(Tag::Item { .. })
-            )
-        })
-        .unwrap();
-    assert_eq!(
-        read.node(read_item).unwrap().kind,
-        EventKind::Start(Tag::Item {
-            checked: None,
-            spread: false
-        })
-    );
+fn a_detached_item_is_padded_by_its_spread() {
+    let options = Options {
+        list_item_indent: IndentOptions::Mixed,
+        ..Options::default()
+    };
+    for (source, written) in [
+        ("- a\n\n  b\n", "-   a\n\n    b\n"),
+        ("- a\n  - b\n", "- a\n  - b\n"),
+    ] {
+        let mut document = Document::parse(String::from(source), &ParseOptions::default()).unwrap();
+        let list = document.children(document.root()).next().unwrap();
+        let item = document.children(list).next().unwrap();
+        document.detach(item).unwrap();
+        let alone = support::fixture::to_markdown_node(&document, item, &options).unwrap();
+        assert_eq!(alone, written);
+    }
 }
 
 /// An item written alone (`to_markdown_node`) takes its bullet by the rule a list takes its
@@ -953,7 +938,7 @@ fn assert_tight_join(
 }
 
 /// Writes a list whose first item holds `before` and the block `next` adds to it, then, when the
-/// list is `tight`, an item `q`. A loose list has only that first item, which is written spread.
+/// list is `tight`, an item `q`. A loose list has only that first item, which records spread.
 /// Checks the Markdown reads back as the same tree, with the same spread, and writes the same.
 fn assert_join(
     tight: bool,
@@ -972,7 +957,7 @@ fn assert_join(
             list,
             EventKind::Start(Tag::Item {
                 checked: None,
-                spread: false,
+                spread: !tight,
             }),
         )
         .unwrap();
@@ -1133,8 +1118,8 @@ fn fences_code_joined_by_a_line_ending_to_text_in_a_tight_item() {
 }
 
 #[test]
-fn indents_code_after_text_in_an_item_written_spread() {
-    // The only item of a loose list is written spread, so a blank line ends the text before the
+fn indents_code_after_text_in_a_spread_item() {
+    // The only item of a loose list records spread, so a blank line ends the text before the
     // code, which stays indented: fenced, it would read back as an item recording spread and be
     // written indented the second time (#184).
     let options = Options {
@@ -1164,7 +1149,7 @@ fn indents_code_after_text_in_an_item_written_spread() {
         assert_join(false, before, code("x"), &options, expected);
     }
     // Of two code blocks, the first is fenced, as the second written indented would continue
-    // it (#157), and the item is written spread, which reads back the same.
+    // it (#157), and the item is spread, which reads back the same.
     let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let root = document.root();
     let list = document
@@ -1181,7 +1166,7 @@ fn indents_code_after_text_in_an_item_written_spread() {
             list,
             EventKind::Start(Tag::Item {
                 checked: None,
-                spread: false,
+                spread: true,
             }),
         )
         .unwrap();
@@ -1640,11 +1625,11 @@ fn writes_a_reference_that_would_read_as_a_checkbox_collapsed() {
 }
 
 /// An item of a loose list that records no spread, whose block before its last ends in a blank
-/// line that an HTML block of kinds 1–5 took in, is written spread: the parser records that blank
-/// line as the item's spread, as it makes the list loose (#285), so the write is stable only if it
-/// is written with a blank line between each of the item's blocks, as an item that records spread.
+/// line that an HTML block of kinds 1–5 took in, reads back spread, as the parser counts that blank
+/// line as the item's, which makes the list loose (#285). Normalizing records so, and the item is
+/// then written with a blank line between each of its blocks that can have one.
 #[test]
-fn an_item_whose_block_ends_in_a_blank_line_an_html_block_took_in_is_written_spread() {
+fn an_item_whose_block_ends_in_a_blank_line_an_html_block_took_in_reads_back_spread() {
     use base_markdown::MarkdownOptions;
     use support::round_trip::{round_trip, Outcome};
     for (source, expected) in [
