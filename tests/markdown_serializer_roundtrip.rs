@@ -126,6 +126,34 @@ fn roundtrip() {
         doc
     );
 
+    let doc: String = document(vec![
+        "    <h3>Header 3</h3>",
+        "",
+        "    <blockquote>",
+        "        <p>This is a blockquote.</p>",
+        "        ",
+        "        <p>This is the second paragraph in the blockquote.</p>",
+        "        ",
+        "        <h2>This is an H2 in a blockquote</h2>",
+        "    </blockquote>",
+        "",
+    ]);
+
+    // Indented code is written fenced, which renders the same and writes the same again.
+    let written = to(&Document::parse(&doc, &Default::default()).unwrap()).unwrap();
+    assert_eq!(
+        written,
+        "```\n<h3>Header 3</h3>\n\n<blockquote>\n    <p>This is a blockquote.</p>\n    \n    <p>This is the second paragraph in the blockquote.</p>\n    \n    <h2>This is an H2 in a blockquote</h2>\n</blockquote>\n```\n"
+    );
+    assert_eq!(
+        base_markdown::to_html(&written),
+        base_markdown::to_html(&doc)
+    );
+    assert_eq!(
+        to(&Document::parse(&written, &Default::default()).unwrap()).unwrap(),
+        written
+    );
+
     let doc: String = "> a\n\n> b\n".to_string();
     assert_eq!(
         to(&Document::parse(&doc, &Default::default()).unwrap()).unwrap(),

@@ -4089,6 +4089,8 @@ fn built_code_in_or_after_a_footnote_definition_reads_back() {
             Quote(vec![Footnote(vec![Code, p("b")])]),
             "> [^1]: ```\n>     x\n>     ```\n>\n>     b\n",
         ),
+        // And code after a paragraph, with no definition.
+        (Quote(vec![p("a"), Code]), "> a\n>\n> ```\n> x\n> ```\n"),
     ] {
         assert_eq!(
             reads_back_with(

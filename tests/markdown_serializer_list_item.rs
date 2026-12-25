@@ -867,6 +867,11 @@ fn an_item_written_alone_takes_no_bullet_that_makes_its_first_line_a_rule() {
         ("-   ***\n", '*', '*', "- ***\n"),
         ("-\n  ***\n", '*', '*', "- ***\n"),
         ("- - ***\n", '*', '*', "- ***\n"),
+        // An item of code that was indented is fenced, so no line of it makes a thematic break
+        // with the bullet, and it takes the preferred one.
+        ("-     ***\n", '*', '-', "* ```\n  ***\n  ```\n"),
+        ("-     ***\n", '-', '-', "- ```\n  ***\n  ```\n"),
+        ("*     ---\n", '-', '-', "- ```\n  ---\n  ```\n"),
     ] {
         let options = MarkdownOptions {
             bullet,

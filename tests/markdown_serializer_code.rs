@@ -317,6 +317,22 @@ fn text() {
         "```\na\n \n```\n",
         "should use a fence if there last line is blank (filled)"
     );
+
+    assert_eq!(
+        to_md_with_opts(
+            &Node::Code(Code {
+                fence: None,
+                value: String::from("  a\n\n b"),
+                position: None,
+                lang: None,
+                meta: None
+            }),
+            &Options::default()
+        )
+        .unwrap(),
+        "```\n  a\n\n b\n```\n",
+        "should keep the indent of an indented value, in a fence"
+    );
 }
 
 /// The stored value of each code block in `document`, with its terminal line ending.
@@ -590,6 +606,33 @@ fn code_language_is_the_first_word_of_the_info_string() {
         )
         .unwrap();
     assert_written(&document, &options, "```&#x20;x\nv\n```\n");
+    // So it does after a list or indented code, with no `<!---->` before it.
+    for (source, expected) in [
+        ("- a\n\n```x\nv\n```\n", "- a\n\n```&#x20;x\nv\n```\n"),
+        (
+            "    i\n\n```x\nv\n```\n",
+            "```\ni\n```\n\n```&#x20;x\nv\n```\n",
+        ),
+    ] {
+        let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+        let code = document
+            .children(document.root())
+            .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::CodeBlock { .. }))
+            .last()
+            .unwrap();
+        document
+            .set_kind(
+                code,
+                EventKind::CodeBlock {
+                    value: base_markdown::stream::Text::Literal("v\n"),
+                    info: Some(base_markdown::stream::Text::Literal(" x")),
+                    fence: None,
+                    unclosed: false,
+                },
+            )
+            .unwrap();
+        assert_written(&document, &options, expected);
+    }
 }
 
 /// A `~` at the start of the info string of a tilde fence is escaped, as it would lengthen the
