@@ -793,12 +793,12 @@ fn writing_a_late_block_is_linear_in_the_block() {
 }
 
 /// Writing each list or each item of a document alone takes time linear in what it writes, not
-/// in the lists or items beside it (#594): a list written alone chooses no bullet for the lists
-/// after it, which are not written, and an item written alone asks nothing of its list's other items.
-/// The shapes are a run of lists of `* a` and
-/// `- b`, each of which a write of the whole document keeps a bullet for the next, and a loose
-/// list of items that each end in a comment that no line closes, so that no join between them
-/// shows the list loose; the controls keep the lists apart with paragraphs and close the comments.
+/// in the lists or items beside it (#594): a list's bullet depends on no list after it, and an
+/// item written alone asks nothing of its list's other items. The shapes are a run of lists of
+/// `* a` and `- b`, each of which a write of the whole document gives the bullet that alternates
+/// with the one before, and a loose list of items that each end in a comment that no line
+/// closes, so that no join between them shows the list loose; the controls keep the lists apart
+/// with paragraphs and close the comments.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_each_list_or_item_alone_is_linear() {
@@ -969,7 +969,6 @@ fn replacing_sections_without_footnotes_is_linear() {
 fn writing_with_other_options_and_normalizing_markdown_is_linear() {
     let options = [
         MarkdownOptions {
-            fences: false,
             list_item_indent: IndentOptions::Mixed,
             tight_definitions: true,
             ..MarkdownOptions::default()

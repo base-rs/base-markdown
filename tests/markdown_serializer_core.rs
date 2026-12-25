@@ -249,14 +249,11 @@ fn core() {
                 ],
                 position: None
             }),
-            &Options {
-                fences: false,
-                ..Default::default()
-            }
+            &Options::default()
         )
         .unwrap(),
-        "    a\n\n-\n\n```\nb\n```\n",
-        "should fence code after a list, which would take it in indented"
+        "```\na\n```\n\n-\n\n```\nb\n```\n",
+        "should fence code before and after a list, which does not take it in"
     );
 
     assert_eq!(
@@ -280,14 +277,11 @@ fn core() {
                 ],
                 position: None
             }),
-            &Options {
-                fences: false,
-                ..Default::default()
-            }
+            &Options::default()
         )
         .unwrap(),
-        "```\na\n```\n\n    b\n",
-        "should fence code that indented code after it would continue"
+        "```\na\n```\n\n```\nb\n```\n",
+        "should write two code blocks in a row as two fences"
     );
 
     assert_eq!(

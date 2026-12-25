@@ -2128,12 +2128,6 @@ fn continuing_html(line: &[u8], wide: bool, namespaces: bool) -> Option<html::Ht
     html_start(line, namespaces).filter(|kind| kind.blank_terminated() || wide)
 }
 
-/// Whether `line` continues an HTML block of kind 6 or 7 after blank lines
-/// (`continuing_html`).
-pub(crate) fn continues_html(line: &[u8], wide: bool, namespaces: bool) -> bool {
-    continuing_html(line, wide, namespaces).is_some()
-}
-
 pub(crate) fn footnote_prefix(bytes: &[u8], start: usize) -> Option<(Range<usize>, usize)> {
     if !bytes[start..].starts_with(b"[^") {
         return None;

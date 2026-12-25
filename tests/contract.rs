@@ -522,12 +522,9 @@ fn clause_3_3_a_block_after_a_list_ending_in_an_unclosed_html_block_round_trips(
             source
         );
     }
-    // Indented code after such a list, which only an edit gives, is fenced, as the list would
-    // take it in indented (#157).
-    let options = MarkdownOptions {
-        fences: false,
-        ..MarkdownOptions::default()
-    };
+    // Code after such a list, which only an edit gives, is fenced, which the list does not take
+    // in as it would indented code (#157).
+    let options = MarkdownOptions::default();
     for (source, expected) in [
         (
             "- <pre>\n<!---->\n\n    code\n",
@@ -3186,7 +3183,7 @@ fn with_lists_of<'s>(
     expected
 }
 
-/// Assert that `blocks` in a row in an item of the tight list `context` normalize idempotently (3.2), change the HTML only where a list is made loose or renumbered (3.4) and round trip with `options` (3.3). With `fences: false`, indented code after a list is written after `<!---->`, which is #157.
+/// Assert that `blocks` in a row in an item of the tight list `context` normalize idempotently (3.2), change the HTML only where a list is made loose or renumbered (3.4) and round trip with `options` (3.3).
 fn assert_tight_item_settles(context: &'static str, blocks: &[&str], options: &MarkdownOptions) {
     let (document, item) = tight_item(context, blocks);
     let adjacent = adjacent_html_blocks(&document, item);
@@ -3300,12 +3297,9 @@ fn clause_3_3_tight_items_round_trip_every_pair_of_blocks() {
 }
 
 #[test]
-fn clause_3_3_indented_code_in_a_list_after_a_definition_round_trips_without_fences() {
-    // With `fences: false`, a nested item starting with code after a definition is written with indented code on the line after the definition, which the parser read as a paragraph (#246).
-    let options = MarkdownOptions {
-        fences: false,
-        ..MarkdownOptions::default()
-    };
+fn clause_3_3_code_in_a_list_after_a_definition_round_trips() {
+    // A nested item starting with code after a definition is written with a fence, which ends the definition, where indented code on the line after it read back as a paragraph (#246).
+    let options = MarkdownOptions::default();
     for context in TIGHT_LISTS {
         for definition in ["[@]: /u", "[@]: /u \"t\""] {
             assert_tight_item_settles(context, &[definition, "-     c"], &options);
@@ -3317,10 +3311,6 @@ fn clause_3_3_indented_code_in_a_list_after_a_definition_round_trips_without_fen
 fn clause_3_3_tight_items_round_trip_random_blocks() {
     let options = [
         MarkdownOptions::default(),
-        MarkdownOptions {
-            fences: false,
-            ..MarkdownOptions::default()
-        },
         MarkdownOptions {
             tight_definitions: true,
             bullet: '*',
@@ -4078,11 +4068,7 @@ fn gap_issue_110() {
 
 #[test]
 fn gap_issue_157() {
-    let options = MarkdownOptions {
-        fences: false,
-        ..MarkdownOptions::default()
-    };
-    assert_round_trips_with("- a\n\n```\nx\n```\n", &options);
+    assert_round_trips("- a\n\n```\nx\n```\n");
 }
 
 #[test]
@@ -4119,7 +4105,6 @@ fn clause_3_1_lists_record_the_spacing_they_read_back_with() {
             ..MarkdownOptions::default()
         },
         MarkdownOptions {
-            fences: false,
             list_item_indent: base_markdown::IndentOptions::Tab,
             ..MarkdownOptions::default()
         },

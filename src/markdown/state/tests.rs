@@ -132,10 +132,7 @@ fn literal_lookahead_matches_rendering_across_scopes_and_wrapping_modes() {
 
 #[test]
 fn joins_code_and_spread_items_consistently() {
-    let options = Options {
-        fences: false,
-        ..Options::default()
-    };
+    let options = Options::default();
     let state = State::new(&options);
     let mut document = empty();
     let root = document.root();
@@ -150,7 +147,7 @@ fn joins_code_and_spread_items_consistently() {
             },
         )
         .unwrap();
-    // Code after code that can be written indented is fenced, so a blank line is enough (#157).
+    // Code is fenced, so a blank line is enough between two blocks of it (#157).
     assert!(matches!(
         state.default_separator(&document, code, code, root, false),
         "\n\n"

@@ -645,7 +645,6 @@ fn serializing_list_items_is_linear() {
         (
             "combination",
             Options {
-                fences: false,
                 list_item_indent: IndentOptions::Mixed,
                 tight_definitions: true,
                 ..Options::default()
@@ -854,29 +853,29 @@ fn a_detached_item_is_padded_by_its_spread() {
 
 /// An item written alone (`to_markdown_node`) takes its bullet by the rule a list takes its
 /// items' bullets by, from its own first line, as no list writes it: a bullet that is the rule's
-/// character, before an item that starts with a rule, as `* ***`, or one that would make a line of
-/// its code written indented a thematic break, as `*     ***`, is ruled out, so it reads back as
-/// the item, where it read back as a thematic break (#608), and as writing its list writes it.
+/// character, before an item that starts with a rule, as `* ***`, is ruled out, so it reads back
+/// as the item, where it read back as a thematic break (#608), and as writing its list writes it.
 #[test]
 fn an_item_written_alone_takes_no_bullet_that_makes_its_first_line_a_rule() {
     use base_markdown::MarkdownOptions;
     let parse = ParseOptions::default();
-    for (source, bullet, rule, fences, alone) in [
-        ("- ***\n", '*', '*', true, "- ***\n"),
-        ("- ***\n", '-', '-', true, "* ---\n"),
-        ("- ***\n", '+', '*', true, "+ ***\n"),
-        ("- ___\n", '*', '*', true, "- ***\n"),
-        ("-   ***\n", '*', '*', true, "- ***\n"),
-        ("-\n  ***\n", '*', '*', true, "- ***\n"),
-        ("- - ***\n", '*', '*', true, "- ***\n"),
-        ("-     ***\n", '*', '-', false, "-     ***\n"),
-        ("-     ***\n", '-', '-', false, "-     ***\n"),
-        ("*     ---\n", '-', '-', false, "*     ---\n"),
+    for (source, bullet, rule, alone) in [
+        ("- ***\n", '*', '*', "- ***\n"),
+        ("- ***\n", '-', '-', "* ---\n"),
+        ("- ***\n", '+', '*', "+ ***\n"),
+        ("- ___\n", '*', '*', "- ***\n"),
+        ("-   ***\n", '*', '*', "- ***\n"),
+        ("-\n  ***\n", '*', '*', "- ***\n"),
+        ("- - ***\n", '*', '*', "- ***\n"),
+        // An item of code that was indented is fenced, so no line of it makes a thematic break
+        // with the bullet, and it takes the preferred one.
+        ("-     ***\n", '*', '-', "* ```\n  ***\n  ```\n"),
+        ("-     ***\n", '-', '-', "- ```\n  ***\n  ```\n"),
+        ("*     ---\n", '-', '-', "- ```\n  ---\n  ```\n"),
     ] {
         let options = MarkdownOptions {
             bullet,
             rule,
-            fences,
             ..MarkdownOptions::default()
         };
         let mut document = Document::parse(String::from(source), &parse).unwrap();
@@ -1085,12 +1084,9 @@ fn escapes_a_title_after_an_untitled_definition_in_a_tight_item() {
 
 #[test]
 fn fences_code_joined_by_a_line_ending_to_text_in_a_tight_item() {
-    // Indented code after a definition or paragraph, or a container ending in one, would continue
-    // it, lazily through the container, and `<!---->` would make the list loose (#173).
-    let options = Options {
-        fences: false,
-        ..Options::default()
-    };
+    // A fence interrupts a definition or paragraph, or a container ending in one, before it, so
+    // code after one is joined to it by a line ending and the list stays tight (#173).
+    let options = Options::default();
     let code = |document: &mut Document<String>, item| {
         document
             .append_child(
@@ -1118,14 +1114,11 @@ fn fences_code_joined_by_a_line_ending_to_text_in_a_tight_item() {
 }
 
 #[test]
-fn indents_code_after_text_in_a_spread_item() {
+fn code_after_text_in_a_spread_item_reads_back_spread() {
     // The only item of a loose list records spread, so a blank line ends the text before the
-    // code, which stays indented: fenced, it would read back as an item recording spread and be
-    // written indented the second time (#184).
-    let options = Options {
-        fences: false,
-        ..Options::default()
-    };
+    // code, and the item reads back recording spread and is written the same the second time
+    // (#184).
+    let options = Options::default();
     let code = |value: &'static str| {
         move |document: &mut Document<String>, item| {
             document
@@ -1142,14 +1135,14 @@ fn indents_code_after_text_in_a_spread_item() {
         }
     };
     for (before, expected) in [
-        (Before::Paragraph, "- a\n\n      x\n"),
-        (Before::Definition("/u"), "- [c]: /u\n\n      x\n"),
-        (Before::Quote, "- > [c]: /u\n\n      x\n"),
+        (Before::Paragraph, "- a\n\n  ```\n  x\n  ```\n"),
+        (Before::Definition("/u"), "- [c]: /u\n\n  ```\n  x\n  ```\n"),
+        (Before::Quote, "- > [c]: /u\n\n  ```\n  x\n  ```\n"),
     ] {
         assert_join(false, before, code("x"), &options, expected);
     }
-    // Of two code blocks, the first is fenced, as the second written indented would continue
-    // it (#157), and the item is spread, which reads back the same.
+    // Two code blocks after the text are two fences, a blank line apart (#157), and the item is
+    // spread, which reads back the same.
     let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let root = document.root();
     let list = document
@@ -1180,52 +1173,52 @@ fn indents_code_after_text_in_a_spread_item() {
     code("y")(&mut document, item);
     document.normalize();
     let markdown = to_markdown_with_options(&document, &options).unwrap();
-    assert_eq!(markdown, "- a\n\n  ```\n  x\n  ```\n\n      y\n");
+    assert_eq!(markdown, "- a\n\n  ```\n  x\n  ```\n\n  ```\n  y\n  ```\n");
     let mut reparsed = Document::parse(markdown.clone(), &ParseOptions::default()).unwrap();
     reparsed.normalize();
     assert_eq!(
         to_markdown_with_options(&reparsed, &options).unwrap(),
         markdown
     );
-    // A parsed loose item keeps its code indented.
+    // A parsed loose item whose code was indented keeps the blank line before it, fenced.
     let source = "- a\n\n      x\n\n- b\n";
     let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
     document.normalize();
+    let markdown = to_markdown_with_options(&document, &options).unwrap();
+    assert_eq!(markdown, "- a\n\n  ```\n  x\n  ```\n\n- b\n");
+    let mut reparsed = Document::parse(markdown.clone(), &ParseOptions::default()).unwrap();
+    reparsed.normalize();
     assert_eq!(
-        to_markdown_with_options(&document, &options).unwrap(),
-        source
+        to_markdown_with_options(&reparsed, &options).unwrap(),
+        markdown
     );
 }
 
 #[test]
-fn indented_code_that_starts_an_item_follows_its_marker_by_one_space() {
+fn code_that_starts_an_item_keeps_the_padding() {
     use base_markdown::MarkdownOptions;
     use support::round_trip::{round_trip, Outcome};
-    // Indented code that starts an item puts the item's content one column after its marker,
-    // whatever the padding, so the padding before the code is one space under any indent
-    // option, and the code's four columns follow it (#277). Fenced code keeps the padding.
-    let options = |list_item_indent, fences| MarkdownOptions {
+    // Code that starts an item is fenced, and a fence starts at the item's content, so the item
+    // keeps the padding of its indent option. Indented, the code put the item's content one
+    // column after its marker whatever the padding (#277).
+    let options = |list_item_indent| MarkdownOptions {
         list_item_indent,
-        fences,
         ..MarkdownOptions::default()
     };
-    for (source, indent, fences, written) in [
-        ("-     a\n", IndentOptions::Tab, false, "-     a\n"),
-        ("1.     code\n", IndentOptions::Tab, false, "1.     code\n"),
+    for (source, indent, written) in [
+        ("-     a\n", IndentOptions::Tab, "-   ```\n    a\n    ```\n"),
+        (
+            "1.     code\n",
+            IndentOptions::Tab,
+            "1.  ```\n    code\n    ```\n",
+        ),
         (
             "- a\n\n-     b\n\n  c\n",
             IndentOptions::Mixed,
-            false,
-            "-   a\n\n-     b\n\n  c\n",
-        ),
-        (
-            "-     a\n",
-            IndentOptions::Tab,
-            true,
-            "-   ```\n    a\n    ```\n",
+            "-   a\n\n-   ```\n    b\n    ```\n\n    c\n",
         ),
     ] {
-        let options = options(indent, fences);
+        let options = options(indent);
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         document.normalize();
         assert_eq!(

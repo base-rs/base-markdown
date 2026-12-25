@@ -15,25 +15,6 @@ use support::fixture::{to_markdown, to_markdown_with_options};
 #[test]
 fn text() {
     assert_eq!(
-        to_md_with_opts(
-            &Node::Code(Code {
-                fence: None,
-                value: String::from("a"),
-                position: None,
-                lang: None,
-                meta: None
-            }),
-            &Options {
-                fences: false,
-                ..Default::default()
-            }
-        )
-        .unwrap(),
-        "    a\n",
-        "should support code w/ a value (indent)"
-    );
-
-    assert_eq!(
         to(&Node::Code(Code {
             fence: None,
             value: String::from("a"),
@@ -346,14 +327,11 @@ fn text() {
                 lang: None,
                 meta: None
             }),
-            &Options {
-                fences: false,
-                ..Default::default()
-            }
+            &Options::default()
         )
         .unwrap(),
-        "      a\n\n     b\n",
-        "should use an indent if the value is indented"
+        "```\n  a\n\n b\n```\n",
+        "should keep the indent of an indented value, in a fence"
     );
 }
 
@@ -612,11 +590,8 @@ fn code_language_is_the_first_word_of_the_info_string() {
     ] {
         assert_eq!(base_markdown::to_html(source), html, "{source:?}");
     }
-    // Code whose info string has no language is still fenced, so its info string reads back.
-    let options = Options {
-        fences: false,
-        ..Default::default()
-    };
+    // Code whose info string has no language keeps its info string, which reads back.
+    let options = Options::default();
     let mut document = hand_built(" x");
     let code = document.children(document.root()).next().unwrap();
     document
@@ -631,10 +606,13 @@ fn code_language_is_the_first_word_of_the_info_string() {
         )
         .unwrap();
     assert_written(&document, &options, "```&#x20;x\nv\n```\n");
-    // So no `<!---->` is written before it after a list or indented code, as it is fenced.
+    // So it does after a list or indented code, with no `<!---->` before it.
     for (source, expected) in [
         ("- a\n\n```x\nv\n```\n", "- a\n\n```&#x20;x\nv\n```\n"),
-        ("    i\n\n```x\nv\n```\n", "    i\n\n```&#x20;x\nv\n```\n"),
+        (
+            "    i\n\n```x\nv\n```\n",
+            "```\ni\n```\n\n```&#x20;x\nv\n```\n",
+        ),
     ] {
         let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
         let code = document

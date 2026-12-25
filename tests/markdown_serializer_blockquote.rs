@@ -186,14 +186,11 @@ fn block_quote() {
                 })],
                 position: None,
             }),
-            &Options {
-                fences: false,
-                ..Default::default()
-            }
+            &Options::default()
         )
         .unwrap(),
-        ">     a\n>     b\n>\n>     c\n",
-        "should support code (flow, indented) in a block quote"
+        "> ```\n> a\n> b\n>\n> c\n> ```\n",
+        "should support code with a blank line in a block quote"
     );
 
     assert_eq!(

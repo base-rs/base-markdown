@@ -12,7 +12,6 @@ use crate::markdown::{
     construct_name::ConstructName,
     local::{slot, Local},
     util::{
-        format_code_as_indented::format_code_as_indented,
         format_heading_as_setext::format_heading_as_setext,
         format_link_as_auto_link::{
             encodes_before, ends_at_boundary, is_email, underscores, written_link, WrittenLink,
@@ -27,7 +26,7 @@ use crate::{
     bindings::{Lookup, Scratch},
     message::Message,
     stream::{EventKind, Tag, Target, Text},
-    util::line_ending::{line_endings, trim_terminal_ending},
+    util::line_ending::line_endings,
     AlignKind, Document, NodeId, NodeSyntax, ParseOptions, ReferenceKind,
 };
 use alloc::{string::String, vec::Vec};
@@ -107,12 +106,6 @@ pub struct State<'a> {
     pub(super) runs_planned: Option<bool>,
     pub bullet_current: Option<char>,
     pub bullet_last_used: Option<char>,
-    /// The bullets that each list of a run of adjacent lists can take, worked out at the run's
-    /// first list, with the next to write last.
-    pub(super) bullet_plan: Vec<(NodeId, u8)>,
-    /// The lists being written whose items' code is fenced, as no bullet reads back with it
-    /// indented.
-    pub(super) fenced_lists: Vec<NodeId>,
     /// Lists of children that writing is done with, to collect children into without allocating
     /// (#304).
     child_lists: Vec<Vec<NodeId>>,
@@ -153,9 +146,6 @@ pub struct State<'a> {
     /// Where the `:` after a shortcut reference that starts the paragraph being written is, to
     /// be escaped if the paragraph would otherwise start with a definition.
     definition_colon: Option<usize>,
-    /// Whether the flow child being written is code that needs a fence whatever the options, as
-    /// from `fences_code`. Set before each flow child is written.
-    fence_code: bool,
     /// Whether the flow child being written is a heading written ATX whatever the options, as
     /// `setext_heading` decides. Set before each flow child is written.
     pub(super) atx_heading: bool,
@@ -402,11 +392,6 @@ impl<'a> State<'a> {
             ) {
                 self.bullet_last_used = None;
             }
-            // Only code reads the flag, and only code walks into the block before it.
-            self.fence_code = matches!(
-                document.node(child).unwrap().kind,
-                EventKind::CodeBlock { .. }
-            ) && self.fences(document, parent, before, child, spread);
             self.atx_heading = matches!(
                 document.node(child).unwrap().kind,
                 EventKind::Start(Tag::Heading(_))
@@ -460,7 +445,7 @@ impl<'a> State<'a> {
                 // one of kind 6 or 7 continues over the blank line before an HTML block of kind 6
                 // or 7, which the parser so never gives after it in its container: a block of
                 // kinds 1–5 written there, with less than four columns of indentation, as its
-                // columns allow it, starts its own (`continues_html`).
+                // columns allow it, starts its own (`block_parser::continuing_html`).
                 if let Some(shape) = self.shape(document, child) {
                     if shape.unclosed
                         || self.continues_over_blank_lines(shape)
@@ -2867,8 +2852,7 @@ impl<'a> State<'a> {
             EventKind::CodeBlock { value, info, .. } => {
                 let value = value.resolve(source).unwrap();
                 let info = info.as_ref().map(|info| info.resolve(source).unwrap());
-                let fence = core::mem::take(&mut self.fence_code);
-                self.code(value, info, fence)
+                self.code(value, info)
             }
             EventKind::Html { value, block: true } => {
                 let value = value.resolve(source).unwrap();
@@ -3260,52 +3244,6 @@ impl<'a> State<'a> {
         format_heading_as_setext(document, heading, self)
     }
 
-    /// Whether code in `parent` after `before` needs a fence whatever the options: as
-    /// [`fences_code`] says, or as the first block of an item whose list has no bullet that
-    /// reads back with the code indented.
-    fn fences<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        parent: NodeId,
-        before: Option<NodeId>,
-        code: NodeId,
-        spread: bool,
-    ) -> bool {
-        self.fences_code(document, parent, before, code, spread)
-            // Indented code after it would continue it, so of a run of code that can be written
-            // indented, all but the last are fenced (#157).
-            || flow_next(document, code).is_some_and(|next| indentable_code(document, next, self))
-            || before.is_none()
-                && document
-                    .node(parent)
-                    .unwrap()
-                    .parent()
-                    .is_some_and(|list| self.fenced_lists.contains(&list))
-    }
-
-    /// Whether flow child `id` of `parent`, after flow child `before`, if any, is code written
-    /// indented. `spread` is whether `parent`'s blocks are joined by blank lines, as for
-    /// `fences_code`.
-    pub(super) fn indented_code<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        parent: NodeId,
-        spread: bool,
-        before: Option<NodeId>,
-        id: NodeId,
-    ) -> bool {
-        if let EventKind::CodeBlock { value, info, .. } = &document.node(id).unwrap().kind {
-            !self.fences(document, parent, before, id, spread)
-                && format_code_as_indented(
-                    trim_terminal_ending(value.resolve(document.source()).unwrap()),
-                    info.is_none(),
-                    self,
-                )
-        } else {
-            false
-        }
-    }
-
     /// No JS equivalent.
     pub fn new(options: &'a Options) -> Self {
         State {
@@ -3325,8 +3263,6 @@ impl<'a> State<'a> {
             runs_planned: None,
             bullet_current: None,
             bullet_last_used: None,
-            bullet_plan: Vec::new(),
-            fenced_lists: Vec::new(),
             child_lists: Vec::new(),
             planning: attention::Scratch::default(),
             index_stack: Vec::new(),
@@ -3343,7 +3279,6 @@ impl<'a> State<'a> {
             line_block: None,
             label_end: None,
             definition_colon: None,
-            fence_code: false,
             atx_heading: false,
             rule_after_text: false,
             quote_ends: Vec::new(),
@@ -4923,7 +4858,7 @@ impl State<'_> {
 
     /// Whether HTML block of `shape` is one of kind 6 or 7 that, under
     /// `ParseOptions::html_block_blank_lines`, continues over blank lines to a line that starts HTML
-    /// (`block_parser::continues_html`).
+    /// (`block_parser::continuing_html`).
     pub(super) fn continues_over_blank_lines(&self, shape: HtmlBlockShape) -> bool {
         shape.blank_terminated() && self.parse.html_block_blank_lines
     }
@@ -4976,96 +4911,6 @@ impl State<'_> {
             .trailing_html(document, node)
             .is_some_and(|(shape, quoted)| shape.unclosed && !quoted)
     }
-
-    /// Whether code as a flow child of `parent` after flow child `before`, if any, needs a fence
-    /// whatever the options. After a list or a footnote definition, indented code would continue
-    /// it. After an HTML block of kind 6 or 7, under
-    /// `ParseOptions::html_block_blank_lines`, indented code whose first line starts HTML would
-    /// continue it (`code_starts_html`). Directly after a footnote definition, indented code would continue the
-    /// definition, which takes in indented lines after a blank line.
-    ///
-    /// In a list or item that asks for no blank lines (`spread` is false), code after a paragraph or
-    /// definition, or a container ending in one, is joined to it by a single line ending, where
-    /// indented code would continue it as text, lazily through the container. A blank line would
-    /// make the list loose, so the code is fenced, which interrupts the paragraph and ends the
-    /// containers (#173). In one that asks for them, the blank line ends them and the code stays
-    /// indented.
-    fn fences_code<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        parent: NodeId,
-        before: Option<NodeId>,
-        code: NodeId,
-        spread: bool,
-    ) -> bool {
-        before.is_some_and(|before| match document.node(before).unwrap().kind {
-            // The HTML block of kind 6 or 7 that `before` ends in would continue over the blank
-            // line to code indented after it whose first line starts HTML, unless a block quote,
-            // which a blank line ends, holds it.
-            _ if self
-                .trailing_html(document, before)
-                .is_some_and(|(shape, quoted)| {
-                    self.continues_over_blank_lines(shape) && !quoted
-                })
-                && code_starts_html(document, code, &self.parse) =>
-            {
-                true
-            }
-            // Indented code would continue a footnote definition or the last item of a list,
-            // which take in indented lines after a blank line (#157).
-            EventKind::Start(Tag::FootnoteDefinition { .. } | Tag::List { .. }) => true,
-            EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. } => {
-                !spread && in_list(document, parent)
-            }
-            _ => !spread && in_list(document, parent) && ends_in_paragraph(document, before),
-        })
-    }
-}
-
-/// The flow sibling after `id`, if any.
-fn flow_next<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Option<NodeId> {
-    let mut next = document.node(id).unwrap().next_sibling();
-    while let Some(sibling) = next {
-        if !matches!(
-            document.node(sibling).unwrap().kind,
-            EventKind::Separator { .. }
-        ) {
-            return Some(sibling);
-        }
-        next = document.node(sibling).unwrap().next_sibling();
-    }
-    None
-}
-
-/// Whether `id` is code that the options let be written indented, wherever it is.
-fn indentable_code<S: AsRef<str>>(document: &Document<S>, id: NodeId, state: &State) -> bool {
-    matches!(&document.node(id).unwrap().kind, EventKind::CodeBlock { value, info, .. }
-    if format_code_as_indented(
-        trim_terminal_ending(value.resolve(document.source()).unwrap()),
-        info.is_none(),
-        state,
-    ))
-}
-
-/// Whether the first line of code block `code` that is not blank, written indented, would
-/// continue an HTML block of kind 6 or 7 before it over the blank line between them under
-/// `options` (`block_parser::continues_html`).
-fn code_starts_html<S: AsRef<str>>(
-    document: &Document<S>,
-    code: NodeId,
-    options: &ParseOptions,
-) -> bool {
-    let EventKind::CodeBlock { value, .. } = &document.node(code).unwrap().kind else {
-        unreachable!("only code is fenced");
-    };
-    value
-        .resolve(document.source())
-        .unwrap()
-        .split('\n')
-        .find(|line| !line.trim_matches([' ', '\t']).is_empty())
-        .is_some_and(|line| {
-            crate::block_parser::continues_html(line.as_bytes(), true, options.html_tag_namespaces)
-        })
 }
 
 /// Whether `label` is a footnote call's, with `ParseOptions::unbound_references`: `^` and an

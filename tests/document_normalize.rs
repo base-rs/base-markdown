@@ -3787,7 +3787,7 @@ fn a_tight_list_after_a_paragraph_in_a_tight_item_stays_tight() {
 
 #[test]
 fn a_spread_item_fences_code_after_a_nested_list() {
-    // An item that is spread, here by the blank line before an ordered list that starts at 3, fences code after the list, which would take it in indented as part of its last item (#157).
+    // An item that is spread, here by the blank line before an ordered list that starts at 3, keeps the blank line before code after the list, which is fenced (#157).
     // With `tight_definitions`, which does not change this join, it is the same (#160).
     for (source, expected, tight_definitions) in [false, true].iter().flat_map(|&tight| {
         [
@@ -3804,7 +3804,6 @@ fn a_spread_item_fences_code_after_a_nested_list() {
         ]
     }) {
         let options = base_markdown::MarkdownOptions {
-            fences: false,
             tight_definitions,
             ..base_markdown::MarkdownOptions::default()
         };
@@ -3867,7 +3866,7 @@ fn a_spread_item_keeps_tight_definitions() {
 
 #[test]
 fn tight_definitions_joins_other_blocks_as_without_it() {
-    // Only adjacent definitions are joined differently, so a tight list stays tight, and with `fences = false`, code after a list is fenced as without it (#157, #160).
+    // Only adjacent definitions are joined differently, so a tight list stays tight, and code after a list is joined as without it (#157, #160).
     let tight = base_markdown::MarkdownOptions {
         tight_definitions: true,
         ..base_markdown::MarkdownOptions::default()
@@ -3910,16 +3909,9 @@ fn tight_definitions_joins_other_blocks_as_without_it() {
     }
     let source = "- p\n  - a\n\n  ```\n  x\n  ```\n";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
-    for options in [without_fences(), tight] {
+    for options in [base_markdown::MarkdownOptions::default(), tight] {
         assert_eq!(
-            support::fixture::to_markdown_with_options(
-                &document,
-                &base_markdown::MarkdownOptions {
-                    fences: false,
-                    ..options
-                }
-            )
-            .unwrap(),
+            support::fixture::to_markdown_with_options(&document, &options).unwrap(),
             "- p\n\n  - a\n\n  ```\n  x\n  ```\n"
         );
     }
@@ -3946,40 +3938,42 @@ fn reads_back_with<S: AsRef<str> + Clone>(
     markdown
 }
 
-fn without_fences() -> base_markdown::MarkdownOptions {
-    base_markdown::MarkdownOptions {
-        fences: false,
-        ..base_markdown::MarkdownOptions::default()
-    }
-}
-
 #[test]
-fn code_that_starts_a_footnote_definition_starts_on_the_next_line_without_fences() {
-    // Indented code cannot start on a definition's first line, where `[^a]:     a` reads back as a paragraph, so it starts on the next line, indented like the lines after it.
+fn code_that_starts_a_footnote_definition_is_fenced_on_its_line() {
+    // Code that starts a footnote definition is fenced on the definition's first line, where indented code would read back as a paragraph, as `[^a]:     a` (#142).
     for parse in [ParseOptions::default(), ParseOptions::gfm()] {
         for (source, expected) in [
             // Issue #142.
             (
                 "[^a]: ~~~\n    a\n    ~~~\n\nb[^a]",
-                "[^a]:\n        a\n\nb[^a]\n",
+                "[^a]: ```\n    a\n    ```\n\nb[^a]\n",
             ),
-            ("[^1]:\n        x\n", "[^1]:\n        x\n"),
-            ("- [^1]:\n          x\n- a\n", "- [^1]:\n          x\n- a\n"),
-            ("> [^1]:\n>         x\n", "> [^1]:\n>         x\n"),
+            ("[^1]:\n        x\n", "[^1]: ```\n    x\n    ```\n"),
+            (
+                "- [^1]:\n          x\n- a\n",
+                "- [^1]: ```\n      x\n      ```\n- a\n",
+            ),
+            (
+                "> [^1]:\n>         x\n",
+                "> [^1]: ```\n>     x\n>     ```\n",
+            ),
             (
                 "[^1]: [^2]:\n            x\n",
-                "[^1]: [^2]:\n            x\n",
+                "[^1]: [^2]: ```\n        x\n        ```\n",
             ),
-            ("[^1]:\n        x\n\n    a\n", "[^1]:\n        x\n\n    a\n"),
+            (
+                "[^1]:\n        x\n\n    a\n",
+                "[^1]: ```\n    x\n    ```\n\n    a\n",
+            ),
             (
                 "- [^a]: ~~~\n      a\n      ~~~\n\n- b[^a]\n",
-                "- [^a]:\n          a\n\n- b[^a]\n",
+                "- [^a]: ```\n      a\n      ```\n\n- b[^a]\n",
             ),
             (
                 "[^a]: ~~~\n    a\n\n    b\n    ~~~\n",
-                "[^a]:\n        a\n\n        b\n",
+                "[^a]: ```\n    a\n\n    b\n    ```\n",
             ),
-            // Code that indented code cannot write is fenced as before.
+            // As is code that indented code could not write.
             ("[^a]: ~~~\n    ~~~\n", "[^a]: ```\n    ```\n"),
             (
                 "[^a]: ~~~\n\n    a\n    ~~~\n",
@@ -3992,7 +3986,7 @@ fn code_that_starts_a_footnote_definition_starts_on_the_next_line_without_fences
         ] {
             let document = Document::parse(source, &parse).unwrap();
             assert_eq!(
-                reads_back_with(document, &parse, &without_fences()),
+                reads_back_with(document, &parse, &base_markdown::MarkdownOptions::default()),
                 expected,
                 "{source:?}"
             );
@@ -4001,23 +3995,26 @@ fn code_that_starts_a_footnote_definition_starts_on_the_next_line_without_fences
 }
 
 #[test]
-fn two_code_blocks_that_start_a_footnote_definition_are_kept_apart_without_fences() {
-    // Of two code blocks in a row, the first is fenced, as the second written indented would continue it, also at the start of a definition (#157).
+fn two_code_blocks_that_start_a_footnote_definition_are_kept_apart() {
+    // Two code blocks in a row are two fences, also at the start of a definition (#157).
     let parse = ParseOptions::default();
     let source = "[^1]:\n        x\n\n    ```\n    y\n    ```\n";
-    let expected = "[^1]: ```\n    x\n    ```\n\n        y\n";
+    let expected = "[^1]: ```\n    x\n    ```\n\n    ```\n    y\n    ```\n";
     let mut document = Document::parse(source, &parse).unwrap();
     document.normalize();
-    let markdown =
-        support::fixture::to_markdown_with_options(&document, &without_fences()).unwrap();
+    let markdown = support::fixture::to_markdown_with_options(
+        &document,
+        &base_markdown::MarkdownOptions::default(),
+    )
+    .unwrap();
     assert_eq!(markdown, expected);
     let reparsed = Document::parse(markdown.as_str(), &parse).unwrap();
     assert_eq!(rendered(&reparsed), rendered(&document));
 }
 
 #[test]
-fn code_after_a_footnote_definition_is_fenced_without_fences() {
-    // Indented code after a footnote definition would continue the definition, which takes in indented lines after a blank line, so it is fenced whatever `fences` says.
+fn code_after_a_footnote_definition_reads_back() {
+    // A fence after a footnote definition ends the definition, which takes in indented lines after a blank line.
     let parse = ParseOptions::default();
     for (source, expected) in [
         ("[^1]: f\n\n~~~\nx\n~~~\n", "[^1]: f\n\n```\nx\n```\n"),
@@ -4029,15 +4026,15 @@ fn code_after_a_footnote_definition_is_fenced_without_fences() {
             "- p\n\n  3. a\n\n  [^1]: f\n\n  ```\n  x\n  ```\n\n- q\n",
             "- p\n\n  3. a\n\n  [^1]: f\n\n  ```\n  x\n  ```\n\n- q\n",
         ),
-        // Only the code directly after the definition is fenced, and indented code after the fenced code needs no comment between them.
+        // Two fences in a row after the definition are joined by a blank line.
         (
             "[^1]: f\n\n~~~\nx\n~~~\n~~~\ny\n~~~\n",
-            "[^1]: f\n\n```\nx\n```\n\n    y\n",
+            "[^1]: f\n\n```\nx\n```\n\n```\ny\n```\n",
         ),
     ] {
         let document = Document::parse(source, &parse).unwrap();
         assert_eq!(
-            reads_back_with(document, &parse, &without_fences()),
+            reads_back_with(document, &parse, &base_markdown::MarkdownOptions::default()),
             expected,
             "{source:?}"
         );
@@ -4045,7 +4042,7 @@ fn code_after_a_footnote_definition_is_fenced_without_fences() {
 }
 
 #[test]
-fn built_code_in_or_after_a_footnote_definition_reads_back_without_fences() {
+fn built_code_in_or_after_a_footnote_definition_reads_back() {
     use Block::{Code, Footnote, List, Paragraph, Quote};
     let text = |value: &str| EventKind::Text(Text::from(value.to_owned()));
     let p = |value: &str| Paragraph(vec![text(value)]);
@@ -4061,48 +4058,49 @@ fn built_code_in_or_after_a_footnote_definition_reads_back_without_fences() {
         ),
         (
             list(false, vec![Footnote(vec![Code]), p("b")]),
-            "- [^1]:\n          x\n  b\n\n- c\n",
+            "- [^1]: ```\n      x\n      ```\n  b\n\n- c\n",
         ),
         (
             list(false, vec![Footnote(vec![p("a")]), Code, Code]),
-            "- [^1]: a\n  ```\n  x\n  ```\n      x\n\n- c\n",
+            "- [^1]: a\n  ```\n  x\n  ```\n  ```\n  x\n  ```\n\n- c\n",
         ),
         // The blank line between the two code blocks shows the item is spread, so it reads back spread.
         (
             list(true, vec![Footnote(vec![p("a")]), Code, Code]),
-            "- [^1]: a\n\n  ```\n  x\n  ```\n\n      x\n\n- c\n",
+            "- [^1]: a\n\n  ```\n  x\n  ```\n\n  ```\n  x\n  ```\n\n- c\n",
         ),
     ] {
         assert_eq!(
-            reads_back_with(build_list(&block), &parse, &without_fences()),
+            reads_back_with(
+                build_list(&block),
+                &parse,
+                &base_markdown::MarkdownOptions::default()
+            ),
             expected
         );
     }
     for (block, expected) in [
-        (Footnote(vec![Code]), "[^1]:\n        x\n"),
+        (Footnote(vec![Code]), "[^1]: ```\n    x\n    ```\n"),
         (
             Quote(vec![Footnote(vec![p("a")]), Code]),
             "> [^1]: a\n>\n> ```\n> x\n> ```\n",
         ),
         (
             Quote(vec![Footnote(vec![Code, p("b")])]),
-            "> [^1]:\n>         x\n>\n>     b\n",
+            "> [^1]: ```\n>     x\n>     ```\n>\n>     b\n",
         ),
+        // And code after a paragraph, with no definition.
+        (Quote(vec![p("a"), Code]), "> a\n>\n> ```\n> x\n> ```\n"),
     ] {
         assert_eq!(
-            reads_back_with(build_list(&block), &parse, &without_fences()),
+            reads_back_with(
+                build_list(&block),
+                &parse,
+                &base_markdown::MarkdownOptions::default()
+            ),
             expected
         );
     }
-    // Code elsewhere is still indented.
-    assert_eq!(
-        reads_back_with(
-            build_list(&Quote(vec![p("a"), Code])),
-            &parse,
-            &without_fences()
-        ),
-        "> a\n>\n>     x\n"
-    );
 }
 
 /// What someone wrote does not change for a list's spacing: paragraphs in a row in an item of a
