@@ -364,7 +364,9 @@ fn reference(value: Context<'_>, position: usize) -> bool {
             }))
 }
 
-fn scopes(stack: &[ConstructName]) -> u32 {
+/// The constructs of `stack`, as a mask that the functions here take, which a caller that asks
+/// several of them about one text folds once.
+pub(super) fn scopes(stack: &[ConstructName]) -> u32 {
     stack.iter().fold(0, |mask, name| mask | bit(*name))
 }
 
@@ -374,6 +376,15 @@ fn scopes(stack: &[ConstructName]) -> u32 {
 pub(super) struct Bytes([u64; 4]);
 
 impl Bytes {
+    /// The bytes of `text`.
+    #[inline(never)]
+    fn of(text: &str) -> Self {
+        let mut bytes = Self::default();
+        for byte in text.bytes() {
+            bytes.add(byte);
+        }
+        bytes
+    }
     fn add(&mut self, byte: u8) {
         self.0[usize::from(byte >> 6)] |= 1 << (byte & 63);
     }
@@ -624,7 +635,7 @@ pub(super) fn collect(
     [lead, before_text]: [&str; 2],
     input: &str,
     after: &str,
-    stack: &[ConstructName],
+    scopes: u32,
     output: &mut Vec<(usize, EscapeInfos)>,
 ) -> Bytes {
     let value = Context([
@@ -636,16 +647,12 @@ pub(super) fn collect(
     let before = lead.len() + before_text.len();
     let start = before.saturating_sub(1);
     let end = before + input.len();
-    let scopes = scopes(stack);
     let mode = Mode::of(scopes, before..end);
     // A rule's first match is at one of its bytes in `start..end`, so a rule whose byte is not
     // there matches nothing, which the set of the bytes there tells without a scan. A match at
     // the byte before the input is not applied, but can take in an input byte that another
     // match would start at, so where no input byte has a rule, nothing is (#304).
-    let mut bytes = Bytes::default();
-    for byte in input.bytes() {
-        bytes.add(byte);
-    }
+    let bytes = Bytes::of(input);
     if !(0..4).any(|word| bytes.0[word] & RULE_BYTES[word] != 0) {
         return bytes;
     }
@@ -654,25 +661,37 @@ pub(super) fn collect(
     // bytes bring in. Whether it is escaped is judged only before a `_` that starts the input
     // (`intraword_underscores`), so only then are its rules looked at for its own sake (#304).
     // The two bytes before the input, the last second.
-    let mut last = lead.bytes().chain(before_text.bytes()).rev();
-    let previous = last.next();
-    let ahead = [last.next().filter(|_| previous.is_some()), previous];
-    let after_first = after.bytes().next();
+    let previous = before.checked_sub(1).and_then(|at| value.get(at));
+    let ahead = [before.checked_sub(2).and_then(|at| value.get(at)), previous];
+    let after_first = after.as_bytes().first().copied();
     let mut window = bytes;
-    for byte in ahead.iter().flatten().chain(&after_first) {
-        window.add(*byte);
+    for &byte in [ahead[0], previous, after_first].iter().flatten() {
+        window.add(byte);
     }
     let near = Near {
         input: bytes,
         window,
         before: ahead,
-        first: input.bytes().next(),
+        first: input.as_bytes().first().copied(),
         after: after_first,
     };
     let mut present = bytes;
     if let Some(byte) = previous.filter(|_| input.starts_with('_')) {
         present.add(byte);
     }
+    // Where no line ending in the input ends a line, as in phrasing, which writes each as a
+    // reference (`Mode::encoded`), a rule that judges the start of a line matches only in the
+    // digits, spaces and tabs that start the input or at the byte after them (`Rule::at`).
+    let lines = if mode.encoded == (before, end)
+        || !bytes.contains(b'\n') && !(mode.carriage_return && bytes.contains(b'\r'))
+    {
+        let run = input
+            .bytes()
+            .take_while(|byte| byte.is_ascii_digit() || matches!(byte, b' ' | b'\t'));
+        before + run.count() + 1
+    } else {
+        end
+    };
     for (word, bits) in present.0.iter().enumerate() {
         let mut bits = bits & RULE_BYTES[word];
         while bits != 0 {
@@ -680,9 +699,28 @@ pub(super) fn collect(
             bits &= bits - 1;
             let (from, to) = RULES_OF[usize::from(byte)];
             for rule in &RULES[usize::from(from)..usize::from(to)] {
-                if rule.active(scopes) && rule.may_match(mode, &near) {
-                    rule.collect(value, start..end, mode, output);
+                if !rule.active(scopes) || !rule.may_match(mode, &near) {
+                    continue;
                 }
+                // A rule that needs a byte after its own that the input does not have matches
+                // only at the input's last byte, before what follows the input.
+                let range = match (rule.before, rule.after) {
+                    (Before::Line | Before::Digits, _) => start..lines.min(end),
+                    (Before::Any, After::Set(&[next])) if !bytes.contains(next) => {
+                        end.saturating_sub(1).max(start)..end
+                    }
+                    _ => start..end,
+                };
+                // A candidate is the rule's byte, which a short range is cheaper to look through
+                // than the context is to scan (`Rule::find`).
+                if range != (start..end)
+                    && !range
+                        .clone()
+                        .any(|position| value.get(position) == Some(rule.byte))
+                {
+                    continue;
+                }
+                rule.collect(value, range, mode, output);
             }
         }
     }
@@ -749,10 +787,9 @@ impl Rule {
     }
 }
 
-/// Whether text in `stack` is parsed for strikethrough, which is phrasing outside the spans that
+/// Whether text in `scopes` is parsed for strikethrough, which is phrasing outside the spans that
 /// are read literally, such as destinations and titles.
-pub(super) fn strikethrough(stack: &[ConstructName]) -> bool {
-    let scopes = scopes(stack);
+pub(super) fn strikethrough(scopes: u32) -> bool {
     scopes & PHRASING != 0 && scopes & FULL_SPANS == 0
 }
 
@@ -763,10 +800,10 @@ pub(super) fn line_endings_encoded(stack: &[ConstructName]) -> bool {
     Mode::of(scopes(stack) | bit(Break), 0..1).encoded != (0, 0)
 }
 
-/// Whether text in `stack` can form GFM literal autolinks: parsed phrasing outside link and image
-/// text. No literal starts while a link or image opener is pending, at any depth.
-pub(super) fn autolink_literals(stack: &[ConstructName]) -> bool {
-    strikethrough(stack) && scopes(stack) & (bit(Label) | bit(ImageLabel)) == 0
+/// Whether text in `scopes` can form GFM literal autolinks: parsed phrasing outside link and
+/// image text. No literal starts while a link or image opener is pending, at any depth.
+pub(super) fn autolink_literals(scopes: u32) -> bool {
+    strikethrough(scopes) && scopes & (bit(Label) | bit(ImageLabel)) == 0
 }
 
 /// Add to `applied` the text `~` that could pair as strikethrough, so that none does.
@@ -868,10 +905,7 @@ mod tests {
         ] {
             let context = Context([b"", b"", value.as_bytes(), b""]);
             // The whole value is the input, with nothing around it.
-            let mut bytes = Bytes::default();
-            for byte in value.bytes() {
-                bytes.add(byte);
-            }
+            let bytes = Bytes::of(value);
             let near = Near {
                 input: bytes,
                 window: bytes,
@@ -988,7 +1022,7 @@ mod tests {
                     ["", &value[..start]],
                     &value[start..end],
                     &value[end..],
-                    &[scope],
+                    bit(scope),
                     &mut actual,
                 );
                 let mut expected = Vec::new();

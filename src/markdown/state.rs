@@ -3720,8 +3720,8 @@ impl<'a> State<'a> {
         let start = before[0].len() + before[1].len();
         let end = start + input.len();
         self.escapes.clear();
-        let bytes =
-            super::escape::collect(before, input, info.after, &self.stack, &mut self.escapes);
+        let scopes = super::escape::scopes(&self.stack);
+        let bytes = super::escape::collect(before, input, info.after, scopes, &mut self.escapes);
         self.escapes.sort_unstable_by_key(|entry| entry.0);
         self.escapes.dedup_by(|right, left| {
             if right.0 == left.0 {
@@ -3789,7 +3789,7 @@ impl<'a> State<'a> {
                 [before_last, after_written],
             );
         }
-        if bytes.contains(b'~') && super::escape::strikethrough(&self.stack) {
+        if bytes.contains(b'~') && super::escape::strikethrough(scopes) {
             super::escape::tildes(
                 input,
                 start,
@@ -3873,7 +3873,7 @@ impl<'a> State<'a> {
             }
         }
         write(&input[cursor - start..], info.after, &mut self.output);
-        if !self.defer_literals && self.literals() {
+        if !self.defer_literals && super::escape::autolink_literals(scopes) {
             self.escape_literals(written, info);
         }
     }
@@ -3881,7 +3881,7 @@ impl<'a> State<'a> {
     /// Escape literal autolinks in phrasing even when the extension is off, so the
     /// text stays text under other presets too.
     pub(super) fn literals(&self) -> bool {
-        super::escape::autolink_literals(&self.stack)
+        super::escape::autolink_literals(super::escape::scopes(&self.stack))
     }
 
     /// Escape what makes literal autolinks of the text written from `start`. Text is literal, so
