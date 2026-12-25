@@ -532,18 +532,68 @@ fn flush(text: &mut String, output: &mut Vec<Token>) {
     }
 }
 
+/// Where `spelling`, written as the text of reference link or image `id`, holds a line ending
+/// that `LineWrapping::Unwrap` keeps: one in inline HTML, whose value is raw, where one in text
+/// or code is a space, as the parser makes a code span's line endings: each one's offset in
+/// `spelling`, in order. None where the spelling reads as no such reference. One parse, so linear
+/// in the spelling.
+pub(crate) fn kept_line_endings<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeId,
+    spelling: &str,
+    options: &ParseOptions,
+    cell: bool,
+) -> Vec<usize> {
+    parse(document, id, spelling, options, cell, false).map_or_else(Vec::new, |parsed| {
+        let Parsed {
+            document: parsed,
+            link,
+            offset,
+            ..
+        } = parsed;
+        // The inline HTML, in order, as none holds another.
+        let mut html = parsed
+            .descendants(link)
+            .filter(|&node| {
+                matches!(
+                    parsed.node(node).unwrap().kind,
+                    EventKind::Html { block: false, .. }
+                )
+            })
+            .map(|node| {
+                let span = &parsed.node(node).unwrap().span;
+                span.start.saturating_sub(offset)..span.end.saturating_sub(offset)
+            })
+            .peekable();
+        let mut kept = Vec::new();
+        for (at, _) in spelling.match_indices('\n') {
+            while html.next_if(|span| span.end <= at).is_some() {}
+            if html.peek().is_some_and(|span| span.start <= at) {
+                kept.push(at);
+            }
+        }
+        kept
+    })
+}
+
 /// `label` as `LineWrapping::Unwrap` writes text: each line ending that is no hard break, with the
 /// spaces and tabs around it, one space. A hard break, a line ending after two spaces or more, or
-/// after a backslash that is not escaped, stays, and with `indent`, the line
-/// after it starts with four spaces, so that what unwrapping joins on it, such as `+ a`, starts
-/// no block there.
-pub(crate) fn unwrapped_label(label: &str, indent: bool) -> Cow<'_, str> {
+/// after a backslash that is not escaped, stays, and with `indent`, the line after it starts with
+/// four spaces, so that what unwrapping joins on it, such as `+ a`, starts no block there. A line
+/// ending at an offset in `kept`, in inline HTML, which unwrapping keeps (`kept_line_endings`),
+/// stays as it is, with the spaces and tabs around it (#625).
+pub(crate) fn unwrapped_label<'a>(label: &'a str, indent: bool, kept: &[usize]) -> Cow<'a, str> {
     if !label.contains('\n') {
         return Cow::Borrowed(label);
     }
     let mut result = String::with_capacity(label.len());
     let mut rest = label;
     while let Some(line_ending) = rest.find('\n') {
+        if kept.contains(&(label.len() - rest.len() + line_ending)) {
+            result.push_str(&rest[..=line_ending]);
+            rest = &rest[line_ending + 1..];
+            continue;
+        }
         let line = &rest[..line_ending];
         // Two spaces or more make a break, as the inline parser reads one.
         let spaces = line.len() - line.trim_end_matches(' ').len() >= 2;

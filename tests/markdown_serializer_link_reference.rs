@@ -2179,6 +2179,52 @@ fn a_reference_whose_label_holds_an_encoded_line_ending_is_written_full_when_unw
     }
 }
 
+/// Under `LineWrapping::Unwrap`, a shortcut or collapsed reference whose text holds a soft break
+/// and inline HTML with a line ending, where the writer's own spelling escapes a character the
+/// label does not, is written with its label unwrapped as `Unwrap` writes text: the soft break a
+/// space, and the line ending in the HTML, whose value is raw, kept. It was written full, as each
+/// spelling tried made both spaces, and so read back with other HTML (#625).
+#[test]
+fn an_unwrapped_label_keeps_the_line_endings_of_its_inline_html() {
+    use support::round_trip::{round_trip, Outcome};
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for (source, written) in [
+        ("[\n<a\na>`]", "[ <a\na>`]\n"),
+        ("[\n<a\na>*]", "[ <a\na>*]\n"),
+        ("[\n<a\na><a]", "[ <a\na><a]\n"),
+        ("[<a\na=''>\n<a]", "[<a\na=''> <a]\n"),
+        ("[x\n<a\na>` y]", "[x <a\na>` y]\n"),
+        ("[\n<a\na>`][]", "[ <a\na>`][]\n"),
+        ("*[\n<a\na>`]*", "*[ <a\na>`]*\n"),
+        (
+            "[\n<a\na>`]\n\n[<a a>`]: /u",
+            "[ <a\na>`]\n\n[<a a>`]: /u\n",
+        ),
+        // Two spaces before a line ending in the HTML make no hard break there.
+        ("[\n<a  \na>*]", "[ <a  \na>*]\n"),
+        // In containers, the HTML's next line keeps their markers.
+        ("- [\n  <a\n  a>`]", "- [ <a\n  a>`]\n"),
+        ("> [\n> <a\n> a>`]", "> [ <a\n> a>`]\n"),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        assert!(
+            matches!(round_trip(document.clone(), &unwrap, false), Outcome::Pass),
+            "{:?}",
+            source
+        );
+        document.normalize();
+        assert_eq!(
+            to_markdown_with_options(&document, &unwrap).unwrap(),
+            written,
+            "{:?}",
+            source
+        );
+    }
+}
+
 /// Nodes that write nothing in the text of a shortcut or collapsed reference, empty text, inline
 /// HTML without a value and attention that holds only such nodes, change nothing in how its label
 /// is compared with its text, so it is written as it is without them.
