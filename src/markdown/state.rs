@@ -143,6 +143,9 @@ pub struct State<'a> {
     /// Where the phrasing of the paragraph, heading or table cell being written starts. A prefix
     /// added later, such as a list item's indent, puts it at the start of a line.
     pub(super) line_start: usize,
+    /// The paragraph, heading or table cell whose phrasing starts at `line_start`, whose first
+    /// line starts with a checkbox where it is a task item's paragraph (`block_checkbox`).
+    line_block: Option<NodeId>,
     /// Where the block being written starts, while its phrasing is written, where
     /// `separate_html_start` judges its first line, whose line ending is written `&#xA;` once the
     /// block is written if a complete tag is alone on it (`starts_first_line`).
@@ -836,6 +839,7 @@ impl<'a> State<'a> {
             EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::TableCell)
         ) {
             self.line_start = start;
+            self.line_block = Some(parent);
         }
         // Phrasing directly in the document is written as a paragraph. Link text is not a block.
         let block = matches!(
@@ -1127,17 +1131,12 @@ impl<'a> State<'a> {
                         }
                     }
                 }
-                // The checkbox of a task item's paragraph is read on its first line (#370).
-                let checkbox = children
-                    .first()
-                    .and_then(|&child| document.node(child).unwrap().parent())
-                    .and_then(|parent| self.task_checkbox(document, parent));
-                let mut lead = String::new();
-                if let Some(checkbox) = checkbox {
-                    lead.push_str(checkbox);
-                    lead.push(' ');
-                }
-                self.escape_delimiter_rows(start, joined_definition.is_some(), &lead);
+                self.escape_delimiter_rows(
+                    document,
+                    start,
+                    joined_definition.map(|(definition, _)| definition),
+                    self.line_block,
+                );
             }
         }
         Ok(())
@@ -1257,20 +1256,27 @@ impl<'a> State<'a> {
 
     /// Escape the first character of each line of the block written at `output[start..]` that
     /// would read back as a table's delimiter row under the line before it, which can be the
-    /// last line of a definition the block follows across a line ending when `after_definition`.
+    /// last line of the definition written at `definition` that the block follows across a line
+    /// ending. Each line is read as `inline_html` reads one (`block_line`, `starts_table_under`).
     /// Text writes such a line as it is, and it reads back as text where it is a lazy line in
     /// the source, but not where a container prefix is written before it (#146). An escaped
     /// line is the head the next line is judged under. Without `ParseOptions::table`, no line is.
-    /// `lead` is read at the start of the block's first line, before what is written of it at
-    /// `start`, as a task item's checkbox is, which no delimiter row starts with.
-    fn escape_delimiter_rows(&mut self, start: usize, after_definition: bool, lead: &str) {
-        if !self.parse.table || !after_definition && !self.output[start..].contains('\n') {
+    /// The checkbox of `block`, where it is a task item's paragraph, is read at the start of its
+    /// first line, before what is written of it at `start`, which no delimiter row starts with;
+    /// it is looked for only where a line is judged under that line or as it (#370).
+    fn escape_delimiter_rows<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        start: usize,
+        definition: Option<usize>,
+        block: Option<NodeId>,
+    ) {
+        if !self.parse.table || definition.is_none() && !self.output[start..].contains('\n') {
             return;
         }
-        let mut header = after_definition.then(|| {
-            let end = start - 1;
-            self.output[..end].rfind('\n').map_or(0, |index| index + 1)..end
-        });
+        let mut checkbox = None;
+        let mut checkbox = || *checkbox.get_or_insert_with(|| self.block_checkbox(document, block));
+        let mut header = definition.map(|definition| self.block_line(definition, start - 1));
         let mut header_escaped = false;
         let mut escapes = Vec::new();
         let mut at = start;
@@ -1280,22 +1286,19 @@ impl<'a> State<'a> {
                 .map_or(self.output.len(), |index| at + index);
             let line = &self.output[at..end];
             let first = at == start;
-            header_escaped = !(first && !lead.is_empty())
-                && header.clone().is_some_and(|range| {
-                    let header = &self.output[range.clone()];
-                    let lead = if range.start == start { lead } else { "" };
-                    if header_escaped || !lead.is_empty() {
-                        let mut written = String::with_capacity(lead.len() + header.len() + 1);
-                        if header_escaped {
-                            written.push('\\');
-                        }
-                        written.push_str(lead);
-                        written.push_str(header);
-                        crate::block_parser::starts_table(&written, line)
+            header_escaped = header.clone().is_some_and(|range| {
+                if first {
+                    self.starts_table_under(range, None, header_escaped, line)
+                        && checkbox().is_none()
+                } else {
+                    let lead = if range.start == start {
+                        checkbox()
                     } else {
-                        crate::block_parser::starts_table(header, line)
-                    }
-                });
+                        None
+                    };
+                    self.starts_table_under(range, lead, header_escaped, line)
+                }
+            });
             if header_escaped {
                 escapes.push(at);
             }
@@ -2083,21 +2086,84 @@ impl<'a> State<'a> {
         self.encode_end(start, last);
     }
 
+    /// The checkbox that the first line of `block` starts with, where it is the paragraph of the
+    /// task item being written, which a table's head read from that line starts with too. It is
+    /// looked for only where a line is judged under that line or as it, which is rare, rather
+    /// than for each block written.
+    fn block_checkbox<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        block: Option<NodeId>,
+    ) -> Option<&'static str> {
+        block.and_then(|block| self.task_checkbox(document, block))
+    }
+
+    /// The line ending at `end` of the block written from `block`, as the parser reads it: from
+    /// the later of its start in the output and `block`, as what is before a block on its first
+    /// line is a container's marker or a footnote's label, which the parser reads it without, so
+    /// that a `|` there adds no cell to a table's head read from it (#611). A quote's `>` is not
+    /// written yet, as it is written after the quote's content.
+    fn block_line(&self, block: usize, end: usize) -> Range<usize> {
+        let block = block.min(end);
+        let line = self.output[block..end]
+            .rfind('\n')
+            .map_or(block, |index| block + index + 1);
+        line..end
+    }
+
+    /// Whether `line` would read back as a table's delimiter row under the line `header` of the
+    /// output (`block_line`), read after `checkbox` and a space where it is a task item's
+    /// paragraph's first line, and after a backslash where `escaped`, the escape that
+    /// `escape_delimiter_rows` writes before it.
+    fn starts_table_under(
+        &self,
+        header: Range<usize>,
+        checkbox: Option<&str>,
+        escaped: bool,
+        line: &str,
+    ) -> bool {
+        let header = &self.output[header];
+        if escaped || checkbox.is_some() {
+            let checkbox = checkbox.unwrap_or_default();
+            let mut written = String::with_capacity(checkbox.len() + header.len() + 2);
+            if escaped {
+                written.push('\\');
+            }
+            if !checkbox.is_empty() {
+                written.push_str(checkbox);
+                written.push(' ');
+            }
+            written.push_str(header);
+            crate::block_parser::starts_table(&written, line)
+        } else {
+            crate::block_parser::starts_table(header, line)
+        }
+    }
+
     /// Write inline HTML, indenting each line after a line ending in it that would otherwise start
     /// a block, such as `</div>` or `# h` in a tag's attribute, or make a table's delimiter row
     /// after the line before it, so that it continues the paragraph: the parser strips the
     /// indentation of a paragraph's continuation lines, and indented code cannot interrupt a
     /// paragraph. The escape `escape_delimiter_rows` writes before other rows would be content
-    /// here.
-    fn inline_html(&mut self, value: &str) {
+    /// here, so a line is judged as it judges one, from the line before it in the block
+    /// (`block_line`) and, on its first line, after the checkbox of a task item's paragraph,
+    /// which is looked for only there (`block_checkbox`); that line holds the HTML's `<`, so it
+    /// is no delimiter row, which that escape would be written before.
+    fn inline_html<S: AsRef<str>>(&mut self, document: &Document<S>, value: &str) {
         let mut lines = value.split('\n');
         self.output.push_str(lines.next().unwrap_or_default());
         let mut at = 0;
         for line in lines {
             at += value[at..].find('\n').unwrap() + 1;
-            let header = self.output.rfind('\n').map_or(0, |index| index + 1);
-            let row =
-                self.parse.table && crate::block_parser::starts_table(&self.output[header..], line);
+            let row = self.parse.table && {
+                let header = self.block_line(self.line_start, self.output.len());
+                let checkbox = if header.start == self.line_start {
+                    self.block_checkbox(document, self.line_block)
+                } else {
+                    None
+                };
+                self.starts_table_under(header, checkbox, false, line)
+            };
             self.output.push('\n');
             if row
                 || crate::block_parser::continuation_starts_block(
@@ -2847,7 +2913,9 @@ impl<'a> State<'a> {
     /// `start` and ends with `finish`. The lines of block quotes (`quote_lines`), which start HTML
     /// blocks, and the definition a paragraph follows (`joined_definition`) are before every
     /// edit made while they are recorded, and `indent_lines`, which moves output before them,
-    /// moves the lines itself.
+    /// moves the lines itself. `rewrite` leaves the starts of the quotes being written
+    /// (`quote_starts`) where they are, as each of its callers rewrites the output from a place in
+    /// the block being written, which is after the start of every quote that holds it.
     fn move_offsets(
         &mut self,
         from: usize,
@@ -3155,7 +3223,7 @@ impl<'a> State<'a> {
                 Ok(())
             }
             EventKind::Html { value, .. } => {
-                self.inline_html(value.resolve(source).unwrap());
+                self.inline_html(document, value.resolve(source).unwrap());
                 Ok(())
             }
             EventKind::Definition {
@@ -3172,7 +3240,7 @@ impl<'a> State<'a> {
                 // A line of its title that would read back as a delimiter row under the line
                 // before it would make the definition a table, so it is escaped, as in a
                 // paragraph (#264). Its first line, which starts with `[`, is no delimiter row.
-                self.escape_delimiter_rows(start, false, "");
+                self.escape_delimiter_rows(document, start, None, None);
                 Ok(())
             }
             EventKind::FootnoteReference { identifier, label } => {
@@ -3601,6 +3669,7 @@ impl<'a> State<'a> {
             tree: None,
             key: Scratch::default(),
             line_start: 0,
+            line_block: None,
             tag_line: None,
             label_end: None,
             definition_colon: None,
