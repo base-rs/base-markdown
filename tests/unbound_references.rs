@@ -11,8 +11,8 @@ use support::unchanged_by_normalize;
 
 use base_markdown::stream::{EventKind, Tag, Target, Text};
 use base_markdown::{
-    to_html_with_options, to_markdown, CompileOptions, Document, MarkdownOptions, Options,
-    ParseOptions,
+    to_html_with_options, to_markdown, to_markdown_with_options, CompileOptions, Document,
+    LineWrapping, MarkdownOptions, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::round_trip::{round_trip, Outcome};
@@ -615,6 +615,9 @@ fn shortcuts_that_would_read_as_checkboxes() {
         ("- a[x] b\n", &["a"][..], "- \\[x] b\n"),
         ("- a [X] b\n", &["a "][..], "- \\[X] b\n"),
         ("- a[x]\tb\n", &["a"][..], "- \\[x]\tb\n"),
+        // A line tabulation and a form feed, which the parser takes as whitespace there too.
+        ("- a[x]\u{b}b\n", &["a"][..], "- \\[x]\u{b}b\n"),
+        ("- a[x]\u{c}b\n", &["a"][..], "- \\[x]\u{c}b\n"),
         ("- a[x]\n  b\n", &["a"][..], "- \\[x]\n  b\n"),
         ("- a[x]\n", &["a"][..], "- \\[x]\n"),
         ("1. a[x] b\n", &["a"][..], "1. \\[x] b\n"),
@@ -674,6 +677,43 @@ fn shortcuts_that_would_read_as_checkboxes() {
             ),
             "{:?}",
             source
+        );
+    }
+    // Before text that an edit starts with a line ending, which unwrapping writes as a space, and
+    // which is otherwise written as an entity.
+    let mut document = Document::parse("- a[x] b\n", &options).unwrap();
+    let ids: Vec<_> = document.descendants(document.root()).collect();
+    for id in ids {
+        if let EventKind::Text(value) = &document.node(id).unwrap().kind {
+            let value = match value.resolve(document.source()).unwrap() {
+                "a" => "",
+                " b" => "\nb",
+                _ => continue,
+            };
+            document
+                .set_kind(id, EventKind::Text(Text::Literal(value)))
+                .unwrap();
+        }
+    }
+    document.normalize();
+    assert!(unchanged_by_normalize(&document));
+    for (line_wrapping, expected) in [
+        (LineWrapping::Preserve, "- \\[x]&#xA;b\n"),
+        (LineWrapping::Unwrap, "- \\[x] b\n"),
+    ] {
+        let markdown = MarkdownOptions {
+            line_wrapping,
+            ..MarkdownOptions::default()
+        };
+        let written = to_markdown_with_options(&document, &markdown).unwrap();
+        assert_eq!(written, expected, "{:?}", line_wrapping);
+        assert!(
+            matches!(
+                round_trip(document.clone(), &markdown, false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            line_wrapping
         );
     }
     // A shortcut whose text is no single character, as code, stays however its label reads.

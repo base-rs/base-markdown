@@ -1032,9 +1032,9 @@ fn unbinds(
                             nodes[next.index()].kind,
                             EventKind::Start(Tag::Link(_)) | EventKind::FootnoteReference { .. }
                         )
-                    }) || task_list_item
+                    }) || checkbox_label(label)
+                        && task_list_item
                         && matches!(kind, EventKind::Start(Tag::Link(_)))
-                        && checkbox_label(label)
                         && reads_as_checkbox(nodes, id, source))
         }
         _ => unreachable!("only references and footnote calls are names"),
@@ -1046,10 +1046,11 @@ fn unbinds(
 // folds to `x`. Nearly every shortcut is answered here, by its bytes, without trimming, which
 // only a label that starts or ends with whitespace takes.
 fn checkbox_label(label: &str) -> bool {
-    const WHITESPACE: [char; 4] = [' ', '\t', '\n', '\r'];
+    // A label holds no `\r`, which the tree rejects.
+    const WHITESPACE: [char; 3] = [' ', '\t', '\n'];
     match label.as_bytes() {
         [b'x' | b'X'] => true,
-        [b' ' | b'\t' | b'\n' | b'\r', ..] | [.., b' ' | b'\t' | b'\n' | b'\r'] => {
+        [b' ' | b'\t' | b'\n', ..] | [.., b' ' | b'\t' | b'\n'] => {
             matches!(label.trim_matches(WHITESPACE), "x" | "X")
         }
         _ => false,
@@ -1061,8 +1062,8 @@ fn checkbox_label(label: &str) -> bool {
 // checkbox, past what writes nothing (`writes_nothing`) and the empty paragraphs that normalizing
 // removes after this is asked (`settle_blocks`), its text is one character, and the parser reads
 // `[text]` and what is written after it as a checkbox (`task_checked`): the end of the paragraph,
-// a soft break, or text that starts with a space or tab, where other text, which the writer writes
-// a line ending in as an entity, and other phrasing start with something else. What is before it
+// a soft break, or text that starts with whitespace, where other phrasing starts with something
+// else. What is before it
 // is walked backward, so that each node is passed by one walk at most, that of the next node
 // after it that writes something, and only that one walks forward, so linear in all asked. The
 // cheapest tests come first, as nearly every shortcut, bound or not, is asked: most have text
@@ -1123,24 +1124,22 @@ fn reads_as_checkbox(nodes: &[Node], id: NodeId, source: &str) -> bool {
         nodes[sibling.index()].next_sibling
     })
     .find(|&sibling| !writes_nothing(nodes, sibling));
+    // Text's first character, which the parser takes as whitespace after a checkbox
+    // (`task_marker`) where the writer writes it as it is, as a space, tab, line tabulation or
+    // form feed, or as a space, as unwrapping does a line ending, and as no whitespace where it
+    // encodes or escapes it, as it does any other character.
     let after = match next.map(|next| &nodes[next.index()].kind) {
-        None => "",
-        Some(EventKind::SoftBreak(_)) => "\n",
-        Some(EventKind::Text(value)) => {
-            match value
-                .resolve(source)
-                .expect("document text is validated")
-                .chars()
-                .next()
-            {
-                Some(' ') => " ",
-                Some('\t') => "\t",
-                _ => "a",
-            }
-        }
-        Some(_) => "a",
+        None => None,
+        Some(EventKind::SoftBreak(_)) => Some('\n'),
+        Some(EventKind::Text(value)) => value
+            .resolve(source)
+            .expect("document text is validated")
+            .chars()
+            .next(),
+        Some(_) => Some('a'),
     };
-    let written = alloc::format!("[{value}]{after}");
+    let mut written = alloc::format!("[{value}]");
+    written.extend(after);
     crate::inline_parser::task_checked(&written, core::iter::once(0..written.len())).is_some()
 }
 
