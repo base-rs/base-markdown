@@ -703,6 +703,18 @@ impl<'a> State<'a> {
         silent
     }
 
+    /// Whether no sibling before phrasing node `id` writes anything (`writes_nothing`). The walk
+    /// back stops at the nearest that does, so asking it of each child that writes something takes
+    /// time linear in the children.
+    pub(super) fn is_written_first<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeId,
+    ) -> bool {
+        self.nearest_written(document, document.previous_sibling(id), true)
+            .is_none()
+    }
+
     /// Take back a list of `children`, to collect others into.
     fn done_with(&mut self, mut children: Vec<NodeId>) {
         children.clear();
@@ -2804,15 +2816,23 @@ impl<'a> State<'a> {
             // A soft break is a line ending, which is LF whatever value a constructed one has.
             // First in a task item's paragraph, it follows the checkbox and its space, which the
             // parser reads as the line's trailing whitespace, so it is written as it is, unless
-            // unwrapping writes it as a space, as any other.
+            // unwrapping writes it as a space, as any other. Where nothing is written after it,
+            // nothing is written for it, as normalizing removes it from the end of the paragraph:
+            // a line ending would leave a blank line, which makes a list after it loose, and a
+            // reference would read back as text.
             EventKind::SoftBreak(_)
                 if self.options.line_wrapping != crate::markdown::LineWrapping::Unwrap
                     && node.parent().is_some_and(|parent| {
-                        document.node(parent).unwrap().first_child() == Some(id)
-                            && self.is_task_paragraph(document, parent)
+                        self.is_task_paragraph(document, parent)
+                            && self.is_written_first(document, id)
                     }) =>
             {
-                self.output.push('\n');
+                if self
+                    .nearest_written(document, node.next_sibling(), false)
+                    .is_some()
+                {
+                    self.output.push('\n');
+                }
                 Ok(())
             }
             // A soft break is written as a line ending, where a line ending in text is written as
