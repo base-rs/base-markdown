@@ -4237,8 +4237,11 @@ fn an_ordered_list_keeps_its_number_where_the_list_around_it_ends_loose() {
         ("- a\n\n  3. b\n", "- a\n  1. b\n"),
         ("- a\n\n  0. b\n\n- c\n", "- a\n  1. b\n- c\n"),
         ("- [a]: /u\n\n  3. b\n", "- [a]: /u\n  1. b\n"),
+        // In an item other than the first.
+        ("- a\n- b\n\n  3. c\n", "- a\n- b\n  1. c\n"),
         // The HTML block takes the blank line after it, which shows the list loose.
         ("- <!--\n\n- a\n\n  3. b\n", "- <!--\n  \n- a\n\n  3. b\n"),
+        ("- <!--\n\n- a\n\n  0. b\n", "- <!--\n  \n- a\n\n  0. b\n"),
         // Before the ordered list, after it, and in its own item.
         (
             "- x\n\n  y\n\n- a\n\n  3. b\n",
