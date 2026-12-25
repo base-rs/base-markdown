@@ -291,7 +291,7 @@ fn random_edits(seeds: usize, inside: bool) {
         assert_linked(&document, "parsed");
         let mut detached = Vec::new();
         for step in 0..60 {
-            match random.below(12) {
+            match random.below(13) {
                 0 | 1 => {
                     let parent = node(&mut random, &document, &detached);
                     let _ = document.append_child(parent, kind(&mut random));
@@ -355,6 +355,33 @@ fn random_edits(seeds: usize, inside: bool) {
                             children,
                             &InsertOptions::default(),
                         );
+                    }
+                }
+                11 => {
+                    // Attention added or taken out over a few characters of the block that holds
+                    // a node, which normalizes a copy of the block.
+                    let id = node(&mut random, &document, &detached);
+                    let block =
+                        core::iter::successors(Some(id), |&id| document.node(id).unwrap().parent())
+                            .find(|&id| {
+                                matches!(
+                                    document.node(id).unwrap().kind,
+                                    EventKind::Start(Tag::Paragraph | Tag::Heading(_))
+                                )
+                            });
+                    let start = random.below(4);
+                    let range = start..start + 1 + random.below(4);
+                    let which = random.below(6);
+                    if let Some(block) = block {
+                        let mut editor = document.edit(crate::MarkdownOptions::default());
+                        let _ = match which {
+                            0 => editor.emphasize(block, range),
+                            1 => editor.strong(block, range),
+                            2 => editor.strike(block, range),
+                            3 => editor.unemphasize(block, range),
+                            4 => editor.unstrong(block, range),
+                            _ => editor.unstrike(block, range),
+                        };
                     }
                 }
                 _ if inside && random.below(4) != 0 => {
