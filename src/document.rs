@@ -995,8 +995,15 @@ fn names(kind: &EventKind<'_>) -> bool {
 // whitespace.
 // A shortcut directly before a link or footnote call, which the writer writes collapsed so that the
 // two read back apart, reads back unbound as a collapsed one, which renders other text, so it is
-// made text too.
-fn unbinds(nodes: &[Node], id: NodeId, source: &str, unbound_references: bool) -> bool {
+// made text too, as is one that, with `task_list_item`, would read as an item's checkbox, which the
+// writer writes collapsed too (`reads_as_checkbox`, #508, #627).
+fn unbinds(
+    nodes: &[Node],
+    id: NodeId,
+    source: &str,
+    unbound_references: bool,
+    task_list_item: bool,
+) -> bool {
     use crate::node_syntax::{label_fits, normalized_label};
     fn resolved<'v>(value: &'v Text<'_>, source: &'v str) -> &'v str {
         value.resolve(source).expect("document text is validated")
@@ -1020,15 +1027,155 @@ fn unbinds(nodes: &[Node], id: NodeId, source: &str, unbound_references: bool) -
                 .flatten();
             !label_fits(normalized.as_deref().unwrap_or(label))
                 || reference.kind == crate::ReferenceKind::Shortcut
-                    && nodes[id.index()].next_sibling.is_some_and(|next| {
+                    && (nodes[id.index()].next_sibling.is_some_and(|next| {
                         matches!(
                             nodes[next.index()].kind,
                             EventKind::Start(Tag::Link(_)) | EventKind::FootnoteReference { .. }
                         )
-                    })
+                    }) || task_list_item
+                        && matches!(kind, EventKind::Start(Tag::Link(_)))
+                        && checkbox_label(label)
+                        && reads_as_checkbox(nodes, id, source))
         }
         _ => unreachable!("only references and footnote calls are names"),
     }
+}
+
+// Whether `label` is `x` or `X` but for whitespace at its ends: a checkbox holds `x` or `X`, which
+// the text written for a label is only where the label is one of them, as no other character
+// folds to `x`. Nearly every shortcut is answered here, by its bytes, without trimming, which
+// only a label that starts or ends with whitespace takes.
+fn checkbox_label(label: &str) -> bool {
+    const WHITESPACE: [char; 4] = [' ', '\t', '\n', '\r'];
+    match label.as_bytes() {
+        [b'x' | b'X'] => true,
+        [b' ' | b'\t' | b'\n' | b'\r', ..] | [.., b' ' | b'\t' | b'\n' | b'\r'] => {
+            matches!(label.trim_matches(WHITESPACE), "x" | "X")
+        }
+        _ => false,
+    }
+}
+
+// Whether shortcut link `id`, written `[text]`, would read as the checkbox of a task item, as the
+// writer's `checkbox_at` asks: it is written first in the paragraph that starts an item without a
+// checkbox, past what writes nothing (`writes_nothing`) and the empty paragraphs that normalizing
+// removes after this is asked (`settle_blocks`), its text is one character, and the parser reads
+// `[text]` and what is written after it as a checkbox (`task_checked`): the end of the paragraph,
+// a soft break, or text that starts with a space or tab, where other text, which the writer writes
+// a line ending in as an entity, and other phrasing start with something else. What is before it
+// is walked backward, so that each node is passed by one walk at most, that of the next node
+// after it that writes something, and only that one walks forward, so linear in all asked. The
+// cheapest tests come first, as nearly every shortcut, bound or not, is asked: most have text
+// written before them.
+fn reads_as_checkbox(nodes: &[Node], id: NodeId, source: &str) -> bool {
+    let node = &nodes[id.index()];
+    let Some(paragraph) = node.parent.filter(|&paragraph| {
+        matches!(
+            nodes[paragraph.index()].kind,
+            EventKind::Start(Tag::Paragraph)
+        )
+    }) else {
+        return false;
+    };
+    // Its paragraph is in an item without a checkbox.
+    if !nodes[paragraph.index()].parent.is_some_and(|item| {
+        matches!(
+            nodes[item.index()].kind,
+            EventKind::Start(Tag::Item { checked: None, .. })
+        )
+    }) {
+        return false;
+    }
+    // It is written first, past what writes nothing.
+    let mut before = previous_sibling(nodes, id);
+    while let Some(sibling) = before {
+        if !writes_nothing(nodes, sibling) {
+            return false;
+        }
+        before = previous_sibling(nodes, sibling);
+    }
+    // Its text is one character, which a checkbox holds.
+    let mut text =
+        core::iter::successors(node.first_child, |&child| nodes[child.index()].next_sibling)
+            .filter(|&child| !writes_nothing(nodes, child));
+    let (Some(only), None) = (text.next(), text.next()) else {
+        return false;
+    };
+    let EventKind::Text(value) = &nodes[only.index()].kind else {
+        return false;
+    };
+    let value = value.resolve(source).expect("document text is validated");
+    if value.chars().nth(1).is_some() {
+        return false;
+    }
+    // The paragraph is the first block of the item, past separators and empty paragraphs.
+    let mut before = previous_sibling(nodes, paragraph);
+    while let Some(sibling) = before {
+        let node = &nodes[sibling.index()];
+        if !matches!(node.kind, EventKind::Separator { .. }) && !empty_paragraph(nodes, node, false)
+        {
+            return false;
+        }
+        before = previous_sibling(nodes, sibling);
+    }
+    // What is written after it, of which the parser reads one character.
+    let next = core::iter::successors(node.next_sibling, |&sibling| {
+        nodes[sibling.index()].next_sibling
+    })
+    .find(|&sibling| !writes_nothing(nodes, sibling));
+    let after = match next.map(|next| &nodes[next.index()].kind) {
+        None => "",
+        Some(EventKind::SoftBreak(_)) => "\n",
+        Some(EventKind::Text(value)) => {
+            match value
+                .resolve(source)
+                .expect("document text is validated")
+                .chars()
+                .next()
+            {
+                Some(' ') => " ",
+                Some('\t') => "\t",
+                _ => "a",
+            }
+        }
+        Some(_) => "a",
+    };
+    let written = alloc::format!("[{value}]{after}");
+    crate::inline_parser::task_checked(&written, core::iter::once(0..written.len())).is_some()
+}
+
+// Whether phrasing node `id` writes nothing, as the writer's `writes_nothing` asks: text or
+// inline HTML without a value, or attention whose children all write nothing. One walk of the
+// attention under it, which stops at the first leaf that writes something.
+fn writes_nothing(nodes: &[Node], id: NodeId) -> bool {
+    // Nearly always a leaf, which takes no stack.
+    match &nodes[id.index()].kind {
+        EventKind::Text(value)
+        | EventKind::Html {
+            value,
+            block: false,
+        } => return empty_value(value),
+        EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => {}
+        _ => return false,
+    }
+    let mut pending = alloc::vec![id];
+    while let Some(id) = pending.pop() {
+        let node = &nodes[id.index()];
+        match &node.kind {
+            EventKind::Text(value)
+            | EventKind::Html {
+                value,
+                block: false,
+            } if empty_value(value) => {}
+            EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => {
+                pending.extend(core::iter::successors(node.first_child, |&child| {
+                    nodes[child.index()].next_sibling
+                }));
+            }
+            _ => return false,
+        }
+    }
+    true
 }
 
 // Whether `kind` is a shortcut reference, a link or image.
@@ -3567,10 +3714,15 @@ impl<S: AsRef<str>> Document<S> {
                     if names(kind) {
                         let shortcut = unbound_references && shortcut_reference(kind);
                         let cx = self.context();
-                        let unbound = unbinds(cx.nodes, link, cx.source, unbound_references)
-                            && lookup
-                                .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
-                                .unbound(cx, kind, &mut scratch);
+                        let unbound = unbinds(
+                            cx.nodes,
+                            link,
+                            cx.source,
+                            unbound_references,
+                            self.options.task_list_item,
+                        ) && lookup
+                            .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
+                            .unbound(cx, kind, &mut scratch);
                         if unbound {
                             // It becomes text, its children after it, which the loop meets next.
                             self.unbind_node(link);
@@ -3894,6 +4046,7 @@ impl<S: AsRef<str>> Document<S> {
     ) -> bool {
         let cx = self.context();
         let nodes = &self.nodes;
+        let task_list_item = self.options.task_list_item;
         // Made at the first that is unbound, as few or none are.
         let mut lookup = lookup;
         let mut scratch = crate::bindings::Scratch::default();
@@ -3903,7 +4056,7 @@ impl<S: AsRef<str>> Document<S> {
             let node = &nodes[id.index()];
             if node.parent.is_some()
                 && shortcut_reference(&node.kind)
-                && unbinds(nodes, id, cx.source, true)
+                && unbinds(nodes, id, cx.source, true, task_list_item)
                 && lookup
                     .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
                     .unbound(cx, &node.kind, &mut scratch)
