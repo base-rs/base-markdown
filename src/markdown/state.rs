@@ -4150,24 +4150,24 @@ impl State<'_> {
     /// start in:
     ///
     /// - an HTML block with indentation, which the padding would take;
-    /// - a list whose first item's content would take the line of the block after the list: on the
-    ///   item's first line, that item's marker is at the item's content, and a line indented as far
-    ///   as that item's content continues it. That item's content is as far after its marker as its
-    ///   padding, which the writer widens to as much as four columns, further than any block after
-    ///   the list is indented, but for an item that must start with a blank line itself, whose
-    ///   content is one column after its marker. One that starts with indented code is written with
-    ///   a fence there, which takes any padding. After the list, only an HTML block is written with
-    ///   indentation of its own. So the item must start blank where that list's first item must, by
-    ///   this rule, and the HTML block's indentation reaches that item's content, as in `- -\n
-    ///   <b>`; after a blank line, the list's marker takes spaces before it, which puts that
-    ///   content past the HTML block. An empty item ends at a blank line, so it takes the HTML
-    ///   block only where nothing but a line ending is written between them, as in an item that
-    ///   asks for no blank line; one with content goes on after a blank line.
+    /// - a list before an HTML block with indentation, the only block written with its own, that
+    ///   the list's last item would take, as a line indented as far as an item's content continues
+    ///   it. An item's content is as far after its marker as its padding, which the writer widens
+    ///   to as much as four columns, further than the HTML block is indented, but for an item that
+    ///   must start with a blank line itself, by this rule, whose content is one column after its
+    ///   marker. On the item's first line, the list's first marker is at the item's content, and
+    ///   each marker after it can be moved further in only short of the content of the item before,
+    ///   so that content is at most two columns in after one such bullet item, `- -\n    <b>`, and
+    ///   three after two, `- -\n   -\n     <b>`, in one list or in two in a row; after three, it is
+    ///   past any HTML block. After a blank line, the first marker takes spaces before it too, which
+    ///   puts the content past the HTML block. An empty item ends at a blank line, so one takes
+    ///   nothing, and holds back no marker, where a list or item that asks for a blank line has one
+    ///   after it.
     ///
     /// The HTML block's indentation counts a tab as one column, the fewest it takes, as where its
-    /// stop falls depends on the columns the containers are written at. The first items are
-    /// followed down no further than content can be nested and written (`NESTING_DEPTH_LIMIT`), so
-    /// each call takes constant time.
+    /// stop falls depends on the columns the containers are written at. At most two items are
+    /// followed down at each level, where such an HTML block comes after them, and no further than
+    /// content can be nested and written (`NESTING_DEPTH_LIMIT`).
     pub(super) fn item_starts_blank<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -4176,8 +4176,8 @@ impl State<'_> {
         self.starts_blank_within(document, item, NESTING_DEPTH_LIMIT)
     }
 
-    /// Whether item `item` must start with a blank line (`item_starts_blank`), following first
-    /// items down at most `levels` more.
+    /// Whether item `item` must start with a blank line (`item_starts_blank`), following items down
+    /// at most `levels` more.
     fn starts_blank_within<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -4205,21 +4205,38 @@ impl State<'_> {
         };
         match &document.node(first).unwrap().kind {
             EventKind::Html { block: true, .. } => indentation(first) > 0,
-            EventKind::Start(Tag::List { start, .. }) if levels > 0 => {
-                // The marker, and the one column after it where its content starts.
-                let content = start.map_or(1, |start| {
-                    start
-                        .checked_ilog10()
-                        .map_or(1, |digits| digits as usize + 1)
-                        + 1
-                }) + 1;
-                blocks
-                    .next()
-                    .is_some_and(|next| indentation(next) >= content)
-                    && flow_children(document, first).next().is_some_and(|inner| {
-                        !(self.empty_item(document, inner) && self.records_spread(document, item))
-                            && self.starts_blank_within(document, inner, levels - 1)
-                    })
+            EventKind::Start(Tag::List { .. }) if levels > 0 => {
+                // Whether empty item `last` ends at a blank line after it, between blocks of
+                // `parent`.
+                let ended = |last: Option<NodeId>, parent| {
+                    self.records_spread(document, parent)
+                        && last.is_some_and(|last| self.empty_item(document, last))
+                };
+                let mut items = [None; 2];
+                let mut last = None;
+                // The furthest in that the content of the last item can start.
+                let mut content = 1;
+                for block in core::iter::once(first).chain(blocks) {
+                    let EventKind::Start(Tag::List { start, .. }) =
+                        document.node(block).unwrap().kind
+                    else {
+                        return indentation(block) >= content
+                            && !ended(last, item)
+                            && items.iter().flatten().all(|&inner| {
+                                self.starts_blank_within(document, inner, levels - 1)
+                            });
+                    };
+                    for (index, inner) in flow_children(document, block).enumerate() {
+                        content += super::plan::marker_width(start.map(u64::from));
+                        // No HTML block is indented further, and only a bullet item comes second.
+                        if content > 3 || ended(last, if index == 0 { item } else { block }) {
+                            return false;
+                        }
+                        items[usize::from(last.is_some())] = Some(inner);
+                        last = Some(inner);
+                    }
+                }
+                false
             }
             _ => false,
         }

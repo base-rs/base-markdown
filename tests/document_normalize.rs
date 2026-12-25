@@ -7167,34 +7167,31 @@ fn an_empty_task_after_a_removed_list_is_normalized() {
     assert!(unchanged_by_normalize(&document));
 }
 
-/// One built tree is refused though it has a spelling. In an item, straight after a definition or
-/// paragraph, comes a list whose item holds two lists of one empty item each, then an HTML block
-/// indented three columns, and neither item asks for a blank line. The HTML block fits only where
-/// that list's item starts with an empty line, which cannot interrupt the text before it, so the
-/// list needs a blank line before it, and the writer does not see that: it looks for such an HTML
-/// block only directly after the first list in the item (`State::item_starts_blank`).
-///
-/// This is accepted, as it is an error rather than a misread, only an edit or a build gives it, and
-/// seeing it would take a search through the lists in a row. The source of a parsed one has that
-/// blank line, so the item around it asks for one, and then it is written. A tight list was refused
-/// here before spacing became a preference, a loose one not.
+/// An item that starts with one or two empty items before an HTML block that the last would take
+/// starts with an empty line, which lets their markers move past the HTML block: after one, an HTML
+/// block indented two columns or more, and after two, in one list or two, one indented three. After
+/// a definition or paragraph, which such an item cannot interrupt, its list is then written after a
+/// blank line, whether an item asks for one or not, so each of these trees is written.
 #[test]
-fn html_after_two_lists_of_empty_items_needs_an_item_that_asks_for_a_blank_line() {
-    let text = |value| EventKind::Text(Text::Literal(value));
-    let build = |definition: bool, tight: bool, spread: bool| {
+fn an_item_starts_empty_before_html_that_the_empty_items_in_it_would_take() {
+    let build = |definition: bool, tight: bool, spread: bool, lists: &[usize], html| {
         let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-        // Append a list of one item to `parent`, and return the item.
-        let list = |document: &mut Document, parent, spread| {
+        // Append a list of `count` items to `parent`, and return the last.
+        let list = |document: &mut Document, parent, spread, count| {
             let list = EventKind::Start(Tag::List { start: None, tight });
             let list = document.append_child(parent, list).unwrap();
-            let item = EventKind::Start(Tag::Item {
-                checked: None,
-                spread,
-            });
-            document.append_child(list, item).unwrap()
+            let mut last = list;
+            for _ in 0..count {
+                let item = EventKind::Start(Tag::Item {
+                    checked: None,
+                    spread,
+                });
+                last = document.append_child(list, item).unwrap();
+            }
+            last
         };
         let root = document.root();
-        let outer = list(&mut document, root, spread);
+        let outer = list(&mut document, root, spread, 1);
         if definition {
             let definition = EventKind::Definition {
                 label: Text::Literal("a"),
@@ -7205,39 +7202,115 @@ fn html_after_two_lists_of_empty_items_needs_an_item_that_asks_for_a_blank_line(
         } else {
             let paragraph = EventKind::Start(Tag::Paragraph);
             let paragraph = document.append_child(outer, paragraph).unwrap();
-            document.append_child(paragraph, text("p")).unwrap();
+            let text = EventKind::Text(Text::Literal("p"));
+            document.append_child(paragraph, text).unwrap();
         }
-        let inner = list(&mut document, outer, false);
-        list(&mut document, inner, false);
-        list(&mut document, inner, false);
+        let inner = list(&mut document, outer, false, 1);
+        for &count in lists {
+            list(&mut document, inner, false, count);
+        }
         let html = EventKind::Html {
-            value: Text::Literal("   <div>"),
+            value: Text::Literal(html),
             block: true,
         };
         document.append_child(inner, html).unwrap();
         document
     };
-    for (definition, before) in [(true, "[a]: /d"), (false, "p")] {
-        for tight in [false, true] {
-            let mut document = build(definition, tight, false);
-            for _ in 0..2 {
-                let error = to_markdown(&document).unwrap_err();
-                assert_eq!(error.rule_id, "unwritable-node", "{before:?} {tight}");
+    // Each inner item's lists, as the items each holds, and HTML block, and what follows the text
+    // in a tight list. Where the last marker can move past the HTML block, the list interrupts the
+    // text.
+    for (lists, html, written) in [
+        (&[1][..], " <div>", "\n  - -\n     <div>\n"),
+        (&[1], "  <div>", "\n\n  -\n     -\n      <div>\n"),
+        (&[1], "   <div>", "\n\n  -\n      -\n       <div>\n"),
+        (&[2], "  <div>", "\n  - -\n     -\n      <div>\n"),
+        (&[2], "   <div>", "\n\n  -\n     -\n      -\n       <div>\n"),
+        (&[1, 1], "  <div>", "\n  - -\n     *\n      <div>\n"),
+        (
+            &[1, 1],
+            "   <div>",
+            "\n\n  -\n     -\n      *\n       <div>\n",
+        ),
+        (&[3], "   <div>", "\n  - -\n     -\n      -\n       <div>\n"),
+    ] {
+        for (definition, before) in [(true, "[a]: /d"), (false, "p")] {
+            for (tight, spread) in [(true, false), (false, false), (false, true)] {
+                let mut document = build(definition, tight, spread, lists, html);
+                assert!(to_markdown(&document).is_ok(), "{lists:?} {html:?}");
                 document.normalize();
+                let output = to_markdown(&document).unwrap();
+                if tight {
+                    assert_eq!(output, format!("- {before}{written}"));
+                }
+                let mut read = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
+                assert_eq!(rendered(&read), rendered(&document), "{output:?}");
+                read.normalize();
+                assert_eq!(rendered(&read), rendered(&document), "{output:?}");
+                assert_eq!(to_markdown(&read).unwrap(), output);
             }
         }
-        // Asked for, the blank line is written, and what is written reads back as it was.
-        let written = format!("- {before}\n\n  -\n     -\n      *\n       <div>\n");
-        let mut document = build(definition, false, true);
+    }
+}
+
+/// A list of empty items before an HTML block that they do not take, as the source has moved the
+/// later markers further in, interrupts the paragraph before it, so its list stays tight and no
+/// blank line or empty line is added.
+#[test]
+fn html_after_empty_items_that_do_not_take_it_adds_no_blank_line() {
+    for source in [
+        "- a\n  - -\n     -\n      <div>\n\n  -\n",
+        "- -\n   -\n    <div>\n\n-\n",
+        "- a\n  - -\n     -\n      <div>\n",
+        "- -\n   -\n    <div>\n",
+        "- a\n  - -\n     *\n      <div>\n",
+        "- a\n  - -\n\n      *\n         <b>\n\n       <div>\n",
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let html = rendered(&document);
         for _ in 0..2 {
-            assert_eq!(to_markdown(&document).unwrap(), written);
+            assert_eq!(to_markdown(&document).unwrap(), source);
             document.normalize();
+            assert_eq!(rendered(&document), html, "{source:?}");
         }
-        let mut read = Document::parse(written.clone(), &ParseOptions::default()).unwrap();
-        for _ in 0..2 {
-            assert_eq!(rendered(&read), rendered(&document), "{before:?}");
-            assert_eq!(to_markdown(&read).unwrap(), written);
-            read.normalize();
+    }
+}
+
+/// Normalizing leaves what a parsed document renders as, and it is written and reads back so,
+/// where empty items nested in one another come before an HTML block, each marker and the HTML
+/// block at each indentation, after text or not, and before another item or not.
+#[test]
+fn normalizing_keeps_nested_empty_items_before_html_as_parsed() {
+    for lead in ["", "- a\n", "- [a]: /u\n"] {
+        let from = if lead.is_empty() { 0 } else { 2 };
+        for first in ["-", "- -", "- *", "- - -", "- 1."] {
+            let seconds = (0..6).flat_map(|column| {
+                ["", "\n"].into_iter().flat_map(move |blank| {
+                    ["-", "*", "- -"]
+                        .map(|marker| format!("{blank}{}{marker}\n", " ".repeat(from + column)))
+                })
+            });
+            for second in core::iter::once(String::new()).chain(seconds) {
+                for column in 0..8 {
+                    for end in ["", "\n  -\n", "\n-\n"] {
+                        let source = format!(
+                            "{lead}{}{first}\n{second}{}<div>\n{end}",
+                            " ".repeat(from),
+                            " ".repeat(from + column)
+                        );
+                        let mut document =
+                            Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+                        let html = rendered(&document);
+                        document.normalize();
+                        assert_eq!(rendered(&document), html, "{source:?}");
+                        let written = to_markdown(&document).unwrap();
+                        let mut read =
+                            Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
+                        assert_eq!(rendered(&read), html, "{source:?}");
+                        read.normalize();
+                        assert_eq!(to_markdown(&read).unwrap(), written, "{source:?}");
+                    }
+                }
+            }
         }
     }
 }
