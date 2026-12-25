@@ -987,7 +987,6 @@ impl State<'_> {
             let rule = self.options.check_rule()?;
             bullet = self.unordered_bullet(
                 document,
-                node,
                 || flow_children(document, node),
                 [bullet, bullet_other, rule],
             );
@@ -1004,22 +1003,28 @@ impl State<'_> {
         Ok(())
     }
 
-    /// The bullet that `node` is written with, an unordered list whose items are `items`, or an
-    /// item written alone, which is `items` alone, by one rule for both, so that no bullet makes
-    /// an item's first line something else (#608). A bullet is ruled out where it would join the
-    /// list written before, where it is the rule's character and an item starts with a rule, as
-    /// `* ***`, or where it would make the line it shares with the markers before it there a
-    /// thematic break, as `- - -` of empty first items; the preferred one is tried first, then the
-    /// one that alternates with it, then the third. A list directly after another starts a line
-    /// of its own, so only the bullet before and the rule's character rule its bullets out, which
-    /// leaves it one whatever this list takes, and no list looks ahead (#257, #594). An item
-    /// written alone follows no list and comes before none, as neither is written, and shares its
-    /// line with no marker. `preferred`, `bullet_other` and `rule` are the options' bullets and
-    /// rule's character, which the caller has checked.
+    /// The bullet of an unordered list whose items are `items`, or of an item written alone, which
+    /// is `items` alone, by one rule for both, so that no bullet makes an item's first line
+    /// something else (#608). A bullet is ruled out where it would join the list written before,
+    /// where it is the rule's character and an item starts with a rule, as `* ***`, or where it
+    /// would make the line it shares with the markers before it there a thematic break, as `- - -`
+    /// of empty first items. The preferred one is tried first, then the one that alternates with
+    /// it, and else the third, which is never ruled out where both are, so no list is refused for
+    /// its bullet and none looks ahead (#257, #594, #604):
+    ///
+    /// - A list directly after another starts a line of its own, which holds no marker, so only
+    ///   the bullet before and the rule's character rule its bullets out, two of the three at
+    ///   most.
+    /// - A list after none, as the first block of its container, can share its line with markers,
+    ///   but `+` makes no thematic break and is no rule's character, so it is never ruled out.
+    /// - An item written alone follows no list and comes before none, as neither is written, and
+    ///   shares its line with no marker.
+    ///
+    /// `preferred`, `bullet_other` and `rule` are the options' bullets and rule's character, which
+    /// the caller has checked, so the three bullets differ.
     fn unordered_bullet<S: AsRef<str>, I: Iterator<Item = NodeId>>(
         &mut self,
         document: &Document<S>,
-        node: NodeId,
         items: impl Fn() -> I,
         [preferred, bullet_other, rule]: [char; 3],
     ) -> char {
@@ -1045,7 +1050,7 @@ impl State<'_> {
             .copied()
             .find(|&marker| marker != preferred && marker != bullet_other)
             .unwrap_or(bullet_other);
-        [preferred, bullet_other, third]
+        [preferred, bullet_other]
             .iter()
             .copied()
             .find(|&marker| {
@@ -1053,10 +1058,7 @@ impl State<'_> {
                     && self.bullet_last_used != Some(marker)
                     && !(rule == marker && has_rule)
             })
-            .unwrap_or_else(|| {
-                self.no_spelling_of(node);
-                preferred
-            })
+            .unwrap_or(third)
     }
 
     pub(super) fn list_item<S: AsRef<str>>(
@@ -1083,7 +1085,7 @@ impl State<'_> {
                 self.options.check_bullet_other()?,
                 self.options.check_rule()?,
             ];
-            bullet = self.unordered_bullet(document, node, || core::iter::once(node), markers);
+            bullet = self.unordered_bullet(document, || core::iter::once(node), markers);
         }
         let mut number = None;
         if let Some(parent) = parent {
