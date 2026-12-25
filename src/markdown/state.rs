@@ -3720,7 +3720,8 @@ impl<'a> State<'a> {
         let start = before[0].len() + before[1].len();
         let end = start + input.len();
         self.escapes.clear();
-        super::escape::collect(before, input, info.after, &self.stack, &mut self.escapes);
+        let bytes =
+            super::escape::collect(before, input, info.after, &self.stack, &mut self.escapes);
         self.escapes.sort_unstable_by_key(|entry| entry.0);
         self.escapes.dedup_by(|right, left| {
             if right.0 == left.0 {
@@ -3779,14 +3780,16 @@ impl<'a> State<'a> {
         // Whether a run of `*` or `_` can open or close, and whether a `~` pairs, depend on their
         // neighbours as written, so decide them afterwards.
         let after_written = info.after.chars().next();
-        inert_runs(
-            &self.escapes,
-            &mut self.applied,
-            start,
-            input,
-            [before_last, after_written],
-        );
-        if super::escape::strikethrough(&self.stack) {
+        if bytes.contains(b'*') || bytes.contains(b'_') {
+            inert_runs(
+                &self.escapes,
+                &mut self.applied,
+                start,
+                input,
+                [before_last, after_written],
+            );
+        }
+        if bytes.contains(b'~') && super::escape::strikethrough(&self.stack) {
             super::escape::tildes(
                 input,
                 start,
@@ -3836,8 +3839,17 @@ impl<'a> State<'a> {
         let written = self.output.len();
         self.email_escapes.clear();
         let mut cursor = start;
+        // Only a backslash in the input can be doubled (`write_backslashes`).
+        let backslashes = bytes.contains(b'\\');
+        let write = |value: &str, after: &str, output: &mut String| {
+            if backslashes {
+                safe::write_backslashes(value, after, output);
+            } else {
+                output.push_str(value);
+            }
+        };
         for &position in &self.applied {
-            safe::write_backslashes(
+            write(
                 &input[cursor - start..position - start],
                 "\\",
                 &mut self.output,
@@ -3860,7 +3872,7 @@ impl<'a> State<'a> {
                 cursor += character.len_utf8();
             }
         }
-        safe::write_backslashes(&input[cursor - start..], info.after, &mut self.output);
+        write(&input[cursor - start..], info.after, &mut self.output);
         if !self.defer_literals && self.literals() {
             self.escape_literals(written, info);
         }
