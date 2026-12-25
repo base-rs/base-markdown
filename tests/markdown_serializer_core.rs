@@ -8,7 +8,7 @@ use base_markdown::markdown::Options;
 use pretty_assertions::assert_eq;
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
 use support::fixture::{
-    Break, Code, Definition, Heading, List, ListItem, Node, Paragraph, Root, Text, ThematicBreak,
+    Break, Definition, Heading, List, ListItem, Node, Paragraph, Root, Text, ThematicBreak,
 };
 
 #[test]
@@ -214,80 +214,6 @@ fn core() {
         .unwrap(),
         "a\n\n-\n\n*\n\n1.\n\n1)\n\nd\n",
         "should use a different marker for adjacent lists"
-    );
-
-    assert_eq!(
-        to_md_with_opts(
-            &Node::Root(Root {
-                children: vec![
-                    Node::Code(Code {
-                        fence: None,
-                        value: String::from("a"),
-                        position: None,
-                        lang: None,
-                        meta: None
-                    }),
-                    Node::List(List {
-                        children: vec![Node::ListItem(ListItem {
-                            children: vec![],
-                            position: None,
-                            spread: false,
-                            checked: None
-                        })],
-                        position: None,
-                        ordered: false,
-                        start: None,
-                        spread: false
-                    }),
-                    Node::Code(Code {
-                        fence: None,
-                        value: String::from("b"),
-                        position: None,
-                        lang: None,
-                        meta: None
-                    }),
-                ],
-                position: None
-            }),
-            &Options {
-                fences: false,
-                ..Default::default()
-            }
-        )
-        .unwrap(),
-        "    a\n\n-\n\n```\nb\n```\n",
-        "should fence code after a list, which would take it in indented"
-    );
-
-    assert_eq!(
-        to_md_with_opts(
-            &Node::Root(Root {
-                children: vec![
-                    Node::Code(Code {
-                        fence: None,
-                        value: String::from("a"),
-                        position: None,
-                        lang: None,
-                        meta: None
-                    }),
-                    Node::Code(Code {
-                        fence: None,
-                        value: String::from("b"),
-                        position: None,
-                        lang: None,
-                        meta: None
-                    }),
-                ],
-                position: None
-            }),
-            &Options {
-                fences: false,
-                ..Default::default()
-            }
-        )
-        .unwrap(),
-        "```\na\n```\n\n    b\n",
-        "should fence code that indented code after it would continue"
     );
 
     assert_eq!(

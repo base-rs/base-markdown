@@ -626,8 +626,7 @@ impl State<'_> {
 
     /// Whether the first block of footnote definition `node` at `position`, with a label `width`
     /// wide, starts on the next line: the first of the label's line and the next under which the
-    /// definition can be written, or `None` where neither can. Indented code cannot start on the
-    /// label's line, where it would read back as a paragraph.
+    /// definition can be written, or `None` where neither can.
     pub(super) fn footnote_choice<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
@@ -639,25 +638,20 @@ impl State<'_> {
         let Some(first) = flow_children(document, node).next() else {
             return Some(false);
         };
-        let code = self.indented_code(document, node, false, None, first);
-        [false, true]
-            .iter()
-            .copied()
-            .filter(|&next_line| next_line || !code)
-            .find(|&next_line| {
-                self.writable(
-                    document,
-                    first,
-                    footnote_frame(position, width, next_line),
-                    depth,
-                )
-            })
+        [false, true].iter().copied().find(|&next_line| {
+            self.writable(
+                document,
+                first,
+                footnote_frame(position, width, next_line),
+                depth,
+            )
+        })
     }
 
     /// Whether the first block of footnote definition `node`, written at `position` with a label
     /// `width` wide, starts on the next line (`footnote_choice`). Where neither line fits, one
-    /// that starts with indented code or an HTML block starts on the next, and the block that does
-    /// not fit is the error.
+    /// that starts with an HTML block starts on the next, and the block that does not fit is the
+    /// error.
     pub(super) fn footnote_plan<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
@@ -668,10 +662,10 @@ impl State<'_> {
         self.footnote_choice(document, node, position, width, 0)
             .unwrap_or_else(|| {
                 flow_children(document, node).next().is_some_and(|first| {
-                    match document.node(first).unwrap().kind {
-                        EventKind::Html { block: true, .. } => true,
-                        _ => self.indented_code(document, node, false, None, first),
-                    }
+                    matches!(
+                        document.node(first).unwrap().kind,
+                        EventKind::Html { block: true, .. }
+                    )
                 })
             })
     }

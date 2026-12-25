@@ -53,17 +53,9 @@ pub struct Options {
     pub close_atx: bool,
     /// Marker to use for emphasis (`'*'` or `'_'`, default: `'*'`).
     pub emphasis: char,
-    /// Marker to use for fenced code (``'`'`` or `'~'`, default: ``'`'``).
+    /// Marker to use for fenced code (``'`'`` or `'~'`, default: ``'`'``). Code is always
+    /// written fenced.
     pub fence: char,
-    /// Whether to use fenced code always (`bool`, default: `true`).
-    /// When `false`, indented code is used where possible,
-    /// and fenced code is still used if there is a language defined,
-    /// if the code is empty or only whitespace,
-    /// if it starts or ends in blank lines,
-    /// if it directly follows a footnote definition or a list,
-    /// or if code that could be written indented directly follows it,
-    /// which indented code would continue.
-    pub fences: bool,
     /// Whether to increment the counter of ordered lists items (`bool`,
     /// default: `true`).
     pub increment_list_marker: bool,
@@ -109,7 +101,6 @@ impl Default for Options {
             close_atx: false,
             emphasis: '*',
             fence: '`',
-            fences: true,
             increment_list_marker: true,
             list_item_indent: IndentOptions::One,
             quote: '"',

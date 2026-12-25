@@ -969,7 +969,6 @@ fn replacing_sections_without_footnotes_is_linear() {
 fn writing_with_other_options_and_normalizing_markdown_is_linear() {
     let options = [
         MarkdownOptions {
-            fences: false,
             list_item_indent: IndentOptions::Mixed,
             tight_definitions: true,
             ..MarkdownOptions::default()

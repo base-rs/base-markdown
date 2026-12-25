@@ -456,7 +456,6 @@ fn serializes_ast_variants_and_custom_markdown_options() {
 
     let custom_options = MarkdownOptions {
         fence: '~',
-        fences: true,
         close_atx: true,
         rule: '_',
         rule_repetition: 4,

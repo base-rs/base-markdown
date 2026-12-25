@@ -473,24 +473,20 @@ fn attention_next_to_a_language() {
     }
 }
 
-/// Code after an HTML block of kind 6 or 7 whose first line starts HTML is fenced, even where the
-/// options prefer indented code, as the block would continue over the blank line to it; other
-/// code stays indented.
+/// Code after an HTML block of kind 6 or 7 is fenced, and no fence starts HTML, so the block does
+/// not continue over the blank line to it, also where the code's first line starts HTML.
 #[test]
 fn code_after_html_block_blank_lines() {
     let options = options(&["html_block_blank_lines"]);
-    let markdown = MarkdownOptions {
-        fences: false,
-        ..MarkdownOptions::default()
-    };
+    let markdown = MarkdownOptions::default();
     for (source, written) in [
         ("<div>\n\n```\n<p>\n```\n", "<div>\n\n```\n<p>\n```\n"),
         (
             "<div>\n\n```\n\n  <!-- c -->\n```\n",
             "<div>\n\n```\n\n  <!-- c -->\n```\n",
         ),
-        ("<div>\n\n```\nx\n```\n", "<div>\n\n    x\n"),
-        ("> <div>\n\n```\n<p>\n```\n", "> <div>\n\n    <p>\n"),
+        ("<div>\n\n```\nx\n```\n", "<div>\n\n```\nx\n```\n"),
+        ("> <div>\n\n```\n<p>\n```\n", "> <div>\n\n```\n<p>\n```\n"),
     ] {
         let mut document = Document::parse(source, &options).unwrap();
         document.normalize();
@@ -503,32 +499,11 @@ fn code_after_html_block_blank_lines() {
     }
 }
 
-/// A list's bullet neither joins it to the list before nor makes a line of an item's indented
-/// code, with the markers before it, a thematic break: it is the preferred bullet, else the one
-/// that alternates with it, else the third.
+/// A list's bullet does not join it to the list before: it is the preferred bullet, else the one
+/// that alternates with it, else the third. Code that starts an item is fenced, so no line of it
+/// makes a thematic break with the bullet.
 #[test]
-fn bullets_around_indented_code() {
-    let indented = MarkdownOptions {
-        fences: false,
-        ..MarkdownOptions::default()
-    };
-    check_with(
-        &indented,
-        &[
-            (&[], "*     --\n", "*     --\n"),
-            (&[], "*     - -\n", "*     - -\n"),
-            (&[], "+     -\t-\n", "*     -\t-\n"),
-            (&[], "+     ++\n+     **\n", "-     ++\n-     **\n"),
-            (&[], "+     **\n+     --\n", "+     **\n+     --\n"),
-            (&[], "+     --\n+     **\n", "+     --\n+     **\n"),
-            (&[], "* a\n+     **\n", "- a\n\n+     **\n"),
-            (&[], "+     **\n\n\n-     **\n", "-     **\n\n+     **\n"),
-            (&[], "- *     -\n", "- *     -\n"),
-            // The marker of an ordered item before is not part of a thematic break.
-            (&[], "1. +     --\n", "1. *     --\n"),
-            (&[], "1. +     **\n", "1. -     **\n"),
-        ],
-    );
+fn bullets_around_code() {
     check(&[
         // A list after one of `-` whose item starts with a rule of `*` takes the third, as `*`
         // would make the item a rule (#227).
@@ -562,14 +537,6 @@ fn bullets_around_indented_code() {
             "- ~~~\n  --\n  ~~~\n\n* ~~~\n  --\n  ~~~\n",
         )],
     );
-    check_with(
-        &indented,
-        &[(
-            &[],
-            "- ```\n  --\n  ```\n* ```\n  --\n  ```\n",
-            "*     --\n\n+     --\n",
-        )],
-    );
     // A list whose item starts with a rule of its bullet's character, after a list of the bullet
     // that alternates with it, takes the third (#227).
     let dash_rule = MarkdownOptions {
@@ -592,43 +559,60 @@ fn bullets_around_indented_code() {
             "+ ```\n  ++\n  ```\n\n* ```\n  ++\n  ```\n",
         )],
     );
-    check_with(
-        &MarkdownOptions {
-            fences: false,
-            ..plus
-        },
-        &[(&[], "+     ++\n+     **\n", "+     ++\n+     **\n")],
-    );
 }
 
-/// Where every bullet would join the list before or make a line of indented code a thematic
-/// break, the code is fenced even with `MarkdownOptions::fences` off (#257).
+/// Code that starts an item is fenced, so the item takes any padding, which keeps an HTML block
+/// after its list out of it (#620), and no line of the code makes a thematic break with a bullet,
+/// which left lists of nested items no bullet (#604). With the removed `fences: false`, writing
+/// the first and the fourth of these was refused.
 #[test]
-fn bullets_all_ruled_out() {
-    let indented = MarkdownOptions {
-        fences: false,
+fn code_that_starts_an_item_is_fenced() {
+    let star = MarkdownOptions {
+        bullet: '*',
+        rule: '-',
         ..MarkdownOptions::default()
     };
-    let source = "- ```\n  --\n  ```\n- ```\n  **\n  ```\n* ```\n  --\n  ```\n* ```\n  **\n  ```\n";
-    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-    document.normalize();
-    assert_eq!(
-        to_markdown_with_options(&document, &indented).unwrap(),
-        "- ```\n  --\n  ```\n- ```\n  **\n  ```\n\n+     --\n+     **\n"
-    );
-
-    // For the nested list, `-` would make a rule with the outer markers, `*` with
-    // its second item, and `+` would join the following list of indented code (#227).
-    let source =
-        "- - +\n    + ***\n    - ```\n      --\n      ```\n    - ```\n      **\n      ```\n";
-    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-    document.normalize();
-    assert!(to_markdown_with_options(&document, &indented)
-        .is_err_and(|error| error.rule_id == "unwritable-node"));
-    assert!(matches!(
-        round_trip(document, &MarkdownOptions::default(), false),
-        Outcome::Pass
-    ));
+    for (source, options, written) in [
+        (
+            "- a\n  - -  ```\n       c\n       ```\n      <div>\n",
+            &MarkdownOptions::default(),
+            "- a\n  - -  ```\n       c\n       ```\n      <div>\n",
+        ),
+        (
+            "- 1. -\n     - ***\n     +     --\n     +     **",
+            &MarkdownOptions::default(),
+            "- 1. -\n     - ***\n     * ```\n       --\n       ```\n     * ```\n       **\n       ```\n",
+        ),
+        (
+            "- 1. -\n     - ***\n     +     --\n     +     **",
+            &star,
+            "* 1. *\n     * ---\n     - ```\n       --\n       ```\n     - ```\n       **\n       ```\n",
+        ),
+        (
+            "- - +\n    + ***\n    - ```\n      --\n      ```\n    - ```\n      **\n      ```\n",
+            &MarkdownOptions::default(),
+            "- - +\n    + ***\n    - ```\n      --\n      ```\n    - ```\n      **\n      ```\n",
+        ),
+        (
+            "- - +\n    + ***\n    - ```\n      --\n      ```\n    - ```\n      **\n      ```\n",
+            &star,
+            "* * +\n    + ---\n    * ```\n      --\n      ```\n    * ```\n      **\n      ```\n",
+        ),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        document.normalize();
+        assert_eq!(
+            to_markdown_with_options(&document, options).unwrap(),
+            written,
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(round_trip(document, options, false), Outcome::Pass),
+            "{:?}",
+            source
+        );
+    }
 }
 
 /// An empty first item leaves its marker last on the line of the markers before it, which no
@@ -697,16 +681,14 @@ fn bullets_in_a_quote_after_markers_outside_it() {
 }
 
 /// Every bullet is checked against the line, so that none is ruled out where it reads back: the
-/// first list's innermost here, under `rule: '-'` with fences off, takes `-` after `* *`, which
-/// was ruled out without looking at the line, leaving no bullet, as `*` would make that line a
-/// thematic break and `+` join the list after it.
+/// first list's innermost here, of an empty item under `rule: '-'`, takes `-`, which makes no
+/// thematic break with the markers before it on its line, `- *`.
 #[test]
 fn bullets_of_empty_items_are_checked_against_the_line() {
     let options = MarkdownOptions {
         bullet: '-',
         bullet_other: '*',
         rule: '-',
-        fences: false,
         ..MarkdownOptions::default()
     };
     let source = "+ + +\n    -     **\n    - ***\n  + ___\n+     --\n";
@@ -714,7 +696,7 @@ fn bullets_of_empty_items_are_checked_against_the_line() {
     document.normalize();
     assert_eq!(
         to_markdown_with_options(&document, &options).unwrap(),
-        "* * -\n    +     **\n    + ---\n  * ---\n*     --\n"
+        "- * -\n    * ```\n      **\n      ```\n    * ---\n  * ---\n- ```\n  --\n  ```\n"
     );
     assert!(matches!(
         round_trip(document, &options, false),
@@ -738,78 +720,6 @@ fn heading(options: &ParseOptions, children: Vec<EventKind<'static>>) -> Documen
         document.append_child(heading, child).unwrap();
     }
     document
-}
-
-/// Without fences, the bullet of each list is chosen so that the lists after it still have one
-/// that makes no line of their indented code a thematic break.
-#[test]
-fn bullets_looking_ahead() {
-    check_with(
-        &MarkdownOptions {
-            fences: false,
-            ..MarkdownOptions::default()
-        },
-        &[(
-            &[],
-            "* a\n-     **\n+     --\n+     **\n",
-            "* a\n\n-     **\n\n+     --\n+     **\n",
-        )],
-    );
-    // A list whose indented code leaves it no bullet fences its code, so the list after it
-    // keeps the bullet that it needs.
-    let indented = MarkdownOptions {
-        fences: false,
-        ..MarkdownOptions::default()
-    };
-    let source =
-        "* a\n+ ```\n  --\n  ```\n+ ```\n  **\n  ```\n- ```\n  --\n  ```\n- ```\n  **\n  ```\n";
-    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-    document.normalize();
-    assert_eq!(
-        to_markdown_with_options(&document, &indented).unwrap(),
-        "- a\n\n* ```\n  --\n  ```\n* ```\n  **\n  ```\n\n+     --\n+     **\n"
-    );
-}
-
-/// A list written alone (`to_markdown_node`) chooses its bullet as if no list came after it, as
-/// none is written: here the list after `+ a` can take only `+`, as its indented code makes `-`
-/// and `*` thematic breaks, so the whole document writes `* a` before it, and `+ a`, its preferred
-/// bullet, alone, which it read the lists after it to rule out before (#594).
-#[test]
-fn a_list_written_alone_keeps_no_bullet_for_the_lists_after_it() {
-    let options = MarkdownOptions {
-        bullet: '+',
-        fences: false,
-        ..MarkdownOptions::default()
-    };
-    let mut document =
-        Document::parse("* a\n+     - -\n+     * *\n", &ParseOptions::default()).unwrap();
-    document.normalize();
-    assert_eq!(
-        to_markdown_with_options(&document, &options).unwrap(),
-        "* a\n\n+     - -\n+     * *\n"
-    );
-    let lists: Vec<_> = document.children(document.root()).collect();
-    for (list, written) in lists
-        .iter()
-        .filter(|&&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::List { .. })
-            )
-        })
-        .zip(["+ a\n", "+     - -\n+     * *\n"])
-    {
-        let alone = support::fixture::to_markdown_node(&document, *list, &options).unwrap();
-        assert_eq!(alone, written);
-        let mut read = Document::parse(alone.as_str(), &ParseOptions::default()).unwrap();
-        read.normalize();
-        let blocks = read
-            .children(read.root())
-            .filter(|&id| !matches!(read.node(id).unwrap().kind, EventKind::Separator { .. }))
-            .count();
-        assert_eq!(blocks, 1, "{alone:?}");
-    }
 }
 
 /// A definition whose label starts with `^` is joined to the definition before it, indented so

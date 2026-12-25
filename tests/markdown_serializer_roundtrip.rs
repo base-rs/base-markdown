@@ -126,31 +126,6 @@ fn roundtrip() {
         doc
     );
 
-    let doc: String = document(vec![
-        "    <h3>Header 3</h3>",
-        "",
-        "    <blockquote>",
-        "        <p>This is a blockquote.</p>",
-        "        ",
-        "        <p>This is the second paragraph in the blockquote.</p>",
-        "        ",
-        "        <h2>This is an H2 in a blockquote</h2>",
-        "    </blockquote>",
-        "",
-    ]);
-
-    assert_eq!(
-        to_md_with_opts(
-            &Document::parse(&doc, &Default::default()).unwrap(),
-            &Options {
-                fences: false,
-                ..Default::default()
-            }
-        )
-        .unwrap(),
-        doc
-    );
-
     let doc: String = "> a\n\n> b\n".to_string();
     assert_eq!(
         to(&Document::parse(&doc, &Default::default()).unwrap()).unwrap(),
