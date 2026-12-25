@@ -77,16 +77,15 @@ pub enum ConstructName {
     ///       ^^^^
     /// ```
     ImageLabel,
-    /// A soft break in image text, which is written as a line ending there, where a line ending
-    /// in text is written as a character reference, as the alternative text renders a soft break
-    /// as a space and a line ending in text as one (#483).
+    /// A soft break, which is written as a line ending, where a line ending in text is written as
+    /// a character reference, so that each reads back as what it is (#609).
     ///
     /// ```markdown
-    /// > | ![a
-    ///        ^
-    /// > | b](c)
+    /// > | a
+    ///      ^
+    /// > | b
     /// ```
-    ImageBreak,
+    Break,
     /// Label (occurs in definitions, link reference, link).
     ///
     /// ```markdown

@@ -67,34 +67,48 @@ fn heading() {
     assert_eq!(
         to_md_with_opts(
             &Node::Heading(Heading {
-                children: vec![Node::Text(Text {
-                    value: String::from("aa\nb"),
-                    position: None
-                })],
+                children: vec![
+                    Node::Text(Text {
+                        value: String::from("aa"),
+                        position: None
+                    }),
+                    Node::Break(Break { position: None }),
+                    Node::Text(Text {
+                        value: String::from("b"),
+                        position: None
+                    })
+                ],
                 position: None,
                 depth: 2
             }),
             &Options::default()
         )
         .unwrap(),
-        "aa\nb\n-\n",
+        "aa\\\nb\n-\n",
         "should serialize a setext underline as long as the last line (1)"
     );
 
     assert_eq!(
         to_md_with_opts(
             &Node::Heading(Heading {
-                children: vec![Node::Text(Text {
-                    value: String::from("a\r\nbbb"),
-                    position: None
-                })],
+                children: vec![
+                    Node::Text(Text {
+                        value: String::from("a\r"),
+                        position: None
+                    }),
+                    Node::Break(Break { position: None }),
+                    Node::Text(Text {
+                        value: String::from("bbb"),
+                        position: None
+                    })
+                ],
                 position: None,
                 depth: 1
             }),
             &Options::default()
         )
         .unwrap(),
-        "a&#xD;\nbbb\n===\n",
+        "a&#xD;\\\nbbb\n===\n",
         "should serialize a setext underline as long as the last line (2), and a CR as a reference, as output line endings are LF"
     );
 
@@ -133,8 +147,8 @@ fn heading() {
             depth: 1
         }))
         .unwrap(),
-        "a\nb\n=\n",
-        "should serialize an heading w/ rank 1 and text w/ a line ending as setext"
+        "# a&#xA;b\n",
+        "should serialize an heading w/ rank 1 and text w/ a line ending as atx, with it as a reference (#609)"
     );
 
     assert_eq!(
@@ -387,8 +401,8 @@ fn heading() {
             depth: 1
         }))
         .unwrap(),
-        "a&#x20;\n&#x20;b\n=======\n",
-        "should encode spaces around a line ending in a setext heading"
+        "# a &#xA; b\n",
+        "should not encode spaces around a line ending in text, written as a reference (#609)"
     );
 
     assert_eq!(
@@ -410,21 +424,20 @@ fn heading() {
 fn a_heading_that_starts_with_block_html_is_written_atx_where_it_can_be() {
     use base_markdown::{Document, MarkdownOptions, ParseOptions};
     use support::round_trip::{round_trip, Outcome};
-    // A setext heading's first line starts a block, where `<div>` or a comment would start an
-    // HTML block, so a heading whose only line endings are in text is written ATX, which writes
-    // them as `&#xA;` (#371).
+    // A line ending in text is written as `&#xA;`, so a heading whose only line endings are in text
+    // is written ATX, where `<div>` or a comment starts no HTML block, as it would on a setext
+    // heading's first line (#371, #609).
     for (source, written) in [
         ("# <div>&#xA;\n", "# <div>&#xA;\n"),
         ("# <div>&#xA;x\n", "# <div>&#xA;x\n"),
         ("## <!-- c -->&#xA;\n", "## <!-- c -->&#xA;\n"),
         ("- # <div>&#xA;\n", "- # <div>&#xA;\n"),
         ("[^n]: # <div>&#xA;\n", "[^n]: # <div>&#xA;\n"),
-        // Other headings with a line ending are written setext, as one whose complete tag, of
-        // kind 7, the line ending after it written `&#xA;` keeps inline, which reads back the
-        // same, so it is written so again.
-        ("# a&#xA;b\n", "a\nb\n=\n"),
-        ("# <x>&#xA;\n", "<x>&#xA;\n========\n"),
-        ("<x>&#xA;\na\n===\n", "<x>&#xA;&#xA;a\n==============\n"),
+        ("# a&#xA;b\n", "# a&#xA;b\n"),
+        ("# <x>&#xA;\n", "# <x>&#xA;\n"),
+        // A soft break makes a heading setext, where a complete tag, of kind 7, alone on the
+        // first line would start an HTML block.
+        ("<x>&#xA;\na\n===\n", "<x>&#xA;\na\n=\n"),
     ] {
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         document.normalize();

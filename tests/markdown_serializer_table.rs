@@ -265,24 +265,38 @@ fn lazy_delimiter_rows_in_containers_stay_text() {
     }
 }
 
-/// A paragraph built with a line that would be a delimiter row has it escaped, also outside a
-/// container (#146).
+/// A paragraph built with a line that would be a delimiter row, after a soft break, has it escaped,
+/// also outside a container (#146). A line ending in text is written `&#xA;`, which starts no line
+/// (#609).
 #[test]
 fn synthetic_delimiter_rows_in_paragraphs_stay_text() {
-    for (value, expected) in [
-        ("a\n| - |", "a\n\\| - |\n"),
-        ("a\n- | -", "a\n\\- | -\n"),
-        ("a\n:-:|", "a\n\\:-:|\n"),
-        ("a\nb\n| - |\n| - |", "a\nb\n\\| - |\n\\| - |\n"),
+    for (value, soft, expected) in [
+        ("a\n| - |", true, "a\n\\| - |\n"),
+        ("a\n- | -", true, "a\n\\- | -\n"),
+        ("a\n:-:|", true, "a\n\\:-:|\n"),
+        ("a\nb\n| - |\n| - |", true, "a\nb\n\\| - |\n\\| - |\n"),
+        ("a\n| - |", false, "a&#xA;| - |\n"),
     ] {
         let mut document = Document::parse("", &ParseOptions::gfm()).unwrap();
         let root = document.root();
         let paragraph = document
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
-        document
-            .append_child(paragraph, EventKind::Text(Text::from(value.to_string())))
-            .unwrap();
+        let lines: Vec<_> = if soft {
+            value.split('\n').collect()
+        } else {
+            vec![value]
+        };
+        for (index, line) in lines.into_iter().enumerate() {
+            if index > 0 {
+                document
+                    .append_child(paragraph, EventKind::SoftBreak(Text::Literal("\n")))
+                    .unwrap();
+            }
+            document
+                .append_child(paragraph, EventKind::Text(Text::from(line.to_string())))
+                .unwrap();
+        }
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(markdown, expected, "{value:?}");
         let reparsed = Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap();

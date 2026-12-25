@@ -29,7 +29,7 @@ fn paragraph() {
             position: None
         }))
         .unwrap(),
-        "a\nb\n",
+        "a&#xA;b\n",
         "should support a paragraph"
     );
 
@@ -94,8 +94,8 @@ fn paragraph() {
             position: None
         }))
         .unwrap(),
-        "a &#x20;\n&#x20; b\n",
-        "should encode spaces around line endings in paragraphs"
+        "a  &#xA;  b\n",
+        "should not encode spaces around a line ending in text, written as a reference (#609)"
     );
 
     assert_eq!(
@@ -107,8 +107,8 @@ fn paragraph() {
             position: None
         }))
         .unwrap(),
-        "a\t&#x9;\n&#x9;\tb\n",
-        "should encode spaces around line endings in paragraphs"
+        "a\t\t&#xA;\t\tb\n",
+        "should not encode tabs around a line ending in text, written as a reference (#609)"
     );
 
     assert_eq!(

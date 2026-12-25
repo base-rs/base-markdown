@@ -125,7 +125,7 @@ fn inline_code_info() {
         (&[], "a&#x20;www.a:`c`", "a www.a:`c`\n"),
         (&[], "&#x28;www.a:`c`", "(www.a:`c`\n"),
         (&[], "a&#x2A;www.a:`c`", "a\\*www.a:`c`\n"),
-        (&[], "a&#xA;www.a:`c`", "a\nwww.a:`c`\n"),
+        (&[], "a&#xA;www.a:`c`", "a&#xA;www.a:`c`\n"),
         (&[], "x~)\\.[www.a.b:`c~d`", "x\\~).\\[www.a.b:`c~d`\n"),
     ]);
 }

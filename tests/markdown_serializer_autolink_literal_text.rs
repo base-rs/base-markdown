@@ -115,7 +115,6 @@ fn text_that_forms_no_literal_is_unchanged() {
         "www.",
         // `www.` needs a domain after it.
         "www. a",
-        "www.\na",
         "www.)",
         "www.#a",
         "www.-",
@@ -199,8 +198,10 @@ fn www_starts_a_literal_only_after_whitespace_or_some_punctuation() {
         ("x]www.a.b", "x]www.a.b"),
         ("x[www.a.b", "x\\[www.a.b"),
     ]);
-    // After a line ending, in the same text or after a break.
-    assert_round_trip(&edit("x\n", "x", "a\nwww.b.c"), "a\nwww\\.b.c\n");
+    // After a soft or hard break. A line ending in text is written `&#xA;`, after which none forms.
+    assert_round_trip(&edit("a\nx\n", "x", "www.b.c"), "a\nwww\\.b.c\n");
+    assert_round_trip(&edit("x\n", "x", "a\nwww.b.c"), "a&#xA;www.b.c\n");
+    assert_round_trip(&edit("x\n", "x", "www.\na"), "www.&#xA;a\n");
     assert_round_trip(&edit("a\\\nx\n", "x", "www.b.c"), "a\\\nwww\\.b.c\n");
 }
 

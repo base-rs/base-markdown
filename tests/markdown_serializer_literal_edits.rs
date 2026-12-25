@@ -336,7 +336,15 @@ fn constructed_bare_links_are_bare_only_between_boundaries() {
             "\tb",
             "a\twww.a.b\tb\n",
         ),
-        ("a\n", None, "a@b.c", "mailto:a@b.c", "\nb", "a\na@b.c\nb\n"),
+        // A line ending in text is written `&#xA;`, which is no boundary (#609).
+        (
+            "a\n",
+            None,
+            "a@b.c",
+            "mailto:a@b.c",
+            "\nb",
+            "a&#xA;<a@b.c>&#xA;b\n",
+        ),
         (
             "a",
             None,
@@ -411,13 +419,14 @@ fn constructed_bare_links_are_bare_only_between_boundaries() {
             "",
             "\u{a0}<https://a.b/c>\n",
         ),
+        // A space before a line ending in text, written `&#xA;`, is written as it is (#609).
         (
             "a ",
             None,
             "https://a.b/c",
             "https://a.b/c",
             " \nb",
-            "a <https://a.b/c>&#x20;\nb\n",
+            "a https://a.b/c &#xA;b\n",
         ),
         (
             "a ",
@@ -425,7 +434,7 @@ fn constructed_bare_links_are_bare_only_between_boundaries() {
             "https://a.b/c",
             "https://a.b/c",
             "\t \nb",
-            "a <https://a.b/c>\t&#x20;\nb\n",
+            "a https://a.b/c\t &#xA;b\n",
         ),
         // Text that is not the destination can only be written explicitly.
         ("a", None, "b", "https://a.b/c", "", "a[b](https://a.b/c)\n"),

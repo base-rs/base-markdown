@@ -2452,7 +2452,7 @@ fn loosens<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
     tight_item_pair(nodes, &nodes[item.index()], |left, right| {
         !(paragraph(left) && paragraph(right))
             && needs_blank_line(document, left, right, |heading| {
-                heading_as_setext(document, heading, false, true)
+                heading_as_setext(document, heading, false)
             })
     })
 }
