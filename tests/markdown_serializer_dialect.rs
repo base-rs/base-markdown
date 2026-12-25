@@ -504,6 +504,38 @@ fn code_after_html_block_blank_lines() {
 /// makes a thematic break with the bullet.
 #[test]
 fn bullets_around_code() {
+    // Items that start with code that was indented, whatever its lines hold, take the preferred
+    // bullet, and a list after a list takes the one that alternates with it, as other lists do.
+    check(&[
+        (&[], "*     --\n", "- ```\n  --\n  ```\n"),
+        (&[], "*     - -\n", "- ```\n  - -\n  ```\n"),
+        (&[], "+     -\t-\n", "- ```\n  -\t-\n  ```\n"),
+        (
+            &[],
+            "+     ++\n+     **\n",
+            "- ```\n  ++\n  ```\n- ```\n  **\n  ```\n",
+        ),
+        (
+            &[],
+            "+     **\n+     --\n",
+            "- ```\n  **\n  ```\n- ```\n  --\n  ```\n",
+        ),
+        (
+            &[],
+            "+     --\n+     **\n",
+            "- ```\n  --\n  ```\n- ```\n  **\n  ```\n",
+        ),
+        (&[], "* a\n+     **\n", "- a\n\n* ```\n  **\n  ```\n"),
+        (
+            &[],
+            "+     **\n\n\n-     **\n",
+            "- ```\n  **\n  ```\n\n* ```\n  **\n  ```\n",
+        ),
+        // So do items nested on the line of the markers before them.
+        (&[], "- *     -\n", "- - ```\n    -\n    ```\n"),
+        (&[], "1. +     --\n", "1. - ```\n     --\n     ```\n"),
+        (&[], "1. +     **\n", "1. - ```\n     **\n     ```\n"),
+    ]);
     check(&[
         // A list after one of `-` whose item starts with a rule of `*` takes the third, as `*`
         // would make the item a rule (#227).
@@ -559,6 +591,72 @@ fn bullets_around_code() {
             "+ ```\n  ++\n  ```\n\n* ```\n  ++\n  ```\n",
         )],
     );
+    check_with(
+        &plus,
+        &[(
+            &[],
+            "+     ++\n+     **\n",
+            "+ ```\n  ++\n  ```\n+ ```\n  **\n  ```\n",
+        )],
+    );
+}
+
+/// Each list's bullet is chosen without the lists after it: a list after another is ruled out
+/// only by the bullet before it and, where an item starts with a rule, the rule's character, so
+/// a run of lists of code alternates whatever the code holds (#257).
+#[test]
+fn bullets_of_lists_after_lists_of_code() {
+    check(&[
+        (
+            &[],
+            "* a\n-     **\n+     --\n+     **\n",
+            "- a\n\n* ```\n  **\n  ```\n\n- ```\n  --\n  ```\n- ```\n  **\n  ```\n",
+        ),
+        (
+            &[],
+            "* a\n+ ```\n  --\n  ```\n+ ```\n  **\n  ```\n- ```\n  --\n  ```\n- ```\n  **\n  ```\n",
+            "- a\n\n* ```\n  --\n  ```\n* ```\n  **\n  ```\n\n- ```\n  --\n  ```\n- ```\n  **\n  ```\n",
+        ),
+    ]);
+}
+
+/// A list written alone (`to_markdown_node`) follows no list and comes before none, as neither is
+/// written, so each list of a run written alone takes the preferred bullet, `+` here, where the
+/// whole document alternates them, and reads back as one block (#594).
+#[test]
+fn a_list_written_alone_reads_back_as_one_block() {
+    let options = MarkdownOptions {
+        bullet: '+',
+        ..MarkdownOptions::default()
+    };
+    let mut document =
+        Document::parse("* a\n+     - -\n+     * *\n", &ParseOptions::default()).unwrap();
+    document.normalize();
+    assert_eq!(
+        to_markdown_with_options(&document, &options).unwrap(),
+        "+ a\n\n* ```\n  - -\n  ```\n* ```\n  * *\n  ```\n"
+    );
+    let lists: Vec<_> = document.children(document.root()).collect();
+    for (list, written) in lists
+        .iter()
+        .filter(|&&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::List { .. })
+            )
+        })
+        .zip(["+ a\n", "+ ```\n  - -\n  ```\n+ ```\n  * *\n  ```\n"])
+    {
+        let alone = support::fixture::to_markdown_node(&document, *list, &options).unwrap();
+        assert_eq!(alone, written);
+        let mut read = Document::parse(alone.as_str(), &ParseOptions::default()).unwrap();
+        read.normalize();
+        let blocks = read
+            .children(read.root())
+            .filter(|&id| !matches!(read.node(id).unwrap().kind, EventKind::Separator { .. }))
+            .count();
+        assert_eq!(blocks, 1, "{alone:?}");
+    }
 }
 
 /// Code that starts an item is fenced, so the item takes any padding, which keeps an HTML block

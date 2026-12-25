@@ -1109,6 +1109,87 @@ fn fences_code_joined_by_a_line_ending_to_text_in_a_tight_item() {
 }
 
 #[test]
+fn code_after_text_in_a_spread_item_reads_back_spread() {
+    // The only item of a loose list records spread, so a blank line ends the text before the
+    // code, and the item reads back recording spread and is written the same the second time
+    // (#184).
+    let options = Options::default();
+    let code = |value: &'static str| {
+        move |document: &mut Document<String>, item| {
+            document
+                .append_child(
+                    item,
+                    EventKind::CodeBlock {
+                        value: Value::Literal(value),
+                        info: None,
+                        fence: None,
+                        unclosed: false,
+                    },
+                )
+                .unwrap();
+        }
+    };
+    for (before, expected) in [
+        (Before::Paragraph, "- a\n\n  ```\n  x\n  ```\n"),
+        (Before::Definition("/u"), "- [c]: /u\n\n  ```\n  x\n  ```\n"),
+        (Before::Quote, "- > [c]: /u\n\n  ```\n  x\n  ```\n"),
+    ] {
+        assert_join(false, before, code("x"), &options, expected);
+    }
+    // Two code blocks after the text are two fences, a blank line apart (#157), and the item is
+    // spread, which reads back the same.
+    let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let list = document
+        .append_child(
+            root,
+            EventKind::Start(Tag::List {
+                start: None,
+                tight: false,
+            }),
+        )
+        .unwrap();
+    let item = document
+        .append_child(
+            list,
+            EventKind::Start(Tag::Item {
+                checked: None,
+                spread: true,
+            }),
+        )
+        .unwrap();
+    let paragraph = document
+        .append_child(item, EventKind::Start(Tag::Paragraph))
+        .unwrap();
+    document
+        .append_child(paragraph, EventKind::Text(Value::Literal("a")))
+        .unwrap();
+    code("x")(&mut document, item);
+    code("y")(&mut document, item);
+    document.normalize();
+    let markdown = to_markdown_with_options(&document, &options).unwrap();
+    assert_eq!(markdown, "- a\n\n  ```\n  x\n  ```\n\n  ```\n  y\n  ```\n");
+    let mut reparsed = Document::parse(markdown.clone(), &ParseOptions::default()).unwrap();
+    reparsed.normalize();
+    assert_eq!(
+        to_markdown_with_options(&reparsed, &options).unwrap(),
+        markdown
+    );
+    // A parsed loose item whose code was indented keeps the blank line before it, fenced.
+    let source = "- a\n\n      x\n\n- b\n";
+    let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+    document.normalize();
+    let markdown = to_markdown_with_options(&document, &options).unwrap();
+    assert_eq!(markdown, "- a\n\n  ```\n  x\n  ```\n\n- b\n");
+    let mut reparsed = Document::parse(markdown.clone(), &ParseOptions::default()).unwrap();
+    reparsed.normalize();
+    assert_eq!(
+        to_markdown_with_options(&reparsed, &options).unwrap(),
+        markdown
+    );
+}
+
+#[test]
 fn code_that_starts_an_item_keeps_the_padding() {
     use base_markdown::MarkdownOptions;
     use support::round_trip::{round_trip, Outcome};
