@@ -857,10 +857,11 @@ impl<'a> State<'a> {
 
     /// Set up the write of flow child `node` as its container writes it, after what comes before
     /// it, so that writing it alone finds the spelling it has in its place (`markdown::write`): a
-    /// task item's paragraph follows its checkbox, and a paragraph or setext heading that the
-    /// definition before it joins with a line ending follows that definition, which is written
-    /// first, as `container_flow` writes them. Only these change how a block of phrasing starts
-    /// with what comes before it; the rest of its place joins it with a blank line.
+    /// task item's paragraph follows its checkbox, and a paragraph or setext heading that continues
+    /// the definition before it follows that definition, which is written first, as
+    /// `container_flow` writes them. Any other block that follows a definition on the next line,
+    /// in an item that asks for no blank line, is written as after one all the same: that changes
+    /// only its spelling, not whether it has one.
     pub(super) fn enter_place<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
@@ -872,30 +873,22 @@ impl<'a> State<'a> {
         if task.is_some_and(|(first, _)| first == node) {
             self.task_item = parent.map(|item| (item, Some(node)));
         }
-        let Some((parent, before)) = definition_before(document, node) else {
+        let Some((_, before)) = definition_before(document, node)
+            .filter(|&(parent, before)| self.continues_definition(document, parent, before, node))
+        else {
             return;
         };
-        // A paragraph, or a heading the writer writes setext, as a cell follows no definition.
-        let spread = self.records_spread(document, parent);
-        let joined = self.default_separator(document, before, node, parent, spread) == "\n"
-            && (matches!(
-                document.node(node).unwrap().kind,
-                EventKind::Start(Tag::Paragraph { .. })
-            ) || self.setext_heading(document, parent, Some(before), node));
-        if joined {
-            let EventKind::Definition { title, .. } = &document.node(before).unwrap().kind else {
-                unreachable!("the block follows a definition");
-            };
-            // The definition's own spelling is its place's, which the block does not change, and
-            // a write of it fails only where the options are invalid, which the block's then
-            // returns.
-            let unwritable = self.unwritable;
-            let start = self.output.len();
-            let _ = self.write_node(document, before, info);
-            self.unwritable = unwritable;
-            self.output.push('\n');
-            self.joined_definition = Some((start, title.is_none()));
-        }
+        let EventKind::Definition { title, .. } = &document.node(before).unwrap().kind else {
+            unreachable!("the block follows a definition");
+        };
+        // The definition's own spelling is its place's, which the block does not change, and a write
+        // of it fails only where the options are invalid, which the block's then returns.
+        let unwritable = self.unwritable;
+        let start = self.output.len();
+        let _ = self.write_node(document, before, info);
+        self.unwritable = unwritable;
+        self.output.push('\n');
+        self.joined_definition = Some((start, title.is_none()));
     }
 
     /// Whether the block written at `output[start..]` starts an HTML block on its first line, as

@@ -3180,6 +3180,12 @@ impl<S: AsRef<str>> Document<S> {
     // Normalize every tree.
     fn normalize_pass(&mut self) {
         let mut scratch = Scratch::default();
+        // One judge for all trees, as it keeps the shape of each HTML block it reads by the block's
+        // place in the arena, so one for each tree would take time in the arena for each. The shape
+        // stays the block's, as the judge reads only blocks that end their container, and
+        // `close_html_blocks`, all that changes one, changes only a block that another follows.
+        let options = crate::MarkdownOptions::default();
+        let spacing = Spacing::new(&options, &self.options);
         // The trees are normalized in the order of their roots in the arena, and what normalizing
         // one removes is left without a parent, a tree of its own, which the walk reaches later
         // where its slot comes after that root, and is normalized at once where it comes before,
@@ -3204,7 +3210,7 @@ impl<S: AsRef<str>> Document<S> {
                             .filter(|id| id.index() < index),
                     );
                 }
-                self.normalize_tree(root, &mut scratch);
+                self.normalize_tree(root, &spacing, &mut scratch);
                 pending.extend(
                     before
                         .iter()
@@ -3222,7 +3228,7 @@ impl<S: AsRef<str>> Document<S> {
 
     // Normalize the tree under `root`, making each reference in it that its tree does not bind
     // text, unless it reads back as itself so (`unbinds`).
-    fn normalize_tree(&mut self, root: NodeId, scratch: &mut Scratch) {
+    fn normalize_tree(&mut self, root: NodeId, spacing: &Spacing<'_>, scratch: &mut Scratch) {
         self.remove_subtree(root, &mut scratch.blocks, Some(&mut scratch.shortcuts));
         self.normalize_subtree(root, None, None, &mut scratch.trailing);
         // With unbound references, what normalizing removed can leave a link or footnote call
@@ -3230,7 +3236,7 @@ impl<S: AsRef<str>> Document<S> {
         if self.unbind_shortcuts(root, &scratch.shortcuts, None) {
             self.normalize_subtree(root, None, None, &mut scratch.trailing);
         }
-        self.settle_blocks(root, scratch);
+        self.settle_blocks(root, spacing, scratch);
     }
 
     // Settle the blocks of the tree under `root` in one walk over them, each rule running where
@@ -3239,10 +3245,8 @@ impl<S: AsRef<str>> Document<S> {
     // Then every block's siblings are final, so each code block gets the final line ending it
     // needs where it is, unless it is the last node of the attached document, and a fence the
     // parser left unclosed with a sibling after it is closed (`settle_code`).
-    fn settle_blocks(&mut self, root: NodeId, scratch: &mut Scratch) {
+    fn settle_blocks(&mut self, root: NodeId, spacing: &Spacing<'_>, scratch: &mut Scratch) {
         let attached = root == self.root();
-        let options = crate::MarkdownOptions::default();
-        let spacing = Spacing::new(&options, &self.options);
         let mut id = root;
         'walk: loop {
             self.enter_block(id, scratch);
@@ -3255,7 +3259,7 @@ impl<S: AsRef<str>> Document<S> {
                 continue;
             }
             loop {
-                self.leave_block(id, attached && id == root, &spacing, scratch);
+                self.leave_block(id, attached && id == root, spacing, scratch);
                 if id == root {
                     break 'walk;
                 }
@@ -3334,6 +3338,8 @@ impl<S: AsRef<str>> Document<S> {
                 let loose = spacing.read_back(self, id, &mut scratch.unsettled);
                 if loose == tight {
                     self.set_tight(id, !loose);
+                    // A table that ends one of its items gets the separator the parser gives one
+                    // there (`settle_chains`), so that the tree has the events it reads back with.
                     changed = true;
                     // Whether its items are written as spread as they record depends on it.
                     scratch.unsettled.clear();

@@ -1891,6 +1891,25 @@ fn settling_the_spacing_of_lists_is_linear() {
     });
 }
 
+/// Normalizing many detached lists that hold HTML blocks takes linear time, as one judge of their
+/// spacing serves them all: what it keeps of each block, by the block's place in the arena, would
+/// take time in the arena for each tree (`Spacing`).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn normalizing_many_detached_lists_of_html_is_linear() {
+    for list in ["- <!--\n- b\n", "- - <!--\n  > b\n\n- c\n"] {
+        assert_linear(list, 1 << 10, |count| {
+            let mut document = parse(&(list.to_owned() + "\n***\n\n").repeat(count));
+            for list in children(&document, document.root(), |kind| {
+                matches!(kind, EventKind::Start(Tag::List { .. }))
+            }) {
+                document.detach(list).unwrap();
+            }
+            timed(|| document.normalize())
+        });
+    }
+}
+
 /// Taking attention out of a range takes time linear in its block, as putting it in does: a range
 /// in the middle of one span of a long block, one from the innermost text to the end of attention
 /// nested `count` deep, each level of which keeps what it holds before the range, one block of a
