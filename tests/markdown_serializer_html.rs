@@ -1468,6 +1468,16 @@ fn a_loose_list_is_shown_loose_by_the_first_item_that_can() {
     }
 }
 
+/// The blank line that an item asks for after a list that ends in an empty item ends that item, so
+/// an HTML block after it can be indented past the item, and is planned so: written as it is, not in
+/// an item that starts with a blank line to make room for it.
+#[test]
+fn html_after_an_empty_item_and_a_blank_line_is_planned_so() {
+    for source in ["- -\n\n    <div\n", "- -\n\n    <div>\n"] {
+        assert_written(source, source);
+    }
+}
+
 /// A loose list that no blank line shows loose, which only an edit gives, is written all the same,
 /// and reads back tight, as normalizing makes it: one of a definition and a paragraph that starts
 /// with inline HTML, which has no spelling but on the line after it (#420), of an item that ends in

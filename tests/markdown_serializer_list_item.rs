@@ -830,6 +830,28 @@ fn writes_the_only_item_of_a_loose_list_as_spread_as_it_records() {
     }
 }
 
+/// A spread item without a list, which an edit detached, is padded to the tab stop with
+/// `IndentOptions::Mixed`, as in the loose list it reads back in, and one that is not spread by one
+/// space.
+#[test]
+fn a_detached_item_is_padded_by_its_spread() {
+    let options = Options {
+        list_item_indent: IndentOptions::Mixed,
+        ..Options::default()
+    };
+    for (source, written) in [
+        ("- a\n\n  b\n", "-   a\n\n    b\n"),
+        ("- a\n  - b\n", "- a\n  - b\n"),
+    ] {
+        let mut document = Document::parse(String::from(source), &ParseOptions::default()).unwrap();
+        let list = document.children(document.root()).next().unwrap();
+        let item = document.children(list).next().unwrap();
+        document.detach(item).unwrap();
+        let alone = support::fixture::to_markdown_node(&document, item, &options).unwrap();
+        assert_eq!(alone, written);
+    }
+}
+
 /// An item written alone (`to_markdown_node`) takes its bullet by the rule a list takes its
 /// items' bullets by, from its own first line, as no list writes it: a bullet that is the rule's
 /// character, before an item that starts with a rule, as `* ***`, or one that would make a line of

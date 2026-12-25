@@ -6270,6 +6270,125 @@ fn a_table_that_ends_an_item_gets_its_separator_when_its_list_changes() {
     }
 }
 
+/// Where normalizing makes a list tight or loose, a table that ends one of its items has a separator
+/// after it exactly where it has one read back, so that the tree has the events it reads back with.
+#[test]
+fn a_table_that_ends_an_item_has_the_separator_it_reads_back_with() {
+    let separated = |document: &Document<String>| -> Vec<bool> {
+        document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Table { .. })
+                )
+            })
+            .map(|id| document.node(id).unwrap().next_sibling().is_some())
+            .collect()
+    };
+    let check = |mut document: Document<String>, tight: bool, expected: &[bool]| {
+        document.normalize();
+        assert_eq!(tight_of_first_list(&document), tight);
+        assert_eq!(separated(&document), expected);
+        let written = reads_back(document);
+        let mut read = Document::parse(written, &ParseOptions::default()).unwrap();
+        read.normalize();
+        assert_eq!(separated(&read), expected);
+    };
+    // Detaching the second item leaves a loose list that nothing shows loose.
+    let source = "- | a |\n  | - |\n\n- x\n".to_owned();
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let list = document.children(document.root()).next().unwrap();
+    let last = document.children(list).last().unwrap();
+    document.detach(last).unwrap();
+    check(document, true, &[false]);
+    // An HTML block that ends in a blank line makes a tight list loose.
+    let source = "- | a |\n  | - |\n- <!--\n- b\n".to_owned();
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let html = document
+        .descendants(document.root())
+        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
+        .unwrap();
+    let kind = EventKind::Html {
+        value: Text::Literal("<!--\n"),
+        block: true,
+    };
+    document.set_kind(html, kind).unwrap();
+    check(document, false, &[true]);
+}
+
+/// Whether each list of a document is tight, and each item of it spread, in document order.
+fn spacing_of(document: &Document<String>) -> Vec<(char, bool)> {
+    document
+        .descendants(document.root())
+        .filter_map(|id| match document.node(id).unwrap().kind {
+            EventKind::Start(Tag::List { tight, .. }) => Some(('t', tight)),
+            EventKind::Start(Tag::Item { spread, .. }) => Some(('s', spread)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `source`, parsed, with every list `tight` and every item `spread`.
+fn with_spacing(source: &str, tight: bool, spread: bool) -> Document<String> {
+    let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+    for id in document.descendants(document.root()).collect::<Vec<_>>() {
+        let kind = match document.node(id).unwrap().kind {
+            EventKind::Start(Tag::List { start, .. }) => Tag::List { start, tight },
+            EventKind::Start(Tag::Item { checked, .. }) => Tag::Item { checked, spread },
+            _ => continue,
+        };
+        document.set_kind(id, EventKind::Start(kind)).unwrap();
+    }
+    document
+}
+
+/// A list that cannot interrupt a definition, which is read from a paragraph's text, comes after a
+/// blank line whatever its item records, or it would read back as that paragraph's text.
+#[test]
+fn a_list_that_cannot_interrupt_a_definition_comes_after_a_blank_line() {
+    for source in ["- [a]: /u\n\n  3. b\n", "- [a]: /u\n\n  -\n"] {
+        assert_eq!(reads_back(with_spacing(source, false, false)), source);
+    }
+}
+
+/// Making a tight list loose lets its items ask for the blank lines they record, so what each reads
+/// back with is judged again: here the first item's HTML takes in a blank line that makes the list
+/// loose, and the second's nested list needs none before `x`, in a loose list, unless it asks.
+#[test]
+fn items_are_judged_by_the_tightness_that_their_list_ends_with() {
+    let source = "- <!--\n\n- -\n  x\n";
+    for spread in [false, true] {
+        let mut document = with_spacing(source, true, spread);
+        document.normalize();
+        assert!(unchanged_by_normalize(&document), "{:?}", spread);
+        assert_eq!(
+            spacing_of(&document),
+            [
+                ('t', false),
+                ('s', false),
+                ('s', true),
+                ('t', true),
+                ('s', false)
+            ],
+            "{:?}",
+            spread
+        );
+        reads_back(document);
+    }
+}
+
+/// A definition whose label would read as a footnote definition's is written on the line after the
+/// definition before it, which it continues, whatever its item records, so an item that holds no
+/// other blocks reads back not spread, and its list tight (#281).
+#[test]
+fn a_definition_that_continues_another_shows_no_item_spread() {
+    let mut document = with_spacing("- [a]: u\n      [^a]: x\n", false, true);
+    document.normalize();
+    assert_eq!(spacing_of(&document), [('t', true), ('s', false)]);
+    assert_eq!(reads_back(document), "- [a]: u\n      [^a]: x\n");
+}
+
 /// Inline code in a table cell holds no `|` after an odd number of backslashes (contract 1.2), so
 /// adjacent code that normalizing joins there, which cannot be written apart, is joined with a
 /// space between where the join would give one: `\` and `|` become `\ |`, which is written
