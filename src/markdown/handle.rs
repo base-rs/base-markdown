@@ -302,6 +302,7 @@ impl State<'_> {
             crate::markdown::LineWrapping::Preserve => Cow::Borrowed(content),
             crate::markdown::LineWrapping::Unwrap => unwrap_soft_line_breaks(content),
         };
+        // One call writes all of the text, as `write_safe` sets `defer_literals` for it alone.
         self.write_safe(&value, info, None);
         Ok(())
     }
