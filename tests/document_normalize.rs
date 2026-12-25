@@ -3475,7 +3475,7 @@ fn a_built_footnote_definition_in_a_list_item_keeps_a_paragraph_after_it() {
             assert_eq!(reads_back(build_list(&list(blocks))), expected);
         }
         // Where the definition ends in a block quote that ends in one, a line of `>` alone ends
-        // it instead, unless the item is written spread (#474).
+        // it instead, unless the item asks for a blank line (#474).
         let blocks = vec![Footnote(vec![Quote(vec![p("a")])]), p("b")];
         assert_eq!(
             reads_back(build_list(&list(blocks))),
@@ -3511,7 +3511,7 @@ fn a_footnote_definition_in_the_only_item_of_a_loose_list_keeps_the_item_spread(
             title: None,
         })
     };
-    // The blank line written after a footnote definition is taken in by the definition when read back, so it does not count as showing that the only item of a loose list is spread: the item's other blocks are still written spread. Without that, an ordered list not starting at 1 or a list with a leading empty item would read back as text in the paragraph, and blocks after an empty definition would be joined differently on the next write.
+    // The blank line written after a footnote definition is taken in by the definition when read back, but comes between two blocks of the item all the same, so it reads back spread, and its list loose, whatever it records, and each of its blocks comes after a blank line.
     for spread in [false, true] {
         for (blocks, expected) in [
             (
@@ -3592,7 +3592,7 @@ fn a_list_that_cannot_interrupt_a_paragraph_in_a_loose_item_is_written_after_a_b
             items.into_iter().map(|blocks| (false, blocks)).collect(),
         )
     };
-    // A list that starts with an empty item, or is ordered and starts at a number other than 1, cannot interrupt a paragraph. In a loose list of more than one item whose items record no spread, nothing wrote a blank line between them, so `- p\n  -` read back as a heading and `- p\n  3. a` as text (#151). The list is loose, so the item is written spread, which renders the same and reads back spread.
+    // A list that starts with an empty item, or is ordered and starts at a number other than 1, cannot interrupt a paragraph, so in a loose list a blank line comes between them, whatever the item records: `- p\n  -` would read back as a heading and `- p\n  3. a` as text (#151). The item reads back spread, as normalizing records.
     for spread in [None, Some(false), Some(true)] {
         let loose = |first: Vec<Block>| {
             List(
@@ -3633,7 +3633,7 @@ fn a_list_that_cannot_interrupt_a_paragraph_in_a_loose_item_is_written_after_a_b
                 loose(vec![p("p"), tight(None, vec![vec![Paragraph(vec![])]])]),
                 "- p\n\n  -\n\n- q\n",
             ),
-            // The other blocks of the item are written spread too, so it reads back the same.
+            // The item then records spread, so a blank line comes before its other blocks too.
             (
                 loose(vec![p("p"), tight(Some(3), vec![vec![p("a")]]), Code]),
                 "- p\n\n  3. a\n\n  ```\n  x\n  ```\n\n- q\n",
@@ -3718,7 +3718,7 @@ fn a_list_that_cannot_interrupt_a_paragraph_in_a_loose_item_is_written_after_a_b
             }
             assert_eq!(reads_back(document), expected, "{:?}", spread);
         }
-        // The only item of a loose list is written spread, as before, also with a block after the list, which is already written after a blank line.
+        // So does the only item of a loose list, also with a block after the list, which any loose list has a blank line before.
         for (blocks, expected) in [
             (
                 vec![p("p"), tight(Some(3), vec![vec![p("a")]])],
@@ -3787,7 +3787,7 @@ fn a_tight_list_after_a_paragraph_in_a_tight_item_stays_tight() {
 
 #[test]
 fn a_spread_item_fences_code_after_a_nested_list() {
-    // An item written spread because of a list that cannot interrupt a paragraph, here an ordered list that starts at 3, fences code after the list, which would take it in indented as part of its last item (#157).
+    // An item that is spread, here by the blank line before an ordered list that starts at 3, fences code after the list, which would take it in indented as part of its last item (#157).
     // With `tight_definitions`, which does not change this join, it is the same (#160).
     for (source, expected, tight_definitions) in [false, true].iter().flat_map(|&tight| {
         [
@@ -3885,7 +3885,7 @@ fn tight_definitions_joins_other_blocks_as_without_it() {
             source
         );
     }
-    // An item of a loose list that records no spread is written spread when it writes a blank line between two of its blocks, here two paragraphs, so the join after a definition is a blank line too and the item is written the same again (#157).
+    // An item that records no spread, with two blocks that need a blank line between them, here two paragraphs, reads back spread, as normalizing records, so the join after a definition is a blank line too, and the item is written the same again (#157).
     use Block::{Leaf, List, Paragraph};
     let text = |value: &str| EventKind::Text(Text::from(value.to_owned()));
     let p = |value: &str| Paragraph(vec![text(value)]);
@@ -4450,7 +4450,7 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
         assert!(tight_of_first_list(&document), "{:?}", source);
         reads_back(document);
     }
-    // In a loose list, these are written with a blank line between them. An item that does not record spread is written spread when it holds two block quotes in a row, as the blank line between them makes it read back spread, so normalizing records its spread.
+    // In a loose list, these have a blank line between them too, whatever their item records, so it reads back spread, as normalizing records.
     for (block, expected) in [
         (
             List(
@@ -4508,7 +4508,7 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
 
 #[test]
 fn a_paragraph_after_a_block_quote_in_an_item_is_written_after_a_line_of_quote_marker() {
-    // In an item that is not written spread, a paragraph directly after a block quote that ends in a paragraph would continue it lazily: `- > a\n  p` reads back as one quote of `a p` (#154). A line of `>` alone ends the quote's paragraph without a blank line in the item, so a tight list stays tight. This holds for a table, a definition and a setext heading, which would continue it too, for block quotes and lists in the item, and for a quote that ends in a list, where the line is a blank line in the list's last item, which makes no list outside the quote loose (#421).
+    // In an item that asks for no blank line, a paragraph directly after a block quote that ends in a paragraph would continue it lazily: `- > a\n  p` reads back as one quote of `a p` (#154). A line of `>` alone ends the quote's paragraph without a blank line in the item, so a tight list stays tight. This holds for a table, a definition and a setext heading, which would continue it too, for block quotes and lists in the item, and for a quote that ends in a list, where the line is a blank line in the list's last item, which makes no list outside the quote loose (#421).
     for source in [
         "- > a\n  >\n  p\n",
         "- > a\n  >\n  p\n- q\n",
@@ -4601,7 +4601,7 @@ fn a_block_after_a_list_that_ends_in_a_block_quote_keeps_a_tight_list_tight() {
         assert!(unchanged_by_normalize(&parsed), "{:?}", source);
         assert_eq!(reads_back(parsed), source);
     }
-    // After a list in a loose list, the item is written spread, as after any list there, so it
+    // In a loose list, a blank line comes after the nested list, as after any there, so the item
     // reads back spread, which normalizing records.
     let source = "- - > a\n    >\n  b\n\n- q\n";
     let parsed = Document::parse(source, &ParseOptions::default()).unwrap();

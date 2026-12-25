@@ -1397,14 +1397,12 @@ fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definiti
     }
 }
 
-/// A loose list that no join between its items can show loose is shown loose by the first item
-/// that can write a blank line between two of its blocks, whatever it records: the first item
-/// here ends in an HTML block that takes the blank line after it, and its only join follows a list
-/// that ends in one too, so the second item, whose block an edit moved into the first, is written
-/// spread, in each of these shapes, which a writer that picks the first item of two blocks
-/// refuses.
+/// A loose list that no join between its items can show loose is shown loose by an item that asks
+/// for a blank line between its blocks and can have one: the first item here ends in an HTML block
+/// that takes the blank line after it, and its only join follows a list that ends in one too, so
+/// the second item, which records spread and whose block an edit moved into the first, shows it.
 #[test]
-fn a_loose_list_is_shown_loose_by_the_first_item_that_can() {
+fn a_loose_list_is_shown_loose_by_an_item_that_records_spread() {
     for (source, expected) in [
         (
             "- 1. [x]:2\n  <pre\n-\n  ***\n\n  r\n  <pre",

@@ -1173,6 +1173,34 @@ fn an_operation_leaves_the_spacing_of_lists_to_normalizing() {
     }
 }
 
+/// Normalizing judges spacing under the default options, whatever the editor's, so it can take away
+/// a blank line that those would keep: unwrapped, the paragraph starts no HTML block, but with its
+/// soft break kept, a complete tag alone on its line does, and it continues the definition.
+#[test]
+fn normalizing_after_an_operation_judges_spacing_under_the_default_options() {
+    let options = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    let source = "- [a]: /u\n\n  *<b>*\n  y\n".to_owned();
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    document.normalize();
+    let block = blocks(&document)[0];
+    let mut editor = document.edit(options.clone());
+    editor.unemphasize(block, 0..1).unwrap();
+    drop(editor);
+    let write = |document: &Document<String>| {
+        base_markdown::to_markdown_with_options(document, &options).unwrap()
+    };
+    assert_eq!(write(&document), "- [a]: /u\n\n  <b> y\n");
+    document.normalize();
+    assert_eq!(write(&document), "- [a]: /u\n  <b> y\n");
+    assert!(matches!(
+        round_trip(document, &options, false),
+        Outcome::Pass
+    ));
+}
+
 /// Normalizing after an operation changes how one paragraph of the document at most renders, the
 /// one that the operation was of: its list turns tight only where it is the last block of the only
 /// item, which holds no other paragraph, as a blank line would come after it. The one exception is a

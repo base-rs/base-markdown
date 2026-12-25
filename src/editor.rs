@@ -45,6 +45,33 @@ impl core::fmt::Display for Refusal {
 /// [`Resolution`], which it keeps valid across its edits, so that a loop of edits that read them
 /// takes time linear in what it touches, not in the document each time round.
 ///
+/// **Call [`Document::normalize`] once after editing**, before rendering the tree or saving its
+/// Markdown. An edit leaves whether each list is loose as the tree records it, though it can take
+/// the blank line that shows it, so until then the tree can render a list's paragraphs in `<p>`
+/// where its Markdown reads back without.
+///
+/// ```
+/// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+///
+/// let source = "- [a]: /u\n\n  *<div>* x\n";
+/// let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+/// let list = document.children(document.root()).next().unwrap();
+/// let item = document.children(list).next().unwrap();
+/// let paragraph = document.children(item).last().unwrap();
+/// let mut editor = document.edit(MarkdownOptions::default());
+/// editor.unemphasize(paragraph, 0..1).unwrap();
+/// drop(editor);
+/// let render = |document: &Document<&str>| {
+///     let mut html = String::new();
+///     document.render_html(&Default::default(), &mut html).unwrap();
+///     html
+/// };
+/// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "- [a]: /u\n      <div> x\n");
+/// assert!(render(&document).contains("<p>"));
+/// document.normalize();
+/// assert!(!render(&document).contains("<p>"));
+/// ```
+///
 /// It offers the tree's edits, which forward to the document's, with their checks and errors.
 /// One that adds a node, or sets a kind or text, where no definition or footnote definition is
 /// among what it adds or changes, or becomes one, keeps the bindings, filing a new node in the
@@ -160,6 +187,10 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// Emphasize the characters `range` of the visible text of `block`, a paragraph, heading or
     /// table cell, so that they render inside `<em>`, or refuse, changing nothing.
     ///
+    /// Call [`Document::normalize`] after editing, before rendering the tree or saving its Markdown:
+    /// until then the two can differ in the spacing of a list, which an operation leaves as it is
+    /// recorded.
+    ///
     /// A range is in characters, Unicode scalar values, of the block's visible text, what it
     /// renders as characters, in document order: each character of text and of inline code's
     /// value counts as one, and so does a soft or hard break. A task item's checkbox is the
@@ -220,7 +251,8 @@ impl<S: AsRef<str>> Editor<'_, S> {
     }
 
     /// Make the characters `range` of the visible text of `block` strong, as
-    /// [`Editor::emphasize`] emphasizes them.
+    /// [`Editor::emphasize`] emphasizes them; as there, call [`Document::normalize`]
+    /// after editing.
     ///
     /// # Errors
     /// As [`Editor::emphasize`].
@@ -229,7 +261,8 @@ impl<S: AsRef<str>> Editor<'_, S> {
     }
 
     /// Strike the characters `range` of the visible text of `block` through, as
-    /// [`Editor::emphasize`] emphasizes them.
+    /// [`Editor::emphasize`] emphasizes them; as there, call [`Document::normalize`]
+    /// after editing.
     ///
     /// # Errors
     /// As [`Editor::emphasize`].
@@ -247,6 +280,10 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// `*[a  b](/ab) [x y z](/u)*` with `z` unemphasized becomes `*[a  b](/ab)* [*x y* z](/u)`.
     /// A range need not be emphasized, and may be whitespace or cover inline code with a
     /// language, which taking attention out of leaves spelled.
+    ///
+    /// Call [`Document::normalize`] after editing, before rendering the tree or saving its Markdown:
+    /// until then the two can differ in the spacing of a list, which an operation leaves as it is
+    /// recorded.
     ///
     /// It can change how the block's first line starts, as `*<div>* a` becomes `<div> a`, which
     /// starts an HTML block where a block starts, as inline HTML of any of kinds 1 to 7 can: so
@@ -278,7 +315,8 @@ impl<S: AsRef<str>> Editor<'_, S> {
     }
 
     /// Take the characters `range` of the visible text of `block` out of strong, as
-    /// [`Editor::unemphasize`] takes them out of emphasis.
+    /// [`Editor::unemphasize`] takes them out of emphasis; as there, call
+    /// [`Document::normalize`] after editing.
     ///
     /// # Errors
     /// As [`Editor::unemphasize`].
@@ -287,7 +325,8 @@ impl<S: AsRef<str>> Editor<'_, S> {
     }
 
     /// Take the characters `range` of the visible text of `block` out of strikethrough, as
-    /// [`Editor::unemphasize`] takes them out of emphasis.
+    /// [`Editor::unemphasize`] takes them out of emphasis; as there, call
+    /// [`Document::normalize`] after editing.
     ///
     /// # Errors
     /// As [`Editor::unemphasize`].

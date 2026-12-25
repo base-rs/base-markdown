@@ -1625,11 +1625,11 @@ fn writes_a_reference_that_would_read_as_a_checkbox_collapsed() {
 }
 
 /// An item of a loose list that records no spread, whose block before its last ends in a blank
-/// line that an HTML block of kinds 1–5 took in, is written spread: the parser records that blank
-/// line as the item's spread, as it makes the list loose (#285), so the write is stable only if it
-/// is written with a blank line between each of the item's blocks, as an item that records spread.
+/// line that an HTML block of kinds 1–5 took in, reads back spread, as the parser counts that blank
+/// line as the item's, which makes the list loose (#285). Normalizing records so, and the item is
+/// then written with a blank line between each of its blocks that can have one.
 #[test]
-fn an_item_whose_block_ends_in_a_blank_line_an_html_block_took_in_is_written_spread() {
+fn an_item_whose_block_ends_in_a_blank_line_an_html_block_took_in_reads_back_spread() {
     use base_markdown::MarkdownOptions;
     use support::round_trip::{round_trip, Outcome};
     for (source, expected) in [

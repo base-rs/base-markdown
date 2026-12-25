@@ -104,6 +104,8 @@ The `serde` feature serializes the source, arena slots and sparse syntax overrid
 
 Source ranges stay ranges. Literal and owned values share the serialized `Value` representation; deserialization owns those strings. Node IDs retain their indices within the restored document. This arena format replaces mdast JSON and is not the mdast interchange schema.
 
+A document serialized before version 0.7.0 has no `spread` on its items, and loads with every item not spread. Its lists keep the tightness they were serialized with, and it renders as it did until it is normalized, but a loose list of one item, which only a blank line between that item's blocks shows loose, is then made tight where no two of them need one, and its paragraphs render without `<p>` (contract 3.1, rule 11): `- a\n\n  - b`, loaded so, is written `- a\n  - b`. This is accepted: spread that was not recorded cannot be recovered from a tree whose blocks an edit may have moved.
+
 ## Diagnostics
 
 `Message` retains its role as the serializer error and custom producer diagnostic. Its `reason` is now `Cow<'static, str>` (`"literal".into()` or `format!("... {value}").into()`), while `source` and `rule_id` are static strings. Use `span: Some(start..end)` for a source byte range, or `span: None` for an option error. This replaces boxed strings and `place: Option<Box<Place>>`. `unist::{Point, Position}`, `message::Place`, and the hidden `Location` utility have been removed; document and event spans remain the location contract.

@@ -794,8 +794,8 @@ fn writing_a_late_block_is_linear_in_the_block() {
 
 /// Writing each list or each item of a document alone takes time linear in what it writes, not
 /// in the lists or items beside it (#594): a list written alone chooses no bullet for the lists
-/// after it, which are not written, and an item written alone is not written spread to show its
-/// list loose, as its list is not written either. The shapes are a run of lists of `* a` and
+/// after it, which are not written, and an item written alone asks nothing of its list's other items.
+/// The shapes are a run of lists of `* a` and
 /// `- b`, each of which a write of the whole document keeps a bullet for the next, and a loose
 /// list of items that each end in a comment that no line closes, so that no join between them
 /// shows the list loose; the controls keep the lists apart with paragraphs and close the comments.
@@ -1301,10 +1301,10 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
 }
 
 /// An item that holds many lists that end in an empty item, before an HTML block, is written in
-/// time linear in it: the planner asks of each list whether a blank line ends its empty item,
-/// which depends on how the item joins its blocks, and that is worked out once for the item. In
-/// the first shape, a loose list's item that records no spread, every block is looked at to work
-/// it out; an item that records spread and one of a tight list, which look at few, are controls.
+/// time linear in it: the planner asks of each list whether a blank line ends its empty item, which
+/// it tells from that list, the block after it and what the item records, not from the item's other
+/// blocks. The item of the first shape records no spread, the second does, and the third is in a
+/// tight list.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_many_lists_that_end_in_an_empty_item_is_linear() {
@@ -1851,7 +1851,7 @@ fn editing_blocks_of_one_large_list_is_linear() {
     });
 }
 
-/// Normalizing and writing lists that are loose, and that nothing shows loose, takes linear time:
+/// Normalizing and writing lists whose tightness an edit has flipped takes linear time:
 /// one of many items, many of one item, and many nested in one another.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
@@ -1878,7 +1878,7 @@ fn settling_the_spacing_of_lists_is_linear() {
     };
     settle("many items", 1 << 10, &|count| "- <!--\n".repeat(count));
     settle("many loose items", 1 << 10, &|count| {
-        "- a\n\n  b\n\n".repeat(count)
+        "- a\n  - b\n".repeat(count)
     });
     settle("many lists", 1 << 10, &|count| {
         "- [a]: /u\n      <div> x\n\n***\n\n".repeat(count)

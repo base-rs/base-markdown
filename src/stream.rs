@@ -353,9 +353,9 @@ pub enum Tag<'a> {
     /// A list, its starting number (if ordered), and tightness, which the paragraphs directly in
     /// its items follow: they render without `<p>` when it is tight. Written, a loose list has a
     /// blank line between its items, but where an HTML block that no line closes would take it, so
-    /// one of a single item is loose only where that item is spread.
-    /// [`Document::normalize`][crate::Document::normalize] makes a list that reads back otherwise
-    /// what it reads back as.
+    /// one of a single item reads back loose only where a blank line comes between two of that
+    /// item's blocks. [`Document::normalize`][crate::Document::normalize] records a list as it
+    /// reads back.
     List { start: Option<u32>, tight: bool },
     /// A list item. Whether its closing tag needs a preceding line break is decided by its
     /// children, as each starts, and not stored: it does unless it has no child other than a
@@ -374,8 +374,11 @@ pub enum Tag<'a> {
         /// items in it, which also makes its list loose. The parser records it as it records a
         /// list's tightness, and edits leave it alone, whatever blocks they move into or out of
         /// the item. It asks the writer for a blank line between the item's blocks, in a loose
-        /// list, and changes no HTML. A document serialized before it was recorded reads as not
-        /// spread.
+        /// list. It changes no HTML itself, but a loose list of one item reads back loose only
+        /// where that blank line shows it, so [`Document::normalize`][crate::Document::normalize]
+        /// makes one whose item is not spread tight, unless two of its blocks need a blank line,
+        /// and its paragraphs then render without `<p>`. An item of a document serialized before
+        /// version 0.7.0, which did not record it, reads as not spread.
         #[cfg_attr(feature = "serde", serde(default))]
         spread: bool,
     },

@@ -5,7 +5,7 @@
 - [The Tree](context/tree.md), [The Parser](context/parser.md) and [The Writers](context/writer.md) — how each component works, today and planned, and the `design/` requirements and contracts that govern it.
 - [Markdown Parser Architecture](context/markdown-architecture.md) — parser, AST renderer, serializer, and test-corpus structure.
 - [Round-trip Fuzz Harness](context/roundtrip-fuzz.md) — fixed-seed round-trip corpora, the failure baseline, and comparing a branch with main.
-- [Normalize and Serialize Contract](context/normalize-serialize.md) — the numbered clauses `normalize`, `to_markdown` and rendering guarantee, the known gaps, and `tests/contract.rs`.
+- [Normalize and Serialize Contract](context/normalize-serialize.md) — the numbered clauses `normalize`, `to_markdown` and rendering guarantee, how known gaps are tracked, and `tests/contract.rs`.
 
 ## Agent Context
 

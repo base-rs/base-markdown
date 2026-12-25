@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! The clauses of `context/normalize-serialize.md`, the `base_markdown::contract` module, one or more tests each, named `clause_<section>_<clause>_…`. The known gaps of section 8 have ignored repros, named after their issue, with the issue in the reason.
+//! The clauses of `context/normalize-serialize.md`, the `base_markdown::contract` module, one or more tests each, named `clause_<section>_<clause>_…`. The known gaps (section 8) have ignored repros, named after their issue, with the issue in the reason.
 
 mod support;
 
@@ -2768,7 +2768,7 @@ fn differing<'a>(before: &'a str, after: &'a str) -> (&'a str, &'a str) {
     )
 }
 
-/// The issue of section 8 that explains why the normalized `document` does not round trip, or `None`. Each rule needs the document to have the issue's shape, the failure to be of a kind the issue makes, and what differs between the two renderings or trees to involve that shape; a failure to write or to normalize is never a known gap.
+/// The issue of a known gap (section 8) that explains why the normalized `document` does not round trip, or `None`. Each rule needs the document to have the issue's shape, the failure to be of a kind the issue makes, and what differs between the two renderings or trees to involve that shape; a failure to write or to normalize is never a known gap.
 fn known_gap(
     document: &Document<&str>,
     failure: &Failure,
