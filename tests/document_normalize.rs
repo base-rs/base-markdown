@@ -7038,6 +7038,29 @@ fn blocks_that_write_nothing_leave_an_empty_line() {
             ],
             "- [a]: /d\n\n  -\n      -\n       <div>\n",
         ),
+        // An item that holds only what writes nothing ends at a blank line, as an empty one does, so
+        // it takes no HTML block after one.
+        (
+            vec![
+                (0, Some(list(None, false))),
+                (1, Some(item(None))),
+                (2, Some(paragraph())),
+                (3, Some(text("a"))),
+                (2, Some(list(None, false))),
+                (
+                    3,
+                    Some(EventKind::Start(Tag::Item {
+                        checked: None,
+                        spread: true,
+                    })),
+                ),
+                (4, Some(list(None, false))),
+                (5, Some(item(None))),
+                (6, None),
+                (4, Some(html("   <div>"))),
+            ],
+            "- a\n  - -\n\n       <div>\n",
+        ),
         // An empty task's checkbox is text on the line.
         (
             vec![
