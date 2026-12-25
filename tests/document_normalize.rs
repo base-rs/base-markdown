@@ -7275,6 +7275,21 @@ fn html_after_empty_items_that_do_not_take_it_adds_no_blank_line() {
     }
 }
 
+/// An item after an empty one, before an HTML block that is indented as far as its content could
+/// start, does not take the HTML where it holds a block, as its padding then puts its content
+/// further in, so nothing is added before the list.
+#[test]
+fn html_after_an_item_with_content_that_follows_an_empty_one_adds_no_blank_line() {
+    let source = "- a\n  - -\n    -   # h\n       <div>\n";
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let html = rendered(&document);
+    document.normalize();
+    assert_eq!(rendered(&document), html);
+    let written = to_markdown(&document).unwrap();
+    let read = Document::parse(written.clone(), &ParseOptions::default()).unwrap();
+    assert_eq!(rendered(&read), html, "{written:?}");
+}
+
 /// Normalizing leaves what a parsed document renders as, and it is written and reads back so,
 /// where empty items nested in one another come before an HTML block, each marker and the HTML
 /// block at each indentation, after text or not, and before another item or not.
