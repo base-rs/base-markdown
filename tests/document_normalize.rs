@@ -4270,7 +4270,7 @@ fn an_ordered_list_keeps_its_number_where_the_list_around_it_ends_loose() {
             }
         }
         document.normalize();
-        assert!(unchanged_by_normalize(&document), "{source:?}");
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert_eq!(reads_back(document), expected, "{source:?}");
     }
 }
