@@ -26,11 +26,7 @@ mod handle;
 mod local;
 mod plan;
 mod state;
-pub(crate) use self::{
-    state::{needs_blank_line, Spacing},
-    util::format_heading_as_setext::heading_as_setext,
-    util::format_link_as_auto_link::angle_reads_back,
-};
+pub(crate) use self::{state::Spacing, util::format_link_as_auto_link::angle_reads_back};
 mod util;
 
 /// Normalize a Markdown document.

@@ -435,7 +435,11 @@ impl<'a> State<'a> {
                 None => frame,
                 Some(before) => {
                     let width = self.last_item.map(|(_, width)| width);
-                    Position::after(frame, before, left_width(document, before, width, blank))
+                    Position::after(
+                        frame,
+                        before,
+                        self.left_width(document, before, width, || blank),
+                    )
                 }
             };
             let quote_ends = self.quote_ends.len();
@@ -3111,6 +3115,48 @@ impl<'a> State<'a> {
         )
     }
 
+    /// Whether flow child `block` writes nothing, as only one of a tree that is not normalized
+    /// does: a list without items, or a paragraph whose children all write nothing
+    /// (`writes_nothing`), if it has any, but not a task item's, which has the checkbox on its
+    /// line. An item that starts with one starts as an empty item does, with nothing after its
+    /// marker. This takes time in the block's children and the separators before it.
+    pub(super) fn block_writes_nothing<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        block: NodeId,
+    ) -> bool {
+        let kind = |id: NodeId| &document.node(id).unwrap().kind;
+        // Whether a task item's checkbox is written before the block, its first.
+        let checkbox = || {
+            document.node(block).unwrap().parent().is_some_and(|item| {
+                matches!(
+                    kind(item),
+                    EventKind::Start(Tag::Item {
+                        checked: Some(_),
+                        ..
+                    })
+                )
+            }) && core::iter::successors(document.previous_sibling(block), |&id| {
+                document.previous_sibling(id)
+            })
+            .all(|id| matches!(kind(id), EventKind::Separator { .. }))
+        };
+        match kind(block) {
+            EventKind::Start(Tag::List { .. }) => flow_children(document, block).next().is_none(),
+            EventKind::Start(Tag::Paragraph { .. }) => {
+                flow_children(document, block).all(|child| self.writes_nothing(document, child))
+                    && !checkbox()
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether item `item` is written as an empty one, which a blank line ends: it holds no block
+    /// that writes something (`block_writes_nothing`).
+    pub(super) fn empty_item<S: AsRef<str>>(&self, document: &Document<S>, item: NodeId) -> bool {
+        flow_children(document, item).all(|block| self.block_writes_nothing(document, block))
+    }
+
     pub(super) fn default_separator<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -3128,8 +3174,12 @@ impl<'a> State<'a> {
             return "\n";
         }
         if in_list(document, parent) {
-            let setext = |heading| self.setext_heading(document, heading);
-            if needs_blank_line(document, left, right, setext) {
+            // What writes nothing leaves its line blank, so nothing need be kept from it, and at
+            // the start of an item, a blank line after it would end the item: `-\n  10. a`.
+            if self.block_writes_nothing(document, left) {
+                return "\n";
+            }
+            if self.needs_blank_line(document, left, right) {
                 return "\n\n";
             }
             // A line of `>` alone ends a block quote's last paragraph, through any lists and
@@ -3139,7 +3189,7 @@ impl<'a> State<'a> {
             // that line as the quote's last (`quote_end_within`, #474). In a loose list, a blank
             // line is written after any list that a block which cannot interrupt a paragraph
             // follows.
-            let continues = || continues_lazily(document, right, setext);
+            let continues = || self.continues_lazily(document, right);
             match left_kind {
                 EventKind::Start(Tag::List { .. })
                     if !in_tight_list(document, parent) && continues() =>
@@ -3182,8 +3232,7 @@ impl<'a> State<'a> {
         if !fits || spread || !in_list(document, parent) || self.takes_blank_line(document, left) {
             return None;
         }
-        let setext = |heading| self.setext_heading(document, heading);
-        continues_lazily(document, right, setext)
+        self.continues_lazily(document, right)
             .then(|| quote_ending(document, left))
             .flatten()
     }
@@ -4085,88 +4134,102 @@ pub(crate) fn is_phrasing(kind: &EventKind<'_>) -> bool {
     )
 }
 
-/// Whether `id`, if it is a list, can interrupt a paragraph: its first item has something on its
-/// marker's line, if only a checkbox (`item_starts_blank`), and, if ordered, it starts at 1. A node
-/// that is not a list counts as one that can.
-fn list_interrupts_paragraph<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
-    let EventKind::Start(Tag::List { start, .. }) = document.node(id).unwrap().kind else {
-        return true;
-    };
-    start.is_none_or(|start| start == 1)
-        && flow_children(document, id)
-            .next()
-            .is_none_or(|item| !item_starts_blank(document, item))
-}
-
-/// Whether item `item` must start with a blank line: whether its first line cannot hold its first
-/// block where that block starts. On the first line, the spaces after the marker are its padding,
-/// so the first block starts at the item's content; after a blank line, it can start up to three
-/// columns further in, and keeps its indentation. Its content then starts one column after the
-/// marker. An item must, then, where it is empty, or where its first block needs columns after
-/// the content to start in:
-///
-/// - an HTML block with indentation, which the padding would take;
-/// - a list whose first item's content would take the line of the block after the list: on the
-///   item's first line, that item's marker is at the item's content, and a line indented as far as
-///   that item's content continues it. That item's content is as far after its marker as its
-///   padding, which the writer widens to as much as four columns, further than any block after the
-///   list is indented, but for an item that must start with a blank line itself, whose content is
-///   one column after its marker. One that starts with indented code is written with a fence there,
-///   which takes any padding. After the list, only an HTML block is written with indentation of its
-///   own. So the item must start blank where that list's first item must, by this rule, and the
-///   HTML block's indentation reaches that item's content, as in `- -\n    <b>`; after a blank
-///   line, the list's marker takes spaces before it, which puts that content past the HTML block.
-///   An empty item ends at a blank line, so it takes the HTML block only where nothing but a line
-///   ending is written between them, as in an item of a tight list; one with content goes on after
-///   a blank line.
-///
-/// The HTML block's indentation counts a tab as one column, the fewest it takes, as where its stop
-/// falls depends on the columns the containers are written at. The first items are followed down
-/// no further than content can be nested and written (`NESTING_DEPTH_LIMIT`), so each call takes
-/// constant time.
-pub(super) fn item_starts_blank<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
-    starts_blank_within(document, item, NESTING_DEPTH_LIMIT)
-}
-
-/// Whether item `item` must start with a blank line (`item_starts_blank`), following first items
-/// down at most `levels` more.
-fn starts_blank_within<S: AsRef<str>>(document: &Document<S>, item: NodeId, levels: usize) -> bool {
-    let mut blocks = flow_children(document, item);
-    let Some(first) = blocks.next() else {
-        return true;
-    };
-    // The columns an HTML block's value starts with, the only block written with its own
-    // indentation.
-    let indentation = |block: NodeId| match &document.node(block).unwrap().kind {
-        EventKind::Html { value, block: true } => {
-            let value = value.resolve(document.source()).unwrap().as_bytes();
-            value
-                .iter()
-                .take_while(|&&byte| matches!(byte, b' ' | b'\t'))
-                .count()
-        }
-        _ => 0,
-    };
-    match &document.node(first).unwrap().kind {
-        EventKind::Html { block: true, .. } => indentation(first) > 0,
-        EventKind::Start(Tag::List { start, .. }) if levels > 0 => {
-            // The marker, and the one column after it where its content starts.
-            let content = start.map_or(1, |start| {
-                start
-                    .checked_ilog10()
-                    .map_or(1, |digits| digits as usize + 1)
-                    + 1
-            }) + 1;
-            blocks
+impl State<'_> {
+    /// Whether `id`, if it is a list, can interrupt a paragraph: its first item has something on
+    /// its marker's line, if only a checkbox (`item_starts_blank`), and, if ordered, it starts at
+    /// 1. A node that is not a list counts as one that can.
+    fn list_interrupts_paragraph<S: AsRef<str>>(&self, document: &Document<S>, id: NodeId) -> bool {
+        let EventKind::Start(Tag::List { start, .. }) = document.node(id).unwrap().kind else {
+            return true;
+        };
+        start.is_none_or(|start| start == 1)
+            && flow_children(document, id)
                 .next()
-                .is_some_and(|next| indentation(next) >= content)
-                && flow_children(document, first).next().is_some_and(|inner| {
-                    let empty = flow_children(document, inner).next().is_none();
-                    (!empty || in_tight_list(document, item))
-                        && starts_blank_within(document, inner, levels - 1)
-                })
+                .is_none_or(|item| !self.item_starts_blank(document, item))
+    }
+
+    /// Whether item `item` must start with a blank line: whether its first line cannot hold its
+    /// first block where that block starts. On the first line, the spaces after the marker are its
+    /// padding, so the first block starts at the item's content; after a blank line, it can start
+    /// up to three columns further in, and keeps its indentation. Its content then starts one
+    /// column after the marker. An item must, then, where it is empty, or its first block writes
+    /// nothing (`block_writes_nothing`), or where that block needs columns after the content to
+    /// start in:
+    ///
+    /// - an HTML block with indentation, which the padding would take;
+    /// - a list whose first item's content would take the line of the block after the list: on the
+    ///   item's first line, that item's marker is at the item's content, and a line indented as far
+    ///   as that item's content continues it. That item's content is as far after its marker as its
+    ///   padding, which the writer widens to as much as four columns, further than any block after
+    ///   the list is indented, but for an item that must start with a blank line itself, whose
+    ///   content is one column after its marker. One that starts with indented code is written with
+    ///   a fence there, which takes any padding. After the list, only an HTML block is written with
+    ///   indentation of its own. So the item must start blank where that list's first item must, by
+    ///   this rule, and the HTML block's indentation reaches that item's content, as in `- -\n
+    ///   <b>`; after a blank line, the list's marker takes spaces before it, which puts that
+    ///   content past the HTML block. An empty item ends at a blank line, so it takes the HTML
+    ///   block only where nothing but a line ending is written between them, as in an item that
+    ///   asks for no blank line; one with content goes on after a blank line.
+    ///
+    /// The HTML block's indentation counts a tab as one column, the fewest it takes, as where its
+    /// stop falls depends on the columns the containers are written at. The first items are
+    /// followed down no further than content can be nested and written (`NESTING_DEPTH_LIMIT`), so
+    /// each call takes constant time.
+    pub(super) fn item_starts_blank<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        item: NodeId,
+    ) -> bool {
+        self.starts_blank_within(document, item, NESTING_DEPTH_LIMIT)
+    }
+
+    /// Whether item `item` must start with a blank line (`item_starts_blank`), following first
+    /// items down at most `levels` more.
+    fn starts_blank_within<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        item: NodeId,
+        levels: usize,
+    ) -> bool {
+        let mut blocks = flow_children(document, item);
+        let Some(first) = blocks
+            .next()
+            .filter(|&first| !self.block_writes_nothing(document, first))
+        else {
+            return true;
+        };
+        // The columns an HTML block's value starts with, the only block written with its own
+        // indentation.
+        let indentation = |block: NodeId| match &document.node(block).unwrap().kind {
+            EventKind::Html { value, block: true } => {
+                let value = value.resolve(document.source()).unwrap().as_bytes();
+                value
+                    .iter()
+                    .take_while(|&&byte| matches!(byte, b' ' | b'\t'))
+                    .count()
+            }
+            _ => 0,
+        };
+        match &document.node(first).unwrap().kind {
+            EventKind::Html { block: true, .. } => indentation(first) > 0,
+            EventKind::Start(Tag::List { start, .. }) if levels > 0 => {
+                // The marker, and the one column after it where its content starts.
+                let content = start.map_or(1, |start| {
+                    start
+                        .checked_ilog10()
+                        .map_or(1, |digits| digits as usize + 1)
+                        + 1
+                }) + 1;
+                blocks
+                    .next()
+                    .is_some_and(|next| indentation(next) >= content)
+                    && flow_children(document, first).next().is_some_and(|inner| {
+                        !(self.empty_item(document, inner) && self.records_spread(document, item))
+                            && self.starts_blank_within(document, inner, levels - 1)
+                    })
+            }
+            _ => false,
         }
-        _ => false,
     }
 }
 
@@ -4295,6 +4358,17 @@ impl<'a> Spacing<'a> {
         Spacing(state)
     }
 
+    /// Whether flow children `left` and `right` of an item can be kept apart only by a blank line
+    /// (`State::needs_blank_line`).
+    pub(crate) fn needs_blank_line<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        left: NodeId,
+        right: NodeId,
+    ) -> bool {
+        self.0.needs_blank_line(document, left, right)
+    }
+
     /// Whether `list` reads back loose: whether a blank line is written between two of its items,
     /// or in one, or an HTML block that ends an item before the last took one in
     /// (`ends_in_blank_line`). Each item that reads back with another spread than it records is
@@ -4327,87 +4401,90 @@ impl<'a> Spacing<'a> {
     }
 }
 
-/// Whether flow children `left` and `right` of an item, in a row, can be kept apart only by a blank
-/// line between them, which makes the item read back spread and so its list loose, whatever they
-/// ask for. `setext` is whether a heading is written as a setext heading after `left`.
-///
-/// - Two block quotes in a row would read back as one, and so would two tables, the second's head
-///   and delimiter row read as rows of the first.
-/// - A paragraph, link reference definition, setext heading or HTML block of kind 7 cannot
-///   interrupt a paragraph: after one, it would continue it, as text, a title, the heading's
-///   content or inline HTML (#232). After a table, each line of the first three would be a row,
-///   but an HTML block can start there, unless the parser ends the table after its last row, as
-///   it does once the rows lack more cells of its columns than it lets a table add
-///   (`table_full`). That is the only way the parser gives one after a table, so a table that it
-///   ends needs no blank line after it, and an item of a tight list that holds one stays tight
-///   (#342); an edit can give one after any table.
-/// - A link reference definition is read from the front of a paragraph when the paragraph
-///   closes, so the line after it continues that paragraph unless it interrupts one (#249). A
-///   paragraph, definition or setext heading after it is read as before, but an HTML block of
-///   kind 7 would be inline HTML in the paragraph's text. A table after it is read as before, as
-///   the writer escapes a head row that would be read as a delimiter row under the line before.
-/// - Nor can a list that starts with an empty item, or at a number other than 1, interrupt either
-///   (`list_interrupts_paragraph`): it would be text, or, after `-`, a setext underline.
-/// - An HTML block of kind 6 or 7 ends only at a blank line, and one of kinds 1–5 at the line
-///   that holds its end condition, so unless that is its last line, it would take any block
-///   after it as more of its lines (#191).
-/// - After a nested list or footnote definition that ends in a paragraph or definition, through
-///   the last blocks of any containers in it, any of those, a table or an HTML block of kind 7
-///   would continue that paragraph lazily, as neither a table's rows nor such a block can
-///   interrupt a lazy paragraph (`continues_lazily`, #420). After a block quote that ends in
-///   one, through lists and footnote definitions too, a line of `>` alone (`QUOTE_END`) ends it
-///   instead: a blank line in a block quote makes no list outside the quote loose, as in cmark
-///   (#421). So does one written as the last line of the first block quote on the way to it
-///   from a list or footnote definition (`quote_ending`), as in `- - > a\n    >\n  b` (#474).
-///
-/// A list or definition that ends in anything else, such as a heading, is ended by the next line,
-/// so the block after it is written on that line: `- a\n  - # h\n  b` (#157).
-pub(crate) fn needs_blank_line<S: AsRef<str>>(
-    document: &Document<S>,
-    left: NodeId,
-    right: NodeId,
-    setext: impl Fn(NodeId) -> bool,
-) -> bool {
-    let right_kind = &document.node(right).unwrap().kind;
-    let lazy = || {
-        continues_lazily(document, right, &setext)
-            && ends_in_paragraph(document, left)
-            && quote_ending(document, left).is_none()
-    };
-    // Whether a paragraph's next line, `right`'s first, starts a list or HTML block that cannot
-    // interrupt it.
-    let cannot_interrupt = || {
-        !list_interrupts_paragraph(document, right)
-            || matches!(right_kind, EventKind::Html { value, block: true }
-            if !crate::block_parser::html_interrupts_paragraph(
-                value.resolve(document.source()).unwrap()
-                    .trim_start_matches([' ', '\t']).as_bytes(),
-            ))
-    };
-    match &document.node(left).unwrap().kind {
-        EventKind::Start(Tag::Paragraph { .. }) => {
-            continues_text(document, right, &setext) || cannot_interrupt()
+impl State<'_> {
+    /// Whether flow children `left` and `right` of an item, in a row, can be kept apart only by a
+    /// blank line between them, which makes the item read back spread and so its list loose,
+    /// whatever they ask for.
+    ///
+    /// - Two block quotes in a row would read back as one, and so would two tables, the second's
+    ///   head and delimiter row read as rows of the first.
+    /// - A paragraph, link reference definition, setext heading or HTML block of kind 7 cannot
+    ///   interrupt a paragraph: after one, it would continue it, as text, a title, the heading's
+    ///   content or inline HTML (#232). After a table, each line of the first three would be a row,
+    ///   but an HTML block can start there, unless the parser ends the table after its last row, as
+    ///   it does once the rows lack more cells of its columns than it lets a table add
+    ///   (`table_full`). That is the only way the parser gives one after a table, so a table that
+    ///   it ends needs no blank line after it, and an item of a tight list that holds one stays
+    ///   tight (#342); an edit can give one after any table.
+    /// - A link reference definition is read from the front of a paragraph when the paragraph
+    ///   closes, so the line after it continues that paragraph unless it interrupts one (#249). A
+    ///   paragraph, definition or setext heading after it is read as before, but an HTML block of
+    ///   kind 7 would be inline HTML in the paragraph's text. A table after it is read as before,
+    ///   as the writer escapes a head row that would be read as a delimiter row under the line
+    ///   before.
+    /// - Nor can a list that starts with an empty item, or at a number other than 1, interrupt
+    ///   either (`list_interrupts_paragraph`): it would be text, or, after `-`, a setext underline.
+    /// - An HTML block of kind 6 or 7 ends only at a blank line, and one of kinds 1–5 at the line
+    ///   that holds its end condition, so unless that is its last line, it would take any block
+    ///   after it as more of its lines (#191).
+    /// - After a nested list or footnote definition that ends in a paragraph or definition, through
+    ///   the last blocks of any containers in it, any of those, a table or an HTML block of kind 7
+    ///   would continue that paragraph lazily, as neither a table's rows nor such a block can
+    ///   interrupt a lazy paragraph (`continues_lazily`, #420). After a block quote that ends in
+    ///   one, through lists and footnote definitions too, a line of `>` alone (`QUOTE_END`) ends it
+    ///   instead: a blank line in a block quote makes no list outside the quote loose, as in cmark
+    ///   (#421). So does one written as the last line of the first block quote on the way to it
+    ///   from a list or footnote definition (`quote_ending`), as in `- - > a\n    >\n  b` (#474).
+    ///
+    /// A list or definition that ends in anything else, such as a heading, is ended by the next
+    /// line, so the block after it is written on that line: `- a\n  - # h\n  b` (#157).
+    fn needs_blank_line<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        left: NodeId,
+        right: NodeId,
+    ) -> bool {
+        let right_kind = &document.node(right).unwrap().kind;
+        let lazy = || {
+            self.continues_lazily(document, right)
+                && ends_in_paragraph(document, left)
+                && quote_ending(document, left).is_none()
+        };
+        // Whether a paragraph's next line, `right`'s first, starts a list or HTML block that cannot
+        // interrupt it.
+        let cannot_interrupt = || {
+            !self.list_interrupts_paragraph(document, right)
+                || matches!(right_kind, EventKind::Html { value, block: true }
+                if !crate::block_parser::html_interrupts_paragraph(
+                    value.resolve(document.source()).unwrap()
+                        .trim_start_matches([' ', '\t']).as_bytes(),
+                ))
+        };
+        match &document.node(left).unwrap().kind {
+            EventKind::Start(Tag::Paragraph { .. }) => {
+                self.continues_text(document, right) || cannot_interrupt()
+            }
+            // A definition is read from the front of a paragraph, which the next line continues
+            // unless it interrupts it.
+            EventKind::Definition { .. } => cannot_interrupt(),
+            // Unless the parser ends the table after its last row, which it then does whatever the
+            // line after it starts.
+            EventKind::Start(Tag::Table { .. }) => {
+                (self.continues_text(document, right)
+                    || matches!(right_kind, EventKind::Start(Tag::Table { .. })))
+                    && !table_full(document, left)
+            }
+            EventKind::Html { value, block: true } => !HtmlBlockShape::of(
+                value.resolve(document.source()).unwrap(),
+                document.parse_options(),
+            )
+            .is_some_and(HtmlBlockShape::ends_on_last_line),
+            EventKind::Start(Tag::BlockQuote) => {
+                matches!(right_kind, EventKind::Start(Tag::BlockQuote))
+            }
+            EventKind::Start(Tag::List { .. } | Tag::FootnoteDefinition { .. }) => lazy(),
+            _ => false,
         }
-        // A definition is read from the front of a paragraph, which the next line continues
-        // unless it interrupts it.
-        EventKind::Definition { .. } => cannot_interrupt(),
-        // Unless the parser ends the table after its last row, which it then does whatever the
-        // line after it starts.
-        EventKind::Start(Tag::Table { .. }) => {
-            (continues_text(document, right, &setext)
-                || matches!(right_kind, EventKind::Start(Tag::Table { .. })))
-                && !table_full(document, left)
-        }
-        EventKind::Html { value, block: true } => !HtmlBlockShape::of(
-            value.resolve(document.source()).unwrap(),
-            document.parse_options(),
-        )
-        .is_some_and(HtmlBlockShape::ends_on_last_line),
-        EventKind::Start(Tag::BlockQuote) => {
-            matches!(right_kind, EventKind::Start(Tag::BlockQuote))
-        }
-        EventKind::Start(Tag::List { .. } | Tag::FootnoteDefinition { .. }) => lazy(),
-        _ => false,
     }
 }
 
@@ -4464,60 +4541,56 @@ impl HtmlFit<'_> {
     }
 }
 
-/// What flow child `before`, whose last item, if it is or ends in one, is `width` wide, leaves
-/// for the line after it (`Position::prev`): that width, unless that item is empty and the join
-/// after it is a `blank` line, which ends it.
-pub(super) fn left_width<S: AsRef<str>>(
-    document: &Document<S>,
-    before: NodeId,
-    width: Option<usize>,
-    blank: bool,
-) -> Option<usize> {
-    let last = match document.node(before).unwrap().kind {
-        EventKind::Start(Tag::Item { .. }) => before,
-        EventKind::Start(Tag::List { .. }) => flow_children(document, before).last()?,
-        _ => return None,
-    };
-    width.filter(|_| !(blank && flow_children(document, last).next().is_none()))
-}
-
-/// Whether flow child `right` is a paragraph, link reference definition or a heading written as a
-/// setext heading, as `setext` says, none of which can interrupt a paragraph.
-fn continues_text<S: AsRef<str>>(
-    document: &Document<S>,
-    right: NodeId,
-    setext: impl Fn(NodeId) -> bool,
-) -> bool {
-    match document.node(right).unwrap().kind {
-        EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. } => true,
-        EventKind::Start(Tag::Heading(_)) => setext(right),
-        _ => false,
+impl State<'_> {
+    /// What flow child `before`, whose last item, if it is or ends in one, is `width` wide, leaves
+    /// for the line after it (`Position::prev`): that width, unless that item is empty and the join
+    /// after it is a `blank` line, which ends it.
+    pub(super) fn left_width<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        before: NodeId,
+        width: Option<usize>,
+        blank: impl FnOnce() -> bool,
+    ) -> Option<usize> {
+        let last = match document.node(before).unwrap().kind {
+            EventKind::Start(Tag::Item { .. }) => before,
+            EventKind::Start(Tag::List { .. }) => flow_children(document, before).last()?,
+            _ => return None,
+        };
+        width.filter(|_| !(self.empty_item(document, last) && blank()))
     }
-}
 
-/// Whether flow child `right`, written on the line after a paragraph that it would continue
-/// lazily, would continue it: a paragraph, link reference definition or setext heading
-/// (`continues_text`), a table, whose rows cannot interrupt a paragraph, or an HTML block that
-/// cannot interrupt one either, of kind 7, which reads back as inline HTML in the paragraph (#420).
-fn continues_lazily<S: AsRef<str>>(
-    document: &Document<S>,
-    right: NodeId,
-    setext: impl Fn(NodeId) -> bool,
-) -> bool {
-    continues_text(document, right, &setext)
-        || match &document.node(right).unwrap().kind {
-            EventKind::Start(Tag::Table { .. }) => true,
-            EventKind::Html { value, block: true } => {
-                !crate::block_parser::html_interrupts_paragraph(
-                    value
-                        .resolve(document.source())
-                        .unwrap()
-                        .trim_start_matches([' ', '\t'])
-                        .as_bytes(),
-                )
-            }
+    /// Whether flow child `right` is a paragraph, link reference definition or a heading written as
+    /// a setext heading, as `setext_heading` says, none of which can interrupt a paragraph.
+    fn continues_text<S: AsRef<str>>(&self, document: &Document<S>, right: NodeId) -> bool {
+        match document.node(right).unwrap().kind {
+            EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. } => true,
+            EventKind::Start(Tag::Heading(_)) => self.setext_heading(document, right),
             _ => false,
         }
+    }
+
+    /// Whether flow child `right`, written on the line after a paragraph that it would continue
+    /// lazily, would continue it: a paragraph, link reference definition or setext heading
+    /// (`continues_text`), a table, whose rows cannot interrupt a paragraph, or an HTML block that
+    /// cannot interrupt one either, of kind 7, which reads back as inline HTML in the paragraph
+    /// (#420).
+    fn continues_lazily<S: AsRef<str>>(&self, document: &Document<S>, right: NodeId) -> bool {
+        self.continues_text(document, right)
+            || match &document.node(right).unwrap().kind {
+                EventKind::Start(Tag::Table { .. }) => true,
+                EventKind::Html { value, block: true } => {
+                    !crate::block_parser::html_interrupts_paragraph(
+                        value
+                            .resolve(document.source())
+                            .unwrap()
+                            .trim_start_matches([' ', '\t'])
+                            .as_bytes(),
+                    )
+                }
+                _ => false,
+            }
+    }
 }
 
 /// The parent of `node` and the definition before it, if it has one: the previous sibling, past

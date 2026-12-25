@@ -1910,6 +1910,107 @@ fn normalizing_many_detached_lists_of_html_is_linear() {
     }
 }
 
+/// Writing lists beside paragraphs that write nothing takes linear time: many lists after one long
+/// paragraph of empty text, or of empty attention nested in attention, which each list's place asks
+/// about, many lists that each start with one, one item that starts with many, and many detached
+/// lists, whose attention the judge of their spacing keeps by node (`State::block_writes_nothing`).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_blocks_that_write_nothing_is_linear() {
+    /// Append a paragraph of `count` nodes that write nothing to `parent`.
+    fn silent(document: &mut Document, parent: NodeId, count: usize, attention: bool) {
+        let paragraph = document
+            .append_child(parent, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        for _ in 0..count {
+            if attention {
+                let outer = document
+                    .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+                    .unwrap();
+                document
+                    .append_child(outer, EventKind::Start(Tag::Strong))
+                    .unwrap();
+            } else {
+                document
+                    .append_child(paragraph, EventKind::Text(Text::Literal("")))
+                    .unwrap();
+            }
+        }
+    }
+    /// Append a list of one item to `parent`, and return the item.
+    fn list(document: &mut Document, parent: NodeId) -> NodeId {
+        let list = Tag::List {
+            start: None,
+            tight: false,
+        };
+        let item = Tag::Item {
+            checked: None,
+            spread: false,
+        };
+        let list = document
+            .append_child(parent, EventKind::Start(list))
+            .unwrap();
+        document.append_child(list, EventKind::Start(item)).unwrap()
+    }
+    for attention in [false, true] {
+        type Build = fn(&mut Document, NodeId, usize, bool);
+        let shapes: [(&str, Build); 4] = [
+            (
+                "one paragraph before many lists",
+                |document, item, count, attention| {
+                    silent(document, item, count, attention);
+                    for _ in 0..count {
+                        list(document, item);
+                    }
+                },
+            ),
+            (
+                "many lists that start with one",
+                |document, item, count, attention| {
+                    for _ in 0..count {
+                        let inner = list(document, item);
+                        silent(document, inner, 1, attention);
+                    }
+                },
+            ),
+            ("one item of many", |document, item, count, attention| {
+                let inner = list(document, item);
+                for _ in 0..count {
+                    silent(document, inner, 1, attention);
+                }
+                list(document, item);
+            }),
+            ("first items nested", |document, item, count, attention| {
+                let mut inner = item;
+                for _ in 0..50 {
+                    inner = list(document, inner);
+                }
+                silent(document, inner, count, attention);
+            }),
+        ];
+        for (label, build) in shapes {
+            assert_linear(label, 1 << 10, |count| {
+                let mut document = parse("");
+                let root = document.root();
+                let item = list(&mut document, root);
+                build(&mut document, item, count, attention);
+                timed(|| {
+                    black_box(to_markdown(&document).unwrap());
+                })
+            });
+        }
+    }
+    assert_linear("many detached lists", 1 << 10, |count| {
+        let mut document = parse(&"- ***a***\n  - ***b***\n\n***\n\n".repeat(count));
+        for list in children(&document, document.root(), |kind| {
+            matches!(kind, EventKind::Start(Tag::List { .. }))
+        }) {
+            document.detach(list).unwrap();
+        }
+        timed(|| document.normalize())
+    });
+}
+
 /// Taking attention out of a range takes time linear in its block, as putting it in does: a range
 /// in the middle of one span of a long block, one from the innermost text to the end of attention
 /// nested `count` deep, each level of which keeps what it holds before the range, one block of a

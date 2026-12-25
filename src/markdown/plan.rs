@@ -23,9 +23,7 @@
 //! search recurses only into the nesting, not along a run of siblings.
 
 use super::local::{slot, Local};
-use super::state::{
-    flow_children, left_width, writes_blank_line, After, Position, State, NESTING_DEPTH_LIMIT,
-};
+use super::state::{flow_children, writes_blank_line, After, Position, State, NESTING_DEPTH_LIMIT};
 use crate::{
     stream::{EventKind, Tag},
     Document, NodeId,
@@ -250,15 +248,6 @@ fn leaves_width<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> bool {
         document.node(node).unwrap().kind,
         EventKind::Start(Tag::Item { .. } | Tag::List { .. })
     )
-}
-
-/// Whether `node` is an empty item or a list whose last item is empty, which a blank line ends.
-fn ends_empty<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> bool {
-    let last = match document.node(node).unwrap().kind {
-        EventKind::Start(Tag::List { .. }) => flow_children(document, node).last(),
-        _ => Some(node),
-    };
-    last.is_some_and(|last| flow_children(document, last).next().is_none())
 }
 
 /// The width of an item's marker: a bullet, or `number` and its delimiter.
@@ -533,10 +522,8 @@ impl State<'_> {
         let Some(next) = next_flow(document, node) else {
             return true;
         };
-        let blank = width.is_some()
-            && ends_empty(document, node)
-            && self.blank_between(document, node, next);
-        let prev = left_width(document, node, width, blank);
+        let blank = || self.blank_between(document, node, next);
+        let prev = self.left_width(document, node, width, blank);
         self.writable(document, next, Position::after(position, node, prev), depth)
     }
 

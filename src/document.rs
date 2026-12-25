@@ -4,7 +4,7 @@
 //! A source-backed arena document and its incremental pull consumer.
 use crate::stream::{Event, EventKind, Resolved, StreamError, Target, Text};
 use crate::{
-    markdown::{angle_reads_back, heading_as_setext, needs_blank_line, Spacing},
+    markdown::{angle_reads_back, Spacing},
     stream::{Tag, TagKind},
     NodeSyntax, Resolution,
 };
@@ -2385,7 +2385,7 @@ fn tight_item_pair(nodes: &[Node], node: &Node, pair: impl Fn(NodeId, NodeId) ->
 }
 
 // Whether the item `item`, of a tight list, holds two blocks in a row, not counting separators, that can be written apart only with a blank line between them, which makes the list loose, as the serializer decides with `needs_blank_line`, other than two paragraphs, which normalizing joins instead. A heading counts as written setext only when it holds a soft or hard break: the serializer writes any other heading there ATX, whatever its options, and options that write one with a break ATX too, such as unwrapping, write the list loose once it is.
-fn loosens<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
+fn loosens<S: AsRef<str>>(document: &Document<S>, item: NodeId, spacing: &Spacing<'_>) -> bool {
     let nodes = &document.nodes;
     let paragraph = |id: NodeId| {
         matches!(
@@ -2394,10 +2394,7 @@ fn loosens<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
         )
     };
     tight_item_pair(nodes, &nodes[item.index()], |left, right| {
-        !(paragraph(left) && paragraph(right))
-            && needs_blank_line(document, left, right, |heading| {
-                heading_as_setext(document, heading, false)
-            })
+        !(paragraph(left) && paragraph(right)) && spacing.needs_blank_line(document, left, right)
     })
 }
 
@@ -3210,7 +3207,10 @@ impl<S: AsRef<str>> Document<S> {
         // One judge for all trees, as it keeps the shape of each HTML block it reads by the block's
         // place in the arena, so one for each tree would take time in the arena for each. The shape
         // stays the block's, as the judge reads only blocks that end their container, and
-        // `close_html_blocks`, all that changes one, changes only a block that another follows.
+        // `close_html_blocks`, all that changes one, changes only a block that another follows. It
+        // keeps by node whether attention writes nothing too, which stays so: a tree's phrasing is
+        // normalized before the judge reads it, which leaves no attention that writes nothing, and
+        // nothing after that empties any.
         let options = crate::MarkdownOptions::default();
         let spacing = Spacing::new(&options, &self.options);
         // The trees are normalized in the order of their roots in the arena, and what normalizing
@@ -3360,7 +3360,7 @@ impl<S: AsRef<str>> Document<S> {
                 changed: false,
             }),
             EventKind::Start(Tag::List { tight, .. }) => {
-                changed = tight && self.join_tight_items(id);
+                changed = tight && self.join_tight_items(id, spacing);
                 let tight = tight && !changed;
                 let loose = spacing.read_back(self, id, &mut scratch.unsettled);
                 if loose == tight {
@@ -3683,13 +3683,13 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Make `list`, tight, loose if it has an item with two blocks in a row, not counting separators, that can be written apart only in a loose list, and return whether it did, and otherwise join each run of paragraphs in a row in an item, not counting separators, into its first paragraph, with a soft break between each. This runs on leaving the list, once removing empty paragraphs and lists has left what paragraphs in a row it leaves, and a block quote ends in a list in a paragraph only once those rules have run in it. Making a list loose and joining paragraphs change no block before or after them, nor what decides any other list, so the lists below, decided first, are decided as they would be after it.
-    fn join_tight_items(&mut self, list: NodeId) -> bool {
+    fn join_tight_items(&mut self, list: NodeId, spacing: &Spacing<'_>) -> bool {
         let items = || {
             core::iter::successors(self.nodes[list.index()].first_child, |id| {
                 self.nodes[id.index()].next_sibling
             })
         };
-        if items().any(|item| loosens(self, item)) {
+        if items().any(|item| loosens(self, item, spacing)) {
             self.set_tight(list, false);
             return true;
         }

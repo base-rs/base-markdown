@@ -6927,6 +6927,188 @@ fn runs_are_checked_after_random_moves_and_appends() {
     });
 }
 
+/// A block that writes nothing, a list without items or a paragraph holding only what writes
+/// nothing, leaves its line empty, so in an item nothing is kept from it: an item that starts with
+/// one is written as one that starts with an empty line, which cannot interrupt a paragraph and
+/// which a blank line would end. A task item's checkbox is on its paragraph's line, so an empty
+/// task's paragraph is no such block. Normalizing removes these blocks, so only writing a tree that
+/// is not normalized, which is best effort (5.2), meets them.
+#[test]
+fn blocks_that_write_nothing_leave_an_empty_line() {
+    let list = |start, tight| EventKind::Start(Tag::List { start, tight });
+    let item = |checked| {
+        EventKind::Start(Tag::Item {
+            checked,
+            spread: false,
+        })
+    };
+    let paragraph = || EventKind::Start(Tag::Paragraph);
+    let text = |value| EventKind::Text(Text::Literal(value));
+    let html = |value| EventKind::Html {
+        value: Text::Literal(value),
+        block: true,
+    };
+    let definition = || EventKind::Definition {
+        label: Text::Literal("a"),
+        destination: Text::Literal("/d"),
+        title: None,
+    };
+    // Each tree, as the depth and kind of its nodes in document order, `None` for a block that
+    // writes nothing, and what it is written as.
+    type Tree = Vec<(usize, Option<EventKind<'static>>)>;
+    let trees: Vec<(Tree, &str)> = vec![
+        (
+            vec![
+                (0, Some(list(None, true))),
+                (1, Some(item(None))),
+                (2, None),
+                (2, Some(list(Some(10), true))),
+                (3, Some(item(None))),
+                (4, Some(paragraph())),
+                (5, Some(text("a"))),
+            ],
+            "-\n  10. a\n",
+        ),
+        (
+            vec![
+                (0, Some(list(None, false))),
+                (1, Some(item(None))),
+                (2, Some(definition())),
+                (2, Some(list(None, true))),
+                (3, Some(item(None))),
+                (4, None),
+                (4, Some(html("<!-- c"))),
+            ],
+            "- [a]: /d\n\n  -\n    <!-- c\n",
+        ),
+        (
+            vec![
+                (0, Some(list(None, false))),
+                (1, Some(item(None))),
+                (2, Some(paragraph())),
+                (3, Some(text("a"))),
+                (2, Some(list(None, true))),
+                (3, Some(item(None))),
+                (4, None),
+                (1, Some(item(None))),
+                (2, Some(paragraph())),
+                (3, Some(text("b"))),
+            ],
+            "- a\n\n  -\n\n- b\n",
+        ),
+        // The spaces after a marker alone on its line do not move the item's content.
+        (
+            vec![
+                (0, Some(list(None, true))),
+                (1, Some(item(None))),
+                (2, Some(list(None, true))),
+                (3, Some(item(None))),
+                (4, None),
+                (2, Some(html("  <div>"))),
+            ],
+            "-\n   -\n    <div>\n",
+        ),
+        // The empty paragraph is no text that the list after it would have to interrupt.
+        (
+            vec![
+                (0, Some(list(None, true))),
+                (1, Some(item(None))),
+                (2, None),
+                (2, Some(list(None, true))),
+                (3, Some(item(None))),
+                (4, Some(list(None, true))),
+                (5, Some(item(None))),
+                (4, Some(html("   <div>"))),
+            ],
+            "-\n  -\n      -\n       <div>\n",
+        ),
+        // An empty item takes the HTML block after its list where the item around both asks for no
+        // blank line, in a loose list too, so that item starts with an empty line as well, which
+        // cannot interrupt the definition.
+        (
+            vec![
+                (0, Some(list(None, false))),
+                (1, Some(item(None))),
+                (2, Some(definition())),
+                (2, Some(list(None, false))),
+                (3, Some(item(None))),
+                (4, Some(list(None, false))),
+                (5, Some(item(None))),
+                (4, Some(html("   <div>"))),
+            ],
+            "- [a]: /d\n\n  -\n      -\n       <div>\n",
+        ),
+        // An empty task's checkbox is text on the line.
+        (
+            vec![
+                (0, Some(list(None, false))),
+                (1, Some(item(Some(false)))),
+                (2, None),
+                (2, Some(list(Some(10), true))),
+                (3, Some(item(None))),
+                (4, Some(paragraph())),
+                (5, Some(text("a"))),
+            ],
+            "- [ ]\n\n  10. a\n",
+        ),
+    ];
+    let emphasis = || EventKind::Start(Tag::Emphasis);
+    let empty_html = || EventKind::Html {
+        value: Text::Literal(""),
+        block: false,
+    };
+    // Each block that writes nothing, as its nodes below it.
+    let silent: Vec<Tree> = vec![
+        vec![(0, Some(paragraph()))],
+        vec![(0, Some(paragraph())), (1, Some(text("")))],
+        vec![
+            (0, Some(paragraph())),
+            (1, Some(empty_html())),
+            (1, Some(emphasis())),
+            (2, Some(EventKind::Start(Tag::Strong))),
+            (3, Some(text(""))),
+        ],
+        vec![(0, Some(list(None, true)))],
+    ];
+    for (tree, written) in trees {
+        for block in &silent {
+            let task = tree.iter().any(|(_, kind)| {
+                matches!(
+                    kind,
+                    Some(EventKind::Start(Tag::Item {
+                        checked: Some(_),
+                        ..
+                    }))
+                )
+            });
+            if task && matches!(block[0].1, Some(EventKind::Start(Tag::List { .. }))) {
+                continue;
+            }
+            let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+            let mut parents = vec![document.root()];
+            for (depth, kind) in &tree {
+                let nodes = match kind {
+                    Some(kind) => vec![(0, Some(kind.clone()))],
+                    None => block.clone(),
+                };
+                for (below, kind) in nodes {
+                    parents.truncate(depth + below + 1);
+                    let parent = *parents.last().unwrap();
+                    parents.push(document.append_child(parent, kind.unwrap()).unwrap());
+                }
+            }
+            // A list after one without items takes the other bullet.
+            let output = to_markdown(&document).unwrap().replace('*', "-");
+            assert_eq!(output, written, "{:?}", block);
+            let mut read = Document::parse(written, &ParseOptions::default()).unwrap();
+            read.normalize();
+            document.normalize();
+            assert_eq!(rendered(&read), rendered(&document), "{:?}", written);
+            assert!(to_markdown(&document).is_ok(), "{:?}", written);
+        }
+    }
+}
+
 /// A link is written in the form it has without the nodes that write nothing in it and around it:
 /// bare or in angle brackets as its source, and bare before a language, where no other form has a
 /// spelling. A link written alone is judged by the siblings around it too, which are not among the

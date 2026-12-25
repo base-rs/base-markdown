@@ -6,7 +6,7 @@ use super::{
     configure::IndentOptions,
     construct_name::ConstructName,
     plan::{marker_width, ItemPlan, ItemPlans, QuotePlan},
-    state::{flow_children, item_starts_blank, Info, Position, State},
+    state::{flow_children, Info, Position, State},
     util::{
         contains_control_or_whitespace::contains_control_or_whitespace,
         format_code_as_indented::format_code_as_indented,
@@ -1406,7 +1406,7 @@ impl State<'_> {
             return result;
         };
         let preferred = self.preferred_padding(document, node, marker);
-        let blank = item_starts_blank(document, node);
+        let blank = self.item_starts_blank(document, node);
         match &document.node(first).unwrap().kind {
             EventKind::CodeBlock { .. } => {
                 // Indented code that starts an item puts its content one column after the
