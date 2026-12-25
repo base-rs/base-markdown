@@ -4860,20 +4860,25 @@ fn continues_lazily<S: AsRef<str>>(
         }
 }
 
-/// The parent of `node` and the definition that is the flow sibling before it, if it has one.
+/// The parent of `node` and the definition before it, if it has one: the previous sibling, past
+/// at most one separator, as `Document::normalize` leaves at most one between two blocks. So an
+/// edit's check of a block in its place takes no time in the siblings before it (#605); in a tree
+/// that is not normalized, a definition before a longer run of separators counts as none.
 fn definition_before<S: AsRef<str>>(
     document: &Document<S>,
     node: NodeId,
 ) -> Option<(NodeId, NodeId)> {
     let kind = |id: NodeId| &document.node(id).unwrap().kind;
-    document.node(node).unwrap().parent().and_then(|parent| {
-        core::iter::successors(document.previous_sibling(node), |&at| {
-            document.previous_sibling(at)
+    // A detached block, which an edit can be given, has no siblings.
+    let parent = document.node(node).unwrap().parent()?;
+    document
+        .previous_sibling(node)
+        .and_then(|before| match kind(before) {
+            EventKind::Separator { .. } => document.previous_sibling(before),
+            _ => Some(before),
         })
-        .find(|&at| !matches!(kind(at), EventKind::Separator { .. }))
-        .filter(|&at| matches!(kind(at), EventKind::Definition { .. }))
+        .filter(|&before| matches!(kind(before), EventKind::Definition { .. }))
         .map(|before| (parent, before))
-    })
 }
 
 pub(super) fn flow_children<S: AsRef<str>>(
