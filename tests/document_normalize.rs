@@ -7236,7 +7236,7 @@ fn an_item_starts_empty_before_html_that_the_empty_items_in_it_would_take() {
         for (definition, before) in [(true, "[a]: /d"), (false, "p")] {
             for (tight, spread) in [(true, false), (false, false), (false, true)] {
                 let mut document = build(definition, tight, spread, lists, html);
-                assert!(to_markdown(&document).is_ok(), "{lists:?} {html:?}");
+                to_markdown(&document).unwrap();
                 document.normalize();
                 let output = to_markdown(&document).unwrap();
                 if tight {
@@ -7284,7 +7284,7 @@ fn normalizing_keeps_nested_empty_items_before_html_as_parsed() {
         let from = if lead.is_empty() { 0 } else { 2 };
         for first in ["-", "- -", "- *", "- - -", "- 1."] {
             let seconds = (0..6).flat_map(|column| {
-                ["", "\n"].into_iter().flat_map(move |blank| {
+                ["", "\n"].iter().flat_map(move |blank| {
                     ["-", "*", "- -"]
                         .map(|marker| format!("{blank}{}{marker}\n", " ".repeat(from + column)))
                 })
