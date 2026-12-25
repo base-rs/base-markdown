@@ -200,6 +200,11 @@ pub struct State<'a> {
     /// by where they are in the output, with the spaces to write before their `>` so that the
     /// block's first line starts at a column where it is no indented code, innermost last.
     pub(super) quote_lines: Vec<(usize, usize)>,
+    /// Where the content of each block quote being written starts in the output, innermost
+    /// last. A quote writes its `>` before each line of its content after the content, so a
+    /// line's markers before the innermost quote's start are outside it, past a `>` not yet
+    /// written, and are on no line of its content (`unordered_bullet`).
+    pub(super) quote_starts: Vec<usize>,
     /// What the plan of containers' columns has worked out (`plan.rs`).
     pub(super) plans: super::plan::Plans,
     /// By node (`Local`), the shape of each HTML block asked for (`html_parts`).
@@ -2870,6 +2875,11 @@ impl<'a> State<'a> {
         if let Some((end, _)) = &mut self.label_end {
             *end = finish(*end);
         }
+        // What is written at a quote's start is its content, so an insertion there leaves it.
+        let first = self.quote_starts.partition_point(|&offset| offset < from);
+        for offset in &mut self.quote_starts[first..] {
+            *offset = finish(*offset);
+        }
         if let Some(colon) = &mut self.definition_colon {
             *colon = start(*colon);
         }
@@ -3607,6 +3617,7 @@ impl<'a> State<'a> {
             frames: Vec::new(),
             last_item: None,
             quote_lines: Vec::new(),
+            quote_starts: Vec::new(),
             plans: super::plan::Plans::default(),
             shapes: core::cell::RefCell::new(Vec::new()),
             loose_spreads: core::cell::RefCell::new(Vec::new()),

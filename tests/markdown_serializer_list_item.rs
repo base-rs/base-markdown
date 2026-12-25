@@ -452,6 +452,60 @@ fn rejects_an_invalid_bullet_marker() {
     .expect_err("unsupported list markers should be rejected");
 
     assert_eq!(error.rule_id, "unexpected-marker");
+    // An item written alone checks its other bullet and its rule as its list does, which chooses
+    // its bullet by them (#608).
+    let document = Document::parse(String::from("- a\n"), &ParseOptions::default()).unwrap();
+    let list = document.children(document.root()).next().unwrap();
+    let item = document.children(list).next().unwrap();
+    for (options, rule_id) in [
+        (
+            Options {
+                bullet: '*',
+                bullet_other: 'x',
+                ..Options::default()
+            },
+            "unexpected-marker",
+        ),
+        (
+            Options {
+                bullet: '*',
+                bullet_other: '*',
+                ..Options::default()
+            },
+            "bullet-match-bullet_other",
+        ),
+        (
+            Options {
+                rule: 'x',
+                ..Options::default()
+            },
+            "unexpected-marker",
+        ),
+    ] {
+        let whole = to_markdown_with_options(&document, &options).unwrap_err();
+        let alone = support::fixture::to_markdown_node(&document, item, &options).unwrap_err();
+        assert_eq!(whole.rule_id, rule_id);
+        assert_eq!(alone.rule_id, rule_id);
+    }
+    // An ordered item's marker is chosen by neither, so one written alone accepts them invalid,
+    // as its list does.
+    let document = Document::parse(String::from("1. a\n"), &ParseOptions::default()).unwrap();
+    let list = document.children(document.root()).next().unwrap();
+    let item = document.children(list).next().unwrap();
+    let options = Options {
+        bullet: '*',
+        bullet_other: 'x',
+        rule: 'x',
+        ..Options::default()
+    };
+    assert_eq!(
+        to_markdown_with_options(&document, &options).unwrap(),
+        "1. a\n"
+    );
+    assert_eq!(
+        support::fixture::to_markdown_node(&document, item, &options).unwrap(),
+        "1. a\n"
+    );
 }
 
 trait IntoVecNode {
@@ -811,6 +865,70 @@ fn an_item_written_alone_is_not_spread_to_show_its_list_loose() {
             spread: false
         })
     );
+}
+
+/// An item written alone (`to_markdown_node`) takes its bullet by the rule a list takes its
+/// items' bullets by, from its own first line, as no list writes it: a bullet that is the rule's
+/// character, before an item that starts with a rule, as `* ***`, or one that would make a line of
+/// its code written indented a thematic break, as `*     ***`, is ruled out, so it reads back as
+/// the item, where it read back as a thematic break (#608), and as writing its list writes it.
+#[test]
+fn an_item_written_alone_takes_no_bullet_that_makes_its_first_line_a_rule() {
+    use base_markdown::MarkdownOptions;
+    let parse = ParseOptions::default();
+    for (source, bullet, rule, fences, alone) in [
+        ("- ***\n", '*', '*', true, "- ***\n"),
+        ("- ***\n", '-', '-', true, "* ---\n"),
+        ("- ***\n", '+', '*', true, "+ ***\n"),
+        ("- ___\n", '*', '*', true, "- ***\n"),
+        ("-   ***\n", '*', '*', true, "- ***\n"),
+        ("-\n  ***\n", '*', '*', true, "- ***\n"),
+        ("- - ***\n", '*', '*', true, "- ***\n"),
+        ("-     ***\n", '*', '-', false, "-     ***\n"),
+        ("-     ***\n", '-', '-', false, "-     ***\n"),
+        ("*     ---\n", '-', '-', false, "*     ---\n"),
+    ] {
+        let options = MarkdownOptions {
+            bullet,
+            rule,
+            fences,
+            ..MarkdownOptions::default()
+        };
+        let mut document = Document::parse(String::from(source), &parse).unwrap();
+        document.normalize();
+        let item = document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Item { .. })
+                )
+            })
+            .last()
+            .unwrap();
+        let written = support::fixture::to_markdown_node(&document, item, &options).unwrap();
+        assert_eq!(written, alone, "{source:?} {bullet} {rule}");
+        let read = Document::parse(written.as_str(), &parse).unwrap();
+        let list = read
+            .children(read.root())
+            .find(|&id| !matches!(read.node(id).unwrap().kind, EventKind::Separator { .. }))
+            .unwrap();
+        assert!(
+            matches!(
+                read.node(list).unwrap().kind,
+                EventKind::Start(Tag::List { .. })
+            ),
+            "{:?}",
+            written
+        );
+        // A list of this one item is written as the item alone, but for the nested one.
+        if !source.starts_with("- - ") {
+            assert_eq!(
+                support::fixture::to_markdown_with_options(&document, &options).unwrap(),
+                written
+            );
+        }
+    }
 }
 
 /// A block of a tight item, before the block `next` builds after it and an item `q`.
