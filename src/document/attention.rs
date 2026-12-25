@@ -3,7 +3,7 @@
 
 //! Attention on a range of the visible text of a block (`design/semantic-api.md`), planned on a
 //! copy of the block, which the block takes only once the copy has a spelling.
-use super::{push_node, split_text, task_paragraph, text, unicode_whitespace, Document, Node};
+use super::{is_task_paragraph, push_node, split_text, text, unicode_whitespace, Document, Node};
 use super::{NodeId, Trailing};
 use crate::bindings::{Context, Lookup, Scratch};
 use crate::editor::Refusal;
@@ -591,11 +591,7 @@ impl<S: AsRef<str>> Document<S> {
         }
         // Merge, as normalizing does.
         self.remove_subtree(copy, &mut Vec::new(), None);
-        let task = self.nodes[block.index()]
-            .parent
-            .and_then(|item| task_paragraph(&self.nodes, item))
-            .filter(|&paragraph| paragraph == block)
-            .map(|_| copy);
+        let task = is_task_paragraph(&self.nodes, block).then_some(copy);
         self.normalize_subtree(copy, task, Some(lookup.clone()), &mut Trailing::default());
         // A shortcut that nothing binds, which merging has put directly before a link or footnote
         // call, reads back as text, so it becomes text, as normalizing makes it.

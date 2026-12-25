@@ -1673,3 +1673,74 @@ fn an_edit_of_a_detached_block_checks_it_alone() {
     editor.emphasize(block, 0..1).unwrap();
     editor.strong(block, 2..3).unwrap();
 }
+
+// Put `count` separators in `parent` before its child `before`, as a built or edited tree can
+// hold them.
+fn separators_before(
+    document: &mut Document<String>,
+    parent: NodeId,
+    before: NodeId,
+    count: usize,
+) {
+    for _ in 0..count {
+        let separator = EventKind::Separator {
+            value: Text::Literal("\n"),
+            conditional: false,
+        };
+        let separator = document.append_child(parent, separator).unwrap();
+        document.detach(separator).unwrap();
+        document.attach(parent, separator, Some(before)).unwrap();
+    }
+}
+
+/// A task item's paragraph, written after its checkbox, is the item's first child, past at most
+/// one separator, as `normalize` leaves none before an item's first block: past one, a first line
+/// that would start an HTML block has a spelling after the checkbox; past two, in a tree that is
+/// not normalized, the paragraph is checked as no task's, where it has none, so it is refused,
+/// changing nothing. A paragraph that is not the item's first block, or that has no item, is no
+/// task's.
+#[test]
+fn a_task_paragraph_is_the_first_child_past_at_most_one_separator() {
+    let gfm = ParseOptions::gfm();
+    let item = |document: &Document<String>| {
+        let block = blocks(document)[0];
+        (document.node(block).unwrap().parent().unwrap(), block)
+    };
+    for separators in 0..3 {
+        let source = String::from("- [ ] *<div>* a\n");
+        let mut document = Document::parse(source, &gfm).unwrap();
+        let (parent, block) = item(&document);
+        separators_before(&mut document, parent, block, separators);
+        let before = snapshot(&document);
+        let mut editor = document.edit(MarkdownOptions::default());
+        let result = editor.unemphasize(block, 0..1);
+        drop(editor);
+        if separators < 2 {
+            assert_eq!(result, Ok(()), "{}", separators);
+            let written = base_markdown::to_markdown(&document).unwrap();
+            assert_eq!(written, "- [ ] <div> a\n", "{}", separators);
+        } else {
+            let rule = result.unwrap_err().message.rule_id;
+            assert_eq!(rule, "unwritable-node");
+            assert_eq!(snapshot(&document), before);
+        }
+    }
+    // The item's second paragraph, after a separator and its first, and a detached task
+    // paragraph, are each checked alone, where the first line has no spelling.
+    let source = String::from("- [ ] a\n\n  *<div>* b\n");
+    let mut document = Document::parse(source, &gfm).unwrap();
+    let (parent, first) = item(&document);
+    separators_before(&mut document, parent, first, 1);
+    let second = blocks(&document)[1];
+    let mut detached = Document::parse(String::from("- [ ] *<div>* a\n"), &gfm).unwrap();
+    let block = item(&detached).1;
+    detached.detach(block).unwrap();
+    for (document, block) in [(&mut document, second), (&mut detached, block)] {
+        let before = snapshot(document);
+        let mut editor = document.edit(MarkdownOptions::default());
+        let rule = editor.unemphasize(block, 0..1).unwrap_err().message.rule_id;
+        drop(editor);
+        assert_eq!(rule, "unwritable-node");
+        assert_eq!(snapshot(document), before);
+    }
+}

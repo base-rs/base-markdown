@@ -856,8 +856,7 @@ impl<'a> State<'a> {
         info: &Info,
     ) {
         let parent = document.node(node).unwrap().parent();
-        let task = parent.and_then(|item| super::handle::item_task(document, item));
-        if task.is_some_and(|(first, _)| first == node) {
+        if crate::document::is_task_paragraph(document.nodes(), node) {
             self.task_item = parent.map(|item| (item, Some(node)));
         }
         let Some((_, before)) = definition_before(document, node)

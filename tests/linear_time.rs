@@ -1998,6 +1998,37 @@ fn unemphasizing_ranges_is_linear() {
     assert_against_control("after separators", 1 << 10, after_separators, |_| {
         after_separators(1)
     });
+    // A task item of a tight list, holding a run of `separators` separators and then its
+    // paragraph, whose check looks past at most one of them for the checkbox (#615), against
+    // the same item without a checkbox.
+    let in_task = |separators: usize, source: &str| {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+        let block = children(&document, document.root(), |_| true)[0];
+        let item = document.children(block).next().unwrap();
+        let block = document.children(item).next().unwrap();
+        for _ in 0..separators {
+            let separator = EventKind::Separator {
+                value: Text::Literal("\n"),
+                conditional: false,
+            };
+            let separator = document.append_child(item, separator).unwrap();
+            document.detach(separator).unwrap();
+            document.attach(item, separator, Some(block)).unwrap();
+        }
+        let mut editor = document.edit(MarkdownOptions::default());
+        timed(|| {
+            for _ in 0..50 {
+                editor.emphasize(block, 0..1).unwrap();
+                editor.unemphasize(block, 0..1).unwrap();
+            }
+        })
+    };
+    assert_against_control(
+        "in a task item",
+        1 << 10,
+        |count| in_task(count, "- [ ] abc\n"),
+        |count| in_task(count, "- abc\n"),
+    );
 }
 
 /// A nest of `depth` block quotes, each holding a paragraph and the next, and the quotes,
