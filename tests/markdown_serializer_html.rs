@@ -39,8 +39,8 @@ fn html() {
             position: None
         }))
         .unwrap(),
-        "a\n    <div>\n",
-        "should prevent html (text) from becoming html (flow) (1), indenting the line so it continues the paragraph"
+        "a&#xA;<div>\n",
+        "should prevent html (text) from becoming html (flow) (1), as a line ending in text is a reference"
     );
 
     assert_eq!(
@@ -77,7 +77,7 @@ fn html() {
             position: None
         }))
         .unwrap(),
-        "a&#xD;\n    <div>\n",
+        "a&#xD;&#xA;<div>\n",
         "should prevent html (text) from becoming html (flow) (3)"
     );
 
@@ -115,8 +115,8 @@ fn html() {
             position: None
         }))
         .unwrap(),
-        "a\n<span>\n",
-        "should keep the line ending before html (text) that cannot interrupt a paragraph"
+        "a&#xA;<span>\n",
+        "should write the line ending before html (text) as a reference, as any in text"
     );
 
     assert_eq!(
@@ -225,7 +225,8 @@ fn trailing_space_hard_break_before_html_text_is_kept() {
 }
 
 /// A complete tag alone on the first line of a paragraph would start an HTML block, which it
-/// cannot after other text, so the line ending after it is encoded (#146).
+/// cannot after other text (#146). A line ending in text is written `&#xA;`, so a tag before one
+/// is not alone on its line (#609).
 #[test]
 fn complete_tag_alone_on_a_paragraph_first_line_stays_inline() {
     let html = |value: &str| {
@@ -242,15 +243,18 @@ fn complete_tag_alone_on_a_paragraph_first_line_stays_inline() {
     };
     for (children, expected) in [
         (vec![html("<b>"), text("\nx")], "<b>&#xA;x\n"),
-        (vec![html("<b>"), text(" \nx")], "<b>&#x20;\nx\n"),
+        (vec![html("<b>"), text(" \nx")], "<b> &#xA;x\n"),
         (vec![html("</b>"), text("\nx")], "</b>&#xA;x\n"),
         (
             vec![html("<b a=\"1\">"), text("\nx")],
             "<b a=\"1\">&#xA;x\n",
         ),
         // Other text on its line, or text before it, keeps it inline.
-        (vec![html("<b>"), text("x\ny")], "<b>x\ny\n"),
-        (vec![text("a\n"), html("<b>"), text("\nx")], "a\n<b>\nx\n"),
+        (vec![html("<b>"), text("x\ny")], "<b>x&#xA;y\n"),
+        (
+            vec![text("a\n"), html("<b>"), text("\nx")],
+            "a&#xA;<b>&#xA;x\n",
+        ),
     ] {
         let markdown = to(&Node::Paragraph(Paragraph {
             children,
@@ -1156,29 +1160,45 @@ fn a_block_whose_first_line_starts_an_html_block_is_written_only_after_a_definit
 #[test]
 fn html_after_a_line_ending_written_as_a_reference_is_not_indented() {
     use base_markdown::stream::{EventKind, Tag, Text as Value};
-    // The line ending after a complete tag alone on a paragraph's first line is written `&#xA;`,
+    // A line ending in text after a complete tag on a paragraph's first line is written `&#xA;`,
     // which puts the HTML after it on that line, where the indentation that keeps it from
-    // interrupting the paragraph would be text (#349).
+    // interrupting the paragraph would be text (#349). A soft break there is a line ending, after
+    // which the tag is alone on its line, so the paragraph has no spelling (#609).
     let html = |value: &'static str| EventKind::Html {
         value: Value::Literal(value),
         block: false,
+    };
+    let paragraph = |children: [EventKind<'static>; 3]| {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let paragraph = document
+            .append_child(document.root(), EventKind::Start(Tag::Paragraph {}))
+            .unwrap();
+        for child in children {
+            document.append_child(paragraph, child).unwrap();
+        }
+        document
     };
     for (first, then, written) in [
         ("</b>", "<!-- c -->", "</b>&#xA;<!-- c -->\n"),
         ("<a href=\"x\">", "<div>", "<a href=\"x\">&#xA;<div>\n"),
         ("<b>", "<i>", "<b>&#xA;<i>\n"),
     ] {
-        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-        let paragraph = document
-            .append_child(document.root(), EventKind::Start(Tag::Paragraph {}))
-            .unwrap();
-        for child in [
+        let soft_break = paragraph([
             html(first),
             EventKind::SoftBreak(Value::Literal("\n")),
             html(then),
-        ] {
-            document.append_child(paragraph, child).unwrap();
-        }
+        ]);
+        assert_eq!(
+            to_markdown(&soft_break).unwrap_err().rule_id,
+            "unwritable-node",
+            "{:?}",
+            written
+        );
+        let document = paragraph([
+            html(first),
+            EventKind::Text(Value::Literal("\n")),
+            html(then),
+        ]);
         assert_eq!(to_markdown(&document).unwrap(), written);
         assert!(
             matches!(
@@ -1519,13 +1539,14 @@ fn a_loose_list_that_only_a_definition_continued_by_html_could_show_has_no_spell
     }
 }
 
-/// A complete tag alone on a paragraph's first line would start an HTML block, so the line ending
-/// after it is written `&#xA;`, after which a `www.` literal written bare would not start, as it
-/// starts only after whitespace or the start of a line, so a link there is written as a resource,
-/// which reads back as the same link (#531). Inserting a list between a definition and the
-/// paragraph whose `<a>` was its continuation line gives one. Scheme and email literals, which
-/// start after a `;`, are written bare there as before, and parsed documents with a `www.` after
-/// such a tag keep reading back as they are.
+/// A line ending in text after a complete tag on a paragraph's first line is written `&#xA;`,
+/// after which a `www.` literal written bare would not start, as it starts only after whitespace
+/// or the start of a line, so a link there is written as a resource, which reads back as the same
+/// link (#531). Inserting a list between a definition and the paragraph whose `<a>` was its
+/// continuation line, and making the soft break after it text, gives one. A scheme or email
+/// literal is written bare only after a boundary, which `;` is not, so those are written as
+/// `<…>`, and parsed documents with a `www.` after such a tag keep reading back as they are. With the soft break, which is written
+/// as a line ending, the tag is alone on its line, so the paragraph has no spelling there (#609).
 #[test]
 fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
     use base_markdown::stream::{EventKind, Tag, Text};
@@ -1537,9 +1558,9 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
         ("[b]:n\n\t<a>\rx", "[b]: n\n\n- i\n\n<a>&#xA;x\n"),
         (
             "[b]:n\n\t<a>\rhttps://x.y",
-            "[b]: n\n\n- i\n\n<a>&#xA;https://x.y\n",
+            "[b]: n\n\n- i\n\n<a>&#xA;<https://x.y>\n",
         ),
-        ("[b]:n\n\t<a>\rx@y.z", "[b]: n\n\n- i\n\n<a>&#xA;x@y.z\n"),
+        ("[b]:n\n\t<a>\rx@y.z", "[b]: n\n\n- i\n\n<a>&#xA;<x@y.z>\n"),
     ] {
         let mut document =
             Document::parse(source.to_owned(), &base_markdown::ParseOptions::gfm()).unwrap();
@@ -1578,6 +1599,24 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
             .append_child(text, EventKind::Text(Text::Literal("i")))
             .unwrap();
         document.attach(root, list, Some(paragraph)).unwrap();
+        document.normalize();
+        assert_eq!(
+            base_markdown::to_markdown(&document).unwrap_err().rule_id,
+            "unwritable-node",
+            "{:?}",
+            source
+        );
+        let soft_break = document
+            .descendants(paragraph)
+            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::SoftBreak(_)))
+            .unwrap();
+        let line_ending = document
+            .append_child(paragraph, EventKind::Text(Text::Literal("\n")))
+            .unwrap();
+        document
+            .attach(paragraph, line_ending, Some(soft_break))
+            .unwrap();
+        document.detach(soft_break).unwrap();
         document.normalize();
         assert_eq!(
             base_markdown::to_markdown(&document).unwrap(),
@@ -1621,6 +1660,75 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
                     source
                 );
             }
+        }
+    }
+}
+
+/// A line ending in text is written `&#xA;` and a soft break as a line ending, so a tag before
+/// either reads back with what follows it as it was: before text the tag is not alone on its line,
+/// so a paragraph after a definition need not be the definition's continuation, and before a soft
+/// break it is, so the paragraph is, as it is parsed (#609). Inline HTML, a soft break and text
+/// read back as just that, not as HTML and text `\nx` (`support::fixture::canonical` tells soft
+/// breaks and text apart).
+#[test]
+fn a_tag_before_a_line_ending_reads_back_with_what_follows_it() {
+    for (source, written) in [
+        ("[b]: n\n    <b>\n    x\n", "[b]: n\n    <b>\nx\n"),
+        ("[b]: n\n    <b>&#xA;x\n", "[b]: n\n\n<b>&#xA;x\n"),
+        ("[b]: n\n\n<b>&#xA;x\n", "[b]: n\n\n<b>&#xA;x\n"),
+        ("# <b>&#xA;x\n", "# <b>&#xA;x\n"),
+        ("<b>\nx\n===\n", "<b>\nx\n===\n"),
+        (
+            "- [x]: /u\n  <x>&#xA;b\n- c\n",
+            "- [x]: /u\n  <x>&#xA;b\n- c\n",
+        ),
+    ] {
+        let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        let mut normalized = document.clone();
+        normalized.normalize();
+        assert_eq!(to_markdown(&normalized).unwrap(), written, "{source:?}");
+        assert!(
+            matches!(
+                round_trip(document, &Default::default(), false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
+    // Loosened, the list shows that it is loose by the blank line after the definition, which
+    // the paragraph needs only where its tag is alone on its first line: before text it is not,
+    // and before a soft break it is, which leaves the list no spelling, as before (#420).
+    for (source, written) in [
+        ("- [x]: /u\n  <x>&#xA;b\n", Ok("- [x]: /u\n\n  <x>&#xA;b\n")),
+        ("- [x]: /u\n  <x>\n  b\n", Err("unwritable-node")),
+    ] {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        let list = document.children(document.root()).next().unwrap();
+        document
+            .set_kind(
+                list,
+                EventKind::Start(Tag::List {
+                    start: None,
+                    tight: false,
+                }),
+            )
+            .unwrap();
+        document.normalize();
+        assert_eq!(
+            to_markdown(&document).map_err(|error| error.rule_id),
+            written.map(str::to_owned),
+            "{source:?}"
+        );
+        if written.is_ok() {
+            assert!(
+                matches!(
+                    round_trip(document, &Default::default(), true),
+                    Outcome::Pass
+                ),
+                "{:?}",
+                source
+            );
         }
     }
 }

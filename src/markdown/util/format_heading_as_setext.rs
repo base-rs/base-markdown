@@ -15,32 +15,25 @@ pub fn format_heading_as_setext<S: AsRef<str>>(
     id: NodeId,
     state: &State,
 ) -> bool {
-    let unwrap = state.options.line_wrapping == LineWrapping::Unwrap;
-    // A setext heading's first line starts a block, where inline HTML of kinds 1–6 starts an
-    // HTML block whatever follows it, so a heading that an ATX heading can write, with a line
-    // ending in its text written as `&#xA;`, is written ATX (#371). A complete tag alone on the
-    // line, of kind 7, is kept inline by the line ending after it written as `&#xA;`
-    // (`separate_html_start`), as in a paragraph, so the heading stays setext, as it reads back.
-    heading_as_setext(document, id, unwrap, false)
-        && !(crate::markdown::state::starts_with_interrupting_html(document, id)
-            && !heading_as_setext(document, id, unwrap, true))
+    heading_as_setext(
+        document,
+        id,
+        state.options.line_wrapping == LineWrapping::Unwrap,
+    )
 }
 
 /// Whether heading `id` must be written as a setext heading, when `unwrap` is whether soft breaks
-/// are written as spaces, under the document's options. Headings are written ATX, but only a setext heading can hold a line
-/// ending, so a heading of rank 1 or 2 with text that holds one is written setext. `encode` is
-/// whether a line ending in text, at any depth, is written in an ATX heading as `&#xA;`,
-/// which reads back as the same text, rather than making the heading setext. Only a heading that
-/// a setext heading cannot be written for without a blank line does that (#168), so that other
-/// headings are written as before. A full reference's or footnote call's label is written as it
-/// is, so one that holds a line ending always makes the heading setext. A shortcut or collapsed
-/// reference is written with a spelling of its text, which an ATX heading writes on one line
-/// (`State::reference`), so its text decides, as any text does.
+/// are written as spaces, under the document's options. Headings are written ATX, but only a
+/// setext heading can hold a line ending, so a heading of rank 1 or 2 that holds a soft or hard
+/// break, or inline HTML with a line ending, is written setext. A line ending in text is written
+/// `&#xA;` in either, so it needs none (#609). A full reference's or footnote call's label is
+/// written as it is, so one that holds a line ending always makes the heading setext. A shortcut
+/// or collapsed reference is written with a spelling of its text, which an ATX heading writes on
+/// one line (`State::reference`), so its text decides, as any text does.
 pub(crate) fn heading_as_setext<S: AsRef<str>>(
     document: &Document<S>,
     id: NodeId,
     unwrap: bool,
-    encode: bool,
 ) -> bool {
     if !matches!(
         document.node(id).unwrap().kind,
@@ -50,7 +43,7 @@ pub(crate) fn heading_as_setext<S: AsRef<str>>(
     }
     let mut nonempty = false;
     let mut setext = false;
-    // Unwrapping writes soft breaks and line endings in text as spaces, so they no longer need a multi-line heading. Inline code holds no line ending ([`EventKind::Code`]), and a code block cannot be written in a heading.
+    // Unwrapping writes soft breaks as spaces, so they no longer need a multi-line heading. Inline code holds no line ending ([`EventKind::Code`]), and a code block cannot be written in a heading.
     // Walk the descendants in document order.
     let mut current = document.node(id).unwrap().first_child();
     while let Some(child) = current {
@@ -78,12 +71,10 @@ pub(crate) fn heading_as_setext<S: AsRef<str>>(
         }
         if let Some(value) = crate::headings::semantic_text::<false>(kind, document.source()) {
             nonempty |= !value.is_empty();
-            let unwrapped = unwrap && matches!(kind, EventKind::Text(_) | EventKind::SoftBreak(_));
             setext = setext
                 || matches!(kind, EventKind::HardBreak)
-                || !unwrapped && matches!(kind, EventKind::SoftBreak(_))
-                || !unwrapped
-                    && !(encode && matches!(kind, EventKind::Text(_)))
+                || !matches!(kind, EventKind::Text(_))
+                    && !(unwrap && matches!(kind, EventKind::SoftBreak(_)))
                     && value.contains('\n');
         }
         if nonempty && setext {
@@ -155,16 +146,20 @@ mod tests {
                 assert!(!eligible(rank, &[EventKind::Text(Text::Literal(text))]));
             }
             assert_eq!(
-                eligible(rank, &[EventKind::Text(Text::Literal("line\nbreak"))]),
+                eligible(rank, &[EventKind::SoftBreak(Text::Literal("\n"))]),
                 rank <= 2,
             );
+            // A line ending in text is written `&#xA;`, which an ATX heading holds (#609).
+            assert!(!eligible(
+                rank,
+                &[EventKind::Text(Text::Literal("line\nbreak"))]
+            ));
         }
     }
 
     #[test]
     fn inline_breaks_require_setext() {
         for kind in [
-            EventKind::Text(Text::Literal("first\nsecond")),
             EventKind::Html {
                 value: Text::Literal("<first\nsecond>"),
                 block: false,

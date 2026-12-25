@@ -4589,11 +4589,13 @@ fn a_block_after_a_list_that_ends_in_a_block_quote_keeps_a_tight_list_tight() {
     assert!(!unchanged_by_normalize(&parsed));
     assert_eq!(reads_back(parsed), "- - > a\n\n  b\n\n- q\n");
     // A heading of one line is written ATX, which is not continued, so nothing is written between
-    // them, and one with a line ending setext after the line of `>`.
+    // them, as is one with a line ending in text, written `&#xA;` (#609), and one with a soft break
+    // setext after the line of `>`.
     for (source, expected) in [
         ("- - > a\n    >\n  b\n  -\n", "- - > a\n  ## b\n"),
+        ("- - > a\n  # x&#10;y\n- q\n", "- - > a\n  # x&#xA;y\n- q\n"),
         (
-            "- - > a\n  # x&#10;y\n- q\n",
+            "- - > a\n    >\n  x\n  y\n  =\n- q\n",
             "- - > a\n    >\n  x\n  y\n  =\n- q\n",
         ),
     ] {
@@ -4892,7 +4894,14 @@ fn tight_list_of(block: Block) -> Block {
 fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_tight_item() {
     use Block::{Heading, Paragraph, Quote, Separator};
     let x = || EventKind::Text(Text::from("x\ny".to_owned()));
-    // A heading with a line ending in its text is written setext elsewhere, and a setext heading after a block it would continue needs a blank line, which would make the list read back loose and the output change on the next write (#184). An ATX heading interrupts a paragraph and ends the containers around it, so the heading is written ATX there, with the line ending written as `&#xA;`, and the list stays tight. Where no blank line is needed, after a line of `>` here, it stays setext.
+    let soft = || {
+        vec![
+            EventKind::Text(Text::from("x".to_owned())),
+            EventKind::SoftBreak(Text::Literal("\n")),
+            EventKind::Text(Text::from("y".to_owned())),
+        ]
+    };
+    // A setext heading after a block it would continue needs a blank line, which would make the list read back loose and the output change on the next write (#184). An ATX heading interrupts a paragraph and ends the containers around it, and holds a line ending in text written as `&#xA;` (#609), so a heading with one is written ATX, and the list stays tight. A heading with a soft break is written setext, which after a line of `>` here needs no blank line.
     for (left, (_, before)) in blocks_before().into_iter().enumerate() {
         let block = || {
             tight_before_q(vec![
@@ -4916,12 +4925,12 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
         Quote(vec![Paragraph(vec![EventKind::Text(Text::from(
             "a".to_owned(),
         ))])]),
-        Heading(vec![x()]),
+        Heading(soft()),
     ]));
     assert_eq!(reads_back(document), "- > a\n  >\n  x\n  y\n  =\n- q\n");
     // So does one after a block quote that ends in a list or footnote definition (#421).
     for (quote, before) in quotes_ending_in_paragraphs() {
-        let document = build_list(&tight_before_q(vec![quote, Separator, Heading(vec![x()])]));
+        let document = build_list(&tight_before_q(vec![quote, Separator, Heading(soft())]));
         assert!(unchanged_by_normalize(&document), "{}", before);
         assert_eq!(
             reads_back(document),
@@ -4941,9 +4950,9 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
     ]));
     assert_eq!(
         reads_back(document),
-        "- a\n\n  x\n  y<a\n  b>\n  ==\n\n- q\n"
+        "- a\n\n  x&#xA;y<a\n  b>\n  ==\n\n- q\n"
     );
-    // A parsed ATX heading holds a line ending only from a character reference, which an ATX heading writes as `&#xA;`, so there it is not made setext, as elsewhere, and the list stays tight. It was written setext after a blank line, which read back loose and was written differently the next time.
+    // A parsed ATX heading holds a line ending only from a character reference, which is written as `&#xA;` (#609), so it is not made setext, and the list stays tight. It was written setext after a blank line, which read back loose and was written differently the next time.
     for (source, expected) in [
         ("- a\n  # x&#10;y\n- q\n", "- a\n  # x&#xA;y\n- q\n"),
         ("- - a\n  # x&#10;y\n- q\n", "- - a\n  # x&#xA;y\n- q\n"),
@@ -4957,18 +4966,18 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
         assert!(tight_of_first_list(&document), "{:?}", source);
         assert_eq!(reads_back(document), expected);
     }
-    // After a block quote, a line of `>` alone ends what the heading would continue, so it is
-    // written setext there, as elsewhere, and the list stays tight, also where the quote ends in
-    // a list (#421).
+    // After a block quote, a line of `>` alone ends what a setext heading would continue, so it is
+    // written there, and the list stays tight, also where the quote ends in a list (#421).
     for (source, expected) in [
         (
-            "- > a\n  # x&#10;y\n- q\n",
+            "- > a\n  >\n  x\n  y\n  =\n- q\n",
             "- > a\n  >\n  x\n  y\n  =\n- q\n",
         ),
         (
-            "- > - a\n  # x&#10;y\n- q\n",
+            "- > - a\n  >\n  x\n  y\n  =\n- q\n",
             "- > - a\n  >\n  x\n  y\n  =\n- q\n",
         ),
+        ("- > a\n  # x&#10;y\n- q\n", "- > a\n  # x&#xA;y\n- q\n"),
     ] {
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         document.normalize();
@@ -4976,7 +4985,7 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
         assert_eq!(reads_back(document), expected);
     }
     let document = Document::parse("# x&#10;y\n", &ParseOptions::default()).unwrap();
-    assert_eq!(reads_back(document), "x\ny\n=\n");
+    assert_eq!(reads_back(document), "# x&#xA;y\n");
 }
 
 #[test]

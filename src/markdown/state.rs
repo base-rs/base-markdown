@@ -13,7 +13,7 @@ use crate::markdown::{
     local::{slot, Local},
     util::{
         format_code_as_indented::format_code_as_indented,
-        format_heading_as_setext::{format_heading_as_setext, heading_as_setext},
+        format_heading_as_setext::format_heading_as_setext,
         format_link_as_auto_link::{
             encodes_before, ends_at_boundary, is_email, underscores, written_link, WrittenLink,
         },
@@ -146,10 +146,6 @@ pub struct State<'a> {
     /// The paragraph, heading or table cell whose phrasing starts at `line_start`, whose first
     /// line starts with a checkbox where it is a task item's paragraph (`block_checkbox`).
     line_block: Option<NodeId>,
-    /// Where the block being written starts, while its phrasing is written, where
-    /// `separate_html_start` judges its first line, whose line ending is written `&#xA;` once the
-    /// block is written if a complete tag is alone on it (`starts_first_line`).
-    pub(super) tag_line: Option<usize>,
     /// Where the last label written as a whole reference ends, and whether it is a footnote
     /// reference, such as `[^1]`, rather than a shortcut reference, such as `[r]`. Followed by
     /// `:`, such a label at the start of a paragraph can read as a definition's.
@@ -606,7 +602,7 @@ impl<'a> State<'a> {
             self.atx_heading = matches!(
                 document.node(child).unwrap().kind,
                 EventKind::Start(Tag::Heading(_))
-            ) && !self.setext_heading(document, parent, before, child);
+            ) && !self.setext_heading(document, child);
             self.rule_after_text = matches!(document.node(child).unwrap().kind, EventKind::Rule)
                 && before.is_some_and(|before| {
                     matches!(
@@ -684,7 +680,7 @@ impl<'a> State<'a> {
                     let lost = !shown
                         && (records_spread || spread)
                         && (self.takes_blank_line(document, child)
-                            || self.continues_definition(document, parent, child, next));
+                            || self.continues_definition(document, child, next));
                     if let Some(looseness) = self.looseness.last_mut() {
                         looseness.0 |= shown;
                         looseness.1 |= lost;
@@ -729,7 +725,7 @@ impl<'a> State<'a> {
                         && match document.node(next).unwrap().kind {
                             EventKind::Start(Tag::Paragraph { .. }) => true,
                             EventKind::Start(Tag::Heading(_)) => {
-                                self.setext_heading(document, parent, Some(child), next)
+                                self.setext_heading(document, next)
                             }
                             _ => false,
                         };
@@ -1067,15 +1063,7 @@ impl<'a> State<'a> {
             self.label_end = None;
         }
         let open_labels = self.open_labels.len();
-        // Where `separate_html_start` is called below, as the line ending after a tag is written
-        // `&#xA;` only there.
-        let tag_line = (block && joined_definition.is_none())
-            .then(|| self.starts_first_line(document, children))
-            .flatten()
-            .map(|_| start);
-        let outer_tag_line = core::mem::replace(&mut self.tag_line, tag_line);
         let written = self.phrasing(document, children, info);
-        self.tag_line = outer_tag_line;
         // The phrasing of a block ends here, and with it what a label it holds left open could
         // take, but for link text, which its block goes on after.
         if !self
@@ -1121,14 +1109,13 @@ impl<'a> State<'a> {
                     if joined_definition.is_some() && self.starts_html_block(start) {
                         // Indented, the line continues the definition's paragraph (#193).
                         self.splice(start..start, "    ");
-                    } else {
-                        self.separate_html_start(document, first, start);
+                    } else if self.starts_html_block(start) {
                         // Read where a block starts, a first line that starts an HTML block
                         // reads back as one, so the block has no spelling here, but on the line
-                        // after a definition (#193, #296).
-                        if self.starts_html_block(start) {
-                            self.no_spelling_of(first);
-                        }
+                        // after a definition (#193, #296). A line ending in text is written
+                        // `&#xA;`, so a tag before one is not alone on its line, but a soft break
+                        // is a line ending (#609).
+                        self.no_spelling_of(first);
                     }
                 }
                 self.escape_delimiter_rows(
@@ -1167,7 +1154,7 @@ impl<'a> State<'a> {
             && (matches!(
                 document.node(node).unwrap().kind,
                 EventKind::Start(Tag::Paragraph { .. })
-            ) || self.setext_heading(document, parent, Some(before), node));
+            ) || self.setext_heading(document, node));
         if joined {
             let EventKind::Definition { title, .. } = &document.node(before).unwrap().kind else {
                 unreachable!("the block follows a definition");
@@ -1198,7 +1185,7 @@ impl<'a> State<'a> {
         let (records, spread, _) = self.joins(document, parent);
         in_list(document, parent)
             && (records || spread)
-            && self.continues_definition(document, parent, before, node)
+            && self.continues_definition(document, before, node)
     }
 
     /// Whether the block written at `output[start..]` starts an HTML block on its first line, as
@@ -1208,9 +1195,7 @@ impl<'a> State<'a> {
     }
 
     /// The first of `children`, the phrasing of a block, where it starts the block's first line: in
-    /// a task item's paragraph, the checkbox is written before it. Both `separate_html_start` and
-    /// the `www.` literals it would keep from starting (`tag_line`) judge the line from it, so that
-    /// the two agree (#531).
+    /// a task item's paragraph, the checkbox is written before it.
     fn starts_first_line<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -1223,35 +1208,6 @@ impl<'a> State<'a> {
                 .parent()
                 .is_some_and(|parent| self.is_task_paragraph(document, parent))
         })
-    }
-
-    /// Write the line ending after inline HTML that starts the block written at `output[start..]`
-    /// as a character reference if the block would otherwise start with an HTML block: a complete
-    /// tag alone on its first line starts one (#146). The indentation written after it, before
-    /// inline HTML that would otherwise interrupt the paragraph, goes with it, as that HTML is
-    /// then on the first line, where it would be text (#349).
-    fn separate_html_start<S: AsRef<str>>(
-        &mut self,
-        document: &Document<S>,
-        first: NodeId,
-        start: usize,
-    ) {
-        let EventKind::Html { value, .. } = &document.node(first).unwrap().kind else {
-            return;
-        };
-        let end = start + value.resolve(document.source()).unwrap().len();
-        if self.output.as_bytes().get(end) == Some(&b'\n')
-            && crate::block_parser::complete_tag_starts_html_block(
-                &self.output.as_bytes()[start..],
-                &self.parse,
-            )
-        {
-            // Text writes no space or tab at the start of a line as it is, so spaces there are
-            // the indentation that the phrasing writes before such HTML.
-            let indented = self.output[end + 1..].starts_with("    <");
-            let line_ending = end..end + 1 + if indented { 4 } else { 0 };
-            self.splice(line_ending, "&#xA;");
-        }
     }
 
     /// Escape the first character of each line of the block written at `output[start..]` that
@@ -1837,7 +1793,7 @@ impl<'a> State<'a> {
                 lead.chars().chain(before.chars()).next_back()
             };
             if previous.is_none_or(|character| {
-                matches!(character, '\n' | '\r' | ';') || dots && character.is_ascii_digit()
+                matches!(character, '\n' | '\r') || dots && character.is_ascii_digit()
             }) {
                 return None;
             }
@@ -2380,8 +2336,7 @@ impl<'a> State<'a> {
     /// The first character of text `next`, written after output that ends with `last`, if
     /// it is a space, tab or `.` that is written as it is, which `after_child` then need not write
     /// it to learn (#304). Text is written with its escapes alone (`text`), and no escape applies
-    /// to a space or tab but before a line ending, after one, written or as `&#xA;`, or at the
-    /// edge of a context, so one before a character other than whitespace, or alone, as `text`
+    /// to a space or tab but before a line ending, after one, or at the edge of a context, so one before a character other than whitespace, or alone, as `text`
     /// is written before nothing but outside a table cell, after output that ends in none of
     /// those, is written as it is, nor to a `.` but after an ASCII digit. Text near the nesting
     /// limit is written to learn it.
@@ -2408,7 +2363,7 @@ impl<'a> State<'a> {
             // Text is written on trial before nothing, where one alone is trimmed only at the
             // end of a table cell.
             ' ' | '\t' => {
-                !matches!(last, '\r' | '\n' | ';')
+                !matches!(last, '\r' | '\n')
                     && characters
                         .next()
                         .map_or(!self.stack.contains(&ConstructName::TableCell), |second| {
@@ -3168,22 +3123,14 @@ impl<'a> State<'a> {
                 self.output.push('\n');
                 Ok(())
             }
-            // In image text, where a line ending in text is written as a reference, a soft break
-            // is written as a line ending (`ImageBreak`). It is in the image's label or in link
-            // text in it, the innermost context.
-            EventKind::SoftBreak(_)
-                if match self.stack.last() {
-                    Some(ConstructName::ImageLabel) => true,
-                    Some(ConstructName::Label) => self.stack.contains(&ConstructName::ImageLabel),
-                    _ => false,
-                } =>
-            {
-                self.enter(ConstructName::ImageBreak);
+            // A soft break is written as a line ending, where a line ending in text is written as
+            // a reference (`Break`), so that each reads back as what it is (#609).
+            EventKind::SoftBreak(_) => {
+                self.enter(ConstructName::Break);
                 let written = self.text("\n", info);
                 self.exit();
                 written
             }
-            EventKind::SoftBreak(_) => self.text("\n", info),
             EventKind::HardBreak => {
                 self.hard_break();
                 Ok(())
@@ -3451,7 +3398,7 @@ impl<'a> State<'a> {
         self.quote_lines = lines;
     }
 
-    /// Whether flow child `right` of `parent` is a paragraph or setext heading whose first line
+    /// Whether flow child `right` is a paragraph or setext heading whose first line
     /// would start an HTML block, after `left`, a definition. It has no other spelling than on the
     /// line after the definition, which leaves the parser's paragraph open to continue with it,
     /// indented so it starts no block (#193), so the join between them is a line ending, even
@@ -3459,7 +3406,6 @@ impl<'a> State<'a> {
     fn continues_definition<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        parent: NodeId,
         left: NodeId,
         right: NodeId,
     ) -> bool {
@@ -3468,9 +3414,7 @@ impl<'a> State<'a> {
             EventKind::Definition { .. }
         ) && match document.node(right).unwrap().kind {
             EventKind::Start(Tag::Paragraph { .. }) => true,
-            EventKind::Start(Tag::Heading(_)) => {
-                self.setext_heading(document, parent, Some(left), right)
-            }
+            EventKind::Start(Tag::Heading(_)) => self.setext_heading(document, right),
             _ => false,
         } && starts_with_block_html(
             document,
@@ -3492,7 +3436,7 @@ impl<'a> State<'a> {
         if unclosed {
             return "\n";
         }
-        if self.continues_definition(document, parent, left, right) {
+        if self.continues_definition(document, left, right) {
             return "\n";
         }
         if in_list(document, parent) {
@@ -3501,7 +3445,7 @@ impl<'a> State<'a> {
             // a list or footnote definition takes it into its span (#157), so `spreads_item`
             // writes the item's other blocks spread too, and `Document::normalize` makes a tight
             // list with such an item loose (#168).
-            let setext = |heading| self.setext_heading(document, parent, Some(left), heading);
+            let setext = |heading| self.setext_heading(document, heading);
             if needs_blank_line(document, left, right, setext) {
                 return "\n\n";
             }
@@ -3555,38 +3499,20 @@ impl<'a> State<'a> {
         if !fits || spread || !in_list(document, parent) || self.takes_blank_line(document, left) {
             return None;
         }
-        let setext = |heading| self.setext_heading(document, parent, Some(left), heading);
+        let setext = |heading| self.setext_heading(document, heading);
         continues_lazily(document, right, setext)
             .then(|| quote_ending(document, left))
             .flatten()
     }
 
-    /// Whether heading `heading`, a flow child of `parent` after flow child `before`, if any, is
-    /// written as a setext heading, as only one with a line ending in its text must be
+    /// Whether heading `heading`, a flow child, is written as a setext heading, as only one with a soft or hard break must be
     /// (`format_heading_as_setext`). In an item of a tight list, a setext heading after a block it
     /// would otherwise continue, as `needs_blank_line` finds, could be written only after a blank
-    /// line, which would make the list loose. An ATX heading interrupts a paragraph and ends the
-    /// containers it would lazily continue, so a heading is written ATX there, with a line ending
-    /// in its text written as `&#xA;`, unless it holds a soft or hard break, which only a setext
-    /// heading can write, and for which `Document::normalize` makes the list loose instead:
-    /// `- a\n  # h&#xA;i\n- q` (#168).
-    fn setext_heading<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        parent: NodeId,
-        before: Option<NodeId>,
-        heading: NodeId,
-    ) -> bool {
+    /// line, which would make the list loose, for which `Document::normalize` makes the list loose
+    /// (#168). A line ending in text is written `&#xA;`, which an ATX heading holds, so it needs
+    /// no setext heading: `- a\n  # h&#xA;i\n- q` (#609).
+    fn setext_heading<S: AsRef<str>>(&self, document: &Document<S>, heading: NodeId) -> bool {
         format_heading_as_setext(document, heading, self)
-            && !(in_tight_list(document, parent)
-                && before
-                    .is_some_and(|before| needs_blank_line(document, before, heading, |_| true))
-                && !heading_as_setext(
-                    document,
-                    heading,
-                    self.options.line_wrapping == LineWrapping::Unwrap,
-                    true,
-                ))
     }
 
     /// Whether code in `parent` after `before` needs a fence whatever the options: as
@@ -3670,7 +3596,6 @@ impl<'a> State<'a> {
             key: Scratch::default(),
             line_start: 0,
             line_block: None,
-            tag_line: None,
             label_end: None,
             definition_colon: None,
             fence_code: false,
@@ -3963,7 +3888,11 @@ impl<'a> State<'a> {
                         id,
                         destination,
                         title.is_some(),
-                        ends_at_boundary(document, previous),
+                        ends_at_boundary(
+                            document,
+                            previous,
+                            self.options.line_wrapping == LineWrapping::Unwrap,
+                        ),
                         self,
                     ) {
                         WrittenLink::Bare(text) => return text.chars().next(),
@@ -4576,24 +4505,12 @@ pub(super) fn in_list<S: AsRef<str>>(document: &Document<S>, parent: NodeId) -> 
     )
 }
 
-/// Whether the first child of `parent` is inline HTML of kinds 1–6, which starts an HTML block at
-/// the start of a line whatever follows it.
-pub(super) fn starts_with_interrupting_html<S: AsRef<str>>(
-    document: &Document<S>,
-    parent: NodeId,
-) -> bool {
-    flow_children(document, parent).next().is_some_and(|first| {
-        matches!(&document.node(first).unwrap().kind, EventKind::Html { value, .. }
-        if crate::block_parser::html_interrupts_paragraph(
-            value.resolve(document.source()).unwrap().as_bytes(),
-        ))
-    })
-}
-
 /// Whether phrasing `children`, of a paragraph or heading, would start an HTML block if written at
 /// the start of a line: the first is inline HTML of kinds 1–6, or a complete tag with nothing
-/// after it on its line but whitespace, which starts one of kind 7. With `unwrap`, a soft break or
-/// a line ending in text is written as a space, which does not end the line.
+/// after it on its line but whitespace, which starts one of kind 7: nothing, or a soft break,
+/// which is written as a line ending. A line ending in text is written `&#xA;`, which keeps the
+/// tag inline (#609). With `unwrap`, a soft break is written as a space, which does not end the
+/// line.
 fn starts_with_block_html<S: AsRef<str>>(
     document: &Document<S>,
     mut children: impl Iterator<Item = NodeId>,
@@ -4616,11 +4533,6 @@ fn starts_with_block_html<S: AsRef<str>>(
             {
                 None => true,
                 Some(EventKind::SoftBreak(_)) => !unwrap,
-                Some(EventKind::Text(text)) => {
-                    // Spaces or tabs before the line ending are encoded, so they
-                    // stay on the tag's line and it is no longer alone there.
-                    !unwrap && text.resolve(source).unwrap().starts_with('\n')
-                }
                 Some(_) => false,
             }
 }

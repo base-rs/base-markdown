@@ -402,6 +402,8 @@ fn deeply_nested_parsed_documents_are_an_error() {
         // Lists nested 8,000 deep.
         format!("{}a\n", "- ".repeat(8_000)),
         format!("{}a\n", "> 1. ".repeat(4_000)),
+        // A soft break makes the heading setext, which stops at the limit as an ATX one does.
+        format!("a\n{images}===\n"),
         images,
     ];
     for source in &sources {
