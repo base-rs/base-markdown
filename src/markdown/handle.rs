@@ -586,8 +586,24 @@ impl State<'_> {
         let one_line = written.contains('\n').then(|| written.replace('\n', " "));
         let mut candidates: Vec<Cow<'_, str>> = Vec::new();
         if unwrap {
-            candidates.push(super::util::label_text::unwrapped_label(&written, false));
-            candidates.push(super::util::label_text::unwrapped_label(&written, true));
+            // The line endings that unwrapping keeps, in inline HTML, stay (#625).
+            let kept = if written.contains('\n') {
+                super::util::label_text::kept_line_endings(
+                    document,
+                    node,
+                    &written,
+                    &self.parse,
+                    cell,
+                )
+            } else {
+                Vec::new()
+            };
+            candidates.push(super::util::label_text::unwrapped_label(
+                &written, false, &kept,
+            ));
+            candidates.push(super::util::label_text::unwrapped_label(
+                &written, true, &kept,
+            ));
             candidates.extend(one_line.as_deref().map(Cow::Borrowed));
             candidates.push(Cow::Borrowed(&written));
         } else {
