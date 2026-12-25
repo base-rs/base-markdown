@@ -508,7 +508,7 @@ fn attention_next_to_whitespace_and_escaped_markers_reads_back() {
         support::fixture::to_markdown(&tree.document()).map_err(|error| error.rule_id),
         Err("unwritable-node")
     );
-    writes_as(&tree, &MarkdownOptions::default(), "\\_*.\n\\~*\\_\n");
+    writes_as(&tree, &MarkdownOptions::default(), "\\_*.&#xA;\\~*\\_\n");
 }
 
 #[test]

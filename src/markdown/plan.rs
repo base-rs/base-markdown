@@ -168,13 +168,17 @@ pub(super) struct Plans {
     /// the entry before it for the same node, plus one. A node is asked at few positions, so
     /// each has a short chain, and all share one allocation.
     entries: Vec<(u16, bool, u32)>,
+    /// By node (`Local`), for each container whose joins were asked about (`blank_between`),
+    /// whether they are blank lines and whether its adjacent definitions are joined by a line
+    /// ending (`State::joins`).
+    joins: Vec<Option<(bool, bool)>>,
 }
 
 impl Plans {
     /// How many slots the plans keep by node (`State::kept_by_node`).
     #[cfg(test)]
     pub(super) fn kept_by_node(&self) -> usize {
-        self.known.len() + self.html.as_ref().map_or(0, Vec::len)
+        self.known.len() + self.html.as_ref().map_or(0, Vec::len) + self.joins.len()
     }
 
     fn get(&self, local: &Local, node: NodeId, key: u16) -> Option<bool> {
@@ -691,15 +695,22 @@ impl State<'_> {
 
     /// Whether `left`, a list or item that ends in an empty item, and the flow sibling after it,
     /// `right`, are joined by a blank line, which ends the empty item, as `container_flow` joins
-    /// them (`flow_join`). The block before `left` counts only where `left` is code, so none is
-    /// given.
+    /// them. How their container joins its blocks is worked out from all of them, so it is worked
+    /// out once for the container, however many of its blocks end in an empty item.
     fn blank_between<S: AsRef<str>>(
-        &self,
+        &mut self,
         document: &Document<S>,
         left: NodeId,
         right: NodeId,
     ) -> bool {
         let parent = document.node(left).unwrap().parent().unwrap();
-        writes_blank_line(self.flow_join(document, parent, left, right))
+        let at = self.local.index(parent);
+        let known = self.plans.joins.get(at).copied().flatten();
+        let (spread, tight_definitions) = known.unwrap_or_else(|| {
+            let (records, spread, tight_definitions) = self.joins(document, parent);
+            (records || spread, tight_definitions)
+        });
+        *slot(&mut self.plans.joins, at) = Some((spread, tight_definitions));
+        writes_blank_line(self.join(document, parent, left, right, spread, tight_definitions))
     }
 }

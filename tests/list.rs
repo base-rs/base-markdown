@@ -1049,21 +1049,21 @@ fn a_block_after_a_nested_list_in_a_block_quote_is_written_after_a_line_of_quote
             label: Some("1".into()),
         })
     };
-    // A heading with a line ending in its text can be written only as a setext heading.
+    // A heading with a soft break can be written only as a setext heading.
     let setext = MarkdownOptions::default();
     // A line of `>` alone after a list or footnote definition that ends a block quote is a blank line in that list's last item or in the definition, but a blank line in a block quote makes no list outside it loose, as in cmark (#421), so it ends the quote's paragraph without one between the quote and the next block of its item, as after a quote that ends in a paragraph.
     for (source, expected) in [
         (
-            "- > - a\n  # h&#10;i\n\n- q\n",
+            "- > - a\n  >\n  h\n  i\n  =\n\n- q\n",
             "- > - a\n  >\n  h\n  i\n  =\n\n- q\n",
         ),
         (
-            "- > [^1]: a\n  # h&#10;i\n\n- q\n",
+            "- > [^1]: a\n  >\n  h\n  i\n  =\n\n- q\n",
             "- > [^1]: a\n  >\n  h\n  i\n  =\n\n- q\n",
         ),
         // A list in a nested block quote does not take the line in.
         (
-            "- > > - a\n  # h&#10;i\n\n- q\n",
+            "- > > - a\n  >\n  h\n  i\n  =\n\n- q\n",
             "- > > - a\n  >\n  h\n  i\n  =\n\n- q\n",
         ),
     ] {

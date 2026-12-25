@@ -405,6 +405,17 @@ fn title_lines_shaped_like_delimiter_rows_are_escaped() {
             );
         }
     }
+    // The last line of a definition that a paragraph follows on the next line is its head, read
+    // without the marker of an item or the label of a footnote before it, whose `|` added a cell,
+    // so `|-|`, which reads back as a delimiter row under `[c]: /u`, was not escaped (#611).
+    let source = "x[^a|b]\n\n[^a|b]: - [c]: /u\n      \\|-|\n";
+    let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+    document.normalize();
+    assert_eq!(support::fixture::to_markdown(&document).unwrap(), source);
+    assert!(matches!(
+        round_trip(document, &MarkdownOptions::default(), false),
+        Outcome::Pass
+    ));
     // Without tables, no line is.
     let source = "[d]: /d \"|\n| - |\n|\"\n\n[d]\n";
     let mut document = Document::parse(source, &ParseOptions::commonmark()).unwrap();

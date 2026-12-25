@@ -489,7 +489,7 @@ fn serializes_ast_variants_and_custom_markdown_options() {
         to_markdown_with_options(&custom, &custom_options).expect("custom options serialize");
     assert_eq!(
         output,
-        "*a\nb*\n--\n\n~~~~rust a ` b\n~~~\ncode\n~~~~\n\n_ _ _ _\n"
+        "## *a&#xA;b* ##\n\n~~~~rust a ` b\n~~~\ncode\n~~~~\n\n_ _ _ _\n"
     );
 
     let nested_heading = Node::Heading(Heading {

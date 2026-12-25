@@ -13,7 +13,7 @@ use crate::markdown::{
     local::{slot, Local},
     util::{
         format_code_as_indented::format_code_as_indented,
-        format_heading_as_setext::{format_heading_as_setext, heading_as_setext},
+        format_heading_as_setext::format_heading_as_setext,
         format_link_as_auto_link::{
             encodes_before, ends_at_boundary, is_email, underscores, written_link, WrittenLink,
         },
@@ -143,10 +143,9 @@ pub struct State<'a> {
     /// Where the phrasing of the paragraph, heading or table cell being written starts. A prefix
     /// added later, such as a list item's indent, puts it at the start of a line.
     pub(super) line_start: usize,
-    /// Where the block being written starts, while its phrasing is written, where
-    /// `separate_html_start` judges its first line, whose line ending is written `&#xA;` once the
-    /// block is written if a complete tag is alone on it (`starts_first_line`).
-    pub(super) tag_line: Option<usize>,
+    /// The paragraph, heading or table cell whose phrasing starts at `line_start`, whose first
+    /// line starts with a checkbox where it is a task item's paragraph (`block_checkbox`).
+    line_block: Option<NodeId>,
     /// Where the last label written as a whole reference ends, and whether it is a footnote
     /// reference, such as `[^1]`, rather than a shortcut reference, such as `[r]`. Followed by
     /// `:`, such a label at the start of a paragraph can read as a definition's.
@@ -200,6 +199,11 @@ pub struct State<'a> {
     /// by where they are in the output, with the spaces to write before their `>` so that the
     /// block's first line starts at a column where it is no indented code, innermost last.
     pub(super) quote_lines: Vec<(usize, usize)>,
+    /// Where the content of each block quote being written starts in the output, innermost
+    /// last. A quote writes its `>` before each line of its content after the content, so a
+    /// line's markers before the innermost quote's start are outside it, past a `>` not yet
+    /// written, and are on no line of its content (`unordered_bullet`).
+    pub(super) quote_starts: Vec<usize>,
     /// What the plan of containers' columns has worked out (`plan.rs`).
     pub(super) plans: super::plan::Plans,
     /// By node (`Local`), the shape of each HTML block asked for (`html_parts`).
@@ -379,7 +383,8 @@ impl<'a> State<'a> {
     /// (`takes_blank_line`) cannot write, or between two blocks of an item. Where no join does,
     /// as for the only item of a loose list, the first item of two blocks or more is written
     /// spread (`spread_to_show_loose`): `1. <pre>\n2. >     a\n   >\n   b`, made loose by an edit,
-    /// is written with a blank line before `b`.
+    /// is written with a blank line before `b`. An item written alone is written without its list,
+    /// so it is not written spread to show the list loose: only its own joins can show it.
     ///
     /// `spread` is what `records_spread` gives for `item`.
     pub(super) fn spreads_item<S: AsRef<str>>(
@@ -402,7 +407,13 @@ impl<'a> State<'a> {
             return false;
         }
         let (shows, joined, _) = self.item_joins(document, item, spread);
-        shows || joined && self.spread_to_show_loose(document, list) == Some(item)
+        // An item written alone (`to_markdown_node`) is written without its list, whose
+        // looseness is the list's to show, so it is spread only where its own joins show it, and
+        // the write reads no other item of its list (`design/linear-time.md`, #594).
+        shows
+            || joined
+                && self.serialization_root != Some(item)
+                && self.spread_to_show_loose(document, list) == Some(item)
     }
 
     /// Whether item `item`, of a loose list, is written with a blank line between two of its
@@ -591,7 +602,7 @@ impl<'a> State<'a> {
             self.atx_heading = matches!(
                 document.node(child).unwrap().kind,
                 EventKind::Start(Tag::Heading(_))
-            ) && !self.setext_heading(document, parent, before, child);
+            ) && !self.setext_heading(document, child);
             self.rule_after_text = matches!(document.node(child).unwrap().kind, EventKind::Rule)
                 && before.is_some_and(|before| {
                     matches!(
@@ -669,7 +680,7 @@ impl<'a> State<'a> {
                     let lost = !shown
                         && (records_spread || spread)
                         && (self.takes_blank_line(document, child)
-                            || self.continues_definition(document, parent, child, next));
+                            || self.continues_definition(document, child, next));
                     if let Some(looseness) = self.looseness.last_mut() {
                         looseness.0 |= shown;
                         looseness.1 |= lost;
@@ -714,7 +725,7 @@ impl<'a> State<'a> {
                         && match document.node(next).unwrap().kind {
                             EventKind::Start(Tag::Paragraph { .. }) => true,
                             EventKind::Start(Tag::Heading(_)) => {
-                                self.setext_heading(document, parent, Some(child), next)
+                                self.setext_heading(document, next)
                             }
                             _ => false,
                         };
@@ -824,6 +835,7 @@ impl<'a> State<'a> {
             EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::TableCell)
         ) {
             self.line_start = start;
+            self.line_block = Some(parent);
         }
         // Phrasing directly in the document is written as a paragraph. Link text is not a block.
         let block = matches!(
@@ -882,12 +894,18 @@ impl<'a> State<'a> {
     /// The nearest of phrasing node `from` and the siblings after it, or before it where `back`,
     /// that writes something. A link written on its own is judged by siblings outside the nodes
     /// written, which `may_write_nothing` does not cover, so each is asked (`writes_nothing`).
+    /// Writing the whole document, the flag covers them: it is found over every node of the
+    /// attached tree (`write`), every sibling of which is one, so where it is off, no sibling
+    /// writes nothing and `from` is the nearest, as for every parsed or normalized tree.
     pub(super) fn nearest_written<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         from: Option<NodeId>,
         back: bool,
     ) -> Option<NodeId> {
+        if !self.may_write_nothing && self.serialization_root == Some(document.root()) {
+            return from;
+        }
         core::iter::successors(from, |&id| {
             if back {
                 document.previous_sibling(id)
@@ -1057,15 +1075,7 @@ impl<'a> State<'a> {
             self.label_end = None;
         }
         let open_labels = self.open_labels.len();
-        // Where `separate_html_start` is called below, as the line ending after a tag is written
-        // `&#xA;` only there.
-        let tag_line = (block && joined_definition.is_none())
-            .then(|| self.starts_first_line(document, children))
-            .flatten()
-            .map(|_| start);
-        let outer_tag_line = core::mem::replace(&mut self.tag_line, tag_line);
         let written = self.phrasing(document, children, info);
-        self.tag_line = outer_tag_line;
         // The phrasing of a block ends here, and with it what a label it holds left open could
         // take, but for link text, which its block goes on after.
         if !self
@@ -1111,27 +1121,21 @@ impl<'a> State<'a> {
                     if joined_definition.is_some() && self.starts_html_block(start) {
                         // Indented, the line continues the definition's paragraph (#193).
                         self.splice(start..start, "    ");
-                    } else {
-                        self.separate_html_start(document, first, start);
+                    } else if self.starts_html_block(start) {
                         // Read where a block starts, a first line that starts an HTML block
                         // reads back as one, so the block has no spelling here, but on the line
-                        // after a definition (#193, #296).
-                        if self.starts_html_block(start) {
-                            self.no_spelling_of(first);
-                        }
+                        // after a definition (#193, #296). A line ending in text is written
+                        // `&#xA;`, so a tag before one is not alone on its line, but a soft break
+                        // is a line ending (#609).
+                        self.no_spelling_of(first);
                     }
                 }
-                // The checkbox of a task item's paragraph is read on its first line (#370).
-                let checkbox = children
-                    .first()
-                    .and_then(|&child| document.node(child).unwrap().parent())
-                    .and_then(|parent| self.task_checkbox(document, parent));
-                let mut lead = String::new();
-                if let Some(checkbox) = checkbox {
-                    lead.push_str(checkbox);
-                    lead.push(' ');
-                }
-                self.escape_delimiter_rows(start, joined_definition.is_some(), &lead);
+                self.escape_delimiter_rows(
+                    document,
+                    start,
+                    joined_definition.map(|(definition, _)| definition),
+                    self.line_block,
+                );
             }
         }
         Ok(())
@@ -1150,8 +1154,7 @@ impl<'a> State<'a> {
         info: &Info,
     ) {
         let parent = document.node(node).unwrap().parent();
-        let task = parent.and_then(|item| super::handle::item_task(document, item));
-        if task.is_some_and(|(first, _)| first == node) {
+        if crate::document::is_task_paragraph(document.nodes(), node) {
             self.task_item = parent.map(|item| (item, Some(node)));
         }
         let Some((parent, before)) = definition_before(document, node) else {
@@ -1162,7 +1165,7 @@ impl<'a> State<'a> {
             && (matches!(
                 document.node(node).unwrap().kind,
                 EventKind::Start(Tag::Paragraph { .. })
-            ) || self.setext_heading(document, parent, Some(before), node));
+            ) || self.setext_heading(document, node));
         if joined {
             let EventKind::Definition { title, .. } = &document.node(before).unwrap().kind else {
                 unreachable!("the block follows a definition");
@@ -1193,7 +1196,7 @@ impl<'a> State<'a> {
         let (records, spread, _) = self.joins(document, parent);
         in_list(document, parent)
             && (records || spread)
-            && self.continues_definition(document, parent, before, node)
+            && self.continues_definition(document, before, node)
     }
 
     /// Whether the block written at `output[start..]` starts an HTML block on its first line, as
@@ -1203,9 +1206,7 @@ impl<'a> State<'a> {
     }
 
     /// The first of `children`, the phrasing of a block, where it starts the block's first line: in
-    /// a task item's paragraph, the checkbox is written before it. Both `separate_html_start` and
-    /// the `www.` literals it would keep from starting (`tag_line`) judge the line from it, so that
-    /// the two agree (#531).
+    /// a task item's paragraph, the checkbox is written before it.
     fn starts_first_line<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -1220,51 +1221,29 @@ impl<'a> State<'a> {
         })
     }
 
-    /// Write the line ending after inline HTML that starts the block written at `output[start..]`
-    /// as a character reference if the block would otherwise start with an HTML block: a complete
-    /// tag alone on its first line starts one (#146). The indentation written after it, before
-    /// inline HTML that would otherwise interrupt the paragraph, goes with it, as that HTML is
-    /// then on the first line, where it would be text (#349).
-    fn separate_html_start<S: AsRef<str>>(
-        &mut self,
-        document: &Document<S>,
-        first: NodeId,
-        start: usize,
-    ) {
-        let EventKind::Html { value, .. } = &document.node(first).unwrap().kind else {
-            return;
-        };
-        let end = start + value.resolve(document.source()).unwrap().len();
-        if self.output.as_bytes().get(end) == Some(&b'\n')
-            && crate::block_parser::complete_tag_starts_html_block(
-                &self.output.as_bytes()[start..],
-                &self.parse,
-            )
-        {
-            // Text writes no space or tab at the start of a line as it is, so spaces there are
-            // the indentation that the phrasing writes before such HTML.
-            let indented = self.output[end + 1..].starts_with("    <");
-            let line_ending = end..end + 1 + if indented { 4 } else { 0 };
-            self.splice(line_ending, "&#xA;");
-        }
-    }
-
     /// Escape the first character of each line of the block written at `output[start..]` that
     /// would read back as a table's delimiter row under the line before it, which can be the
-    /// last line of a definition the block follows across a line ending when `after_definition`.
+    /// last line of the definition written at `definition` that the block follows across a line
+    /// ending. Each line is read as `inline_html` reads one (`block_line`, `starts_table_under`).
     /// Text writes such a line as it is, and it reads back as text where it is a lazy line in
     /// the source, but not where a container prefix is written before it (#146). An escaped
     /// line is the head the next line is judged under. Without `ParseOptions::table`, no line is.
-    /// `lead` is read at the start of the block's first line, before what is written of it at
-    /// `start`, as a task item's checkbox is, which no delimiter row starts with.
-    fn escape_delimiter_rows(&mut self, start: usize, after_definition: bool, lead: &str) {
-        if !self.parse.table || !after_definition && !self.output[start..].contains('\n') {
+    /// The checkbox of `block`, where it is a task item's paragraph, is read at the start of its
+    /// first line, before what is written of it at `start`, which no delimiter row starts with;
+    /// it is looked for only where a line is judged under that line or as it (#370).
+    fn escape_delimiter_rows<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        start: usize,
+        definition: Option<usize>,
+        block: Option<NodeId>,
+    ) {
+        if !self.parse.table || definition.is_none() && !self.output[start..].contains('\n') {
             return;
         }
-        let mut header = after_definition.then(|| {
-            let end = start - 1;
-            self.output[..end].rfind('\n').map_or(0, |index| index + 1)..end
-        });
+        let mut checkbox = None;
+        let mut checkbox = || *checkbox.get_or_insert_with(|| self.block_checkbox(document, block));
+        let mut header = definition.map(|definition| self.block_line(definition, start - 1));
         let mut header_escaped = false;
         let mut escapes = Vec::new();
         let mut at = start;
@@ -1274,22 +1253,19 @@ impl<'a> State<'a> {
                 .map_or(self.output.len(), |index| at + index);
             let line = &self.output[at..end];
             let first = at == start;
-            header_escaped = !(first && !lead.is_empty())
-                && header.clone().is_some_and(|range| {
-                    let header = &self.output[range.clone()];
-                    let lead = if range.start == start { lead } else { "" };
-                    if header_escaped || !lead.is_empty() {
-                        let mut written = String::with_capacity(lead.len() + header.len() + 1);
-                        if header_escaped {
-                            written.push('\\');
-                        }
-                        written.push_str(lead);
-                        written.push_str(header);
-                        crate::block_parser::starts_table(&written, line)
+            header_escaped = header.clone().is_some_and(|range| {
+                if first {
+                    self.starts_table_under(range, None, header_escaped, line)
+                        && checkbox().is_none()
+                } else {
+                    let lead = if range.start == start {
+                        checkbox()
                     } else {
-                        crate::block_parser::starts_table(header, line)
-                    }
-                });
+                        None
+                    };
+                    self.starts_table_under(range, lead, header_escaped, line)
+                }
+            });
             if header_escaped {
                 escapes.push(at);
             }
@@ -1828,7 +1804,7 @@ impl<'a> State<'a> {
                 lead.chars().chain(before.chars()).next_back()
             };
             if previous.is_none_or(|character| {
-                matches!(character, '\n' | '\r' | ';') || dots && character.is_ascii_digit()
+                matches!(character, '\n' | '\r') || dots && character.is_ascii_digit()
             }) {
                 return None;
             }
@@ -2077,21 +2053,84 @@ impl<'a> State<'a> {
         self.encode_end(start, last);
     }
 
+    /// The checkbox that the first line of `block` starts with, where it is the paragraph of the
+    /// task item being written, which a table's head read from that line starts with too. It is
+    /// looked for only where a line is judged under that line or as it, which is rare, rather
+    /// than for each block written.
+    fn block_checkbox<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        block: Option<NodeId>,
+    ) -> Option<&'static str> {
+        block.and_then(|block| self.task_checkbox(document, block))
+    }
+
+    /// The line ending at `end` of the block written from `block`, as the parser reads it: from
+    /// the later of its start in the output and `block`, as what is before a block on its first
+    /// line is a container's marker or a footnote's label, which the parser reads it without, so
+    /// that a `|` there adds no cell to a table's head read from it (#611). A quote's `>` is not
+    /// written yet, as it is written after the quote's content.
+    fn block_line(&self, block: usize, end: usize) -> Range<usize> {
+        let block = block.min(end);
+        let line = self.output[block..end]
+            .rfind('\n')
+            .map_or(block, |index| block + index + 1);
+        line..end
+    }
+
+    /// Whether `line` would read back as a table's delimiter row under the line `header` of the
+    /// output (`block_line`), read after `checkbox` and a space where it is a task item's
+    /// paragraph's first line, and after a backslash where `escaped`, the escape that
+    /// `escape_delimiter_rows` writes before it.
+    fn starts_table_under(
+        &self,
+        header: Range<usize>,
+        checkbox: Option<&str>,
+        escaped: bool,
+        line: &str,
+    ) -> bool {
+        let header = &self.output[header];
+        if escaped || checkbox.is_some() {
+            let checkbox = checkbox.unwrap_or_default();
+            let mut written = String::with_capacity(checkbox.len() + header.len() + 2);
+            if escaped {
+                written.push('\\');
+            }
+            if !checkbox.is_empty() {
+                written.push_str(checkbox);
+                written.push(' ');
+            }
+            written.push_str(header);
+            crate::block_parser::starts_table(&written, line)
+        } else {
+            crate::block_parser::starts_table(header, line)
+        }
+    }
+
     /// Write inline HTML, indenting each line after a line ending in it that would otherwise start
     /// a block, such as `</div>` or `# h` in a tag's attribute, or make a table's delimiter row
     /// after the line before it, so that it continues the paragraph: the parser strips the
     /// indentation of a paragraph's continuation lines, and indented code cannot interrupt a
     /// paragraph. The escape `escape_delimiter_rows` writes before other rows would be content
-    /// here.
-    fn inline_html(&mut self, value: &str) {
+    /// here, so a line is judged as it judges one, from the line before it in the block
+    /// (`block_line`) and, on its first line, after the checkbox of a task item's paragraph,
+    /// which is looked for only there (`block_checkbox`); that line holds the HTML's `<`, so it
+    /// is no delimiter row, which that escape would be written before.
+    fn inline_html<S: AsRef<str>>(&mut self, document: &Document<S>, value: &str) {
         let mut lines = value.split('\n');
         self.output.push_str(lines.next().unwrap_or_default());
         let mut at = 0;
         for line in lines {
             at += value[at..].find('\n').unwrap() + 1;
-            let header = self.output.rfind('\n').map_or(0, |index| index + 1);
-            let row =
-                self.parse.table && crate::block_parser::starts_table(&self.output[header..], line);
+            let row = self.parse.table && {
+                let header = self.block_line(self.line_start, self.output.len());
+                let checkbox = if header.start == self.line_start {
+                    self.block_checkbox(document, self.line_block)
+                } else {
+                    None
+                };
+                self.starts_table_under(header, checkbox, false, line)
+            };
             self.output.push('\n');
             if row
                 || crate::block_parser::continuation_starts_block(
@@ -2308,8 +2347,7 @@ impl<'a> State<'a> {
     /// The first character of text `next`, written after output that ends with `last`, if
     /// it is a space, tab or `.` that is written as it is, which `after_child` then need not write
     /// it to learn (#304). Text is written with its escapes alone (`text`), and no escape applies
-    /// to a space or tab but before a line ending, after one, written or as `&#xA;`, or at the
-    /// edge of a context, so one before a character other than whitespace, or alone, as `text`
+    /// to a space or tab but before a line ending, after one, or at the edge of a context, so one before a character other than whitespace, or alone, as `text`
     /// is written before nothing but outside a table cell, after output that ends in none of
     /// those, is written as it is, nor to a `.` but after an ASCII digit. Text near the nesting
     /// limit is written to learn it.
@@ -2336,7 +2374,7 @@ impl<'a> State<'a> {
             // Text is written on trial before nothing, where one alone is trimmed only at the
             // end of a table cell.
             ' ' | '\t' => {
-                !matches!(last, '\r' | '\n' | ';')
+                !matches!(last, '\r' | '\n')
                     && characters
                         .next()
                         .map_or(!self.stack.contains(&ConstructName::TableCell), |second| {
@@ -2841,7 +2879,9 @@ impl<'a> State<'a> {
     /// `start` and ends with `finish`. The lines of block quotes (`quote_lines`), which start HTML
     /// blocks, and the definition a paragraph follows (`joined_definition`) are before every
     /// edit made while they are recorded, and `indent_lines`, which moves output before them,
-    /// moves the lines itself.
+    /// moves the lines itself. `rewrite` leaves the starts of the quotes being written
+    /// (`quote_starts`) where they are, as each of its callers rewrites the output from a place in
+    /// the block being written, which is after the start of every quote that holds it.
     fn move_offsets(
         &mut self,
         from: usize,
@@ -2868,6 +2908,11 @@ impl<'a> State<'a> {
         }
         if let Some((end, _)) = &mut self.label_end {
             *end = finish(*end);
+        }
+        // What is written at a quote's start is its content, so an insertion there leaves it.
+        let first = self.quote_starts.partition_point(|&offset| offset < from);
+        for offset in &mut self.quote_starts[first..] {
+            *offset = finish(*offset);
         }
         if let Some(colon) = &mut self.definition_colon {
             *colon = start(*colon);
@@ -3097,22 +3142,14 @@ impl<'a> State<'a> {
                 }
                 Ok(())
             }
-            // In image text, where a line ending in text is written as a reference, a soft break
-            // is written as a line ending (`ImageBreak`). It is in the image's label or in link
-            // text in it, the innermost context.
-            EventKind::SoftBreak(_)
-                if match self.stack.last() {
-                    Some(ConstructName::ImageLabel) => true,
-                    Some(ConstructName::Label) => self.stack.contains(&ConstructName::ImageLabel),
-                    _ => false,
-                } =>
-            {
-                self.enter(ConstructName::ImageBreak);
+            // A soft break is written as a line ending, where a line ending in text is written as
+            // a reference (`Break`), so that each reads back as what it is (#609).
+            EventKind::SoftBreak(_) => {
+                self.enter(ConstructName::Break);
                 let written = self.text("\n", info);
                 self.exit();
                 written
             }
-            EventKind::SoftBreak(_) => self.text("\n", info),
             EventKind::HardBreak => {
                 self.hard_break();
                 Ok(())
@@ -3152,7 +3189,7 @@ impl<'a> State<'a> {
                 Ok(())
             }
             EventKind::Html { value, .. } => {
-                self.inline_html(value.resolve(source).unwrap());
+                self.inline_html(document, value.resolve(source).unwrap());
                 Ok(())
             }
             EventKind::Definition {
@@ -3169,7 +3206,7 @@ impl<'a> State<'a> {
                 // A line of its title that would read back as a delimiter row under the line
                 // before it would make the definition a table, so it is escaped, as in a
                 // paragraph (#264). Its first line, which starts with `[`, is no delimiter row.
-                self.escape_delimiter_rows(start, false, "");
+                self.escape_delimiter_rows(document, start, None, None);
                 Ok(())
             }
             EventKind::FootnoteReference { identifier, label } => {
@@ -3380,7 +3417,7 @@ impl<'a> State<'a> {
         self.quote_lines = lines;
     }
 
-    /// Whether flow child `right` of `parent` is a paragraph or setext heading whose first line
+    /// Whether flow child `right` is a paragraph or setext heading whose first line
     /// would start an HTML block, after `left`, a definition. It has no other spelling than on the
     /// line after the definition, which leaves the parser's paragraph open to continue with it,
     /// indented so it starts no block (#193), so the join between them is a line ending, even
@@ -3388,7 +3425,6 @@ impl<'a> State<'a> {
     fn continues_definition<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        parent: NodeId,
         left: NodeId,
         right: NodeId,
     ) -> bool {
@@ -3397,9 +3433,7 @@ impl<'a> State<'a> {
             EventKind::Definition { .. }
         ) && match document.node(right).unwrap().kind {
             EventKind::Start(Tag::Paragraph { .. }) => true,
-            EventKind::Start(Tag::Heading(_)) => {
-                self.setext_heading(document, parent, Some(left), right)
-            }
+            EventKind::Start(Tag::Heading(_)) => self.setext_heading(document, right),
             _ => false,
         } && starts_with_block_html(
             document,
@@ -3421,7 +3455,7 @@ impl<'a> State<'a> {
         if unclosed {
             return "\n";
         }
-        if self.continues_definition(document, parent, left, right) {
+        if self.continues_definition(document, left, right) {
             return "\n";
         }
         if in_list(document, parent) {
@@ -3430,7 +3464,7 @@ impl<'a> State<'a> {
             // a list or footnote definition takes it into its span (#157), so `spreads_item`
             // writes the item's other blocks spread too, and `Document::normalize` makes a tight
             // list with such an item loose (#168).
-            let setext = |heading| self.setext_heading(document, parent, Some(left), heading);
+            let setext = |heading| self.setext_heading(document, heading);
             if needs_blank_line(document, left, right, setext) {
                 return "\n\n";
             }
@@ -3484,38 +3518,20 @@ impl<'a> State<'a> {
         if !fits || spread || !in_list(document, parent) || self.takes_blank_line(document, left) {
             return None;
         }
-        let setext = |heading| self.setext_heading(document, parent, Some(left), heading);
+        let setext = |heading| self.setext_heading(document, heading);
         continues_lazily(document, right, setext)
             .then(|| quote_ending(document, left))
             .flatten()
     }
 
-    /// Whether heading `heading`, a flow child of `parent` after flow child `before`, if any, is
-    /// written as a setext heading, as only one with a line ending in its text must be
+    /// Whether heading `heading`, a flow child, is written as a setext heading, as only one with a soft or hard break must be
     /// (`format_heading_as_setext`). In an item of a tight list, a setext heading after a block it
     /// would otherwise continue, as `needs_blank_line` finds, could be written only after a blank
-    /// line, which would make the list loose. An ATX heading interrupts a paragraph and ends the
-    /// containers it would lazily continue, so a heading is written ATX there, with a line ending
-    /// in its text written as `&#xA;`, unless it holds a soft or hard break, which only a setext
-    /// heading can write, and for which `Document::normalize` makes the list loose instead:
-    /// `- a\n  # h&#xA;i\n- q` (#168).
-    fn setext_heading<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        parent: NodeId,
-        before: Option<NodeId>,
-        heading: NodeId,
-    ) -> bool {
+    /// line, which would make the list loose, for which `Document::normalize` makes the list loose
+    /// (#168). A line ending in text is written `&#xA;`, which an ATX heading holds, so it needs
+    /// no setext heading: `- a\n  # h&#xA;i\n- q` (#609).
+    fn setext_heading<S: AsRef<str>>(&self, document: &Document<S>, heading: NodeId) -> bool {
         format_heading_as_setext(document, heading, self)
-            && !(in_tight_list(document, parent)
-                && before
-                    .is_some_and(|before| needs_blank_line(document, before, heading, |_| true))
-                && !heading_as_setext(
-                    document,
-                    heading,
-                    self.options.line_wrapping == LineWrapping::Unwrap,
-                    true,
-                ))
     }
 
     /// Whether code in `parent` after `before` needs a fence whatever the options: as
@@ -3598,7 +3614,7 @@ impl<'a> State<'a> {
             tree: None,
             key: Scratch::default(),
             line_start: 0,
-            tag_line: None,
+            line_block: None,
             label_end: None,
             definition_colon: None,
             fence_code: false,
@@ -3614,6 +3630,7 @@ impl<'a> State<'a> {
             frames: Vec::new(),
             last_item: None,
             quote_lines: Vec::new(),
+            quote_starts: Vec::new(),
             plans: super::plan::Plans::default(),
             shapes: core::cell::RefCell::new(Vec::new()),
             loose_spreads: core::cell::RefCell::new(Vec::new()),
@@ -3890,7 +3907,11 @@ impl<'a> State<'a> {
                         id,
                         destination,
                         title.is_some(),
-                        ends_at_boundary(document, previous),
+                        ends_at_boundary(
+                            document,
+                            previous,
+                            self.options.line_wrapping == LineWrapping::Unwrap,
+                        ),
                         self,
                     ) {
                         WrittenLink::Bare(text) => return text.chars().next(),
@@ -4503,24 +4524,12 @@ pub(super) fn in_list<S: AsRef<str>>(document: &Document<S>, parent: NodeId) -> 
     )
 }
 
-/// Whether the first child of `parent` is inline HTML of kinds 1–6, which starts an HTML block at
-/// the start of a line whatever follows it.
-pub(super) fn starts_with_interrupting_html<S: AsRef<str>>(
-    document: &Document<S>,
-    parent: NodeId,
-) -> bool {
-    flow_children(document, parent).next().is_some_and(|first| {
-        matches!(&document.node(first).unwrap().kind, EventKind::Html { value, .. }
-        if crate::block_parser::html_interrupts_paragraph(
-            value.resolve(document.source()).unwrap().as_bytes(),
-        ))
-    })
-}
-
 /// Whether phrasing `children`, of a paragraph or heading, would start an HTML block if written at
 /// the start of a line: the first is inline HTML of kinds 1–6, or a complete tag with nothing
-/// after it on its line but whitespace, which starts one of kind 7. With `unwrap`, a soft break or
-/// a line ending in text is written as a space, which does not end the line.
+/// after it on its line but whitespace, which starts one of kind 7: nothing, or a soft break,
+/// which is written as a line ending. A line ending in text is written `&#xA;`, which keeps the
+/// tag inline (#609). With `unwrap`, a soft break is written as a space, which does not end the
+/// line.
 fn starts_with_block_html<S: AsRef<str>>(
     document: &Document<S>,
     mut children: impl Iterator<Item = NodeId>,
@@ -4543,11 +4552,6 @@ fn starts_with_block_html<S: AsRef<str>>(
             {
                 None => true,
                 Some(EventKind::SoftBreak(_)) => !unwrap,
-                Some(EventKind::Text(text)) => {
-                    // Spaces or tabs before the line ending are encoded, so they
-                    // stay on the tag's line and it is no longer alone there.
-                    !unwrap && text.resolve(source).unwrap().starts_with('\n')
-                }
                 Some(_) => false,
             }
 }
@@ -4856,20 +4860,25 @@ fn continues_lazily<S: AsRef<str>>(
         }
 }
 
-/// The parent of `node` and the definition that is the flow sibling before it, if it has one.
+/// The parent of `node` and the definition before it, if it has one: the previous sibling, past
+/// at most one separator, as `Document::normalize` leaves at most one between two blocks. So an
+/// edit's check of a block in its place takes no time in the siblings before it (#605); in a tree
+/// that is not normalized, a definition before a longer run of separators counts as none.
 fn definition_before<S: AsRef<str>>(
     document: &Document<S>,
     node: NodeId,
 ) -> Option<(NodeId, NodeId)> {
     let kind = |id: NodeId| &document.node(id).unwrap().kind;
-    document.node(node).unwrap().parent().and_then(|parent| {
-        core::iter::successors(document.previous_sibling(node), |&at| {
-            document.previous_sibling(at)
+    // A detached block, which an edit can be given, has no siblings.
+    let parent = document.node(node).unwrap().parent()?;
+    document
+        .previous_sibling(node)
+        .and_then(|before| match kind(before) {
+            EventKind::Separator { .. } => document.previous_sibling(before),
+            _ => Some(before),
         })
-        .find(|&at| !matches!(kind(at), EventKind::Separator { .. }))
-        .filter(|&at| matches!(kind(at), EventKind::Definition { .. }))
+        .filter(|&before| matches!(kind(before), EventKind::Definition { .. }))
         .map(|before| (parent, before))
-    })
 }
 
 pub(super) fn flow_children<S: AsRef<str>>(

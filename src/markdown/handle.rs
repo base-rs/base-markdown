@@ -61,7 +61,9 @@ impl State<'_> {
             }
         };
         self.frames.push(plan.frame(position));
+        self.quote_starts.push(self.output.len());
         let result = self.container_flow(document, node);
+        self.quote_starts.pop();
         self.frames.pop();
         // The lines, by their index in the quote, that start with spaces before `>`.
         let mut spaces = Vec::new();
@@ -319,19 +321,6 @@ impl State<'_> {
         };
         self.write_safe(&value, info, None);
         Ok(())
-    }
-
-    /// Whether a `www.` literal can start after the output. It cannot after the line ending of a
-    /// complete tag alone on a block's first line, which is written `&#xA;` once the block is
-    /// written (`separate_html_start`), though scheme and email literals still can (#531). The
-    /// line before is found from its end, so each line is looked at once.
-    pub(super) fn www_starts(&self) -> bool {
-        let Some(first_line) = self.tag_line.map(|start| &self.output.as_bytes()[start..]) else {
-            return true;
-        };
-        first_line.last() != Some(&b'\n')
-            || memchr::memrchr(b'\n', &first_line[..first_line.len() - 1]).is_some()
-            || !crate::block_parser::complete_tag_starts_html_block(first_line, &self.parse)
     }
 
     /// Whether the output ends at a boundary that a bare link may be written after.
@@ -1007,18 +996,6 @@ impl State<'_> {
         } else {
             self.options.check_bullet_other()?
         };
-        let first_empty = flow_children(document, node)
-            .next()
-            .is_some_and(|item| flow_children(document, item).next().is_none());
-        let (has_rule, mut lines) = self.marker_lines(document, node);
-        // A first item that starts with a blank line leaves its marker last on the line, which
-        // the markers before it there could make a thematic break.
-        if let Some(item) = flow_children(document, node).next() {
-            let position = self.position;
-            if !ordered && self.item_plan(document, item, position, 1).0.blank {
-                lines.push((true, "", false));
-            }
-        }
         let mut fenced = false;
         if ordered {
             if self.bullet_last_used == Some(bullet) {
@@ -1029,61 +1006,13 @@ impl State<'_> {
             // The lists that directly follow this one each need a bullet other than the one
             // before, so a bullet is ruled out too where it leaves the next no bullet (#257).
             let next = self.next_bullets(document, node, rule);
-            // The markers of the items this list starts, which are written but not yet followed
-            // by their spaces, are on the line of the first item's marker too.
-            let line = &self.output[self.output.rfind('\n').map_or(0, |index| index + 1)..];
-            let depth = self.stack.len();
-            let positions = self.index_stack.len();
-            // An empty first item in an empty first item would read as a thematic break.
-            let nested_empty = matches!(bullet, '*' | '-')
-                && depth >= 4
-                && positions >= 3
-                && first_empty
-                && self.stack[depth - 1] == ConstructName::List
-                && self.stack[depth - 2] == ConstructName::ListItem
-                && self.stack[depth - 3] == ConstructName::List
-                && self.stack[depth - 4] == ConstructName::ListItem
-                && self.index_stack[positions - 1] == 0
-                && self.index_stack[positions - 2] == 0
-                && self.index_stack[positions - 3] == 0;
-            let preferred = bullet;
-            // The preferred bullet is ruled out where it would join the list before, or start a
-            // thematic break of empty items or of a rule as the item's first child.
-            let different = self.bullet_last_used == Some(preferred)
-                || nested_empty
-                || rule == preferred && has_rule;
-            // Each bullet is ruled out where it would join the list before or make a line a
-            // thematic break; the preferred one is tried first, then the one that alternates
-            // with it, then the third.
-            let excluded = |marker: char, code: bool| {
-                breaks(marker, line, &lines, code)
-                    || if marker == preferred {
-                        different
-                    } else {
-                        self.bullet_last_used == Some(marker) || rule == marker && has_rule
-                    }
-            };
-            let third = ['-', '*', '+']
-                .iter()
-                .copied()
-                .find(|&marker| marker != preferred && marker != bullet_other)
-                .unwrap_or(bullet_other);
-            let order = [preferred, bullet_other, third];
-            let choose = |code: bool| {
-                order.iter().copied().find(|&marker| {
-                    !excluded(marker, code) && next.is_none_or(|next| next & !bit(marker) != 0)
-                })
-            };
-            // Where every bullet is ruled out with the code indented, fence the code.
-            let chosen = choose(true).or_else(|| {
-                let chosen = choose(false);
-                fenced = chosen.is_some();
-                chosen
-            });
-            bullet = chosen.unwrap_or_else(|| {
-                self.no_spelling_of(node);
-                preferred
-            });
+            (bullet, fenced) = self.unordered_bullet(
+                document,
+                node,
+                || flow_children(document, node),
+                [bullet, bullet_other, rule],
+                next,
+            );
         }
         if fenced {
             self.fenced_lists.push(node);
@@ -1114,18 +1043,91 @@ impl State<'_> {
         Ok(())
     }
 
-    /// Whether list `list` has an item that starts with a thematic break, and the first lines
-    /// of its items that a bullet before them could make a thematic break: a line of code
-    /// written indented, with whether it is in the first item.
+    /// The bullet that `node` is written with, an unordered list whose items are `items`, or an
+    /// item written alone, which is `items` alone, and whether the code that starts its items is
+    /// fenced, by one rule for both, so that no bullet makes an item's first line something else
+    /// (#608). A bullet is ruled out where it would join the list written before, where it is
+    /// the rule's character and an item starts with a rule, as `* ***`, where it would make a line
+    /// of an item's code written indented a thematic break, as `*     **`, or the line it shares,
+    /// with the markers before it there, as `- - -` of empty first items, or where it leaves the
+    /// list after none of `next`, the bullets that one can take (`next_bullets`); the preferred
+    /// one is tried first, then the one that alternates with it, then the third, with the code
+    /// indented, and then fenced. An item written alone follows no list and comes before none, as
+    /// neither is written, and shares its line with no marker. `preferred`, `bullet_other` and
+    /// `rule` are the options' bullets and rule's character, which the caller has checked.
+    fn unordered_bullet<S: AsRef<str>, I: Iterator<Item = NodeId>>(
+        &mut self,
+        document: &Document<S>,
+        node: NodeId,
+        items: impl Fn() -> I,
+        [preferred, bullet_other, rule]: [char; 3],
+        next: Option<u8>,
+    ) -> (char, bool) {
+        let (has_rule, mut lines) = self.marker_lines(document, items());
+        // A first item that is empty or starts with a blank line leaves its marker last on the
+        // line, which the markers before it there could make a thematic break with whichever
+        // bullet they are, as `- - -` of empty first items, the outer lists having taken `-` in
+        // `* a\n+ * -\n  * ---\n` under `bullet: '*'` and `rule: '*'`.
+        if let Some(item) = items().next() {
+            let position = self.position;
+            if flow_children(document, item).next().is_none()
+                || self.item_plan(document, item, position, 1).0.blank
+            {
+                lines.push((true, "", false));
+            }
+        }
+        // The markers of the items this list starts, which are written but not yet followed
+        // by their spaces, are on the line of the first item's marker too, from the innermost
+        // quote's start where it starts on the line: a marker before it is outside the quote,
+        // before its `>`, which is written after its content, and joins no thematic break in it.
+        let from = self.output.rfind('\n').map_or(0, |index| index + 1);
+        let from = from.max(self.quote_starts.last().copied().unwrap_or(0));
+        let line = &self.output[from..];
+        // Each bullet is ruled out where it would join the list before, make a line a thematic
+        // break, or be the rule's character before an item that starts with a rule; the
+        // preferred one is tried first, then the one that alternates with it, then the third.
+        let excluded = |marker: char, code: bool| {
+            breaks(marker, line, &lines, code)
+                || self.bullet_last_used == Some(marker)
+                || rule == marker && has_rule
+        };
+        let third = ['-', '*', '+']
+            .iter()
+            .copied()
+            .find(|&marker| marker != preferred && marker != bullet_other)
+            .unwrap_or(bullet_other);
+        let order = [preferred, bullet_other, third];
+        let choose = |code: bool| {
+            order.iter().copied().find(|&marker| {
+                !excluded(marker, code) && next.is_none_or(|next| next & !bit(marker) != 0)
+            })
+        };
+        // Where every bullet is ruled out with the code indented, fence the code.
+        let mut fenced = false;
+        let chosen = choose(true).or_else(|| {
+            let chosen = choose(false);
+            fenced = chosen.is_some();
+            chosen
+        });
+        let bullet = chosen.unwrap_or_else(|| {
+            self.no_spelling_of(node);
+            preferred
+        });
+        (bullet, fenced)
+    }
+
+    /// Whether the items `items` of a list have one that starts with a thematic break, and the
+    /// first lines of the items that a bullet before them could make a thematic break: a line of
+    /// code written indented, with whether it is in the first item.
     fn marker_lines<'d, S: AsRef<str>>(
         &self,
         document: &'d Document<S>,
-        list: NodeId,
+        items: impl Iterator<Item = NodeId>,
     ) -> (bool, Vec<(bool, &'d str, bool)>) {
         let mut has_rule = false;
         let mut lines = Vec::new();
         // The content model holds only items in a list.
-        for (index, child) in flow_children(document, list).enumerate() {
+        for (index, child) in items.enumerate() {
             let Some(first) = flow_children(document, child).next() else {
                 continue;
             };
@@ -1147,13 +1149,18 @@ impl State<'_> {
     /// The bullets that the unordered list after `list`, directly, can be written with, such
     /// that each list after it has one too, as a set of [`bit`]s, or `None` without one. The sets
     /// of a run of lists are worked out at its first list, last to first, and kept for the
-    /// others, so each list is looked at once.
+    /// others, so each list is looked at once. A list written alone (`to_markdown_node`) has none:
+    /// the lists after it are not written, so none can join it, as none before it can, and a
+    /// write reads nothing outside what it writes (`design/linear-time.md`, #594).
     fn next_bullets<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
         list: NodeId,
         rule: char,
     ) -> Option<u8> {
+        if self.serialization_root == Some(list) {
+            return None;
+        }
         let unordered = |id: NodeId| {
             matches!(
                 document.node(id).unwrap().kind,
@@ -1182,7 +1189,7 @@ impl State<'_> {
             }
             let mut after = None;
             for &id in run.iter().rev() {
-                let (has_rule, lines) = self.marker_lines(document, id);
+                let (has_rule, lines) = self.marker_lines(document, flow_children(document, id));
                 let bullets = |code: bool| {
                     ['-', '*', '+']
                         .iter()
@@ -1215,6 +1222,31 @@ impl State<'_> {
         let mut bullet = self.bullet_current.unwrap_or(self.options.check_bullet()?);
         let prefix_start = self.output.len();
         let parent = document.node(node).unwrap().parent();
+        let ordered = parent.is_some_and(|parent| {
+            matches!(
+                document.node(parent).unwrap().kind,
+                EventKind::Start(Tag::List { start: Some(_), .. })
+            )
+        });
+        // An item written alone, which no list writes, takes its bullet by the rule a list's
+        // items take theirs by, from its own first line (#608). It never fences its code: `+`
+        // makes no line a thematic break and is no rule's character, and no list written before
+        // or after it rules a bullet out, so `+` is left with the code indented.
+        if self.bullet_current.is_none() && !ordered {
+            // Its options are checked as its list's would be.
+            let markers = [
+                bullet,
+                self.options.check_bullet_other()?,
+                self.options.check_rule()?,
+            ];
+            let fenced;
+            (bullet, fenced) =
+                self.unordered_bullet(document, node, || core::iter::once(node), markers, None);
+            debug_assert!(
+                !fenced,
+                "an item written alone has a bullet with its code indented"
+            );
+        }
         let mut number = None;
         if let Some(parent) = parent {
             if let EventKind::Start(Tag::List {

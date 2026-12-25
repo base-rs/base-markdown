@@ -125,7 +125,7 @@ fn inline_code_info() {
         (&[], "a&#x20;www.a:`c`", "a www.a:`c`\n"),
         (&[], "&#x28;www.a:`c`", "(www.a:`c`\n"),
         (&[], "a&#x2A;www.a:`c`", "a\\*www.a:`c`\n"),
-        (&[], "a&#xA;www.a:`c`", "a\nwww.a:`c`\n"),
+        (&[], "a&#xA;www.a:`c`", "a&#xA;www.a:`c`\n"),
         (&[], "x~)\\.[www.a.b:`c~d`", "x\\~).\\[www.a.b:`c~d`\n"),
     ]);
 }
@@ -631,6 +631,97 @@ fn bullets_all_ruled_out() {
     ));
 }
 
+/// An empty first item leaves its marker last on the line of the markers before it, which no
+/// bullet may make a thematic break with them, whichever bullets the lists around it took: here
+/// the outer list's other bullet, to differ from the list before it, and the inner list's,
+/// because its preferred bullet is the rule's character and an item holds a rule. That other
+/// bullet was written, as `- - -`, which read back as a thematic break. In a block quote, only
+/// the markers after its `>` are on the line with it.
+#[test]
+fn bullets_of_empty_items_after_the_other_bullet() {
+    let star = MarkdownOptions {
+        bullet: '*',
+        bullet_other: '-',
+        rule: '*',
+        ..MarkdownOptions::default()
+    };
+    let dash = MarkdownOptions {
+        bullet: '-',
+        bullet_other: '*',
+        rule: '-',
+        ..MarkdownOptions::default()
+    };
+    for (source, options, written) in [
+        ("* a\n+ * -\n  * ---\n", &star, "* a\n\n- - *\n  - ***\n"),
+        ("- a\n+ - *\n  - ***\n", &dash, "- a\n\n* * -\n  * ---\n"),
+        (
+            "> * a\n> + * -\n>   * ---\n",
+            &star,
+            "> * a\n>\n> - - *\n>   - ***\n",
+        ),
+        (
+            "- > * a\n  > + * -\n  >   * ---\n",
+            &star,
+            "* > * a\n  >\n  > - - *\n  >   - ***\n",
+        ),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        document.normalize();
+        assert_eq!(
+            to_markdown_with_options(&document, options).unwrap(),
+            written
+        );
+        assert!(matches!(
+            round_trip(document, options, false),
+            Outcome::Pass
+        ));
+    }
+}
+
+/// A list in a block quote takes its bullet by the markers on its line after the quote's `>`,
+/// which is written after the quote's content, and not by those before it, which are outside the
+/// quote and join no thematic break in it: `- > - -` is written as it is, where the outer `-`
+/// had ruled out the inner one, as `- > - *`.
+#[test]
+fn bullets_in_a_quote_after_markers_outside_it() {
+    for source in ["- > - -\n", "- > > - -\n", "- - > - -\n", "- >\n  > - -\n"] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        document.normalize();
+        let written = to_markdown(&document).unwrap();
+        assert_eq!(written, source.replace(">\n  > ", "> "));
+        assert!(matches!(
+            round_trip(document, &MarkdownOptions::default(), false),
+            Outcome::Pass
+        ));
+    }
+}
+
+/// Every bullet is checked against the line, so that none is ruled out where it reads back: the
+/// first list's innermost here, under `rule: '-'` with fences off, takes `-` after `* *`, which
+/// was ruled out without looking at the line, leaving no bullet, as `*` would make that line a
+/// thematic break and `+` join the list after it.
+#[test]
+fn bullets_of_empty_items_are_checked_against_the_line() {
+    let options = MarkdownOptions {
+        bullet: '-',
+        bullet_other: '*',
+        rule: '-',
+        fences: false,
+        ..MarkdownOptions::default()
+    };
+    let source = "+ + +\n    -     **\n    - ***\n  + ___\n+     --\n";
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    document.normalize();
+    assert_eq!(
+        to_markdown_with_options(&document, &options).unwrap(),
+        "* * -\n    +     **\n    + ---\n  * ---\n*     --\n"
+    );
+    assert!(matches!(
+        round_trip(document, &options, false),
+        Outcome::Pass
+    ));
+}
+
 /// Whether writing `document` returns `unwritable-node`.
 fn unwritable(document: &Document<String>) -> bool {
     to_markdown(document).is_err_and(|error| error.rule_id == "unwritable-node")
@@ -678,6 +769,47 @@ fn bullets_looking_ahead() {
         to_markdown_with_options(&document, &indented).unwrap(),
         "- a\n\n* ```\n  --\n  ```\n* ```\n  **\n  ```\n\n+     --\n+     **\n"
     );
+}
+
+/// A list written alone (`to_markdown_node`) chooses its bullet as if no list came after it, as
+/// none is written: here the list after `+ a` can take only `+`, as its indented code makes `-`
+/// and `*` thematic breaks, so the whole document writes `* a` before it, and `+ a`, its preferred
+/// bullet, alone, which it read the lists after it to rule out before (#594).
+#[test]
+fn a_list_written_alone_keeps_no_bullet_for_the_lists_after_it() {
+    let options = MarkdownOptions {
+        bullet: '+',
+        fences: false,
+        ..MarkdownOptions::default()
+    };
+    let mut document =
+        Document::parse("* a\n+     - -\n+     * *\n", &ParseOptions::default()).unwrap();
+    document.normalize();
+    assert_eq!(
+        to_markdown_with_options(&document, &options).unwrap(),
+        "* a\n\n+     - -\n+     * *\n"
+    );
+    let lists: Vec<_> = document.children(document.root()).collect();
+    for (list, written) in lists
+        .iter()
+        .filter(|&&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::List { .. })
+            )
+        })
+        .zip(["+ a\n", "+     - -\n+     * *\n"])
+    {
+        let alone = support::fixture::to_markdown_node(&document, *list, &options).unwrap();
+        assert_eq!(alone, written);
+        let mut read = Document::parse(alone.as_str(), &ParseOptions::default()).unwrap();
+        read.normalize();
+        let blocks = read
+            .children(read.root())
+            .filter(|&id| !matches!(read.node(id).unwrap().kind, EventKind::Separator { .. }))
+            .count();
+        assert_eq!(blocks, 1, "{alone:?}");
+    }
 }
 
 /// A definition whose label starts with `^` is joined to the definition before it, indented so

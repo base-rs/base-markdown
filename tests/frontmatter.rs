@@ -659,7 +659,7 @@ fn serialization_escapes_text_that_would_open_frontmatter() {
     document.normalize();
     assert_eq!(
         support::fixture::to_markdown(&document).unwrap(),
-        "\\+++\n+++\n"
+        "+++&#xA;+++\n"
     );
 }
 

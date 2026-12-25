@@ -787,7 +787,7 @@ fn fixture_canonical<S: AsRef<str>>(document: &Document<S>) -> (Vec<String>, Vec
             ));
         }
     }
-    (canonical(document), syntax)
+    (canonical_merging_soft_breaks(document), syntax)
 }
 
 /// Source extents and text chunking are deliberately independent of AST semantics.
@@ -806,7 +806,21 @@ fn reference_signature(
     )
 }
 
+/// The tree of `document` as contract 3.3 compares it, with each soft break apart from the text
+/// around it, as the writer writes a soft break as a line ending and a line ending in text as
+/// `&#xA;`, so that each reads back as what it is (#609).
 pub fn canonical<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
+    canonical_with(document, true)
+}
+
+/// [`canonical`] with each soft break part of the text around it: for a tree that `Node`, which
+/// holds no soft break, builds, and for a soft break at the edge of an inline document, which reads
+/// back as text that holds it (3.3).
+pub fn canonical_merging_soft_breaks<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
+    canonical_with(document, false)
+}
+
+fn canonical_with<S: AsRef<str>>(document: &Document<S>, soft_breaks: bool) -> Vec<String> {
     let source = document.source();
     let mut output: Vec<String> = Vec::new();
     let text = |v: &EventText<'_>| v.resolve(source).unwrap().to_string();
@@ -827,6 +841,15 @@ pub fn canonical<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
             EventKind::Separator { .. } => continue,
             EventKind::SoftBreak(_) if task_paragraph => {
                 after_task = None;
+                continue;
+            }
+            EventKind::SoftBreak(_) if soft_breaks => {
+                after_task = None;
+                if !pending.is_empty() {
+                    output.push(format!("text:{pending:?}"));
+                    pending.clear();
+                }
+                output.push("SoftBreak".into());
                 continue;
             }
             EventKind::Text(v) | EventKind::SoftBreak(v) => {

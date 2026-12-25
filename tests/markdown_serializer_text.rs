@@ -33,7 +33,7 @@ fn text() {
             position: None,
         }))
         .unwrap(),
-        "a\nb\n",
+        "a&#xA;b\n",
         "should support text"
     );
 }
@@ -902,12 +902,12 @@ fn escaping_tildes_is_linear() {
 fn starts_no_line_after_a_carriage_return_written_as_a_reference() {
     use base_markdown::ParseOptions;
     // Text writes a carriage return as `&#xD;`, which ends no line, so a marker after it starts
-    // none and needs no escape (#372). A line feed after it does end one.
+    // none and needs no escape (#372), as is a line feed (#609).
     for (value, written) in [
         ("1.\r2.\r3.", "1.&#xD;2.&#xD;3.\n"),
         ("a\r12) b", "a&#xD;12) b\n"),
         ("a\r\r- b", "a&#xD;&#xD;- b\n"),
-        ("a\r\n- b", "a&#xD;\n\\- b\n"),
+        ("a\r\n- b", "a&#xD;&#xA;- b\n"),
     ] {
         let mut document = Document::parse("x\n", &ParseOptions::default()).unwrap();
         let paragraph = document

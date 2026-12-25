@@ -60,11 +60,11 @@ pub fn written_link<'a, S: AsRef<str>>(
     let bare = || {
         if before_language(document, id, state) {
             let before = before_link(document, id, destination, state);
-            literal(before.www_start() && state.www_starts()).filter(|text| before.starts(text))
+            literal(before.www_start()).filter(|text| before.starts(text))
         } else {
             // A `:` and a backtick in the literal would read as a language and code after
             // whitespace, which only what is before the literal, as `_` is, keeps from being one.
-            literal(state.www_starts()).filter(|text| {
+            literal(true).filter(|text| {
                 after_boundary
                     && boundary_after(
                         document,
@@ -113,15 +113,16 @@ pub fn boundary(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\n')
 }
 
-/// Whether `node`, written before a link, ends at a boundary, judged from the tree alone.
-pub fn ends_at_boundary<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> bool {
+/// Whether `node`, written before a link, ends at a boundary, judged from the tree alone. A line
+/// ending in text is written `&#xA;`, or a space where `unwrap`, as a soft break is (#609).
+pub fn ends_at_boundary<S: AsRef<str>>(document: &Document<S>, node: NodeId, unwrap: bool) -> bool {
     match &document.node(node).expect("phrasing node exists").kind {
         EventKind::Text(value) => value
             .resolve(document.source())
             .unwrap()
             .chars()
             .next_back()
-            .is_some_and(boundary),
+            .is_some_and(|last| boundary(last) && (last != '\n' || unwrap)),
         EventKind::SoftBreak(_) | EventKind::HardBreak => true,
         _ => false,
     }
@@ -135,10 +136,11 @@ pub fn ends_at_boundary<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> 
 /// tabs in text that holds a line ending, so they count as spaces, as the text that a soft break
 /// reads back as does (#207, #245). A line ending written as `&#xA;` is taken by a `www.` or
 /// scheme literal before it (`references`), though not by an email, so it does not count before
-/// one: every line ending where they are all written so (`encoded`), as in a table cell or an ATX
-/// heading, and one that ends a paragraph, heading or inline document, as a soft break at the end
-/// of an inline document, which normalizing keeps, or text that ends in one, which only an edit
-/// gives (#347). What writes nothing (`State::writes_nothing`) is passed over.
+/// one: every line ending in text (#609), a soft break where every one is written so
+/// (`encoded`), as in a table cell or an ATX heading, and one that ends a paragraph, heading or
+/// inline document, as a soft break at the end of an inline document, which normalizing keeps
+/// (#347). Spaces and tabs before a line ending in text are written as they are, as it is no line
+/// ending once written. What writes nothing (`State::writes_nothing`) is passed over.
 fn boundary_after<S: AsRef<str>>(
     document: &Document<S>,
     id: NodeId,
@@ -153,13 +155,11 @@ fn boundary_after<S: AsRef<str>>(
     };
     let node = document.node(id).expect("link exists");
     let kind = |sibling: NodeId| &document.node(sibling).unwrap().kind;
-    // Whether the line ending that starts `sibling`, which it ends with when `last`, is written
-    // as a reference that the link takes.
-    let taken = |sibling: NodeId, last: bool| {
+    // Whether soft break `sibling` is written as a reference that the link takes.
+    let taken = |sibling: NodeId| {
         references
             && (encoded
-                || last
-                    && written_after(sibling).is_none()
+                || written_after(sibling).is_none()
                     && node.parent().is_some_and(|parent| {
                         matches!(
                             document.node(parent).unwrap().kind,
@@ -187,13 +187,13 @@ fn boundary_after<S: AsRef<str>>(
                 let rest = value.trim_start_matches(whitespace);
                 spaces |= rest.len() < value.len();
                 match rest.chars().next() {
-                    Some('\n') => return !spaces && !taken(next.unwrap(), rest == "\n"),
+                    Some('\n') => return spaces || !references,
                     Some(_) => return spaces,
                     None => {}
                 }
             }
             Some(EventKind::SoftBreak(_)) if unwrap => spaces = true,
-            Some(EventKind::SoftBreak(_)) => return !spaces && !taken(next.unwrap(), true),
+            Some(EventKind::SoftBreak(_)) => return !spaces && !taken(next.unwrap()),
             Some(EventKind::HardBreak) => return false,
             Some(_) => return spaces,
             None => {
@@ -418,15 +418,25 @@ pub fn encodes_before<S: AsRef<str>>(
         })
 }
 
-/// The text of a link whose only child that writes anything is text.
+/// The text of a link whose only child that writes anything is text. A link's children are
+/// written with it, so they are inside the nodes written, which `State::may_write_nothing` covers
+/// in any write, of a subtree or the whole document: where it is off, every child writes
+/// something, and none is asked.
 fn link_text<'a, S: AsRef<str>>(
     document: &'a Document<S>,
     id: NodeId,
     state: &State,
 ) -> Option<&'a str> {
+    // The flag is found only by `write`, which sets `serialization_root` too: a state made
+    // otherwise, as `Spreads` is, has not looked, and its flag, off, would skip children that write
+    // nothing. None reaches here today; this keeps one from doing so unseen.
+    debug_assert!(
+        state.serialization_root.is_some(),
+        "a link's text is judged only in a write, which finds `may_write_nothing`"
+    );
     let mut children = document
         .children(id)
-        .filter(|&child| !state.writes_nothing(document, child));
+        .filter(|&child| !state.may_write_nothing || !state.writes_nothing(document, child));
     let child = children.next()?;
     if children.next().is_some() {
         return None;

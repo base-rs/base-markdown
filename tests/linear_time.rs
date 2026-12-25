@@ -792,6 +792,49 @@ fn writing_a_late_block_is_linear_in_the_block() {
     }
 }
 
+/// Writing each list or each item of a document alone takes time linear in what it writes, not
+/// in the lists or items beside it (#594): a list written alone chooses no bullet for the lists
+/// after it, which are not written, and an item written alone is not written spread to show its
+/// list loose, as its list is not written either. The shapes are a run of lists of `* a` and
+/// `- b`, each of which a write of the whole document keeps a bullet for the next, and a loose
+/// list of items that each end in a comment that no line closes, so that no join between them
+/// shows the list loose; the controls keep the lists apart with paragraphs and close the comments.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_each_list_or_item_alone_is_linear() {
+    let options = MarkdownOptions::default();
+    let each = |source: String, lists: bool| {
+        let mut document = parse(&source);
+        document.normalize();
+        let resolution = document.resolve();
+        let nodes: Vec<NodeId> = document
+            .descendants(document.root())
+            .filter(|&id| match document.node(id).unwrap().kind {
+                EventKind::Start(Tag::List { .. }) => lists,
+                EventKind::Start(Tag::Item { .. }) => !lists,
+                _ => false,
+            })
+            .collect();
+        timed(|| {
+            for &id in &nodes {
+                black_box(base_markdown::to_markdown_node(&resolution, id, &options).unwrap());
+            }
+        })
+    };
+    assert_against_control(
+        "lists",
+        1 << 9,
+        |count| each("* a\n- b\n".repeat(count), true),
+        |count| each("* a\n\np\n\n- b\n\np\n\n".repeat(count), true),
+    );
+    assert_against_control(
+        "items",
+        1 << 9,
+        |count| each("- # h\n  <!--\n".repeat(count) + "- x\n\n  y\n", false),
+        |count| each("- # h\n  <!-- -->\n".repeat(count) + "- x\n\n  y\n", false),
+    );
+}
+
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 // The queries of a node take time in the subtree they read, given a `Resolution`, which one
@@ -1255,6 +1298,28 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
             black_box(to_markdown(&document).ok());
         })
     });
+}
+
+/// An item that holds many lists that end in an empty item, before an HTML block, is written in
+/// time linear in it: the planner asks of each list whether a blank line ends its empty item,
+/// which depends on how the item joins its blocks, and that is worked out once for the item. In
+/// the first shape, a loose list's item that records no spread, every block is looked at to work
+/// it out; an item that records spread and one of a tight list, which look at few, are controls.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_many_lists_that_end_in_an_empty_item_is_linear() {
+    for (prefix, unit, suffix) in [
+        ("- a\n  - b\n", "  *\n  -\n", "  <div>\n\n- c\n"),
+        ("- a\n\n  - b\n", "  *\n  -\n", "  <div>\n- c\n"),
+        ("- a\n  - b\n", "  *\n  -\n", "  <div>\n- c\n"),
+    ] {
+        assert_linear("normalize_markdown", 1 << 8, |count| {
+            let source = format!("{prefix}{}{suffix}", unit.repeat(count));
+            timed(|| {
+                black_box(normalize_markdown(&source).unwrap());
+            })
+        });
+    }
 }
 
 /// Whether a block ends in a blank line that an HTML block took last is looked for through the
@@ -1786,6 +1851,66 @@ fn unemphasizing_ranges_is_linear() {
             }
         })
     });
+    // A definition, a run of `separators` separators, which a built or edited tree can hold, and
+    // a paragraph, whose check looks back past at most one of them (#605).
+    let after_separators = |separators: usize| {
+        let mut document = parse("[a]: /u\n");
+        let root = document.root();
+        for _ in 0..separators {
+            let separator = EventKind::Separator {
+                value: Text::Literal("\n"),
+                conditional: false,
+            };
+            document.append_child(root, separator).unwrap();
+        }
+        let block = document
+            .append_child(root, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        document
+            .append_child(block, EventKind::Text(Text::Literal("x y")))
+            .unwrap();
+        let mut editor = document.edit(MarkdownOptions::default());
+        timed(|| {
+            for _ in 0..100 {
+                editor.emphasize(block, 0..1).unwrap();
+                editor.unemphasize(block, 0..1).unwrap();
+            }
+        })
+    };
+    assert_against_control("after separators", 1 << 10, after_separators, |_| {
+        after_separators(1)
+    });
+    // A task item of a tight list, holding a run of `separators` separators and then its
+    // paragraph, whose check looks past at most one of them for the checkbox (#615), against
+    // the same item without a checkbox.
+    let in_task = |separators: usize, source: &str| {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+        let block = children(&document, document.root(), |_| true)[0];
+        let item = document.children(block).next().unwrap();
+        let block = document.children(item).next().unwrap();
+        for _ in 0..separators {
+            let separator = EventKind::Separator {
+                value: Text::Literal("\n"),
+                conditional: false,
+            };
+            let separator = document.append_child(item, separator).unwrap();
+            document.detach(separator).unwrap();
+            document.attach(item, separator, Some(block)).unwrap();
+        }
+        let mut editor = document.edit(MarkdownOptions::default());
+        timed(|| {
+            for _ in 0..50 {
+                editor.emphasize(block, 0..1).unwrap();
+                editor.unemphasize(block, 0..1).unwrap();
+            }
+        })
+    };
+    assert_against_control(
+        "in a task item",
+        1 << 10,
+        |count| in_task(count, "- [ ] abc\n"),
+        |count| in_task(count, "- abc\n"),
+    );
 }
 
 /// A nest of `depth` block quotes, each holding a paragraph and the next, and the quotes,

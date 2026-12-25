@@ -286,7 +286,7 @@ fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
 /// A line ending in text in image text is written as a character reference, which reads back as
 /// that text: the alternative text renders it as a line ending, and renders a soft break, which a
 /// line ending written as it is reads back as, as a space (#483). A soft break is written as a line
-/// ending, as is a line ending in text in link text, which renders the two alike.
+/// ending, and a line ending in text as a reference in link text too, as everywhere (#609).
 #[test]
 fn line_endings_in_image_text_are_written_as_references() {
     for (source, expected) in [
@@ -298,7 +298,7 @@ fn line_endings_in_image_text_are_written_as_references() {
         ("![a\\\n&#10;b](u)\n", "![a\\\n&#xA;b](u)\n"),
         ("![a&#10;b][r]\n\n[r]: u\n", "![a&#xA;b][r]\n\n[r]: u\n"),
         ("![a\nb](u)\n", "![a\nb](u)\n"),
-        ("[a&#10;b](u)\n", "[a\nb](u)\n"),
+        ("[a&#10;b](u)\n", "[a&#xA;b](u)\n"),
     ] {
         assert_eq!(round_trip(source), expected, "{source:?}");
         for parse in [ParseOptions::default(), ParseOptions::commonmark()] {

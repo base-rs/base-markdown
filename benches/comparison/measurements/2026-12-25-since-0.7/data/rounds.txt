@@ -1,0 +1,13 @@
+2026-12-25 00:45:27 starting time.py, load 0.61 0.43 0.32
+start 2026-12-25 00:45:27 load (0.61474609375, 0.4326171875, 0.32470703125)
+round 0 done 01:04:07 load 1.11
+round 1 done 01:22:45 load 0.99
+round 2 done 01:41:24 load 1.06
+round 3 done 02:00:04 load 1.09
+round 4 done 02:18:45 load 1.06
+round 5 done 02:37:26 load 1.08
+round 6 done 02:56:08 load 1.01
+round 7 done 03:14:55 load 1.02
+round 8 done 03:33:37 load 1.11
+round 9 done 03:52:21 load 1.07
+end 2026-12-25 03:52:21 load (1.0693359375, 1.01611328125, 1.0048828125)
