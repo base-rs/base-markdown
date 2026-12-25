@@ -164,6 +164,60 @@ fn html_text_after_phrasing_round_trips_unchanged() {
     }
 }
 
+/// A line of inline HTML that would read back as a table's delimiter row under the line before
+/// it is indented, so that it continues the paragraph, and is judged as the escape of delimiter
+/// rows judges a line of text: under the line before it as the parser reads it, without the
+/// marker of an item or the label of a footnote that is before the paragraph on its first line,
+/// and with a task item's checkbox. Read with the marker, `- | a` has a cell more than `|-|`, so
+/// the HTML's line was not indented, and the escape was written in the HTML, where it reads back
+/// as a backslash (#611).
+#[test]
+fn inline_html_lines_shaped_like_delimiter_rows_are_judged_in_their_block() {
+    for (source, written) in [
+        (
+            "- | a <!--\n      |-|\n  -->\n",
+            "- | a <!--\n      |-|\n  -->\n",
+        ),
+        (
+            "1. | a <!--\n       |-|\n   -->\n",
+            "1. | a <!--\n       |-|\n   -->\n",
+        ),
+        (
+            "- > | a <!--\n  >     |-|\n  > -->\n",
+            "- > | a <!--\n  >     |-|\n  > -->\n",
+        ),
+        (
+            "> - | a <!--\n>       |-|\n>   -->\n",
+            "> - | a <!--\n>       |-|\n>   -->\n",
+        ),
+        (
+            "x[^a]\n\n[^a]: | a <!--\n        |-|\n    -->\n",
+            "x[^a]\n\n[^a]: | a <!--\n        |-|\n    -->\n",
+        ),
+        // The checkbox is a cell of the head, so `|-|` is no delimiter row under it.
+        (
+            "- [ ] | a <!--\n      |-|\n  -->\n",
+            "- [ ] | a <!--\n  |-|\n  -->\n",
+        ),
+        (
+            "- [x] a <!--\n      |-|-|\n  -->\n",
+            "- [x] a <!--\n  |-|-|\n  -->\n",
+        ),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        document.normalize();
+        assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
+}
+
 #[test]
 fn trailing_space_hard_break_before_html_text_is_kept() {
     let document = Document::parse("a  \n</span>\n", &ParseOptions::default()).unwrap();
