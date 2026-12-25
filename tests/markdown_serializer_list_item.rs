@@ -1062,7 +1062,7 @@ fn escapes_a_title_after_an_untitled_definition_in_a_tight_item() {
         ("/u", "\"x\"", "- [c]: /u\n  \\\"x\"\n- q\n"),
         ("/u", "'x'", "- [c]: /u\n  \\'x'\n- q\n"),
         ("/u", "(x)", "- [c]: /u\n  \\(x)\n- q\n"),
-        ("/u", "\"x\ny\"", "- [c]: /u\n  \\\"x\n  y\"\n- q\n"),
+        ("/u", "\"x\ny\"", "- [c]: /u\n  \\\"x&#xA;y\"\n- q\n"),
         ("", "\"x\"", "- [c]: <>\n  \\\"x\"\n- q\n"),
         ("/u", "\"x\" y", "- [c]: /u\n  \"x\" y\n- q\n"),
     ] {
@@ -1079,7 +1079,7 @@ fn escapes_a_title_after_an_untitled_definition_in_a_tight_item() {
         Before::Definition("/u"),
         add_block(Tag::Heading(1), "\"x\ny\""),
         &Options::default(),
-        "- [c]: /u\n  \\\"x\n  y\"\n  ==\n- q\n",
+        "- [c]: /u\n  # \"x&#xA;y\"\n- q\n",
     );
 }
 

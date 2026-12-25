@@ -7,7 +7,22 @@ mod support;
 use base_markdown::markdown::{IndentOptions, Options};
 use pretty_assertions::assert_eq;
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
-use support::fixture::{List, ListItem, Node, Paragraph, Text, ThematicBreak};
+use support::fixture::{Break, List, ListItem, Node, Paragraph, Text, ThematicBreak};
+
+/// The lines of `value` as text with a hard break between each, which writes a continuation line.
+fn lines(value: &str) -> Vec<Node> {
+    let mut nodes = Vec::new();
+    for (index, line) in value.split('\n').enumerate() {
+        if index > 0 {
+            nodes.push(Node::Break(Break { position: None }));
+        }
+        nodes.push(Node::Text(Text {
+            value: line.into(),
+            position: None,
+        }));
+    }
+    nodes
+}
 
 #[test]
 fn list() {
@@ -360,10 +375,7 @@ fn list() {
                 children: vec![
                     Node::ListItem(ListItem {
                         children: vec![Node::Paragraph(Paragraph {
-                            children: vec![Node::Text(Text {
-                                value: String::from("a\nb"),
-                                position: None
-                            })],
+                            children: lines("a\nb"),
                             position: None
                         })],
                         position: None,
@@ -372,10 +384,7 @@ fn list() {
                     }),
                     Node::ListItem(ListItem {
                         children: vec![Node::Paragraph(Paragraph {
-                            children: vec![Node::Text(Text {
-                                value: String::from("c\nd"),
-                                position: None
-                            })],
+                            children: lines("c\nd"),
                             position: None
                         })],
                         position: None,
@@ -394,7 +403,7 @@ fn list() {
             }
         )
         .unwrap(),
-        "- a\n  b\n- c\n  d\n",
+        "- a\\\n  b\n- c\\\n  d\n",
         "should support a correct prefix and indent `list_item_indent: IndentOptions::Mixed` and a tight list"
     );
 
@@ -404,10 +413,7 @@ fn list() {
                    children: vec![
                        Node::ListItem(ListItem {
                            children: vec![Node::Paragraph(Paragraph {
-                               children: vec![Node::Text(Text {
-                                   value: String::from("a\nb"),
-                                   position: None
-                               }),],
+                               children: lines("a\nb"),
                                position: None
                            })],
                            position: None,
@@ -416,10 +422,7 @@ fn list() {
                        }),
                        Node::ListItem(ListItem {
                            children: vec![Node::Paragraph(Paragraph {
-                               children: vec![Node::Text(Text {
-                                   value: String::from("c\nd"),
-                                   position: None
-                               })],
+                               children: lines("c\nd"),
                                position: None
                            })],
                            position: None,
@@ -438,7 +441,7 @@ fn list() {
                }
            )
            .unwrap(),
-           "-   a\n    b\n\n-   c\n    d\n",
+           "-   a\\\n    b\n\n-   c\\\n    d\n",
            "should support a correct prefix and indent `list_item_indent: IndentOptions::Mixed` and a tight list"
        );
 
@@ -448,10 +451,7 @@ fn list() {
                    children: vec![
                        Node::ListItem(ListItem {
                            children: vec![Node::Paragraph(Paragraph {
-                               children: vec![Node::Text(Text {
-                                   value: String::from("a\nb"),
-                                   position: None
-                               }),],
+                               children: lines("a\nb"),
                                position: None
                            })],
                            position: None,
@@ -460,10 +460,7 @@ fn list() {
                        }),
                        Node::ListItem(ListItem {
                            children: vec![Node::Paragraph(Paragraph {
-                               children: vec![Node::Text(Text {
-                                   value: String::from("c\nd"),
-                                   position: None
-                               })],
+                               children: lines("c\nd"),
                                position: None
                            })],
                            position: None,
@@ -482,7 +479,7 @@ fn list() {
                }
            )
            .unwrap(),
-           "9. a\n   b\n10. c\n    d\n",
+           "9. a\\\n   b\n10. c\\\n    d\n",
            "should support a correct prefix and indent for items 9 and 10 when `list_item_indent: IndentOptions::One`"
        );
 
@@ -492,10 +489,7 @@ fn list() {
                    children: vec![
                        Node::ListItem(ListItem {
                            children: vec![Node::Paragraph(Paragraph {
-                               children: vec![Node::Text(Text {
-                                   value: String::from("a\nb"),
-                                   position: None
-                               }),],
+                               children: lines("a\nb"),
                                position: None
                            })],
                            position: None,
@@ -504,10 +498,7 @@ fn list() {
                        }),
                        Node::ListItem(ListItem {
                            children: vec![Node::Paragraph(Paragraph {
-                               children: vec![Node::Text(Text {
-                                   value: String::from("c\nd"),
-                                   position: None
-                               })],
+                               children: lines("c\nd"),
                                position: None
                            })],
                            position: None,
@@ -526,7 +517,7 @@ fn list() {
                }
            )
            .unwrap(),
-           "99. a\n    b\n100. c\n     d\n",
+           "99. a\\\n    b\n100. c\\\n     d\n",
            "should support a correct prefix and indent for items 90 and 100 when `list_item_indent: IndentOptions::One`"
        );
 
@@ -536,10 +527,7 @@ fn list() {
                    children: vec![
                        Node::ListItem(ListItem {
                            children: vec![Node::Paragraph(Paragraph {
-                               children: vec![Node::Text(Text {
-                                   value: String::from("a\nb"),
-                                   position: None
-                               }),],
+                               children: lines("a\nb"),
                                position: None
                            })],
                            position: None,
@@ -548,10 +536,7 @@ fn list() {
                        }),
                        Node::ListItem(ListItem {
                            children: vec![Node::Paragraph(Paragraph {
-                               children: vec![Node::Text(Text {
-                                   value: String::from("c\nd"),
-                                   position: None
-                               })],
+                               children: lines("c\nd"),
                                position: None
                            })],
                            position: None,
@@ -570,7 +555,7 @@ fn list() {
                }
            )
            .unwrap(),
-           "999. a\n     b\n1000. c\n      d\n",
+           "999. a\\\n     b\n1000. c\\\n      d\n",
            "should support a correct prefix and indent for items 999 and 1000 when `list_item_indent: IndentOptions::One`"
        );
 
@@ -580,10 +565,7 @@ fn list() {
                    children: vec![
                        Node::ListItem(ListItem {
                            children: vec![Node::Paragraph(Paragraph {
-                               children: vec![Node::Text(Text {
-                                   value: String::from("a\nb"),
-                                   position: None
-                               }),],
+                               children: lines("a\nb"),
                                position: None
                            })],
                            position: None,
@@ -592,10 +574,7 @@ fn list() {
                        }),
                        Node::ListItem(ListItem {
                            children: vec![Node::Paragraph(Paragraph {
-                               children: vec![Node::Text(Text {
-                                   value: String::from("c\nd"),
-                                   position: None
-                               })],
+                               children: lines("c\nd"),
                                position: None
                            })],
                            position: None,
@@ -614,7 +593,7 @@ fn list() {
                }
            )
            .unwrap(),
-           "9.  a\n    b\n10. c\n    d\n",
+           "9.  a\\\n    b\n10. c\\\n    d\n",
            "should support a correct prefix and indent for items 9 and 10  when `list_item_indent: IndentOptions::Tab`"
        );
 
@@ -624,10 +603,7 @@ fn list() {
                    children: vec![
                        Node::ListItem(ListItem {
                            children: vec![Node::Paragraph(Paragraph {
-                               children: vec![Node::Text(Text {
-                                   value: String::from("a\nb"),
-                                   position: None
-                               }),],
+                               children: lines("a\nb"),
                                position: None
                            })],
                            position: None,
@@ -636,10 +612,7 @@ fn list() {
                        }),
                        Node::ListItem(ListItem {
                            children: vec![Node::Paragraph(Paragraph {
-                               children: vec![Node::Text(Text {
-                                   value: String::from("c\nd"),
-                                   position: None
-                               })],
+                               children: lines("c\nd"),
                                position: None
                            })],
                            position: None,
@@ -658,7 +631,7 @@ fn list() {
                }
            )
            .unwrap(),
-           "99. a\n    b\n100.    c\n        d\n",
+           "99. a\\\n    b\n100.    c\\\n        d\n",
            "should support a correct prefix and indent for items 99 and 100 when `list_item_indent: IndentOptions::Tab`"
        );
 
@@ -668,10 +641,7 @@ fn list() {
                 children: vec![
                     Node::ListItem(ListItem {
                         children: vec![Node::Paragraph(Paragraph {
-                            children: vec![Node::Text(Text {
-                                value: String::from("a\nb"),
-                                position: None
-                            }),],
+                            children: lines("a\nb"),
                             position: None
                         })],
                         position: None,
@@ -680,10 +650,7 @@ fn list() {
                     }),
                     Node::ListItem(ListItem {
                         children: vec![Node::Paragraph(Paragraph {
-                            children: vec![Node::Text(Text {
-                                value: String::from("c\nd"),
-                                position: None
-                            })],
+                            children: lines("c\nd"),
                             position: None
                         })],
                         position: None,
@@ -702,7 +669,7 @@ fn list() {
             }
         )
         .unwrap(),
-        "999.    a\n        b\n1000.   c\n        d\n",
+        "999.    a\\\n        b\n1000.   c\\\n        d\n",
         "should support a correct prefix and indent for items 999 and 1000 when `list_item_indent: IndentOptions::Tab`"
     );
 }

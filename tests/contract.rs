@@ -21,7 +21,7 @@ use base_markdown::{
 use regex::Regex;
 use std::sync::LazyLock;
 use support::corpus::{self, Random};
-use support::fixture::canonical;
+use support::fixture::{canonical, canonical_merging_soft_breaks};
 use support::fixture::{to_markdown_node, to_markdown_with_options};
 use support::linear::{assert_linear, timed};
 use support::parallel;
@@ -2011,12 +2011,18 @@ fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
     let read_back = |document: &Document<&str>, inline: bool| {
         let output = to_markdown(document).unwrap();
         let read = normalized(&output);
-        let mut expected = canonical(document);
+        // A soft break that ends an inline document reads back as text that holds it (3.3).
+        let mut expected = canonical_merging_soft_breaks(document);
         if inline {
             expected.insert(1, "Paragraph".into());
             expected.insert(expected.len() - 1, "End(Paragraph)".into());
         }
-        assert_eq!(canonical(&read), expected, "{:?}", output);
+        assert_eq!(
+            canonical_merging_soft_breaks(&read),
+            expected,
+            "{:?}",
+            output
+        );
         assert_eq!(to_markdown(&read).unwrap(), output);
         output
     };
@@ -2385,17 +2391,24 @@ fn clause_3_3_an_inline_document_refuses_what_no_paragraph_holds() {
             let output = to_markdown_with_options(&document, &options).unwrap();
             assert_eq!(output, written);
             let read = normalized(&output);
-            // The root's phrasing reads back as a paragraph's, compared as 3.3 compares them.
-            let mut expected = canonical(&if options.line_wrapping == LineWrapping::Unwrap {
-                round_trip::unwrapped(&document)
-            } else {
-                document.clone()
-            });
+            // The root's phrasing reads back as a paragraph's, compared as 3.3 compares them, with
+            // a soft break at its edge as text that holds it.
+            let mut expected =
+                canonical_merging_soft_breaks(&if options.line_wrapping == LineWrapping::Unwrap {
+                    round_trip::unwrapped(&document)
+                } else {
+                    document.clone()
+                });
             if expected.len() > 2 {
                 expected.insert(1, "Paragraph".into());
                 expected.insert(expected.len() - 1, "End(Paragraph)".into());
             }
-            assert_eq!(canonical(&read), expected, "{:?}", output);
+            assert_eq!(
+                canonical_merging_soft_breaks(&read),
+                expected,
+                "{:?}",
+                output
+            );
             assert_eq!(to_markdown_with_options(&read, &options).unwrap(), output);
         }
     }
@@ -4169,6 +4182,11 @@ fn clause_3_1_lists_of_parsed_documents_stay_tight_or_loose() {
         "\n\n  [a]: /u",
         "\n  [a]: /u",
         "\n      <div>",
+        // A tag before a line ending in text can stand after a blank line, and before a soft break
+        // only continues a definition (#609).
+        "\n\n  <b>&#xA;x",
+        "\n\n  # <b>&#xA;x",
+        "\n  <b>\n  x",
         "\n  > q",
         "\n\n  > q",
         "\n  # h",
@@ -4187,6 +4205,9 @@ fn clause_3_1_lists_of_parsed_documents_stay_tight_or_loose() {
         "\n\n    - g",
         "\n\npara",
     ];
+    for source in ["- [a]: /u\n\n  <b>&#xA;x\n", "- [a]: /u\n\n  # <b>&#xA;x\n"] {
+        assert_eq!(to_markdown(&normalized(source)).unwrap(), source);
+    }
     let mut random = Random(0x11);
     for _ in 0..SAMPLES {
         let source = random.concatenate(&pieces, 9);

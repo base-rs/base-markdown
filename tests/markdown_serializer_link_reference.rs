@@ -322,7 +322,7 @@ fn reference_before_colon_round_trip() {
             "- [ ] a\n  [^1]\\: x\n\n[^1]: n\n",
         ),
         ("*a\n[^1]\\: x*\n\n[^1]: n", "*a\n[^1]\\: x*\n\n[^1]: n\n"),
-        ("a&#xA;[^1]\\: x\n\n[^1]: n", "a\n[^1]\\: x\n\n[^1]: n\n"),
+        ("a&#xA;[^1]\\: x\n\n[^1]: n", "a&#xA;[^1]: x\n\n[^1]: n\n"),
         (
             "a\n[^a\\]b]\\: x\n\n[^a\\]b]: n",
             "a\n[^a\\]b]\\: x\n\n[^a\\]b]: n\n",
@@ -444,7 +444,7 @@ fn reference_before_colon_tree_round_trip() {
                 }),
                 definition("r"),
             ],
-            "[r]\\:a\nb\n-\n\n[r]: /u\n",
+            "## [r]:a&#xA;b\n\n[r]: /u\n",
         ),
         (
             vec![
@@ -464,7 +464,7 @@ fn reference_before_colon_tree_round_trip() {
                 }),
                 footnote_definition.clone(),
             ],
-            "a\n[^1]\\: x\n\n[^1]: n\n",
+            "a&#xA;[^1]: x\n\n[^1]: n\n",
         ),
         (
             vec![
@@ -817,11 +817,12 @@ fn links_after_footnote_calls_spell_their_text_otherwise() {
         position: None,
     })]);
     for (child, labels, expected) in [
-        // Another spelling binds too, so the next is tried, past a line ending, which has none.
+        // A line ending in text is written `&#xA;`, which a label keeps, so this binds neither
+        // (#609).
         (
             link_to("r\ns", "/l"),
             &["r\ns", "&#114;\ns"][..],
-            "[^1][r\n&#115;](/l)\n\n[r\ns]: /v\n\n[&#114;\ns]: /v\n\n[^1]: n\n",
+            "[^1][r&#xA;s](/l)\n\n[r\ns]: /v\n\n[&#114;\ns]: /v\n\n[^1]: n\n",
         ),
         // Code spans are written with longer runs of backticks, of each size until one reads
         // back as the same code.
@@ -2264,6 +2265,56 @@ fn an_empty_image_or_link_in_a_references_text_is_content() {
             to_markdown(&document).unwrap_err().rule_id,
             "unwritable-node",
             "{kind:?}"
+        );
+    }
+}
+
+/// A line ending in a reference's text is written `&#xA;` (contract 1.4), which spells a label
+/// that holds `&#xA;` there, so a shortcut or collapsed reference whose text an edit gives a line
+/// ending, under a label with whitespace there, has no spelling: written as it is, the line ending
+/// would read back as a soft break, and written full, the reference would read back as another
+/// kind, which only `LineWrapping::Unwrap` writes (#504). Unwrapped, the text is its label again.
+/// A full reference spells its label apart from its text (#609).
+#[test]
+fn a_line_ending_an_edit_gives_a_shortcut_reference_has_no_spelling() {
+    for (source, unwrapped) in [
+        ("[a b]\n\n[a b]: u\n", "[a b]\n\n[a b]: u\n"),
+        ("[a b][]\n\n[a b]: u\n", "[a b][]\n\n[a b]: u\n"),
+        ("![a b]\n\n[a b]: u\n", "![a b]\n\n[a b]: u\n"),
+        ("x [a b] y\n\n[a b]: u\n", "x [a b] y\n\n[a b]: u\n"),
+        ("[a b][c]\n\n[c]: u\n", "[a b][c]\n\n[c]: u\n"),
+    ] {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let text = document
+            .descendants(document.root())
+            .find(|&id| {
+                matches!(&document.node(id).unwrap().kind,
+                    EventKind::Text(value) if value.resolve(document.source()).unwrap().contains("a b"))
+            })
+            .unwrap();
+        let value = document.node(text).unwrap().kind.clone();
+        let EventKind::Text(value) = value else {
+            unreachable!()
+        };
+        let value = value
+            .resolve(document.source())
+            .unwrap()
+            .replace("a b", "a\nb");
+        document.set_text(text, value).unwrap();
+        let written = to_markdown(&document).map_err(|error| error.rule_id);
+        if source.starts_with("[a b][c]") {
+            assert_eq!(written.unwrap(), "[a&#xA;b][c]\n\n[c]: u\n");
+        } else {
+            assert_eq!(written, Err("unwritable-node"), "{source:?}");
+        }
+        let options = MarkdownOptions {
+            line_wrapping: LineWrapping::Unwrap,
+            ..MarkdownOptions::default()
+        };
+        assert_eq!(
+            to_markdown_with_options(&document, &options).unwrap(),
+            unwrapped,
+            "{source:?}"
         );
     }
 }

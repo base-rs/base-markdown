@@ -1173,6 +1173,64 @@ fn an_operation_leaves_the_spacing_of_lists_to_normalizing() {
     }
 }
 
+/// Taking attention off a complete tag before a soft break, which is written as a line ending,
+/// leaves the tag alone on the block's first line, where it would start an HTML block. So the
+/// operation is refused, changing nothing, where the block follows no definition (#609), is
+/// accepted after one, which it continues, and under `LineWrapping::Unwrap`, which writes the
+/// break as a space, anywhere.
+#[test]
+fn a_tag_before_a_soft_break_is_taken_out_only_where_it_has_a_spelling() {
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for (source, written, unwrapped) in [
+        ("*<b>*\ny\n", None, "<b> y\n"),
+        ("- p\n\n  *<b>*\n  y\n", None, "- p\n\n  <b> y\n"),
+        ("*<b>*\ny\n===\n", None, "# <b> y\n"),
+        (
+            "- [a]: /u\n\n  *<b>*\n  y\n\n  z\n",
+            Some("- [a]: /u\n      <b>\n  y\n\n  z\n"),
+            "- [a]: /u\n\n  <b> y\n\n  z\n",
+        ),
+    ] {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        document.normalize();
+        let block = *blocks(&document)
+            .iter()
+            .find(|&&block| {
+                matches!(
+                    document
+                        .children(block)
+                        .next()
+                        .map(|id| &document.node(id).unwrap().kind),
+                    Some(EventKind::Start(Tag::Emphasis))
+                )
+            })
+            .unwrap();
+        for (options, expected) in [
+            (MarkdownOptions::default(), written),
+            (unwrap.clone(), Some(unwrapped)),
+        ] {
+            let mut edited = document.clone();
+            let result = edited.edit(options.clone()).unemphasize(block, 0..1);
+            match expected {
+                None => {
+                    assert_eq!(result.unwrap_err().message.rule_id, "unwritable-node");
+                    assert_eq!(snapshot(&edited), snapshot(&document), "{:?}", source);
+                }
+                Some(expected) => {
+                    result.unwrap();
+                    assert_eq!(
+                        base_markdown::to_markdown_with_options(&edited, &options).unwrap(),
+                        expected
+                    );
+                }
+            }
+        }
+    }
+}
+
 /// Normalizing judges spacing under the default options, whatever the editor's, so it can take away
 /// a blank line that those would keep: unwrapped, the paragraph starts no HTML block, but with its
 /// soft break kept, a complete tag alone on its line does, and it continues the definition.

@@ -40,36 +40,65 @@ struct Mode {
     /// Whether a carriage return in the context is a line ending. Where a context writes one as a
     /// character reference, it ends no line, so a marker after it starts none (#372).
     carriage_return: bool,
+    /// The positions of the input, `start..end`, where a line ending is written as a character
+    /// reference, which ends no line, as a CR does not, so that the digits of a list marker after
+    /// one start none: those of text, in phrasing, or of every line ending, in a table cell or an
+    /// ATX heading (#609). The context around the input is output, where a line ending is one.
+    encoded: (usize, usize),
 }
 
 impl Mode {
-    fn of(scopes: u32) -> Self {
+    /// The mode of a context in `scopes` whose input is at `input`.
+    fn of(scopes: u32, input: Range<usize>) -> Self {
+        let encoded = RULES_OF[usize::from(b'\n')];
+        let encoded = RULES[usize::from(encoded.0)..usize::from(encoded.1)]
+            .iter()
+            .any(|rule| {
+                matches!((rule.before, rule.after), (Before::Any, After::Any))
+                    && rule.active(scopes)
+            });
         Self {
             indented: scopes & PHRASING == 0,
             carriage_return: scopes & CARRIAGE_RETURNS == 0,
+            encoded: if encoded {
+                (input.start, input.end)
+            } else {
+                (0, 0)
+            },
         }
     }
     /// Whether `byte` ends a line in the context.
     fn line_ending(self, byte: u8) -> bool {
         byte == b'\n' || byte == b'\r' && self.carriage_return
     }
+    /// Whether the byte at `position` of `value` ends a line in the context.
+    fn ends_line(self, value: Context<'_>, position: usize) -> bool {
+        value
+            .get(position)
+            .is_some_and(|byte| self.line_ending(byte))
+            && !(self.encoded.0..self.encoded.1).contains(&position)
+    }
     #[cfg(test)]
     const ALL: [Self; 4] = [
         Self {
             indented: false,
             carriage_return: false,
+            encoded: (0, 0),
         },
         Self {
             indented: false,
             carriage_return: true,
+            encoded: (0, 0),
         },
         Self {
             indented: true,
             carriage_return: false,
+            encoded: (0, 0),
         },
         Self {
             indented: true,
             carriage_return: true,
+            encoded: (0, 0),
         },
     ];
 }
@@ -78,20 +107,10 @@ impl Mode {
 enum Before {
     Any,
     Previous(u8),
-    /// A line ending written as `&#xA;` before this text. A soft break after another is written as
-    /// `&#xA;`, which reads back as text `\n`, where whitespace after it is judged by the rules
-    /// for after a raw line ending, so it is judged by them on the first write too.
-    Encoded,
     /// Nothing, at the start of the context, such as a table cell.
     Start,
     Line,
     Digits,
-    /// [`Before::Line`] after a line ending written as `&#xA;`, such as the second of two soft
-    /// breaks. It reads back as text `\n`, after which the next write judges text by the rules for
-    /// the start of a line, so the first write judges it by them too (#125).
-    EncodedLine,
-    /// [`Before::Digits`] after a line ending written as `&#xA;`, as for [`Before::EncodedLine`].
-    EncodedDigits,
 }
 #[derive(Clone, Copy)]
 enum After {
@@ -131,7 +150,7 @@ macro_rules! rule {
 }
 
 use After::{Any as A, Set};
-use Before::{Any as B, Digits, Encoded, EncodedDigits, EncodedLine, Line, Previous};
+use Before::{Any as B, Digits, Line, Previous};
 static RULES: &[Rule] = RULE_LIST;
 
 /// The rules of each byte, which `RULE_LIST` keeps together: their range in it.
@@ -178,7 +197,6 @@ const RULE_LIST: &[Rule] = &[
     // reference, which reads back as one, so none of these applies there.
     rule!(b'\t', B, Set(b"\n"), PHRASING, bit(TableCell)),
     rule!(b'\t', Previous(b'\n'), A, PHRASING | TITLES, bit(TableCell)),
-    rule!(b'\t', Encoded, A, PHRASING, bit(TableCell)),
     // The parser trims spaces and tabs at the edges of a table cell and of a code info string,
     // and at the start of the content of an ATX heading, which is written from the start of
     // its context.
@@ -197,13 +215,13 @@ const RULE_LIST: &[Rule] = &[
     rule!(b'\n', B, After::Closing, PHRASING, 0),
     // A table row is one line.
     rule!(b'\n', B, A, bit(TableCell), 0),
-    // A line ending in text in image text reads back as text only as a reference, as one written
-    // as it is is a soft break, which the alternative text renders as a space (#483). A soft break
-    // there is a line ending.
-    rule!(b'\n', B, A, bit(ImageLabel), bit(ImageBreak)),
+    // A line ending in text reads back as text only as a reference, as one written as it is is
+    // a soft break, which image text renders as a space (#483, #609). A soft break is a line
+    // ending, and a destination's, title's or label's line ending is written as it is, as a label
+    // matches its definition as written.
+    rule!(b'\n', B, A, PHRASING, bit(Break) | FULL_SPANS),
     rule!(b' ', B, Set(b"\n"), PHRASING, bit(TableCell)),
     rule!(b' ', Previous(b'\n'), A, PHRASING | TITLES, bit(TableCell)),
-    rule!(b' ', Encoded, A, PHRASING, bit(TableCell)),
     rule!(b' ', Before::Start, A, TRIMMED | bit(HeadingAtx), 0),
     rule!(b' ', B, After::End, TRIMMED, 0),
     rule!(b'!', B, Set(b"["), PHRASING, FULL_SPANS),
@@ -211,7 +229,6 @@ const RULE_LIST: &[Rule] = &[
     // Rules that judge the start of a line apply nowhere in a table cell, where a line ending in
     // a value is a reference, so `~` after one is written as it is.
     rule!(b'#', Line, A, 0, bit(TableCell)),
-    rule!(b'#', EncodedLine, A, 0, bit(TableCell)),
     rule!(b'#', B, After::LineEnd, bit(HeadingAtx), 0),
     rule!(b'&', B, After::Entity, PHRASING | FENCE_INFO, 0),
     // References are decoded in destinations and titles as in text, where a definition writes
@@ -227,50 +244,32 @@ const RULE_LIST: &[Rule] = &[
     rule!(b'(', B, A, bit(DestinationRaw), 0),
     rule!(b'(', Previous(b']'), A, PHRASING, FULL_SPANS),
     rule!(b')', Digits, A, 0, bit(TableCell)),
-    rule!(b')', EncodedDigits, A, 0, bit(TableCell)),
     rule!(b')', B, A, bit(DestinationRaw), 0),
     rule!(b'*', Line, Set(b" \t\r\n*"), 0, bit(TableCell)),
-    rule!(b'*', EncodedLine, Set(b" \t\r\n*"), 0, bit(TableCell)),
     rule!(b'*', B, A, PHRASING, FULL_SPANS),
     rule!(b'+', Line, Set(b" \t\r\n"), 0, bit(TableCell)),
-    rule!(b'+', EncodedLine, Set(b" \t\r\n"), 0, bit(TableCell)),
     rule!(b'-', Line, Set(b" \t\r\n-"), 0, bit(TableCell)),
-    rule!(b'-', EncodedLine, Set(b" \t\r\n-"), 0, bit(TableCell)),
     rule!(b'.', Digits, After::SpaceOrEnd, 0, bit(TableCell)),
-    rule!(b'.', EncodedDigits, After::SpaceOrEnd, 0, bit(TableCell)),
     rule!(b'<', Line, After::Html, 0, bit(TableCell)),
-    rule!(b'<', EncodedLine, After::Html, 0, bit(TableCell)),
     rule!(b'<', B, After::Html, PHRASING, FULL_SPANS),
     rule!(b'<', B, After::Email, PHRASING, FULL_SPANS),
     rule!(b'<', B, A, bit(DestinationLiteral), 0),
     rule!(b'=', Line, A, 0, bit(TableCell)),
-    rule!(b'=', EncodedLine, A, 0, bit(TableCell)),
     rule!(b'>', Line, A, 0, bit(TableCell)),
-    rule!(b'>', EncodedLine, A, 0, bit(TableCell)),
     rule!(b'>', B, A, bit(DestinationLiteral), 0),
     rule!(b'[', Line, A, 0, bit(TableCell)),
-    rule!(b'[', EncodedLine, A, 0, bit(TableCell)),
     rule!(b'[', B, A, PHRASING, FULL_SPANS),
     rule!(b'[', B, A, bit(Label) | bit(Reference), 0),
     rule!(b'\\', B, Set(b"\n"), PHRASING, 0),
     rule!(b']', B, A, bit(ImageLabel) | bit(Label) | bit(Reference), 0),
     rule!(b'|', B, A, bit(TableCell), 0),
     rule!(b'_', Line, A, 0, bit(TableCell)),
-    rule!(b'_', EncodedLine, A, 0, bit(TableCell)),
     rule!(b'_', B, A, PHRASING, FULL_SPANS),
     // A tilde fence's info string holds backticks, and starts no line.
     rule!(b'`', Line, A, 0, bit(TableCell) | bit(CodeFencedInfoTilde)),
-    rule!(
-        b'`',
-        EncodedLine,
-        A,
-        0,
-        bit(TableCell) | bit(CodeFencedInfoTilde)
-    ),
     rule!(b'`', B, A, bit(CodeFencedInfoGraveAccent), 0),
     rule!(b'`', B, A, PHRASING, FULL_SPANS),
     rule!(b'~', Line, A, 0, bit(TableCell)),
-    rule!(b'~', EncodedLine, A, 0, bit(TableCell)),
     // A `~` at the start of the info string of a tilde fence would lengthen the fence.
     rule!(b'~', Before::Start, A, bit(CodeFencedInfoTilde), 0),
 ];
@@ -365,15 +364,6 @@ fn reference(value: Context<'_>, position: usize) -> bool {
             }))
 }
 
-/// Where a line ending written as `&#xA;` that ends just before `position` starts.
-fn encoded_line_ending(value: Context<'_>, position: usize) -> Option<usize> {
-    const ENCODED: &[u8] = b"&#xA;";
-    let start = position.checked_sub(ENCODED.len())?;
-    (0..ENCODED.len())
-        .all(|at| value.get(start + at) == Some(ENCODED[at]))
-        .then_some(start)
-}
-
 fn scopes(stack: &[ConstructName]) -> u32 {
     stack.iter().fold(0, |mask, name| mask | bit(*name))
 }
@@ -431,8 +421,6 @@ impl Rule {
             // A line ending, or CR LF, closes the context after the candidate.
             (_, After::Closing) => at(length.checked_sub(3)).or_else(|| at(length.checked_sub(2))),
             (Before::Previous(previous), _) => self.after_byte(value, previous, from),
-            // A reference ends with `;`.
-            (Before::Encoded, _) => self.after_byte(value, b';', from),
             (_, After::Set(&[next])) => {
                 let mut at = from + 1;
                 loop {
@@ -465,12 +453,9 @@ impl Rule {
         let has = |byte: u8| near.window[usize::from(byte >> 6)] & 1 << (byte & 63) != 0;
         let before = match self.before {
             Before::Previous(byte) => near.before(byte, self.byte),
-            // A reference ends with `;`.
-            Before::Encoded => near.before(b';', self.byte),
             Before::Line if !mode.indented => has(b'\n') || mode.carriage_return && has(b'\r'),
-            Before::EncodedLine if !mode.indented => has(b';'),
             // A list marker's digits end just before it.
-            Before::Digits | Before::EncodedDigits => (b'0'..=b'9').any(has),
+            Before::Digits => (b'0'..=b'9').any(has),
             _ => true,
         };
         before
@@ -495,7 +480,6 @@ impl Rule {
                 }
                 position - 1
             }
-            Before::Encoded => encoded_line_ending(value, position)?,
             // A rule at the start has only that candidate (`find`), and the walk back from a match
             // there finds none (`restart`). Were another given, it would only escape a space or
             // tab that the context does not trim, which reads back the same.
@@ -503,9 +487,9 @@ impl Rule {
                 debug_assert_eq!(position, 0, "a rule at the start is judged only there");
                 position
             }
-            Before::Line | Before::Digits | Before::EncodedLine | Before::EncodedDigits => {
+            Before::Line | Before::Digits => {
                 let mut at = position;
-                if matches!(self.before, Before::Digits | Before::EncodedDigits) {
+                if matches!(self.before, Before::Digits) {
                     // Markdown ordered-list markers use ASCII digits.
                     while at > 0 && value.get(at - 1).is_some_and(|byte| byte.is_ascii_digit()) {
                         at -= 1;
@@ -517,9 +501,7 @@ impl Rule {
                 while mode.indented && at > 0 && matches!(value.get(at - 1), Some(b' ' | b'\t')) {
                     at -= 1;
                 }
-                if matches!(self.before, Before::EncodedLine | Before::EncodedDigits) {
-                    encoded_line_ending(value, at)?
-                } else if at > 0 && value.get(at - 1).is_some_and(|byte| mode.line_ending(byte)) {
+                if at > 0 && mode.ends_line(value, at - 1) {
                     at - 1
                 } else {
                     return None;
@@ -643,7 +625,7 @@ pub(super) fn collect(
     let start = before.saturating_sub(1);
     let end = before + input.len();
     let scopes = scopes(stack);
-    let mode = Mode::of(scopes);
+    let mode = Mode::of(scopes, before..end);
     // A rule's first match is at one of its bytes in `start..end`, so a rule whose byte is not
     // there matches nothing, which the set of the bytes there tells without a scan. A match at
     // the byte before the input is not applied, but can take in an input byte that another
@@ -762,16 +744,11 @@ pub(super) fn strikethrough(stack: &[ConstructName]) -> bool {
     scopes & PHRASING != 0 && scopes & FULL_SPANS == 0
 }
 
-/// Whether every line ending in text in `stack` is written as a character reference, as in a
-/// table cell, whose row is one line, or an ATX heading.
+/// Whether a soft break in `stack` is written as a character reference, as in a table cell, whose
+/// row is one line, or an ATX heading. A line ending in text is written as one wherever phrasing
+/// is.
 pub(super) fn line_endings_encoded(stack: &[ConstructName]) -> bool {
-    let scopes = scopes(stack);
-    RULES.iter().any(|rule| {
-        rule.byte == b'\n'
-            && matches!(rule.before, Before::Any)
-            && matches!(rule.after, After::Any)
-            && rule.active(scopes)
-    })
+    Mode::of(scopes(stack) | bit(Break), 0..1).encoded != (0, 0)
 }
 
 /// Whether text in `stack` can form GFM literal autolinks: parsed phrasing outside link and image
@@ -1003,7 +980,7 @@ mod tests {
                     &mut actual,
                 );
                 let mut expected = Vec::new();
-                let mode = Mode::of(bit(scope));
+                let mode = Mode::of(bit(scope), start..end);
                 for rule in RULES.iter().filter(|rule| rule.active(bit(scope))) {
                     for (_, position) in rule.matches(context, mode) {
                         if position >= start.saturating_sub(1) && position < end {
@@ -1066,12 +1043,9 @@ mod tests {
             let before = match rule.before {
                 Before::Any => "",
                 Before::Previous(b'\n') => "(\\n)",
-                Before::Encoded => "(&#xA;)",
                 Before::Previous(_) => "(\\])",
                 Before::Line => "([\\r\\n][\\t ]*)",
                 Before::Digits => "([\\r\\n][\\t ]*[0-9]+)",
-                Before::EncodedLine => "(&#xA;[\\t ]*)",
-                Before::EncodedDigits => "(&#xA;[\\t ]*[0-9]+)",
                 Before::Start => "\\A",
             };
             let before = if mode.indented {
@@ -1119,8 +1093,8 @@ mod tests {
             // first and what is after the byte, so each of those is checked against every
             // byte with the other empty, along with a diagonal sample of the rest. This
             // assumes the last candidate's `Before` never reaches back to the first candidate
-            // (no non-empty context is all spaces, tabs or digits, so the `Line`, `Digits`,
-            // `EncodedLine` and `EncodedDigits` walks stop inside the right context), and that
+            // (no non-empty context is all spaces, tabs or digits, so the `Line` and `Digits`
+            // walks stop inside the right context), and that
             // no `After` that can match here reads past `position + 1` (`Closing` reads
             // further but matches only at the end). A rule, `Before` or `After` variant, or
             // context that breaks either needs the full product again; the diagonal sample is
