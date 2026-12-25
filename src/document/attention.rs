@@ -471,7 +471,7 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Link each node of the subtree under `root` to the one before it, or a first child to its
-    // parent's last child, as `relink` does for the arena.
+    // parent's last child, as `linked_previous` does for the arena.
     fn relink_subtree(&mut self, root: NodeId) {
         let mut work = alloc::vec![root];
         while let Some(parent) = work.pop() {
@@ -589,7 +589,8 @@ impl<S: AsRef<str>> Document<S> {
         } else {
             self.wrap(copy, &map, (&[range], false), kind, &lookup);
         }
-        // Merge, as normalizing does.
+        // Merge, as normalizing does, which keeps the `previous` links that it is given.
+        self.relink_subtree(copy);
         self.remove_subtree(copy, &mut Vec::new(), None);
         let task = is_task_paragraph(&self.nodes, block).then_some(copy);
         self.normalize_subtree(copy, task, Some(lookup.clone()), &mut Trailing::default());
@@ -601,12 +602,6 @@ impl<S: AsRef<str>> Document<S> {
             .collect();
         if self.unbind_shortcuts(copy, &shortcuts, Some(lookup.clone())) {
             self.normalize_subtree(copy, task, Some(lookup.clone()), &mut Trailing::default());
-        }
-        self.relink_subtree(copy);
-        for node in &mut self.nodes[base..] {
-            if node.parent.is_none() {
-                node.previous = None;
-            }
         }
         // Give the block the copy's children, keeping the old ones linked as they were, and
         // check that it has a spelling in its place, as its container writes it.

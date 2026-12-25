@@ -4319,7 +4319,7 @@ fn in_tight_list<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
 /// last children are visited, which never come before another block, so each node is visited for
 /// at most one container.
 fn ends_in_paragraph<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> bool {
-    while let Some(last) = flow_children(document, id).last() {
+    while let Some(last) = document.last_flow_child(id) {
         match document.node(last).unwrap().kind {
             EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. } => return true,
             EventKind::Start(
@@ -4342,7 +4342,7 @@ fn ends_in_paragraph<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> b
 /// it visits only last children.
 fn quote_ending<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> Option<NodeId> {
     loop {
-        let last = flow_children(document, id).last()?;
+        let last = document.last_flow_child(id)?;
         match document.node(last).unwrap().kind {
             EventKind::Start(Tag::BlockQuote) => {
                 return ends_in_paragraph(document, last).then_some(last);
@@ -4564,7 +4564,7 @@ impl State<'_> {
     ) -> Option<usize> {
         let last = match document.node(before).unwrap().kind {
             EventKind::Start(Tag::Item { .. }) => before,
-            EventKind::Start(Tag::List { .. }) => flow_children(document, before).last()?,
+            EventKind::Start(Tag::List { .. }) => document.last_flow_child(before)?,
             _ => return None,
         };
         width.filter(|_| !(self.empty_item(document, last) && blank()))
@@ -4890,7 +4890,7 @@ impl State<'_> {
         mut node: NodeId,
     ) -> Option<(HtmlBlockShape, bool)> {
         let mut quoted = false;
-        while let Some(last) = flow_children(document, node).last() {
+        while let Some(last) = document.last_flow_child(node) {
             quoted |= matches!(
                 document.node(node).unwrap().kind,
                 EventKind::Start(Tag::BlockQuote)
@@ -4928,7 +4928,7 @@ impl State<'_> {
                 EventKind::Start(Tag::List { .. } | Tag::FootnoteDefinition { .. }) => false,
                 _ => return false,
             };
-            let Some(last) = flow_children(document, node).last() else {
+            let Some(last) = document.last_flow_child(node) else {
                 return false;
             };
             if let Some((value, shape)) = self.html_parts(document, last) {

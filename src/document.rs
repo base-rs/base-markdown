@@ -686,22 +686,26 @@ fn storable(kind: &EventKind<'_>) -> Result<(), StreamError> {
     }
 }
 
-// Make the `previous` link of every node from the other links, in time linear in the arena.
-fn relink(nodes: &mut [Node]) {
-    for index in 0..nodes.len() {
+// The `previous` link of every node as the other links make it, in time linear in the arena:
+// deserializing makes them so, and debug builds check that every rule of `normalize` keeps them.
+#[cfg(any(debug_assertions, feature = "serde"))]
+fn linked_previous(nodes: &[Node]) -> Vec<Option<NodeId>> {
+    let mut previous = alloc::vec![None; nodes.len()];
+    for (index, node) in nodes.iter().enumerate() {
         let id = Some(NodeId::new(index));
-        match (nodes[index].parent, nodes[index].next_sibling) {
-            (None, _) => nodes[index].previous = None,
-            (Some(_), Some(next)) => nodes[next.index()].previous = id,
+        match (node.parent, node.next_sibling) {
+            (None, _) => {}
+            (Some(_), Some(next)) => previous[next.index()] = id,
             // The last child is the one that its parent's first child leads to.
             (Some(parent), None) => {
                 let first = nodes[parent.index()]
                     .first_child
                     .expect("a child is in its parent's list");
-                nodes[first.index()].previous = id;
+                previous[first.index()] = id;
             }
         }
     }
+    previous
 }
 
 // What `render_node` renders of the footnote definitions around a subtree: those appended after
@@ -1475,19 +1479,18 @@ impl<S: AsRef<str>> Document<S> {
     }
     // The sibling before the child `id`, or `None` for a first child.
     pub(crate) fn previous_sibling(&self, id: NodeId) -> Option<NodeId> {
-        let node = &self.nodes[id.index()];
-        let parent = node.parent.expect("only a child has siblings");
-        if self.nodes[parent.index()].first_child == Some(id) {
-            None
-        } else {
-            node.previous
-        }
+        previous_sibling(&self.nodes, id)
     }
-    // The last child of `parent`, which its first child's `previous` link leads to.
-    fn last_child(&self, parent: NodeId) -> Option<NodeId> {
-        self.nodes[parent.index()]
-            .first_child
-            .and_then(|first| self.nodes[first.index()].previous)
+    // The last child of `parent` that is not a separator, found from its last child backward.
+    pub(crate) fn last_flow_child(&self, parent: NodeId) -> Option<NodeId> {
+        let first = self.nodes[parent.index()].first_child;
+        let mut at = last_child(&self.nodes, parent);
+        while let Some(id) = at.filter(|&id| separator(&self.nodes, Some(id))) {
+            at = (Some(id) != first)
+                .then(|| self.nodes[id.index()].previous)
+                .flatten();
+        }
+        at
     }
     // Check `kind` against the one content model as a child of `parent`, whose first child other
     // than the node being placed is `first`. See `TagKind::holds`; callers check the ancestors'
@@ -1538,12 +1541,12 @@ impl<S: AsRef<str>> Document<S> {
             return Err(StreamError::Unbalanced);
         }
         self.check_nesting(parent, self.nodes[parent.index()].first_child, &kind)?;
-        let last = self.last_child(parent);
+        let last = last_child(&self.nodes, parent);
         Ok(self.insert_child(parent, kind, last, None))
     }
-    // Link `id` into `parent` between `previous` and `next`, which are adjacent children of it,
-    // or the ends of its list. Callers validate the semantic content and insertion position
-    // before changing links.
+    // Link `id`, which has no parent, into `parent` between `previous` and `next`, which are
+    // adjacent children of it, or the ends of its list. Callers validate the semantic content and
+    // insertion position before changing links.
     fn link_child(
         &mut self,
         parent: NodeId,
@@ -1552,24 +1555,16 @@ impl<S: AsRef<str>> Document<S> {
         next: Option<NodeId>,
     ) {
         let nodes = &mut self.nodes;
+        debug_assert_eq!(
+            next,
+            match previous {
+                Some(previous) => nodes[previous.index()].next_sibling,
+                None => nodes[parent.index()].first_child,
+            },
+            "a child is linked between adjacent children"
+        );
         nodes[id.index()].parent = Some(parent);
-        nodes[id.index()].next_sibling = next;
-        if let Some(previous) = previous {
-            nodes[previous.index()].next_sibling = Some(id);
-            nodes[id.index()].previous = Some(previous);
-        } else {
-            // A first child leads to the last, which the old first child led to, or is itself.
-            nodes[id.index()].previous = next.map_or(Some(id), |next| nodes[next.index()].previous);
-            nodes[parent.index()].first_child = Some(id);
-        }
-        if let Some(next) = next {
-            nodes[next.index()].previous = Some(id);
-        } else {
-            let first = nodes[parent.index()]
-                .first_child
-                .expect("the parent holds the linked child");
-            nodes[first.index()].previous = Some(id);
-        }
+        link_run(nodes, parent, (id, id), previous);
     }
     fn insert_child(
         &mut self,
@@ -1601,38 +1596,12 @@ impl<S: AsRef<str>> Document<S> {
             return Err(StreamError::Unbalanced);
         }
         let node = self.node(id).ok_or(StreamError::InvalidRange)?;
-        let Some(parent) = node.parent else {
-            return Ok(());
-        };
-        self.unlink_child(id, parent);
+        if node.parent.is_some() {
+            unlink(&mut self.nodes, id);
+        }
         Ok(())
     }
 
-    // Unlink `id` from its parent `parent`, in constant time.
-    fn unlink_child(&mut self, id: NodeId, parent: NodeId) {
-        let nodes = &mut self.nodes;
-        let next = nodes[id.index()].next_sibling;
-        let first = nodes[parent.index()]
-            .first_child
-            .expect("a child occurs in its parent's child list");
-        if first == id {
-            nodes[parent.index()].first_child = next;
-            // The next child becomes the first, which leads to the last.
-            if let Some(next) = next {
-                nodes[next.index()].previous = nodes[id.index()].previous;
-            }
-        } else {
-            let previous = nodes[id.index()]
-                .previous
-                .expect("a child has a previous link");
-            nodes[previous.index()].next_sibling = next;
-            nodes[next.unwrap_or(first).index()].previous = Some(previous);
-        }
-        let node = &mut nodes[id.index()];
-        node.parent = None;
-        node.next_sibling = None;
-        node.previous = None;
-    }
     /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Ruling out a cycle walks up from the new parent and through the subtree in turns, in time linear in the smaller of the parent's depth and the subtree's size, so attaching many nodes deep in a nest does not walk the nest each time. Nothing else is walked: a moved definition binds as the first of its label in document order wherever it lands (contract 2.2), and the subtree is checked against its new parent alone (contract 1.2).
     ///
     /// # Errors
@@ -1673,12 +1642,12 @@ impl<S: AsRef<str>> Document<S> {
         if before == Some(id) {
             return Ok(());
         }
-        if let Some(former) = self.nodes[id.index()].parent {
-            self.unlink_child(id, former);
+        if self.nodes[id.index()].parent.is_some() {
+            unlink(&mut self.nodes, id);
         }
         let previous = match before {
             Some(before) => self.previous_sibling(before),
-            None => self.last_child(parent),
+            None => last_child(&self.nodes, parent),
         };
         self.link_child(parent, id, previous, before);
         Ok(())
@@ -1712,7 +1681,7 @@ impl<S: AsRef<str>> Document<S> {
         self.node(parent).ok_or(StreamError::InvalidRange)?;
         let children: Vec<_> = self.children(parent).collect();
         for &id in &children {
-            self.unlink_child(id, parent);
+            unlink(&mut self.nodes, id);
         }
         Ok(children)
     }
@@ -1775,7 +1744,7 @@ impl<S: AsRef<str>> Document<S> {
         while at != end {
             let id = at.expect("the section ends in the selected sibling chain");
             at = self.nodes[id.index()].next_sibling;
-            self.unlink_child(id, parent);
+            unlink(&mut self.nodes, id);
         }
         self.apply(&plan, parent, previous, end, replacement);
         Ok(true)
@@ -2411,13 +2380,22 @@ fn separator(nodes: &[Node], id: Option<NodeId>) -> bool {
     id.is_some_and(|id| matches!(nodes[id.index()].kind, EventKind::Separator { .. }))
 }
 
-// The last child of the paragraph `id`, or `None` where it is empty, which only an empty task's
-// paragraph is once empty paragraphs are removed.
-fn last_child(nodes: &[Node], id: NodeId) -> Option<NodeId> {
-    core::iter::successors(nodes[id.index()].first_child, |id| {
-        nodes[id.index()].next_sibling
-    })
-    .last()
+// The last child of `parent`, which its first child's `previous` link leads to.
+fn last_child(nodes: &[Node], parent: NodeId) -> Option<NodeId> {
+    nodes[parent.index()]
+        .first_child
+        .and_then(|first| nodes[first.index()].previous)
+}
+
+// The sibling before the child `id`, or `None` for a first child.
+fn previous_sibling(nodes: &[Node], id: NodeId) -> Option<NodeId> {
+    let node = &nodes[id.index()];
+    let parent = node.parent.expect("only a child has siblings");
+    if nodes[parent.index()].first_child == Some(id) {
+        None
+    } else {
+        node.previous
+    }
 }
 
 // The span of two joined nodes. Constructed nodes have an empty span, which joining does not extend.
@@ -2714,6 +2692,131 @@ fn join_text(left: &mut Text<'static>, right: &Text<'_>, source: &str) {
     }
 }
 
+// The helpers below are how the edits and every rule of `normalize` change a child list, and each
+// keeps every node's `previous` link what `linked_previous` makes it, in time linear in what it
+// moves at most: the sibling before a child, or, for a first child, the last child, and none
+// without a parent. So nothing remakes the links after `normalize`, and what it calls, such as the
+// judge of spacing (`Spacing`), can find a last child in constant time. An edit that builds a copy
+// to normalize without them, as the attention edits do, links it first (`relink_subtree`).
+
+// Unlink the child `id` from its parent's list, in constant time, leaving it a tree of its own.
+fn unlink(nodes: &mut [Node], id: NodeId) {
+    let parent = nodes[id.index()]
+        .parent
+        .expect("a child occurs in its parent's child list");
+    let next = nodes[id.index()].next_sibling;
+    let first = nodes[parent.index()]
+        .first_child
+        .expect("a child occurs in its parent's child list");
+    if first == id {
+        nodes[parent.index()].first_child = next;
+        // The next child becomes the first, which leads to the last.
+        if let Some(next) = next {
+            nodes[next.index()].previous = nodes[id.index()].previous;
+        }
+    } else {
+        let previous = nodes[id.index()]
+            .previous
+            .expect("a child has a previous link");
+        nodes[previous.index()].next_sibling = next;
+        nodes[next.unwrap_or(first).index()].previous = Some(previous);
+    }
+    let node = &mut nodes[id.index()];
+    node.parent = None;
+    node.next_sibling = None;
+    node.previous = None;
+}
+
+// Link `run`, the first and last of siblings in a list of their own, whose parent links already
+// lead to `parent` and whose links between them hold, into `parent` after `before`, a child of
+// it, or first, in constant time.
+fn link_run(
+    nodes: &mut [Node],
+    parent: NodeId,
+    (first, last): (NodeId, NodeId),
+    before: Option<NodeId>,
+) {
+    let next = match before {
+        Some(before) => nodes[before.index()].next_sibling.replace(first),
+        None => nodes[parent.index()].first_child.replace(first),
+    };
+    nodes[last.index()].next_sibling = next;
+    // A first child leads to the last, which the old first child led to, or is the run's.
+    nodes[first.index()].previous = match (before, next) {
+        (Some(_), _) => before,
+        (None, Some(next)) => nodes[next.index()].previous,
+        (None, None) => Some(last),
+    };
+    let next = next.unwrap_or_else(|| {
+        nodes[parent.index()]
+            .first_child
+            .expect("the parent holds the run")
+    });
+    nodes[next.index()].previous = Some(last);
+}
+
+// Unlink the children of `parent` after `last`, one of them, or all of them without it, as one
+// run whose links between them stay, in constant time, and return its first and last, if it has
+// any. Its parent links stay for the caller to set.
+fn split_off(nodes: &mut [Node], parent: NodeId, last: Option<NodeId>) -> Option<(NodeId, NodeId)> {
+    let head = nodes[parent.index()].first_child?;
+    let end = nodes[head.index()]
+        .previous
+        .expect("a first child leads to the last");
+    let Some(last) = last else {
+        nodes[parent.index()].first_child = None;
+        return Some((head, end));
+    };
+    let first = nodes[last.index()].next_sibling.take()?;
+    nodes[head.index()].previous = Some(last);
+    Some((first, end))
+}
+
+// Detach the children of `parent` after `last`, one of them, or all of them without it, each a
+// tree of its own, in time linear in them.
+fn detach_after(nodes: &mut [Node], parent: NodeId, last: Option<NodeId>) {
+    let mut child = split_off(nodes, parent, last).map(|(first, _)| first);
+    while let Some(id) = child {
+        let node = &mut nodes[id.index()];
+        child = node.next_sibling.take();
+        node.parent = None;
+        node.previous = None;
+    }
+}
+
+// Give the children of `run`, a run split off a list, the parent `parent`, in time linear in them.
+fn reparent(nodes: &mut [Node], run: (NodeId, NodeId), parent: NodeId) {
+    let mut child = Some(run.0);
+    while let Some(id) = child {
+        nodes[id.index()].parent = Some(parent);
+        child = nodes[id.index()].next_sibling;
+    }
+}
+
+// Move the children of `from` into `parent` after `before`, a child of it, or first, keeping
+// their order, in time linear in them, and return the first of them, if `from` has any.
+fn move_children(
+    nodes: &mut [Node],
+    from: NodeId,
+    parent: NodeId,
+    before: Option<NodeId>,
+) -> Option<NodeId> {
+    let run = split_off(nodes, from, None)?;
+    reparent(nodes, run, parent);
+    link_run(nodes, parent, run, before);
+    Some(run.0)
+}
+
+// Unlink the child `id` and link its children in its place, in time linear in them, and return
+// the first of them, or the child after it where it has none.
+fn unwrap_node(nodes: &mut [Node], id: NodeId) -> Option<NodeId> {
+    let parent = nodes[id.index()].parent.expect("only a child is unwrapped");
+    let before = previous_sibling(nodes, id);
+    let after = nodes[id.index()].next_sibling;
+    unlink(nodes, id);
+    move_children(nodes, id, parent, before).or(after)
+}
+
 // Add a constructed node to the arena as a child of `parent`, with an empty span, for the caller to link.
 fn push_node(nodes: &mut Vec<Node>, kind: EventKind<'static>, parent: NodeId) -> NodeId {
     let id = NodeId::new(nodes.len());
@@ -2893,10 +2996,10 @@ struct Chain {
 // Scratch storage for moving whitespace out of the ends of nested attention, reused across child lists so normalizing allocates it once.
 #[derive(Default)]
 struct Trailing {
-    // The children of each level searched that stay when the whitespace after them moves out, with the child before each.
-    kept: Vec<(NodeId, Option<NodeId>)>,
-    // Each level searched, with the child before it and where its kept children start.
-    levels: Vec<(NodeId, Option<NodeId>, usize)>,
+    // The children of each level searched that stay when the whitespace after them moves out.
+    kept: Vec<NodeId>,
+    // Each level searched, with where its kept children start.
+    levels: Vec<(NodeId, usize)>,
 }
 
 // Move the whitespace at the start of `attention`, after `previous` in its parent, out of it and out of the attention nested at its start, to just before it, updating `previous` to the child now before it. Attention left empty is removed, and the whitespace takes its place. A hard break stays. Returns whether anything changed.
@@ -2917,12 +3020,7 @@ fn move_leading(
             let up = nodes[level.index()]
                 .parent
                 .expect("a level below the attention has a parent");
-            let next = nodes[level.index()].next_sibling.take();
-            match (level == attention_id).then_some(*previous).flatten() {
-                Some(before) => nodes[before.index()].next_sibling = next,
-                None => nodes[up.index()].first_child = next,
-            }
-            nodes[level.index()].parent = None;
+            unlink(nodes, level);
             if level == attention_id {
                 return true;
             }
@@ -2932,7 +3030,7 @@ fn move_leading(
         let edge = leading_edge(&nodes[first.index()].kind, source);
         let moved = match (&mut nodes[first.index()].kind, edge) {
             (_, Edge::All) => {
-                nodes[level.index()].first_child = nodes[first.index()].next_sibling;
+                unlink(nodes, first);
                 first
             }
             (EventKind::Text(text), Edge::Part(at)) => {
@@ -2949,11 +3047,7 @@ fn move_leading(
             }
         };
         nodes[moved.index()].parent = Some(parent);
-        nodes[moved.index()].next_sibling = Some(attention_id);
-        match *previous {
-            Some(before) => nodes[before.index()].next_sibling = Some(moved),
-            None => nodes[parent.index()].first_child = Some(moved),
-        }
+        link_run(nodes, parent, (moved, moved), *previous);
         *previous = Some(moved);
         changed = true;
         if edge != Edge::All {
@@ -2962,11 +3056,10 @@ fn move_leading(
     }
 }
 
-// Move the whitespace at the end of `attention`, after `previous` in its parent, out of it and out of the attention nested at its end, to just after it, keeping its order. Attention left empty is removed, and the whitespace takes its place. Hard breaks move too. Returns whether anything changed.
+// Move the whitespace at the end of `attention` out of it and out of the attention nested at its end, to just after it, keeping its order. Attention left empty is removed, and the whitespace takes its place. Hard breaks move too. Returns whether anything changed.
 fn move_trailing(
     nodes: &mut Vec<Node>,
     source: &str,
-    previous: Option<NodeId>,
     attention_id: NodeId,
     scratch: &mut Trailing,
 ) -> bool {
@@ -2977,53 +3070,31 @@ fn move_trailing(
     kept.clear();
     levels.clear();
     let mut changed = false;
-    let mut level = Some((attention_id, previous));
+    let mut level = Some(attention_id);
     loop {
-        if let Some((id, before)) = level.take() {
+        if let Some(id) = level.take() {
             // Search the level once, keeping every child that does not move, so that if the last of them is emptied the one before it is at hand.
-            levels.push((id, before, kept.len()));
-            let mut previous = None;
+            levels.push((id, kept.len()));
             let mut child = nodes[id.index()].first_child;
             while let Some(current) = child {
                 if trailing_edge(&nodes[current.index()].kind, source) != Edge::All {
-                    kept.push((current, previous));
+                    kept.push(current);
                 }
-                previous = Some(current);
                 child = nodes[current.index()].next_sibling;
             }
         }
-        let &(id, before, start) = levels.last().expect("a level is being searched");
+        let &(id, start) = levels.last().expect("a level is being searched");
         let last = if kept.len() > start { kept.pop() } else { None };
         // Move the whitespace after the last child that stays out of the level, to just after the attention and before whitespace moved out of levels it holds.
-        let run = match last {
-            Some((child, _)) => nodes[child.index()].next_sibling.take(),
-            None => nodes[id.index()].first_child.take(),
-        };
-        if let Some(first) = run {
-            let mut end = first;
-            loop {
-                nodes[end.index()].parent = Some(parent);
-                match nodes[end.index()].next_sibling {
-                    Some(next) => end = next,
-                    None => break,
-                }
-            }
-            nodes[end.index()].next_sibling = nodes[attention_id.index()].next_sibling;
-            nodes[attention_id.index()].next_sibling = Some(first);
+        if let Some(run) = split_off(nodes, id, last) {
+            reparent(nodes, run, parent);
+            link_run(nodes, parent, run, Some(attention_id));
             changed = true;
         }
-        let Some((child, child_before)) = last else {
+        let Some(child) = last else {
             // Every child of the level moved out: unlink it from the level that holds it, which now ends with it, and continue there.
             levels.pop();
-            let up = nodes[id.index()]
-                .parent
-                .expect("a level below the attention has a parent");
-            let next = nodes[id.index()].next_sibling.take();
-            match before {
-                Some(before) => nodes[before.index()].next_sibling = next,
-                None => nodes[up.index()].first_child = next,
-            }
-            nodes[id.index()].parent = None;
+            unlink(nodes, id);
             if levels.is_empty() {
                 return true;
             }
@@ -3033,14 +3104,13 @@ fn move_trailing(
         if let (EventKind::Text(text), Edge::Part(at)) = (&mut nodes[child.index()].kind, edge) {
             let tail = split_text(text, at);
             let moved = push_node(nodes, EventKind::Text(tail), parent);
-            nodes[moved.index()].next_sibling = nodes[attention_id.index()].next_sibling;
-            nodes[attention_id.index()].next_sibling = Some(moved);
+            link_run(nodes, parent, (moved, moved), Some(attention_id));
             return true;
         }
         if !attention(&nodes[child.index()].kind) {
             return changed;
         }
-        level = Some((child, child_before));
+        level = Some(child);
     }
 }
 
@@ -3141,28 +3211,23 @@ fn trim_breaks(nodes: &mut [Node], parent: NodeId, task: bool) {
         if !matches!(nodes[first.index()].kind, EventKind::SoftBreak(_)) {
             break;
         }
-        nodes[parent.index()].first_child = nodes[first.index()].next_sibling.take();
-        nodes[first.index()].parent = None;
+        unlink(nodes, first);
     }
-    let mut last = None;
-    let mut child = nodes[parent.index()].first_child;
-    while let Some(id) = child {
+    // The last child that is not a break, found from the last child backward.
+    let Some(first) = nodes[parent.index()].first_child else {
+        return;
+    };
+    let mut last = last_child(nodes, parent);
+    while let Some(id) = last {
         if !matches!(
             nodes[id.index()].kind,
             EventKind::SoftBreak(_) | EventKind::HardBreak
         ) {
-            last = Some(id);
+            break;
         }
-        child = nodes[id.index()].next_sibling;
+        last = (id != first).then(|| nodes[id.index()].previous).flatten();
     }
-    let mut child = match last {
-        Some(last) => nodes[last.index()].next_sibling.take(),
-        None => nodes[parent.index()].first_child.take(),
-    };
-    while let Some(id) = child {
-        child = nodes[id.index()].next_sibling.take();
-        nodes[id.index()].parent = None;
-    }
+    detach_after(nodes, parent, last);
 }
 
 impl<S: AsRef<str>> Document<S> {
@@ -3184,11 +3249,31 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies and separators, joined text, code and paragraphs, merged attention and unwrapped strikethrough, emphasis, strong and links no longer refer to nodes in the tree. Their arena slots remain, detached, but their contents are unspecified. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. The soft break between joined paragraphs is a new node with an empty span too, and the first paragraph keeps its ID, and so are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
     pub fn normalize(&mut self) {
+        // Every rule keeps the `previous` links, which each edit keeps too.
+        #[cfg(debug_assertions)]
+        self.check_previous_links("normalize was given");
         self.normalize_pass();
         // Every rule must leave a tree that an edit could build (1.2).
         #[cfg(debug_assertions)]
         if let Err(error) = self.validate_storage() {
             unreachable!("normalize left an invalid tree: {:?}", error);
+        }
+        #[cfg(debug_assertions)]
+        self.check_previous_links("normalize left");
+    }
+
+    // Panic unless each node's `previous` link is what `linked_previous` makes it from the other links,
+    // in time linear in the arena, naming `what` gave the tree.
+    #[cfg(debug_assertions)]
+    fn check_previous_links(&self, what: &str) {
+        let linked = linked_previous(&self.nodes);
+        for (index, (node, linked)) in self.nodes.iter().zip(linked).enumerate() {
+            assert!(
+                node.previous == linked,
+                "{what} node {index} a `previous` link of {:?}, where the other links make it {:?}",
+                node.previous,
+                linked
+            );
         }
     }
 
@@ -3250,7 +3335,6 @@ impl<S: AsRef<str>> Document<S> {
                 }
             }
         }
-        relink(&mut self.nodes);
     }
 
     // Normalize the tree under `root`, making each reference in it that its tree does not bind
@@ -3411,6 +3495,8 @@ impl<S: AsRef<str>> Document<S> {
         let mut previous = None;
         let mut from = 0;
         let mut child = self.nodes[parent.index()].first_child;
+        // Until `set_children` below, `parent`'s list is broken where a separator is dropped, so
+        // nothing here may read it but forward from `child`: `place` reads only the blocks around.
         loop {
             let next = child;
             if let Some(id) = next {
@@ -3422,9 +3508,10 @@ impl<S: AsRef<str>> Document<S> {
             }
             let place = place(&self.nodes, root, previous, next);
             let keep = (kept.len() - from).clamp(*place.count.start(), *place.count.end());
+            // `set_children` relinks the others.
             for gone in kept.drain(from + keep.min(kept.len() - from)..) {
-                self.nodes[gone.index()].parent = None;
-                self.nodes[gone.index()].next_sibling = None;
+                let node = &mut self.nodes[gone.index()];
+                (node.parent, node.next_sibling, node.previous) = (None, None, None);
             }
             let (value, conditional) = place.form;
             let source = self.source.as_ref();
@@ -3495,7 +3582,6 @@ impl<S: AsRef<str>> Document<S> {
             let mut inner = enclosing;
             inner.enter(&self.nodes[id.index()].kind);
             if let Some(shortcuts) = shortcuts.as_deref_mut() {
-                let mut linked: Option<NodeId> = None;
                 let mut child = self.nodes[id.index()].first_child;
                 while let Some(link) = child {
                     let kind = &self.nodes[link.index()].kind;
@@ -3517,29 +3603,10 @@ impl<S: AsRef<str>> Document<S> {
                     if inner.links == 0
                         || !unwrapped(&self.syntax, self.source.as_ref(), &self.nodes, link, inner)
                     {
-                        linked = Some(link);
                         continue;
                     }
-                    let nodes = &mut self.nodes;
-                    nodes[link.index()].parent = None;
-                    nodes[link.index()].next_sibling = None;
                     // Link its children in its place, and continue from the first of them.
-                    let first = nodes[link.index()].first_child.take();
-                    let mut last = first;
-                    while let Some(node) = last {
-                        nodes[node.index()].parent = Some(id);
-                        last = nodes[node.index()].next_sibling;
-                        if last.is_none() {
-                            nodes[node.index()].next_sibling = child;
-                        }
-                    }
-                    if first.is_some() {
-                        child = first;
-                    }
-                    match linked {
-                        Some(linked) => nodes[linked.index()].next_sibling = child,
-                        None => nodes[id.index()].first_child = child,
-                    }
+                    child = unwrap_node(&mut self.nodes, link);
                 }
             }
             if let Some(child) = self.nodes[id.index()].first_child {
@@ -3588,21 +3655,17 @@ impl<S: AsRef<str>> Document<S> {
         rows.extend(table_rows(nodes, &nodes[table.index()]));
         let mut head = None;
         let mut body = None;
-        let mut group = nodes[table.index()].first_child.take();
+        let mut group = nodes[table.index()].first_child;
         while let Some(id) = group {
-            group = nodes[id.index()].next_sibling.take();
-            nodes[id.index()].parent = None;
+            group = nodes[id.index()].next_sibling;
             match nodes[id.index()].kind {
                 EventKind::Start(Tag::TableHead) if head.is_none() => head = Some(id),
                 EventKind::Start(Tag::TableBody) if body.is_none() => body = Some(id),
                 _ => {}
             }
-            let mut child = nodes[id.index()].first_child.take();
-            while let Some(id) = child {
-                child = nodes[id.index()].next_sibling.take();
-                nodes[id.index()].parent = None;
-            }
+            detach_after(nodes, id, None);
         }
+        detach_after(nodes, table, None);
         let (&first, _) = rows
             .split_first()
             .expect("a table that is shaped has a row");
@@ -3622,7 +3685,7 @@ impl<S: AsRef<str>> Document<S> {
         for &row in rows.iter() {
             if nodes[row.index()].first_child.is_none() {
                 let id = push_node(nodes, EventKind::Start(Tag::TableCell), row);
-                nodes[row.index()].first_child = Some(id);
+                link_run(nodes, row, (id, id), None);
             }
         }
         // Link the head and body, with the separators the parser puts between rows and after the head, so they render alike.
@@ -3633,31 +3696,33 @@ impl<S: AsRef<str>> Document<S> {
         let head =
             head.unwrap_or_else(|| push_node(nodes, EventKind::Start(Tag::TableHead), table));
         nodes[head.index()].parent = Some(table);
-        nodes[table.index()].first_child = Some(head);
+        link_run(nodes, table, (head, head), None);
         let (&first, rest) = rows
             .split_first()
             .expect("a table that is shaped has a row");
         let after = push_node(nodes, line(), head);
-        nodes[head.index()].first_child = Some(first);
         nodes[first.index()].parent = Some(head);
-        nodes[first.index()].next_sibling = Some(after);
-        let Some((&next, _)) = rest.split_first() else {
+        link_run(nodes, head, (first, first), None);
+        link_run(nodes, head, (after, after), Some(first));
+        if rest.is_empty() {
             return;
-        };
+        }
         let between = push_node(nodes, line(), table);
         let body =
             body.unwrap_or_else(|| push_node(nodes, EventKind::Start(Tag::TableBody), table));
         nodes[body.index()].parent = Some(table);
-        nodes[head.index()].next_sibling = Some(between);
-        nodes[between.index()].next_sibling = Some(body);
-        nodes[body.index()].first_child = Some(next);
-        for pair in rest.windows(2) {
-            let separator = push_node(nodes, line(), body);
-            nodes[pair[0].index()].next_sibling = Some(separator);
-            nodes[separator.index()].next_sibling = Some(pair[1]);
-        }
+        link_run(nodes, table, (between, between), Some(head));
+        link_run(nodes, table, (body, body), Some(between));
+        let mut last = None;
         for &row in rest {
+            if let Some(before) = last {
+                let separator = push_node(nodes, line(), body);
+                link_run(nodes, body, (separator, separator), Some(before));
+                last = Some(separator);
+            }
             nodes[row.index()].parent = Some(body);
+            link_run(nodes, body, (row, row), last);
+            last = Some(row);
         }
     }
 
@@ -3706,8 +3771,8 @@ impl<S: AsRef<str>> Document<S> {
     // In the item `item` of a tight list, whose empty paragraphs are removed but for an empty task's, join each paragraph that follows another, not counting separators, into it: a soft break and its children are appended to the other's children, and it and the separators between them are detached. An empty task's paragraph, which is the item's first block, takes the children of the paragraph after it without a soft break, as nothing comes before them, so they are written on the checkbox's line, `- [ ] a`, and render as they did, after the checkbox and its space (#448). Each paragraph's children are walked once, when it starts a run or is joined into one.
     fn join_paragraphs(&mut self, item: NodeId) {
         let nodes = &mut self.nodes;
-        // The paragraph that the next one joins, and its last child, if it has any.
-        let mut open: Option<(NodeId, Option<NodeId>)> = None;
+        // The paragraph that the next one joins.
+        let mut open: Option<NodeId> = None;
         let mut current = nodes[item.index()].first_child;
         while let Some(id) = current {
             current = nodes[id.index()].next_sibling;
@@ -3719,38 +3784,24 @@ impl<S: AsRef<str>> Document<S> {
                     continue;
                 }
             }
-            let Some((paragraph, last)) = open else {
-                open = Some((id, last_child(nodes, id)));
+            let Some(paragraph) = open else {
+                open = Some(id);
                 continue;
             };
             let mut between = nodes[paragraph.index()].next_sibling;
-            while let Some(separator) = between {
-                between = nodes[separator.index()].next_sibling.take();
-                if separator == id {
-                    break;
-                }
-                nodes[separator.index()].parent = None;
+            while let Some(separator) = between.filter(|&separator| separator != id) {
+                between = nodes[separator.index()].next_sibling;
+                unlink(nodes, separator);
             }
-            nodes[paragraph.index()].next_sibling = current;
-            nodes[id.index()].parent = None;
-            let mut child = nodes[id.index()].first_child.take();
-            let mut last = if let Some(last) = last {
+            unlink(nodes, id);
+            // An empty task's paragraph, which has no last child, takes the children as its own.
+            let last = last_child(nodes, paragraph).map(|last| {
                 let soft_break =
                     push_node(nodes, EventKind::SoftBreak(Text::Literal("\n")), paragraph);
-                nodes[last.index()].next_sibling = Some(soft_break);
-                nodes[soft_break.index()].next_sibling = child;
-                Some(soft_break)
-            } else {
-                // An empty task's paragraph takes the children as its own.
-                nodes[paragraph.index()].first_child = child;
-                None
-            };
-            while let Some(child_id) = child {
-                nodes[child_id.index()].parent = Some(paragraph);
-                last = Some(child_id);
-                child = nodes[child_id.index()].next_sibling;
-            }
-            open = Some((paragraph, last));
+                link_run(nodes, paragraph, (soft_break, soft_break), Some(last));
+                soft_break
+            });
+            move_children(nodes, id, paragraph, last);
         }
     }
 
@@ -3802,15 +3853,9 @@ impl<S: AsRef<str>> Document<S> {
                 break;
             }
             current = nodes[id.index()].next_sibling;
-            let mut child = nodes[id.index()].first_child.take();
-            while let Some(child_id) = child {
-                child = nodes[child_id.index()].next_sibling.take();
-                nodes[child_id.index()].parent = None;
-            }
-            nodes[id.index()].parent = None;
-            nodes[id.index()].next_sibling = None;
+            detach_after(nodes, id, None);
+            unlink(nodes, id);
         }
-        nodes[list.index()].first_child = current;
     }
 
     // Make `list` tight or loose, which changes how the paragraphs of its items render, its only paragraphs that render differently. A separator after a paragraph made tight is removed, as the parser puts none there, and one is added after a paragraph made loose that a block follows, as the parser puts one there.
@@ -3832,14 +3877,10 @@ impl<S: AsRef<str>> Document<S> {
                     // one after a loose paragraph that a block follows.
                     let next = self.nodes[id.index()].next_sibling;
                     if tight && separator(&self.nodes, next) {
-                        let gone = next.expect("a separator follows");
-                        self.nodes[id.index()].next_sibling =
-                            self.nodes[gone.index()].next_sibling.take();
-                        self.nodes[gone.index()].parent = None;
+                        unlink(&mut self.nodes, next.expect("a separator follows"));
                     } else if !tight && next.is_some() && !separator(&self.nodes, next) {
                         let added = self.new_separator(item_id, "\n", false);
-                        self.nodes[added.index()].next_sibling = next;
-                        self.nodes[id.index()].next_sibling = Some(added);
+                        link_run(&mut self.nodes, item_id, (added, added), Some(id));
                     }
                 }
                 child = self.nodes[id.index()].next_sibling;
@@ -3861,19 +3902,14 @@ impl<S: AsRef<str>> Document<S> {
         let mut block = false;
         let mut current = nodes[parent.index()].first_child;
         while let Some(id) = current {
-            current = nodes[id.index()].next_sibling.take();
+            current = nodes[id.index()].next_sibling;
             if !unwritable(nodes, &nodes[id.index()], !block) {
                 block |= !matches!(nodes[id.index()].kind, EventKind::Separator { .. });
-                nodes[id.index()].next_sibling = current;
                 kept.push(id);
                 continue;
             }
-            nodes[id.index()].parent = None;
-            let mut child = nodes[id.index()].first_child.take();
-            while let Some(child_id) = child {
-                child = nodes[child_id.index()].next_sibling.take();
-                nodes[child_id.index()].parent = None;
-            }
+            detach_after(nodes, id, None);
+            unlink(nodes, id);
             let removed = if separator(nodes, current) {
                 current
             } else if separator(nodes, kept.last().copied()) {
@@ -3885,12 +3921,7 @@ impl<S: AsRef<str>> Document<S> {
                 if Some(removed) == current {
                     current = nodes[removed.index()].next_sibling;
                 }
-                nodes[removed.index()].parent = None;
-                nodes[removed.index()].next_sibling = None;
-            }
-            match kept.last() {
-                Some(&last) => nodes[last.index()].next_sibling = current,
-                None => nodes[parent.index()].first_child = current,
+                unlink(nodes, removed);
             }
         }
     }
@@ -3899,12 +3930,10 @@ impl<S: AsRef<str>> Document<S> {
     // `phrasing`.
     fn remove_children(&mut self, parent: NodeId, phrasing: bool) {
         let nodes = &mut self.nodes;
-        let mut linked: Option<NodeId> = None;
         let mut current = nodes[parent.index()].first_child;
         while let Some(id) = current {
             current = nodes[id.index()].next_sibling;
             if !removed(&nodes[id.index()], phrasing) {
-                linked = Some(id);
                 continue;
             }
             // No removal takes a binding (`removed`).
@@ -3913,12 +3942,7 @@ impl<S: AsRef<str>> Document<S> {
                 !holds_binding(nodes, &nodes[id.index()]),
                 "removing a child takes a binding"
             );
-            match linked {
-                Some(linked) => nodes[linked.index()].next_sibling = current,
-                None => nodes[parent.index()].first_child = current,
-            }
-            nodes[id.index()].parent = None;
-            nodes[id.index()].next_sibling = None;
+            unlink(nodes, id);
         }
     }
 
@@ -4007,15 +4031,15 @@ impl<S: AsRef<str>> Document<S> {
             let table = chain.table;
             match (chain.changed, chain.after, wanted) {
                 (true, 1, false) => {
-                    let one = self.nodes[table.index()].next_sibling.take();
-                    self.nodes[one.expect("a separator follows").index()].parent = None;
+                    let one = self.nodes[table.index()].next_sibling;
+                    unlink(&mut self.nodes, one.expect("a separator follows"));
                 }
                 (true, 0, true) => {
                     let parent = self.nodes[table.index()]
                         .parent
                         .expect("a table has a parent");
                     let separator = self.new_separator(parent, "\n", false);
-                    self.nodes[table.index()].next_sibling = Some(separator);
+                    link_run(&mut self.nodes, parent, (separator, separator), Some(table));
                 }
                 _ => {}
             }
@@ -4043,14 +4067,22 @@ impl<S: AsRef<str>> Document<S> {
         )
     }
 
-    // Make `children`, in order, the child list of `parent`.
+    // Make `children`, in order, whose parent links lead to `parent`, the child list of
+    // `parent`, in time linear in them.
     fn set_children(&mut self, parent: NodeId, children: &[NodeId]) {
+        let nodes = &mut self.nodes;
         let mut next = None;
         for &id in children.iter().rev() {
-            self.nodes[id.index()].next_sibling = next;
+            nodes[id.index()].next_sibling = next;
+            if let Some(next) = next {
+                nodes[next.index()].previous = Some(id);
+            }
             next = Some(id);
         }
-        self.nodes[parent.index()].first_child = next;
+        nodes[parent.index()].first_child = next;
+        if let (Some(&first), Some(&last)) = (children.first(), children.last()) {
+            nodes[first.index()].previous = Some(last);
+        }
     }
 
     // Replace the reference or footnote call `id`, which has a parent, with the text it reads
@@ -4078,28 +4110,9 @@ impl<S: AsRef<str>> Document<S> {
                     .parent
                     .expect("only the root has no parent");
                 let close = push_node(nodes, EventKind::Text(Text::from(close)), parent);
-                let after = nodes[id.index()].next_sibling;
-                nodes[close.index()].next_sibling = after;
-                // Its children follow its opening bracket, and what follows them, them.
-                let mut last = id;
-                let mut child = nodes[id.index()].first_child.take();
-                nodes[id.index()].next_sibling = child;
-                if let Some(first) = child {
-                    nodes[first.index()].previous = Some(id);
-                }
-                while let Some(node) = child {
-                    nodes[node.index()].parent = Some(parent);
-                    last = node;
-                    child = nodes[node.index()].next_sibling;
-                }
-                nodes[last.index()].next_sibling = Some(close);
-                // `normalize` makes the `previous` links again once it is done, but an insert
-                // keeps them.
-                nodes[close.index()].previous = Some(last);
-                let head = nodes[parent.index()]
-                    .first_child
-                    .expect("the parent holds the reference");
-                nodes[after.unwrap_or(head).index()].previous = Some(close);
+                link_run(nodes, parent, (close, close), Some(id));
+                // Its children follow its opening bracket, and the closing text follows them.
+                move_children(nodes, id, parent, Some(id));
                 nodes[id.index()].kind = EventKind::Text(Text::Literal(open));
                 self.syntax.remove(&id);
             }
@@ -4161,8 +4174,6 @@ impl<S: AsRef<str>> Document<S> {
         // The last kept child that is not a separator, and the last kept child.
         let mut kept: Option<NodeId> = None;
         let mut linked: Option<NodeId> = None;
-        // Attention that children were moved into, and its last child, so that moving more children does not walk its children again.
-        let mut tail: Option<(NodeId, NodeId)> = None;
         // The attention child whose leading edge was last moved out, so that it is not searched again when met after what moved before it.
         let mut extracted: Option<NodeId> = None;
         // The last kept child if it is attention, with the child before it, whose trailing edge is moved out once no more attention merges into it.
@@ -4173,8 +4184,7 @@ impl<S: AsRef<str>> Document<S> {
                 // The trailing edges of the last child of covered attention have been moved out already.
                 match pending.take() {
                     Some((attention_id, previous))
-                        if !covered
-                            && move_trailing(nodes, source, previous, attention_id, scratch) =>
+                        if !covered && move_trailing(nodes, source, attention_id, scratch) =>
                     {
                         (linked, current) = resume(nodes, parent, attention_id, previous);
                         continue;
@@ -4185,26 +4195,11 @@ impl<S: AsRef<str>> Document<S> {
             current = nodes[id.index()].next_sibling;
             if nested(&nodes[id.index()].kind, enclosing) {
                 // Link the children of the strikethrough in its place, and continue from the first of them.
-                let first = nodes[id.index()]
-                    .first_child
-                    .take()
-                    .expect("attention without children has been removed");
-                let mut last = first;
-                loop {
-                    nodes[last.index()].parent = Some(parent);
-                    match nodes[last.index()].next_sibling {
-                        Some(next) => last = next,
-                        None => break,
-                    }
-                }
-                nodes[last.index()].next_sibling = current;
-                match linked {
-                    Some(linked) => nodes[linked.index()].next_sibling = Some(first),
-                    None => nodes[parent.index()].first_child = Some(first),
-                }
-                nodes[id.index()].parent = None;
-                nodes[id.index()].next_sibling = None;
-                current = Some(first);
+                debug_assert!(
+                    nodes[id.index()].first_child.is_some(),
+                    "attention without children has been removed"
+                );
+                current = unwrap_node(nodes, id);
                 continue;
             }
             if !joined(
@@ -4213,7 +4208,7 @@ impl<S: AsRef<str>> Document<S> {
             ) {
                 // No more attention merges into the pending attention: move its trailing edge out, after it, and continue from what moved.
                 if let Some((attention_id, previous)) = pending.take() {
-                    if move_trailing(nodes, source, previous, attention_id, scratch) {
+                    if move_trailing(nodes, source, attention_id, scratch) {
                         (linked, current) = resume(nodes, parent, attention_id, previous);
                         continue;
                     }
@@ -4241,10 +4236,8 @@ impl<S: AsRef<str>> Document<S> {
                 continue;
             }
             let kept = kept.expect("a joined child follows a kept child");
-            let linked = linked.expect("a joined child follows a kept child");
-            nodes[linked.index()].next_sibling = current;
-            nodes[id.index()].parent = None;
-            nodes[id.index()].next_sibling = None;
+            debug_assert!(linked.is_some(), "a joined child follows a kept child");
+            unlink(nodes, id);
             nodes[kept.index()].span =
                 joined_span(&nodes[kept.index()].span, &nodes[id.index()].span);
             // Hold the removed node's value while joining it, so the kept node can be borrowed mutably.
@@ -4267,22 +4260,12 @@ impl<S: AsRef<str>> Document<S> {
                 (EventKind::SoftBreak(_) | EventKind::HardBreak, _) => {}
                 _ => {
                     // Move the children of the removed attention to the end of the kept attention.
-                    let mut last = match tail {
-                        Some((attention, last)) if attention == kept => last,
-                        _ => core::iter::successors(nodes[kept.index()].first_child, |&child| {
-                            nodes[child.index()].next_sibling
-                        })
-                        .last()
-                        .expect("attention without children has been removed"),
-                    };
-                    let mut child = nodes[id.index()].first_child.take();
-                    nodes[last.index()].next_sibling = child;
-                    while let Some(moved) = child {
-                        nodes[moved.index()].parent = Some(kept);
-                        last = moved;
-                        child = nodes[moved.index()].next_sibling;
-                    }
-                    tail = Some((kept, last));
+                    let last = last_child(nodes, kept);
+                    debug_assert!(
+                        last.is_some(),
+                        "attention without children has been removed"
+                    );
+                    move_children(nodes, id, kept, last);
                 }
             }
             nodes[id.index()].kind = removed;
@@ -4316,7 +4299,10 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
         document
             .validate_storage()
             .map_err(serde::de::Error::custom)?;
-        relink(&mut document.nodes);
+        let linked = linked_previous(&document.nodes);
+        for (node, previous) in document.nodes.iter_mut().zip(linked) {
+            node.previous = previous;
+        }
         Ok(document)
     }
 }
