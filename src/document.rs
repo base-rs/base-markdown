@@ -3139,13 +3139,7 @@ fn only_breaks(nodes: &[Node], paragraph: NodeId) -> bool {
 
 // The paragraph that the checkbox of the task item `item` is written before: its first child other than separators, if that is a paragraph, or `None` when `item` is not a task item.
 fn task_paragraph(nodes: &[Node], item: NodeId) -> Option<NodeId> {
-    if !matches!(
-        nodes[item.index()].kind,
-        EventKind::Start(Tag::Item {
-            checked: Some(_),
-            ..
-        })
-    ) {
+    if !task_item(&nodes[item.index()].kind) {
         return None;
     }
     core::iter::successors(nodes[item.index()].first_child, |&id| {
@@ -3158,6 +3152,39 @@ fn task_paragraph(nodes: &[Node], item: NodeId) -> Option<NodeId> {
             EventKind::Start(Tag::Paragraph { .. })
         )
     })
+}
+
+// Whether `block` is the paragraph that the checkbox of its parent, a task item, is written
+// before, as `task_paragraph` finds: a paragraph that is the item's first child, past at most one
+// separator, as `normalize` leaves none before an item's first block. An edit asks this of the
+// block it changes, which so takes no time in the siblings before it (#615); in a tree that is
+// not normalized, a paragraph after a longer run of separators counts as no task's.
+pub(crate) fn is_task_paragraph(nodes: &[Node], block: NodeId) -> bool {
+    let Some(item) = nodes[block.index()].parent else {
+        return false;
+    };
+    let first = nodes[item.index()].first_child;
+    let after_separator = first.is_some_and(|first| {
+        matches!(nodes[first.index()].kind, EventKind::Separator { .. })
+            && nodes[first.index()].next_sibling == Some(block)
+    });
+    task_item(&nodes[item.index()].kind)
+        && matches!(
+            nodes[block.index()].kind,
+            EventKind::Start(Tag::Paragraph { .. })
+        )
+        && (first == Some(block) || after_separator)
+}
+
+// Whether `kind` is a task item's.
+fn task_item(kind: &EventKind<'_>) -> bool {
+    matches!(
+        kind,
+        EventKind::Start(Tag::Item {
+            checked: Some(_),
+            ..
+        })
+    )
 }
 
 // Make `item` an ordinary item rather than a task item.
