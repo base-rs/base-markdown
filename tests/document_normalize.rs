@@ -7132,6 +7132,41 @@ fn blocks_that_write_nothing_leave_an_empty_line() {
     }
 }
 
+/// An empty task whose paragraph comes first only once normalizing has removed what was before it,
+/// a list without items, keeps its checkbox apart from what follows, and its list records that.
+#[test]
+fn an_empty_task_after_a_removed_list_is_normalized() {
+    let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+    let list = |tight| EventKind::Start(Tag::List { start: None, tight });
+    let separator = || EventKind::Separator {
+        value: Text::Literal("\n"),
+        conditional: false,
+    };
+    let root = document.root();
+    let tasks = document.append_child(root, list(false)).unwrap();
+    let item = EventKind::Start(Tag::Item {
+        checked: Some(false),
+        spread: true,
+    });
+    let item = document.append_child(tasks, item).unwrap();
+    for kind in [
+        separator(),
+        list(true),
+        separator(),
+        separator(),
+        EventKind::Start(Tag::Paragraph),
+    ] {
+        document.append_child(item, kind).unwrap();
+    }
+    let paragraph = EventKind::Start(Tag::Paragraph);
+    let paragraph = document.append_child(item, paragraph).unwrap();
+    let text = EventKind::Text(Text::Literal("a"));
+    document.append_child(paragraph, text).unwrap();
+    document.normalize();
+    assert_eq!(to_markdown(&document).unwrap(), "- [ ]\n\n  a\n");
+    assert!(unchanged_by_normalize(&document));
+}
+
 /// A link is written in the form it has without the nodes that write nothing in it and around it:
 /// bare or in angle brackets as its source, and bare before a language, where no other form has a
 /// spelling. A link written alone is judged by the siblings around it too, which are not among the

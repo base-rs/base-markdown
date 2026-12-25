@@ -3119,29 +3119,22 @@ impl<'a> State<'a> {
     /// does: a list without items, or a paragraph whose children all write nothing
     /// (`writes_nothing`), if it has any, but not a task item's, which has the checkbox on its
     /// line. An item that starts with one starts as an empty item does, with nothing after its
-    /// marker. This takes time in the block's children and the separators before it.
-    pub(super) fn block_writes_nothing<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        block: NodeId,
-    ) -> bool {
-        let kind = |id: NodeId| &document.node(id).unwrap().kind;
-        // Whether a task item's checkbox is written before the block, its first.
+    /// marker. `Document::normalize` asks this too (`Spacing`), before it has the links back
+    /// between siblings right again, so this follows only the links forward.
+    fn block_writes_nothing<S: AsRef<str>>(&self, document: &Document<S>, block: NodeId) -> bool {
+        // The paragraph after the checkbox is known for the item being written, so that this takes
+        // no time in the separators before it for each block of that item.
         let checkbox = || {
-            document.node(block).unwrap().parent().is_some_and(|item| {
-                matches!(
-                    kind(item),
-                    EventKind::Start(Tag::Item {
-                        checked: Some(_),
-                        ..
-                    })
-                )
-            }) && core::iter::successors(document.previous_sibling(block), |&id| {
-                document.previous_sibling(id)
-            })
-            .all(|id| matches!(kind(id), EventKind::Separator { .. }))
+            let item = document.node(block).unwrap().parent();
+            let paragraph = match self.task_item {
+                Some((written, paragraph)) if item == Some(written) => paragraph,
+                _ => item
+                    .and_then(|item| super::handle::item_task(document, item))
+                    .map(|(paragraph, _)| paragraph),
+            };
+            paragraph == Some(block)
         };
-        match kind(block) {
+        match document.node(block).unwrap().kind {
             EventKind::Start(Tag::List { .. }) => flow_children(document, block).next().is_none(),
             EventKind::Start(Tag::Paragraph { .. }) => {
                 flow_children(document, block).all(|child| self.writes_nothing(document, child))
@@ -3153,7 +3146,7 @@ impl<'a> State<'a> {
 
     /// Whether item `item` is written as an empty one, which a blank line ends: it holds no block
     /// that writes something (`block_writes_nothing`).
-    pub(super) fn empty_item<S: AsRef<str>>(&self, document: &Document<S>, item: NodeId) -> bool {
+    fn empty_item<S: AsRef<str>>(&self, document: &Document<S>, item: NodeId) -> bool {
         flow_children(document, item).all(|block| self.block_writes_nothing(document, block))
     }
 

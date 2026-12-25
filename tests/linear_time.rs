@@ -2000,6 +2000,31 @@ fn writing_blocks_that_write_nothing_is_linear() {
             });
         }
     }
+    assert_linear(
+        "a task item of many after many separators",
+        1 << 10,
+        |count| {
+            let mut document = parse("- [ ] a\n");
+            let item = children(&document, document.root(), |_| true)[0];
+            let item = children(&document, item, |_| true)[0];
+            let task = children(&document, item, paragraph)[0];
+            document.detach(task).unwrap();
+            for _ in 0..count {
+                let separator = EventKind::Separator {
+                    value: Text::Literal("\n"),
+                    conditional: false,
+                };
+                document.append_child(item, separator).unwrap();
+            }
+            document.attach(item, task, None).unwrap();
+            for _ in 0..count {
+                silent(&mut document, item, 1, false);
+            }
+            timed(|| {
+                black_box(to_markdown(&document).unwrap());
+            })
+        },
+    );
     assert_linear("many detached lists", 1 << 10, |count| {
         let mut document = parse(&"- ***a***\n  - ***b***\n\n***\n\n".repeat(count));
         for list in children(&document, document.root(), |kind| {
