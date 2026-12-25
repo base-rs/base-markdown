@@ -7167,6 +7167,81 @@ fn an_empty_task_after_a_removed_list_is_normalized() {
     assert!(unchanged_by_normalize(&document));
 }
 
+/// One built tree is refused though it has a spelling. In an item, straight after a definition or
+/// paragraph, comes a list whose item holds two lists of one empty item each, then an HTML block
+/// indented three columns, and neither item asks for a blank line. The HTML block fits only where
+/// that list's item starts with an empty line, which cannot interrupt the text before it, so the
+/// list needs a blank line before it, and the writer does not see that: it looks for such an HTML
+/// block only directly after the first list in the item (`State::item_starts_blank`).
+///
+/// This is accepted, as it is an error rather than a misread, only an edit or a build gives it, and
+/// seeing it would take a search through the lists in a row. The source of a parsed one has that
+/// blank line, so the item around it asks for one, and then it is written. A tight list was refused
+/// here before spacing became a preference, a loose one not.
+#[test]
+fn html_after_two_lists_of_empty_items_needs_an_item_that_asks_for_a_blank_line() {
+    let text = |value| EventKind::Text(Text::Literal(value));
+    let build = |definition: bool, tight: bool, spread: bool| {
+        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        // Append a list of one item to `parent`, and return the item.
+        let list = |document: &mut Document, parent, spread| {
+            let list = EventKind::Start(Tag::List { start: None, tight });
+            let list = document.append_child(parent, list).unwrap();
+            let item = EventKind::Start(Tag::Item {
+                checked: None,
+                spread,
+            });
+            document.append_child(list, item).unwrap()
+        };
+        let root = document.root();
+        let outer = list(&mut document, root, spread);
+        if definition {
+            let definition = EventKind::Definition {
+                label: Text::Literal("a"),
+                destination: Text::Literal("/d"),
+                title: None,
+            };
+            document.append_child(outer, definition).unwrap();
+        } else {
+            let paragraph = EventKind::Start(Tag::Paragraph);
+            let paragraph = document.append_child(outer, paragraph).unwrap();
+            document.append_child(paragraph, text("p")).unwrap();
+        }
+        let inner = list(&mut document, outer, false);
+        list(&mut document, inner, false);
+        list(&mut document, inner, false);
+        let html = EventKind::Html {
+            value: Text::Literal("   <div>"),
+            block: true,
+        };
+        document.append_child(inner, html).unwrap();
+        document
+    };
+    for (definition, before) in [(true, "[a]: /d"), (false, "p")] {
+        for tight in [false, true] {
+            let mut document = build(definition, tight, false);
+            for _ in 0..2 {
+                let error = to_markdown(&document).unwrap_err();
+                assert_eq!(error.rule_id, "unwritable-node", "{before:?} {tight}");
+                document.normalize();
+            }
+        }
+        // Asked for, the blank line is written, and what is written reads back as it was.
+        let written = format!("- {before}\n\n  -\n     -\n      *\n       <div>\n");
+        let mut document = build(definition, false, true);
+        for _ in 0..2 {
+            assert_eq!(to_markdown(&document).unwrap(), written);
+            document.normalize();
+        }
+        let mut read = Document::parse(written.clone(), &ParseOptions::default()).unwrap();
+        for _ in 0..2 {
+            assert_eq!(rendered(&read), rendered(&document), "{before:?}");
+            assert_eq!(to_markdown(&read).unwrap(), written);
+            read.normalize();
+        }
+    }
+}
+
 /// A link is written in the form it has without the nodes that write nothing in it and around it:
 /// bare or in angle brackets as its source, and bare before a language, where no other form has a
 /// spelling. A link written alone is judged by the siblings around it too, which are not among the
