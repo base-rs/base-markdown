@@ -162,12 +162,13 @@ pub(super) fn has_rules(byte: u8) -> bool {
     from < to
 }
 
-/// The bytes other than those of `RULE_LIST` that a text is asked whether it has (`Bytes`): line
-/// endings, the digits of a list marker, and those `write_safe` scans for.
-const ASKED: &[u8] = b"\n\r0123456789*_~\\";
+/// The bytes that `write_safe` asks a text whether it has (`Bytes`) to skip its scans for them,
+/// rather than for rules. `slots` adds those of rules itself.
+const ASKED: &[u8] = b"*_~\\";
 
 /// The bit of each byte that a text is asked whether it has, in the order of the bytes, and none
-/// for the others: those of rules, those that rules need next to their own, and `ASKED`.
+/// for the others: those of rules, those that rules need next to their own, the line endings
+/// before a line start and the digits of a list marker where a rule needs them, and `ASKED`.
 static SLOTS: [u64; 256] = slots(RULE_LIST);
 
 /// The byte of each bit of `SLOTS`.
@@ -182,8 +183,22 @@ const fn slots(rules: &[Rule]) -> [u64; 256] {
     while index < rules.len() {
         let rule = &rules[index];
         asked[rule.byte as usize] = true;
-        if let Before::Previous(byte) = rule.before {
-            asked[byte as usize] = true;
+        match rule.before {
+            Before::Previous(byte) => asked[byte as usize] = true,
+            // A line start is bounded by the line endings in the input, and a list marker's digits
+            // end just before it (`Rule::may_match`).
+            Before::Line | Before::Digits => {
+                asked[b'\n' as usize] = true;
+                asked[b'\r' as usize] = true;
+                if let Before::Digits = rule.before {
+                    let mut digit = b'0';
+                    while digit <= b'9' {
+                        asked[digit as usize] = true;
+                        digit += 1;
+                    }
+                }
+            }
+            Before::Any | Before::Start => {}
         }
         if let After::Set(set) = rule.after {
             let mut at = 0;
@@ -1007,20 +1022,54 @@ mod tests {
             assert_eq!(has_rules(byte), !expected.is_empty(), "{}", byte);
             let slot = SLOTS[usize::from(byte)];
             assert_eq!(slot & RULE_BITS != 0, !expected.is_empty(), "{}", byte);
-            assert_eq!(
-                slot != 0,
-                !expected.is_empty()
-                    || ASKED.contains(&byte)
-                    || RULE_LIST.iter().any(
-                        |rule| matches!(rule.before, Before::Previous(next) if next == byte)
-                            || matches!(rule.after, After::Set(set) if set.contains(&byte))
-                    ),
-                "{}",
-                byte
-            );
             if slot != 0 {
                 assert_eq!(SLOT_BYTES[slot.trailing_zeros() as usize], byte);
             }
+        }
+    }
+
+    #[test]
+    fn every_byte_a_text_is_asked_about_has_a_slot() {
+        // The bytes that each kind of rule asks whether the input has, as `Rule::may_match`, `Near`
+        // and the line-start bound in `collect` read them. A new kind has to say what it asks.
+        fn asked(rule: &Rule) -> Vec<u8> {
+            let mut bytes = Vec::from([rule.byte]);
+            match rule.before {
+                Before::Previous(byte) => bytes.push(byte),
+                Before::Line => bytes.extend(b"\n\r"),
+                Before::Digits => bytes.extend(b"\n\r0123456789"),
+                Before::Any | Before::Start => {}
+            }
+            match rule.after {
+                After::Set(set) => bytes.extend(set),
+                After::Any
+                | After::LineEnd
+                | After::SpaceOrEnd
+                | After::Entity
+                | After::Html
+                | After::Email
+                | After::Closing
+                | After::Reference
+                | After::End => {}
+            }
+            bytes
+        }
+        // Those that `write_safe` asks about to skip its scans.
+        let mut bytes: Vec<u8> = b"*_~\\".to_vec();
+        for rule in RULE_LIST {
+            bytes.extend(asked(rule));
+        }
+        for &byte in &bytes {
+            assert_ne!(SLOTS[usize::from(byte)], 0, "{}", byte);
+        }
+        // And no slot is for a byte that nothing asks about.
+        for byte in 0..=u8::MAX {
+            assert_eq!(
+                SLOTS[usize::from(byte)] != 0,
+                bytes.contains(&byte),
+                "{}",
+                byte
+            );
         }
     }
 
