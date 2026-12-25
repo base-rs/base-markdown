@@ -428,7 +428,7 @@ fn link_text<'a, S: AsRef<str>>(
     state: &State,
 ) -> Option<&'a str> {
     // The flag is found only by `write`, which sets `serialization_root` too: a state made
-    // otherwise, as `Spreads` is, has not looked, and its flag, off, would skip children that write
+    // otherwise, as `Spacing` is, has not looked, and its flag, off, would skip children that write
     // nothing. None reaches here today; this keeps one from doing so unseen.
     debug_assert!(
         state.serialization_root.is_some(),

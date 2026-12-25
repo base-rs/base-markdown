@@ -195,8 +195,8 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// language. The block that this changes is written under the session's options in its
     /// place, as its container writes it after what comes before it, and put back as it was where
     /// it has no spelling there, so it has one, and the attached tree of a normalized
-    /// document stays normalized; the block's old children, which it detaches, stay as they
-    /// were.
+    /// document stays normalized, but for the spacing of its lists, which an operation leaves as
+    /// they record it; the block's old children, which it detaches, stay as they were.
     /// The block's children are new nodes; its old ones are detached. Emphasis changes no
     /// binding, so the session's bindings stay valid.
     ///
@@ -253,7 +253,9 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// the block is checked in its place, as its container writes it after what comes before it,
     /// where it has a spelling on the line after a definition, which it continues, or after a
     /// task item's checkbox. Text that would start
-    /// another block, as `*1.* a` becomes `1. a`, is escaped by the writer.
+    /// another block, as `*1.* a` becomes `1. a`, is escaped by the writer. A block that comes to
+    /// continue a definition loses the blank line between them, which can leave its list to read
+    /// back tight: the tree records so once [`Document::normalize`] is called.
     ///
     /// ```
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
@@ -270,9 +272,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// A [`Refusal`] of a kind [`Editor::emphasize`] lists, but `nothing-visible` and
     /// `code-language`, or one of its own, each changing nothing: `in-label` where the range
     /// holds emphasis inside a shortcut or collapsed reference that nothing binds, whose label is
-    /// its text, and `joins-definition` where the block would newly continue the definition
-    /// before it in an item written spread, which hides the blank line that shows its list
-    /// loose. A block that has no spelling in its place is refused with the writer's message.
+    /// its text. A block that has no spelling in its place is refused with the writer's message.
     pub fn unemphasize(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
         self.attend(block, (range, true), &Tag::Emphasis)
     }

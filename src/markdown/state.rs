@@ -209,18 +209,11 @@ pub struct State<'a> {
     pub(super) plans: super::plan::Plans,
     /// By node (`Local`), the shape of each HTML block asked for (`html_parts`).
     shapes: core::cell::RefCell<Vec<Option<Option<HtmlBlockShape>>>>,
-    /// By node (`Local`), for each loose list asked about, the item written spread to show that
-    /// it is loose, if any (`spread_to_show_loose`).
-    loose_spreads: core::cell::RefCell<Vec<Option<Option<NodeId>>>>,
     /// By node (`Local`), whether it writes nothing, for each asked about (`writes_nothing`).
     silent: core::cell::RefCell<Vec<Option<bool>>>,
     /// Whether the nodes written may hold one that writes nothing (`may_write_nothing`), which
     /// only an edit or a built tree gives, so that the writer looks for them only then.
     pub(super) may_write_nothing: bool,
-    /// For each list being written, whether one of its joins, or one of its items', is written
-    /// as a blank line, and whether one that would be is not, as an HTML block of kinds 1–5 that
-    /// no line closes before it would take it.
-    pub(super) looseness: Vec<(bool, bool)>,
     /// The labels written as the text of shortcut and collapsed references in the phrasing of
     /// the block being written that may leave a code span, autolink or HTML open, which what is
     /// written after them in the block could close (`OpenLabel`), in order.
@@ -338,12 +331,12 @@ impl<'a> Info<'a> {
 }
 
 impl<'a> State<'a> {
-    /// Whether `parent`, if it is a list or item, records a blank line between its blocks. An
-    /// item's spread is read from its syntax, which scans its blocks, so it is read once for all
-    /// its joins (#161). An item of a tight list records one only where a block takes in the blank
-    /// line, as an HTML block of kinds 1–5 that no line closes does, which its joins then do not
-    /// write, as a blank line between its blocks would make the list loose (#287). Other parents
-    /// give `false`, which their joins do not read.
+    /// Whether `parent`, a list or item, asks for blank lines between its blocks: a loose list
+    /// does, and an item of one, or one without a list, that records spread. An item of a tight list
+    /// does not, as one would make the list loose. Other parents give `false`, which their joins do
+    /// not read. The writer puts a blank line where this asks for one and one can go, and where two
+    /// blocks need one (`needs_blank_line`), and does nothing else to show a list's spacing, which
+    /// is a preference (`design/round-trip.md`).
     pub(super) fn records_spread<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -358,202 +351,18 @@ impl<'a> State<'a> {
         }
     }
 
-    /// Whether `item` is an item of a loose list that is written with a blank line between each of
-    /// its blocks, whatever spread it records.
-    ///
-    /// An item with a paragraph or definition, which is read from a paragraph's text, directly
-    /// followed by a list that cannot interrupt a paragraph,
-    /// one that starts with an empty item or is ordered and starts at a number other than 1, needs
-    /// a blank line between them, or the list would read back as text in the paragraph or, after
-    /// `-`, as a setext heading. When the join would otherwise be a single line ending, the item is
-    /// written spread: that blank line makes it read back spread, so each of its other joins that
-    /// would be a single line ending is written as a blank line too, which the list being loose
-    /// already renders.
-    ///
-    /// Any other blank line between two of its blocks, such as one between two paragraphs or one
-    /// that `needs_blank_line` asks for, as between two block quotes or after an HTML block that
-    /// ends only at a blank line, makes it read back spread too, and an item that
-    /// records spread is written with a blank line between each of its blocks, so it is written
-    /// spread now. So does a block before its last that ends in a blank line that an HTML block of
-    /// kinds 1–5 took in (`ends_in_blank_line`), which the parser records as the item's spread, as
-    /// it makes the list loose (#285): `- <pre>\n  -\n      <!--\n    \n  z`, its spread lost by an
-    /// edit, is written with a blank line before the list, as it reads back spread.
-    ///
-    /// A loose list shows that it is loose by a blank line between two of its items, which each
-    /// item but the last that ends in an HTML block that takes the blank line after it
-    /// (`takes_blank_line`) cannot write, or between two blocks of an item. Where no join does,
-    /// as for the only item of a loose list, the first item of two blocks or more is written
-    /// spread (`spread_to_show_loose`): `1. <pre>\n2. >     a\n   >\n   b`, made loose by an edit,
-    /// is written with a blank line before `b`. An item written alone is written without its list,
-    /// so it is not written spread to show the list loose: only its own joins can show it.
-    ///
-    /// `spread` is what `records_spread` gives for `item`.
-    pub(super) fn spreads_item<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        item: NodeId,
-        spread: bool,
-    ) -> bool {
-        let node = document.node(item).unwrap();
-        if !matches!(node.kind, EventKind::Start(Tag::Item { .. })) {
-            return false;
-        }
-        let Some(list) = node.parent() else {
-            return false;
-        };
-        if !matches!(
-            document.node(list).unwrap().kind,
-            EventKind::Start(Tag::List { tight: false, .. })
-        ) {
-            return false;
-        }
-        let (shows, joined, _) = self.item_joins(document, item, spread);
-        // An item written alone (`to_markdown_node`) is written without its list, whose
-        // looseness is the list's to show, so it is spread only where its own joins show it, and
-        // the write reads no other item of its list (`design/linear-time.md`, #594).
-        shows
-            || joined
-                && self.serialization_root != Some(item)
-                && self.spread_to_show_loose(document, list) == Some(item)
-    }
-
-    /// Whether item `item`, of a loose list, is written with a blank line between two of its
-    /// blocks by the rules of `spreads_item` before the last, whether it has two blocks or more,
-    /// and whether written spread it would have such a blank line: a join after a block that takes
-    /// the blank line after it (`takes_blank_line`), a definition's continuation line, or a join
-    /// before a definition that would read as a footnote definition's, written as its continuation
-    /// line, is no blank line whatever the item records, so an item whose joins are all such joins
-    /// cannot show its list loose; each is asked of `join` as the item would be written spread.
-    /// `spread` is what `records_spread` gives for it.
-    fn item_joins<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        item: NodeId,
-        spread: bool,
-    ) -> (bool, bool, bool) {
-        let mut joined = false;
-        let mut showable = false;
-        // How the item's definitions would be joined, written spread, once a join asks.
-        let mut tight = None;
-        let mut left = None;
-        for right in flow_children(document, item) {
-            if let Some(left) = left {
-                let apart = matches!(
-                    document.node(left).unwrap().kind,
-                    EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. }
-                ) && !list_interrupts_paragraph(document, right);
-                let written =
-                    writes_blank_line(self.default_separator(document, left, right, item, spread));
-                if apart || written || self.ends_in_blank_line(document, left) {
-                    return (true, true, true);
-                }
-                joined = true;
-                if !showable {
-                    let tight =
-                        *tight.get_or_insert_with(|| self.tight_definitions(document, item, true));
-                    showable =
-                        writes_blank_line(self.join(document, item, left, right, true, tight));
-                }
-            }
-            left = Some(right);
-        }
-        (false, joined, showable)
-    }
-
-    /// Whether item `item` is written with a blank line between two of its blocks, which it reads
-    /// back recording as spread: the spread that `Document::normalize` records, and that
-    /// `IndentOptions::Mixed` pads by, so that a second write gives the same output. Only an item
-    /// of a loose list is: one written spread (`records_spread`, `spreads_item`) where one of its
-    /// joins is a blank line, as one after an HTML block that takes the blank line is not (#273),
-    /// or where one of its blocks before the last ends in a blank line that an HTML block of kinds
-    /// 1–5 took in (`ends_in_blank_line`), which the parser counts as one (#285). One that records
-    /// spread but none of whose joins can show it reads back recording none, and so does an item
-    /// of fewer than two blocks or of a tight list.
-    pub(super) fn written_spread<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        item: NodeId,
-    ) -> bool {
-        // Most items hold one block, which no join follows, so that is looked at first.
-        if !matches!(
-            document.node(item).unwrap().kind,
-            EventKind::Start(Tag::Item { .. })
-        ) || flow_children(document, item).nth(1).is_none()
-            || in_tight_list(document, item)
-        {
-            return false;
-        }
-        let (records, spread, tight_definitions) = self.joins(document, item);
-        let spread = records || spread;
+    /// Whether item `item` is written with a blank line between two of its blocks, or one of its
+    /// blocks before the last ends in one that an HTML block took in (`ends_in_blank_line`), either
+    /// of which it reads back as spread.
+    fn written_spread<S: AsRef<str>>(&self, document: &Document<S>, item: NodeId) -> bool {
+        let spread = self.records_spread(document, item);
         let mut left = None;
         flow_children(document, item).any(|right| {
-            let shown = left.is_some_and(|left| {
+            left.replace(right).is_some_and(|left| {
                 self.ends_in_blank_line(document, left)
-                    || writes_blank_line(self.join(
-                        document,
-                        item,
-                        left,
-                        right,
-                        spread,
-                        tight_definitions,
-                    ))
-            });
-            left = Some(right);
-            shown
+                    || writes_blank_line(self.join(document, item, left, right, spread, false))
+            })
         })
-    }
-
-    /// The item of loose list `list` that is written spread to show that the list is loose, where
-    /// no join between its items can, as each item but the last ends in an HTML block that takes
-    /// the blank line after it, and no item is written spread otherwise: the first with a join that
-    /// is written as a blank line when it is spread, whatever its syntax records, so an item that
-    /// records no spread shows it as well as one that records it; or, where no item has
-    /// one, the first with two blocks or more, which cannot show it, so the list has no spelling.
-    /// The items of a list are looked at once, so this takes time linear in the list.
-    fn spread_to_show_loose<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        list: NodeId,
-    ) -> Option<NodeId> {
-        let known = self
-            .local
-            .get(list)
-            .and_then(|at| self.loose_spreads.borrow().get(at).copied());
-        if let Some(Some(item)) = known {
-            return item;
-        }
-        let mut items = flow_children(document, list).peekable();
-        let mut chosen = None;
-        // The first item of two blocks or more, where none can show the list loose.
-        let mut fallback = None;
-        let mut shown = false;
-        while let Some(item) = items.next() {
-            if items.peek().is_some()
-                && (!self.takes_blank_line(document, item)
-                    || self.ends_in_blank_line(document, item))
-            {
-                shown = true;
-                break;
-            }
-            let (shows, joined, showable) =
-                self.item_joins(document, item, self.records_spread(document, item));
-            // A block of the item but its last that ends in a blank line shows the list loose
-            // as one after it would (`ends_in_blank_line`).
-            let mut blocks = flow_children(document, item).peekable();
-            while let Some(block) = blocks.next() {
-                shown |= blocks.peek().is_some() && self.ends_in_blank_line(document, block);
-            }
-            shown |= shows;
-            if showable && chosen.is_none() {
-                chosen = Some(item);
-            }
-            if joined && fallback.is_none() {
-                fallback = Some(item);
-            }
-        }
-        let chosen = chosen.or(fallback).filter(|_| !shown);
-        *slot(&mut self.loose_spreads.borrow_mut(), self.local.index(list)) = Some(chosen);
-        chosen
     }
 
     /// Whether `id` is a definition whose label starts with `^`, and holds no whitespace, which
@@ -579,7 +388,8 @@ impl<'a> State<'a> {
         parent: NodeId,
     ) -> Result<(), Message> {
         let mut children = flow_children(document, parent).peekable();
-        let (records_spread, spread, tight_definitions) = self.joins(document, parent);
+        let spread = self.records_spread(document, parent);
+        let tight_definitions = self.tight_definitions(document, parent, spread);
         self.index_stack.push(0);
         let mut before = None;
         // Whether the join before the child is a blank line, which ends an empty item.
@@ -593,13 +403,11 @@ impl<'a> State<'a> {
             ) {
                 self.bullet_last_used = None;
             }
-            // Only code reads the flag, and only code walks into the block before it. The joins are
-            // blank lines when the item records spread or is written spread.
-            self.fence_code =
-                matches!(
-                    document.node(child).unwrap().kind,
-                    EventKind::CodeBlock { .. }
-                ) && self.fences(document, parent, before, child, records_spread || spread);
+            // Only code reads the flag, and only code walks into the block before it.
+            self.fence_code = matches!(
+                document.node(child).unwrap().kind,
+                EventKind::CodeBlock { .. }
+            ) && self.fences(document, parent, before, child, spread);
             self.atx_heading = matches!(
                 document.node(child).unwrap().kind,
                 EventKind::Start(Tag::Heading(_))
@@ -632,9 +440,10 @@ impl<'a> State<'a> {
                 }
             };
             let quote_ends = self.quote_ends.len();
-            if let Some(quote) = children.peek().and_then(|&next| {
-                self.quote_end_within(document, parent, child, next, records_spread || spread)
-            }) {
+            if let Some(quote) = children
+                .peek()
+                .and_then(|&next| self.quote_end_within(document, parent, child, next, spread))
+            {
                 self.quote_ends.push(quote);
             }
             let written = self.write_node(document, child, &Info::new("\n", "\n"));
@@ -659,68 +468,9 @@ impl<'a> State<'a> {
                         self.no_spelling_of(child);
                     }
                 }
-                let separator = self.join(
-                    document,
-                    parent,
-                    child,
-                    next,
-                    records_spread || spread,
-                    tight_definitions,
-                );
+                let separator = self.join(document, parent, child, next, spread, tight_definitions);
                 self.output.push_str(separator);
                 blank = writes_blank_line(separator);
-                // A blank line that an HTML block of kinds 1–5 that no line closes would take at
-                // the end of an item or nested list does not show the list loose
-                // (`takes_blank_line`), nor does one that a paragraph or setext heading that
-                // continues a definition cannot have before it (`continues_definition`), but one
-                // that it has taken does (`ends_in_blank_line`), which a tight list then cannot be
-                // written with.
-                if in_list(document, parent) {
-                    let taken = self.ends_in_blank_line(document, child);
-                    let shown = writes_blank_line(separator) || taken;
-                    let lost = !shown
-                        && (records_spread || spread)
-                        && (self.takes_blank_line(document, child)
-                            || self.continues_definition(document, parent, child, next));
-                    if let Some(looseness) = self.looseness.last_mut() {
-                        looseness.0 |= shown;
-                        looseness.1 |= lost;
-                    }
-                    let list = match document.node(parent).unwrap().kind {
-                        EventKind::Start(Tag::Item { .. }) => {
-                            document.node(parent).unwrap().parent()
-                        }
-                        _ => Some(parent),
-                    };
-                    if taken
-                        && list.is_some_and(|list| {
-                            matches!(
-                                document.node(list).unwrap().kind,
-                                EventKind::Start(Tag::List { tight: true, .. })
-                            )
-                        })
-                    {
-                        self.no_spelling_of(child);
-                    }
-                }
-                // A list whose first item starts with a blank line before an HTML block with
-                // indentation (`item_starts_blank`) cannot interrupt a paragraph, which
-                // `Document::normalize` leaves, unlike an empty one.
-                if matches!(
-                    document.node(child).unwrap().kind,
-                    EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. }
-                ) && !writes_blank_line(separator)
-                    && matches!(
-                        document.node(next).unwrap().kind,
-                        EventKind::Start(Tag::List { .. })
-                    )
-                    && flow_children(document, next).next().is_some_and(|item| {
-                        item_starts_blank(document, item)
-                            && flow_children(document, item).next().is_some()
-                    })
-                {
-                    self.no_spelling_of(next);
-                }
                 if let EventKind::Definition { title, .. } = &document.node(child).unwrap().kind {
                     let joined = separator == "\n"
                         && match document.node(next).unwrap().kind {
@@ -740,11 +490,8 @@ impl<'a> State<'a> {
     }
 
     /// Whether adjacent definitions in `parent`, whose joins are blank lines where `spread`, are
-    /// joined by a line ending. With `tight_definitions`, they are, and other blocks are joined as
-    /// without it. In an item written spread, a blank line between its other blocks shows its
-    /// spread; where none is, as where its only blocks are definitions, or where the others are
-    /// joined by a line ending, as after an HTML block that would take a blank line, its
-    /// definitions are joined by blank lines, which show it (#423).
+    /// joined by a line ending. With `Options::tight_definitions`, they are, but where no other
+    /// join of an item that is spread is a blank line, as where it holds only definitions (#423).
     pub(super) fn tight_definitions<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -762,39 +509,6 @@ impl<'a> State<'a> {
             left = Some(right);
             shown
         })
-    }
-
-    /// How the flow children of `parent` are joined: whether it records spread, whether it is
-    /// written spread besides, and whether adjacent definitions are joined by a line ending.
-    pub(super) fn joins<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        parent: NodeId,
-    ) -> (bool, bool, bool) {
-        let records = self.records_spread(document, parent);
-        let spread = self.spreads_item(document, parent, records);
-        let tight_definitions = self.tight_definitions(document, parent, records || spread);
-        (records, spread, tight_definitions)
-    }
-
-    /// The join that `container_flow` writes between flow children `child` and `next` of
-    /// `parent` (`joins`, `join`).
-    pub(super) fn flow_join<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        parent: NodeId,
-        child: NodeId,
-        next: NodeId,
-    ) -> &'static str {
-        let (records, spread, tight_definitions) = self.joins(document, parent);
-        self.join(
-            document,
-            parent,
-            child,
-            next,
-            records || spread,
-            tight_definitions,
-        )
     }
 
     /// The join between flow children `child` and `next` of `parent`, where its
@@ -818,7 +532,6 @@ impl<'a> State<'a> {
         {
             "\n"
         } else {
-            // In an item written spread, each of these joins is a blank line.
             self.default_separator(document, child, next, parent, spread)
         }
     }
@@ -1164,7 +877,8 @@ impl<'a> State<'a> {
             return;
         };
         // A paragraph, or a heading the writer writes setext, as a cell follows no definition.
-        let joined = self.flow_join(document, parent, before, node) == "\n"
+        let spread = self.records_spread(document, parent);
+        let joined = self.default_separator(document, before, node, parent, spread) == "\n"
             && (matches!(
                 document.node(node).unwrap().kind,
                 EventKind::Start(Tag::Paragraph { .. })
@@ -1183,23 +897,6 @@ impl<'a> State<'a> {
             self.output.push('\n');
             self.joined_definition = Some((start, title.is_none()));
         }
-    }
-
-    /// Whether flow child `node`, a paragraph or setext heading, continues the definition before
-    /// it on the line after it in an item written spread, which hides a blank line that would
-    /// show the item's list loose (`container_flow`).
-    pub(super) fn continues_spread_definition<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        node: NodeId,
-    ) -> bool {
-        let Some((parent, before)) = definition_before(document, node) else {
-            return false;
-        };
-        let (records, spread, _) = self.joins(document, parent);
-        in_list(document, parent)
-            && (records || spread)
-            && self.continues_definition(document, parent, before, node)
     }
 
     /// Whether the block written at `output[start..]` starts an HTML block on its first line, as
@@ -1464,7 +1161,6 @@ impl<'a> State<'a> {
             + self.plans.kept_by_node()
             + self.shapes.borrow().len()
             + self.silent.borrow().len()
-            + self.loose_spreads.borrow().len()
     }
 
     /// The choice the plan of the scope being written made for `id` (`attention::plan`).
@@ -3387,7 +3083,7 @@ impl<'a> State<'a> {
     /// would start an HTML block, after `left`, a definition. It has no other spelling than on the
     /// line after the definition, which leaves the parser's paragraph open to continue with it,
     /// indented so it starts no block (#193), so the join between them is a line ending, even
-    /// where it would otherwise be a blank line, which then shows no list loose (#420).
+    /// where a blank line is asked for (#420).
     fn continues_definition<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -3428,11 +3124,6 @@ impl<'a> State<'a> {
             return "\n";
         }
         if in_list(document, parent) {
-            // A block that would otherwise continue the one before it, or a block quote or table
-            // after another, needs a blank line. That blank line makes the item read back spread, though
-            // a list or footnote definition takes it into its span (#157), so `spreads_item`
-            // writes the item's other blocks spread too, and `Document::normalize` makes a tight
-            // list with such an item loose (#168).
             let setext = |heading| self.setext_heading(document, parent, Some(left), heading);
             if needs_blank_line(document, left, right, setext) {
                 return "\n\n";
@@ -3500,8 +3191,7 @@ impl<'a> State<'a> {
     /// line, which would make the list loose. An ATX heading interrupts a paragraph and ends the
     /// containers it would lazily continue, so a heading is written ATX there, with a line ending
     /// in its text written as `&#xA;`, unless it holds a soft or hard break, which only a setext
-    /// heading can write, and for which `Document::normalize` makes the list loose instead:
-    /// `- a\n  # h&#xA;i\n- q` (#168).
+    /// heading can write: `- a\n  # h&#xA;i\n- q` (#168).
     fn setext_heading<S: AsRef<str>>(
         &self,
         document: &Document<S>,
@@ -3620,10 +3310,8 @@ impl<'a> State<'a> {
             quote_starts: Vec::new(),
             plans: super::plan::Plans::default(),
             shapes: core::cell::RefCell::new(Vec::new()),
-            loose_spreads: core::cell::RefCell::new(Vec::new()),
             silent: core::cell::RefCell::new(Vec::new()),
             may_write_nothing: false,
-            looseness: Vec::new(),
             open_labels: Vec::new(),
             guard_ticks: alloc::collections::BTreeMap::new(),
             guard_angle: 0,
@@ -4406,24 +4094,17 @@ pub(crate) fn is_phrasing(kind: &EventKind<'_>) -> bool {
     )
 }
 
-/// Whether `id`, if it is a list, can interrupt a paragraph: it starts with an item that is not
-/// empty, not counting separators and empty paragraphs, and not written with a blank line first,
-/// as `item_starts_blank` says, and, if ordered, starts at 1. A node that is not a list counts as
-/// one that can.
+/// Whether `id`, if it is a list, can interrupt a paragraph: its first item has something on its
+/// marker's line, if only a checkbox (`item_starts_blank`), and, if ordered, it starts at 1. A node
+/// that is not a list counts as one that can.
 fn list_interrupts_paragraph<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
     let EventKind::Start(Tag::List { start, .. }) = document.node(id).unwrap().kind else {
         return true;
     };
     start.is_none_or(|start| start == 1)
-        && flow_children(document, id).next().is_none_or(|item| {
-            !item_starts_blank(document, item)
-                && flow_children(document, item).any(|block| {
-                    !matches!(
-                        document.node(block).unwrap().kind,
-                        EventKind::Start(Tag::Paragraph { .. })
-                    ) || document.children(block).next().is_some()
-                })
-        })
+        && flow_children(document, id)
+            .next()
+            .is_none_or(|item| !item_starts_blank(document, item))
 }
 
 /// Whether item `item` must start with a blank line: whether its first line cannot hold its first
@@ -4445,8 +4126,8 @@ fn list_interrupts_paragraph<S: AsRef<str>>(document: &Document<S>, id: NodeId) 
 ///   HTML block's indentation reaches that item's content, as in `- -\n    <b>`; after a blank
 ///   line, the list's marker takes spaces before it, which puts that content past the HTML block.
 ///   An empty item ends at a blank line, so it takes the HTML block only where nothing but a line
-///   ending is written between them, as in an item of a tight list, which `normalize` settles
-///   before the spread of any item; one with content goes on after a blank line.
+///   ending is written between them, as in an item of a tight list; one with content goes on after
+///   a blank line.
 ///
 /// The HTML block's indentation counts a tab as one column, the fewest it takes, as where its stop
 /// falls depends on the columns the containers are written at. The first items are followed down
@@ -4565,7 +4246,7 @@ fn is_definition<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
 }
 
 /// The join after a block quote whose last paragraph the next block would lazily continue, in an
-/// item whose blocks are not written spread: a line of `>` alone, which ends the paragraph inside
+/// item that asks for no blank lines: a line of `>` alone, which ends the paragraph inside
 /// the quote rather than with a blank line in the item.
 const QUOTE_END: &str = "\n>\n";
 
@@ -4629,29 +4310,31 @@ fn quote_ending<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> Option
     }
 }
 
-/// The spread that the canonical write gives each item (`State::written_spread`), judged one list
-/// at a time, with the writer's state kept across the lists of a walk.
-pub(crate) struct Spreads<'a>(State<'a>);
+/// The spacing that lists read back with from the canonical write.
+pub(crate) struct Spacing<'a>(State<'a>);
 
-impl<'a> Spreads<'a> {
+impl<'a> Spacing<'a> {
     /// A judge under `options`, the writer's, and the document's parse options `parse`.
     pub(crate) fn new(options: &'a Options, parse: &ParseOptions) -> Self {
         let mut state = State::new(options);
         state.parse = parse.clone();
-        Spreads(state)
+        Spacing(state)
     }
 
-    /// Push onto `unsettled` each item of `list` whose kind records another
-    /// spread than the one it is written with, with that spread. The items of a list are judged together, before any of them
-    /// changes, as the writer judges them, and the spread of an item depends on what no other
-    /// list's items record, so a walk settles them all in whatever order it settles the lists.
-    pub(crate) fn unsettled<S: AsRef<str>>(
+    /// Whether `list` reads back loose: whether a blank line is written between two of its items,
+    /// or in one, or an HTML block that ends an item before the last took one in
+    /// (`ends_in_blank_line`). Each item that reads back with another spread than it records is
+    /// pushed onto `unsettled`, with that spread.
+    pub(crate) fn read_back<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         list: NodeId,
         unsettled: &mut Vec<(NodeId, bool)>,
-    ) {
-        for item in document.children(list) {
+    ) -> bool {
+        let apart = self.0.records_spread(document, list);
+        let mut loose = false;
+        let mut items = document.children(list).peekable();
+        while let Some(item) = items.next() {
             let EventKind::Start(Tag::Item { spread, .. }) = document.node(item).unwrap().kind
             else {
                 unreachable!("a list holds only items");
@@ -4660,17 +4343,19 @@ impl<'a> Spreads<'a> {
             if spread != written {
                 unsettled.push((item, written));
             }
+            loose = loose
+                || written
+                || items.peek().is_some()
+                    && (self.0.ends_in_blank_line(document, item)
+                        || apart && !self.0.takes_blank_line(document, item));
         }
+        loose
     }
 }
 
 /// Whether flow children `left` and `right` of an item, in a row, can be kept apart only by a blank
-/// line between them, which makes the item read back spread and so its list loose. `setext` is
-/// whether a heading is written as a setext heading after `left`.
-///
-/// This is the one rule for these joins: the serializer writes a blank line for them, and
-/// `Document::normalize` makes a tight list loose when one of its items holds such a pair, other
-/// than two paragraphs, which it joins (#154, #168). So the two cannot disagree.
+/// line between them, which makes the item read back spread and so its list loose, whatever they
+/// ask for. `setext` is whether a heading is written as a setext heading after `left`.
 ///
 /// - Two block quotes in a row would read back as one, and so would two tables, the second's head
 ///   and delimiter row read as rows of the first.
@@ -4687,6 +4372,8 @@ impl<'a> Spreads<'a> {
 ///   paragraph, definition or setext heading after it is read as before, but an HTML block of
 ///   kind 7 would be inline HTML in the paragraph's text. A table after it is read as before, as
 ///   the writer escapes a head row that would be read as a delimiter row under the line before.
+/// - Nor can a list that starts with an empty item, or at a number other than 1, interrupt either
+///   (`list_interrupts_paragraph`): it would be text, or, after `-`, a setext underline.
 /// - An HTML block of kind 6 or 7 ends only at a blank line, and one of kinds 1–5 at the line
 ///   that holds its end condition, so unless that is its last line, it would take any block
 ///   after it as more of its lines (#191).
@@ -4713,24 +4400,23 @@ pub(crate) fn needs_blank_line<S: AsRef<str>>(
             && ends_in_paragraph(document, left)
             && quote_ending(document, left).is_none()
     };
-    match &document.node(left).unwrap().kind {
-        EventKind::Start(Tag::Paragraph { .. }) => {
-            continues_text(document, right, &setext)
-                || matches!(right_kind, EventKind::Html { value, block: true }
-                if !crate::block_parser::html_interrupts_paragraph(
-                    value.resolve(document.source()).unwrap()
-                        .trim_start_matches([' ', '\t']).as_bytes(),
-                ))
-        }
-        // A definition is read from the front of a paragraph, which the next line continues
-        // unless it interrupts it, as an HTML block of kind 7 written there does not.
-        EventKind::Definition { .. } => {
-            matches!(right_kind, EventKind::Html { value, block: true }
+    // Whether a paragraph's next line, `right`'s first, starts a list or HTML block that cannot
+    // interrupt it.
+    let cannot_interrupt = || {
+        !list_interrupts_paragraph(document, right)
+            || matches!(right_kind, EventKind::Html { value, block: true }
             if !crate::block_parser::html_interrupts_paragraph(
                 value.resolve(document.source()).unwrap()
                     .trim_start_matches([' ', '\t']).as_bytes(),
             ))
+    };
+    match &document.node(left).unwrap().kind {
+        EventKind::Start(Tag::Paragraph { .. }) => {
+            continues_text(document, right, &setext) || cannot_interrupt()
         }
+        // A definition is read from the front of a paragraph, which the next line continues
+        // unless it interrupts it.
+        EventKind::Definition { .. } => cannot_interrupt(),
         // Unless the parser ends the table after its last row, which it then does whatever the
         // line after it starts.
         EventKind::Start(Tag::Table { .. }) => {
@@ -5157,12 +4843,6 @@ impl State<'_> {
         self.shape(document, node).map(|shape| (shape, quoted))
     }
 
-    /// Whether `node` is a list, item or footnote definition whose last block, outside any block
-    /// quote, is an HTML block that takes a blank line after it: one of kinds 1–5 that no line closes,
-    /// as more of that block, which a line indented less than that item ends instead, as the parser
-    /// reads it: `- <pre>\nx`, `- - <pre>\n  x` in an item (#191), and `1. <!--x\n2. a` between items
-    /// (#273). So the join after it is a single line ending, and a list it is in shows that it is
-    /// loose only by another join.
     /// Whether HTML block of `shape` is one of kind 6 or 7 that, under
     /// `ParseOptions::html_block_blank_lines`, continues over blank lines to a line that starts HTML
     /// (`block_parser::continues_html`).
@@ -5205,6 +4885,11 @@ impl State<'_> {
         }
     }
 
+    /// Whether `node` is a list, item or footnote definition whose last block, outside any block
+    /// quote, is an HTML block that takes a blank line after it: one of kinds 1–5 that no line closes,
+    /// as more of that block, which a line indented less than that item ends instead, as the parser
+    /// reads it: `- <pre>\nx`, `- - <pre>\n  x` in an item (#191), and `1. <!--x\n2. a` between items
+    /// (#273). So the join after it is a single line ending, whatever is asked for.
     fn takes_blank_line<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {
         matches!(
             document.node(node).unwrap().kind,
@@ -5221,14 +4906,12 @@ impl State<'_> {
     /// continue it (`code_starts_html`). Directly after a footnote definition, indented code would continue the
     /// definition, which takes in indented lines after a blank line.
     ///
-    /// In a list or item whose blocks are not joined by blank lines (`spread` is false: it records no
-    /// blank line between them and, when it is being written, `spreads_item` does not write it
-    /// spread), code after a paragraph or definition, or a container ending in one, is joined to it by
-    /// a single line ending, where indented code would continue it as text, lazily through the
-    /// container. A blank line would make the list loose, so the code is fenced, which
-    /// interrupts the paragraph and ends the containers (#173). In an item written spread, the blank
-    /// line ends them and the code stays indented: that item reads back recording spread, so a fence
-    /// would not be written again.
+    /// In a list or item that asks for no blank lines (`spread` is false), code after a paragraph or
+    /// definition, or a container ending in one, is joined to it by a single line ending, where
+    /// indented code would continue it as text, lazily through the container. A blank line would
+    /// make the list loose, so the code is fenced, which interrupts the paragraph and ends the
+    /// containers (#173). In one that asks for them, the blank line ends them and the code stays
+    /// indented.
     fn fences_code<S: AsRef<str>>(
         &self,
         document: &Document<S>,

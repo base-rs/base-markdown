@@ -1111,11 +1111,11 @@ fn separator<S: AsRef<str>>(document: &Document<S>, id: base_markdown::NodeId) -
     matches!(document.node(id).unwrap().kind, EventKind::Separator { .. })
 }
 
-/// A loose list keeps showing that it is loose whatever its items record: a lone item of two
-/// blocks is written with a blank line between them, whether it records spread or not.
+/// The only item of a loose list is written with a blank line between its blocks where it records
+/// spread, which shows the list loose, and without one where it records none.
 #[test]
-fn a_loose_list_is_written_loose_whatever_its_items_record() {
-    for spread in [false, true] {
+fn a_lone_item_is_written_as_spread_as_it_records() {
+    for (spread, expected) in [(false, "- a\n  - x\n"), (true, "- a\n\n  - x\n")] {
         let mut document =
             Document::parse("- a\n\n  - x\n".to_owned(), &ParseOptions::gfm()).unwrap();
         let list = document.children(document.root()).next().unwrap();
@@ -1130,7 +1130,7 @@ fn a_loose_list_is_written_loose_whatever_its_items_record() {
             )
             .unwrap();
         let written = support::fixture::to_markdown(&document).unwrap();
-        assert_eq!(written, "- a\n\n  - x\n");
+        assert_eq!(written, expected);
     }
 }
 

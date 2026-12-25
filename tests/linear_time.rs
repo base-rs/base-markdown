@@ -1792,6 +1792,105 @@ fn emphasizing_ranges_is_linear() {
     }
 }
 
+/// An attention edit takes time in its block, not in its item or its list, whatever they record of
+/// their spacing: blocks of one large item of a loose list that asks for no blank lines (#593), or
+/// that come to continue the definitions before them, in one item, in as many items of one list, in
+/// as many lists, and one after many items that end in HTML that takes the blank line after it.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn editing_blocks_of_one_large_list_is_linear() {
+    let edit = |label: &str, size: usize, taking: bool, source: &dyn Fn(usize) -> String| {
+        assert_linear(label, size, |count| {
+            let mut document = parse(&source(count));
+            document.normalize();
+            let blocks: Vec<_> = document
+                .descendants(document.root())
+                .filter(|&id| {
+                    matches!(
+                        document.node(id).unwrap().kind,
+                        EventKind::Start(Tag::Paragraph | Tag::Heading(_))
+                    )
+                })
+                .collect();
+            let mut editor = document.edit(MarkdownOptions::default());
+            black_box(editor.resolution());
+            timed(|| {
+                // One block is edited as often as the list is long.
+                for &block in blocks.iter().cycle().take(blocks.len().max(count)) {
+                    if taking {
+                        editor.unemphasize(block, 0..1).unwrap();
+                    }
+                    editor.emphasize(block, 0..1).unwrap();
+                }
+            })
+        });
+    };
+    edit("one item that records no spread", 1 << 9, false, &|count| {
+        format!(
+            "- ***\n{}\n- c\n",
+            "  [a]: /u\n  x\n  y\n  ===\n".repeat(count)
+        )
+    });
+    edit("one item of continued headings", 1 << 9, true, &|count| {
+        format!(
+            "- ***\n{}\n- c\n",
+            "  [a]: /u\n  *<div>* x\n  y\n  ===\n".repeat(count)
+        )
+    });
+    edit("one spread item", 1 << 9, true, &|count| {
+        "- p\n".to_owned() + &"\n  [a]: /u\n\n  *<div>* x\n".repeat(count)
+    });
+    edit("many items of one list", 1 << 9, true, &|count| {
+        "- [a]: /u\n\n  *<div>* x\n\n".repeat(count)
+    });
+    edit("many lists", 1 << 9, true, &|count| {
+        "- [a]: /u\n\n  *<div>* x\n\n***\n\n".repeat(count)
+    });
+    edit("one block after many items", 1 << 9, true, &|count| {
+        "- <!--\n".repeat(count) + "- [a]: /u\n\n  *<div>* x\n"
+    });
+}
+
+/// Normalizing and writing lists that are loose, and that nothing shows loose, takes linear time:
+/// one of many items, many of one item, and many nested in one another.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn settling_the_spacing_of_lists_is_linear() {
+    let settle = |label: &str, size: usize, source: &dyn Fn(usize) -> String| {
+        assert_linear(label, size, |count| {
+            let mut document = parse(&source(count));
+            for id in document.descendants(document.root()).collect::<Vec<_>>() {
+                if let EventKind::Start(Tag::List { start, tight }) =
+                    document.node(id).unwrap().kind
+                {
+                    let kind = Tag::List {
+                        start,
+                        tight: !tight,
+                    };
+                    document.set_kind(id, EventKind::Start(kind)).unwrap();
+                }
+            }
+            timed(|| {
+                document.normalize();
+                black_box(to_markdown(&document).ok());
+            })
+        });
+    };
+    settle("many items", 1 << 10, &|count| "- <!--\n".repeat(count));
+    settle("many loose items", 1 << 10, &|count| {
+        "- a\n\n  b\n\n".repeat(count)
+    });
+    settle("many lists", 1 << 10, &|count| {
+        "- [a]: /u\n      <div> x\n\n***\n\n".repeat(count)
+    });
+    settle("one item of many lists", 1 << 10, &|count| {
+        "- ***\n".to_owned() + &"  - <!--\n  * <!--\n".repeat(count)
+    });
+    settle("nested lists", 1 << 9, &|count| {
+        "- ".repeat(count) + "<!--\n"
+    });
+}
+
 /// Taking attention out of a range takes time linear in its block, as putting it in does: a range
 /// in the middle of one span of a long block, one from the innermost text to the end of attention
 /// nested `count` deep, each level of which keeps what it holds before the range, one block of a

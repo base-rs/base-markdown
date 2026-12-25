@@ -27,7 +27,7 @@ mod local;
 mod plan;
 mod state;
 pub(crate) use self::{
-    state::{needs_blank_line, Spreads},
+    state::{needs_blank_line, Spacing},
     util::format_heading_as_setext::heading_as_setext,
     util::format_link_as_auto_link::angle_reads_back,
 };
@@ -170,19 +170,6 @@ pub(crate) fn check_in_place<'a, S: AsRef<str>>(
     tree: crate::bindings::Lookup<'a>,
 ) -> Result<(), Message> {
     write(document, block, options, (false, true), Some(tree)).map(|_| ())
-}
-
-/// Whether `block`, a paragraph or setext heading of `document`, continues the definition before
-/// it on the next line in an item written spread under `options`, which hides a blank line that
-/// would show the item's list loose (`State::continues_spread_definition`).
-pub(crate) fn continues_spread_definition<S: AsRef<str>>(
-    document: &Document<S>,
-    block: NodeId,
-    options: &Options,
-) -> bool {
-    let mut state = State::new(options);
-    state.parse = document.parse_options().clone();
-    state.continues_spread_definition(document, block)
 }
 
 /// Write `node` of `document`, as `write_node` does, checking its runs of attention where `check`

@@ -2681,7 +2681,7 @@ fn tight_of_first_list<S: AsRef<str>>(document: &Document<S>) -> bool {
 }
 
 #[test]
-fn a_loose_list_reads_back_loose_after_empty_paragraphs_are_removed() {
+fn a_loose_list_records_how_it_reads_back_after_empty_paragraphs_are_removed() {
     use Block::{Code, List, Paragraph, Task};
     let text = |value: &str| EventKind::Text(Text::from(value.to_owned()));
     let p = |value: &str| Paragraph(vec![text(value)]);
@@ -2730,30 +2730,49 @@ fn a_loose_list_reads_back_loose_after_empty_paragraphs_are_removed() {
             ))),
             "3. b\n"
         );
-        // An item left with two blocks or more is written with a blank line between them, so the list stays loose, whatever spread it records.
-        for (blocks, expected) in [
-            (vec![Paragraph(vec![]), p("b"), p("c")], "- b\n\n  c\n"),
-            (vec![p("b"), Paragraph(vec![]), nested()], "- b\n\n  - c\n"),
+        // An item left with two blocks or more is written with a blank line between them where it records spread or they need one, as two paragraphs do, and the list stays loose; otherwise it reads back tight.
+        for (blocks, needed, expected) in [
+            (
+                vec![Paragraph(vec![]), p("b"), p("c")],
+                true,
+                "- b\n\n  c\n",
+            ),
+            (
+                vec![p("b"), Paragraph(vec![]), nested()],
+                false,
+                "- b\n\n  - c\n",
+            ),
             (
                 vec![Paragraph(vec![]), p("b"), Code],
+                false,
                 "- b\n\n  ```\n  x\n  ```\n",
             ),
             (
                 vec![Paragraph(vec![]), Code, Code],
+                false,
                 "- ```\n  x\n  ```\n\n  ```\n  x\n  ```\n",
             ),
-            (vec![Paragraph(vec![]), nested(), p("b")], "- - c\n\n  b\n"),
+            (
+                vec![Paragraph(vec![]), nested(), p("b")],
+                true,
+                "- - c\n\n  b\n",
+            ),
             (
                 vec![Task(vec![text("x")]), Paragraph(vec![]), p("b")],
+                true,
                 "- [ ] x\n\n  b\n",
             ),
-            (vec![p("a"), nested()], "- a\n\n  - c\n"),
+            (vec![p("a"), nested()], false, "- a\n\n  - c\n"),
         ] {
-            let document = build_list(&lone(blocks));
+            let mut document = build_list(&lone(blocks));
+            let loose = spread || needed;
+            let expected = match loose {
+                true => expected.to_owned(),
+                false => expected.replace("\n\n", "\n"),
+            };
             assert_eq!(reads_back(document.clone()), expected);
-            let mut document = document;
             document.normalize();
-            assert!(!tight_of_first_list(&document));
+            assert_eq!(tight_of_first_list(&document), !loose);
         }
         // With other items, the blank lines between items keep the list loose, wherever the emptied item is.
         for (items, expected) in [
@@ -2958,7 +2977,7 @@ fn tightening_lone_loose_items_is_linear() {
         ))]));
         build_list(&Block::List(None, false, vec![(false, blocks)]))
     });
-    // A lone item of many blocks, which is written spread.
+    // A lone item of many blocks.
     assert_normalize_linear("a lone item of many blocks", 1 << 8, |size| {
         build_list(&Block::List(
             None,
@@ -5798,8 +5817,8 @@ fn shaping_tables_is_linear() {
 }
 
 /// A definition whose label would read as a footnote definition's is written as a continuation
-/// line of the definition before it, so the two are one block to the writer, and a loose list
-/// whose only item holds them and nothing else is made tight, as it reads back (#281).
+/// line of the definition before it, with no blank line between them, so a loose list whose only
+/// item holds them and nothing else is made tight, as it reads back (#281).
 #[test]
 fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
     let options = base_markdown::MarkdownOptions::default();
@@ -5852,9 +5871,7 @@ fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
             written
         );
     }
-    // Without footnotes, `[^b]` is an ordinary definition, written on a line of its own, so the
-    // item holds two blocks and stays loose, written spread to show it, which normalizing
-    // records.
+    // Without footnotes, `[^b]` is an ordinary definition, written on a line of its own.
     let parse = ParseOptions {
         footnote: false,
         ..ParseOptions::default()
@@ -5863,7 +5880,7 @@ fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
     assert!(!unchanged_by_normalize(&document));
     assert_eq!(
         reads_back_with(document, &parse, &options),
-        "- [a]: /u\n\n  [^b]: #\n"
+        "- [a]: /u\n  [^b]: #\n"
     );
 }
 
@@ -6987,8 +7004,8 @@ fn writing_each_node_of_unnormalized_attention_is_linear() {
 
 /// Normalizing gives each item the spread it is written with, which it reads back with, as
 /// recorded spread is part of the tree that the write reads back as (contract 3.3): a parsed item
-/// that the write spreads, as after clearing an empty task its paragraph is followed by a list
-/// that cannot interrupt it, and an edited item whose blocks no longer show the spread it records.
+/// of a loose list that the write spreads, as it puts a blank line after a nested list before a
+/// paragraph, and an edited item whose blocks no longer show the spread it records.
 #[test]
 fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
     let spreads = |document: &Document<String>| -> Vec<bool> {
@@ -7001,7 +7018,7 @@ fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
             .collect()
     };
     let parsed = Document::parse(
-        "- [x] 1. a\n\n\n- q r\n  - [ ]\n\nafter".to_owned(),
+        "- a\n\n- q r\n  - b\n  -\n  p\n".to_owned(),
         &ParseOptions::gfm(),
     )
     .unwrap();

@@ -4069,6 +4069,135 @@ fn gap_issue_193() {
     assert_round_trips("[x]: /1\n\n- [x]: /2\n      <div>\n");
 }
 
+/// The lists of `document` and their items, in document order, as they record their spacing.
+fn spacing<S: AsRef<str>>(document: &Document<S>) -> Vec<(NodeId, bool)> {
+    document
+        .descendants(document.root())
+        .filter_map(|id| match document.node(id).unwrap().kind {
+            EventKind::Start(Tag::List { tight, .. }) => Some((id, tight)),
+            EventKind::Start(Tag::Item { spread, .. }) => Some((id, spread)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// List spacing is a preference (3.1, rule 11): whatever the lists and items of a tree record,
+/// normalizing gives them the spacing that they read back with, under any options, and nothing is
+/// refused for it.
+#[test]
+fn clause_3_1_lists_record_the_spacing_they_read_back_with() {
+    let options = [
+        MarkdownOptions::default(),
+        MarkdownOptions {
+            line_wrapping: LineWrapping::Unwrap,
+            ..MarkdownOptions::default()
+        },
+        MarkdownOptions {
+            tight_definitions: true,
+            list_item_indent: base_markdown::IndentOptions::Mixed,
+            ..MarkdownOptions::default()
+        },
+        MarkdownOptions {
+            fences: false,
+            list_item_indent: base_markdown::IndentOptions::Tab,
+            ..MarkdownOptions::default()
+        },
+    ];
+    each_input_map(|name, source, index| {
+        let mut document = normalized_input(index).clone();
+        let options = &options[index % options.len()];
+        if to_markdown_with_options(&document, options).is_err() {
+            return;
+        }
+        let mut random = Random(index as u64 * 2 + 1);
+        for (id, _) in spacing(&document) {
+            let kind = match document.node(id).unwrap().kind {
+                EventKind::Start(Tag::List { start, .. }) => Tag::List {
+                    start,
+                    tight: random.below(2) == 0,
+                },
+                EventKind::Start(Tag::Item { checked, .. }) => Tag::Item {
+                    checked,
+                    spread: random.below(2) == 0,
+                },
+                _ => unreachable!("spacing is of lists and items"),
+            };
+            document.set_kind(id, EventKind::Start(kind)).unwrap();
+        }
+        match round_trip(document, options, true) {
+            Outcome::Pass => {}
+            Outcome::Rejected | Outcome::Unwritable(_) => {
+                panic!("{} {:?} is refused", name, source)
+            }
+            Outcome::Fail(failure) => panic!(
+                "{} {} {:?}: {:?}\n{}\n{}",
+                failure.kind, name, source, failure.output, failure.before, failure.after
+            ),
+        }
+    });
+}
+
+/// Normalizing a parsed document leaves each of its lists as tight or loose as its source is.
+#[test]
+fn clause_3_1_lists_of_parsed_documents_stay_tight_or_loose() {
+    let tightness = |document: &Document<&str>| -> Vec<bool> {
+        document
+            .descendants(document.root())
+            .filter_map(|id| match document.node(id).unwrap().kind {
+                EventKind::Start(Tag::List { tight, .. }) => Some(tight),
+                _ => None,
+            })
+            .collect()
+    };
+    each_input_map(|name, source, index| {
+        assert_eq!(
+            tightness(normalized_input(index)),
+            tightness(&parse(source)),
+            "{name} {source:?}"
+        );
+    });
+    let pieces = [
+        "- a",
+        "\n- b",
+        "\n\n- c",
+        "\n  - d",
+        "\n\n  - d",
+        "\n  1. e",
+        "\n\n  2. e",
+        "\n\n  p",
+        "\n  p",
+        "\n\n  [a]: /u",
+        "\n  [a]: /u",
+        "\n      <div>",
+        "\n  > q",
+        "\n\n  > q",
+        "\n  # h",
+        "\n\n  # h",
+        "\n  ```\n  c\n  ```",
+        "\n\n> - a",
+        "\n> - b",
+        "\n>\n> - c",
+        "\n- <!--",
+        "\n  - <!--\n",
+        "\n-",
+        "\n  -",
+        "\n  - [ ]",
+        "\n- [ ] t",
+        "\n\n[^f]: n",
+        "\n\n    - g",
+        "\n\npara",
+    ];
+    let mut random = Random(0x11);
+    for _ in 0..SAMPLES {
+        let source = random.concatenate(&pieces, 9);
+        let parsed = parse(&source);
+        let mut document = parsed.clone();
+        document.normalize();
+        assert_eq!(tightness(&document), tightness(&parsed), "{source:?}");
+        assert_eq!(html(&document), html(&parsed), "{source:?}");
+    }
+}
+
 /// A loose list shows that it is loose by a blank line, but not after an item that ends in an
 /// HTML block of kinds 1–5 that no line closes, which would take it in, so where a copy's blank
 /// line is the only one that can show it, the copy, which normalizing keeps, keeps it written:
