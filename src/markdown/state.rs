@@ -89,7 +89,7 @@ pub struct State<'a> {
     /// Output offsets that make GFM literal autolinks of the text being written.
     literal_markers: Vec<usize>,
     /// Whether the text being written leaves literal autolinks to its caller, which edits its
-    /// start first.
+    /// start first, and once it is written whether it can have one, which `write_safe` sets.
     defer_literals: bool,
     /// By node (`Local`), what the plan of the scope being written chose for attention and the
     /// text next to it (`attention::plan`).
@@ -2090,7 +2090,7 @@ impl<'a> State<'a> {
         // literals are escaped once it has.
         self.defer_literals = text;
         self.write_node(document, child, info)?;
-        self.defer_literals = false;
+        let literals = core::mem::replace(&mut self.defer_literals, false);
         if text {
             // The characters the plan encodes are those written, which it was planned for.
             let written = &self.output[start..];
@@ -2133,7 +2133,9 @@ impl<'a> State<'a> {
         // Literals are escaped in the text as written, once every edit to its edges has been made:
         // an escape or reference there can end a domain that the character it replaced kept from
         // being one, as `\_` before a reference ends `a@b.c_` at `a@b.c`.
-        if text && self.literals() {
+        // The edits to its edges write a reference or an escape, so no `:`, `.` or `@` either.
+        debug_assert!(literals || !text || !self.output[start..].contains([':', '.', '@']));
+        if literals && self.literals() {
             self.escape_literals(start, info);
         }
         if text {
@@ -3808,7 +3810,12 @@ impl<'a> State<'a> {
             }
         }
         write(&input[cursor - start..], info.after, &mut self.output);
-        if !self.defer_literals && super::escape::autolink_literals(scopes) {
+        // A literal autolink is marked at a `:`, `.` or `@` (`literal_markers`), none of which an
+        // escape writes, so text without them has none.
+        let literals = bytes.contains(b':') || bytes.contains(b'.') || bytes.contains(b'@');
+        if self.defer_literals {
+            self.defer_literals = literals;
+        } else if literals && super::escape::autolink_literals(scopes) {
             self.escape_literals(written, info);
         }
     }

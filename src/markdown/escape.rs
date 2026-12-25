@@ -163,8 +163,9 @@ pub(super) fn has_rules(byte: u8) -> bool {
 }
 
 /// The bytes that `write_safe` asks a text whether it has (`Bytes`) to skip its scans for them,
-/// rather than for rules. `slots` adds those of rules itself.
-const ASKED: &[u8] = b"*_~\\";
+/// rather than for rules: `*`, `_`, `~` and `\`, and the `:`, `.` and `@` of literal autolinks.
+/// `slots` adds those of rules itself.
+const ASKED: &[u8] = b"*_~\\:.@";
 
 /// The bit of each byte that a text is asked whether it has, in the order of the bytes, and none
 /// for the others: those of rules, those that rules need next to their own, the line endings
@@ -1055,7 +1056,7 @@ mod tests {
             bytes
         }
         // Those that `write_safe` asks about to skip its scans.
-        let mut bytes: Vec<u8> = b"*_~\\".to_vec();
+        let mut bytes: Vec<u8> = b"*_~\\:.@".to_vec();
         for rule in RULE_LIST {
             bytes.extend(asked(rule));
         }
