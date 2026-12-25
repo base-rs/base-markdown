@@ -882,7 +882,7 @@ impl<'a> State<'a> {
             unreachable!("the block follows a definition");
         };
         // The definition's own spelling is its place's, which the block does not change, and a write
-        // of it fails only where the options are invalid, which the block's then returns.
+        // of it fails only where the options are invalid, which a write of the document returns.
         let unwritable = self.unwritable;
         let start = self.output.len();
         let _ = self.write_node(document, before, info);

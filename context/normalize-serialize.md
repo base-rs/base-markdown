@@ -134,4 +134,4 @@ A shape that is valid but has no spelling where it is (3.3) is accepted, not rej
 
 ## 8. Known gaps
 
-Where the implementation falls short of a clause, or the parser differs from the specification or a reference implementation, an open issue says so and names the clause, and an ignored test named after the issue shows it where one can. This page keeps no list of them, which would go out of date.
+Where the implementation falls short of a clause, or the parser differs from the specification or a reference implementation, an open issue says so and names the clause, and an ignored test named after the issue may show it. This page keeps no list of them, which would go out of date.
