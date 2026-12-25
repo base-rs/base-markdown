@@ -3077,8 +3077,10 @@ fn clause_3_4_a_copy_after_a_list_keeps_its_line_ending() {
     }
 }
 
+/// Two paragraphs in an item of a tight list stay two and make the list loose, so all its
+/// paragraphs get `<p>`.
 #[test]
-fn clause_3_4_edited_trees_join_paragraphs_in_tight_items() {
+fn clause_3_4_edited_trees_keep_paragraphs_in_tight_items() {
     let mut document = parse("- a\n- b\n");
     let source = parse("Para\n");
     let item = find(&document, is_item);
@@ -3092,11 +3094,16 @@ fn clause_3_4_edited_trees_join_paragraphs_in_tight_items() {
             &InsertOptions::default(),
         )
         .unwrap();
-    let before = html(&document);
-    assert_eq!(before, "<ul>\n<li>a\nPara</li>\n<li>b</li>\n</ul>\n");
+    assert_eq!(
+        html(&document),
+        "<ul>\n<li>a\nPara</li>\n<li>b</li>\n</ul>\n"
+    );
     document.normalize();
-    assert_eq!(html(&document), before);
-    assert_eq!(to_markdown(&document).unwrap(), "- a\n  Para\n- b\n");
+    let loose = "<ul>\n<li>\n<p>a</p>\n<p>Para</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>\n";
+    assert_eq!(html(&document), loose);
+    let written = to_markdown(&document).unwrap();
+    assert_eq!(written, "- a\n\n  Para\n\n- b\n");
+    assert_eq!(html(&parse(&written)), loose);
 }
 
 /// The non-separator children of `id`.
@@ -3160,7 +3167,7 @@ fn tight_item(context: &'static str, blocks: &[&str]) -> (Document<&'static str>
     (document, item)
 }
 
-/// `document` with each list given the tightness and start it has in `normalized`, the same document normalized: the only change to the HTML that the tight-item rules make, as joining paragraphs in a tight list renders the same (3.4).
+/// `document` with each list given the tightness and start it has in `normalized`, the same document normalized: the only change to the HTML that the tight-item rules make where no list starts with an empty item (3.4).
 fn with_lists_of<'s>(
     document: &Document<&'s str>,
     normalized: &Document<&'s str>,
@@ -3494,7 +3501,8 @@ fn clause_5_2_unnormalized_trees_are_written_as_they_are() {
     assert_eq!(all(&document, is_paragraph).len(), 3, "two stay two");
     assert_eq!(to_markdown(&document).unwrap(), "- a\n\n  Para\n- b\n");
     document.normalize();
-    assert_eq!(to_markdown(&document).unwrap(), "- a\n  Para\n- b\n");
+    assert_eq!(all(&document, is_paragraph).len(), 3, "two stay two");
+    assert_eq!(to_markdown(&document).unwrap(), "- a\n\n  Para\n\n- b\n");
 }
 
 #[test]

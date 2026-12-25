@@ -4400,17 +4400,6 @@ impl<'a> Spacing<'a> {
         Spacing(state)
     }
 
-    /// Whether flow children `left` and `right` of an item can be kept apart only by a blank line
-    /// (`State::needs_blank_line`).
-    pub(crate) fn needs_blank_line<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        left: NodeId,
-        right: NodeId,
-    ) -> bool {
-        self.0.needs_blank_line(document, left, right)
-    }
-
     /// Whether `list` reads back loose: whether a blank line is written between two of its items,
     /// or in one, or an HTML block that ends an item before the last took one in
     /// (`ends_in_blank_line`). Each item that reads back with another spread than it records is

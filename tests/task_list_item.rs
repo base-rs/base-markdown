@@ -761,31 +761,20 @@ fn empty_task_then(paragraphs: &[&str], checked: bool) -> Document<String> {
     document
 }
 
+/// An empty task and a paragraph after it stay two blocks, and the blank line that keeps them apart
+/// makes the list loose; joining them panicked before (#448).
 #[test]
-fn an_empty_task_takes_the_paragraph_after_it_in_a_tight_item() {
-    // Normalizing joins paragraphs in a row in a tight item, and an empty task's paragraph, the
-    // one empty paragraph it keeps, takes the children of the next without a soft break, as
-    // nothing comes before them, so they are written on the checkbox's line and render as they
-    // did, after the checkbox and its space; it panicked before (#448). A paragraph after that
-    // joins with a soft break, as any does.
-    for (paragraphs, checked, written, same_html) in [
-        (&["a"][..], false, "- [ ] a\n", true),
-        (&["a"][..], true, "- [x] a\n", true),
-        (&["*a* b"][..], false, "- [ ] *a* b\n", true),
-        (&["a", "b"][..], false, "- [ ] a\n  b\n", false),
-        (&["[ ] a"][..], false, "- [ ] \\[ ] a\n", true),
+fn an_empty_task_keeps_the_paragraph_after_it_apart() {
+    for (paragraphs, checked, written) in [
+        (&["a"][..], false, "- [ ]\n\n  a\n"),
+        (&["a"][..], true, "- [x]\n\n  a\n"),
+        (&["*a* b"][..], false, "- [ ]\n\n  *a* b\n"),
+        (&["a", "b"][..], false, "- [ ]\n\n  a\n\n  b\n"),
+        (&["[ ] a"][..], false, "- [ ]\n\n  \\[ ] a\n"),
     ] {
         let mut document = empty_task_then(paragraphs, checked);
-        let before = support::round_trip::html(&document);
         document.normalize();
         assert!(unchanged_by_normalize(&document), "{:?}", paragraphs);
-        if same_html {
-            assert_eq!(
-                support::round_trip::html(&document),
-                before,
-                "{paragraphs:?}"
-            );
-        }
         assert_eq!(to_markdown(&document).unwrap(), written, "{paragraphs:?}");
         assert!(
             matches!(

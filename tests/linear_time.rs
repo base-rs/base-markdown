@@ -3130,8 +3130,8 @@ fn normalizing_what_it_removes_before_the_tree_is_linear() {
     });
 }
 
-/// Normalizing many items whose blocks it changes, here by joining paragraphs in a tight list,
-/// takes linear time.
+/// Normalizing many items of two paragraphs in a tight list, which make it loose, takes linear
+/// time.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn normalizing_items_whose_blocks_change_is_linear() {
@@ -3166,6 +3166,42 @@ fn normalizing_items_whose_blocks_change_is_linear() {
             document.normalize();
             black_box(&document);
         })
+    });
+}
+
+/// Numbering the ordered lists after paragraphs in tight lists takes linear time, whether the list
+/// around them stays tight or ends loose, which gives each its number back: many in one item, one in
+/// each of many items, and nested in one another.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn numbering_lists_after_paragraphs_is_linear() {
+    let number = |label: &str, size: usize, source: &dyn Fn(usize) -> String| {
+        assert_linear(label, size, |count| {
+            let mut document = parse(&source(count));
+            for id in document.descendants(document.root()).collect::<Vec<_>>() {
+                if let EventKind::Start(Tag::List { start, .. }) = document.node(id).unwrap().kind {
+                    let list = Tag::List { start, tight: true };
+                    document.set_kind(id, EventKind::Start(list)).unwrap();
+                }
+            }
+            timed(|| {
+                document.normalize();
+                black_box(&document);
+            })
+        });
+    };
+    for end in ["", "- x\n\n  y\n"] {
+        number("lists in one item", 1 << 9, &|count| {
+            "- [a]: /u\n\n".to_owned() + &"  3. b\n\n  [a]: /u\n\n".repeat(count) + end
+        });
+        number("a list in each item", 1 << 9, &|count| {
+            "- a\n\n  3. b\n\n".repeat(count) + end
+        });
+    }
+    number("nested lists", 1 << 7, &|count| {
+        (0..count)
+            .map(|depth| format!("{}3. a\n\n", "   ".repeat(depth)))
+            .collect()
     });
 }
 

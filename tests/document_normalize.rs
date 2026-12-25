@@ -4105,8 +4105,11 @@ fn built_code_in_or_after_a_footnote_definition_reads_back_without_fences() {
     );
 }
 
+/// What someone wrote does not change for a list's spacing: paragraphs in a row in an item of a
+/// tight list stay as they are, each keeping its ID and children, and as only a blank line keeps
+/// them apart, the list is made loose, so its other items' paragraphs get `<p>` too.
 #[test]
-fn paragraphs_in_a_row_in_a_tight_item_are_joined() {
+fn paragraphs_in_a_row_in_a_tight_item_make_the_list_loose() {
     use Block::{Code, List, Paragraph, Quote, Separator};
     let text = |value: &str| EventKind::Text(Text::from(value.to_owned()));
     let code = |value: &'static str| {
@@ -4116,17 +4119,18 @@ fn paragraphs_in_a_row_in_a_tight_item_are_joined() {
         }])
     };
     let p = |value: &str| Paragraph(vec![text(value)]);
-    let tight = |items: Vec<Vec<Block>>| {
+    let list = |tight, items: Vec<Vec<Block>>| {
         List(
             None,
-            true,
+            tight,
             items.into_iter().map(|blocks| (false, blocks)).collect(),
         )
     };
-    // No blank line can come between two paragraphs in an item of a tight list, so `- a\n\n  b` read back loose (#154). Normalizing joins them into the first, with a soft break between them, which renders the same in a tight list, as it has no `<p>`.
+    let tight = |items| list(true, items);
     for (block, expected) in [
-        (tight(vec![vec![p("a"), p("b")]]), "- a\n  b\n"),
-        (tight(vec![vec![p("a"), Separator, p("b")]]), "- a\n  b\n"),
+        (tight(vec![vec![p("a"), p("b")]]), "- a\n\n  b\n"),
+        (tight(vec![vec![p("a"), Separator, p("b")]]), "- a\n\n  b\n"),
+        // Paragraphs that write nothing are removed first, so they part none.
         (
             tight(vec![vec![
                 p("a"),
@@ -4135,100 +4139,74 @@ fn paragraphs_in_a_row_in_a_tight_item_are_joined() {
                 Separator,
                 p("b"),
             ]]),
-            "- a\n  b\n",
+            "- a\n\n  b\n",
         ),
         (
             tight(vec![vec![
                 p("a"),
                 Paragraph(vec![EventKind::SoftBreak(Text::Literal("\n"))]),
-                p("b"),
             ]]),
-            "- a\n  b\n",
+            "- a\n",
         ),
         (
-            tight(vec![vec![p("a"), p("b"), p("c")], vec![p("d"), p("e")]]),
-            "- a\n  b\n  c\n- d\n  e\n",
+            tight(vec![vec![p("a"), p("b"), p("c")], vec![p("d")], vec![Code]]),
+            "- a\n\n  b\n\n  c\n\n- d\n\n- ```\n  x\n  ```\n",
         ),
         // A list removed after a paragraph leaves the paragraphs on either side of it in a row (#129).
         (
             tight(vec![vec![p("a"), tight(vec![vec![]]), Separator, p("b")]]),
-            "- a\n  b\n",
+            "- a\n\n  b\n",
         ),
-        // Other blocks end a run.
-        (
-            tight(vec![vec![
-                p("a"),
-                p("b"),
-                Code,
-                Separator,
-                p("c"),
-                Separator,
-                p("d"),
-                tight(vec![vec![p("e")]]),
-            ]]),
-            "- a\n  b\n  ```\n  x\n  ```\n  c\n  d\n  - e\n",
-        ),
-        // The soft break keeps what meets apart: inline code is not joined.
-        (tight(vec![vec![code("a"), code("b")]]), "- `a`\n  `b`\n"),
-        // Whitespace that meets the soft break is encoded, as at the edges of a paragraph.
-        (
-            tight(vec![vec![p("a "), p(" b")]]),
-            "- a&#x20;\n  &#x20;b\n",
-        ),
-        // In a block quote, and at any depth.
+        (tight(vec![vec![code("a"), code("b")]]), "- `a`\n\n  `b`\n"),
+        // In a block quote, and at any depth, where a list around it stays tight.
         (
             Quote(vec![tight(vec![vec![p("a"), p("b")]])]),
-            "> - a\n>   b\n",
+            "> - a\n>\n>   b\n",
         ),
         (
-            tight(vec![vec![p("x"), tight(vec![vec![p("a"), p("b")]])]]),
-            "- x\n  - a\n    b\n",
+            tight(vec![
+                vec![p("x"), tight(vec![vec![p("a"), p("b")]])],
+                vec![p("y")],
+            ]),
+            "- x\n  - a\n\n    b\n- y\n",
         ),
     ] {
-        let document = build_list(&block);
-        assert!(!unchanged_by_normalize(&document), "{:?}", expected);
-        let mut once = document.clone();
-        once.normalize();
-        let mut twice = once.clone();
-        twice.normalize();
-        assert_eq!(canonical(&twice), canonical(&once), "{:?}", expected);
+        let mut document = build_list(&block);
+        let kept: Vec<_> = document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Paragraph)
+                ) && document
+                    .children(id)
+                    .any(|id| !matches!(document.node(id).unwrap().kind, EventKind::SoftBreak(_)))
+            })
+            .map(|id| (id, document.children(id).collect::<Vec<_>>()))
+            .collect();
+        document.normalize();
+        assert!(unchanged_by_normalize(&document), "{:?}", expected);
+        let paragraphs: Vec<_> = document
+            .descendants(document.root())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Start(Tag::Paragraph)
+                )
+            })
+            .map(|id| (id, document.children(id).collect::<Vec<_>>()))
+            .collect();
+        assert_eq!(paragraphs, kept, "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
-    // The second paragraph's children move into the first after a new soft break, and it and the separator between them are detached.
-    let mut document = build_list(&tight(vec![vec![p("a"), Separator, p("b")]]));
-    let item = document.descendants(document.root()).nth(2).unwrap();
-    let [first, between, second] = document.children(item).collect::<Vec<_>>()[..] else {
-        unreachable!("the item has three children");
-    };
-    document.normalize();
-    assert_eq!(document.children(item).collect::<Vec<_>>(), [first]);
-    let kinds: Vec<_> = document
-        .children(first)
-        .map(|id| document.node(id).unwrap().kind.clone())
-        .collect();
-    assert!(matches!(
-        &kinds[..],
-        [
-            EventKind::Text(_),
-            EventKind::SoftBreak(Text::Literal("\n")),
-            EventKind::Text(_)
-        ]
-    ));
-    assert_eq!(document.node(between).unwrap().parent(), None);
-    assert_eq!(document.node(second).unwrap().parent(), None);
-    assert_eq!(document.children(second).next(), None);
-    // Paragraphs in a row are left as they are where a blank line can be written between them: in a loose list, a block quote and the document. In a loose list, the blank line makes the item read back spread, so normalizing records spread where it does not.
+    // In a loose list, a block quote and the document, paragraphs in a row need nothing changed but the spread that a loose list's item reads back with.
     for (block, expected) in [
         (
             List(None, false, vec![(true, vec![p("a"), p("b")])]),
             "- a\n\n  b\n",
         ),
         (
-            List(
-                None,
-                false,
-                vec![(false, vec![p("a"), p("b")]), (false, vec![p("c")])],
-            ),
+            list(false, vec![vec![p("a"), p("b")], vec![p("c")]]),
             "- a\n\n  b\n\n- c\n",
         ),
         (Quote(vec![p("a"), p("b")]), "> a\n>\n> b\n"),
@@ -4248,6 +4226,56 @@ fn paragraphs_in_a_row_in_a_tight_item_are_joined() {
     append_block(&mut document, root, &p("b"));
     assert!(normalized_but_separators(&document));
     assert_eq!(reads_back(document), "a\n\nb\n");
+}
+
+/// An ordered list after a paragraph or definition in an item of a tight list is made to start at
+/// 1 only where the list stays tight. Where anything else in it needs a blank line, or shows one,
+/// it is made loose, and a blank line comes before the ordered list too, which keeps its number.
+#[test]
+fn an_ordered_list_keeps_its_number_where_the_list_around_it_ends_loose() {
+    for (source, expected) in [
+        ("- a\n\n  3. b\n", "- a\n  1. b\n"),
+        ("- a\n\n  0. b\n\n- c\n", "- a\n  1. b\n- c\n"),
+        ("- [a]: /u\n\n  3. b\n", "- [a]: /u\n  1. b\n"),
+        // In an item other than the first.
+        ("- a\n- b\n\n  3. c\n", "- a\n- b\n  1. c\n"),
+        // The HTML block takes the blank line after it, which shows the list loose.
+        ("- <!--\n\n- a\n\n  3. b\n", "- <!--\n  \n- a\n\n  3. b\n"),
+        ("- <!--\n\n- a\n\n  0. b\n", "- <!--\n  \n- a\n\n  0. b\n"),
+        // Before the ordered list, after it, and in its own item.
+        (
+            "- x\n\n  y\n\n- a\n\n  3. b\n",
+            "- x\n\n  y\n\n- a\n\n  3. b\n",
+        ),
+        (
+            "- a\n\n  3. b\n\n- > x\n\n  > y\n",
+            "- a\n\n  3. b\n\n- > x\n\n  > y\n",
+        ),
+        (
+            "- a\n\n  3. b\n\n  c\n\n  4) d\n",
+            "- a\n\n  3. b\n\n  c\n\n  4. d\n",
+        ),
+        // Each list decides for the lists in its own items.
+        (
+            "- a\n\n  3. b\n\n     4. c\n\n     d\n\n- e\n",
+            "- a\n  1. b\n\n     4. c\n\n     d\n- e\n",
+        ),
+        (
+            "- x\n\n  y\n\n- a\n\n  3. b\n\n     4. c\n",
+            "- x\n\n  y\n\n- a\n\n  3. b\n     1. c\n",
+        ),
+    ] {
+        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        for id in document.descendants(document.root()).collect::<Vec<_>>() {
+            if let EventKind::Start(Tag::List { start, .. }) = document.node(id).unwrap().kind {
+                let list = Tag::List { start, tight: true };
+                document.set_kind(id, EventKind::Start(list)).unwrap();
+            }
+        }
+        document.normalize();
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
+        assert_eq!(reads_back(document), expected, "{source:?}");
+    }
 }
 
 /// A paragraph after a block quote that ends in a list or footnote definition ending in a
@@ -5009,11 +5037,11 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
 
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
-fn joining_paragraphs_and_loosening_lists_in_tight_items_is_linear() {
+fn loosening_lists_for_the_blocks_of_tight_items_is_linear() {
     use Block::{List, Paragraph, Quote, Separator};
     let text = || EventKind::Text(Text::from("a".to_owned()));
     let tight = |items: Vec<(bool, Vec<Block>)>| List(None, true, items);
-    // An item of many paragraphs of a few children each, joined into one, and a paragraph after many block quotes that end in a paragraph through block quotes in them. Serializing these is slow next to normalizing them, so only normalizing is timed, at a size where joining that walks to the last child of the paragraph so far on each join already fails, and the joined paragraph is serialized once at a smaller size.
+    // An item of many paragraphs of a few children each, and a paragraph after many block quotes that end in a paragraph through block quotes in them. Serializing these is slow next to normalizing them, so normalizing is timed alone too.
     let paragraphs = |size: usize| {
         let blocks = (0..size)
             .flat_map(|_| {
@@ -5031,7 +5059,7 @@ fn joining_paragraphs_and_loosening_lists_in_tight_items_is_linear() {
         paragraphs,
         |_, _| {},
     );
-    assert_normalize_linear("serializing joined paragraphs", 1 << 6, paragraphs);
+    assert_normalize_linear("serializing paragraphs in a row", 1 << 6, paragraphs);
     let quotes = |size: usize| {
         let blocks = (0..size)
             .flat_map(|_| {
@@ -5483,8 +5511,8 @@ fn removes_lists_without_items() {
             "- p\n  - q\n",
         ),
         (tight(vec![vec![p("p"), Separator, empty()]]), "- p\n"),
-        // Paragraphs that meet where it was are joined, and blocks that can be written apart only with a blank line make the list loose.
-        (tight(vec![vec![p("a"), empty(), p("b")]]), "- a\n  b\n"),
+        // Blocks that meet where it was and can be written apart only with a blank line make the list loose.
+        (tight(vec![vec![p("a"), empty(), p("b")]]), "- a\n\n  b\n"),
         (
             tight(vec![vec![
                 Quote(vec![p("a")]),

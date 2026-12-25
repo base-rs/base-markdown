@@ -67,11 +67,10 @@ impl<S: AsRef<str>> Document<S> {
     ///   something follows, but for one after a definition or footnote definition, after a
     ///   paragraph of an item of a tight list before a block other than a paragraph, and after
     ///   the last block of a container other than the root. So two paragraphs of an item of a
-    ///   tight list stay two in the tree, and render as the parser renders them there,
-    ///   `<li>a\nb</li>`; but Markdown cannot write two paragraphs in a tight item, so
-    ///   [`to_markdown`](crate::to_markdown) writes the item loose until
-    ///   [`Document::normalize`] joins them with a soft break, which renders the same, as section
-    ///   3.4 of [the contract](crate::contract) states.
+    ///   tight list render as the parser renders them there, `<li>a\nb</li>`; but Markdown
+    ///   writes two paragraphs only with a blank line between them, which makes the list loose, as
+    ///   [`Document::normalize`] records, and the paragraphs of all its items then render in
+    ///   `<p>`, as section 3.4 of [the contract](crate::contract) states.
     /// - [`InsertOptions::heading_shift`] is added to each copied heading's level.
     ///
     /// Frontmatter is never copied. This takes time linear in the copied content.

@@ -313,10 +313,8 @@ fn core() {
             checked: None
         }))
         .unwrap(),
-        "- a\n  b\n",
-        // An item is always in a list, here a tight one, where normalizing joins two paragraphs
-        // in a row, as they cannot be written apart without making the list loose.
-        "should join two paragraphs of an item of a tight list"
+        "- a\n\n  b\n",
+        "should keep two paragraphs of an item of a tight list apart"
     );
 
     assert_eq!(

@@ -358,7 +358,7 @@ fn copies_into_containers_keep_separators_and_spread() {
         to_markdown(&document).unwrap(),
         "- a\n\n  One.\n\n  [x]: /x\n\n  Two.\n\n  [^n]: n\n\n- b\n"
     );
-    // Into an item of a tight list, paragraphs are joined only by a separator between them.
+    // Into an item of a tight list, a paragraph takes a separator only before another.
     let mut document = parse("- a\n- b\n");
     let item = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Item { .. }))
