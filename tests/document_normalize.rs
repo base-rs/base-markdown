@@ -1275,6 +1275,68 @@ fn unwrapping_nested_emphasis_is_linear() {
     });
 }
 
+/// Asking whether each unbound shortcut in an item would read as its checkbox, which normalizing
+/// makes text of (#627), takes time linear in the document: each walks back over what writes
+/// nothing before it, or the empty paragraphs before its own, only to the node before that writes
+/// something, so a long run of either before many shortcuts is passed once.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn asking_whether_shortcuts_read_as_checkboxes_is_linear() {
+    // Empty `values` of the inline HTML or text in `source`, as an edit would.
+    fn emptied(source: String, values: &[&str]) -> Document<String> {
+        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let ids: Vec<NodeId> = document
+            .descendants(document.root())
+            .filter(|&id| match &document.node(id).unwrap().kind {
+                EventKind::Text(value) | EventKind::Html { value, .. } => {
+                    values.contains(&value.resolve(document.source()).unwrap())
+                }
+                _ => false,
+            })
+            .collect();
+        for id in ids {
+            let kind = match document.node(id).unwrap().kind {
+                EventKind::Html { block, .. } => EventKind::Html {
+                    value: Text::Literal(""),
+                    block,
+                },
+                _ => EventKind::Text(Text::Literal("")),
+            };
+            document.set_kind(id, kind).unwrap();
+        }
+        document
+    }
+    // The first shortcut is made text, and the others stay.
+    for (source, values, written) in [
+        ("- <a><a>[x] b [x] b\n", &["<a>"], "- \\[x] b [x] b\n"),
+        (
+            "- a\n\n  a\n\n  [x] b\n\n  [x] b\n",
+            &["a"],
+            "- \\[x] b\n\n  [x] b\n",
+        ),
+    ] {
+        let mut document = emptied(source.to_owned(), values);
+        document.normalize();
+        assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
+    }
+    assert_normalize_linear("shortcuts after emptied HTML", 1 << 9, |size| {
+        emptied(
+            format!("- {}{}\n", "<a>".repeat(size), "[x] b ".repeat(size)),
+            &["<a>"],
+        )
+    });
+    assert_normalize_linear("shortcuts after emptied paragraphs", 1 << 8, |size| {
+        emptied(
+            format!(
+                "- {}{}\n",
+                "a\n\n  ".repeat(size),
+                "[x] b\n\n  ".repeat(size)
+            ),
+            &["a"],
+        )
+    });
+}
+
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn appending_to_an_item_is_linear() {

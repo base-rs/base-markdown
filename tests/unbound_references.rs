@@ -11,8 +11,8 @@ use support::unchanged_by_normalize;
 
 use base_markdown::stream::{EventKind, Tag, Target, Text};
 use base_markdown::{
-    to_html_with_options, to_markdown, CompileOptions, Document, MarkdownOptions, Options,
-    ParseOptions,
+    to_html_with_options, to_markdown, to_markdown_with_options, CompileOptions, Document,
+    LineWrapping, MarkdownOptions, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::round_trip::{round_trip, Outcome};
@@ -600,4 +600,147 @@ fn shortcuts_before_links_and_links_after_calls() {
         assert!(unchanged_by_normalize(&document));
         assert_eq!(to_markdown(&document).unwrap(), expected);
     }
+}
+
+/// A shortcut whose text is `x` or `X`, which an edit leaves first in the paragraph that starts an
+/// item, before whitespace or the paragraph's end, would read back as the item's checkbox, and is
+/// written collapsed there (#508), which an unbound one reads back as, rendering other text. So
+/// normalizing makes it text, which renders as it does, there or where what it removes puts one:
+/// emptied text or code before it, or an emptied first paragraph, and a hard break after it at
+/// the paragraph's end (#627). Elsewhere it stays a shortcut.
+#[test]
+fn shortcuts_that_would_read_as_checkboxes() {
+    let options = Options::default().parse;
+    for (source, emptied, expected) in [
+        ("- a[x] b\n", &["a"][..], "- \\[x] b\n"),
+        ("- a [X] b\n", &["a "][..], "- \\[X] b\n"),
+        ("- a[x]\tb\n", &["a"][..], "- \\[x]\tb\n"),
+        // A line tabulation and a form feed, which the parser takes as whitespace there too.
+        ("- a[x]\u{b}b\n", &["a"][..], "- \\[x]\u{b}b\n"),
+        ("- a[x]\u{c}b\n", &["a"][..], "- \\[x]\u{c}b\n"),
+        ("- a[x]\n  b\n", &["a"][..], "- \\[x]\n  b\n"),
+        ("- a[x]\n", &["a"][..], "- \\[x]\n"),
+        ("1. a[x] b\n", &["a"][..], "1. \\[x] b\n"),
+        ("- `a`[x] b\n", &["a"][..], "- \\[x] b\n"),
+        ("- *a*[x] b\n", &["a"][..], "- \\[x] b\n"),
+        ("- c\n\n  a[x] b\n", &["c", "a"][..], "- \\[x] b\n"),
+        ("- a[x]\\\n  b\n", &["a", "b"][..], "- \\[x]\n"),
+        // Elsewhere it reads back as itself.
+        ("- a[x]b\n", &["a"][..], "- [x]b\n"),
+        ("- a[y] b\n", &["a"][..], "- [y] b\n"),
+        ("- a[ x ] b\n", &["a"][..], "- [ x ] b\n"),
+        ("- a[x]\\\n  b\n", &["a"][..], "- [x]\\\n  b\n"),
+        ("- [ ] a[x] b\n", &["a"][..], "- [ ] [x] b\n"),
+        (
+            "- c\n\n  d\n\n  a[x] b\n",
+            &["c", "a"][..],
+            "- d\n\n  [x] b\n",
+        ),
+        ("> a[x] b\n", &["a"][..], "> [x] b\n"),
+        ("- a![x] b\n", &["a"][..], "- ![x] b\n"),
+        ("- a[x]<b> c\n", &["a"][..], "- [x]<b> c\n"),
+    ] {
+        let mut document = Document::parse(source, &options).unwrap();
+        let emptied_nodes: Vec<_> = document
+            .descendants(document.root())
+            .filter(|&id| match &document.node(id).unwrap().kind {
+                EventKind::Text(value) | EventKind::Code { value, .. } => {
+                    emptied.contains(&value.resolve(document.source()).unwrap())
+                }
+                _ => false,
+            })
+            .collect();
+        for id in emptied_nodes {
+            let kind = match document.node(id).unwrap().kind.clone() {
+                EventKind::Code { language, .. } => EventKind::Code {
+                    value: Text::Literal(""),
+                    language,
+                },
+                _ => EventKind::Text(Text::Literal("")),
+            };
+            document.set_kind(id, kind).unwrap();
+        }
+        document.normalize();
+        assert!(unchanged_by_normalize(&document), "{:?}", source);
+        let written = to_markdown(&document).unwrap();
+        assert_eq!(written, expected, "{:?}", source);
+        assert_eq!(
+            rendered(&Document::parse(written.as_str(), &options).unwrap()),
+            rendered(&document),
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(
+                round_trip(document, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
+    // Before text that an edit starts with a line ending, which unwrapping writes as a space, and
+    // which is otherwise written as an entity.
+    let mut document = Document::parse("- a[x] b\n", &options).unwrap();
+    let ids: Vec<_> = document.descendants(document.root()).collect();
+    for id in ids {
+        if let EventKind::Text(value) = &document.node(id).unwrap().kind {
+            let value = match value.resolve(document.source()).unwrap() {
+                "a" => "",
+                " b" => "\nb",
+                _ => continue,
+            };
+            document
+                .set_kind(id, EventKind::Text(Text::Literal(value)))
+                .unwrap();
+        }
+    }
+    document.normalize();
+    assert!(unchanged_by_normalize(&document));
+    for (line_wrapping, expected) in [
+        (LineWrapping::Preserve, "- \\[x]&#xA;b\n"),
+        (LineWrapping::Unwrap, "- \\[x] b\n"),
+    ] {
+        let markdown = MarkdownOptions {
+            line_wrapping,
+            ..MarkdownOptions::default()
+        };
+        let written = to_markdown_with_options(&document, &markdown).unwrap();
+        assert_eq!(written, expected, "{:?}", line_wrapping);
+        assert!(
+            matches!(
+                round_trip(document.clone(), &markdown, false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            line_wrapping
+        );
+    }
+    // A shortcut whose text is no single character, as code, stays however its label reads.
+    let mut document = Document::parse("- a[`x`] b\n", &options).unwrap();
+    let ids: Vec<_> = document.descendants(document.root()).collect();
+    for id in ids {
+        match document.node(id).unwrap().kind.clone() {
+            EventKind::Text(value) if value.resolve(document.source()).unwrap() == "a" => {
+                document
+                    .set_kind(id, EventKind::Text(Text::Literal("")))
+                    .unwrap();
+            }
+            EventKind::Start(Tag::Link(Target::Reference(reference))) => {
+                let kind = EventKind::Start(Tag::Link(Target::Reference(Box::new(
+                    base_markdown::stream::Reference {
+                        label: Text::Literal("x"),
+                        ..*reference
+                    },
+                ))));
+                document.set_kind(id, kind).unwrap();
+            }
+            _ => {}
+        }
+    }
+    document.normalize();
+    assert!(document.descendants(document.root()).any(|id| matches!(
+        document.node(id).unwrap().kind,
+        EventKind::Start(Tag::Link(_))
+    )));
 }
