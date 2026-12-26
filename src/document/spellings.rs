@@ -76,8 +76,8 @@ impl Spellings {
         if index >= self.len {
             return 0;
         }
-        // Below `len`, which `set_slot` keeps at most 2^32, the index fits in four bytes, of
-        // which the first is its top byte.
+        // Below `len`, which `set_slot` and `from_wire` keep at most 2^32, the index fits in four
+        // bytes, of which the first is its top byte.
         let mut at = ROOT;
         for shift in [24, 16, 8, 0] {
             at = self.blocks[at as usize][(index >> shift) & (FAN - 1)];
@@ -90,17 +90,22 @@ impl Spellings {
         (0..self.len).map(move |index| self.slot(index))
     }
 
+    /// Give the table its block of zeros and its root, which `slot` reads below `len`, if it has
+    /// none, with room for the first entry's path in the same allocation.
+    fn add_root(&mut self) {
+        if self.blocks.is_empty() {
+            self.blocks.reserve_exact(5);
+            self.blocks.extend([[0; FAN]; 2]);
+        }
+    }
+
     /// Give the node at arena index `index` the slot `slot`, adding the blocks its path lacks, in
     /// constant time but for growing the table's storage.
     fn set_slot(&mut self, index: usize, slot: u32) {
         let bytes = <u32 as core::convert::TryFrom<usize>>::try_from(index)
             .expect("a document spells explicitly only the first 2^32 nodes of its arena")
             .to_be_bytes();
-        if self.blocks.is_empty() {
-            // The block of zeros, the root and the first entry's path, in one allocation.
-            self.blocks.reserve_exact(5);
-            self.blocks.extend([[0; FAN]; 2]);
-        }
+        self.add_root();
         let mut at = ROOT as usize;
         for &byte in &bytes[..3] {
             let below = self.blocks[at][usize::from(byte)];
@@ -409,14 +414,23 @@ pub(crate) struct Wire {
 impl Spellings {
     /// The table that `wire` holds for an arena of `nodes` nodes, or an error where its slots run
     /// past the arena, in time linear in its slots. What its slots hold is checked by `validate`.
+    /// Slots that are all 0, which the crate writes for no document but which read as none, give
+    /// the table its root all the same, as `slot` reads one below `len`.
     pub(crate) fn from_wire(wire: Wire, nodes: usize) -> Result<Self, crate::stream::StreamError> {
-        if wire.slots.len() > nodes {
+        // `slot` reads only the first 2^32 slots, which no arena runs past but one of 512 GiB.
+        let past =
+            <u32 as core::convert::TryFrom<usize>>::try_from(wire.slots.len().saturating_sub(1))
+                .is_err();
+        if wire.slots.len() > nodes || past {
             return Err(crate::stream::StreamError::InvalidRange);
         }
         let mut table = Self {
             entries: wire.entries,
             ..Self::default()
         };
+        if !wire.slots.is_empty() {
+            table.add_root();
+        }
         for (index, &slot) in wire.slots.iter().enumerate() {
             if slot != 0 {
                 table.set_slot(index, slot);

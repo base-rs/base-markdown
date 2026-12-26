@@ -915,6 +915,17 @@ fn explicit_spellings_are_a_table_of_slots_and_entries() {
     older["syntax"] = json!({});
     let older: Document = serde_json::from_value(older).unwrap();
     assert_eq!(older.syntax(code), None);
+    // Slots that are all 0 hold no entry, so each node is spelled by its source, as parsed, and
+    // they read back as they are.
+    let parsed = Document::parse(source.to_owned(), &Options::gfm().parse).unwrap();
+    for slots in [json!([0]), json!([0, 0, 0])] {
+        let mut zeros = value.clone();
+        zeros["syntax"] = json!({"slots": slots, "entries": []});
+        let read: Document = serde_json::from_value(zeros.clone()).unwrap();
+        assert_eq!(read.syntax(link), parsed.syntax(link));
+        assert_eq!(read.syntax(code), parsed.syntax(code));
+        assert_eq!(serde_json::to_value(&read).unwrap(), zeros);
+    }
     let mut cases = Vec::new();
     for syntax in [
         json!({ (code_at + 1).to_string(): null }),
@@ -924,6 +935,7 @@ fn explicit_spellings_are_a_table_of_slots_and_entries() {
         json!({"slots": [0, 0, 1, 1], "entries": ["Nothing"]}),
         // An entry that no slot holds.
         json!({"slots": [], "entries": ["Nothing"]}),
+        json!({"slots": [0, 0], "entries": ["Nothing"]}),
     ] {
         let mut wire = value.clone();
         wire["syntax"] = syntax;
