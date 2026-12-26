@@ -271,49 +271,6 @@ fn removes_nested_empty_attention() {
 }
 
 #[test]
-fn keeps_the_root_of_a_detached_subtree() {
-    let mut document = build(emphasis(vec![text(""), text("")]));
-    let paragraph = document.children(document.root()).next().unwrap();
-    let attention = document.children(paragraph).next().unwrap();
-    document.detach(attention).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.normalize();
-    assert!(unchanged_by_normalize(&document));
-    assert_eq!(describe(&document, attention), "emphasis()");
-    assert_eq!(describe(&document, document.root()), "");
-}
-
-/// Text that roots a detached tree, as each that joining text removes does, is normalized
-/// whatever value an edit gives it, under every preset, as no rule of `normalize` rewrites a lone
-/// text's value, so normalizing it changes nothing, which normalizing every tree relies on when it
-/// skips one.
-#[test]
-fn a_detached_text_root_is_normalized_after_any_edit() {
-    for options in [
-        ParseOptions::default(),
-        ParseOptions::gfm(),
-        ParseOptions::commonmark(),
-    ] {
-        for value in [
-            "", " ", "\t", "\n", " a ", "a\nb", "a  \nb", "*a*", "\\", "[a]", "[^a]", "&amp;",
-            "<b>", "www.a.b", "| a |", "# a", "- a", "`a",
-        ] {
-            let mut document = Document::parse(String::from("x\n"), &options).unwrap();
-            let paragraph = document.children(document.root()).next().unwrap();
-            let text = document
-                .append_child(paragraph, EventKind::Text(Text::Literal("y")))
-                .unwrap();
-            document.detach(text).unwrap();
-            document.set_text(text, value).unwrap();
-            assert!(unchanged_by_normalize(&document), "{:?}", value);
-            let before = format!("{:?}", document);
-            document.normalize();
-            assert_eq!(format!("{:?}", document), before, "{:?}", value);
-        }
-    }
-}
-
-#[test]
 fn unwraps_strikethrough_in_strikethrough() {
     assert_eq!(
         normalized(build(delete(concat([
@@ -426,15 +383,6 @@ fn unwraps_emphasis_and_strong_inside_their_own_kind() {
     assert!(!unchanged_by_normalize(&build(emphasis(strong(emphasis(
         vec![text("a")]
     ))))));
-    // A detached subtree is normalized alike.
-    let mut document = build(emphasis(strong(emphasis(vec![text("a")]))));
-    let paragraph = document.children(document.root()).next().unwrap();
-    let outer = document.children(paragraph).next().unwrap();
-    document.detach(outer).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.normalize();
-    assert!(unchanged_by_normalize(&document));
-    assert_eq!(describe(&document, outer), r#"emphasis(strong("a"))"#);
     // Parsed, it is written once.
     for (source, expected) in [
         ("*_a_*", "*a*\n"),
@@ -476,18 +424,6 @@ fn unwrapped_strikethrough_joins_its_neighbours() {
         ])))),
         r#"paragraph(delete("abc" emphasis("de")))"#
     );
-}
-
-#[test]
-fn unwraps_strikethrough_in_detached_subtrees() {
-    let mut document = build(delete(concat([vec![text("a")], delete(vec![text("b")])])));
-    let paragraph = document.children(document.root()).next().unwrap();
-    let attention = document.children(paragraph).next().unwrap();
-    document.detach(attention).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.normalize();
-    assert!(unchanged_by_normalize(&document));
-    assert_eq!(describe(&document, attention), r#"delete("ab")"#);
 }
 
 #[test]
@@ -582,13 +518,6 @@ fn unwraps_links_in_links_that_are_not_autolinks() {
     let mut reparsed = Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap();
     reparsed.normalize();
     assert_eq!(canonical(&reparsed), canonical(&document), "{markdown:?}");
-    // A link in a detached link is unwrapped too, though the detached link stays.
-    let mut document = build(link(link(vec![text("b")])));
-    let paragraph = document.children(document.root()).next().unwrap();
-    let outer = document.children(paragraph).next().unwrap();
-    document.detach(outer).unwrap();
-    document.normalize();
-    assert_eq!(describe(&document, outer), r#"link "http://a.b"("b")"#);
 }
 
 #[test]
@@ -813,54 +742,68 @@ b
     ));
 }
 
-/// What normalizing removes from a tree, wherever it is in the arena, is normalized as a tree of
-/// its own, so that the document is normalized once `normalize` returns: here an empty task item,
-/// left first in a list after a paragraph in a tight item, goes, with its list, from a detached
-/// tree whose root comes after them in the arena, and stops being a task item (#452).
 #[test]
-fn normalizing_normalizes_what_it_removes_before_the_tree() {
-    let mut document =
-        Document::parse("- [x] q\n\n* a\n".to_owned(), &ParseOptions::default()).unwrap();
-    let root = document.root();
-    let lists: Vec<NodeId> = document
-        .children(root)
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::List { .. })
-            )
-        })
+fn leaves_detached_trees_as_they_are() {
+    // Only the document's tree is normalized: a detached one, whatever it holds, is left as it
+    // is, and so are the roots that the tree's normalizing detaches.
+    let mut document = build(concat([
+        vec![text("a"), text("b")],
+        emphasis(vec![text(""), text("")]),
+        delete(concat([vec![text("c")], delete(vec![text("d")])])),
+        emphasis(concat([
+            vec![text(" e")],
+            strong(vec![text(" f ")]),
+            vec![text(" ")],
+        ])),
+    ]));
+    let paragraph = document.children(document.root()).next().unwrap();
+    let children: Vec<NodeId> = document.children(paragraph).collect();
+    for &child in &children[2..] {
+        document.detach(child).unwrap();
+    }
+    let detached: Vec<String> = children[2..]
+        .iter()
+        .map(|&id| describe(&document, id))
         .collect();
-    let (first, second) = (lists[0], lists[1]);
-    let task = document.children(first).next().unwrap();
-    let paragraph = document.children(task).next().unwrap();
-    let item = document.children(second).next().unwrap();
-    document.detach(second).unwrap();
+    assert_eq!(
+        detached,
+        [
+            r#"emphasis("" "")"#,
+            r#"delete("c" delete("d"))"#,
+            r#"emphasis(" e" strong(" f ") " ")"#,
+        ]
+    );
     document.detach(paragraph).unwrap();
-    document.detach(first).unwrap();
-    document.attach(item, first, None).unwrap();
-    assert!(first < second && task < second);
+    let before = describe(&document, paragraph);
     document.normalize();
     assert!(unchanged_by_normalize(&document));
-    assert!(document.node(task).unwrap().parent().is_none());
-    assert!(matches!(
-        document.node(task).unwrap().kind,
-        EventKind::Start(Tag::Item { checked: None, .. })
-    ));
+    assert_eq!(describe(&document, paragraph), before);
+    assert_eq!(
+        children[2..]
+            .iter()
+            .map(|&id| describe(&document, id))
+            .collect::<Vec<_>>(),
+        detached
+    );
+    // Attached, the same paragraph is normalized.
+    let root = document.root();
+    document.attach(root, paragraph, None).unwrap();
+    document.normalize();
+    assert_eq!(describe(&document, paragraph), r#"paragraph("ab")"#);
+    // What normalizing removes from the tree is left detached as it is, and normalizing again
+    // changes no slot of the arena.
+    let mut document = build(concat([
+        vec![text("a")],
+        strong(concat([vec![text("")], emphasis(vec![text("")])])),
+    ]));
+    let paragraph = document.children(document.root()).next().unwrap();
+    let removed = document.children(paragraph).nth(1).unwrap();
+    document.normalize();
+    assert!(document.node(removed).unwrap().parent().is_none());
+    assert_eq!(describe(&document, removed), "strong()");
     let once = format!("{:?}", document.nodes());
     document.normalize();
     assert_eq!(format!("{:?}", document.nodes()), once);
-}
-
-#[test]
-fn normalizes_detached_subtrees() {
-    let mut document = build(vec![text("a"), text("b")]);
-    let paragraph = document.children(document.root()).next().unwrap();
-    document.detach(paragraph).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.normalize();
-    assert!(unchanged_by_normalize(&document));
-    assert_eq!(describe(&document, paragraph), r#"paragraph("ab")"#);
 }
 
 #[test]
@@ -1960,13 +1903,6 @@ fn removes_empty_paragraphs_with_one_separator() {
         ]))),
         r#"paragraph("a")"#
     );
-    // A detached paragraph stays, as the root of a detached subtree is never removed.
-    let mut document = build(vec![soft()]);
-    let paragraph = document.children(document.root()).next().unwrap();
-    document.detach(paragraph).unwrap();
-    document.normalize();
-    assert!(unchanged_by_normalize(&document));
-    assert_eq!(describe(&document, paragraph), "paragraph()");
 }
 
 #[test]
@@ -2157,25 +2093,6 @@ fn trimmed_shapes_serialize_stably() {
             emphasis(vec![soft(), text(" b")]),
         ])),
         "a\n&#x20;*b*\n",
-    );
-}
-
-#[test]
-fn detached_attention_keeps_its_own_edges() {
-    let mut document = build(emphasis(concat([
-        vec![text(" a")],
-        strong(vec![text(" b ")]),
-        vec![text(" ")],
-    ])));
-    let paragraph = document.children(document.root()).next().unwrap();
-    let attention = document.children(paragraph).next().unwrap();
-    document.detach(attention).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.normalize();
-    assert!(unchanged_by_normalize(&document));
-    assert_eq!(
-        describe(&document, attention),
-        r#"emphasis(" a " strong("b") "  ")"#
     );
 }
 
@@ -2973,17 +2890,6 @@ fn normalize_changes_a_loose_list_that_reads_back_tight() {
     document.normalize();
     assert!(unchanged_by_normalize(&document));
     assert!(tight_of_first_list(&document));
-    // A detached list is normalized too.
-    let mut document = build_list(&lone(vec![p()]));
-    let list = document.children(document.root()).next().unwrap();
-    document.detach(list).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.normalize();
-    assert!(unchanged_by_normalize(&document));
-    assert!(matches!(
-        document.node(list).unwrap().kind,
-        EventKind::Start(Tag::List { tight: true, .. })
-    ));
 }
 
 #[test]
@@ -3237,24 +3143,6 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
         })
     ));
     assert_eq!(document.children(list).count(), 1);
-    // A detached list is normalized too.
-    let mut document = build_list(&tight(vec![vec![after_p(tight(vec![vec![]]))]]));
-    let outer = document.children(document.root()).next().unwrap();
-    let item = document.children(outer).next().unwrap();
-    let list = document.children(item).next().unwrap();
-    document.detach(list).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.normalize();
-    assert!(unchanged_by_normalize(&document));
-    assert_eq!(
-        support::fixture::to_markdown_node(
-            &document,
-            list,
-            &base_markdown::MarkdownOptions::default()
-        )
-        .unwrap(),
-        "- p\n"
-    );
 }
 
 #[test]
@@ -5318,17 +5206,13 @@ fn code_blocks_that_end_a_parsed_document_keep_their_values() {
             }
         }
     }
-    // Only the last node of the document keeps a value without a final line ending: a block before it, nested or detached, gets one.
+    // Only the last node of the document keeps a value without a final line ending: a block before it, nested too, gets one.
     let mut document = Document::parse("- ```\n  a", &ParseOptions::default()).unwrap();
     let root = document.root();
     let list = document.children(root).next().unwrap();
     let code = document.descendants(list).last().unwrap();
-    let detached = document.append_child(root, code_block("b")).unwrap();
-    document.detach(detached).unwrap();
-    assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert_eq!(code_block_value(&document, code), "a");
-    assert_eq!(code_block_value(&document, detached), "b\n");
     document.append_child(root, code_block("c")).unwrap();
     assert!(!unchanged_by_normalize(&document));
     document.normalize();
@@ -5883,24 +5767,6 @@ fn shapes_tables_as_the_parser_does() {
         let document = shaped_table(alignments, table);
         assert!(!unchanged_by_normalize(&document), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
-    }
-    // A detached table is shaped too, and one without a row is left as it is.
-    for (table, expected) in [
-        (
-            vec![(Body, vec![vec!["a"]])],
-            r#"Start(Table { alignments: [None] })(Start(TableHead)(Start(TableRow)(cell("a")) separator))"#,
-        ),
-        (
-            vec![(Head, vec![])],
-            r#"Start(Table { alignments: [None] })(Start(TableHead)() separator)"#,
-        ),
-    ] {
-        let mut document = shaped_table(&[Plain], table);
-        let table = document.children(document.root()).next().unwrap();
-        document.detach(table).unwrap();
-        document.normalize();
-        assert!(unchanged_by_normalize(&document));
-        assert_eq!(describe(&document, table), expected);
     }
 }
 

@@ -4316,10 +4316,17 @@ fn quote_ending<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> Option
 pub(crate) struct Spacing<'a>(State<'a>);
 
 impl<'a> Spacing<'a> {
-    /// A judge under `options`, the writer's, and the document's parse options `parse`.
-    pub(crate) fn new(options: &'a Options, parse: &ParseOptions) -> Self {
+    /// A judge under `options`, the writer's, and `document`'s parse options, of the tree under
+    /// `root`, which it indexes by its nodes (`Local::subtree`), so that it takes room and time in
+    /// the tree rather than the arena.
+    pub(crate) fn new<S: AsRef<str>>(
+        options: &'a Options,
+        document: &Document<S>,
+        root: NodeId,
+    ) -> Self {
         let mut state = State::new(options);
-        state.parse = parse.clone();
+        state.parse = document.parse_options().clone();
+        state.local = Local::subtree(document, root, |_| {});
         Spacing(state)
     }
 

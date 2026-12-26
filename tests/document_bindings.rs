@@ -1341,15 +1341,15 @@ fn lookups_follow_every_edit() {
                 }
                 _ => {
                     document.normalize();
-                    // Normalizing leaves no reference unbound in its tree, other than a
-                    // detached root, and no footnote call in the attached document.
+                    // Normalizing leaves no reference or footnote call unbound in the attached
+                    // document, and leaves detached trees as they are.
                     let bindings = document.resolve();
                     for &id in &known {
                         let node = document.node(id).unwrap();
                         match &node.kind {
                             EventKind::Start(Tag::Link(Target::Reference(_)))
                             | EventKind::Start(Tag::Image(Target::Reference(_)))
-                                if node.parent().is_some() =>
+                                if attached(&document, id) =>
                             {
                                 assert!(
                                     document.resolve().destination(id).is_some(),

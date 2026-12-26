@@ -479,11 +479,11 @@ fn replacing_a_section_copies_its_definitions() {
 
 // Replacing a section leaves the references outside it bound when what it defined is still
 // bound, and makes text, on normalizing, of those whose definition left with it and that no copy
-// defines again, and of those in the replaced section that its own definitions bound.
+// defines again. The replaced section, detached, is left as it is.
 #[test]
 fn replacing_a_section_unbinds_what_its_definitions_bound() {
     // The text of the document once its first section is replaced, and its Markdown once
-    // normalized, after which the replaced section's call is text.
+    // normalized, which leaves the replaced section's call as it is.
     let replaced = |source: &str, replacement: &str| {
         let mut document = parse(source);
         let root = document.root();
@@ -503,7 +503,7 @@ fn replacing_a_section_unbinds_what_its_definitions_bound() {
         let text = document.resolve().text_content(root);
         document.normalize();
         // The section's call is in a detached tree of its own, without its definition.
-        assert!(document.descendants(old).all(|id| !matches!(
+        assert!(document.descendants(old).any(|id| matches!(
             document.node(id).unwrap().kind,
             EventKind::FootnoteReference { .. }
         )));

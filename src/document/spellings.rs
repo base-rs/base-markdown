@@ -225,7 +225,7 @@ impl Spellings {
     /// holds, that each entry is held, that each spelling can belong to its node, and that an
     /// item's is a number, as an item is spelled explicitly by nothing else, in time linear in
     /// the slots and entries.
-    #[cfg(any(debug_assertions, feature = "serde"))]
+    #[cfg(feature = "serde")]
     pub(crate) fn validate(
         &self,
         nodes: &[super::Node],
@@ -244,20 +244,44 @@ impl Spellings {
                 Some(held) if !*held => *held = true,
                 _ => return Err(StreamError::InvalidRange),
             }
-            let node = &nodes[index];
-            match &self.entries[slot as usize - 1] {
-                Spelling::Explicit(syntax) => syntax.validate(&node.kind, source)?,
-                // An item is spelled explicitly only by a number.
-                _ if matches!(node.kind, EventKind::Start(Tag::Item { .. })) => {
-                    return Err(StreamError::InvalidRange);
-                }
-                _ => {}
-            }
+            Self::validate_entry(&self.entries[slot as usize - 1], &nodes[index], source)?;
         }
         if held.contains(&false) {
             return Err(StreamError::InvalidRange);
         }
         Ok(())
+    }
+
+    /// Validate the entry of `id`, if it has one, as [`Spellings::validate`] does each, in
+    /// constant time but for the spelling's own parameters.
+    #[cfg(debug_assertions)]
+    pub(crate) fn validate_node(
+        &self,
+        id: NodeId,
+        nodes: &[super::Node],
+        source: &str,
+    ) -> Result<(), crate::stream::StreamError> {
+        match self.entry(id) {
+            Some(entry) => Self::validate_entry(&self.entries[entry], &nodes[id.index()], source),
+            None => Ok(()),
+        }
+    }
+
+    /// Whether `spelling` can belong to `node`: an explicit one fits its kind, and an item is
+    /// spelled explicitly only by a number.
+    #[cfg(any(debug_assertions, feature = "serde"))]
+    fn validate_entry(
+        spelling: &Spelling,
+        node: &super::Node,
+        source: &str,
+    ) -> Result<(), crate::stream::StreamError> {
+        match spelling {
+            Spelling::Explicit(syntax) => syntax.validate(&node.kind, source),
+            _ if matches!(node.kind, EventKind::Start(Tag::Item { .. })) => {
+                Err(crate::stream::StreamError::InvalidRange)
+            }
+            _ => Ok(()),
+        }
     }
 }
 
