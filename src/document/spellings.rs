@@ -42,9 +42,10 @@ impl Spelling {
 ///
 /// A node keeps its entry once it has one, and spelling it again, by its source too, writes it
 /// in place, so there are never more entries than nodes ever spelled explicitly. The first
-/// entry for a node past the last slot grows the slots to it, once for each node ever made, so
-/// the growth over every call takes time linear in the nodes, though one call can take time
-/// linear in the arena.
+/// entry for a node past the last slot grows the slots to it, once for each node ever made, as
+/// the arena grows, so one call can take time linear in the arena, and the growth over every call
+/// takes time linear in the nodes ever made, which `design/linear-time.md` allows as growth
+/// amortized over node allocation.
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(
     feature = "serde",
