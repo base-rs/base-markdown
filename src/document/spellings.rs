@@ -35,40 +35,100 @@ impl Spelling {
     }
 }
 
+/// The bits of a node's arena index that each level of the table takes, from the top: one byte,
+/// so that the four levels hold the slots of the first 2^32 nodes.
+const FAN: usize = 1 << 8;
+
+/// A block of the table: in a level above the last, the place in the table of the block below
+/// for each value of its byte of the index, 0 for none, and in the last, the nodes' slots.
+type Block = [u32; FAN];
+
 /// The explicit spellings of a document's nodes. A node's slot, at its arena index, is 0 where
 /// it has no entry, and is spelled by its source, and otherwise one more than the index of its
 /// entry, which says how it is spelled. The slots end after the last node given an entry, so a
-/// parsed document holds none, and a lookup takes constant time.
+/// parsed document holds none and allocates nothing.
+///
+/// The slots are kept in a radix table of fixed depth, four levels each indexed by a byte of the
+/// node's arena index (`design/spelling.md`, *Storage*), so that a lookup takes four reads and
+/// recording an entry for any node, the last of a long document too, takes constant time, but
+/// for growing the table's storage as a `Vec` grows, and its room grows with the ranges of 256
+/// nodes that hold an entry, not with the arena. The first block is all zeros, which every
+/// missing path through the table leads to, and the second the root, once any node has an entry.
+/// A document spells explicitly only the first 2^32 nodes of its arena, which hold 512 GiB.
 ///
 /// A node keeps its entry once it has one, and spelling it again, by its source too, writes it
-/// in place, so there are never more entries than nodes ever spelled explicitly. The first
-/// entry for a node past the last slot grows the slots to it, once for each node ever made, so
-/// the growth over every call takes time linear in the nodes, though one call can take time
-/// linear in the arena.
-#[derive(Clone, Debug, Default)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(default, deny_unknown_fields)
-)]
+/// in place, so there are never more entries than nodes ever spelled explicitly.
+#[derive(Clone, Default)]
 pub(crate) struct Spellings {
-    slots: Vec<u32>,
+    blocks: Vec<Block>,
+    /// One past the last slot, which no slot at or past it is anything but 0: one past the last
+    /// node given an entry, unless `truncate` forgot the entries from before it on.
+    len: usize,
     entries: Vec<Spelling>,
 }
 
+/// The block of the table's root, after the block of zeros.
+const ROOT: u32 = 1;
+
 impl Spellings {
+    /// The slot of the node at arena index `index`, in four reads.
+    fn slot(&self, index: usize) -> u32 {
+        if index >= self.len {
+            return 0;
+        }
+        // Below `len`, which `set_slot` keeps at most 2^32, the index fits in four bytes, of
+        // which the first is its top byte.
+        let mut at = ROOT;
+        for shift in [24, 16, 8, 0] {
+            at = self.blocks[at as usize][(index >> shift) & (FAN - 1)];
+        }
+        at
+    }
+
+    /// The slots, from the first node's to the last one's.
+    fn slots(&self) -> impl Iterator<Item = u32> + '_ {
+        (0..self.len).map(move |index| self.slot(index))
+    }
+
+    /// Give the node at arena index `index` the slot `slot`, adding the blocks its path lacks, in
+    /// constant time but for growing the table's storage.
+    fn set_slot(&mut self, index: usize, slot: u32) {
+        let bytes = <u32 as core::convert::TryFrom<usize>>::try_from(index)
+            .expect("a document spells explicitly only the first 2^32 nodes of its arena")
+            .to_be_bytes();
+        if self.blocks.is_empty() {
+            self.blocks.extend([[0; FAN]; 2]);
+        }
+        let mut at = ROOT as usize;
+        for &byte in &bytes[..3] {
+            let below = self.blocks[at][usize::from(byte)];
+            at = if below == 0 {
+                let place = self.blocks.len();
+                self.blocks.push([0; FAN]);
+                // At most one block for each 256 of the first 2^32 nodes, and those above them.
+                self.blocks[at][usize::from(byte)] =
+                    <u32 as core::convert::TryFrom<usize>>::try_from(place)
+                        .expect("a table holds fewer than 2^32 blocks");
+                place
+            } else {
+                below as usize
+            };
+        }
+        self.blocks[at][usize::from(bytes[3])] = slot;
+        self.len = self.len.max(index + 1);
+    }
+
     /// The index in `entries` of `id`'s entry, if it has one. A slot past the last entry, which
     /// `truncate`'s invariant keeps from happening, reads as no entry rather than panicking.
     fn entry(&self, id: NodeId) -> Option<usize> {
-        let slot = self.slots.get(id.index()).copied().unwrap_or(0);
-        let entry = (slot as usize).checked_sub(1)?;
+        let entry = (self.slot(id.index()) as usize).checked_sub(1)?;
         debug_assert!(entry < self.entries.len(), "a slot is past the last entry");
         (entry < self.entries.len()).then_some(entry)
     }
 
     /// Whether no node has an entry, as in a parsed document.
     pub(crate) fn is_empty(&self) -> bool {
-        self.slots.is_empty()
+        self.len == 0
     }
 
     /// How `id` is spelled.
@@ -85,18 +145,16 @@ impl Spellings {
             // A node without an entry is spelled by its source already.
             None if matches!(spelling, Spelling::Source) => {}
             None => {
-                if self.slots.len() <= index {
-                    self.slots.resize(index + 1, 0);
-                }
                 self.entries.push(spelling);
-                self.slots[index] = core::convert::TryFrom::try_from(self.entries.len())
+                let slot = core::convert::TryFrom::try_from(self.entries.len())
                     .expect("a document holds fewer than u32::MAX explicit spellings");
+                self.set_slot(index, slot);
             }
         }
     }
 
     /// Forget the entries of the nodes from arena index `base` on, copies that an edit planned
-    /// on and takes back, in time linear in their slots.
+    /// on and takes back, in time linear in the slots from `base` on, which are theirs.
     ///
     /// This relies on an invariant: while the edit plans, it gives entries only to the nodes it
     /// makes, from `base` on, so theirs are the last entries. Only `copy_detached` makes entries
@@ -106,16 +164,25 @@ impl Spellings {
     /// happens. A release build reads the slot as spelled by its source, until a later entry
     /// takes the place it points at and the slot reads that entry's spelling.
     pub(crate) fn truncate(&mut self, base: usize) {
-        let copies = self.slots.get(base..).unwrap_or_default();
-        if let Some(&first) = copies.iter().filter(|&&slot| slot != 0).min() {
+        // The least slot from `base` on, and how many there are.
+        let (mut first, mut count) = (u32::MAX, 0);
+        for index in base..self.len {
+            let slot = self.slot(index);
+            if slot != 0 {
+                (first, count) = (first.min(slot), count + 1);
+                // Its path is there, so this adds no block.
+                self.set_slot(index, 0);
+            }
+        }
+        if count != 0 {
             debug_assert_eq!(
-                copies.iter().filter(|&&slot| slot != 0).count(),
+                count,
                 self.entries.len() + 1 - first as usize,
                 "a node before arena index {base} was given an entry while its copies were made"
             );
             self.entries.truncate(first as usize - 1);
         }
-        self.slots.truncate(base);
+        self.len = self.len.min(base);
     }
 
     /// The number that item `id` of an ordered list of `nodes` shows, and the leading zeros it
@@ -221,10 +288,11 @@ impl Spellings {
         }
     }
 
-    /// Check that each slot belongs to a node of `nodes` and holds an entry that no other slot
-    /// holds, that each entry is held, that each spelling can belong to its node, and that an
-    /// item's is a number, as an item is spelled explicitly by nothing else, in time linear in
-    /// the slots and entries.
+    /// Check that each slot holds an entry that no other slot holds, that each entry is held,
+    /// that each spelling can belong to its node, and that an item's is a number, as an item is
+    /// spelled explicitly by nothing else, in time linear in the slots and entries. Each slot
+    /// belongs to a node of `nodes`: an edit spells only nodes there, and `from_wire` refuses
+    /// slots past the arena.
     #[cfg(any(test, feature = "serde"))]
     pub(crate) fn validate(
         &self,
@@ -232,11 +300,8 @@ impl Spellings {
         source: &str,
     ) -> Result<(), crate::stream::StreamError> {
         use crate::stream::StreamError;
-        if self.slots.len() > nodes.len() {
-            return Err(StreamError::InvalidRange);
-        }
         let mut held = alloc::vec![false; self.entries.len()];
-        for (index, &slot) in self.slots.iter().enumerate() {
+        for (index, slot) in self.slots().enumerate() {
             if slot == 0 {
                 continue;
             }
@@ -285,6 +350,81 @@ impl Spellings {
     }
 }
 
+impl core::fmt::Debug for Spellings {
+    /// The slots, as the table holds them for each node, and the entries, without the blocks
+    /// that hold the slots.
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter
+            .debug_struct("Spellings")
+            .field("slots", &self.slots().collect::<Vec<u32>>())
+            .field("entries", &self.entries)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The serialized form of the table, a slot for each node up to `len` and the entries, which
+/// keeps the form the table had before it was a radix table.
+#[cfg(feature = "serde")]
+#[derive(serde::Serialize)]
+#[serde(rename = "Spellings")]
+struct WireRef<'a> {
+    slots: WireSlots<'a>,
+    entries: &'a [Spelling],
+}
+
+/// The slots of a table, serialized as a sequence.
+#[cfg(feature = "serde")]
+struct WireSlots<'a>(&'a Spellings);
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for WireSlots<'_> {
+    fn serialize<Z: serde::Serializer>(&self, serializer: Z) -> Result<Z::Ok, Z::Error> {
+        serializer.collect_seq(self.0.slots())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl serde::Serialize for Spellings {
+    fn serialize<Z: serde::Serializer>(&self, serializer: Z) -> Result<Z::Ok, Z::Error> {
+        WireRef {
+            slots: WireSlots(self),
+            entries: &self.entries,
+        }
+        .serialize(serializer)
+    }
+}
+
+/// A deserialized table, before it is checked against its document's arena.
+#[cfg(feature = "serde")]
+#[derive(Default, serde::Deserialize)]
+#[serde(rename = "Spellings", default, deny_unknown_fields)]
+pub(crate) struct Wire {
+    slots: Vec<u32>,
+    entries: Vec<Spelling>,
+}
+
+#[cfg(feature = "serde")]
+impl Spellings {
+    /// The table that `wire` holds for an arena of `nodes` nodes, or an error where its slots run
+    /// past the arena, in time linear in its slots. What its slots hold is checked by `validate`.
+    pub(crate) fn from_wire(wire: Wire, nodes: usize) -> Result<Self, crate::stream::StreamError> {
+        if wire.slots.len() > nodes {
+            return Err(crate::stream::StreamError::InvalidRange);
+        }
+        let mut table = Self {
+            entries: wire.entries,
+            ..Self::default()
+        };
+        for (index, &slot) in wire.slots.iter().enumerate() {
+            if slot != 0 {
+                table.set_slot(index, slot);
+            }
+        }
+        table.len = wire.slots.len();
+        Ok(table)
+    }
+}
+
 /// The start of the ordered list of `nodes` that holds `id`, if one does.
 fn list_start(nodes: &[Node], id: NodeId) -> Option<u32> {
     let parent = nodes[id.index()].parent?;
@@ -305,4 +445,106 @@ fn first_item(nodes: &[Node], id: NodeId) -> bool {
 /// item of an ordered list after its first, as the first shows its list's start.
 pub(crate) fn takes_number(nodes: &[Node], id: NodeId) -> bool {
     list_start(nodes, id).is_some() && !first_item(nodes, id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Spelling, Spellings};
+    use crate::document::NodeId;
+    use alloc::collections::BTreeSet;
+
+    // Whether `table` spells as nothing exactly the nodes of `model`, at each of them, the nodes
+    // beside each, and nodes picked by `next` up to past its slots, and holds an entry for each.
+    fn assert_matches(
+        table: &Spellings,
+        model: &BTreeSet<usize>,
+        next: &mut impl FnMut(usize) -> usize,
+    ) {
+        assert_eq!(table.entries.len(), model.len());
+        assert!(table.len >= model.iter().next_back().map_or(0, |&last| last + 1));
+        let near = model
+            .iter()
+            .flat_map(|&index| [index.saturating_sub(1), index, index + 1]);
+        let far: alloc::vec::Vec<usize> = (0..64).map(|_| next(table.len + 300)).collect();
+        for index in near.chain(far) {
+            let spelled = matches!(table.get(NodeId::new(index)), Spelling::Nothing);
+            assert_eq!(spelled, model.contains(&index), "{}", index);
+        }
+    }
+
+    // The table holds what a slot for each node would, through entries for nodes near and far
+    // apart, and forgetting those from an index on, as a merge takes back its copies: the last
+    // nodes given entries, as here, where each is past the last, and the last it made, so that
+    // what it forgets, from `base` to the last slot, is at most as many slots as it made nodes.
+    #[test]
+    fn holds_what_a_slot_for_each_node_would() {
+        let mut random = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |bound: usize| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random % bound as u64) as usize
+        };
+        for _ in 0..100 {
+            let (mut table, mut model) = (Spellings::default(), BTreeSet::new());
+            let mut end = 0;
+            for _ in 0..40 {
+                if next(4) == 0 {
+                    let base = end - next(end.min(100_000) + 1);
+                    table.truncate(base);
+                    model.retain(|&index| index < base);
+                    end = base;
+                } else {
+                    let reach = [3, 300, 70_000, 20_000_000][next(4)];
+                    let index = end + next(reach);
+                    table.set(NodeId::new(index), Spelling::Nothing);
+                    // Spelling it again writes its entry in place.
+                    table.set(NodeId::new(index), Spelling::Nothing);
+                    model.insert(index);
+                    end = index + 1;
+                }
+                assert_matches(&table, &model, &mut next);
+            }
+        }
+    }
+
+    // An entry for a node far into the arena takes the blocks of its path, not room for the
+    // nodes before it, and a second entry near it takes no more.
+    #[test]
+    fn an_entry_far_into_the_arena_takes_only_its_path() {
+        let mut table = Spellings::default();
+        assert!(table.blocks.is_empty());
+        table.set(NodeId::new(50_000_000), Spelling::Nothing);
+        // The block of zeros, the root and a block in each of the three levels below it.
+        assert_eq!(table.blocks.len(), 5);
+        table.set(NodeId::new(50_000_001), Spelling::Nothing);
+        assert_eq!(table.blocks.len(), 5);
+        assert!(matches!(
+            table.get(NodeId::new(50_000_001)),
+            Spelling::Nothing
+        ));
+        assert!(matches!(
+            table.get(NodeId::new(49_999_999)),
+            Spelling::Source
+        ));
+        // Spelling a node without an entry by its source takes nothing.
+        let mut table = Spellings::default();
+        table.set(NodeId::new(7), Spelling::Source);
+        assert!(table.is_empty() && table.blocks.is_empty());
+    }
+
+    // The table holds the slots of the first 2^32 nodes, and refuses an entry past them.
+    #[cfg(target_pointer_width = "64")]
+    #[test]
+    #[should_panic(expected = "the first 2^32 nodes")]
+    fn refuses_an_entry_past_the_first_2_32_nodes() {
+        let mut table = Spellings::default();
+        table.set(NodeId::new((1 << 32) - 1), Spelling::Nothing);
+        assert!(matches!(
+            table.get(NodeId::new((1 << 32) - 1)),
+            Spelling::Nothing
+        ));
+        assert!(matches!(table.get(NodeId::new(1 << 32)), Spelling::Source));
+        table.set(NodeId::new(1 << 32), Spelling::Nothing);
+    }
 }
