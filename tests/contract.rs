@@ -1595,7 +1595,7 @@ fn clause_3_1_normalize_leaves_detached_trees_as_they_are() {
     document
         .append_child(second, EventKind::Start(Tag::Emphasis))
         .unwrap();
-    // The separators that detaching left in the document's tree are not normalized.
+    // The separators that detaching left in the document's tree are not yet normalized.
     assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert!(unchanged_by_normalize(&document));

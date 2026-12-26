@@ -5480,7 +5480,7 @@ fn removes_lists_without_items() {
         assert!(!unchanged_by_normalize(&document), "{:?}", expected);
         assert_eq!(reads_back(document), expected);
     }
-    // The root of a detached subtree is never removed.
+    // A detached list without items is left as it is, not removed.
     let mut document = build_list(&tight(vec![vec![p("p")]]));
     let root = document.root();
     let detached = document

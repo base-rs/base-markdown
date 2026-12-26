@@ -2684,9 +2684,9 @@ impl<'a> State<'a> {
                     let written = self.inline_content(document, id, info);
                     self.depth += 1;
                     // Attention that writes no character, as with no children, is written as
-                    // nothing, which reads back as no attention. Normalizing removes it from a
-                    // child list, but never the root of a detached tree, so it has no spelling
-                    // there (#351).
+                    // nothing, which reads back as no attention. Normalizing removes it from the
+                    // document's child lists, but leaves a detached tree as it is, so it has no
+                    // spelling there (#351).
                     if self.planned(id) == attention::EMPTY {
                         self.no_spelling_of(id);
                     }
