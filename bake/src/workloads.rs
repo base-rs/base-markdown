@@ -246,7 +246,10 @@ fn download(url: &str, path: &Path) -> bake::Result<()> {
             Some(b'3' | b'4' | b'5') => format!("HTTP {code}, curl's {}", output.status),
             _ => format!("curl's {}", output.status),
         };
-        if (code.starts_with('3') || code.starts_with('4')) && code != "408" && code != "429" {
+        // A 3xx is the last response after a redirect too, so it is final only where curl says
+        // that it did not follow it: 1, to a protocol it refuses, or 47, in a loop.
+        let unfollowed = code.starts_with('3') && matches!(output.status.code(), Some(1 | 47));
+        if unfollowed || (code.starts_with('4') && code != "408" && code != "429") {
             return Err(bake::Error::new(format!(
                 "downloading {url} failed with {failure}, which trying again would not change: \
                  check the document's url in benches/comparison/real-documents.json"
