@@ -92,8 +92,9 @@ jobs:
         timeout-minutes: 5
         with:
           cache-shared-key: instructions-cargo-bake-v1
-      # A stall, such as one mid-transfer in `apt-get update`, fails at the step's timeout, which
-      # leaves room for the slowest installs seen, and a re-run handles it.
+      # A slow or stalled mirror, such as one that sent the install's packages at 20 kB/s, fails at
+      # the step's timeout, which leaves room for the slowest successful install seen, 444 s, and a
+      # re-run handles it.
       - name: Install callgrind
         timeout-minutes: 10
         run: sudo apt-get update && sudo apt-get install -y valgrind

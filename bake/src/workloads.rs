@@ -219,12 +219,13 @@ const DOWNLOAD_PAUSES: [u64; 3] = [10, 30, 60];
 
 /// Download `url` to `path` with `curl`, over HTTPS alone, redirects included, in up to four
 /// attempts of at most a minute each, `DOWNLOAD_PAUSES` apart, so that a flaky network is tried
-/// again and a document that cannot be had fails within six minutes. A final response that is a client error, as a
-/// 404 for a document that is gone, or a redirect that curl does not follow, as one to plain
-/// HTTP or a loop, fails at once, since trying again gives the same answer; a server error, 408,
-/// 429, or a failure with no response or a cut-off body, as a timeout or a lost connection, is
-/// tried again, as is any other failure of curl's. The caller checks the SHA-256 after, once: a
-/// document whose bytes are not the pinned ones fails without another attempt.
+/// again and a document that cannot be had fails within six minutes. A final response that is a
+/// client error, as a 404 for a document that is gone, or a redirect that curl does not follow,
+/// as one to plain HTTP or a loop, fails at once, since trying again gives the same answer; a
+/// server error, 408, 429, or a failure with no response or a cut-off body, as a timeout or a
+/// lost connection, is tried again, as is any other failure of curl's. The caller checks the
+/// SHA-256 after, once: a document whose bytes are not the pinned ones fails without another
+/// attempt.
 fn download(url: &str, path: &Path) -> bake::Result<()> {
     let attempts = DOWNLOAD_PAUSES.len() + 1;
     let mut pauses = DOWNLOAD_PAUSES.iter();
