@@ -97,6 +97,8 @@ impl Spellings {
             .expect("a document spells explicitly only the first 2^32 nodes of its arena")
             .to_be_bytes();
         if self.blocks.is_empty() {
+            // The block of zeros, the root and the first entry's path, in one allocation.
+            self.blocks.reserve_exact(5);
             self.blocks.extend([[0; FAN]; 2]);
         }
         let mut at = ROOT as usize;
@@ -452,6 +454,7 @@ mod tests {
     use super::{Spelling, Spellings};
     use crate::document::NodeId;
     use alloc::collections::BTreeSet;
+    use core::convert::TryFrom;
 
     // Whether `table` spells as nothing exactly the nodes of `model`, at each of them, the nodes
     // beside each, and nodes picked by `next` up to past its slots, and holds an entry for each.
@@ -468,7 +471,7 @@ mod tests {
         let far: alloc::vec::Vec<usize> = (0..64).map(|_| next(table.len + 300)).collect();
         for index in near.chain(far) {
             let spelled = matches!(table.get(NodeId::new(index)), Spelling::Nothing);
-            assert_eq!(spelled, model.contains(&index), "{}", index);
+            assert_eq!(spelled, model.contains(&index), "{index}");
         }
     }
 
@@ -483,7 +486,8 @@ mod tests {
             random ^= random << 13;
             random ^= random >> 7;
             random ^= random << 17;
-            (random % bound as u64) as usize
+            let bound = u64::try_from(bound).expect("a bound fits in 64 bits");
+            usize::try_from(random % bound).expect("below a bound that fits")
         };
         for _ in 0..100 {
             let (mut table, mut model) = (Spellings::default(), BTreeSet::new());
@@ -513,7 +517,7 @@ mod tests {
     #[test]
     fn an_entry_far_into_the_arena_takes_only_its_path() {
         let mut table = Spellings::default();
-        assert!(table.blocks.is_empty());
+        assert_eq!(table.blocks.len(), 0);
         table.set(NodeId::new(50_000_000), Spelling::Nothing);
         // The block of zeros, the root and a block in each of the three levels below it.
         assert_eq!(table.blocks.len(), 5);
@@ -530,7 +534,8 @@ mod tests {
         // Spelling a node without an entry by its source takes nothing.
         let mut table = Spellings::default();
         table.set(NodeId::new(7), Spelling::Source);
-        assert!(table.is_empty() && table.blocks.is_empty());
+        assert!(table.is_empty());
+        assert_eq!(table.blocks.len(), 0);
     }
 
     // The table holds the slots of the first 2^32 nodes, and refuses an entry past them.

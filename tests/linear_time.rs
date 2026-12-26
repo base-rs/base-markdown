@@ -835,6 +835,41 @@ fn writing_each_list_or_item_alone_is_linear() {
     );
 }
 
+/// Spelling a node explicitly takes time linear in what it touches, so constant time, wherever
+/// it is in the arena (`design/linear-time.md`, *Per-call operations*): the table of
+/// explicit spellings is a radix table, so the first entry for the last node of a long document
+/// takes no room or time for the nodes before it, as spelling its first node does, where a slot
+/// for each node before it would take time linear in the arena (`design/spelling.md`, *Storage*).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn spelling_the_last_node_is_linear_in_what_it_touches() {
+    let spell = |count: usize, last: bool| {
+        let document = parse(&"a\n\n".repeat(count));
+        let texts: Vec<NodeId> = document
+            .descendants(document.root())
+            .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
+            .collect();
+        let id = if last {
+            texts[texts.len() - 1]
+        } else {
+            texts[0]
+        };
+        let mut copies: Vec<Document> = (0..32).map(|_| document.clone()).collect();
+        timed(|| {
+            for copy in &mut copies {
+                copy.set_syntax(id, None).unwrap();
+            }
+            black_box(&copies);
+        })
+    };
+    assert_against_control(
+        "the last node",
+        1 << 10,
+        |count| spell(count, true),
+        |count| spell(count, false),
+    );
+}
+
 /// Writing each item of a long ordered list alone takes time linear in the list, as for a bullet
 /// list: the writer copies an item's number, its syntax, rather than walking the items before it
 /// for its position (#595). The numbers are a parsed list's, inferred from the items' spans, or a

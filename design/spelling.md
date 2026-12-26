@@ -4,7 +4,7 @@
 
 **Status.** Accepted on #634, in steps.
 
-- **Step 1** is decided and being built: #635 (the slot table) is merged, and so are #636 and #637, which give items their numbers and have the writer copy them, so part 2 of *Order* has landed.
+- **Step 1** is decided and being built: #635 (the slot table) is merged, and so are #636 and #637, which give items their numbers and have the writer copy them, so part 2 of *Order* has landed. Of part 1, #644 has `Document::normalize` walk only the document's tree, and the slot table is a radix table.
 - **Step 1.5** is decided in direction and follows step 1.
 - **Step 2** is an optional refinement. Its decisions and findings are recorded, but it is not a requirement.
 
@@ -58,7 +58,7 @@ A tree is *parse-shaped* when it is a shape the parser gives. Its spellings are 
   - A slot of `0`, or one past the table's end, means spelled by the source.
   - Any other value indexes an entry: by its source, explicitly none, or a `NodeSyntax`.
   - A lookup takes constant time in the worst case, a parsed document allocates nothing, and `Node` stays 128 bytes.
-  - *Growth.* Today the first entry for a node past the last slot grows the slots to it (`src/document/spellings.rs:45`), so one `set_kind` on the last parsed node takes time linear in the arena. The table becomes a fixed-depth radix table, in the `Document` and the session, so recording an entry takes constant time. Part 1 brings it in.
+  - *Growth.* The first entry for a node past the last slot grew the slots to it, so one `set_kind` on the last parsed node took time linear in the arena. The table is now a radix table of fixed depth, four levels each indexed by a byte of the node's arena index (`src/document/spellings.rs`), so recording an entry takes constant time, but for growing its storage as a `Vec` grows, and its room grows with the ranges of 256 nodes that hold an entry, not with the arena; `spelling_the_last_node_is_linear_in_what_it_touches` checks it. It holds the slots of the first 2^32 nodes of an arena, 512 GiB of them, and refuses an entry past them. Its serialized form is the dense one it had, a slot for each node up to the last given an entry. The session's table, which part 1 brings in with the `Editor`'s commit, is the same table.
   - Rejected under `design/linear-time.md`: a `BTreeMap`, whose lookups are logarithmic; a hash map, constant only on average, with no `no_std` map short of a new dependency; growing `Node`; and reusing `span`.
 - **Fields.** Each field of `EventKind`, `Tag`, `Target` and `Reference` is one or the other:
 
