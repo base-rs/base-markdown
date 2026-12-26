@@ -3223,8 +3223,8 @@ fn counting_calls_in_footnote_definitions_is_linear() {
 /// item of a list that comes after them, in linear time, and leaves each as it is.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
-fn normalizing_what_it_removes_before_the_tree_is_linear() {
-    assert_linear("removed before the tree", 1 << 8, |count| {
+fn removing_many_lists_of_an_empty_task_item_is_linear() {
+    assert_linear("lists of an empty task item", 1 << 8, |count| {
         let source = (0..count)
             .map(|index| {
                 if index % 2 == 0 {

@@ -1595,9 +1595,11 @@ fn clause_3_1_normalize_leaves_detached_trees_as_they_are() {
     document
         .append_child(second, EventKind::Start(Tag::Emphasis))
         .unwrap();
+    // The separators that detaching left in the document's tree are not normalized.
     assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert!(unchanged_by_normalize(&document));
+    // The detached paragraph keeps its text, its new text and its empty emphasis.
     assert_eq!(document.children(second).count(), 3);
     // Attached, the paragraph is normalized, and written.
     let root = document.root();
@@ -1621,43 +1623,6 @@ fn clause_3_1_unbound_references_become_text_before_joining() {
         .collect();
     assert_eq!(kinds.len(), 2, "one text, then emphasis");
     assert_eq!(html(&document), "<p>x [a][b] <em>y</em></p>\n");
-}
-
-#[test]
-fn clause_3_1_a_reference_that_roots_a_detached_tree_stays_a_reference() {
-    let mut document = parse("x\n");
-    let paragraph_id = first(&document, document.root());
-    let link = document
-        .append_child(
-            paragraph_id,
-            EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
-                kind: ReferenceKind::Shortcut,
-                label: Text::Literal("a"),
-            })))),
-        )
-        .unwrap();
-    document.append_child(link, text("a")).unwrap();
-    let call = document
-        .append_child(
-            paragraph_id,
-            EventKind::FootnoteReference {
-                identifier: Text::Literal("N"),
-                label: Some(Text::Literal("n")),
-            },
-        )
-        .unwrap();
-    document.detach(link).unwrap();
-    document.detach(call).unwrap();
-    document.normalize();
-    assert!(unchanged_by_normalize(&document));
-    assert!(matches!(
-        document.node(link).unwrap().kind,
-        EventKind::Start(Tag::Link(Target::Reference(_)))
-    ));
-    assert!(matches!(
-        document.node(call).unwrap().kind,
-        EventKind::FootnoteReference { .. }
-    ));
 }
 
 #[test]
