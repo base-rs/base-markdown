@@ -780,7 +780,7 @@ fn ordered_marker_escaping_uses_markdown_ascii_digits() {
 }
 
 #[test]
-fn ordered_list_positions_survive_nested_and_direct_item_serialization() {
+fn ordered_item_numbers_survive_nested_and_direct_item_serialization() {
     let source = "9. outer\n   1. nested\n   2. nested again\n10. next\n";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
     assert_eq!(to_markdown(&document).unwrap(), source);
@@ -798,11 +798,6 @@ fn ordered_list_positions_survive_nested_and_direct_item_serialization() {
         to_markdown_node(&document, second, &options).unwrap(),
         "10) next\n"
     );
-    options.increment_list_marker = false;
-    assert_eq!(
-        to_markdown_node(&document, second, &options).unwrap(),
-        "9) next\n"
-    );
     options.bullet_ordered = 'x';
     assert!(to_markdown_node(&document, second, &options).is_err());
 
@@ -811,12 +806,8 @@ fn ordered_list_positions_survive_nested_and_direct_item_serialization() {
         .collect();
     let document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
     assert_eq!(to_markdown(&document).unwrap(), source);
-    let options = base_markdown::MarkdownOptions {
-        increment_list_marker: false,
-        ..Default::default()
-    };
-    assert_eq!(
-        support::fixture::to_markdown_with_options(&document, &options).unwrap(),
-        "9. value\n".repeat(256)
-    );
+    // Each item is written with its own number, which its source writes.
+    let source = "9. value\n".repeat(256);
+    let document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+    assert_eq!(to_markdown(&document).unwrap(), source);
 }

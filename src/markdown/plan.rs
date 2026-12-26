@@ -250,10 +250,27 @@ fn leaves_width<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> bool {
     )
 }
 
-/// The width of an item's marker: a bullet, or `number` and its delimiter.
-pub(super) fn marker_width(number: Option<u64>) -> usize {
-    number.map_or(1, |number| {
-        number.checked_ilog10().unwrap_or(0) as usize + 2
+/// The number that item `node` is written with, and the leading zeros before its digits, as its
+/// syntax records them ([`crate::NodeSyntax::Item`]), or `None` for an item of a list that is not
+/// ordered, or of none. A recorded number of up to nine digits is always valid, so the writer
+/// copies it, in constant time; `list_item` and the planner both read it here.
+pub(super) fn item_number<S: AsRef<str>>(
+    document: &Document<S>,
+    node: NodeId,
+) -> Option<(u32, u8)> {
+    match document.syntax(node) {
+        Some(crate::NodeSyntax::Item {
+            number,
+            leading_zeros,
+        }) => Some((number, leading_zeros)),
+        _ => None,
+    }
+}
+
+/// The width of an item's marker: a bullet, or `number`, its leading zeros and its delimiter.
+pub(super) fn marker_width(number: Option<(u32, u8)>) -> usize {
+    number.map_or(1, |(number, zeros)| {
+        number.checked_ilog10().unwrap_or(0) as usize + 2 + usize::from(zeros)
     })
 }
 
@@ -375,14 +392,11 @@ impl State<'_> {
             after.push((current, next));
             current = next;
         }
-        let index = self.item_index(document, node);
-        for (offset, &(before, next)) in after.iter().enumerate().rev() {
-            let index = index + offset + 1;
+        for &(before, next) in after.iter().rev() {
             self.fill(
                 document,
                 next,
                 Position::after(position, before, None),
-                index,
                 depth,
             );
         }
@@ -390,9 +404,9 @@ impl State<'_> {
             .before
             .is_some_and(|before| leaves_width(document, before))
         {
-            self.fill(document, node, position, index, depth);
+            self.fill(document, node, position, depth);
         } else {
-            let result = self.writable_here(document, node, position, index, depth);
+            let result = self.writable_here(document, node, position, depth);
             self.plans
                 .set(&self.local, node, key(document, node, position), result);
         }
@@ -410,7 +424,6 @@ impl State<'_> {
         document: &Document<S>,
         node: NodeId,
         position: Position,
-        index: usize,
         depth: usize,
     ) {
         let widths = position
@@ -424,14 +437,11 @@ impl State<'_> {
         // An item that needs no spaces before its marker is written the same after any width.
         let (none, free) = match document.node(node).unwrap().kind {
             EventKind::Start(Tag::Item { .. }) => {
-                let marker = self.item_marker(document, node, index);
+                let marker = marker_width(item_number(document, node));
                 let plan = self.item_choice(document, node, alone, marker, depth);
                 (plan.is_some(), plan.is_some_and(|plan| plan.spaces == 0))
             }
-            _ => (
-                self.writable_here(document, node, alone, index, depth),
-                false,
-            ),
+            _ => (self.writable_here(document, node, alone, depth), false),
         };
         self.plans
             .set(&self.local, node, key(document, node, alone), none);
@@ -442,21 +452,10 @@ impl State<'_> {
                 ..position
             };
             if none && !result {
-                result = self.writable_here(document, node, position, index, depth);
+                result = self.writable_here(document, node, position, depth);
             }
             self.plans
                 .set(&self.local, node, key(document, node, position), result);
-        }
-    }
-
-    /// The position of item `node` in its list, or 0 for another node.
-    fn item_index<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> usize {
-        let item = document.node(node).unwrap();
-        match (&item.kind, item.parent()) {
-            (EventKind::Start(Tag::Item { .. }), Some(list)) => flow_children(document, list)
-                .position(|id| id == node)
-                .unwrap_or(0),
-            _ => 0,
         }
     }
 
@@ -467,7 +466,6 @@ impl State<'_> {
         document: &Document<S>,
         node: NodeId,
         position: Position,
-        index: usize,
         depth: usize,
     ) -> bool {
         if !self.holds_html(document, node) {
@@ -475,7 +473,7 @@ impl State<'_> {
         }
         match document.node(node).unwrap().kind {
             EventKind::Start(Tag::Item { .. }) => {
-                let marker = self.item_marker(document, node, index);
+                let marker = marker_width(item_number(document, node));
                 self.item_choice(document, node, position, marker, depth)
                     .is_some()
             }
@@ -569,40 +567,6 @@ impl State<'_> {
             None => document.node(node).unwrap().parent().unwrap_or(node),
         };
         self.after_writable(document, after, position, Some(plan.width(marker)), depth)
-    }
-
-    /// The width of the marker of item `node`, the `index`th of its list, as `list_item` writes
-    /// it.
-    fn item_marker<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        node: NodeId,
-        index: usize,
-    ) -> usize {
-        let list = document.node(node).unwrap().parent();
-        marker_width(match list.map(|list| &document.node(list).unwrap().kind) {
-            Some(&EventKind::Start(Tag::List {
-                start: Some(start), ..
-            })) => Some(self.item_number(start, || index)),
-            _ => None,
-        })
-    }
-
-    /// The number of the `index`th item of an ordered list that starts at `start`, which is the
-    /// start unless `increment_list_marker`, so `index` is worked out only then. A start has at
-    /// most nine digits, as the tree holds only the values the parser stores, and only the first
-    /// item's number is the list's start, so an item that incrementing would number past nine
-    /// digits keeps the last number that fits, which reads back as the same list (#496). `u64`
-    /// holds any start plus any item position without wrapping.
-    pub(super) fn item_number(&self, start: u32, index: impl FnOnce() -> usize) -> u64 {
-        let position = if self.options.increment_list_marker {
-            index()
-        } else {
-            0
-        };
-        u64::from(start)
-            .saturating_add(position as u64)
-            .min(u64::from(crate::util::constant::LIST_START_LIMIT))
     }
 
     /// The first plan, of the spaces before its `>` or a line of `>` alone, under which block

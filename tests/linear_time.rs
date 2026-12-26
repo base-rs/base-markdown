@@ -835,6 +835,61 @@ fn writing_each_list_or_item_alone_is_linear() {
     );
 }
 
+/// Writing each item of a long ordered list alone takes time linear in the list, as for a bullet
+/// list: the writer copies an item's number, its syntax, rather than walking the items before it
+/// for its position (#595). The numbers are a parsed list's, inferred from the items' spans, or a
+/// list's that `set_syntax` numbered, read from the table of explicit spellings.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_each_item_of_an_ordered_list_alone_is_linear() {
+    let options = MarkdownOptions::default();
+    let each = |document: &Document<String>| {
+        let resolution = document.resolve();
+        let list = document.children(document.root()).next().unwrap();
+        let items: Vec<NodeId> = document.children(list).collect();
+        timed(|| {
+            for &id in &items {
+                black_box(base_markdown::to_markdown_node(&resolution, id, &options).unwrap());
+            }
+        })
+    };
+    let bullets = |count: usize| parse(&"- a\n".repeat(count));
+    assert_against_control(
+        "parsed",
+        1 << 11,
+        |count| each(&parse(&"1. a\n".repeat(count))),
+        |count| each(&bullets(count)),
+    );
+    let numbered = |count: usize| {
+        let mut document = bullets(count);
+        let list = document.children(document.root()).next().unwrap();
+        document
+            .set_kind(
+                list,
+                EventKind::Start(Tag::List {
+                    start: Some(1),
+                    tight: true,
+                }),
+            )
+            .unwrap();
+        let items: Vec<NodeId> = document.children(list).collect();
+        for (number, &id) in (1..).zip(&items).skip(1) {
+            let syntax = NodeSyntax::Item {
+                number,
+                leading_zeros: 0,
+            };
+            document.set_syntax(id, Some(syntax)).unwrap();
+        }
+        document
+    };
+    assert_against_control(
+        "explicit",
+        1 << 11,
+        |count| each(&numbered(count)),
+        |count| each(&bullets(count)),
+    );
+}
+
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 // The queries of a node take time in the subtree they read, given a `Resolution`, which one
@@ -1027,7 +1082,6 @@ fn writing_with_other_options_and_normalizing_markdown_is_linear() {
             rule: '-',
             close_atx: true,
             resource_link: true,
-            increment_list_marker: false,
             quote: '\'',
             ..MarkdownOptions::default()
         },

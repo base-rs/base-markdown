@@ -2,10 +2,11 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! CommonMark limits an ordered list marker to 9 digits, so a list's start has at most 9, as the
-//! parser stores it, and a longer one is an invalid value (#155, #496). An item's number is the
-//! list's start plus, when `increment_list_marker` is on, the item's position among the list's
-//! items, but for an item that would be numbered past 9 digits, which keeps the last number that
-//! fits, as only the first item's number is the list's start (#496).
+//! parser stores it, and a longer one is an invalid value (#155, #496). An item's number is its
+//! syntax, which the writer copies: the first item's is the list's start, and a later item's the
+//! number its source writes, or that an edit or the builder gives it, one more than the item
+//! before it but never past 9 digits, as only the first item's number is the list's start (#496,
+//! #595, #634).
 
 mod support;
 use base_markdown::{
@@ -14,10 +15,8 @@ use base_markdown::{
     Document, NodeId, ParseOptions,
 };
 use pretty_assertions::assert_eq;
-use support::fixture::{to_markdown, to_markdown_node, to_markdown_with_options};
-use support::fixture::{
-    to_markdown as to, to_markdown_with_options as to_with, List, ListItem, Node, Paragraph, Text,
-};
+use support::fixture::{to_markdown, to_markdown_node};
+use support::fixture::{to_markdown as to, List, ListItem, Node, Paragraph, Text};
 
 fn item(value: &str) -> Node {
     Node::ListItem(ListItem {
@@ -42,13 +41,6 @@ fn ordered(start: u32, values: &[&str]) -> Node {
         start: Some(start),
         spread: false,
     })
-}
-
-fn fixed() -> Options {
-    Options {
-        increment_list_marker: false,
-        ..Options::default()
-    }
 }
 
 /// A start of more than 9 digits, which the parser never stores, is an invalid value wherever a
@@ -104,7 +96,7 @@ fn start_with_nine_digits_is_written() {
 }
 
 #[test]
-fn an_item_incremented_past_nine_digits_keeps_the_last_number_that_fits() {
+fn a_built_item_numbered_past_nine_digits_keeps_the_last_number_that_fits() {
     assert_eq!(
         to(&ordered(999_999_999, &["a", "b"])).unwrap(),
         "999999999. a\n999999999. b\n"
@@ -112,14 +104,6 @@ fn an_item_incremented_past_nine_digits_keeps_the_last_number_that_fits() {
     let written = to(&ordered(999_999_990, &["a"; 12])).unwrap();
     let lines: Vec<&str> = written.lines().collect();
     assert_eq!(lines[9..], ["999999999. a"; 3]);
-}
-
-#[test]
-fn without_increment_only_start_must_fit() {
-    assert_eq!(
-        to_with(&ordered(999_999_999, &["a", "b", "c"]), &fixed()).unwrap(),
-        "999999999. a\n999999999. b\n999999999. c\n"
-    );
 }
 
 #[test]
@@ -143,12 +127,84 @@ fn parse(source: &str) -> Document<&str> {
     document
 }
 
+fn list_kind(start: Option<u32>) -> EventKind<'static> {
+    EventKind::Start(Tag::List { start, tight: true })
+}
+
+/// A list that `set_kind` makes ordered is written with its start on every item, as its items
+/// have no number, which reads back as the same list (#634).
+#[test]
+fn a_list_made_ordered_is_written_with_its_start_on_every_item() {
+    for (start, expected) in [(1, "1. a\n1. b\n1. c\n"), (5, "5. a\n5. b\n5. c\n")] {
+        let mut document = parse("- a\n- b\n- c\n");
+        let list = document.children(document.root()).next().unwrap();
+        document.set_kind(list, list_kind(Some(start))).unwrap();
+        let written = to_markdown(&document).unwrap();
+        assert_eq!(written, expected);
+        assert_eq!(items(&parse(&written)).len(), 3);
+    }
+}
+
+/// An edit renumbers none of the items it leaves: removing the first item leaves the others'
+/// numbers, the new first showing the start, and so does changing the start, which the first item
+/// shows, without the zeros its source wrote for another number (#634).
+#[test]
+fn an_edit_renumbers_none_of_the_other_items() {
+    let mut document = parse("1. a\n2. b\n3. c\n");
+    let list = document.children(document.root()).next().unwrap();
+    let first = document.children(list).next().unwrap();
+    document.detach(first).unwrap();
+    assert_eq!(to_markdown(&document).unwrap(), "1. b\n3. c\n");
+    let mut document = parse("01. a\n02. b\n03. c\n");
+    let list = document.children(document.root()).next().unwrap();
+    document.set_kind(list, list_kind(Some(7))).unwrap();
+    assert_eq!(to_markdown(&document).unwrap(), "7. a\n02. b\n03. c\n");
+    document.set_kind(list, list_kind(Some(1))).unwrap();
+    assert_eq!(to_markdown(&document).unwrap(), "01. a\n02. b\n03. c\n");
+}
+
 fn items(document: &Document<&str>) -> Vec<NodeId> {
     let list = document.children(document.root()).next().unwrap();
     document
         .children(list)
         .filter(|&id| document.children(id).next().is_some())
         .collect()
+}
+
+/// A parsed list is written with its items' numbers as its source writes them, leading zeros
+/// included, which count toward the 9 digits and widen the marker that the item's content is
+/// indented past. A first item that starts at 1 with zeros still interrupts a paragraph in an
+/// item, as `01.` reads as 1 (#634).
+#[test]
+fn parsed_numbers_keep_their_leading_zeros() {
+    for (source, expected) in [
+        ("003. a\n004. b\n", "003. a\n004. b\n"),
+        ("00. a\n01. b\n", "00. a\n01. b\n"),
+        ("000000001. a\n", "000000001. a\n"),
+        ("> 07) a\n> 08) b\n", "> 07. a\n> 08. b\n"),
+        ("0001. a\n\n      b\n", "0001. a\n\n      b\n"),
+        ("- p\n  01. a\n", "- p\n  01. a\n"),
+    ] {
+        let mut document = parse(source);
+        document.normalize();
+        let written = to_markdown(&document).unwrap();
+        assert_eq!(written, expected, "{source:?}");
+        assert_eq!(
+            base_markdown::to_html(&written),
+            base_markdown::to_html(source),
+            "{source:?}"
+        );
+    }
+}
+
+/// An item's leading zeros count in its marker's width for the planner too: with them, an empty
+/// nested item `01.` stays on its outer item's line before the outer item's HTML block, as its
+/// source writes it, where the planner would otherwise move it to a line of its own (#634).
+#[test]
+fn leading_zeros_widen_the_marker_that_the_planner_fits() {
+    for source in ["- 01.\n     <div>\n", "1. 01.\n      <div>\n"] {
+        assert_eq!(to_markdown(&parse(source)).unwrap(), source);
+    }
 }
 
 /// The parser reads at most 9 digits as a marker, so `1000000000.` after an item continues its
@@ -163,41 +219,30 @@ fn parsed_ten_digit_line_is_a_lazy_continuation() {
     );
 }
 
-/// A parsed list that starts at 999999999 with a second item would number it 1000000000, which
-/// reads back as the first item's text, so the second keeps 999999999, which reads back as the
-/// same list, tight or loose (#496).
+/// A parsed list is written with the numbers its source writes, so a list that starts at
+/// 999999999 with a second item numbers it 999999999 too, which reads back as the same list, tight
+/// or loose (#496).
 #[test]
-fn parsed_list_that_would_number_past_nine_digits() {
+fn parsed_nine_digit_numbers_are_written_as_they_are() {
     use support::round_trip::{round_trip, Outcome};
-    for (source, written) in [
-        (
-            "999999999. a\n999999999. b\n",
-            "999999999. a\n999999999. b\n",
-        ),
-        (
-            "999999998. a\n\n999999998. b\n\n999999998. c\n",
-            "999999998. a\n\n999999999. b\n\n999999999. c\n",
-        ),
+    for source in [
+        "999999999. a\n999999999. b\n",
+        "999999998. a\n\n999999998. b\n\n999999998. c\n",
     ] {
         let document = parse(source);
-        assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
-        assert_eq!(
-            to_markdown_with_options(&document, &fixed()).unwrap(),
-            source,
+        assert_eq!(to_markdown(&document).unwrap(), source, "{:?}", source);
+        assert!(
+            matches!(
+                round_trip(document.clone(), &Options::default(), false),
+                Outcome::Pass
+            ),
             "{:?}",
             source
         );
-        for options in [Options::default(), fixed()] {
-            assert!(
-                matches!(round_trip(document.clone(), &options, false), Outcome::Pass),
-                "{:?}",
-                source
-            );
-        }
     }
 }
 
-/// An item serialized on its own keeps its position, and its number, in its list.
+/// An item serialized on its own keeps its number in its list.
 #[test]
 fn item_serialized_alone() {
     let document = parse("999999998. a\n\n999999998. b\n\n999999998. c\n");
@@ -206,14 +251,10 @@ fn item_serialized_alone() {
     let options = Options::default();
     assert_eq!(
         to_markdown_node(&document, items[1], &options).unwrap(),
-        "999999999. b\n"
+        "999999998. b\n"
     );
     assert_eq!(
         to_markdown_node(&document, items[2], &options).unwrap(),
-        "999999999. c\n"
-    );
-    assert_eq!(
-        to_markdown_node(&document, items[2], &fixed()).unwrap(),
         "999999998. c\n"
     );
 }

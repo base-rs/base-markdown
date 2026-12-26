@@ -57,7 +57,6 @@ struct Trial {
     depth: usize,
     stack: usize,
     open: [usize; 3],
-    index_stack: (usize, Option<usize>),
     runs: usize,
     open_labels: usize,
     open_emails: usize,
@@ -112,7 +111,6 @@ pub struct State<'a> {
     /// The pieces and their nodes that planning attention is done with, to plan into without
     /// allocating (#304).
     planning: attention::Scratch,
-    pub index_stack: Vec<usize>,
     pub options: &'a Options,
     /// The options of the document being written, which its output reads back under (contract
     /// 3.3): escapes and fallbacks follow the constructs they turn on.
@@ -379,13 +377,10 @@ impl<'a> State<'a> {
         let mut children = flow_children(document, parent).peekable();
         let spread = self.records_spread(document, parent);
         let tight_definitions = self.tight_definitions(document, parent, spread);
-        self.index_stack.push(0);
         let mut before = None;
         // Whether the join before the child is a blank line, which ends an empty item.
         let mut blank = false;
-        for index in 0.. {
-            let Some(child) = children.next() else { break };
-            *self.index_stack.last_mut().unwrap() = index;
+        while let Some(child) = children.next() {
             if !matches!(
                 document.node(child).unwrap().kind,
                 EventKind::Start(Tag::List { .. })
@@ -473,7 +468,6 @@ impl<'a> State<'a> {
             }
             before = Some(child);
         }
-        self.index_stack.pop();
         Ok(())
     }
 
@@ -1913,7 +1907,6 @@ impl<'a> State<'a> {
             depth: self.depth,
             stack: self.stack.len(),
             open: self.open,
-            index_stack: (self.index_stack.len(), self.index_stack.last().copied()),
             runs: self.runs.len(),
             open_labels: self.open_labels.len(),
             open_emails: self.open_emails.len(),
@@ -1931,11 +1924,6 @@ impl<'a> State<'a> {
         self.depth = trial.depth;
         self.stack.truncate(trial.stack);
         self.open = trial.open;
-        let (length, last) = trial.index_stack;
-        self.index_stack.truncate(length);
-        if let (Some(slot), Some(last)) = (self.index_stack.last_mut(), last) {
-            *slot = last;
-        }
         self.runs.truncate(trial.runs);
         // No link is written on trial, as its ends stand for it (`link_ends`), so a trial records
         // no label, and the guards stay those of the labels before it.
@@ -2229,8 +2217,6 @@ impl<'a> State<'a> {
         edge: &Edge,
     ) -> Result<Option<usize>, Message> {
         let start = self.output.len();
-        self.index_stack.push(0);
-        let mut index = 0;
         let mut pending = Edge {
             encode: edge.encode,
             tilde: edge.tilde,
@@ -2252,10 +2238,8 @@ impl<'a> State<'a> {
             // Planning the attention above has checked its options.
             let sequences = self.attention_sequences(document, child).ok().flatten();
             if sequences.is_some() && self.planned(child) == attention::EMPTY {
-                index += 1;
                 continue;
             }
-            *self.index_stack.last_mut().unwrap() = index;
             let before = if self.output.len() == start {
                 match &info.before {
                     Before::Literal(value) => Before::Literal(value),
@@ -2422,9 +2406,7 @@ impl<'a> State<'a> {
             } else if self.output.len() != length {
                 run = None;
             }
-            index += 1;
         }
-        self.index_stack.pop();
         Ok(match previous {
             Previous::Text(start) => Some(start),
             _ => None,
@@ -3267,7 +3249,6 @@ impl<'a> State<'a> {
             bullet_last_used: None,
             child_lists: Vec::new(),
             planning: attention::Scratch::default(),
-            index_stack: Vec::new(),
             options,
             parse: ParseOptions::default(),
             stack: Vec::new(),
@@ -4191,8 +4172,7 @@ impl State<'_> {
                 // The furthest in that the content of the last item can start.
                 let mut content = 1;
                 for block in core::iter::once(first).chain(blocks) {
-                    let EventKind::Start(Tag::List { start, .. }) =
-                        document.node(block).unwrap().kind
+                    let EventKind::Start(Tag::List { .. }) = document.node(block).unwrap().kind
                     else {
                         return indentation(block) >= content
                             && !ended(last, item)
@@ -4201,7 +4181,8 @@ impl State<'_> {
                             });
                     };
                     for (index, inner) in flow_children(document, block).enumerate() {
-                        content += super::plan::marker_width(start.map(u64::from));
+                        content +=
+                            super::plan::marker_width(super::plan::item_number(document, inner));
                         // No HTML block is indented further, and only a bullet item comes second.
                         if content > 3 || ended(last, if index == 0 { item } else { block }) {
                             return false;
