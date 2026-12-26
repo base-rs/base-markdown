@@ -63,7 +63,7 @@ jobs:
           path: benches/comparison/data/real-documents
           key: real-documents-${{ hashFiles('benches/comparison/real-documents.json') }}
       # The Bake tasks' build, and the workloads, with the real documents downloaded, whose retries
-      # take up to about six minutes for a document (bake/src/workloads.rs).
+      # take up to about four minutes for a document (bake/src/workloads.rs).
       - name: Write the workloads
         timeout-minutes: 10
         run: cargo bake --locked bench:workloads --output "$RUNNER_TEMP/workloads"
@@ -134,7 +134,7 @@ jobs:
           fi
           gh api "repos/$GITHUB_REPOSITORY/pulls/$number" --jq '.body // ""' > "$RUNNER_TEMP/description.md"
           echo "QUEUED_PULL_REQUEST=$number" >> "$GITHUB_ENV"
-      # It writes the workloads too, whose downloads' retries take up to about six minutes for a
+      # It writes the workloads too, whose downloads' retries take up to about four minutes for a
       # document (bake/src/workloads.rs), as well as counting.
       - name: Count each stage's instructions against the base
         timeout-minutes: 10

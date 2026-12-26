@@ -212,67 +212,45 @@ fn real_documents(harness: &Path) -> bake::Result<Vec<(String, Vec<u8>)>> {
     Ok(documents)
 }
 
-/// The pauses, in seconds, before each attempt after the first that `download` makes at each
-/// document: growing, so that its four attempts span an outage of about 100 s, as of
-/// `raw.githubusercontent.com` answering 503 for a while.
-const DOWNLOAD_PAUSES: [u64; 3] = [10, 30, 60];
-
-/// Download `url` to `path` with `curl`, over HTTPS alone, redirects included, in up to four
-/// attempts of at most a minute each, `DOWNLOAD_PAUSES` apart, so that a flaky network is tried
-/// again and a document that cannot be had fails within six minutes. A final response that is a
-/// client error, as a 404 for a document that is gone, or a redirect that curl does not follow,
-/// as one to plain HTTP or a loop, fails at once, since trying again gives the same answer; a
-/// server error, 408, 429, or a failure with no response or a cut-off body, as a timeout or a
-/// lost connection, is tried again, as is any other failure of curl's. The caller checks the
+/// Download `url` to `path` with `curl`, over HTTPS alone, redirects included, in attempts of at
+/// most a minute each. curl tries again, up to seven times, 1, 2, 4 and so on to 64 s apart, after
+/// what its `--retry` counts as transient: a timeout, a host that does not resolve, or HTTP 408,
+/// 429, 500, 502, 503 or 504, and 522 or 524 in newer curls, so that an outage of about two
+/// minutes, as of `raw.githubusercontent.com` answering 503 for a while, is ridden out. It decides
+/// on no retry more than two minutes after the first attempt began, so the last starts within a
+/// backoff of that, and on none that a `Retry-After` would put beyond the two minutes, so a
+/// document that cannot be had fails within about four minutes. Anything else fails at once: a
+/// 404 for a document that is gone, a redirect that curl does not follow, as one to plain HTTP or
+/// a loop, and also, though a later attempt might get past them, a connection that cannot be made
+/// or that breaks before the body is complete, as one refused, unreachable or reset, an empty
+/// reply or an HTTP/2 stream error, a failed TLS handshake, or another 5xx. The caller checks the
 /// SHA-256 after, once: a document whose bytes are not the pinned ones fails without another
 /// attempt.
 fn download(url: &str, path: &Path) -> bake::Result<()> {
-    let attempts = DOWNLOAD_PAUSES.len() + 1;
-    let mut pauses = DOWNLOAD_PAUSES.iter();
-    let mut attempt = 1;
-    loop {
-        let output = std::process::Command::new("curl")
-            .args(["--fail", "--silent", "--show-error", "--location"])
-            .args(["--proto", "=https", "--proto-redir", "=https"])
-            .args(["--connect-timeout", "20", "--max-time", "60"])
-            .args(["--write-out", "%{response_code}", "--output"])
-            .arg(path)
-            .args(["--url", url])
-            .stderr(std::process::Stdio::inherit())
-            .output()
-            .map_err(|error| bake::Error::new(format!("cannot run curl: {error}")))?;
-        if output.status.success() {
-            return Ok(());
-        }
-        // `--write-out` gives the last response's status, 000 where none came, and a 200 where
-        // the body was cut off, which the status alone reports.
-        let code = String::from_utf8_lossy(&output.stdout).trim().to_owned();
-        let failure = match code.as_bytes().first() {
-            Some(b'3'..=b'5') => format!("HTTP {code}, curl's {}", output.status),
-            _ => format!("curl's {}", output.status),
-        };
-        // A 3xx is the last response after a redirect too, so it is final only where curl says
-        // that it did not follow it: 1, to a protocol it refuses, or 47, in a loop.
-        let unfollowed = code.starts_with('3') && matches!(output.status.code(), Some(1 | 47));
-        if unfollowed || (code.starts_with('4') && code != "408" && code != "429") {
-            return Err(bake::Error::new(format!(
-                "downloading {url} failed with {failure}, which trying again would not change: \
-                 check the document's url in benches/comparison/real-documents.json"
-            )));
-        }
-        let Some(&pause) = pauses.next() else {
-            return Err(bake::Error::new(format!(
-                "downloading {url} failed {attempts} times, the last with {failure}"
-            )));
-        };
-        eprintln!(
-            "downloading {url} failed with {failure}; \
-             trying again in {pause} s, attempt {} of {attempts}",
-            attempt + 1
-        );
-        std::thread::sleep(std::time::Duration::from_secs(pause));
-        attempt += 1;
+    let status = curl(url, path)
+        .status()
+        .map_err(|error| bake::Error::new(format!("cannot run curl: {error}")))?;
+    if !status.success() {
+        return Err(bake::Error::new(format!(
+            "downloading {url} failed with curl's {status}: where trying again would not change \
+             that, check the document's url in benches/comparison/real-documents.json"
+        )));
     }
+    Ok(())
+}
+
+/// The `curl` command that `download` runs: `--disable` first, so that no `~/.curlrc` changes it,
+/// and `--no-progress-meter`, not `--silent`, so that curl's warning before each retry is shown.
+fn curl(url: &str, path: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new("curl");
+    command
+        .args(["--disable", "--fail", "--no-progress-meter", "--location"])
+        .args(["--proto", "=https", "--proto-redir", "=https"])
+        .args(["--connect-timeout", "20", "--max-time", "60"])
+        .args(["--retry", "7", "--retry-max-time", "120", "--output"])
+        .arg(path)
+        .args(["--url", url]);
+    command
 }
 
 #[test]
@@ -286,4 +264,19 @@ fn the_generated_workloads_are_the_recorded_ones() {
         );
     }
     assert_eq!(sha256(extensions(500).as_bytes()), EXTENSIONS_SHA256);
+}
+
+#[test]
+fn downloads_use_curls_retries_over_https_alone() {
+    let command = curl("https://example.com/a.md", Path::new("a.md"));
+    let args: Vec<_> = command
+        .get_args()
+        .map(|arg| arg.to_str().unwrap())
+        .collect();
+    assert_eq!(
+        args.join(" "),
+        "--disable --fail --no-progress-meter --location --proto =https --proto-redir =https \
+         --connect-timeout 20 --max-time 60 --retry 7 --retry-max-time 120 --output a.md \
+         --url https://example.com/a.md"
+    );
 }
