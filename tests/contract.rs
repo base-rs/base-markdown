@@ -1183,8 +1183,8 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         },
     ]);
     assert!(!document
-        .nodes()
-        .iter()
+        .slots()
+        .flatten()
         .any(|node| matches!(node.kind, EventKind::Start(Tag::FootnoteDefinition { .. }))));
     let call = find(&document, |kind| {
         matches!(kind, EventKind::FootnoteReference { .. })

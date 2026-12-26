@@ -5,7 +5,7 @@
 
 use alloc::vec::Vec;
 
-use super::{Node, NodeId};
+use super::{NodeId, Nodes};
 use crate::node_syntax::NodeSyntax;
 use crate::stream::{EventKind, Tag};
 
@@ -77,6 +77,14 @@ impl Spellings {
             .map_or(&Spelling::Source, |entry| &self.entries[entry])
     }
 
+    /// Empty the entry of `id`, a node being freed, if it has one, dropping any text it holds: the
+    /// entry stays, held by its slot, as the slot does, and spells nothing.
+    pub(crate) fn free(&mut self, id: NodeId) {
+        if let Some(entry) = self.entry(id) {
+            self.entries[entry] = Spelling::Nothing;
+        }
+    }
+
     /// Spell `id` as `spelling`.
     pub(crate) fn set(&mut self, id: NodeId, spelling: Spelling) {
         let index = id.index();
@@ -124,7 +132,7 @@ impl Spellings {
     /// none, such as one of a bullet list made ordered, shows its list's start.
     pub(crate) fn item_number(
         &self,
-        nodes: &[Node],
+        nodes: Nodes<'_>,
         source: &str,
         id: NodeId,
     ) -> Option<(u32, u8)> {
@@ -171,7 +179,7 @@ impl Spellings {
     /// item of a list that is not ordered has none.
     pub(crate) fn number_placed(
         &mut self,
-        nodes: &[Node],
+        nodes: Nodes<'_>,
         source: &str,
         id: NodeId,
         previous: Option<NodeId>,
@@ -198,8 +206,8 @@ impl Spellings {
     /// in the arena, for `AstBuilder::finish`, as events carry no syntax. A parsed document has
     /// none (`Document::parse`), and deserialization numbers none, so that a document loads with
     /// the numbers it was written with.
-    pub(crate) fn number_items(&mut self, nodes: &[Node], source: &str) {
-        for node in nodes {
+    pub(crate) fn number_items(&mut self, nodes: Nodes<'_>, source: &str) {
+        for (_, node) in nodes.live() {
             if !matches!(
                 node.kind,
                 EventKind::Start(Tag::List { start: Some(_), .. })
@@ -228,7 +236,7 @@ impl Spellings {
     #[cfg(any(test, feature = "serde"))]
     pub(crate) fn validate(
         &self,
-        nodes: &[super::Node],
+        nodes: &super::Arena,
         source: &str,
     ) -> Result<(), crate::stream::StreamError> {
         use crate::stream::StreamError;
@@ -244,7 +252,15 @@ impl Spellings {
                 Some(held) if !*held => *held = true,
                 _ => return Err(StreamError::InvalidRange),
             }
-            Self::validate_entry(&self.entries[slot as usize - 1], &nodes[index], source)?;
+            let entry = &self.entries[slot as usize - 1];
+            match nodes.get(index) {
+                Some(node) => Self::validate_entry(entry, node, source)?,
+                // A freed node keeps its entry, emptied (`Spellings::free`).
+                None if !matches!(entry, Spelling::Nothing) => {
+                    return Err(StreamError::InvalidRange)
+                }
+                None => {}
+            }
         }
         if held.contains(&false) {
             return Err(StreamError::InvalidRange);
@@ -258,7 +274,7 @@ impl Spellings {
     pub(crate) fn validate_node(
         &self,
         id: NodeId,
-        nodes: &[super::Node],
+        nodes: &super::Arena,
         source: &str,
     ) -> Result<(), crate::stream::StreamError> {
         match self.entry(id) {
@@ -286,7 +302,7 @@ impl Spellings {
 }
 
 /// The start of the ordered list of `nodes` that holds `id`, if one does.
-fn list_start(nodes: &[Node], id: NodeId) -> Option<u32> {
+fn list_start(nodes: Nodes<'_>, id: NodeId) -> Option<u32> {
     let parent = nodes[id.index()].parent?;
     match nodes[parent.index()].kind {
         EventKind::Start(Tag::List { start, .. }) => start,
@@ -295,7 +311,7 @@ fn list_start(nodes: &[Node], id: NodeId) -> Option<u32> {
 }
 
 /// Whether `id` is the first child of its parent in `nodes`.
-fn first_item(nodes: &[Node], id: NodeId) -> bool {
+fn first_item(nodes: Nodes<'_>, id: NodeId) -> bool {
     nodes[id.index()]
         .parent
         .is_some_and(|parent| nodes[parent.index()].first_child == Some(id))
@@ -303,6 +319,6 @@ fn first_item(nodes: &[Node], id: NodeId) -> bool {
 
 /// Whether item `id` of `nodes` can take an explicit number, one that shows: whether it is an
 /// item of an ordered list after its first, as the first shows its list's start.
-pub(crate) fn takes_number(nodes: &[Node], id: NodeId) -> bool {
+pub(crate) fn takes_number(nodes: Nodes<'_>, id: NodeId) -> bool {
     list_start(nodes, id).is_some() && !first_item(nodes, id)
 }

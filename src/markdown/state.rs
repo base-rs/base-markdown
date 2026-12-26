@@ -329,7 +329,7 @@ impl<'a> State<'a> {
         document: &Document<S>,
         parent: NodeId,
     ) -> bool {
-        match document.node(parent).unwrap().kind {
+        match document.linked(parent).kind {
             EventKind::Start(Tag::List { tight, .. }) => !tight,
             EventKind::Start(Tag::Item { .. }) => {
                 self.item_spread(document, parent) && !in_tight_list(document, parent)
@@ -360,7 +360,7 @@ impl<'a> State<'a> {
         id: NodeId,
     ) -> bool {
         matches!(
-            &document.node(id).unwrap().kind,
+            &document.linked(id).kind,
             EventKind::Definition { label, .. }
                 if crate::block_parser::caret_definition_label(
                     label.resolve(document.source()).unwrap(),
@@ -382,19 +382,19 @@ impl<'a> State<'a> {
         let mut blank = false;
         while let Some(child) = children.next() {
             if !matches!(
-                document.node(child).unwrap().kind,
+                document.linked(child).kind,
                 EventKind::Start(Tag::List { .. })
             ) {
                 self.bullet_last_used = None;
             }
             self.atx_heading = matches!(
-                document.node(child).unwrap().kind,
+                document.linked(child).kind,
                 EventKind::Start(Tag::Heading(_))
             ) && !self.setext_heading(document, child);
-            self.rule_after_text = matches!(document.node(child).unwrap().kind, EventKind::Rule)
+            self.rule_after_text = matches!(document.linked(child).kind, EventKind::Rule)
                 && before.is_some_and(|before| {
                     matches!(
-                        document.node(before).unwrap().kind,
+                        document.linked(before).kind,
                         EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. }
                     )
                 })
@@ -454,9 +454,9 @@ impl<'a> State<'a> {
                 let separator = self.join(document, parent, child, next, spread, tight_definitions);
                 self.output.push_str(separator);
                 blank = writes_blank_line(separator);
-                if let EventKind::Definition { title, .. } = &document.node(child).unwrap().kind {
+                if let EventKind::Definition { title, .. } = &document.linked(child).kind {
                     let joined = separator == "\n"
-                        && match document.node(next).unwrap().kind {
+                        && match document.linked(next).kind {
                             EventKind::Start(Tag::Paragraph { .. }) => true,
                             EventKind::Start(Tag::Heading(_)) => {
                                 self.setext_heading(document, next)
@@ -525,7 +525,7 @@ impl<'a> State<'a> {
         info: &Info,
     ) -> Result<(), Message> {
         let start = self.output.len();
-        let kind = &document.node(parent).unwrap().kind;
+        let kind = &document.linked(parent).kind;
         if matches!(
             kind,
             EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::TableCell)
@@ -573,7 +573,7 @@ impl<'a> State<'a> {
         children: &mut Vec<NodeId>,
     ) {
         children.extend(flow_children(document, parent).filter(|&child| {
-            match &document.node(child).unwrap().kind {
+            match &document.linked(child).kind {
                 EventKind::Text(value)
                 | EventKind::Html {
                     value,
@@ -606,7 +606,7 @@ impl<'a> State<'a> {
             if back {
                 document.previous_sibling(id)
             } else {
-                document.node(id).unwrap().next_sibling()
+                document.linked(id).next_sibling()
             }
         })
         .find(|&id| !self.writes_nothing(document, id))
@@ -631,7 +631,7 @@ impl<'a> State<'a> {
         id: NodeId,
         depth: usize,
     ) -> bool {
-        match &document.node(id).unwrap().kind {
+        match &document.linked(id).kind {
             EventKind::Text(value)
             | EventKind::Html {
                 value,
@@ -655,7 +655,7 @@ impl<'a> State<'a> {
         id: NodeId,
         depth: usize,
     ) -> bool {
-        let Some(first) = document.node(id).unwrap().first_child() else {
+        let Some(first) = document.linked(id).first_child() else {
             return true;
         };
         if !is_attention(document, first) && !self.writes_nothing_at(document, first, depth + 1) {
@@ -744,7 +744,7 @@ impl<'a> State<'a> {
         if let Some(last) = children
             .into_iter()
             .last()
-            .filter(|&last| matches!(document.node(last).unwrap().kind, EventKind::HardBreak))
+            .filter(|&last| matches!(document.linked(last).kind, EventKind::HardBreak))
         {
             self.no_spelling_of(last);
         }
@@ -802,10 +802,8 @@ impl<'a> State<'a> {
                     // or a footnote definition, which no escape keeps from it in code or inline
                     // HTML, as in ``[`]:x`](u)``, a `]` in text being escaped already, so the
                     // link has no spelling there (#493).
-                    if matches!(
-                        document.node(first).unwrap().kind,
-                        EventKind::Start(Tag::Link(_))
-                    ) && self.output[start..].starts_with('[')
+                    if matches!(document.linked(first).kind, EventKind::Start(Tag::Link(_)))
+                        && self.output[start..].starts_with('[')
                         && (crate::block_parser::starts_definition(&self.output[start..])
                             || self.parse.footnote
                                 && crate::block_parser::starts_footnote_definition(
@@ -850,8 +848,8 @@ impl<'a> State<'a> {
         node: NodeId,
         info: &Info,
     ) {
-        let parent = document.node(node).unwrap().parent();
-        if crate::document::is_task_paragraph(document.nodes(), node) {
+        let parent = document.linked(node).parent();
+        if crate::document::is_task_paragraph(document.arena().view(), node) {
             self.task_item = parent.map(|item| (item, Some(node)));
         }
         let Some((_, before)) = definition_before(document, node)
@@ -859,7 +857,7 @@ impl<'a> State<'a> {
         else {
             return;
         };
-        let EventKind::Definition { title, .. } = &document.node(before).unwrap().kind else {
+        let EventKind::Definition { title, .. } = &document.linked(before).kind else {
             unreachable!("the block follows a definition");
         };
         // The definition's own spelling is its place's, which the block does not change, and a write
@@ -887,8 +885,7 @@ impl<'a> State<'a> {
     ) -> Option<NodeId> {
         children.first().copied().filter(|&first| {
             !document
-                .node(first)
-                .unwrap()
+                .linked(first)
                 .parent()
                 .is_some_and(|parent| self.is_task_paragraph(document, parent))
         })
@@ -978,7 +975,7 @@ impl<'a> State<'a> {
         document: &Document<S>,
         id: NodeId,
     ) -> Result<Option<&'static [&'static str]>, Message> {
-        let kind = &document.node(id).unwrap().kind;
+        let kind = &document.linked(id).kind;
         let pick = |marker: char, asterisk, underscore| {
             if marker == '*' {
                 asterisk
@@ -1093,7 +1090,7 @@ impl<'a> State<'a> {
                     && (spelling.closed && last || spelling.joined && !last)
             })
         });
-        nested.map(move |at| match document.node(at).unwrap().kind {
+        nested.map(move |at| match document.linked(at).kind {
             _ if at == id => sequence.len(),
             EventKind::Start(Tag::Strong) => 2,
             _ => 1,
@@ -1217,7 +1214,7 @@ impl<'a> State<'a> {
     ) -> Result<Range<usize>, Message> {
         let start = pieces.len();
         for &child in children {
-            pieces.push(match &document.node(child).unwrap().kind {
+            pieces.push(match &document.linked(child).kind {
                 // Written below, once what is written around them is known.
                 EventKind::Text(_) | EventKind::SoftBreak(_) | EventKind::HardBreak => Piece::Empty,
                 // Deeper attention is an error, which the writer returns.
@@ -1254,7 +1251,7 @@ impl<'a> State<'a> {
         };
         for (position, &child) in children.iter().enumerate() {
             let index = start + position;
-            let kind = &document.node(child).unwrap().kind;
+            let kind = &document.linked(child).kind;
             let leaf = match (&pieces[index], kind) {
                 (Piece::Attention { sequences, .. }, _) => {
                     // Its children are planned with it, written after its opening run.
@@ -1432,7 +1429,7 @@ impl<'a> State<'a> {
         scope: usize,
         depth: usize,
     ) -> Option<Piece> {
-        let node = document.node(child).unwrap();
+        let node = document.linked(child);
         let EventKind::Text(text) = &node.kind else {
             return None;
         };
@@ -1485,7 +1482,7 @@ impl<'a> State<'a> {
         // space or tab is escaped. Attention, code and a link start with a character other than
         // one, and the next sibling edits no text before them but a link before a letter or digit
         // that a scheme or email written bare would take (`encodes_before`).
-        let line_end = match next.map(|next| (next, &document.node(next).unwrap().kind)) {
+        let line_end = match next.map(|next| (next, &document.linked(next).kind)) {
             None => info
                 .after
                 .chars()
@@ -1536,7 +1533,7 @@ impl<'a> State<'a> {
                 false,
             )
         };
-        match &document.node(id).unwrap().kind {
+        match &document.linked(id).kind {
             EventKind::Code {
                 language: Some(language),
                 ..
@@ -1960,7 +1957,7 @@ impl<'a> State<'a> {
         // which the child then ends with, and whose escapes no character after it changes. The
         // NUL stands for the rest of the next node and after.
         if position + 2 < children.len()
-            && matches!(document.node(next).unwrap().kind, EventKind::SoftBreak(_))
+            && matches!(document.linked(next).kind, EventKind::SoftBreak(_))
             && self.options.line_wrapping == LineWrapping::Preserve
             && !super::escape::line_endings_encoded(&self.stack)
         {
@@ -1993,7 +1990,7 @@ impl<'a> State<'a> {
             // the document as `&#x20;`, which `write_safe` keeps a backslash from escaping.
             let closing = position + 2 == children.len()
                 && self.options.line_wrapping == LineWrapping::Preserve
-                && matches!(document.node(next).unwrap().kind, EventKind::SoftBreak(_));
+                && matches!(document.linked(next).kind, EventKind::SoftBreak(_));
             let info = Info {
                 before,
                 after: if closing { context.after } else { "" },
@@ -2023,7 +2020,7 @@ impl<'a> State<'a> {
         next: NodeId,
         last: char,
     ) -> Option<char> {
-        let EventKind::Text(text) = &document.node(next).unwrap().kind else {
+        let EventKind::Text(text) = &document.linked(next).kind else {
             return None;
         };
         let mut characters = text.resolve(document.source()).unwrap().chars();
@@ -2072,7 +2069,7 @@ impl<'a> State<'a> {
         next: Option<NodeId>,
     ) -> Result<(), Message> {
         let start = self.output.len();
-        let kind = &document.node(child).unwrap().kind;
+        let kind = &document.linked(child).kind;
         let text = matches!(kind, EventKind::Text(_));
         // Attention can encode the first character of text, which ends a literal there, so
         // literals are escaped once it has.
@@ -2096,7 +2093,7 @@ impl<'a> State<'a> {
         // What is written before the child is not the child's to edit.
         match next
             .filter(|_| self.output.len() > start)
-            .map(|next| &document.node(next).unwrap().kind)
+            .map(|next| &document.linked(next).kind)
         {
             Some(EventKind::Code {
                 language: Some(_), ..
@@ -2231,10 +2228,10 @@ impl<'a> State<'a> {
         // does not start the line.
         let task = children
             .first()
-            .and_then(|&first| document.node(first).unwrap().parent())
+            .and_then(|&first| document.linked(first).parent())
             .is_some_and(|parent| self.is_task_paragraph(document, parent));
         for (position, &child) in children.iter().enumerate() {
-            let kind = &document.node(child).unwrap().kind;
+            let kind = &document.linked(child).kind;
             // Planning the attention above has checked its options.
             let sequences = self.attention_sequences(document, child).ok().flatten();
             if sequences.is_some() && self.planned(child) == attention::EMPTY {
@@ -2592,9 +2589,7 @@ impl<'a> State<'a> {
         if !self.open() {
             return Err(nesting_too_deep());
         }
-        let node = document
-            .node(id)
-            .expect("serialization uses existing arena nodes");
+        let node = document.linked(id);
         let source = document.source();
         if matches!(
             node.kind,
@@ -2634,7 +2629,7 @@ impl<'a> State<'a> {
                     let start = self.output.len();
                     let first = flow_children(document, id).next();
                     if flow_children(document, id)
-                        .all(|child| is_phrasing(&document.node(child).unwrap().kind))
+                        .all(|child| is_phrasing(&document.linked(child).kind))
                     {
                         // An inline document is written as a paragraph's content, so its text
                         // is escaped as a paragraph's is, every `*` and `_` that a run could
@@ -2661,7 +2656,7 @@ impl<'a> State<'a> {
                             .is_some()
                     {
                         if first.is_some_and(|first| {
-                            matches!(document.node(first).unwrap().kind, EventKind::Rule)
+                            matches!(document.linked(first).kind, EventKind::Rule)
                         }) {
                             self.splice(start..start + 3, "***");
                         } else if self.parse.frontmatter {
@@ -3089,18 +3084,17 @@ impl<'a> State<'a> {
         left: NodeId,
         right: NodeId,
     ) -> bool {
-        matches!(
-            document.node(left).unwrap().kind,
-            EventKind::Definition { .. }
-        ) && match document.node(right).unwrap().kind {
-            EventKind::Start(Tag::Paragraph { .. }) => true,
-            EventKind::Start(Tag::Heading(_)) => self.setext_heading(document, right),
-            _ => false,
-        } && starts_with_block_html(
-            document,
-            flow_children(document, right),
-            self.options.line_wrapping == LineWrapping::Unwrap,
-        )
+        matches!(document.linked(left).kind, EventKind::Definition { .. })
+            && match document.linked(right).kind {
+                EventKind::Start(Tag::Paragraph { .. }) => true,
+                EventKind::Start(Tag::Heading(_)) => self.setext_heading(document, right),
+                _ => false,
+            }
+            && starts_with_block_html(
+                document,
+                flow_children(document, right),
+                self.options.line_wrapping == LineWrapping::Unwrap,
+            )
     }
 
     /// Whether flow child `block` writes nothing, as only one of a tree that is not normalized
@@ -3113,7 +3107,7 @@ impl<'a> State<'a> {
         // The paragraph after the checkbox is known for the item being written, so that this takes
         // no time in the separators before it for each block of that item.
         let checkbox = || {
-            let item = document.node(block).unwrap().parent();
+            let item = document.linked(block).parent();
             let paragraph = match self.task_item {
                 Some((written, paragraph)) if item == Some(written) => paragraph,
                 _ => item
@@ -3122,7 +3116,7 @@ impl<'a> State<'a> {
             };
             paragraph == Some(block)
         };
-        match document.node(block).unwrap().kind {
+        match document.linked(block).kind {
             EventKind::Start(Tag::List { .. }) => flow_children(document, block).next().is_none(),
             EventKind::Start(Tag::Paragraph { .. }) => {
                 flow_children(document, block).all(|child| self.writes_nothing(document, child))
@@ -3146,7 +3140,7 @@ impl<'a> State<'a> {
         parent: NodeId,
         spread: bool,
     ) -> &'static str {
-        let left_kind = &document.node(left).unwrap().kind;
+        let left_kind = &document.linked(left).kind;
         let unclosed = self.takes_blank_line(document, left);
         if unclosed {
             return "\n";
@@ -3205,7 +3199,7 @@ impl<'a> State<'a> {
         right: NodeId,
         spread: bool,
     ) -> Option<NodeId> {
-        let fits = match document.node(left).unwrap().kind {
+        let fits = match document.linked(left).kind {
             EventKind::Start(Tag::List { .. }) => in_tight_list(document, parent),
             EventKind::Start(Tag::FootnoteDefinition { .. }) => true,
             _ => false,
@@ -3422,7 +3416,7 @@ impl<'a> State<'a> {
             // A subtree that is not a whole tree, whose root has a parent, is written with the
             // references that the first definitions of their labels in it bind, but where it is
             // written as in its place, where they bind as in the tree.
-            let whole = in_place || document.node(root).unwrap().parent().is_none();
+            let whole = in_place || document.linked(root).parent().is_none();
             WrittenBindings {
                 tree: given
                     .take()
@@ -3492,7 +3486,7 @@ impl<'a> State<'a> {
         let source = document.source();
         let EventKind::Definition {
             destination, title, ..
-        } = &document.node(id).unwrap().kind
+        } = &document.linked(id).kind
         else {
             unreachable!("a binding is a definition")
         };
@@ -3533,7 +3527,7 @@ impl<'a> State<'a> {
         id: NodeId,
         previous: NodeId,
     ) -> Option<char> {
-        match &document.node(id).unwrap().kind {
+        match &document.linked(id).kind {
             // A soft break is written as a line ending, which is never a literal prefix.
             EventKind::Text(value) => {
                 super::escape::literal_prefix(value.resolve(document.source()).unwrap())
@@ -3592,14 +3586,11 @@ impl<'a> State<'a> {
         id: NodeId,
     ) -> Option<([char; 2], bool)> {
         let (EventKind::Start(Tag::Link(target)) | EventKind::Start(Tag::Image(target))) =
-            &document.node(id).unwrap().kind
+            &document.linked(id).kind
         else {
             return None;
         };
-        let image = matches!(
-            document.node(id).unwrap().kind,
-            EventKind::Start(Tag::Image(_))
-        );
+        let image = matches!(document.linked(id).kind, EventKind::Start(Tag::Image(_)));
         let start = if image { '!' } else { '[' };
         Some(match self.written_target(document, id, target) {
             Ok((destination, title)) if !image => {
@@ -4053,7 +4044,7 @@ fn empty_value(value: &Text<'_>) -> bool {
 /// Whether `id` is emphasis, strong or strikethrough.
 fn is_attention<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
     matches!(
-        document.node(id).unwrap().kind,
+        document.linked(id).kind,
         EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete)
     )
 }
@@ -4087,7 +4078,7 @@ impl State<'_> {
     /// its marker's line, if only a checkbox (`item_starts_blank`), and, if ordered, it starts at
     /// 1. A node that is not a list counts as one that can.
     fn list_interrupts_paragraph<S: AsRef<str>>(&self, document: &Document<S>, id: NodeId) -> bool {
-        let EventKind::Start(Tag::List { start, .. }) = document.node(id).unwrap().kind else {
+        let EventKind::Start(Tag::List { start, .. }) = document.linked(id).kind else {
             return true;
         };
         start.is_none_or(|start| start == 1)
@@ -4148,7 +4139,7 @@ impl State<'_> {
         };
         // The columns an HTML block's value starts with, the only block written with its own
         // indentation.
-        let indentation = |block: NodeId| match &document.node(block).unwrap().kind {
+        let indentation = |block: NodeId| match &document.linked(block).kind {
             EventKind::Html { value, block: true } => {
                 let value = value.resolve(document.source()).unwrap().as_bytes();
                 value
@@ -4158,7 +4149,7 @@ impl State<'_> {
             }
             _ => 0,
         };
-        match &document.node(first).unwrap().kind {
+        match &document.linked(first).kind {
             EventKind::Html { block: true, .. } => indentation(first) > 0,
             EventKind::Start(Tag::List { .. }) if levels > 0 => {
                 // Whether empty item `last` ends at a blank line after it, between blocks of
@@ -4172,8 +4163,7 @@ impl State<'_> {
                 // The furthest in that the content of the last item can start.
                 let mut content = 1;
                 for block in core::iter::once(first).chain(blocks) {
-                    let EventKind::Start(Tag::List { .. }) = document.node(block).unwrap().kind
-                    else {
+                    let EventKind::Start(Tag::List { .. }) = document.linked(block).kind else {
                         return indentation(block) >= content
                             && !ended(last, item)
                             && items.iter().flatten().all(|&inner| {
@@ -4202,7 +4192,7 @@ impl State<'_> {
 /// single line ending when it records no blank line between its blocks.
 pub(super) fn in_list<S: AsRef<str>>(document: &Document<S>, parent: NodeId) -> bool {
     matches!(
-        document.node(parent).unwrap().kind,
+        document.linked(parent).kind,
         EventKind::Start(Tag::Item { .. } | Tag::List { .. })
     )
 }
@@ -4219,9 +4209,8 @@ fn starts_with_block_html<S: AsRef<str>>(
     unwrap: bool,
 ) -> bool {
     let source = document.source();
-    let Some(EventKind::Html { value, .. }) = children
-        .next()
-        .map(|first| &document.node(first).unwrap().kind)
+    let Some(EventKind::Html { value, .. }) =
+        children.next().map(|first| &document.linked(first).kind)
     else {
         return false;
     };
@@ -4229,10 +4218,7 @@ fn starts_with_block_html<S: AsRef<str>>(
     let options = document.parse_options();
     crate::block_parser::html_interrupts_paragraph(value)
         || crate::block_parser::complete_tag_starts_html_block(value, options)
-            && match children
-                .next()
-                .map(|next| &document.node(next).unwrap().kind)
-            {
+            && match children.next().map(|next| &document.linked(next).kind) {
                 None => true,
                 Some(EventKind::SoftBreak(_)) => !unwrap,
                 Some(_) => false,
@@ -4241,10 +4227,7 @@ fn starts_with_block_html<S: AsRef<str>>(
 
 /// Whether flow child `id` is a link reference definition.
 fn is_definition<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
-    matches!(
-        document.node(id).unwrap().kind,
-        EventKind::Definition { .. }
-    )
+    matches!(document.linked(id).kind, EventKind::Definition { .. })
 }
 
 /// The join after a block quote whose last paragraph the next block would lazily continue, in an
@@ -4261,9 +4244,9 @@ pub(super) fn writes_blank_line(separator: &str) -> bool {
 /// Whether `item`, an item or list whose blocks are being joined, is in a tight list. Only an item
 /// holds a list as one of its blocks.
 fn in_tight_list<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
-    document.node(item).unwrap().parent().is_some_and(|list| {
+    document.linked(item).parent().is_some_and(|list| {
         matches!(
-            document.node(list).unwrap().kind,
+            document.linked(list).kind,
             EventKind::Start(Tag::List { tight: true, .. })
         )
     })
@@ -4275,7 +4258,7 @@ fn in_tight_list<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
 /// at most one container.
 fn ends_in_paragraph<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> bool {
     while let Some(last) = document.last_flow_child(id) {
-        match document.node(last).unwrap().kind {
+        match document.linked(last).kind {
             EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. } => return true,
             EventKind::Start(
                 Tag::BlockQuote
@@ -4298,7 +4281,7 @@ fn ends_in_paragraph<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> b
 fn quote_ending<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> Option<NodeId> {
     loop {
         let last = document.last_flow_child(id)?;
-        match document.node(last).unwrap().kind {
+        match document.linked(last).kind {
             EventKind::Start(Tag::BlockQuote) => {
                 return ends_in_paragraph(document, last).then_some(last);
             }
@@ -4329,7 +4312,7 @@ impl<'a> Spacing<'a> {
     ) -> Self {
         let mut state = State::new(options);
         state.parse = document.parse_options().clone();
-        if document.nodes().len() > 2 * reached {
+        if document.arena().len() > 2 * reached {
             state.local = Local::subtree(document, root, |_| {});
         }
         Spacing(state)
@@ -4349,8 +4332,7 @@ impl<'a> Spacing<'a> {
         let mut loose = false;
         let mut items = document.children(list).peekable();
         while let Some(item) = items.next() {
-            let EventKind::Start(Tag::Item { spread, .. }) = document.node(item).unwrap().kind
-            else {
+            let EventKind::Start(Tag::Item { spread, .. }) = document.linked(item).kind else {
                 unreachable!("a list holds only items");
             };
             let written = self.0.written_spread(document, item);
@@ -4410,7 +4392,7 @@ impl State<'_> {
         left: NodeId,
         right: NodeId,
     ) -> bool {
-        let right_kind = &document.node(right).unwrap().kind;
+        let right_kind = &document.linked(right).kind;
         let lazy = || {
             self.continues_lazily(document, right)
                 && ends_in_paragraph(document, left)
@@ -4426,7 +4408,7 @@ impl State<'_> {
                         .trim_start_matches([' ', '\t']).as_bytes(),
                 ))
         };
-        match &document.node(left).unwrap().kind {
+        match &document.linked(left).kind {
             EventKind::Start(Tag::Paragraph { .. }) => {
                 self.continues_text(document, right) || cannot_interrupt()
             }
@@ -4459,7 +4441,7 @@ pub(super) fn table_alignments<S: AsRef<str>>(
     document: &Document<S>,
     table: NodeId,
 ) -> &[AlignKind] {
-    let EventKind::Start(Tag::Table { alignments }) = &document.node(table).unwrap().kind else {
+    let EventKind::Start(Tag::Table { alignments }) = &document.linked(table).kind else {
         unreachable!("only a table has columns");
     };
     alignments
@@ -4518,7 +4500,7 @@ impl State<'_> {
         width: Option<usize>,
         blank: impl FnOnce() -> bool,
     ) -> Option<usize> {
-        let last = match document.node(before).unwrap().kind {
+        let last = match document.linked(before).kind {
             EventKind::Start(Tag::Item { .. }) => before,
             EventKind::Start(Tag::List { .. }) => document.last_flow_child(before)?,
             _ => return None,
@@ -4529,7 +4511,7 @@ impl State<'_> {
     /// Whether flow child `right` is a paragraph, link reference definition or a heading written as
     /// a setext heading, as `setext_heading` says, none of which can interrupt a paragraph.
     fn continues_text<S: AsRef<str>>(&self, document: &Document<S>, right: NodeId) -> bool {
-        match document.node(right).unwrap().kind {
+        match document.linked(right).kind {
             EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. } => true,
             EventKind::Start(Tag::Heading(_)) => self.setext_heading(document, right),
             _ => false,
@@ -4543,7 +4525,7 @@ impl State<'_> {
     /// (#420).
     fn continues_lazily<S: AsRef<str>>(&self, document: &Document<S>, right: NodeId) -> bool {
         self.continues_text(document, right)
-            || match &document.node(right).unwrap().kind {
+            || match &document.linked(right).kind {
                 EventKind::Start(Tag::Table { .. }) => true,
                 EventKind::Html { value, block: true } => {
                     !crate::block_parser::html_interrupts_paragraph(
@@ -4567,9 +4549,9 @@ fn definition_before<S: AsRef<str>>(
     document: &Document<S>,
     node: NodeId,
 ) -> Option<(NodeId, NodeId)> {
-    let kind = |id: NodeId| &document.node(id).unwrap().kind;
+    let kind = |id: NodeId| &document.linked(id).kind;
     // A detached block, which an edit can be given, has no siblings.
-    let parent = document.node(node).unwrap().parent()?;
+    let parent = document.linked(node).parent()?;
     document
         .previous_sibling(node)
         .and_then(|before| match kind(before) {
@@ -4584,12 +4566,9 @@ pub(super) fn flow_children<S: AsRef<str>>(
     document: &Document<S>,
     id: NodeId,
 ) -> impl Iterator<Item = NodeId> + Clone + '_ {
-    document.children(id).filter(move |child| {
-        !matches!(
-            document.node(*child).unwrap().kind,
-            EventKind::Separator { .. }
-        )
-    })
+    document
+        .children(id)
+        .filter(move |child| !matches!(document.linked(*child).kind, EventKind::Separator { .. }))
 }
 
 /// How deep the serializer nests: a node more than this many levels below the serialized node,
@@ -4622,7 +4601,7 @@ fn counted(name: ConstructName) -> Option<usize> {
 }
 
 pub(super) fn unwritable_node<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Message {
-    let node = document.node(id).expect("an unwritable node exists");
+    let node = document.linked(id);
     Message {
         span: Some(node.span.clone()),
         reason: alloc::format!(
@@ -4761,7 +4740,7 @@ impl State<'_> {
         document: &'d Document<S>,
         id: NodeId,
     ) -> Option<(&'d str, HtmlBlockShape)> {
-        let EventKind::Html { value, block: true } = &document.node(id).unwrap().kind else {
+        let EventKind::Html { value, block: true } = &document.linked(id).kind else {
             return None;
         };
         let value = value.resolve(document.source()).unwrap();
@@ -4848,7 +4827,7 @@ impl State<'_> {
         let mut quoted = false;
         while let Some(last) = document.last_flow_child(node) {
             quoted |= matches!(
-                document.node(node).unwrap().kind,
+                document.linked(node).kind,
                 EventKind::Start(Tag::BlockQuote)
             );
             node = last;
@@ -4879,7 +4858,7 @@ impl State<'_> {
         mut node: NodeId,
     ) -> bool {
         loop {
-            let item = match document.node(node).unwrap().kind {
+            let item = match document.linked(node).kind {
                 EventKind::Start(Tag::Item { .. }) => true,
                 EventKind::Start(Tag::List { .. } | Tag::FootnoteDefinition { .. }) => false,
                 _ => return false,
@@ -4905,7 +4884,7 @@ impl State<'_> {
     /// (#273). So the join after it is a single line ending, whatever is asked for.
     fn takes_blank_line<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {
         matches!(
-            document.node(node).unwrap().kind,
+            document.linked(node).kind,
             EventKind::Start(Tag::List { .. } | Tag::Item { .. } | Tag::FootnoteDefinition { .. })
         ) && self
             .trailing_html(document, node)

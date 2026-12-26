@@ -26,7 +26,7 @@
 //!
 //! ## Edit and serialize a document
 //!
-//! Nodes use stable [`NodeId`] indices. Setting text with [`Document::set_text`] checks the new value and changes nothing else; detaching or moving a subtree retains its IDs and source metadata, and detached arena slots remain available until the document is dropped:
+//! Nodes use stable [`NodeId`] indices. Setting text with [`Document::set_text`] checks the new value and changes nothing else; detaching or moving a subtree retains its IDs and source metadata, and detached arena slots remain available until the document is dropped, while those of the nodes that normalizing removes are freed, and their IDs refused:
 //!
 //! ```
 //! use base_markdown::{to_markdown, Document, HeadingOptions, ParseOptions};

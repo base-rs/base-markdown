@@ -73,7 +73,7 @@ fn recomputed(document: &Document) -> Vec<Option<NodeId>> {
     let mut places = vec![usize::MAX; nodes.len()];
     let mut previous = Vec::with_capacity(nodes.len());
     for index in 0..nodes.len() {
-        let Some(parent) = nodes[index].parent else {
+        let Some(parent) = nodes.get(index).and_then(|node| node.parent) else {
             previous.push(None);
             continue;
         };
@@ -109,7 +109,7 @@ fn bindings_recomputed(document: &Document) -> BTreeMap<NodeId, Option<NodeId>> 
         ))
     };
     let mut bindings = BTreeMap::new();
-    for (index, node) in nodes.iter().enumerate() {
+    for (index, node) in nodes.live() {
         if node.parent.is_some() {
             continue;
         }
@@ -160,7 +160,9 @@ fn bindings_recomputed(document: &Document) -> BTreeMap<NodeId, Option<NodeId>> 
 // The `previous` links agree with the other links, and a resolution binds each reference and
 // footnote call as `bindings_recomputed` finds it.
 fn assert_linked(document: &Document, context: &str) {
-    let stored: Vec<Option<NodeId>> = document.nodes.iter().map(|node| node.previous).collect();
+    let stored: Vec<Option<NodeId>> = (document.nodes.slots())
+        .map(|node| node.and_then(|node| node.previous))
+        .collect();
     assert_eq!(stored, recomputed(document), "{context}");
     let resolution = document.resolve();
     let cx = document.context();
@@ -185,7 +187,7 @@ fn assert_linked(document: &Document, context: &str) {
 // start, and a later one its explicit number, the one its span spells, or else the start. An item
 // of any other list has none.
 fn assert_numbered(document: &Document, context: &str) {
-    for list in &document.nodes {
+    for (_, list) in document.nodes.live() {
         let EventKind::Start(Tag::List { start, .. }) = list.kind else {
             continue;
         };
@@ -431,12 +433,44 @@ fn random_edits(seeds: usize, inside: bool) {
                     }
                 }
                 _ => {
+                    let tree: Vec<NodeId> = document.descendants(document.root()).collect();
+                    let mut outside: Vec<bool> =
+                        document.nodes.slots().map(|node| node.is_some()).collect();
+                    for &id in &tree {
+                        outside[id.index()] = false;
+                    }
                     document.normalize();
+                    // Normalizing frees exactly what it took out of the tree: a node that the tree
+                    // held is in it still or freed, and every node outside it stays.
+                    let mut attached = alloc::vec![false; document.nodes.len()];
+                    for id in document.descendants(document.root()) {
+                        attached[id.index()] = true;
+                    }
+                    for id in tree {
+                        assert!(
+                            attached[id.index()] || document.node(id).is_none(),
+                            "seed {}, step {}: {:?} is left detached, not freed",
+                            seed,
+                            step,
+                            id
+                        );
+                    }
+                    for (index, outside) in outside.into_iter().enumerate() {
+                        assert!(
+                            !outside || document.nodes.get(index).is_some(),
+                            "seed {}, step {}: arena index {} is freed",
+                            seed,
+                            step,
+                            index
+                        );
+                    }
                     // `normalize` checks only the tree it normalized, so the sweep checks the
                     // whole arena, the spellings of detached nodes too.
                     document.validate_storage().unwrap_or_else(|error| {
                         panic!("seed {}, step {}, normalized: {:?}", seed, step, error)
                     });
+                    // A tree that an edit attached again, and normalizing removed, is freed.
+                    detached.retain(|&id| document.node(id).is_some());
                 }
             }
             assert_linked(&document, &alloc::format!("seed {seed}, step {step}"));

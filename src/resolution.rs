@@ -47,10 +47,10 @@ impl Bindings {
     // The bindings of `document`, in one walk of each of its trees, numbered in the order of
     // their roots in the arena.
     pub(crate) fn new<S: AsRef<str>>(document: &Document<S>) -> Self {
-        let nodes = document.nodes();
+        let nodes = document.arena();
         let mut trees = alloc::vec![0; nodes.len()];
         let mut tables = Vec::new();
-        for (index, node) in nodes.iter().enumerate() {
+        for (index, node) in nodes.live() {
             if node.parent().is_some() {
                 continue;
             }
@@ -60,7 +60,7 @@ impl Bindings {
             for id in document.descendants(root) {
                 trees[id.index()] = number;
             }
-            tables.push(Table::new(document.source(), nodes, root));
+            tables.push(Table::new(document.source(), nodes.view(), root));
         }
         Self { trees, tables }
     }
@@ -122,7 +122,7 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
         let kind = &document.node(id)?.kind;
         let cx = document.context();
         let lookup = self.lookup(id);
-        crate::bindings::destination(document.source(), document.nodes(), kind, |label| {
+        crate::bindings::destination(document.source(), document.arena(), kind, |label| {
             lookup.definition(cx, label, &mut Scratch::default())
         })
     }

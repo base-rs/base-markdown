@@ -18,16 +18,18 @@ use base_markdown::Document;
 pub fn unchanged_by_normalize<S: AsRef<str> + Clone>(document: &Document<S>) -> bool {
     let mut normalized = document.clone();
     normalized.normalize();
-    normalized.nodes().len() == document.nodes().len()
+    normalized.slots().len() == document.slots().len()
         && normalized
-            .nodes()
-            .iter()
-            .zip(document.nodes())
-            .all(|(after, before)| {
-                (after.parent(), after.first_child(), after.next_sibling())
-                    == (before.parent(), before.first_child(), before.next_sibling())
-                    && after.span == before.span
-                    && after.kind == before.kind
+            .slots()
+            .zip(document.slots())
+            .all(|slots| match slots {
+                (Some(after), Some(before)) => {
+                    (after.parent(), after.first_child(), after.next_sibling())
+                        == (before.parent(), before.first_child(), before.next_sibling())
+                        && after.span == before.span
+                        && after.kind == before.kind
+                }
+                (after, before) => after.is_none() && before.is_none(),
             })
         && document
             .descendants(document.root())

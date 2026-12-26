@@ -181,7 +181,7 @@ fn write<'a, S: AsRef<str>>(
     if document.node(node).is_none() {
         return Err(state::invalid_node());
     }
-    let kind = &document.node(node).unwrap().kind;
+    let kind = &document.linked(node).kind;
     let inline = state::is_phrasing(kind);
     let mut state = State::new(options);
     state.parse = document.parse_options().clone();
@@ -193,7 +193,7 @@ fn write<'a, S: AsRef<str>>(
     // a pass over the arena, which is cheaper than a walk, finds whether any node with a parent
     // may, as none of a parsed one does, and only then the walk over the document decides: what
     // normalizing removed, which is left without a parent, leaves the filter off without it.
-    let holds_nothing = |id: NodeId| state::may_write_nothing(document.node(id).unwrap());
+    let holds_nothing = |id: NodeId| state::may_write_nothing(document.linked(id));
     if node != document.root() {
         let mut nothing = false;
         state.local = local::Local::subtree(document, node, |id| {
@@ -202,9 +202,9 @@ fn write<'a, S: AsRef<str>>(
         state.may_write_nothing = nothing;
     } else {
         state.may_write_nothing = document
-            .nodes()
-            .iter()
-            .any(|node| state::may_write_nothing(node) && node.parent().is_some())
+            .arena()
+            .live()
+            .any(|(_, node)| state::may_write_nothing(node) && node.parent().is_some())
             && document.descendants(node).any(holds_nothing);
     }
     state.tree = tree;

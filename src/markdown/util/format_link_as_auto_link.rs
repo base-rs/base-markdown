@@ -116,7 +116,7 @@ pub fn boundary(character: char) -> bool {
 /// Whether `node`, written before a link, ends at a boundary, judged from the tree alone. A line
 /// ending in text is written `&#xA;`, or a space where `unwrap`, as a soft break is (#609).
 pub fn ends_at_boundary<S: AsRef<str>>(document: &Document<S>, node: NodeId, unwrap: bool) -> bool {
-    match &document.node(node).expect("phrasing node exists").kind {
+    match &document.linked(node).kind {
         EventKind::Text(value) => value
             .resolve(document.source())
             .unwrap()
@@ -150,11 +150,11 @@ fn boundary_after<S: AsRef<str>>(
 ) -> bool {
     let encoded = crate::markdown::escape::line_endings_encoded(&state.stack);
     let written_after = |node: NodeId| {
-        let next = document.node(node).unwrap().next_sibling();
+        let next = document.linked(node).next_sibling();
         state.nearest_written(document, next, false)
     };
-    let node = document.node(id).expect("link exists");
-    let kind = |sibling: NodeId| &document.node(sibling).unwrap().kind;
+    let node = document.linked(id);
+    let kind = |sibling: NodeId| &document.linked(sibling).kind;
     // Whether soft break `sibling` is written as a reference that the link takes.
     let taken = |sibling: NodeId| {
         references
@@ -162,7 +162,7 @@ fn boundary_after<S: AsRef<str>>(
                 || written_after(sibling).is_none()
                     && node.parent().is_some_and(|parent| {
                         matches!(
-                            document.node(parent).unwrap().kind,
+                            document.linked(parent).kind,
                             EventKind::Start(
                                 Tag::Paragraph { .. } | Tag::Heading(_) | Tag::Document { .. }
                             )
@@ -197,14 +197,14 @@ fn boundary_after<S: AsRef<str>>(
             Some(EventKind::HardBreak) => return false,
             Some(_) => return spaces,
             None => {
-                return node.parent().is_some_and(|parent| {
-                    match document.node(parent).unwrap().kind {
+                return node
+                    .parent()
+                    .is_some_and(|parent| match document.linked(parent).kind {
                         EventKind::Start(
                             Tag::Paragraph { .. } | Tag::Heading(_) | Tag::TableCell,
                         ) => !spaces,
                         _ => false,
-                    }
-                })
+                    })
             }
         }
         next = written_after(next.unwrap());
@@ -214,11 +214,11 @@ fn boundary_after<S: AsRef<str>>(
 /// Whether only the closing runs of emphasis, strong or strikethrough, at least one, come between
 /// link `id` and code with a language after it, but for what writes nothing.
 fn before_language<S: AsRef<str>>(document: &Document<S>, id: NodeId, state: &State) -> bool {
-    let kind = |node: NodeId| &document.node(node).unwrap().kind;
+    let kind = |node: NodeId| &document.linked(node).kind;
     let mut node = id;
     let mut closes = false;
     loop {
-        let entry = document.node(node).expect("link exists");
+        let entry = document.linked(node);
         if let Some(next) = state.nearest_written(document, entry.next_sibling(), false) {
             return closes
                 && matches!(
@@ -341,7 +341,7 @@ fn before_link<'a, S: AsRef<str>>(
             text: None,
         };
     };
-    let last = match &document.node(previous).unwrap().kind {
+    let last = match &document.linked(previous).kind {
         EventKind::Text(value) => {
             let text = value.resolve(document.source()).unwrap();
             let last = text.chars().next_back().unwrap();
@@ -441,7 +441,7 @@ fn link_text<'a, S: AsRef<str>>(
     if children.next().is_some() {
         return None;
     }
-    let EventKind::Text(text) = &document.node(child).expect("link child exists").kind else {
+    let EventKind::Text(text) = &document.linked(child).kind else {
         return None;
     };
     Some(text.resolve(document.source()).unwrap())

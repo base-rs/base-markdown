@@ -11,6 +11,9 @@ use crate::{
 use alloc::{borrow::Cow, collections::BTreeSet, string::String, vec::Vec};
 use core::{num::NonZeroUsize, ops::Range};
 
+pub(crate) use arena::{Arena, Nodes};
+
+mod arena;
 mod attention;
 #[cfg(test)]
 mod edit_tests;
@@ -51,6 +54,23 @@ pub struct Node {
 }
 
 impl Node {
+    /// What a freed node's slot holds: a node of an end tag, which no live node is, as a node
+    /// stores a container's start, and neither an edit nor deserialization stores an end.
+    pub(crate) const TOMBSTONE: Node = Node {
+        kind: EventKind::End(TagKind::Document),
+        span: 0..0,
+        parent: None,
+        first_child: None,
+        next_sibling: None,
+        previous: None,
+    };
+
+    /// Whether this is a freed node's tombstone ([`Node::TOMBSTONE`]).
+    #[inline]
+    pub(crate) fn is_tombstone(&self) -> bool {
+        matches!(self.kind, EventKind::End(_))
+    }
+
     /// Parent node, if any.
     pub fn parent(&self) -> Option<NodeId> {
         self.parent
@@ -77,7 +97,7 @@ pub enum BuildProgress {
 /// An incremental consumer that pulls events directly into an arena.
 #[derive(Debug, Default)]
 pub struct AstBuilder {
-    nodes: Vec<Node>,
+    nodes: Arena,
     open: Vec<NodeId>,
     // Only the active container needs a tail. Opening a child resets it; closing that child makes the child the parent's new tail.
     last_child: Option<NodeId>,
@@ -112,7 +132,7 @@ impl AstBuilder {
     /// Reserve arena and open-container capacity for allocation reuse.
     pub fn with_capacity(nodes: usize, depth: usize) -> Self {
         Self {
-            nodes: Vec::with_capacity(nodes),
+            nodes: Arena::with_capacity(nodes),
             open: Vec::with_capacity(depth),
             ..Self::default()
         }
@@ -294,7 +314,7 @@ impl AstBuilder {
         };
         if check {
             let source = document.source.as_ref();
-            for node in &document.nodes {
+            for (_, node) in document.nodes.live() {
                 if node.span.start > node.span.end || source.get(node.span.clone()).is_none() {
                     return Err(StreamError::InvalidRange);
                 }
@@ -302,7 +322,7 @@ impl AstBuilder {
             }
             document
                 .syntax
-                .number_items(&document.nodes, document.source.as_ref());
+                .number_items(document.nodes.view(), document.source.as_ref());
         } else if document.nodes[0].span.end != document.source.as_ref().len() {
             return Err(StreamError::InvalidRange);
         }
@@ -333,7 +353,7 @@ impl AstBuilder {
 #[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Document<S = String> {
     source: S,
-    nodes: Vec<Node>,
+    nodes: Arena,
     syntax: spellings::Spellings,
     // The options the document is valid under: what some parse with them could produce.
     options: crate::ParseOptions,
@@ -400,7 +420,7 @@ impl<S: AsRef<str>> Document<S> {
     pub fn set_parse_options(&mut self, options: crate::ParseOptions) -> Result<(), StreamError> {
         let source = self.source.as_ref();
         // Options affect values. Check every slot, including detached trees.
-        for node in &self.nodes {
+        for (_, node) in self.nodes.live() {
             node.kind.validate(Some(source), Some(&options))?;
         }
         self.options = options;
@@ -430,15 +450,28 @@ impl<S: AsRef<str>> Document<S> {
     pub fn source(&self) -> &str {
         self.source.as_ref()
     }
-    /// All nodes in stable arena order.
-    pub fn nodes(&self) -> &[Node] {
+    /// The arena, a slot for each node ever made, by its ID, each a node or a tombstone.
+    pub(crate) fn arena(&self) -> &Arena {
         &self.nodes
+    }
+    /// The node that `id` names, which a link or a walk of a tree led to, so is live: only debug
+    /// builds check, as a read through [`Document::node`] checks for a freed ID.
+    #[inline]
+    pub(crate) fn linked(&self, id: NodeId) -> &Node {
+        &self.nodes[id.index()]
+    }
+    /// Every arena slot, in the order of the IDs, each its node or `None` for a freed node, for
+    /// tests and measurements of what is allocated: its length counts the nodes ever made.
+    #[doc(hidden)]
+    pub fn slots(&self) -> impl ExactSizeIterator<Item = Option<&Node>> + '_ {
+        self.nodes.slots()
     }
     /// The document root. A finished document always has exactly one root.
     pub fn root(&self) -> NodeId {
         NodeId::new(0)
     }
-    /// Access a node by stable index.
+    /// The node that `id` names, or `None` for one that [`Document::normalize`] freed, or an ID past
+    /// the arena, in constant time.
     pub fn node(&self, id: NodeId) -> Option<&Node> {
         self.nodes.get(id.index())
     }
@@ -634,7 +667,7 @@ impl<S: AsRef<str>> Document<S> {
                         .definition(cx, text(&target.reference.label, source), &mut scratch)
                         .is_some_and(|definition| {
                             let (destination, title) =
-                                crate::bindings::definition_target(nodes, definition);
+                                crate::bindings::definition_target(nodes.view(), definition);
                             text(destination, source) == text(&target.destination, source)
                                 && title.map(|title| text(title, source))
                                     == target.title.as_ref().map(|title| text(title, source))
@@ -694,9 +727,9 @@ fn storable(kind: &EventKind<'_>) -> Result<(), StreamError> {
 // The `previous` link of every node as the other links make it, in time linear in the arena, as
 // deserializing makes them.
 #[cfg(feature = "serde")]
-fn linked_previous(nodes: &[Node]) -> Vec<Option<NodeId>> {
+fn linked_previous(nodes: &Arena) -> Vec<Option<NodeId>> {
     let mut previous = alloc::vec![None; nodes.len()];
-    for (index, node) in nodes.iter().enumerate() {
+    for (index, node) in nodes.live() {
         let id = Some(NodeId::new(index));
         match (node.parent, node.next_sibling) {
             (None, _) => {}
@@ -887,7 +920,7 @@ impl<'a, S: AsRef<str>> DocumentEvents<'a, S> {
                     };
                 };
                 let (destination, title) =
-                    crate::bindings::definition_target(&self.document.nodes, definition);
+                    crate::bindings::definition_target(self.document.nodes.view(), definition);
                 let target = Target::Resolved(alloc::boxed::Box::new(Resolved {
                     reference: reference.borrowed(),
                     destination: destination.borrowed(),
@@ -1003,7 +1036,7 @@ fn names(kind: &EventKind<'_>) -> bool {
 // made text too, as is one that, with `task_list_item`, would read as an item's checkbox, which the
 // writer writes collapsed too (`reads_as_checkbox`, #508, #627).
 fn unbinds(
-    nodes: &[Node],
+    nodes: Nodes<'_>,
     id: NodeId,
     source: &str,
     unbound_references: bool,
@@ -1073,7 +1106,7 @@ fn checkbox_label(label: &str) -> bool {
 // after it that writes something, and only that one walks forward, so linear in all asked. The
 // cheapest tests come first, as nearly every shortcut, bound or not, is asked: most have text
 // written before them.
-fn reads_as_checkbox(nodes: &[Node], id: NodeId, source: &str) -> bool {
+fn reads_as_checkbox(nodes: Nodes<'_>, id: NodeId, source: &str) -> bool {
     let node = &nodes[id.index()];
     let Some(paragraph) = node.parent.filter(|&paragraph| {
         matches!(
@@ -1151,7 +1184,7 @@ fn reads_as_checkbox(nodes: &[Node], id: NodeId, source: &str) -> bool {
 // Whether phrasing node `id` writes nothing, as the writer's `writes_nothing` asks: text or
 // inline HTML without a value, or attention whose children all write nothing. One walk of the
 // attention under it, which stops at the first leaf that writes something.
-fn writes_nothing(nodes: &[Node], id: NodeId) -> bool {
+fn writes_nothing(nodes: Nodes<'_>, id: NodeId) -> bool {
     // Nearly always a leaf, which takes no stack.
     match &nodes[id.index()].kind {
         EventKind::Text(value)
@@ -1242,7 +1275,7 @@ impl<'a, S: AsRef<str>> Iterator for DocumentEvents<'a, S> {
 /// A stack-free iterator over a node's direct children.
 #[derive(Clone)]
 pub struct Children<'a> {
-    nodes: &'a [Node],
+    nodes: &'a Arena,
     current: Option<NodeId>,
 }
 impl Iterator for Children<'_> {
@@ -1257,7 +1290,7 @@ impl Iterator for Children<'_> {
 /// A stack-free preorder traversal, including its starting node.
 #[derive(Clone)]
 pub struct Descendants<'a> {
-    nodes: &'a [Node],
+    nodes: &'a Arena,
     root: NodeId,
     current: Option<NodeId>,
 }
@@ -1265,12 +1298,12 @@ impl Iterator for Descendants<'_> {
     type Item = NodeId;
     fn next(&mut self) -> Option<NodeId> {
         let id = self.current?;
-        self.current = next_descendant(self.nodes, self.root, id);
+        self.current = next_descendant(self.nodes.view(), self.root, id);
         Some(id)
     }
 }
 
-pub(crate) fn next_descendant(nodes: &[Node], root: NodeId, id: NodeId) -> Option<NodeId> {
+pub(crate) fn next_descendant(nodes: Nodes<'_>, root: NodeId, id: NodeId) -> Option<NodeId> {
     if let Some(child) = nodes[id.index()].first_child {
         return Some(child);
     }
@@ -1396,7 +1429,7 @@ impl<S: AsRef<str>> Document<S> {
     #[inline(never)]
     fn item_syntax(&self, id: NodeId) -> Option<NodeSyntax<'static>> {
         self.syntax
-            .item_number(&self.nodes, self.source(), id)
+            .item_number(self.nodes.view(), self.source(), id)
             .map(|(number, leading_zeros)| NodeSyntax::Item {
                 number,
                 leading_zeros,
@@ -1423,7 +1456,7 @@ impl<S: AsRef<str>> Document<S> {
     ) -> Result<(), StreamError> {
         let node = self.node(id).ok_or(StreamError::InvalidRange)?;
         if matches!(node.kind, EventKind::Start(Tag::Item { .. }))
-            && (syntax.is_none() || !spellings::takes_number(&self.nodes, id))
+            && (syntax.is_none() || !spellings::takes_number(self.nodes.view(), id))
         {
             return Err(StreamError::InvalidRange);
         }
@@ -1479,7 +1512,7 @@ impl<S: AsRef<str>> Document<S> {
         // tell the renderer: a paragraph in an item of a tight list, or an item of a tight list.
         let tight = match self.nodes[id.index()].kind {
             EventKind::Start(Tag::Item { .. }) => self.tight_item(id),
-            _ => tight_paragraph(&self.nodes, id),
+            _ => tight_paragraph(self.nodes.view(), id),
         };
         // The footnote definitions that calls in the subtree, and in those, bind outside it, which
         // render as the subtree's own, after it, so that each call has its entry.
@@ -1562,11 +1595,11 @@ impl<S: AsRef<str>> Document<S> {
                     let bound = binding(identifier);
                     if bound != Some(at) || bound == stands_for {
                         skipped.insert(at);
-                        current = crate::bindings::next_after(nodes, root, at);
+                        current = crate::bindings::next_after(nodes.view(), root, at);
                         continue;
                     }
                     if !walked.insert(at) {
-                        current = crate::bindings::next_after(nodes, root, at);
+                        current = crate::bindings::next_after(nodes.view(), root, at);
                         continue;
                     }
                     if root == id {
@@ -1576,7 +1609,7 @@ impl<S: AsRef<str>> Document<S> {
                 if let EventKind::FootnoteReference { identifier, .. } = &nodes[at.index()].kind {
                     called.extend(binding(identifier).filter(|&bound| met.insert(bound)));
                 }
-                current = next_descendant(nodes, root, at);
+                current = next_descendant(nodes.view(), root, at);
             }
             for bound in called.drain(..) {
                 if above.contains(&bound) {
@@ -1666,13 +1699,13 @@ impl<S: AsRef<str>> Document<S> {
     }
     // The sibling before the child `id`, or `None` for a first child.
     pub(crate) fn previous_sibling(&self, id: NodeId) -> Option<NodeId> {
-        previous_sibling(&self.nodes, id)
+        previous_sibling(self.nodes.view(), id)
     }
     // The last child of `parent` that is not a separator, found from its last child backward.
     pub(crate) fn last_flow_child(&self, parent: NodeId) -> Option<NodeId> {
         let first = self.nodes[parent.index()].first_child;
-        let mut at = last_child(&self.nodes, parent);
-        while let Some(id) = at.filter(|&id| separator(&self.nodes, Some(id))) {
+        let mut at = last_child(self.nodes.view(), parent);
+        while let Some(id) = at.filter(|&id| separator(self.nodes.view(), Some(id))) {
             at = (Some(id) != first)
                 .then(|| self.nodes[id.index()].previous)
                 .flatten();
@@ -1728,7 +1761,7 @@ impl<S: AsRef<str>> Document<S> {
             return Err(StreamError::Unbalanced);
         }
         self.check_nesting(parent, self.nodes[parent.index()].first_child, &kind)?;
-        let last = last_child(&self.nodes, parent);
+        let last = last_child(self.nodes.view(), parent);
         Ok(self.insert_child(parent, kind, last, None))
     }
     // Link `id`, which has no parent, into `parent` between `previous` and `next`, which are
@@ -1753,7 +1786,7 @@ impl<S: AsRef<str>> Document<S> {
         nodes[id.index()].parent = Some(parent);
         link_run(nodes, parent, (id, id), previous);
         self.syntax
-            .number_placed(&self.nodes, self.source.as_ref(), id, previous, next);
+            .number_placed(self.nodes.view(), self.source.as_ref(), id, previous, next);
     }
     fn insert_child(
         &mut self,
@@ -1841,7 +1874,7 @@ impl<S: AsRef<str>> Document<S> {
         }
         let previous = match before {
             Some(before) => self.previous_sibling(before),
-            None => last_child(&self.nodes, parent),
+            None => last_child(self.nodes.view(), parent),
         };
         self.link_child(parent, id, previous, before);
         Ok(())
@@ -1858,7 +1891,7 @@ impl<S: AsRef<str>> Document<S> {
             if id == root {
                 return true;
             }
-            match next_descendant(&self.nodes, root, down) {
+            match next_descendant(self.nodes.view(), root, down) {
                 Some(next) => down = next,
                 None => return false,
             }
@@ -2158,7 +2191,7 @@ fn empty_code(kind: &EventKind<'_>) -> bool {
 // No block this removes is or holds a definition or footnote definition, which `remove_subtree`
 // relies on, as it finds a tree's bindings after some of its removals (see its order argument),
 // and debug builds check it.
-fn unwritable_block(nodes: &[Node], node: &Node) -> bool {
+fn unwritable_block(nodes: Nodes<'_>, node: &Node) -> bool {
     let unwritable = match &node.kind {
         EventKind::Start(Tag::List { .. }) => {
             core::iter::successors(node.first_child, |id| nodes[id.index()].next_sibling)
@@ -2178,7 +2211,7 @@ fn unwritable_block(nodes: &[Node], node: &Node) -> bool {
 // Whether `node` is or holds a definition or footnote definition, a binding, which no rule of
 // `remove_subtree` may remove (`removed`, `unwritable_block`), as debug builds check.
 #[cfg(debug_assertions)]
-fn holds_binding(nodes: &[Node], node: &Node) -> bool {
+fn holds_binding(nodes: Nodes<'_>, node: &Node) -> bool {
     matches!(
         node.kind,
         EventKind::Definition { .. } | EventKind::Start(Tag::FootnoteDefinition { .. })
@@ -2187,16 +2220,16 @@ fn holds_binding(nodes: &[Node], node: &Node) -> bool {
 }
 
 // The rows of a table, through its heads and bodies, in order.
-fn table_rows<'a>(nodes: &'a [Node], table: &'a Node) -> impl Iterator<Item = NodeId> + 'a {
+fn table_rows<'a>(nodes: Nodes<'a>, table: &'a Node) -> impl Iterator<Item = NodeId> + 'a {
     blocks(nodes, table.first_child)
-        .flat_map(move |group| blocks(nodes, nodes[group.index()].first_child))
+        .flat_map(move |group| blocks(nodes, nodes.at(group.index()).first_child))
 }
 
 // Whether a table has the shape the parser gives one, so that it is written as it is: a head of
 // one row with a cell for each of its columns, of which it has at least one, then at most one
 // body of one row or more, each with at least one cell, with the separators of one line ending
 // that the parser puts after the head's row, between the head and the body, and between rows.
-fn table_shaped(source: &str, nodes: &[Node], table: &Node) -> bool {
+fn table_shaped(source: &str, nodes: Nodes<'_>, table: &Node) -> bool {
     let kind = |id: NodeId| &nodes[id.index()].kind;
     let children =
         |first: Option<NodeId>| core::iter::successors(first, |id| nodes[id.index()].next_sibling);
@@ -2294,7 +2327,7 @@ fn removed(node: &Node, phrasing: bool) -> bool {
 }
 
 // Whether a node is a paragraph without children, which Markdown cannot write, unless it is the paragraph of a task item, its first block, as `first` tells, which is written as the checkbox alone, an empty task.
-fn empty_paragraph(nodes: &[Node], node: &Node, first: bool) -> bool {
+fn empty_paragraph(nodes: Nodes<'_>, node: &Node, first: bool) -> bool {
     matches!(node.kind, EventKind::Start(Tag::Paragraph { .. }))
         && node.first_child.is_none()
         && !(first
@@ -2310,7 +2343,7 @@ fn empty_paragraph(nodes: &[Node], node: &Node, first: bool) -> bool {
 }
 
 // The children from `first`, a first child, on, without separators or the empty paragraphs normalizing removes.
-fn blocks(nodes: &[Node], first: Option<NodeId>) -> impl Iterator<Item = NodeId> + '_ {
+fn blocks(nodes: Nodes<'_>, first: Option<NodeId>) -> impl Iterator<Item = NodeId> + '_ {
     let mut before = false;
     core::iter::successors(first, move |id| nodes[id.index()].next_sibling).filter(move |id| {
         let node = &nodes[id.index()];
@@ -2322,14 +2355,14 @@ fn blocks(nodes: &[Node], first: Option<NodeId>) -> impl Iterator<Item = NodeId>
 }
 
 // Whether a child of a list, an item, is empty once normalizing removes its empty paragraphs.
-fn empty_item(nodes: &[Node], node: &Node) -> bool {
+fn empty_item(nodes: Nodes<'_>, node: &Node) -> bool {
     blocks(nodes, node.first_child).next().is_none()
 }
 
 // Whether the parser puts a separator after the block `previous`, before another: after every
 // block but a definition, a footnote definition, an item and a tight paragraph, and after a
 // list too where a definition follows, as cmark ends a list's HTML with a line ending (#260).
-fn parted(nodes: &[Node], previous: NodeId) -> bool {
+fn parted(nodes: Nodes<'_>, previous: NodeId) -> bool {
     match nodes[previous.index()].kind {
         EventKind::Definition { .. }
         | EventKind::Start(Tag::FootnoteDefinition { .. } | Tag::Item { .. }) => false,
@@ -2374,7 +2407,7 @@ struct Place {
 // other, a definition included; and a line ending after a table that ends any other container,
 // which a blank line after it in the container gives; none elsewhere.
 fn place(
-    nodes: &[Node],
+    nodes: Nodes<'_>,
     root: Option<bool>,
     previous: Option<NodeId>,
     next: Option<NodeId>,
@@ -2426,7 +2459,7 @@ fn place(
 }
 
 // Whether `root` is a document with frontmatter.
-fn frontmatter(nodes: &[Node], root: NodeId) -> bool {
+fn frontmatter(nodes: Nodes<'_>, root: NodeId) -> bool {
     matches!(
         nodes[root.index()].kind,
         EventKind::Start(Tag::Document {
@@ -2438,7 +2471,7 @@ fn frontmatter(nodes: &[Node], root: NodeId) -> bool {
 
 // Whether the last leaf of `last`, the last block of a document, through block quotes, lists and
 // items, holds content, after which the parser ends the document with a line ending.
-fn populated(nodes: &[Node], last: NodeId) -> bool {
+fn populated(nodes: Nodes<'_>, last: NodeId) -> bool {
     let mut leaf = last;
     while matches!(
         nodes[leaf.index()].kind,
@@ -2464,7 +2497,7 @@ fn populated(nodes: &[Node], last: NodeId) -> bool {
 
 // Whether each place in the child list of `parent`, which is the attached root when `at_root`,
 // holds what `place` says the parser puts there, or `parent` holds no blocks to part.
-fn separators_settled(nodes: &[Node], source: &str, parent: NodeId, at_root: bool) -> bool {
+fn separators_settled(nodes: Nodes<'_>, source: &str, parent: NodeId, at_root: bool) -> bool {
     if !crate::bindings::holds_blocks(&nodes[parent.index()].kind) {
         return true;
     }
@@ -2494,7 +2527,7 @@ fn separators_settled(nodes: &[Node], source: &str, parent: NodeId, at_root: boo
 
 // Whether `id` is a paragraph that renders without `<p>`, as its parent is an item of a tight
 // list, which the renderer finds the same way.
-pub(crate) fn tight_paragraph(nodes: &[Node], id: NodeId) -> bool {
+pub(crate) fn tight_paragraph(nodes: Nodes<'_>, id: NodeId) -> bool {
     let node = &nodes[id.index()];
     matches!(node.kind, EventKind::Start(Tag::Paragraph))
         && node.parent.is_some_and(|item| {
@@ -2509,7 +2542,7 @@ pub(crate) fn tight_paragraph(nodes: &[Node], id: NodeId) -> bool {
 }
 
 // Whether a node is an item of a tight list, whose blocks are written without a blank line between them.
-fn tight_item(nodes: &[Node], node: &Node) -> bool {
+fn tight_item(nodes: Nodes<'_>, node: &Node) -> bool {
     matches!(node.kind, EventKind::Start(Tag::Item { .. }))
         && node.parent.is_some_and(|list| {
             matches!(
@@ -2528,7 +2561,7 @@ fn reads_as_paragraph(kind: &EventKind<'_>) -> bool {
 }
 
 // Whether a node is a list whose first item, not counting separators, is empty. In an item of a tight list, such a list cannot be written after a paragraph: an empty item cannot interrupt a paragraph, and a `-` alone under one is a setext underline.
-fn starts_empty(nodes: &[Node], node: &Node) -> bool {
+fn starts_empty(nodes: Nodes<'_>, node: &Node) -> bool {
     matches!(node.kind, EventKind::Start(Tag::List { .. }))
         && core::iter::successors(node.first_child, |id| nodes[id.index()].next_sibling)
             .find(|id| !matches!(nodes[id.index()].kind, EventKind::Separator { .. }))
@@ -2536,19 +2569,19 @@ fn starts_empty(nodes: &[Node], node: &Node) -> bool {
 }
 
 // Whether a node is a separator between blocks.
-fn separator(nodes: &[Node], id: Option<NodeId>) -> bool {
+fn separator(nodes: Nodes<'_>, id: Option<NodeId>) -> bool {
     id.is_some_and(|id| matches!(nodes[id.index()].kind, EventKind::Separator { .. }))
 }
 
 // The last child of `parent`, which its first child's `previous` link leads to.
-fn last_child(nodes: &[Node], parent: NodeId) -> Option<NodeId> {
+fn last_child(nodes: Nodes<'_>, parent: NodeId) -> Option<NodeId> {
     nodes[parent.index()]
         .first_child
         .and_then(|first| nodes[first.index()].previous)
 }
 
 // The sibling before the child `id`, or `None` for a first child.
-fn previous_sibling(nodes: &[Node], id: NodeId) -> Option<NodeId> {
+fn previous_sibling(nodes: Nodes<'_>, id: NodeId) -> Option<NodeId> {
     let node = &nodes[id.index()];
     let parent = node.parent.expect("only a child has siblings");
     if nodes[parent.index()].first_child == Some(id) {
@@ -2599,7 +2632,7 @@ fn atx_heading(kind: &EventKind<'_>) -> bool {
 
 // Whether `node` is a root that holds phrasing, an inline document, which is written as a
 // paragraph's content, so its phrasing is normalized as a paragraph's (#347).
-fn inline_root(nodes: &[Node], node: &Node) -> bool {
+fn inline_root(nodes: Nodes<'_>, node: &Node) -> bool {
     matches!(node.kind, EventKind::Start(Tag::Document { .. }))
         && node.first_child.is_some_and(|first| {
             nodes[first.index()].kind.class() == crate::stream::Class::Phrasing
@@ -2622,7 +2655,7 @@ fn block_phrasing(kind: &EventKind<'_>) -> bool {
 fn autolink(
     syntax: &spellings::Spellings,
     source: &str,
-    nodes: &[Node],
+    nodes: Nodes<'_>,
     id: NodeId,
     cell: bool,
 ) -> bool {
@@ -2669,7 +2702,7 @@ fn autolink(
 fn unwrapped(
     syntax: &spellings::Spellings,
     source: &str,
-    nodes: &[Node],
+    nodes: Nodes<'_>,
     id: NodeId,
     enclosing: Enclosing,
 ) -> bool {
@@ -2735,7 +2768,7 @@ impl Enclosing {
 
 // The node after `id` in document order within the subtree at `root`, keeping `enclosing` as the strikethrough, links and table cells that enclose the current node.
 fn next_enclosed(
-    nodes: &[Node],
+    nodes: Nodes<'_>,
     root: NodeId,
     id: NodeId,
     enclosing: &mut Enclosing,
@@ -2859,7 +2892,7 @@ fn join_text(left: &mut Text<'static>, right: &Text<'_>, source: &str) {
 // to normalize without them, as the attention edits do, links it first (`relink_subtree`).
 
 // Unlink the child `id` from its parent's list, in constant time, leaving it a tree of its own.
-fn unlink(nodes: &mut [Node], id: NodeId) {
+fn unlink(nodes: &mut Arena, id: NodeId) {
     let parent = nodes[id.index()]
         .parent
         .expect("a child occurs in its parent's child list");
@@ -2884,13 +2917,14 @@ fn unlink(nodes: &mut [Node], id: NodeId) {
     node.parent = None;
     node.next_sibling = None;
     node.previous = None;
+    nodes.unlinked(id);
 }
 
 // Link `run`, the first and last of siblings in a list of their own, whose parent links already
 // lead to `parent` and whose links between them hold, into `parent` after `before`, a child of
 // it, or first, in constant time.
 fn link_run(
-    nodes: &mut [Node],
+    nodes: &mut Arena,
     parent: NodeId,
     (first, last): (NodeId, NodeId),
     before: Option<NodeId>,
@@ -2917,7 +2951,7 @@ fn link_run(
 // Unlink the children of `parent` after `last`, one of them, or all of them without it, as one
 // run whose links between them stay, in constant time, and return its first and last, if it has
 // any. Its parent links stay for the caller to set.
-fn split_off(nodes: &mut [Node], parent: NodeId, last: Option<NodeId>) -> Option<(NodeId, NodeId)> {
+fn split_off(nodes: &mut Arena, parent: NodeId, last: Option<NodeId>) -> Option<(NodeId, NodeId)> {
     let head = nodes[parent.index()].first_child?;
     let end = nodes[head.index()]
         .previous
@@ -2933,18 +2967,19 @@ fn split_off(nodes: &mut [Node], parent: NodeId, last: Option<NodeId>) -> Option
 
 // Detach the children of `parent` after `last`, one of them, or all of them without it, each a
 // tree of its own, in time linear in them.
-fn detach_after(nodes: &mut [Node], parent: NodeId, last: Option<NodeId>) {
+fn detach_after(nodes: &mut Arena, parent: NodeId, last: Option<NodeId>) {
     let mut child = split_off(nodes, parent, last).map(|(first, _)| first);
     while let Some(id) = child {
         let node = &mut nodes[id.index()];
         child = node.next_sibling.take();
         node.parent = None;
         node.previous = None;
+        nodes.unlinked(id);
     }
 }
 
 // Give the children of `run`, a run split off a list, the parent `parent`, in time linear in them.
-fn reparent(nodes: &mut [Node], run: (NodeId, NodeId), parent: NodeId) {
+fn reparent(nodes: &mut Arena, run: (NodeId, NodeId), parent: NodeId) {
     let mut child = Some(run.0);
     while let Some(id) = child {
         nodes[id.index()].parent = Some(parent);
@@ -2955,7 +2990,7 @@ fn reparent(nodes: &mut [Node], run: (NodeId, NodeId), parent: NodeId) {
 // Move the children of `from` into `parent` after `before`, a child of it, or first, keeping
 // their order, in time linear in them, and return the first of them, if `from` has any.
 fn move_children(
-    nodes: &mut [Node],
+    nodes: &mut Arena,
     from: NodeId,
     parent: NodeId,
     before: Option<NodeId>,
@@ -2966,18 +3001,39 @@ fn move_children(
     Some(run.0)
 }
 
+// Free `root` and every node under it, a detached subtree that nothing outside it links to, and
+// empty their spelling entries, in time linear in it. `pending` is empty scratch storage, and is
+// left so.
+fn free_subtree(
+    nodes: &mut Arena,
+    syntax: &mut spellings::Spellings,
+    root: NodeId,
+    pending: &mut Vec<NodeId>,
+) {
+    pending.push(root);
+    while let Some(id) = pending.pop() {
+        let mut child = nodes[id.index()].first_child;
+        while let Some(next) = child {
+            pending.push(next);
+            child = nodes[next.index()].next_sibling;
+        }
+        nodes.free(id.index());
+        syntax.free(id);
+    }
+}
+
 // Unlink the child `id` and link its children in its place, in time linear in them, and return
 // the first of them, or the child after it where it has none.
-fn unwrap_node(nodes: &mut [Node], id: NodeId) -> Option<NodeId> {
+fn unwrap_node(nodes: &mut Arena, id: NodeId) -> Option<NodeId> {
     let parent = nodes[id.index()].parent.expect("only a child is unwrapped");
-    let before = previous_sibling(nodes, id);
+    let before = previous_sibling(nodes.view(), id);
     let after = nodes[id.index()].next_sibling;
     unlink(nodes, id);
     move_children(nodes, id, parent, before).or(after)
 }
 
 // Add a constructed node to the arena as a child of `parent`, with an empty span, for the caller to link.
-fn push_node(nodes: &mut Vec<Node>, kind: EventKind<'static>, parent: NodeId) -> NodeId {
+fn push_node(nodes: &mut Arena, kind: EventKind<'static>, parent: NodeId) -> NodeId {
     let id = NodeId::new(nodes.len());
     nodes.push(Node {
         kind,
@@ -2998,7 +3054,7 @@ fn unwritten_block_value(value: &str, last: bool) -> bool {
 // The end condition `Document::close_html_blocks` adds to `id`, an HTML block of kinds 1–5 that
 // its last line does not close, after which a block follows in its container, not counting
 // separators.
-fn unclosed_html_end(nodes: &[Node], id: NodeId, source: &str) -> Option<String> {
+fn unclosed_html_end(nodes: Nodes<'_>, id: NodeId, source: &str) -> Option<String> {
     let EventKind::Html { value, block: true } = &nodes[id.index()].kind else {
         return None;
     };
@@ -3072,7 +3128,7 @@ fn label_change(kind: &EventKind<'_>, source: &str, one_line: bool) -> Option<La
 // and title of the definition it is bound to in the tree under `root`, looked up with `lookup`,
 // made once the first such reference needs it.
 fn normalize_label(
-    nodes: &mut [Node],
+    nodes: &mut Arena,
     root: NodeId,
     id: NodeId,
     lookup: &mut Option<crate::bindings::Lookup<'_>>,
@@ -3165,7 +3221,7 @@ struct Trailing {
 
 // Move the whitespace at the start of `attention`, after `previous` in its parent, out of it and out of the attention nested at its start, to just before it, updating `previous` to the child now before it. Attention left empty is removed, and the whitespace takes its place. A hard break stays. Returns whether anything changed.
 fn move_leading(
-    nodes: &mut Vec<Node>,
+    nodes: &mut Arena,
     source: &str,
     previous: &mut Option<NodeId>,
     attention_id: NodeId,
@@ -3219,7 +3275,7 @@ fn move_leading(
 
 // Move the whitespace at the end of `attention` out of it and out of the attention nested at its end, to just after it, keeping its order. Attention left empty is removed, and the whitespace takes its place. Hard breaks move too. Returns whether anything changed.
 fn move_trailing(
-    nodes: &mut Vec<Node>,
+    nodes: &mut Arena,
     source: &str,
     attention_id: NodeId,
     scratch: &mut Trailing,
@@ -3277,7 +3333,7 @@ fn move_trailing(
 
 // Where to continue normalizing the children of `parent` after whitespace moved out after `attention_id`, which followed `previous`: the last child linked and the child after it, from what moved.
 fn resume(
-    nodes: &[Node],
+    nodes: Nodes<'_>,
     parent: NodeId,
     attention_id: NodeId,
     previous: Option<NodeId>,
@@ -3295,7 +3351,7 @@ fn resume(
 }
 
 // Whether the phrasing of the task paragraph `paragraph` is only breaks, which normalizing removes, leaving an empty task.
-fn only_breaks(nodes: &[Node], paragraph: NodeId) -> bool {
+fn only_breaks(nodes: Nodes<'_>, paragraph: NodeId) -> bool {
     core::iter::successors(nodes[paragraph.index()].first_child, |&id| {
         nodes[id.index()].next_sibling
     })
@@ -3308,7 +3364,7 @@ fn only_breaks(nodes: &[Node], paragraph: NodeId) -> bool {
 }
 
 // The paragraph that the checkbox of the task item `item` is written before: its first child other than separators, if that is a paragraph, or `None` when `item` is not a task item.
-fn task_paragraph(nodes: &[Node], item: NodeId) -> Option<NodeId> {
+fn task_paragraph(nodes: Nodes<'_>, item: NodeId) -> Option<NodeId> {
     if !task_item(&nodes[item.index()].kind) {
         return None;
     }
@@ -3329,7 +3385,7 @@ fn task_paragraph(nodes: &[Node], item: NodeId) -> Option<NodeId> {
 // separator, as `normalize` leaves none before an item's first block. An edit asks this of the
 // block it changes, which so takes no time in the siblings before it (#615); in a tree that is
 // not normalized, a paragraph after a longer run of separators counts as no task's.
-pub(crate) fn is_task_paragraph(nodes: &[Node], block: NodeId) -> bool {
+pub(crate) fn is_task_paragraph(nodes: Nodes<'_>, block: NodeId) -> bool {
     let Some(item) = nodes[block.index()].parent else {
         return false;
     };
@@ -3358,7 +3414,7 @@ fn task_item(kind: &EventKind<'_>) -> bool {
 }
 
 // Make `item` an ordinary item rather than a task item.
-fn clear_task(nodes: &mut [Node], item: NodeId) {
+fn clear_task(nodes: &mut Arena, item: NodeId) {
     let EventKind::Start(Tag::Item { checked, .. }) = &mut nodes[item.index()].kind else {
         unreachable!("only task items are cleared");
     };
@@ -3366,8 +3422,8 @@ fn clear_task(nodes: &mut [Node], item: NodeId) {
 }
 
 // Remove the soft breaks at either edge of the phrasing of `parent`, a paragraph, heading or table cell, and the hard breaks at its end, which the parser does not read there. `task` is whether `parent` is a task item's paragraph, whose checkbox is written before it: a soft break at its start stays, as the parser reads one there, unless the phrasing is only breaks, which all go, leaving an empty task.
-fn trim_breaks(nodes: &mut [Node], parent: NodeId, task: bool) {
-    let leading = !task || only_breaks(nodes, parent);
+fn trim_breaks(nodes: &mut Arena, parent: NodeId, task: bool) {
+    let leading = !task || only_breaks(nodes.view(), parent);
     while let Some(first) = nodes[parent.index()].first_child.filter(|_| leading) {
         if !matches!(nodes[first.index()].kind, EventKind::SoftBreak(_)) {
             break;
@@ -3378,7 +3434,7 @@ fn trim_breaks(nodes: &mut [Node], parent: NodeId, task: bool) {
     let Some(first) = nodes[parent.index()].first_child else {
         return;
     };
-    let mut last = last_child(nodes, parent);
+    let mut last = last_child(nodes.view(), parent);
     while let Some(id) = last {
         if !matches!(
             nodes[id.index()].kind,
@@ -3392,7 +3448,7 @@ fn trim_breaks(nodes: &mut [Node], parent: NodeId, task: bool) {
 }
 
 impl<S: AsRef<str>> Document<S> {
-    /// Normalize every child list of the document's tree, the nodes its root reaches, in place, so that the tree is one the Markdown serializer can write correctly and stably, in time linear in the tree. A detached tree, what an edit or normalizing left without a parent, is left as it is, and costs no time: attach a subtree before normalizing to write it normalized.
+    /// Normalize every child list of the document's tree, the nodes its root reaches, in place, so that the tree is one the Markdown serializer can write correctly and stably, in time linear in the tree. A detached tree, what an edit left without a parent, is left as it is, and costs no time: attach a subtree before normalizing to write it normalized.
     ///
     /// What this guarantees, idempotence, the round trip and which HTML changes, is stated in [the contract](crate::contract), sections 3 and 4; this says how each rule works.
     ///
@@ -3408,7 +3464,7 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// In debug builds, a dependent crate's too, `normalize` checks that what it leaves is a valid tree, one that edits could build ([the contract](crate::contract), section 1.2): each value, the content model of each parent, what the containers above each node allow and the document's record of them, which later edits check against, and panics if it is not, which would be a bug in one of its rules. Release builds do not check.
     ///
-    /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies and separators, joined text and code, merged attention and unwrapped strikethrough, emphasis, strong and links no longer refer to nodes in the tree. Their arena slots remain, detached, but their contents are unspecified. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. So are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
+    /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies and separators, joined text and code, merged attention and unwrapped strikethrough, emphasis, strong and links no longer refer to nodes in the tree: each is freed, so [`Document::node`] gives `None` for it and every call that takes an ID refuses it, and no node takes its slot again. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. So are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
     pub fn normalize(&mut self) {
         // Every rule keeps the `previous` links, which each edit keeps too. The checks walk the
         // document's tree, never the arena, so that they take no time in what edits left detached.
@@ -3453,11 +3509,13 @@ impl<S: AsRef<str>> Document<S> {
 
     // Normalize the document's tree, the nodes its root reaches, in time linear in it, making each
     // reference in it that the document does not bind text, unless it reads back as itself so
-    // (`unbinds`). What normalizing removes is left detached, as anything else an edit detached
-    // is, and is not normalized.
+    // (`unbinds`). What normalizing removes is freed (`free_removed`); what an edit detached is
+    // left as it is, and is not normalized.
     fn normalize_pass(&mut self) {
         let mut scratch = Scratch::default();
         let root = self.root();
+        let made = self.nodes.len();
+        self.nodes.list_unlinked();
         let reached = self.remove_subtree(root, &mut scratch.blocks, Some(&mut scratch.shortcuts));
         self.normalize_subtree(root, None, None, &mut scratch.trailing);
         // With unbound references, what normalizing removed can leave a link or footnote call
@@ -3475,6 +3533,34 @@ impl<S: AsRef<str>> Document<S> {
         let options = crate::MarkdownOptions::default();
         let spacing = Spacing::new(&options, self, root, reached);
         self.settle_blocks(root, &spacing, &mut scratch);
+        self.free_removed(made, &mut scratch);
+    }
+
+    // Free what normalizing removed, joined, merged or unwrapped, in time linear in it plus the
+    // nodes that it unlinked and made, those from arena index `made` on. A node leaves the tree only
+    // as one unlinked from its parent, which the arena lists while normalizing, or under one, so of
+    // those unlinked and made, each left without a parent, other than the root, is the root of a
+    // subtree that normalizing detached, as it links nothing into a tree that it did not detach, and
+    // its whole subtree is freed. One that normalizing moved has a parent again, and stays. So
+    // every node that the tree held, or that normalizing made, is in the tree or freed, and what
+    // edits left detached before stays as it was.
+    fn free_removed(&mut self, made: usize, scratch: &mut Scratch) {
+        let root = self.root();
+        let made = (made..self.nodes.len()).map(NodeId::new);
+        let unlinked = self.nodes.take_unlinked();
+        // The blocks' scratch holds what the last list kept.
+        let pending = &mut scratch.blocks;
+        pending.clear();
+        for id in unlinked.into_iter().chain(made) {
+            if id != root
+                && self
+                    .nodes
+                    .get(id.index())
+                    .is_some_and(|node| node.parent.is_none())
+            {
+                free_subtree(&mut self.nodes, &mut self.syntax, id, pending);
+            }
+        }
     }
 
     // Settle the blocks of the tree under `root` in one walk over them, each rule running where
@@ -3514,7 +3600,7 @@ impl<S: AsRef<str>> Document<S> {
         scratch.chains.clear();
         let source = self.source.as_ref();
         for id in scratch.codes.drain(..) {
-            let last = crate::bindings::next_after(&self.nodes, root, id).is_none();
+            let last = crate::bindings::next_after(self.nodes.view(), root, id).is_none();
             settle_code(&mut self.nodes[id.index()], source, last);
         }
     }
@@ -3524,7 +3610,7 @@ impl<S: AsRef<str>> Document<S> {
         let node = &self.nodes[id.index()];
         if crate::bindings::holds_blocks(&node.kind) && node.first_child.is_some() {
             self.remove_empty_children(id, &mut scratch.blocks, empty_paragraph);
-            if tight_item(&self.nodes, &self.nodes[id.index()]) {
+            if tight_item(self.nodes.view(), &self.nodes[id.index()]) {
                 self.settle_lists_after_paragraphs(id, &mut scratch.blocks);
             }
             self.close_html_blocks(id);
@@ -3535,7 +3621,7 @@ impl<S: AsRef<str>> Document<S> {
                 checked: Some(_),
                 ..
             })
-        ) && task_paragraph(&self.nodes, id).is_none()
+        ) && task_paragraph(self.nodes.view(), id).is_none()
         {
             clear_task(&mut self.nodes, id);
         }
@@ -3565,7 +3651,7 @@ impl<S: AsRef<str>> Document<S> {
                 after: core::iter::successors(node.next_sibling, |id| {
                     self.nodes[id.index()].next_sibling
                 })
-                .take_while(|&id| separator(&self.nodes, Some(id)))
+                .take_while(|&id| separator(self.nodes.view(), Some(id)))
                 .count(),
                 changed: false,
             }),
@@ -3623,11 +3709,11 @@ impl<S: AsRef<str>> Document<S> {
     // takes the form it gives. Only a shape that an edit gives, which the parser never does,
     // changes. `kept` is scratch storage.
     fn settle_place_children(&mut self, parent: NodeId, at_root: bool, kept: &mut Vec<NodeId>) {
-        if separators_settled(&self.nodes, self.source.as_ref(), parent, at_root) {
+        if separators_settled(self.nodes.view(), self.source.as_ref(), parent, at_root) {
             return;
         }
         kept.clear();
-        let root = at_root.then(|| frontmatter(&self.nodes, parent));
+        let root = at_root.then(|| frontmatter(self.nodes.view(), parent));
         // The block before the current place, and where its separators start in `kept`.
         let mut previous = None;
         let mut from = 0;
@@ -3638,17 +3724,18 @@ impl<S: AsRef<str>> Document<S> {
             let next = child;
             if let Some(id) = next {
                 child = self.nodes[id.index()].next_sibling;
-                if separator(&self.nodes, Some(id)) {
+                if separator(self.nodes.view(), Some(id)) {
                     kept.push(id);
                     continue;
                 }
             }
-            let place = place(&self.nodes, root, previous, next);
+            let place = place(self.nodes.view(), root, previous, next);
             let keep = (kept.len() - from).clamp(*place.count.start(), *place.count.end());
             // `set_children` relinks the others.
             for gone in kept.drain(from + keep.min(kept.len() - from)..) {
                 let node = &mut self.nodes[gone.index()];
                 (node.parent, node.next_sibling, node.previous) = (None, None, None);
+                self.nodes.unlinked(gone);
             }
             let (value, conditional) = place.form;
             let source = self.source.as_ref();
@@ -3728,7 +3815,7 @@ impl<S: AsRef<str>> Document<S> {
                         let shortcut = unbound_references && shortcut_reference(kind);
                         let cx = self.context();
                         let unbound = unbinds(
-                            cx.nodes,
+                            cx.nodes.view(),
                             link,
                             cx.source,
                             unbound_references,
@@ -3745,7 +3832,13 @@ impl<S: AsRef<str>> Document<S> {
                     }
                     child = self.nodes[link.index()].next_sibling;
                     if inner.links == 0
-                        || !unwrapped(&self.syntax, self.source.as_ref(), &self.nodes, link, inner)
+                        || !unwrapped(
+                            &self.syntax,
+                            self.source.as_ref(),
+                            self.nodes.view(),
+                            link,
+                            inner,
+                        )
                     {
                         continue;
                     }
@@ -3761,7 +3854,8 @@ impl<S: AsRef<str>> Document<S> {
             loop {
                 if self.nodes[id.index()].first_child.is_some() {
                     let node = &self.nodes[id.index()];
-                    let phrasing = inline_root(&self.nodes, node) || phrasing_container(&node.kind);
+                    let phrasing =
+                        inline_root(self.nodes.view(), node) || phrasing_container(&node.kind);
                     self.remove_children(id, phrasing);
                     if !phrasing {
                         self.remove_empty_children(id, kept, |nodes, node, _| {
@@ -3771,8 +3865,8 @@ impl<S: AsRef<str>> Document<S> {
                 }
                 let node = &self.nodes[id.index()];
                 if matches!(node.kind, EventKind::Start(Tag::Table { .. }))
-                    && !unwritable_block(&self.nodes, node)
-                    && !table_shaped(self.source(), &self.nodes, node)
+                    && !unwritable_block(self.nodes.view(), node)
+                    && !table_shaped(self.source(), self.nodes.view(), node)
                 {
                     self.shape_table(id, kept);
                 }
@@ -3796,7 +3890,7 @@ impl<S: AsRef<str>> Document<S> {
     fn shape_table(&mut self, table: NodeId, rows: &mut Vec<NodeId>) {
         let nodes = &mut self.nodes;
         rows.clear();
-        rows.extend(table_rows(nodes, &nodes[table.index()]));
+        rows.extend(table_rows(nodes.view(), &nodes[table.index()]));
         let mut head = None;
         let mut body = None;
         let mut group = nodes[table.index()].first_child;
@@ -3813,7 +3907,7 @@ impl<S: AsRef<str>> Document<S> {
         let (&first, _) = rows
             .split_first()
             .expect("a table that is shaped has a row");
-        let cells = blocks(nodes, nodes[first.index()].first_child).count();
+        let cells = blocks(nodes.view(), nodes[first.index()].first_child).count();
         let EventKind::Start(Tag::Table { alignments }) = &mut nodes[table.index()].kind else {
             unreachable!("only a table is shaped");
         };
@@ -3880,7 +3974,7 @@ impl<S: AsRef<str>> Document<S> {
         let mut child = nodes[parent.index()].first_child;
         while let Some(id) = child {
             child = nodes[id.index()].next_sibling;
-            if let Some(end) = unclosed_html_end(nodes, id, source) {
+            if let Some(end) = unclosed_html_end(nodes.view(), id, source) {
                 let EventKind::Html { value, .. } = &mut nodes[id.index()].kind else {
                     unreachable!("only HTML blocks are unclosed");
                 };
@@ -3902,7 +3996,7 @@ impl<S: AsRef<str>> Document<S> {
             if matches!(node.kind, EventKind::Separator { .. }) {
                 continue;
             }
-            if paragraph && starts_empty(&self.nodes, node) {
+            if paragraph && starts_empty(self.nodes.view(), node) {
                 self.remove_leading_empty_items(id);
                 if self.nodes[id.index()].first_child.is_none() {
                     emptied = true;
@@ -3949,7 +4043,8 @@ impl<S: AsRef<str>> Document<S> {
         let mut current = nodes[list.index()].first_child;
         while let Some(id) = current {
             let node = &nodes[id.index()];
-            if !matches!(node.kind, EventKind::Separator { .. }) && !empty_item(nodes, node) {
+            if !matches!(node.kind, EventKind::Separator { .. }) && !empty_item(nodes.view(), node)
+            {
                 break;
             }
             current = nodes[id.index()].next_sibling;
@@ -3976,9 +4071,9 @@ impl<S: AsRef<str>> Document<S> {
                     // paragraph made tight goes, as it would render a line ending of its own, and
                     // one after a loose paragraph that a block follows.
                     let next = self.nodes[id.index()].next_sibling;
-                    if tight && separator(&self.nodes, next) {
+                    if tight && separator(self.nodes.view(), next) {
                         unlink(&mut self.nodes, next.expect("a separator follows"));
-                    } else if !tight && next.is_some() && !separator(&self.nodes, next) {
+                    } else if !tight && next.is_some() && !separator(self.nodes.view(), next) {
                         let added = self.new_separator(item_id, "\n", false);
                         link_run(&mut self.nodes, item_id, (added, added), Some(id));
                     }
@@ -3994,7 +4089,7 @@ impl<S: AsRef<str>> Document<S> {
         &mut self,
         parent: NodeId,
         kept: &mut Vec<NodeId>,
-        unwritable: fn(&[Node], &Node, bool) -> bool,
+        unwritable: impl Fn(Nodes<'_>, &Node, bool) -> bool,
     ) {
         let nodes = &mut self.nodes;
         kept.clear();
@@ -4003,16 +4098,16 @@ impl<S: AsRef<str>> Document<S> {
         let mut current = nodes[parent.index()].first_child;
         while let Some(id) = current {
             current = nodes[id.index()].next_sibling;
-            if !unwritable(nodes, &nodes[id.index()], !block) {
+            if !unwritable(nodes.view(), &nodes[id.index()], !block) {
                 block |= !matches!(nodes[id.index()].kind, EventKind::Separator { .. });
                 kept.push(id);
                 continue;
             }
             detach_after(nodes, id, None);
             unlink(nodes, id);
-            let removed = if separator(nodes, current) {
+            let removed = if separator(nodes.view(), current) {
                 current
-            } else if separator(nodes, kept.last().copied()) {
+            } else if separator(nodes.view(), kept.last().copied()) {
                 kept.pop()
             } else {
                 None
@@ -4039,7 +4134,7 @@ impl<S: AsRef<str>> Document<S> {
             // No removal takes a binding (`removed`).
             #[cfg(debug_assertions)]
             assert!(
-                !holds_binding(nodes, &nodes[id.index()]),
+                !holds_binding(nodes.view(), &nodes[id.index()]),
                 "removing a child takes a binding"
             );
             unlink(nodes, id);
@@ -4069,7 +4164,7 @@ impl<S: AsRef<str>> Document<S> {
             let node = &nodes[id.index()];
             if node.parent.is_some()
                 && shortcut_reference(&node.kind)
-                && unbinds(nodes, id, cx.source, true, task_list_item)
+                && unbinds(nodes.view(), id, cx.source, true, task_list_item)
                 && lookup
                     .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
                     .unbound(cx, &node.kind, &mut scratch)
@@ -4153,7 +4248,7 @@ impl<S: AsRef<str>> Document<S> {
         core::iter::successors(self.nodes[id.index()].next_sibling, |id| {
             self.nodes[id.index()].next_sibling
         })
-        .any(|id| !separator(&self.nodes, Some(id)))
+        .any(|id| !separator(self.nodes.view(), Some(id)))
     }
 
     // A new separator of `value` in `parent`, to be linked by the caller.
@@ -4246,7 +4341,7 @@ impl<S: AsRef<str>> Document<S> {
                 self.source.as_ref(),
                 enclosing.one_line(),
             );
-            if let Some(paragraph) = task_paragraph(&self.nodes, id) {
+            if let Some(paragraph) = task_paragraph(self.nodes.view(), id) {
                 task = Some(paragraph);
             }
             if self.nodes[id.index()].first_child.is_some() {
@@ -4254,7 +4349,7 @@ impl<S: AsRef<str>> Document<S> {
                 inner.enter(&self.nodes[id.index()].kind);
                 self.normalize_children(id, inner, scratch, task == Some(id));
             }
-            current = next_enclosed(&self.nodes, root, id, &mut enclosing);
+            current = next_enclosed(self.nodes.view(), root, id, &mut enclosing);
         }
     }
 
@@ -4287,7 +4382,7 @@ impl<S: AsRef<str>> Document<S> {
                     Some((attention_id, previous))
                         if !covered && move_trailing(nodes, source, attention_id, scratch) =>
                     {
-                        (linked, current) = resume(nodes, parent, attention_id, previous);
+                        (linked, current) = resume(nodes.view(), parent, attention_id, previous);
                         continue;
                     }
                     _ => break,
@@ -4310,7 +4405,7 @@ impl<S: AsRef<str>> Document<S> {
                 // No more attention merges into the pending attention: move its trailing edge out, after it, and continue from what moved.
                 if let Some((attention_id, previous)) = pending.take() {
                     if move_trailing(nodes, source, attention_id, scratch) {
-                        (linked, current) = resume(nodes, parent, attention_id, previous);
+                        (linked, current) = resume(nodes.view(), parent, attention_id, previous);
                         continue;
                     }
                 }
@@ -4361,7 +4456,7 @@ impl<S: AsRef<str>> Document<S> {
                 (EventKind::SoftBreak(_) | EventKind::HardBreak, _) => {}
                 _ => {
                     // Move the children of the removed attention to the end of the kept attention.
-                    let last = last_child(nodes, kept);
+                    let last = last_child(nodes.view(), kept);
                     debug_assert!(
                         last.is_some(),
                         "attention without children has been removed"
@@ -4371,7 +4466,8 @@ impl<S: AsRef<str>> Document<S> {
             }
             nodes[id.index()].kind = removed;
         }
-        if block_phrasing(&nodes[parent.index()].kind) || inline_root(nodes, &nodes[parent.index()])
+        if block_phrasing(&nodes[parent.index()].kind)
+            || inline_root(nodes.view(), &nodes[parent.index()])
         {
             trim_breaks(nodes, parent, task);
         }
@@ -4384,7 +4480,7 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
         #[derive(serde::Deserialize)]
         struct Stored {
             source: String,
-            nodes: Vec<Node>,
+            nodes: Vec<Option<Node>>,
             #[serde(default)]
             syntax: spellings::Spellings,
             #[serde(default)]
@@ -4393,7 +4489,7 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
         let stored = Stored::deserialize(deserializer)?;
         let mut document = Self {
             source: stored.source,
-            nodes: stored.nodes,
+            nodes: Arena::from_slots(stored.nodes).map_err(serde::de::Error::custom)?,
             syntax: stored.syntax,
             options: stored.options,
         };
@@ -4401,8 +4497,8 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
             .validate_storage()
             .map_err(serde::de::Error::custom)?;
         let linked = linked_previous(&document.nodes);
-        for (node, previous) in document.nodes.iter_mut().zip(linked) {
-            node.previous = previous;
+        for (index, node) in document.nodes.live_mut() {
+            node.previous = linked[index];
         }
         // It numbers no item, so a document loads with the numbers it was written with: a later
         // item with none shows its list's start, as one written before items had numbers does.
@@ -4418,9 +4514,10 @@ impl<S: AsRef<str>> Document<S> {
     #[cfg(any(test, feature = "serde"))]
     fn validate_storage(&self) -> Result<(), StreamError> {
         self.validate_root()?;
-        let mut seen = alloc::vec![false;self.nodes.len()];
+        // A tombstone is seen already: a link that leads to one is refused (`validate_walk`).
+        let mut seen: Vec<bool> = self.nodes.slots().map(|node| node.is_none()).collect();
         let mut pending = Vec::new();
-        for (index, node) in self.nodes.iter().enumerate() {
+        for (index, node) in self.nodes.live() {
             if node.parent.is_none() {
                 if node.next_sibling.is_some() {
                     return Err(StreamError::Unbalanced);
@@ -4469,7 +4566,7 @@ impl<S: AsRef<str>> Document<S> {
     // Whether the first slot holds the root, a document without a parent or siblings.
     fn validate_root(&self) -> Result<(), StreamError> {
         if !matches!(
-            self.nodes.first().map(|node| &node.kind),
+            self.nodes.get(0).map(|node| &node.kind),
             Some(EventKind::Start(Tag::Document { .. }))
         ) {
             return Err(StreamError::Unbalanced);

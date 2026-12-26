@@ -590,7 +590,7 @@ impl<S: AsRef<str>> Document<S> {
         // Merge, as normalizing does, which keeps the `previous` links that it is given.
         self.relink_subtree(copy);
         self.remove_subtree(copy, &mut Vec::new(), None);
-        let task = is_task_paragraph(&self.nodes, block).then_some(copy);
+        let task = is_task_paragraph(self.nodes.view(), block).then_some(copy);
         self.normalize_subtree(copy, task, Some(lookup.clone()), &mut Trailing::default());
         // A shortcut that nothing binds, which merging has put directly before a link or footnote
         // call, reads back as text, so it becomes text, as normalizing makes it.
@@ -625,6 +625,7 @@ impl<S: AsRef<str>> Document<S> {
         for &id in &old {
             let node = &mut self.nodes[id.index()];
             (node.parent, node.next_sibling, node.previous) = (None, None, None);
+            self.nodes.unlinked(id);
         }
         Ok(old)
     }
@@ -754,6 +755,7 @@ impl<S: AsRef<str>> Document<S> {
                 let node = &mut self.nodes[id.index()];
                 let first = node.first_child.take();
                 (node.parent, node.next_sibling) = (None, None);
+                self.nodes.unlinked(id);
                 let mut last = None;
                 let mut child = first;
                 while let Some(moved) = child {

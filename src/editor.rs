@@ -361,7 +361,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
             empty
         };
         let trees = &mut self.bindings.trees;
-        trees.resize(self.document.nodes().len(), empty);
+        trees.resize(self.document.arena().len(), empty);
         for &child in &old {
             for id in self.document.descendants(child) {
                 trees[id.index()] = empty;
@@ -380,8 +380,9 @@ impl<S: AsRef<str>> Editor<'_, S> {
         if self.stale {
             return;
         }
-        let nodes = self.document.nodes();
-        for node in &nodes[self.bindings.trees.len()..] {
+        let nodes = self.document.arena();
+        for node in nodes.slots_from(self.bindings.trees.len()) {
+            let node = node.expect("an edit adds no freed node");
             let parent = node.parent().expect("an edit adds a node to a parent");
             let tree = self.bindings.trees[parent.index()];
             self.bindings.trees.push(tree);
@@ -530,7 +531,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
         self.mark(result)
     }
 
-    /// [`Document::normalize`], marking the bindings, as it detaches what it removes and makes
+    /// [`Document::normalize`], marking the bindings, as it frees what it removes and makes
     /// each unbound reference text.
     pub fn normalize(&mut self) {
         self.document.normalize();

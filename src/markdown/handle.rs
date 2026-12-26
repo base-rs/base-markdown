@@ -572,10 +572,7 @@ impl State<'_> {
         (at, label, cell): (usize, &str, bool),
         unwrap: bool,
     ) -> Option<(String, bool)> {
-        let image = matches!(
-            document.node(node).unwrap().kind,
-            EventKind::Start(Tag::Image(_))
-        );
+        let image = matches!(document.linked(node).kind, EventKind::Start(Tag::Image(_)));
         let written = String::from(&self.output[at..]);
         if !image && self.parse.footnote {
             if let Some(identifier) = written.strip_prefix('^') {
@@ -708,10 +705,7 @@ impl State<'_> {
         (cell, unwrap): (bool, bool),
         tried: &mut Vec<String>,
     ) -> Option<(String, bool)> {
-        let image = matches!(
-            document.node(node).unwrap().kind,
-            EventKind::Start(Tag::Image(_))
-        );
+        let image = matches!(document.linked(node).kind, EventKind::Start(Tag::Image(_)));
         // An ATX heading is one line, but for the text as it is under `LineWrapping::Unwrap`, as
         // `LineWrapping::Preserve` writes a heading that holds a line ending setext.
         let one_line =
@@ -1086,10 +1080,10 @@ impl State<'_> {
         let position = self.position;
         let mut bullet = self.bullet_current.unwrap_or(self.options.check_bullet()?);
         let prefix_start = self.output.len();
-        let parent = document.node(node).unwrap().parent();
+        let parent = document.linked(node).parent();
         let ordered = parent.is_some_and(|parent| {
             matches!(
-                document.node(parent).unwrap().kind,
+                document.linked(parent).kind,
                 EventKind::Start(Tag::List { start: Some(_), .. })
             )
         });
@@ -1186,8 +1180,7 @@ impl State<'_> {
             IndentOptions::Mixed => {
                 self.records_spread(document, node)
                     || document
-                        .node(node)
-                        .unwrap()
+                        .linked(node)
                         .parent()
                         .is_some_and(|list| self.records_spread(document, list))
             }
@@ -1264,7 +1257,7 @@ impl State<'_> {
         };
         let preferred = self.preferred_padding(document, node, marker);
         let blank = self.item_starts_blank(document, node);
-        match &document.node(first).unwrap().kind {
+        match &document.linked(first).kind {
             EventKind::CodeBlock { .. } => {
                 // A fence starts at the item's content, wherever its padding puts it, so it
                 // takes any, as an HTML block after the item's list may need a wider item, which
@@ -1279,16 +1272,16 @@ impl State<'_> {
         // an item that records no spread: outside lists, and in an item that records spread, the
         // two are joined by a blank line (`default_separator`), after which an item that starts
         // with one interrupts nothing (#490).
-        let list = document.node(node).unwrap().parent();
+        let list = document.linked(node).parent();
         let after_text = list.and_then(|list| flow_children(document, list).next()) == Some(node)
             && position.before.is_some_and(|before| {
                 matches!(
-                    document.node(before).unwrap().kind,
+                    document.linked(before).kind,
                     EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. }
                 )
             })
             && list
-                .and_then(|list| document.node(list).unwrap().parent())
+                .and_then(|list| document.linked(list).parent())
                 .is_some_and(|parent| {
                     super::state::in_list(document, parent)
                         && !self.records_spread(document, parent)
@@ -1308,7 +1301,7 @@ impl State<'_> {
         document: &Document<S>,
         node: NodeId,
     ) -> bool {
-        let item = document.node(node).unwrap().parent();
+        let item = document.linked(node).parent();
         matches!(self.task_item, Some((written, paragraph))
             if Some(written) == item && paragraph == Some(node))
     }
@@ -1325,14 +1318,14 @@ impl State<'_> {
         text: &str,
         after: &str,
     ) -> bool {
-        let paragraph = document.node(node).unwrap().parent();
-        let item = paragraph.and_then(|paragraph| document.node(paragraph).unwrap().parent());
+        let paragraph = document.linked(node).parent();
+        let item = paragraph.and_then(|paragraph| document.linked(paragraph).parent());
         self.parse.task_list_item
             && matches!(self.task_item, Some((written, None)) if Some(written) == item)
             && item.is_some_and(|item| flow_children(document, item).next() == paragraph)
             && paragraph.is_some_and(|paragraph| {
                 matches!(
-                    document.node(paragraph).unwrap().kind,
+                    document.linked(paragraph).kind,
                     EventKind::Start(Tag::Paragraph)
                 )
             })
@@ -1357,9 +1350,9 @@ impl State<'_> {
         if !self.is_task_paragraph(document, node) {
             return None;
         }
-        let item = document.node(node).unwrap().parent().unwrap();
+        let item = document.linked(node).parent().unwrap();
         let checked = matches!(
-            document.node(item).unwrap().kind,
+            document.linked(item).kind,
             EventKind::Start(Tag::Item {
                 checked: Some(true),
                 ..
@@ -1370,7 +1363,7 @@ impl State<'_> {
 
     pub(super) fn item_spread<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {
         matches!(
-            document.node(node).unwrap().kind,
+            document.linked(node).kind,
             EventKind::Start(Tag::Item { spread: true, .. })
         )
     }
@@ -1458,7 +1451,7 @@ fn breaks(marker: char, line: &str) -> bool {
 fn starts_with_rule<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
     flow_children(document, item)
         .next()
-        .is_some_and(|first| matches!(document.node(first).unwrap().kind, EventKind::Rule))
+        .is_some_and(|first| matches!(document.linked(first).kind, EventKind::Rule))
 }
 
 // The paragraph that the checkbox of task item `item` is written before, its first block, and
@@ -1470,17 +1463,14 @@ pub(super) fn item_task<S: AsRef<str>>(
     let EventKind::Start(Tag::Item {
         checked: Some(checked),
         ..
-    }) = document.node(item).expect("task item node exists").kind
+    }) = document.linked(item).kind
     else {
         return None;
     };
     // The checkbox starts the item's first block, which is a paragraph, as the parser reads it.
     let paragraph = flow_children(document, item).next()?;
     if !matches!(
-        document
-            .node(paragraph)
-            .expect("task paragraph node exists")
-            .kind,
+        document.linked(paragraph).kind,
         EventKind::Start(Tag::Paragraph { .. })
     ) {
         return None;

@@ -26,15 +26,15 @@ fn bound<S: AsRef<str>>(resolution: &Resolution<'_, S>, ids: &BTreeSet<NodeId>) 
 }
 
 // Assert that the editor's bindings give, for every node that an ID can name, what a fresh
-// resolution gives, where `ids` holds every such node of the arena, and `unnamed` counts those
-// that normalizing added and detached in one call, which nothing leads to, so no ID names.
+// resolution gives, where `ids` holds every such node of the arena, and `unnamed` counts the
+// slots that none names: the nodes that normalizing freed, those it added among them.
 fn assert_bindings(
     editor: &mut Editor<'_, String>,
     ids: &BTreeSet<NodeId>,
     unnamed: usize,
     context: &str,
 ) {
-    let arena = editor.document().nodes().len();
+    let arena = editor.document().slots().len();
     assert_eq!(ids.len() + unnamed, arena, "{}", context);
     let fresh = bound(&editor.document().resolve(), ids);
     assert_eq!(bound(&editor.resolution(), ids), fresh, "{}", context);
@@ -200,8 +200,9 @@ fn the_session_keeps_its_bindings_those_of_a_fresh_resolution_across_edits() {
                 }
                 _ if random.below(4) == 0 => {
                     editor.normalize();
+                    ids.retain(|&id| editor.document().node(id).is_some());
                     note(&editor, &mut ids, &[]);
-                    unnamed = editor.document().nodes().len() - ids.len();
+                    unnamed = editor.document().slots().len() - ids.len();
                 }
                 _ => {}
             }

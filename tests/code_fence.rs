@@ -8,13 +8,14 @@ use pretty_assertions::assert_eq;
 
 fn code(source: &str, options: &ParseOptions) -> EventKind<'static> {
     let document = Document::parse(source, options).unwrap();
-    document
-        .nodes()
-        .iter()
+    let kind = document
+        .slots()
+        .flatten()
         .find(|node| matches!(node.kind, EventKind::CodeBlock { .. }))
         .expect("code block")
         .kind
-        .clone()
+        .clone();
+    kind
 }
 fn fence(kind: &EventKind<'_>) -> Option<CodeFence> {
     match kind {

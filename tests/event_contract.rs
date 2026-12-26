@@ -523,7 +523,7 @@ fn builder_failures_are_permanent_and_completion_does_not_pull_again() {
         builder.consume(&mut forbidden, 1).unwrap(),
         BuildProgress::Complete
     );
-    assert_eq!(builder.finish("").unwrap().nodes().len(), 1);
+    assert_eq!(builder.finish("").unwrap().slots().len(), 1);
 }
 
 #[test]
@@ -569,7 +569,7 @@ fn builder_links_siblings_across_nested_and_empty_containers() {
                 child = node.next_sibling();
             }
         }
-        assert_eq!(visited, ast.nodes().len());
+        assert_eq!(visited, ast.slots().len());
     }
 }
 

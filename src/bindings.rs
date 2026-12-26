@@ -4,7 +4,7 @@
 //! The bindings of a document's references: which definition each label names, found by a
 //! table of a tree's definitions, built in one pass over it, which the document does not keep.
 use crate::definitions::scratch_reference_key;
-use crate::document::{Node, NodeId};
+use crate::document::{Arena, NodeId, Nodes};
 use crate::stream::{Content, EventKind, Tag, Target, Text};
 use crate::ReferenceKind;
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
@@ -207,7 +207,7 @@ pub(crate) fn holds_blocks(kind: &EventKind<'_>) -> bool {
 }
 
 // The next node in preorder under `root` after `id` and what it holds.
-pub(crate) fn next_after(nodes: &[Node], root: NodeId, id: NodeId) -> Option<NodeId> {
+pub(crate) fn next_after(nodes: Nodes<'_>, root: NodeId, id: NodeId) -> Option<NodeId> {
     let mut at = id;
     loop {
         if at == root {
@@ -227,7 +227,7 @@ pub(crate) fn next_after(nodes: &[Node], root: NodeId, id: NodeId) -> Option<Nod
 // is document order but for a footnote definition, which comes after what it holds, the root's
 // too. The first of a key in this order binds it, as the renderer shows the first footnote
 // definition of an identifier to end, which is one nested in another before the other.
-fn each_definition(nodes: &[Node], root: NodeId, mut visit: impl FnMut(NodeId)) {
+fn each_definition(nodes: Nodes<'_>, root: NodeId, mut visit: impl FnMut(NodeId)) {
     let footnote = |id: NodeId| {
         matches!(
             nodes[id.index()].kind,
@@ -281,7 +281,7 @@ impl Table {
     // The definitions are collected first, so that each map is made once with room for them, as
     // growing one places every key filed again. A label defined more than once has room for each
     // copy, so a map is sized by the definitions rather than the keys, which is linear in them.
-    pub(crate) fn new(source: &str, nodes: &[Node], root: NodeId) -> Self {
+    pub(crate) fn new(source: &str, nodes: Nodes<'_>, root: NodeId) -> Self {
         // Each definition with its label, and whether it is a footnote definition.
         let mut found = Vec::new();
         // How many of each kind, and their labels' length, which their keys usually have.
@@ -346,7 +346,7 @@ fn lookup_key<'v>(label: &'v str, footnote: bool, scratch: &'v mut String) -> &'
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Context<'d> {
     pub(crate) source: &'d str,
-    pub(crate) nodes: &'d [Node],
+    pub(crate) nodes: &'d Arena,
     pub(crate) root: NodeId,
 }
 
@@ -362,7 +362,7 @@ pub(crate) enum Lookup<'r> {
 impl Lookup<'_> {
     // The lookup of the tree or subtree under `root`, built in time linear in it.
     pub(crate) fn new(cx: Context<'_>, root: NodeId) -> Self {
-        Self::Owned(Box::new(Table::new(cx.source, cx.nodes, root)))
+        Self::Owned(Box::new(Table::new(cx.source, cx.nodes.view(), root)))
     }
 
     pub(crate) fn table(&self) -> &Table {
@@ -429,12 +429,12 @@ impl Lookup<'_> {
 
 // The destination and title of definition `id`, which a lookup found.
 pub(crate) fn definition_target(
-    nodes: &[Node],
+    nodes: Nodes<'_>,
     id: NodeId,
 ) -> (&Text<'static>, Option<&Text<'static>>) {
     let EventKind::Definition {
         destination, title, ..
-    } = &nodes[id.index()].kind
+    } = &nodes.at(id.index()).kind
     else {
         unreachable!("a binding is a definition")
     };
@@ -445,7 +445,7 @@ pub(crate) fn definition_target(
 // and for a reference those of its definition, as `definition` finds it.
 pub(crate) fn destination<'d>(
     source: &'d str,
-    nodes: &'d [Node],
+    nodes: &'d Arena,
     kind: &'d EventKind<'static>,
     definition: impl FnOnce(&str) -> Option<NodeId>,
 ) -> Option<(&'d str, Option<&'d str>)> {
@@ -454,7 +454,7 @@ pub(crate) fn destination<'d>(
     };
     let (destination, title) = match target {
         Target::Reference(reference) => {
-            definition_target(nodes, definition(text(&reference.label, source))?)
+            definition_target(nodes.view(), definition(text(&reference.label, source))?)
         }
         target => target
             .destination()

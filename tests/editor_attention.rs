@@ -145,8 +145,8 @@ fn visible<S: AsRef<str>>(resolution: &Resolution<'_, S>, block: NodeId) -> Vec<
 // were.
 fn snapshot<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
     document
-        .nodes()
-        .iter()
+        .slots()
+        .flatten()
         .map(|node| {
             format!(
                 "{:?} {:?} {:?} {:?} {:?}",
@@ -1713,7 +1713,7 @@ fn a_refused_edit_takes_back_the_spellings_of_its_copy() {
         let wire = serde_json::to_value(&document).unwrap();
         assert_eq!(wire["syntax"]["entries"].as_array().unwrap().len(), 2);
         assert!(
-            wire["syntax"]["slots"].as_array().unwrap().len() <= document.nodes().len(),
+            wire["syntax"]["slots"].as_array().unwrap().len() <= document.slots().len(),
             "{}",
             wire["syntax"]
         );

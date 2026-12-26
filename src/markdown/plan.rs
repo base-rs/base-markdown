@@ -202,7 +202,7 @@ impl Plans {
 /// is the same as none, and an HTML block is indented less than the width. The flow siblings
 /// after `node` depend on the width that it leaves, not on this one.
 fn widths<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> usize {
-    match document.node(node).unwrap().kind {
+    match document.linked(node).kind {
         EventKind::Start(Tag::Item { .. } | Tag::List { .. } | Tag::BlockQuote) => 3,
         EventKind::Html { block: true, .. } => ITEM_WIDTH_LIMIT + 1,
         _ => 0,
@@ -235,17 +235,17 @@ fn key<S: AsRef<str>>(document: &Document<S>, node: NodeId, position: Position) 
 }
 
 fn next_flow<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> Option<NodeId> {
-    core::iter::successors(document.node(node).unwrap().next_sibling(), |&id| {
-        document.node(id).unwrap().next_sibling()
+    core::iter::successors(document.linked(node).next_sibling(), |&id| {
+        document.linked(id).next_sibling()
     })
-    .find(|&id| !matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
+    .find(|&id| !matches!(document.linked(id).kind, EventKind::Separator { .. }))
 }
 
 /// Whether `node` is or ends in an item that a line indented as wide as it is would continue, so
 /// that the position after it has a `Position::prev`.
 fn leaves_width<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> bool {
     matches!(
-        document.node(node).unwrap().kind,
+        document.linked(node).kind,
         EventKind::Start(Tag::Item { .. } | Tag::List { .. })
     )
 }
@@ -296,7 +296,7 @@ fn html_table<S: AsRef<str>>(
     };
     for block in document.descendants(root) {
         if !matches!(
-            document.node(block).unwrap().kind,
+            document.linked(block).kind,
             EventKind::Html { block: true, .. }
         ) {
             continue;
@@ -307,7 +307,7 @@ fn html_table<S: AsRef<str>>(
         while mark(at) && at != root {
             at = document
                 .previous_sibling(at)
-                .unwrap_or_else(|| document.node(at).unwrap().parent().unwrap());
+                .unwrap_or_else(|| document.linked(at).parent().unwrap());
         }
     }
     after
@@ -344,13 +344,12 @@ impl State<'_> {
         // list (#473).
         holds(node)
             || matches!(
-                document.node(node).unwrap().kind,
+                document.linked(node).kind,
                 EventKind::Start(Tag::Item { .. })
             ) && document
-                .node(node)
-                .unwrap()
+                .linked(node)
                 .parent()
-                .and_then(|list| document.node(list).unwrap().next_sibling())
+                .and_then(|list| document.linked(list).next_sibling())
                 .is_some_and(holds)
     }
 
@@ -435,7 +434,7 @@ impl State<'_> {
             ..position
         };
         // An item that needs no spaces before its marker is written the same after any width.
-        let (none, free) = match document.node(node).unwrap().kind {
+        let (none, free) = match document.linked(node).kind {
             EventKind::Start(Tag::Item { .. }) => {
                 let marker = marker_width(item_number(document, node));
                 let plan = self.item_choice(document, node, alone, marker, depth);
@@ -471,7 +470,7 @@ impl State<'_> {
         if !self.holds_html(document, node) {
             return true;
         }
-        match document.node(node).unwrap().kind {
+        match document.linked(node).kind {
             EventKind::Start(Tag::Item { .. }) => {
                 let marker = marker_width(item_number(document, node));
                 self.item_choice(document, node, position, marker, depth)
@@ -564,7 +563,7 @@ impl State<'_> {
         // The last item's width reaches the blocks after its list.
         let after = match next_flow(document, node) {
             Some(_) => node,
-            None => document.node(node).unwrap().parent().unwrap_or(node),
+            None => document.linked(node).parent().unwrap_or(node),
         };
         self.after_writable(document, after, position, Some(plan.width(marker)), depth)
     }
@@ -627,7 +626,7 @@ impl State<'_> {
             .unwrap_or_else(|| {
                 flow_children(document, node).next().is_some_and(|first| {
                     matches!(
-                        document.node(first).unwrap().kind,
+                        document.linked(first).kind,
                         EventKind::Html { block: true, .. }
                     )
                 })
@@ -643,7 +642,7 @@ impl State<'_> {
         left: NodeId,
         right: NodeId,
     ) -> bool {
-        let parent = document.node(left).unwrap().parent().unwrap();
+        let parent = document.linked(left).parent().unwrap();
         let spread = self.records_spread(document, parent);
         writes_blank_line(self.default_separator(document, left, right, parent, spread))
     }

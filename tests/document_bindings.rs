@@ -333,7 +333,7 @@ fn events_resolve_and_documents_store_names() {
         })
         .unwrap();
     assert_eq!(resolved.destination.resolve(source).unwrap(), "/u");
-    for node in document.nodes() {
+    for node in document.slots().flatten() {
         assert!(!matches!(
             node.kind,
             EventKind::Start(Tag::Link(Target::Resolved(_)) | Tag::Image(Target::Resolved(_)))
@@ -1177,10 +1177,8 @@ fn normalizing_detached_references() {
     document.detach(definition(&document, "a")).unwrap();
     assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(matches!(
-        document.node(link).unwrap().kind,
-        EventKind::Text(_)
-    ));
+    // Its text is joined into the text before it, so its ID is freed, with its spelling.
+    assert!(document.node(link).is_none());
     assert_eq!(document.syntax(link), None);
 }
 
@@ -1266,7 +1264,7 @@ fn lookups_follow_every_edit() {
         };
         let mut document = parse(source);
         check(&document);
-        // Every node met, attached or detached.
+        // Every node met, attached or detached, but for those that normalizing freed.
         let mut known: Vec<NodeId> = Vec::new();
         for _ in 0..64 {
             for id in document.descendants(document.root()) {
@@ -1341,6 +1339,8 @@ fn lookups_follow_every_edit() {
                 }
                 _ => {
                     document.normalize();
+                    // What normalizing took out of the tree is freed.
+                    known.retain(|&id| document.node(id).is_some());
                     // Normalizing leaves no reference or footnote call unbound in the attached
                     // document, and leaves detached trees as they are.
                     let bindings = document.resolve();
@@ -1459,7 +1459,8 @@ fn edits_after_normalizing_unbind() {
         .unwrap();
     assert!(!unchanged_by_normalize(&document));
     document.normalize();
-    assert!(is_text(&document, link));
+    // Its text is joined into the text before it, which frees it.
+    assert!(document.node(link).is_none());
     assert!(unchanged_by_normalize(&document));
     // A definition moved into a detached tree.
     let mut document = parse("> q\n\n[x][y]\n\n[y]: /u\n");
@@ -1567,7 +1568,7 @@ fn state(document: &Document) -> (String, String, String, usize) {
             );
             error.to_string()
         }),
-        document.nodes().len(),
+        document.slots().len(),
     )
 }
 
@@ -1843,7 +1844,7 @@ fn lookups_match_a_walk(document: &Document, context: &str) {
     let bindings = document.resolve();
     let mut labels = Vec::new();
     let mut identifiers = Vec::new();
-    for node in document.nodes() {
+    for node in document.slots().flatten() {
         match &node.kind {
             EventKind::Definition { label, .. } => {
                 labels.push(label.resolve(document.source()).unwrap().to_owned());
