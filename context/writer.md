@@ -40,3 +40,4 @@ The **canonical write** is implemented: `normalize`, then `to_markdown`, as `nor
 - `design/writer-budget.md`, `design/linear-time.md` and `design/performance.md`: how fast writing and rendering are.
 - `context/normalize-serialize.md`: the round trip (3.3), output (5) and costs (7).
 - `context/markdown-architecture.md`: the writer's techniques.
+- `context/roundtrip-fuzz.md`: the round-trip fuzz, and the writer gate, `cargo bake test:writer-gate --base REV`, which shows what a change does to the writer's output, input by input, for its pull request.

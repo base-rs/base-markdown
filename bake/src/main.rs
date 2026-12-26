@@ -8,6 +8,7 @@ fn main() -> std::process::ExitCode {
 #[path = "bake_generated_tasks/mod.rs"]
 mod bake_generated_tasks;
 mod workloads;
+mod writer_gate;
 
 /// Run the timing tests, which assert how time grows with input (`design/linear-time.md`): the
 /// tests whose names hold `linear`, under `--cfg linear_time`, which `cargo test` otherwise

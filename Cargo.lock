@@ -238,6 +238,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "base-markdown-writer-gate"
+version = "0.0.0"
+dependencies = [
+ "base-markdown 0.8.0",
+ "regex",
+ "serde_json",
+]
+
+[[package]]
 name = "base-project"
 version = "0.1.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
