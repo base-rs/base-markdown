@@ -31,6 +31,9 @@ const EXCERPT_AFTER: usize = 80;
 /// The longest source that `changed.jsonl` holds; a longer one is found by its ID in `corpus/`.
 const SOURCE_LIMIT: usize = 1_000;
 
+/// The driver's source, relative to a tree.
+const DRIVER: &str = "writer-gate/src/main.rs";
+
 /// The file that marks a directory as the task's output, which it may then clear.
 const MARKER: &str = ".writer-gate";
 
@@ -47,7 +50,9 @@ const WHOLE: [&str; 3] = ["panicked", "crashed", "timeout"];
 /// which they differ; `changed-full.jsonl`, the whole writes of the first `--full` changed
 /// inputs of each verdict; and `read-otherwise.txt`, the inputs whose writes are the same but
 /// read back otherwise. It fails where the working tree panics, crashes or times out on an input
-/// that the base does not, after writing the reports.
+/// that the base does not, after writing the reports. With `--base-driver true`, the base's side is
+/// built from the base's own driver rather than the working tree's, for a change to the public API
+/// that the driver uses.
 #[bake::task(name = "test:writer-gate")]
 #[allow(clippy::too_many_arguments)]
 fn writer_gate(
@@ -76,6 +81,12 @@ fn writer_gate(
     #[bake(help = "Seconds the driver may take over one input; defaults to 120.")] timeout: Option<
         u64,
     >,
+    #[bake(
+        named,
+        default = false,
+        help = "Build the base's side from the base's own driver, for a change to the public API that the driver uses."
+    )]
+    base_driver: bool,
 ) -> bake::Result<String> {
     let root = context.root().to_path_buf();
     let target =
@@ -108,9 +119,22 @@ fn writer_gate(
     if !base_tree.join(".complete").exists() {
         archive(&root, &sha, &base_tree)?;
     }
-    eprintln!("writer-gate: building the driver at {sha} and at the working tree");
-    let base_driver = build(context, &root, &base_tree, &out, "base")?;
-    let head_driver = build(context, &root, &root, &out, "head")?;
+    // The base's side is built from the working tree's driver, so that both make the same
+    // writes, or, where the change is to the public API the driver uses, from the base's own.
+    let base_source = if base_driver { &base_tree } else { &root };
+    if !base_source.join(DRIVER).exists() {
+        return Err(bake::Error::new(format!(
+            "the base {sha} has no driver, {DRIVER}; compare against a later base"
+        )));
+    }
+    let drivers = if base_driver {
+        "each side's own driver"
+    } else {
+        "the working tree's driver"
+    };
+    eprintln!("writer-gate: building {drivers} at {sha} and at the working tree");
+    let base_driver = build(context, &root, base_source, &base_tree, &out, "base")?;
+    let head_driver = build(context, &root, &root, &root, &out, "head")?;
 
     let (chunks_directory, corpus_name) = match corpus {
         Some(corpus) => (root.join(&corpus), corpus.display().to_string()),
@@ -154,17 +178,14 @@ fn writer_gate(
         )));
     }
 
-    let labels = Command::new(&head_driver).arg("labels").output()?;
-    if !labels.status.success() {
-        return Err(bake::Error::new(format!(
-            "the driver's labels failed: {}",
-            labels.status
-        )));
+    // Each side's lines are read by the working tree's labels, so drivers that label their writes
+    // otherwise cannot be compared.
+    let labels = labels(&head_driver, "head")?;
+    if labels != self::labels(&base_driver, "base")? {
+        return Err(bake::Error::new(
+            "the base's driver labels its writes otherwise than the working tree's, so they cannot be compared; keep the labels where the driver changes",
+        ));
     }
-    let labels: Vec<String> = String::from_utf8_lossy(&labels.stdout)
-        .lines()
-        .map(str::to_owned)
-        .collect();
     let jobs = jobs
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
         .max(1);
@@ -247,7 +268,7 @@ fn writer_gate(
     } else {
         head
     };
-    let summary = comparison.summary(&sha, &head_name, &corpus_name);
+    let summary = comparison.summary(&sha, &head_name, &corpus_name, drivers);
     std::fs::write(out.join("summary.md"), &summary)?;
     eprintln!("{summary}");
     let message = format!(
@@ -264,6 +285,21 @@ fn writer_gate(
         )));
     }
     Ok(message)
+}
+
+/// The labels of `driver`'s writes, one for each cell of its lines, at `side`.
+fn labels(driver: &Path, side: &str) -> bake::Result<Vec<String>> {
+    let labels = Command::new(driver).arg("labels").output()?;
+    if !labels.status.success() {
+        return Err(bake::Error::new(format!(
+            "the {side} driver's labels failed: {}",
+            labels.status
+        )));
+    }
+    Ok(String::from_utf8_lossy(&labels.stdout)
+        .lines()
+        .map(str::to_owned)
+        .collect())
 }
 
 /// The name of a chunk, its file name without `.nul`.
@@ -349,13 +385,14 @@ fn archive(root: &Path, sha: &str, directory: &Path) -> bake::Result<()> {
     Ok(())
 }
 
-/// Build the driver of the working tree, `writer-gate/src/main.rs`, against the library at
-/// `tree`, as a package of its own in `out/driver-SIDE`, with the lockfile of the working tree,
-/// so that both sides build the same dependencies, and debug assertions on, so that the library
+/// Build the driver at `source`, its `writer-gate/src/main.rs`, against the library at `tree`, as
+/// a package of its own in `out/driver-SIDE`, with the lockfile of the working tree at `root`, so
+/// that both sides build the same dependencies, and debug assertions on, so that the library
 /// checks its own values as the tests do. Returns the executable.
 fn build(
     context: &mut bake::Context,
     root: &Path,
+    source: &Path,
     tree: &Path,
     out: &Path,
     side: &str,
@@ -368,7 +405,7 @@ fn build(
          [dependencies]\nbase-markdown = {{ path = {tree:?} }}\nregex = \"1\"\nserde_json = \"1\"\n\n\
          [lints.rust]\nunexpected_cfgs = {{ level = \"warn\", check-cfg = [\"cfg(linear_time)\"] }}\n\n\
          [profile.release]\ndebug-assertions = true\noverflow-checks = true\n\n[workspace]\n",
-        main = root.join("writer-gate/src/main.rs").display().to_string(),
+        main = source.join(DRIVER).display().to_string(),
         tree = tree.display().to_string(),
     );
     std::fs::write(package.join("Cargo.toml"), manifest)?;
@@ -384,7 +421,8 @@ fn build(
         .status()?;
     if !status.success() {
         return Err(bake::Error::new(format!(
-            "building the driver against {} failed: {status}; the driver uses only public API, which the base may not have",
+            "building the driver at {} against {} failed: {status}; the driver uses only public API, which the base may not have",
+            source.display(),
             tree.display()
         )));
     }
@@ -754,7 +792,7 @@ impl Comparison {
         compact_parts(&tuples, &universe, 0, "")
     }
 
-    fn summary(&self, base: &str, head: &str, corpus: &str) -> String {
+    fn summary(&self, base: &str, head: &str, corpus: &str, drivers: &str) -> String {
         let mut summary = String::new();
         let mut line =
             |text: String| writeln!(summary, "{text}").expect("writing to a String cannot fail");
@@ -770,6 +808,7 @@ impl Comparison {
             }
         };
         line(format!("## Writer gate: {base} against {head}\n"));
+        line(format!("Written by {drivers}.\n"));
         line(format!(
             "{} inputs from `{corpus}`, each written {} ways (preset/tree/options), {} writes: {} inputs changed, in {} writes.\n",
             self.inputs,
