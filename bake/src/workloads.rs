@@ -243,7 +243,7 @@ fn download(url: &str, path: &Path) -> bake::Result<()> {
         // the body was cut off, which the status alone reports.
         let code = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         let failure = match code.as_bytes().first() {
-            Some(b'3' | b'4' | b'5') => format!("HTTP {code}, curl's {}", output.status),
+            Some(b'3'..=b'5') => format!("HTTP {code}, curl's {}", output.status),
             _ => format!("curl's {}", output.status),
         };
         // A 3xx is the last response after a redirect too, so it is final only where curl says
