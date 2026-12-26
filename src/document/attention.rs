@@ -296,10 +296,9 @@ impl<S: AsRef<str>> Document<S> {
     // no spelling cut in two.
     fn autolink_form(&self, id: NodeId) -> bool {
         let node = &self.nodes[id.index()];
-        let form = match self.syntax.get(&id) {
-            Some(stored) => stored.clone(),
-            None => crate::node_syntax::infer(self.source.as_ref(), node.span.clone(), &node.kind),
-        };
+        let form = self.syntax.get(id).or_infer(|| {
+            crate::node_syntax::infer(self.source.as_ref(), node.span.clone(), &node.kind)
+        });
         matches!(
             form,
             Some(NodeSyntax::Link {
@@ -336,9 +335,8 @@ impl<S: AsRef<str>> Document<S> {
                     None => self.nodes[parent.index()].first_child = Some(new),
                 }
                 last = Some(new);
-                if let Some(syntax) = self.syntax.get(&id).cloned() {
-                    self.syntax.insert(new, syntax);
-                }
+                let spelling = self.syntax.get(id).clone();
+                self.syntax.set(new, spelling);
                 work.push((id, new));
             }
         }
@@ -580,7 +578,7 @@ impl<S: AsRef<str>> Document<S> {
                 Ok(kept) => kept,
                 Err(refusal) => {
                     self.nodes.truncate(base);
-                    self.syntax.split_off(&NodeId::new(base));
+                    self.syntax.truncate(base);
                     return Err(refusal);
                 }
             };
@@ -616,7 +614,7 @@ impl<S: AsRef<str>> Document<S> {
         if let Err(message) = crate::markdown::check_in_place(self, block, options, lookup) {
             self.nodes[block.index()].first_child = old;
             self.nodes.truncate(base);
-            self.syntax.split_off(&NodeId::new(base));
+            self.syntax.truncate(base);
             return Err(Refusal {
                 message,
                 node: None,

@@ -12,6 +12,19 @@ use base_markdown::{
 };
 use serde_json::{json, Value};
 
+// The serialized spellings of a document whose only explicit spelling is `syntax`, of the node
+// at arena index `index`, or nothing where `syntax` is null.
+fn spelled(index: usize, syntax: Value) -> Value {
+    let mut slots = vec![json!(0); index];
+    slots.push(json!(1));
+    let entry = if syntax.is_null() {
+        json!("Nothing")
+    } else {
+        json!({ "Explicit": syntax })
+    };
+    json!({"slots": slots, "entries": [entry]})
+}
+
 fn html(document: &Document<String>) -> String {
     let mut output = String::new();
     document
@@ -327,10 +340,10 @@ fn invalid_serialized_arena_links_ranges_and_metadata_are_rejected() {
     duplicate["nodes"][text]["next_sibling"] = json!(text + 1);
     cases.push(duplicate);
     let mut missing_syntax = base.clone();
-    missing_syntax["syntax"] = json!({"999":null});
+    missing_syntax["syntax"] = spelled(998, Value::Null);
     cases.push(missing_syntax);
     let mut wrong_syntax = base.clone();
-    wrong_syntax["syntax"] = json!({"1":{"Code":{"info":{"Value":"x"}}}});
+    wrong_syntax["syntax"] = spelled(0, json!({"Code":{"info":{"Value":"x"}}}));
     cases.push(wrong_syntax);
     let mut bad_zero = base.clone();
     bad_zero["nodes"][0]["first_child"] = json!(0);
@@ -710,7 +723,7 @@ fn serialized_code_info_strings_that_cannot_be_written_are_rejected() {
         (json!({"Link":{"form":"explicit"}}), "invalid source range"),
     ] {
         let mut wire = base.clone();
-        wire["syntax"] = json!({ (code + 1).to_string(): syntax });
+        wire["syntax"] = spelled(code, syntax);
         let result = serde_json::from_value::<Document>(wire);
         assert!(
             result
@@ -842,9 +855,85 @@ fn an_items_spread_is_serialized_and_item_syntax_does_not_load() {
     older.normalize();
     assert_eq!(base_markdown::to_markdown(&older).unwrap(), "- a\n  - b\n");
     assert!(html(&parsed).contains("<p>a</p>") && !html(&older).contains("<p>"));
-    let key = (at.unwrap() + 1).to_string();
     for syntax in [json!({ "ListItem": { "spread": true } }), Value::Null] {
-        value["syntax"] = json!({ key.clone(): syntax });
+        value["syntax"] = spelled(at.unwrap(), syntax);
         assert!(serde_json::from_value::<Document<String>>(value.clone()).is_err());
+    }
+}
+
+/// Explicit spellings are written as a table: a slot for each node up to the last one spelled,
+/// 0 where it has no entry, and its source spells it, and otherwise one more than the index of
+/// its entry, which says how it is spelled. Each entry is one slot's.
+#[test]
+fn explicit_spellings_are_a_table_of_slots_and_entries() {
+    let source = "<https://a>\n\n```\nx\n```\n";
+    let mut document = Document::parse(source.to_owned(), &Options::gfm().parse).unwrap();
+    let find = |document: &Document<String>, wanted: fn(&EventKind<'_>) -> bool| {
+        document
+            .descendants(document.root())
+            .find(|&id| wanted(&document.node(id).unwrap().kind))
+            .unwrap()
+    };
+    let link = find(&document, |kind| {
+        matches!(kind, EventKind::Start(Tag::Link { .. }))
+    });
+    let code = find(&document, |kind| {
+        matches!(kind, EventKind::CodeBlock { .. })
+    });
+    // A node's arena index, one less than its serialized ID.
+    let index = |id| serde_json::to_value(id).unwrap().as_u64().unwrap() as usize - 1;
+    let (link_at, code_at) = (index(link), index(code));
+    let explicit = Some(NodeSyntax::Link {
+        form: LinkForm::Explicit,
+    });
+    // A node keeps its entry, which spelling it again writes in place.
+    for _ in 0..3 {
+        document.set_syntax(link, explicit.clone()).unwrap();
+        document.set_syntax(code, None).unwrap();
+        document.set_syntax(code, explicit.clone()).unwrap_err();
+        document.set_syntax(link, None).unwrap();
+    }
+    document.set_syntax(link, explicit.clone()).unwrap();
+    let value = serde_json::to_value(&document).unwrap();
+    let mut slots = vec![json!(0); code_at + 1];
+    slots[link_at] = json!(1);
+    slots[code_at] = json!(2);
+    assert_eq!(
+        value["syntax"],
+        json!({
+            "slots": slots,
+            "entries": [{"Explicit": {"Link": {"form": "explicit"}}}, "Nothing"],
+        })
+    );
+    let restored: Document = serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(restored.syntax(link), explicit);
+    assert_eq!(restored.syntax(code), None);
+    assert_eq!(serde_json::to_value(&restored).unwrap(), value);
+    // A document serialized with no explicit spelling in the earlier form, an empty map, reads
+    // as one with none, and the earlier form of a spelling, a map from node IDs, is refused.
+    let mut older = value.clone();
+    older["syntax"] = json!({});
+    let older: Document = serde_json::from_value(older).unwrap();
+    assert_eq!(older.syntax(code), None);
+    let mut cases = Vec::new();
+    for syntax in [
+        json!({ (code_at + 1).to_string(): null }),
+        // A slot that holds no entry.
+        json!({"slots": [0, 2], "entries": ["Nothing"]}),
+        // Two slots that hold one entry.
+        json!({"slots": [0, 0, 1, 1], "entries": ["Nothing"]}),
+        // An entry that no slot holds.
+        json!({"slots": [], "entries": ["Nothing"]}),
+    ] {
+        let mut wire = value.clone();
+        wire["syntax"] = syntax;
+        cases.push(wire);
+    }
+    for wire in cases {
+        assert!(
+            serde_json::from_value::<Document>(wire.clone()).is_err(),
+            "{}",
+            wire
+        );
     }
 }
