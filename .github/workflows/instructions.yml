@@ -42,18 +42,21 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           cache-shared-key: instructions-cargo-bake-v1
-      # Up to three attempts of about five minutes at most, fifteen seconds apart, so that a flaky
-      # mirror is tried again and a real failure fails in minutes. Each `timeout` runs `apt-get`
+      # Up to three attempts, fifteen seconds apart, each of at most two minutes for the update and
+      # three for the install, and ten seconds more for each to stop, so that a flaky mirror is
+      # tried again and a real failure fails within 17 minutes. Each `timeout` runs `apt-get`
       # itself, not a shell around it, so that it signals `apt-get` and its children, and kills
-      # them 30 s after if `apt-get` has not stopped.
+      # them 10 s after if `apt-get` has not stopped.
       - name: Install callgrind
         run: |
           for attempt in 1 2 3; do
-            if sudo timeout --kill-after=30s 2m apt-get update &&
-              sudo timeout --kill-after=30s 3m apt-get install --yes valgrind; then
+            if sudo timeout --kill-after=10s 2m apt-get update &&
+              sudo timeout --kill-after=10s 3m apt-get install --yes valgrind; then
               exit 0
+            else
+              status=$?
             fi
-            echo "::warning::installing valgrind failed, attempt $attempt of 3"
+            echo "::warning::installing valgrind failed with exit status $status (124 or 137 where it timed out), attempt $attempt of 3"
             if [ "$attempt" -lt 3 ]; then sleep 15; fi
           done
           echo "::error::installing valgrind failed 3 times"
