@@ -83,25 +83,21 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           cache-shared-key: instructions-cargo-bake-v1
-      # Up to three attempts, fifteen seconds apart, each of at most two minutes for the update and
-      # three for the install, and ten seconds more for each to stop, so that a flaky mirror is
-      # tried again and a real failure fails within 17 minutes. Each `timeout` runs `apt-get`
-      # itself, not a shell around it, so that it signals `apt-get` and its children, and kills
-      # them 10 s after if `apt-get` has not stopped.
+      # APT's own retries and timeout (APT 3.2): it tries each file again on a timeout, a lost or
+      # refused connection, a failed lookup, or a 408, 429, 500, 502, 503 or 504, up to seven
+      # times, 1, 2, 4, 8, 16, 30 and 30 s apart, so that it rides out an outage of a minute and a
+      # half, and gives up on a connection that sends nothing for 30 s, while connecting or
+      # mid-file, over https too. The step's timeout bounds what they do not, such as a mirror that
+      # sends a byte at a time, so that a real failure fails within 10 minutes.
       - name: Install callgrind
+        timeout-minutes: 10
         run: |
-          for attempt in 1 2 3; do
-            if sudo timeout --kill-after=10s 2m apt-get update &&
-              sudo timeout --kill-after=10s 3m apt-get install --yes valgrind; then
-              exit 0
-            else
-              status=$?
-            fi
-            echo "::warning::installing valgrind failed with exit status $status (124 or 137 where it timed out), attempt $attempt of 3"
-            if [ "$attempt" -lt 3 ]; then sleep 15; fi
-          done
-          echo "::error::installing valgrind failed 3 times"
-          exit 1
+          sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null <<'EOF'
+          Acquire::Retries "7";
+          Acquire::http::Timeout "30";
+          EOF
+          sudo apt-get update
+          sudo apt-get install --yes valgrind
       - name: Install Bake launcher
         run: cargo install cargo-bake --locked
       # The workloads' real documents, downloaded with curl at their pinned revisions and checked
