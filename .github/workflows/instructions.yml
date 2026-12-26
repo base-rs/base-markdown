@@ -39,7 +39,7 @@ jobs:
   # downloads, without counting anything. Its caches are saved only where its key is new, and
   # only from a run that succeeded, since a cache saved under a key is never replaced.
   warm:
-    if: github.event_name == 'push' || github.event_name == 'pull_request'
+    if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
