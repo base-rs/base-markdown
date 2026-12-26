@@ -121,20 +121,43 @@ fn writer_gate(
     }
     // The base's side is built from the working tree's driver, so that both make the same
     // writes, or, where the change is to the public API the driver uses, from the base's own.
-    let base_source = if base_driver { &base_tree } else { &root };
-    if !base_source.join(DRIVER).exists() {
-        return Err(bake::Error::new(format!(
-            "the base {sha} has no driver, {DRIVER}; compare against a later base"
-        )));
-    }
-    let drivers = if base_driver {
-        "each side's own driver"
+    let (base_source, drivers, hint) = if base_driver {
+        if !base_tree.join(DRIVER).exists() {
+            return Err(bake::Error::new(format!(
+                "the base {sha} has no driver, {DRIVER}; compare against a later base"
+            )));
+        }
+        (
+            &base_tree,
+            "each side's own driver",
+            "the base's driver may need a dependency that the working tree's manifest lacks",
+        )
     } else {
-        "the working tree's driver"
+        (
+            &root,
+            "the working tree's driver",
+            "the driver uses only public API, which the base may not have; for a change to that API, give --base-driver true",
+        )
     };
     eprintln!("writer-gate: building {drivers} at {sha} and at the working tree");
-    let base_driver = build(context, &root, base_source, &base_tree, &out, "base")?;
-    let head_driver = build(context, &root, &root, &root, &out, "head")?;
+    let base_driver = build(context, &root, base_source, &base_tree, &out, "base", hint)?;
+    let head_driver = build(
+        context,
+        &root,
+        &root,
+        &root,
+        &out,
+        "head",
+        "the working tree's driver must build against its own library",
+    )?;
+    // Each side's lines are read by the working tree's labels, so drivers that label their writes
+    // otherwise cannot be compared.
+    let labels = driver_labels(&head_driver, "head")?;
+    if labels != driver_labels(&base_driver, "base")? {
+        return Err(bake::Error::new(
+            "the base's driver labels its writes otherwise than the working tree's, so they cannot be compared; keep the labels where the driver changes",
+        ));
+    }
 
     let (chunks_directory, corpus_name) = match corpus {
         Some(corpus) => (root.join(&corpus), corpus.display().to_string()),
@@ -178,14 +201,6 @@ fn writer_gate(
         )));
     }
 
-    // Each side's lines are read by the working tree's labels, so drivers that label their writes
-    // otherwise cannot be compared.
-    let labels = labels(&head_driver, "head")?;
-    if labels != self::labels(&base_driver, "base")? {
-        return Err(bake::Error::new(
-            "the base's driver labels its writes otherwise than the working tree's, so they cannot be compared; keep the labels where the driver changes",
-        ));
-    }
     let jobs = jobs
         .unwrap_or_else(|| std::thread::available_parallelism().map_or(1, usize::from))
         .max(1);
@@ -288,7 +303,7 @@ fn writer_gate(
 }
 
 /// The labels of `driver`'s writes, one for each cell of its lines, at `side`.
-fn labels(driver: &Path, side: &str) -> bake::Result<Vec<String>> {
+fn driver_labels(driver: &Path, side: &str) -> bake::Result<Vec<String>> {
     let labels = Command::new(driver).arg("labels").output()?;
     if !labels.status.success() {
         return Err(bake::Error::new(format!(
@@ -388,7 +403,7 @@ fn archive(root: &Path, sha: &str, directory: &Path) -> bake::Result<()> {
 /// Build the driver at `source`, its `writer-gate/src/main.rs`, against the library at `tree`, as
 /// a package of its own in `out/driver-SIDE`, with the lockfile of the working tree at `root`, so
 /// that both sides build the same dependencies, and debug assertions on, so that the library
-/// checks its own values as the tests do. Returns the executable.
+/// checks its own values as the tests do. Returns the executable, or an error that ends in `hint`.
 fn build(
     context: &mut bake::Context,
     root: &Path,
@@ -396,6 +411,7 @@ fn build(
     tree: &Path,
     out: &Path,
     side: &str,
+    hint: &str,
 ) -> bake::Result<PathBuf> {
     let package = out.join(format!("driver-{side}"));
     std::fs::create_dir_all(&package)?;
@@ -421,7 +437,7 @@ fn build(
         .status()?;
     if !status.success() {
         return Err(bake::Error::new(format!(
-            "building the driver at {} against {} failed: {status}; the driver uses only public API, which the base may not have",
+            "building the driver at {} against {} failed: {status}; {hint}",
             source.display(),
             tree.display()
         )));

@@ -2,8 +2,10 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! The driver of the writer gate, `cargo bake test:writer-gate` (`context/roundtrip-fuzz.md`),
-//! which builds it twice, against the working tree and against the base revision, from this same
-//! source, so that what differs between the two is the library alone.
+//! which builds it twice, against the working tree and against the base revision, by default from
+//! this same source, so that what differs between the two is the library alone. Where a change to
+//! the public API changes this driver, `--base-driver true` builds the base's side from the base's
+//! own, which must give the same labels and make the same edits through the API it has.
 //!
 //! ```sh
 //! writer-gate corpus FILES OUT SIZE   # write the corpus into OUT as NUL-separated chunks
