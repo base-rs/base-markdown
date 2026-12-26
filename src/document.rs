@@ -4386,15 +4386,17 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
             source: String,
             nodes: Vec<Node>,
             #[serde(default)]
-            syntax: spellings::Spellings,
+            syntax: spellings::Wire,
             #[serde(default)]
             options: crate::ParseOptions,
         }
         let stored = Stored::deserialize(deserializer)?;
+        let syntax = spellings::Spellings::from_wire(stored.syntax, stored.nodes.len())
+            .map_err(serde::de::Error::custom)?;
         let mut document = Self {
             source: stored.source,
             nodes: stored.nodes,
-            syntax: stored.syntax,
+            syntax,
             options: stored.options,
         };
         document
