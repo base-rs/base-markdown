@@ -10,7 +10,7 @@ name: Instructions
 # description, title or base, so that such an edit runs nothing else. In the merge queue, it
 # gates each queued commit against the one before it, which holds the pull requests queued
 # ahead, so that changes that each pass alone are counted together, and reads the reason from
-# the queued pull request's description.
+# the queued pull request's description. On a push to `main`, it only warms the caches.
 
 on:
   pull_request:
@@ -18,6 +18,8 @@ on:
     types: [opened, synchronize, reopened, edited]
   merge_group:
     types: [checks_requested]
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -26,11 +28,47 @@ permissions:
 # A push or an edit makes the run before it stale. Every run counts, none is skipped, so the
 # newest run on a commit is always one that counted it.
 concurrency:
-  group: instructions-${{ github.event.pull_request.number || github.event.merge_group.head_ref }}
+  group: instructions-${{ github.event.pull_request.number || github.event.merge_group.head_ref || github.ref }}
   cancel-in-progress: true
 
 jobs:
+  # A pull request or a queued commit restores only caches saved on `main`, or on its own ref,
+  # and the gate never runs on `main`, so this job saves them there: the same steps as the
+  # gate's up to its run, so that each cache has the same key, and then what the gate builds and
+  # downloads, without counting anything. Its caches are saved only where its key is new.
+  warm:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions-rust-lang/setup-rust-toolchain@v2
+        with:
+          cache-shared-key: instructions-cargo-bake-v1
+      - name: Install Bake launcher
+        run: cargo install cargo-bake --locked
+      - uses: actions/cache@v6
+        with:
+          path: benches/comparison/data/real-documents
+          key: real-documents-${{ hashFiles('benches/comparison/real-documents.json') }}
+      # The Bake tasks' build, and the workloads, with the real documents downloaded.
+      - name: Write the workloads
+        run: cargo bake --locked bench:workloads --output "$RUNNER_TEMP/workloads"
+      # The driver's dependencies, in each of the target directories that the gate builds it in
+      # (base-benchmark's `instructions`).
+      - name: Build the driver
+        run: |
+          for target in base head; do
+            CARGO_TARGET_DIR=target/base-benchmark/instructions/target-$target \
+              cargo build --release --locked --package base-markdown --example instructions
+          done
+
   instructions:
+    if: github.event_name != 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
