@@ -8,18 +8,14 @@ use crate::{
     stream::{Tag, TagKind},
     NodeSyntax, Resolution,
 };
-use alloc::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-    string::String,
-    vec::Vec,
-};
+use alloc::{borrow::Cow, collections::BTreeSet, string::String, vec::Vec};
 use core::{num::NonZeroUsize, ops::Range};
 
 mod attention;
 #[cfg(test)]
 mod edit_tests;
 mod insert;
+mod spellings;
 pub use insert::{InsertOptions, Inserted};
 
 /// A stable index into a document's contiguous node arena.
@@ -293,7 +289,7 @@ impl AstBuilder {
         let mut document = Document {
             source,
             nodes: self.nodes,
-            syntax: BTreeMap::new(),
+            syntax: spellings::Spellings::default(),
             options: self.options,
         };
         if check {
@@ -335,7 +331,7 @@ impl AstBuilder {
 pub struct Document<S = String> {
     source: S,
     nodes: Vec<Node>,
-    syntax: BTreeMap<NodeId, Option<NodeSyntax<'static>>>,
+    syntax: spellings::Spellings,
     // The options the document is valid under: what some parse with them could produce.
     options: crate::ParseOptions,
 }
@@ -487,7 +483,7 @@ impl<S: AsRef<str>> Document<S> {
                 EventKind::Start(Tag::Item { .. })
             )
         {
-            self.syntax.insert(id, None);
+            self.syntax.set(id, spellings::Spelling::Nothing);
         }
         Ok(())
     }
@@ -1363,10 +1359,13 @@ impl<S: AsRef<str>> Document<S> {
     /// and edits leave alone, and [`Document::set_kind`] is the one way to change it.
     pub fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>> {
         let node = self.node(id)?;
-        if let Some(value) = self.syntax.get(&id) {
-            return value.as_ref().map(NodeSyntax::borrowed);
+        match self.syntax.get(id) {
+            spellings::Spelling::Source => {
+                crate::node_syntax::infer(self.source(), node.span.clone(), &node.kind)
+            }
+            spellings::Spelling::Nothing => None,
+            spellings::Spelling::Explicit(value) => Some(value.borrowed()),
         }
-        crate::node_syntax::infer(self.source(), node.span.clone(), &node.kind)
     }
     // The children of `id` other than separators.
     fn flow_children(&self, id: NodeId) -> impl Iterator<Item = NodeId> + '_ {
@@ -1392,7 +1391,10 @@ impl<S: AsRef<str>> Document<S> {
         if let Some(value) = &syntax {
             value.validate(&node.kind, self.source())?;
         }
-        self.syntax.insert(id, syntax);
+        self.syntax.set(
+            id,
+            syntax.map_or(spellings::Spelling::Nothing, spellings::Spelling::Explicit),
+        );
         Ok(())
     }
     /// Render the whole document through the shared event HTML writer.
@@ -2572,7 +2574,7 @@ fn block_phrasing(kind: &EventKind<'_>) -> bool {
 // number of backslashes, as the serializer writes each `|` there escaped, which the parser reads
 // back as `|` (#477).
 fn autolink(
-    syntax: &BTreeMap<NodeId, Option<NodeSyntax<'static>>>,
+    syntax: &spellings::Spellings,
     source: &str,
     nodes: &[Node],
     id: NodeId,
@@ -2586,10 +2588,9 @@ fn autolink(
     else {
         return false;
     };
-    let form = match syntax.get(&id) {
-        Some(stored) => stored.clone(),
-        None => crate::node_syntax::infer(source, node.span.clone(), &node.kind),
-    };
+    let form = syntax
+        .get(id)
+        .or_infer(|| crate::node_syntax::infer(source, node.span.clone(), &node.kind));
     // Its text, joined as normalizing joins it.
     let mut text = Cow::Borrowed("");
     for child in core::iter::successors(node.first_child, |id| nodes[id.index()].next_sibling) {
@@ -2620,7 +2621,7 @@ fn autolink(
 // strong inside other attention of its kind (`nested`), and a link inside another link that is
 // not written as an autolink.
 fn unwrapped(
-    syntax: &BTreeMap<NodeId, Option<NodeSyntax<'static>>>,
+    syntax: &spellings::Spellings,
     source: &str,
     nodes: &[Node],
     id: NodeId,
@@ -4201,7 +4202,7 @@ impl<S: AsRef<str>> Document<S> {
                 // Its children follow its opening bracket, and the closing text follows them.
                 move_children(nodes, id, parent, Some(id));
                 nodes[id.index()].kind = EventKind::Text(Text::Literal(open));
-                self.syntax.remove(&id);
+                self.syntax.set(id, spellings::Spelling::Source);
             }
             _ => unreachable!("only a reference or footnote call is unbound"),
         }
@@ -4372,7 +4373,7 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
             source: String,
             nodes: Vec<Node>,
             #[serde(default)]
-            syntax: BTreeMap<NodeId, Option<NodeSyntax<'static>>>,
+            syntax: spellings::Spellings,
             #[serde(default)]
             options: crate::ParseOptions,
         }
@@ -4457,17 +4458,7 @@ impl<S: AsRef<str>> Document<S> {
         if seen.iter().any(|visited| !*visited) {
             return Err(StreamError::Unbalanced);
         }
-        for (&id, value) in &self.syntax {
-            let node = self.node(id).ok_or(StreamError::InvalidRange)?;
-            // An item has no syntax, as `set_syntax` refuses one.
-            if matches!(node.kind, EventKind::Start(Tag::Item { .. })) {
-                return Err(StreamError::InvalidRange);
-            }
-            if let Some(value) = value {
-                value.validate(&node.kind, self.source())?;
-            }
-        }
-        Ok(())
+        self.syntax.validate(&self.nodes, self.source())
     }
 }
 

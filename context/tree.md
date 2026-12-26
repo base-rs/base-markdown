@@ -4,7 +4,7 @@ An orientation to `Document`, its edits and `normalize`: how they work today, wh
 
 ## How it works today
 
-A `Document<S>` (`src/document.rs`) owns its source buffer and an arena of nodes addressed by `NodeId`. Each node holds an `EventKind`, the same semantic values that `EventParser` yields (`src/stream.rs`), whose text is a range of the source or an owned value, and links to its parent, first child, next sibling and previous sibling. The formatting that Markdown output needs is `NodeSyntax` (`src/node_syntax.rs`), inferred lazily from the source extent of an unedited node, with explicit overrides in a sparse map. A detached node stays in the arena with its ID, the root of a tree of its own (contract 1.1).
+A `Document<S>` (`src/document.rs`) owns its source buffer and an arena of nodes addressed by `NodeId`. Each node holds an `EventKind`, the same semantic values that `EventParser` yields (`src/stream.rs`), whose text is a range of the source or an owned value, and links to its parent, first child, next sibling and previous sibling. The formatting that Markdown output needs is `NodeSyntax` (`src/node_syntax.rs`), inferred lazily from the source extent of an unedited node, with explicit spellings in a table beside the arena, which a lookup reads in constant time (`context/document.md`). A detached node stays in the arena with its ID, the root of a tree of its own (contract 1.1).
 
 `Document::parse` builds the tree from the parser's events, and `AstBuilder` from any producer's, checking each event against the content model and the forms of values (contract 1.2 and 1.4). Deserialization builds through the same checks.
 

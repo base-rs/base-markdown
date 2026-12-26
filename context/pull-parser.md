@@ -44,7 +44,7 @@ One inline scanner records candidates for text, escapes, entities, code, HTML, l
 
 Ordinary multiline regions scan their original source fragments directly, without copying a stripped paragraph into a new string. A construct that needs lookahead across discontinuous fragments requests a reusable logical view with a source-segment map, then uses the same scanner. Normalization handles removed container prefixes, multiline code padding, and multiline resource/title whitespace. Public spans always refer to the original document. A value contained in one source segment stays source-backed; only constructed or normalized values need owned storage.
 
-Markdown serialization traverses the document arena directly. Authored link and frontmatter details are inferred lazily from source provenance, with sparse overrides for edits; reference and footnote labels are carried by their events. There is no separate AST compiler or grammar compatibility producer.
+Markdown serialization traverses the document arena directly. Authored link and frontmatter details are inferred lazily from source provenance, with explicit spellings for edits in a table beside the arena; reference and footnote labels are carried by their events. There is no separate AST compiler or grammar compatibility producer.
 
 ## Incremental input
 

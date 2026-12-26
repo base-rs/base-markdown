@@ -12,8 +12,8 @@ mod support;
 
 use base_markdown::stream::{Event, EventKind, Reference, Tag, Target, Text};
 use base_markdown::{
-    to_markdown_node, Document, Editor, LineWrapping, MarkdownOptions, NodeId, ParseOptions,
-    ReferenceKind, Refusal, Resolution,
+    to_markdown_node, Document, Editor, LineWrapping, LinkForm, MarkdownOptions, NodeId,
+    NodeSyntax, ParseOptions, ReferenceKind, Refusal, Resolution,
 };
 use std::collections::BTreeMap;
 use support::corpus::{self, Random};
@@ -1672,6 +1672,52 @@ fn an_edit_of_a_detached_block_checks_it_alone() {
     let mut editor = document.edit(MarkdownOptions::default());
     editor.emphasize(block, 0..1).unwrap();
     editor.strong(block, 2..3).unwrap();
+}
+
+/// An edit that is refused once it has planned on a copy of the block takes back the copy and
+/// its explicit spellings, and the block keeps its own.
+#[test]
+fn a_refused_edit_takes_back_the_spellings_of_its_copy() {
+    let source = String::from("[d]: /u\n*<div>* <https://e> <https://f>\n");
+    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let block = blocks(&document)[0];
+    document.detach(block).unwrap();
+    let links: Vec<NodeId> = document
+        .descendants(block)
+        .filter(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Link(_))
+            )
+        })
+        .collect();
+    let explicit = Some(NodeSyntax::Link {
+        form: LinkForm::Explicit,
+    });
+    document.set_syntax(links[0], explicit.clone()).unwrap();
+    document.set_syntax(links[1], None).unwrap();
+    let before = snapshot(&document);
+    let mut editor = document.edit(MarkdownOptions::default());
+    let result = editor.unemphasize(block, 0..1);
+    drop(editor);
+    assert_eq!(
+        result.map_err(|refusal| refusal.message.rule_id),
+        Err("unwritable-node")
+    );
+    assert_eq!(snapshot(&document), before);
+    assert_eq!(document.syntax(links[0]), explicit);
+    assert_eq!(document.syntax(links[1]), None);
+    // The table holds the block's spellings and no copy's.
+    #[cfg(feature = "serde")]
+    {
+        let wire = serde_json::to_value(&document).unwrap();
+        assert_eq!(wire["syntax"]["entries"].as_array().unwrap().len(), 2);
+        assert!(
+            wire["syntax"]["slots"].as_array().unwrap().len() <= document.nodes().len(),
+            "{}",
+            wire["syntax"]
+        );
+    }
 }
 
 // Put `count` separators in `parent` before its child `before`, as a built or edited tree can

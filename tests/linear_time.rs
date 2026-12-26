@@ -945,6 +945,49 @@ fn per_call_lookups_sections_and_syntax_are_linear() {
     });
 }
 
+/// Giving every node of a built document an explicit spelling, taking each link's back, which
+/// moves another into its place in the table, and writing and serializing the document, take time
+/// linear in it, as each spelling is looked up by the node's index.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_a_built_document_spelled_explicitly_throughout_is_linear() {
+    assert_linear("spelled", 1 << 6, |count| {
+        let source = mixed(count);
+        let options = ParseOptions::default();
+        let mut builder = AstBuilder::with_options(options.clone());
+        let mut events = EventParser::new(&source, &options);
+        while builder.consume(&mut events, usize::MAX).unwrap() == BuildProgress::Pending {}
+        let mut document = builder.finish(source.as_str()).unwrap();
+        let ids: Vec<NodeId> = document.descendants(document.root()).collect();
+        timed(|| {
+            let mut links = Vec::new();
+            for &id in &ids {
+                let syntax = match document.node(id).unwrap().kind {
+                    EventKind::Start(Tag::Item { .. }) => continue,
+                    EventKind::Start(Tag::Link(_)) => {
+                        links.push(id);
+                        Some(NodeSyntax::Link {
+                            form: LinkForm::Explicit,
+                        })
+                    }
+                    _ => None,
+                };
+                document.set_syntax(id, syntax).unwrap();
+            }
+            for &link in links.iter().step_by(2) {
+                document.set_syntax(link, None).unwrap();
+            }
+            black_box(to_markdown(&document).ok());
+            // Reading it back checks the table, an entry for every node but the items.
+            #[cfg(feature = "serde")]
+            {
+                let json = serde_json::to_string(&document).unwrap();
+                black_box(serde_json::from_str::<base_markdown::Document>(&json).unwrap());
+            }
+        })
+    });
+}
+
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn replacing_sections_without_footnotes_is_linear() {

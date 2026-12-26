@@ -358,9 +358,10 @@ impl<S: AsRef<str>> Document<S> {
             // A link's form describes only the copied node, so it survives; an item's spread is in
             // its kind.
             if let Some(NodeSyntax::Link { form }) = source.syntax(id) {
-                document
-                    .syntax
-                    .insert(copy, Some(NodeSyntax::Link { form }));
+                document.syntax.set(
+                    copy,
+                    super::spellings::Spelling::Explicit(NodeSyntax::Link { form }),
+                );
             }
             copy
         };
