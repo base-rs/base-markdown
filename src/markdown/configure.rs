@@ -56,9 +56,6 @@ pub struct Options {
     /// Marker to use for fenced code (``'`'`` or `'~'`, default: ``'`'``). Code is always
     /// written fenced.
     pub fence: char,
-    /// Whether to increment the counter of ordered lists items (`bool`,
-    /// default: `true`).
-    pub increment_list_marker: bool,
     /// How to indent the content of list items (default: `IndentOptions::One`).
     pub list_item_indent: IndentOptions,
     /// Marker to use for titles (`'"'` or `"'"`, default: `'"'`).
@@ -101,7 +98,6 @@ impl Default for Options {
             close_atx: false,
             emphasis: '*',
             fence: '`',
-            increment_list_marker: true,
             list_item_indent: IndentOptions::One,
             quote: '"',
             resource_link: false,

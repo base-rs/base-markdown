@@ -3277,7 +3277,7 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
         )
     };
     let after_p = |list: Block| tight(vec![vec![p("p"), list]]);
-    // Only an ordered list that starts at 1 can interrupt a paragraph, so in a tight list, where no blank line can come between them, `- p\n  3. a` reads back as text `p 3. a` (#152). Normalizing makes such a list start at 1, and keeps its items.
+    // Only an ordered list that starts at 1 can interrupt a paragraph, so in a tight list, where no blank line can come between them, `- p\n  3. a` reads back as text `p 3. a` (#152). Normalizing makes such a list start at 1, and keeps its items, and their numbers.
     for (block, expected) in [
         (after_p(ordered(3, vec![vec![p("a")]])), "- p\n  1. a\n"),
         (after_p(ordered(0, vec![vec![p("a")]])), "- p\n  1. a\n"),
@@ -3286,9 +3286,10 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
             after_p(ordered(999_999_999, vec![vec![p("a")]])),
             "- p\n  1. a\n",
         ),
+        // Its later items keep the numbers they were given, as renumbering is formatting (#634).
         (
             after_p(ordered(3, vec![vec![p("a")], vec![p("b")], vec![]])),
-            "- p\n  1. a\n  2. b\n  3.\n",
+            "- p\n  1. a\n  4. b\n  5.\n",
         ),
         (
             tight(vec![

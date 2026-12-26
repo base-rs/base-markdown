@@ -5,7 +5,7 @@
 use super::{
     configure::IndentOptions,
     construct_name::ConstructName,
-    plan::{marker_width, ItemPlan, ItemPlans, QuotePlan},
+    plan::{item_number, marker_width, ItemPlan, ItemPlans, QuotePlan},
     state::{flow_children, Info, Position, State},
     util::{
         contains_control_or_whitespace::contains_control_or_whitespace,
@@ -1104,26 +1104,16 @@ impl State<'_> {
             ];
             bullet = self.unordered_bullet(document, || core::iter::once(node), markers);
         }
-        let mut number = None;
-        if let Some(parent) = parent {
-            if let EventKind::Start(Tag::List {
-                start: Some(start), ..
-            }) = document.node(parent).unwrap().kind
-            {
-                if self.bullet_current.is_none() {
-                    bullet = self.options.check_bullet_ordered()?;
-                }
-                let value = self.item_number(start, || {
-                    self.index_stack.last().copied().unwrap_or_else(|| {
-                        // A directly serialized item retains its position in the source list.
-                        flow_children(document, parent)
-                            .position(|id| id == node)
-                            .expect("item belongs to its parent list")
-                    })
-                });
-                write!(self.output, "{value}").expect("writing to a String cannot fail");
-                number = Some(value);
+        // An item of an ordered list is written with the number its syntax records, as it is,
+        // and leading zeros too, so a directly serialized item keeps its number in its list.
+        let number = item_number(document, node);
+        if let Some((value, zeros)) = number {
+            if self.bullet_current.is_none() {
+                bullet = self.options.check_bullet_ordered()?;
             }
+            self.output
+                .extend(core::iter::repeat_n('0', usize::from(zeros)));
+            write!(self.output, "{value}").expect("writing to a String cannot fail");
         }
         self.output.push(bullet);
         // The checkbox starts the item's content, as in `mdast-util-gfm-task-list-item`, so continuation lines indent to the content start the parser uses, which excludes the checkbox.

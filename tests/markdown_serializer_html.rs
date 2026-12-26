@@ -701,15 +701,11 @@ fn html_block_plans_cover_every_container() {
         &footnotes,
         &MarkdownOptions::default(),
     );
-    // Ordered items keep their number's width when markers are not incremented.
-    let same = MarkdownOptions {
-        increment_list_marker: false,
-        ..MarkdownOptions::default()
-    };
+    // Ordered items keep their numbers, and so their markers' width.
     assert_writes(
         "1. a\n1. - b\n     \t<div>\n",
         &parse_options(false, false),
-        &same,
+        &MarkdownOptions::default(),
     );
     // At column four the tab reaches column eight, so this HTML block fits neither
     // layout of the footnote, whether it starts the definition or follows a paragraph.

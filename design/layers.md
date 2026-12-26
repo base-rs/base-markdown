@@ -12,7 +12,7 @@ The library is four layers, each with one job, and no layer does the job of anot
     - The semantic API checks them when it edits, below.
 - **`normalize`.** Canonicalization: it gives a tree the canonical shape, deterministically and idempotently (contract 3.1 and 3.2), so that a document from an outside source, normalized and written, can be committed and never changes again. Its rules that make edited shapes writable belong here. It keeps duplicate definitions: a copy binds and renders nothing (contract 2.3), and the parsed source always spells it.
 - **Two writes.**
-  - *Canonical write:* `normalize`, then `to_markdown`, as `normalize_markdown` does. Its output is a byte-exact fixed point: read back, normalized and written again, it gives the same bytes. It refuses the shapes that contract 3.3 lists and the class of attention next to code with a language.
+  - *Canonical write:* `normalize`, then `to_markdown`, as `normalize_markdown` does. It copies the spelling that a node records where that spelling reads back: a link's form, frontmatter's info and whether its fence is `+++`, and an ordered item's number, which always does (#634); it spells the rest canonically. Its output is a byte-exact fixed point: read back, normalized and written again, it gives the same bytes. It refuses the shapes that contract 3.3 lists and the class of attention next to code with a language.
   - *Preserving write* (planned): an unedited parsed document is written back as its exact source, and after edits only the edited blocks are spelled again, as `design/preserving-write.md` describes.
 - **A semantic editing API.** Operations in Markdown's terms, such as emphasizing characters x to y of a paragraph, making a link, inserting text or setting a heading level. Each produces a tree that has a spelling, or refuses with a reason, so that its edits never reach the writer's refusals. Spellability that depends on context is decided there, locally and knowing what the caller means, not by the writer guarding every tree that could exist. `design/semantic-api.md` states it, and its first operation, emphasis on a range.
 
@@ -32,7 +32,7 @@ Implemented: the tree and its local checks, `normalize`, and the canonical write
 - Edits refuse to add a copy or to move a definition past its copy (contract 2.4), and `insert_from` and `replace_heading_section` drop link reference definitions and relabel or reject footnote definitions (contract 6.3). Being removed: duplicates are valid (`design/names.md`), and a resolution answers which binds (`design/resolution.md`).
 - The document keeps derived state, which is being removed (`design/derived-state.md`).
 
-Planned: the preserving write, with its recognition of untouched blocks, and the semantic editing API (`design/semantic-api.md`). The writer is purely canonical for now.
+Planned: the preserving write, with its recognition of untouched blocks, and the semantic editing API (`design/semantic-api.md`). The writer is canonical for now, but for the spelling that a node records, which it copies where it reads back: a link's form, frontmatter's info and whether its fence is `+++`, and an ordered item's number.
 
 `context/tree.md`, `context/parser.md` and `context/writer.md` describe how the tree, the parser and the writers work, and `design/performance.md` how fast each is to be.
 

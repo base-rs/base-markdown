@@ -18,7 +18,7 @@ Writing may return the resource limits of contract 5.3, such as nesting more tha
 
 ## The two writes
 
-The **canonical write** is implemented: `normalize`, then `to_markdown`, as `normalize_markdown` does. Its output is a fixed point: read back, normalized and written again, it gives the same bytes. The **preserving write** is planned: an unedited parsed document is written back as its exact source, and after edits only the edited blocks are spelled again, recognized when writing rather than tracked. `design/layers.md` states both, and `design/preserving-write.md` the preserving write's design and its open question.
+The **canonical write** is implemented: `normalize`, then `to_markdown`, as `normalize_markdown` does. Its output is a fixed point: read back, normalized and written again, it gives the same bytes. It copies the spelling a node records where that reads back: a link's form, frontmatter's info and whether its fence is `+++`, and each ordered item's number, `NodeSyntax::Item`, as its source writes it, leading zeros included, or an edit gave it, or its list's start where it has none (#595, #634). The **preserving write** is planned: an unedited parsed document is written back as its exact source, and after edits only the edited blocks are spelled again, recognized when writing rather than tracked. `design/layers.md` states both, and `design/preserving-write.md` the preserving write's design and its open question.
 
 ## The HTML renderer
 
@@ -26,7 +26,7 @@ The **canonical write** is implemented: `normalize`, then `to_markdown`, as `nor
 
 ## What is planned
 
-- **The preserving write** (`design/preserving-write.md`); the writer is purely canonical for now. It would recognize untouched blocks when it writes: a block is untouched if its values are still ranges of the source and its structure still matches what its span parses to. Whether that catches every edit, including a moved block, a definition added or removed elsewhere, and a `set_syntax` override, is open, and must be proven before it is built.
+- **The preserving write** (`design/preserving-write.md`); the writer is canonical for now, but for the spelling a node records, which it copies (above). It would recognize untouched blocks when it writes: a block is untouched if its values are still ranges of the source and its structure still matches what its span parses to. Whether that catches every edit, including a moved block, a definition added or removed elsewhere, and a `set_syntax` override, is open, and must be proven before it is built.
 - **A resolution context** (`design/resolution.md`): rendering, writing and `normalize` borrow a `Resolution` for bindings, instead of reading the document's index.
 - **Ancestor rules as spellability** (`design/layers.md`): the writer refuses a tree that breaks one, and the renderer gives each a defined output, such as a footnote call in a link as its text.
 

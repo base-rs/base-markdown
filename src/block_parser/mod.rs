@@ -905,6 +905,25 @@ impl Builder<'_> {
             };
             if let Some((marker, number, width)) = marker {
                 let content = start + line.bytes_scanned();
+                // An ordered item's number is read back from its span, which starts here, as its
+                // syntax (`node_syntax::item_number`): the number read here, with the zeros
+                // written before its digits.
+                debug_assert_eq!(
+                    matches!(marker, b'.' | b')').then(|| {
+                        let digits = bytes[at..]
+                            .iter()
+                            .take_while(|b| b.is_ascii_digit())
+                            .count();
+                        let width = number.checked_ilog10().unwrap_or(0) as usize + 1;
+                        (
+                            u32::try_from(number).unwrap(),
+                            u8::try_from(digits - width).unwrap(),
+                        )
+                    }),
+                    crate::node_syntax::item_number(self.source, definition_start..content)
+                        .filter(|_| matches!(marker, b'.' | b')')),
+                    "an item's number is read back from its span"
+                );
                 // The item starts where its indent does, at `definition_start`: `indent` counts columns, and a tab is one byte of up to four.
                 self.list(definition_start, marker, number, start);
                 self.append(definition_start, content, Body::Item(width, false));

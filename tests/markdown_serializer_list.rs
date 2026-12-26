@@ -302,56 +302,6 @@ fn list() {
                         position: None,
                         spread: false,
                         checked: None
-                    }),
-                    Node::ListItem(ListItem {
-                        children: vec![Node::Paragraph(Paragraph {
-                            children: vec![Node::Text(Text {
-                                value: String::from("b"),
-                                position: None
-                            })],
-                            position: None
-                        })],
-                        position: None,
-                        spread: false,
-                        checked: None
-                    })
-                ],
-                position: None,
-                ordered: true,
-                start: None,
-                spread: false
-            }),
-            &Options {
-                increment_list_marker: false,
-                ..Default::default()
-            }
-        )
-        .unwrap(),
-        "1. a\n1. ***\n1. b\n",
-        "should support a list w/ `ordered` when `increment_list_marker: false`"
-    );
-
-    assert_eq!(
-        to_md_with_opts(
-            &Node::List(List {
-                children: vec![
-                    Node::ListItem(ListItem {
-                        children: vec![Node::Paragraph(Paragraph {
-                            children: vec![Node::Text(Text {
-                                value: String::from("a"),
-                                position: None
-                            })],
-                            position: None
-                        })],
-                        position: None,
-                        spread: false,
-                        checked: None
-                    }),
-                    Node::ListItem(ListItem {
-                        children: vec![Node::ThematicBreak(ThematicBreak { position: None })],
-                        position: None,
-                        spread: false,
-                        checked: None
                     })
                 ],
                 position: None,
