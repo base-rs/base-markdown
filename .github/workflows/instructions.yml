@@ -25,17 +25,19 @@ permissions:
   contents: read
   pull-requests: read
 
-# A push or an edit makes the run before it stale. Every run counts, none is skipped, so the
-# newest run on a commit is always one that counted it.
+# A push or an edit makes the gate's run before it stale. Every run counts, none is skipped, so
+# the newest run on a commit is always one that counted it. A push to `main` waits for the one
+# before it instead, so that no warm run is cut off.
 concurrency:
   group: instructions-${{ github.event.pull_request.number || github.event.merge_group.head_ref || github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 jobs:
   # A pull request or a queued commit restores only caches saved on `main`, or on its own ref,
-  # and the gate never runs on `main`, so this job saves them there: the same steps as the
-  # gate's up to its run, so that each cache has the same key, and then what the gate builds and
-  # downloads, without counting anything. Its caches are saved only where its key is new.
+  # and the gate never runs on `main`, so this job saves them there: the gate's steps that make a
+  # cache, the same, so that each cache has the same key, and then what the gate builds and
+  # downloads, without counting anything. Its caches are saved only where its key is new, and
+  # only from a run that succeeded, since a cache saved under a key is never replaced.
   warm:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
@@ -49,6 +51,7 @@ jobs:
       - uses: actions-rust-lang/setup-rust-toolchain@v2
         with:
           cache-shared-key: instructions-cargo-bake-v1
+          cache-on-failure: false
       - name: Install Bake launcher
         run: cargo install cargo-bake --locked
       - uses: actions/cache@v6
