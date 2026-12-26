@@ -79,3 +79,50 @@ comm -13 /tmp/fuzz/main/edge.txt /tmp/fuzz/branch/edge.txt | head
 ```
 
 Use `grep -F` with a listed input on `<corpus>-details.txt` to see its output and HTML. If main predates the harness, copy `tests/roundtrip_fuzz.rs`, `tests/roundtrip_fuzz_baseline.txt` and `tests/support/` into the main worktree first; the harness uses only public API.
+
+## The writer gate
+
+`cargo bake test:writer-gate --base REV` shows what a change does to the Markdown the writer gives. It builds the driver, `writer-gate/src/main.rs`, from the working tree's source twice, against the working tree's library and against the tree of `REV`, which it unpacks with `git archive`. It then writes the same corpus through both and compares them input by input. Where the round trip above counts failures, the gate compares bytes, so it also shows a change that keeps every input passing. Run it for each change to the writer or to `normalize`, with `--base` the commit the branch starts from, and post its summary in a pull request comment. A change meant to leave the output alone shows no changed input; one meant to change it shows which inputs change, and how they read back.
+
+**Writes.** Each input is parsed under six presets, the default, GFM and CommonMark options, each with `unbound_references` as it has it and flipped (`~unbound`). Each parse makes four trees: as parsed, normalized, given one to eight seeded random edits through the public API (`edited`), and edited then normalized. Each tree is written whole under four option sets: `default`, `unwrap` (`LineWrapping::Unwrap`), and `tab` and `mixed`, which between them set every other option away from its default. That is 96 writes per input, each labelled `PRESET/TREE/OPTIONS`. Each write is read back under its preset, normalized, and judged against its tree normalized (and unwrapped under `unwrap`): `pass`, `norm` (not normalized), `html` (renders otherwise), `tree` (the canonical tree of `support::fixture` differs), `strict` (only the canonical tree that keeps soft breaks apart differs), `unstable` (written again, it differs), `refused`, or `panic` (in writing or in reading back). An input that panics as a whole, in parsing or editing, is `panicked`; one the driver crashes on, as a stack overflow does, is `crashed`; and one it takes longer than `--timeout` seconds over (120 by default) is `timeout`. Each of these stands for all 96 writes of the input, and the run resumes after it. The driver is built in release with debug assertions and overflow checks, as the tests are.
+
+**Report.** Each write whose bytes differ gets a verdict, judged first by failures, then by refusals, then by HTML:
+
+- `panic`: the working tree fails (`panic`, `panicked`, `crashed` or `timeout`) where the base does not; `fixed`: the other way round; `panic-changed`: both fail, otherwise;
+- `refused`: the working tree refuses where the base does not; `unrefused`: the other way round; `refusal-changed`: both refuse, by another rule;
+- `same-html`: both writes read back as the same HTML; `html-changed`: they read back as different HTML.
+
+The verdicts are counted by preset, by tree and by option set, each with the number of inputs affected, and the changed inputs by corpus. The writes are also counted by read-back class at the base and at the working tree. A write that is the same but reads back otherwise, which only a change to the parser or renderer gives, is counted apart and listed in `read-otherwise.txt`.
+
+The task writes these files to `--output`, by default `target/writer-gate`:
+
+- `summary.md`: the tables, which it also prints.
+- `changed.txt`: one line per changed input. It holds the input's ID `CHUNK:INDEX`, how many of its writes changed, how many of those are not `same-html`, and, for each verdict, `VERDICT=COUNT@CELLS`. CELLS is a pattern of labels: a part is `*` where every value of it appears, or its values joined by `,`, and pieces that differ by preset or tree are joined by `;`.
+- `changed.jsonl`: one line per changed input, with its ID and its source (up to 1,000 bytes). The changed writes are grouped by verdict and by read-back class on each side. Each group gives its cells, its exact count, and how many distinct excerpts it makes. It also gives an excerpt of its first write on each side, from 40 bytes before the first byte at which they differ to 80 after it, with the offset and both lengths. The groups' counts add up to the input's changed writes. Where the driver failed to give a write, which the task warns of, the group holds `missing`, `true` at that side, with `null` for its excerpt and length. A change the size of #637's, 15,190 changed inputs, makes 18 MB.
+- `changed-full.jsonl`: the source and both whole writes of each changed cell, for the first `--full` changed inputs of each verdict (3 by default).
+- `read-otherwise.txt`: as `changed.txt`, for the inputs with a write that is the same but reads back otherwise.
+- `corpus/`: the chunks. The input of ID `CHUNK:INDEX` is the INDEX-th NUL-separated source of `corpus/CHUNK.nul`.
+- `base/` and `head/`: the driver's lines.
+
+The task fails, after writing the reports, when a write fails at the working tree where it does not at the base, whether its bytes changed or not; a write that the change makes stop failing, `fixed`, does not fail it. It also fails when the driver stops for another reason, such as a chunk that is not UTF-8, with the driver's message. `--output` and `--corpus` are relative to the repository root, where cargo-bake runs its tasks; the task clears only a directory that is new, empty or an earlier output of its own, which holds `.writer-gate`.
+
+**Corpus.** The driver makes the corpus from the repository's own files, deterministically, so nothing is checked in and the same tree always makes the same corpus:
+
+- **Generators:** the first 30,000 inputs (`--size`) of each generator of `tests/support/corpus.rs`. `realistic` to `html-blocks` use the contract tests' seeds, so their inputs are the contract tests' samples. `attention`, whose inputs take longer, makes one for every ten, and `language` makes the full count.
+- **`literals`:** every distinct string literal of the tracked Rust files, which hold the tests' inputs and expected output and the spec examples.
+- **`literals-nested`:** each literal placed, in turn, in a block quote, a bullet item, an ordered item and an item numbered `10)`.
+- **`literals-crlf`:** each literal with CRLF line endings, or CR for every third.
+- **`documents`:** each tracked Markdown file, whole and split into its sections.
+- **`stress`:** 83 inputs of shapes too large for the others: up to 30,000 definitions, which fill the groups of the table that binds references; containers and emphasis nested about as deep as the writer writes (128) and deeper, which it refuses; and a table with more cells missing than the parser pads.
+
+At the default size, that is about 300,000 inputs (10 MB), which grows as the tracked files do, and about 29 million writes. A run takes about a minute and a half on 32 threads, both builds included. `--corpus DIR` runs a directory of NUL-separated chunks (`NAME.nul`) instead, such as a larger corpus kept outside the repository.
+
+The driver uses only public API and `tests/support`, so it builds against an earlier revision. If the base lacks something the working tree's driver uses, the build fails; compare against a later base instead.
+
+```sh
+# The writes of the working tree against main.
+cargo bake test:writer-gate --base origin/main
+
+# A larger corpus, with the whole writes of 100 changed inputs of each verdict.
+cargo bake test:writer-gate --base origin/main --size 100000 --full 100
+```

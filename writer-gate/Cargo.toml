@@ -1,0 +1,17 @@
+[package]
+name = "base-markdown-writer-gate"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "The driver of `cargo bake test:writer-gate`, which the task builds against the working tree and against the base revision (`context/roundtrip-fuzz.md`)."
+
+[dependencies]
+# The task replaces this path with each revision's tree when it builds the driver.
+base-markdown = { path = ".." }
+# For `tests/support`, which the driver includes.
+regex = "1"
+serde_json = "1"
+
+# `tests/support/linear.rs`, which the driver includes, reads the timing tests' cfg.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(linear_time)"] }
