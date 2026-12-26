@@ -300,6 +300,9 @@ impl AstBuilder {
                 }
                 node.kind.validate(Some(source), Some(&document.options))?;
             }
+            document
+                .syntax
+                .number_items(&document.nodes, document.source.as_ref());
         } else if document.nodes[0].span.end != document.source.as_ref().len() {
             return Err(StreamError::InvalidRange);
         }
@@ -352,8 +355,12 @@ impl<S: AsRef<str>> Document<S> {
     /// ([`Document`]); built-in Markdown parsing has no syntax errors.
     pub fn parse(source: S, options: &crate::ParseOptions) -> Result<Self, StreamError> {
         let events = crate::EventParser::new(source.as_ref(), options).names();
-        AstBuilder::parsed(options.clone(), events, cfg!(debug_assertions))
-            .build(source, cfg!(debug_assertions))
+        let document = AstBuilder::parsed(options.clone(), events, cfg!(debug_assertions))
+            .build(source, cfg!(debug_assertions))?;
+        // The parser numbers each item in its source, so building it numbered none, and a parsed
+        // document holds no explicit spelling.
+        debug_assert!(document.syntax.is_empty(), "a parsed item has a number");
+        Ok(document)
     }
 
     /// The options the document is valid under, which it records: every node is one that a parse
@@ -447,7 +454,9 @@ impl<S: AsRef<str>> Document<S> {
     /// cannot become a heading, nor text inline code. Making a list tight or loose changes how its
     /// items' paragraphs render, which no node stores. The root keeps its syntax, such as its
     /// frontmatter fences; any other node's syntax is reset, and an item's new kind records its
-    /// spread. Changing a node takes constant
+    /// spread, and keeps its number. A list made ordered numbers none of its items: an item
+    /// that has no number shows the list's start ([`NodeSyntax::Item`]), as `1.` `1.` `1.`
+    /// renders as 1, 2, 3. Changing a node takes constant
     /// time: a heading given a level of 3 to 6, whose headings are ATX, one line, keeps the
     /// breaks it holds, which the writer refuses (contract 1.2).
     ///
@@ -476,7 +485,7 @@ impl<S: AsRef<str>> Document<S> {
             }
         }
         self.nodes[id.index()].kind = kind;
-        // An item has no syntax: its new kind records its spread.
+        // An item keeps its number, and its new kind records its spread.
         if id != self.root()
             && !matches!(
                 self.nodes[id.index()].kind,
@@ -1353,12 +1362,22 @@ impl<S: AsRef<str>> Document<S> {
         }
         entries
     }
-    /// Optional authored syntax, inferred lazily from the original source unless explicitly overridden.
+    /// Optional authored syntax, inferred lazily from the original source unless explicitly
+    /// overridden. Looking it up takes constant time.
     ///
-    /// An item has no syntax: its spread is in its kind ([`Tag::Item`]), which the parser records
-    /// and edits leave alone, and [`Document::set_kind`] is the one way to change it.
+    /// An item of an ordered list has its number, [`NodeSyntax::Item`]: the first item's is its
+    /// list's start, with the leading zeros its source writes it with where it is its list's first
+    /// item in the source and spells that number, as an edit that makes another item first, or
+    /// gives the list another start, spells it from the start; and a later item's is the one an
+    /// edit gave it, or else the one its source spells, or else its list's start. An item of a list
+    /// that is not ordered, or with no list, has none. Its spread is in its kind ([`Tag::Item`]),
+    /// which the parser records and edits leave alone, and [`Document::set_kind`] is the one way to
+    /// change it.
     pub fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>> {
         let node = self.node(id)?;
+        if let EventKind::Start(Tag::Item { .. }) = node.kind {
+            return self.item_syntax(id);
+        }
         match self.syntax.get(id) {
             spellings::Spelling::Source => {
                 crate::node_syntax::infer(self.source(), node.span.clone(), &node.kind)
@@ -1372,20 +1391,40 @@ impl<S: AsRef<str>> Document<S> {
         self.children(id)
             .filter(move |id| !matches!(self.nodes[id.index()].kind, EventKind::Separator { .. }))
     }
+    // The number of item `id` as its syntax. Kept out of `syntax`, which the writer calls for
+    // other nodes, so that it stays small enough to be inlined there.
+    #[inline(never)]
+    fn item_syntax(&self, id: NodeId) -> Option<NodeSyntax<'static>> {
+        self.syntax
+            .item_number(&self.nodes, self.source(), id)
+            .map(|(number, leading_zeros)| NodeSyntax::Item {
+                number,
+                leading_zeros,
+            })
+    }
     /// Override authored syntax. `None` disconnects the node from inferred source syntax.
     ///
-    /// An item has no syntax: its spread is in its kind, which [`Document::set_kind`] changes.
+    /// An item's syntax is its number, which shows only on an item of an ordered list after its
+    /// first, as the first shows its list's start: so an item takes only a number, and only there.
+    /// It keeps it until an edit numbers it again: one that places it or, once it is its list's
+    /// first, that places an item before it. An explicit number has no leading zeros, so a number
+    /// read with them is refused as it is. Its spread is in its kind, which [`Document::set_kind`]
+    /// changes.
     ///
     /// # Errors
-    /// Rejects invalid node IDs, source ranges, items, and metadata for an incompatible node kind
-    /// with [`StreamError::InvalidRange`].
+    /// Rejects invalid node IDs, source ranges, metadata for an incompatible node kind, `None`
+    /// for an item, and a number for an item other than a later item of an ordered list with
+    /// [`StreamError::InvalidRange`], and a number of more than nine digits, or with leading
+    /// zeros, with [`StreamError::InvalidValue`].
     pub fn set_syntax(
         &mut self,
         id: NodeId,
         syntax: Option<NodeSyntax<'static>>,
     ) -> Result<(), StreamError> {
         let node = self.node(id).ok_or(StreamError::InvalidRange)?;
-        if matches!(node.kind, EventKind::Start(Tag::Item { .. })) {
+        if matches!(node.kind, EventKind::Start(Tag::Item { .. }))
+            && (syntax.is_none() || !spellings::takes_number(&self.nodes, id))
+        {
             return Err(StreamError::InvalidRange);
         }
         if let Some(value) = &syntax {
@@ -1659,7 +1698,7 @@ impl<S: AsRef<str>> Document<S> {
     }
     /// Append a new semantic node. Its source provenance is empty; values may still reference the source buffer.
     ///
-    /// Appending to any parent, in any order, finds the parent's last child without scanning its children, as its first child leads to it, so it takes constant time per node. It checks the node against its parent alone, so a footnote reference below a link, or a break below a table cell or a heading of level 3 to 6, is added, and the writer refuses it (contract 1.2).
+    /// Appending to any parent, in any order, finds the parent's last child without scanning its children, as its first child leads to it, so it takes constant time per node. An item appended to an ordered list after another is numbered one more than it ([`NodeSyntax::Item`]), which the table of explicit spellings holds by the node's index, so the first node given one can grow the table to its index once, as `set_syntax` can: over every call, appending takes time linear in the nodes. It checks the node against its parent alone, so a footnote reference below a link, or a break below a table cell or a heading of level 3 to 6, is added, and the writer refuses it (contract 1.2).
     ///
     /// # Errors
     /// Rejects a parent that is not in the arena, and invalid source ranges, with
@@ -1713,6 +1752,8 @@ impl<S: AsRef<str>> Document<S> {
         );
         nodes[id.index()].parent = Some(parent);
         link_run(nodes, parent, (id, id), previous);
+        self.syntax
+            .number_placed(&self.nodes, self.source.as_ref(), id, previous, next);
     }
     fn insert_child(
         &mut self,
@@ -1752,6 +1793,8 @@ impl<S: AsRef<str>> Document<S> {
 
     /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Ruling out a cycle walks up from the new parent and through the subtree in turns, in time linear in the smaller of the parent's depth and the subtree's size, so attaching many nodes deep in a nest does not walk the nest each time. Nothing else is walked: a moved definition binds as the first of its label in document order wherever it lands (contract 2.2), and the subtree is checked against its new parent alone (contract 1.2).
     ///
+    /// An item attached to an ordered list is numbered for where it lands ([`NodeSyntax::Item`]): after another, one more than it, and first, it shows the list's start, and the item that was first keeps the start it showed. No other item is renumbered, and an item attached where it is stays as it is.
+    ///
     /// # Errors
     /// Rejects IDs that are not in the arena and positions that are not children of `parent`
     /// with [`StreamError::InvalidRange`], cycles, a leaf parent and root moves with
@@ -1787,10 +1830,13 @@ impl<S: AsRef<str>> Document<S> {
             first => first,
         };
         self.check_nesting(parent, first, &self.nodes[id.index()].kind)?;
-        if before == Some(id) {
+        // Attached where it is, it stays as it is, and so do the numbers of a list's items, which
+        // unlinking it and linking it back would give again.
+        let node = &self.nodes[id.index()];
+        if before == Some(id) || node.parent == Some(parent) && node.next_sibling == before {
             return Ok(());
         }
-        if self.nodes[id.index()].parent.is_some() {
+        if node.parent.is_some() {
             unlink(&mut self.nodes, id);
         }
         let previous = match before {
@@ -1837,11 +1883,11 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// `heading_index` counts direct children, including separator nodes. With `remove_subsections`, the section extends through headings deeper than the selected heading. Detached original nodes retain their IDs and can still be inspected or reattached.
     ///
-    /// The replacement's root children are copied as [`Document::insert_from`] copies them with
-    /// the default [`InsertOptions`], as pasting its text would put them there: its references
-    /// keep their names and its definitions are copied, which bind here as the first of their
-    /// labels in document order (contract 2.2). The section's own definitions no longer bind once
-    /// it is replaced. Frontmatter is not copied.
+    /// The replacement's root children are copied as [`Document::insert_from`] copies them, items
+    /// keeping their numbers in their lists, with the default [`InsertOptions`], as pasting its
+    /// text would put them there: its references keep their names and its definitions are copied,
+    /// which bind here as the first of their labels in document order (contract 2.2). The section's
+    /// own definitions no longer bind once it is replaced. Frontmatter is not copied.
     ///
     /// # Errors
     /// Rejects invalid parent IDs with [`StreamError::InvalidRange`], and an inline replacement
@@ -4391,6 +4437,8 @@ impl<'de> serde::Deserialize<'de> for Document<String> {
         for (node, previous) in document.nodes.iter_mut().zip(linked) {
             node.previous = previous;
         }
+        // It numbers no item, so a document loads with the numbers it was written with: a later
+        // item with none shows its list's start, as one written before items had numbers does.
         Ok(document)
     }
 }

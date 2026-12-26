@@ -811,8 +811,8 @@ fn footnote_label_tag_names_are_checked_when_deserialized() {
 /// An item's spread is in its kind, so serializing keeps it, and a document serialized before it
 /// was recorded, whose items have no `spread`, reads as having none, so normalizing makes a loose
 /// list of one item tight where no two of its blocks need a blank line (`context/document.md`). An
-/// item has no syntax, so JSON that holds syntax for one, as written before, a spread or a
-/// disconnection, does not load.
+/// item's syntax is only its number, so JSON that holds other syntax for one, as written before, a
+/// spread or a disconnection, does not load.
 #[test]
 fn an_items_spread_is_serialized_and_item_syntax_does_not_load() {
     let parsed = Document::parse("- a\n\n  - b\n".to_owned(), &Options::gfm().parse).unwrap();

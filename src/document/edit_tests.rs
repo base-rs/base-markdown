@@ -2,8 +2,9 @@
 // Copyright, 2026, by Samuel Williams.
 
 // Random sequences of edits keep each node's `previous` link what the other links make it, as a
-// naive recomputation from the parent and sibling links finds it, and a `Resolution` built after
-// each binds every reference and footnote call as a naive walk of its tree does.
+// naive recomputation from the parent and sibling links finds it, a `Resolution` built after
+// each binds every reference and footnote call as a naive walk of its tree does, and every item
+// of an ordered list has a number.
 
 extern crate std;
 
@@ -27,6 +28,8 @@ const SOURCES: &[&str] = &[
     // Nested footnote definitions of one identifier, the outer one binding it.
     "> x [^n]\n>\n> [^n]: outer [^n]\n>\n>     [^n]: inner [^n]\n>\n>     more [^n]\n\n[^n]: top\n",
     "[^n]: a [^n]\n\n    > [^n]: b [^n]\n    >\n    > [^m]: c [^m]\n\n    [^m]: d\n\nq [^n] [^m]\n",
+    // Ordered lists, with leading zeros, another delimiter and a nested one.
+    "003. a\n04. b\n5. c\n\n- z\n\n7) x\n   1. n\n   2. m\n8) y\n",
 ];
 
 const FRAGMENTS: &[&str] = &[
@@ -38,6 +41,7 @@ const FRAGMENTS: &[&str] = &[
     "",
     "a\n\nb",
     "> q",
+    "1. x\n2. y",
 ];
 
 // A xorshift generator.
@@ -174,6 +178,42 @@ fn assert_linked(document: &Document, context: &str) {
         };
         assert_eq!(binding, expected, "{context}: {id:?}");
     }
+    assert_numbered(document, context);
+}
+
+// Every item of an ordered list, attached or not, has a number: the first shows its list's
+// start, and a later one its explicit number, the one its span spells, or else the start. An item
+// of any other list has none.
+fn assert_numbered(document: &Document, context: &str) {
+    for list in &document.nodes {
+        let EventKind::Start(Tag::List { start, .. }) = list.kind else {
+            continue;
+        };
+        let mut item = list.first_child;
+        let mut first = true;
+        while let Some(id) = item {
+            let syntax = document.syntax(id);
+            match start {
+                None => assert_eq!(syntax, None, "{context}: {id:?}"),
+                Some(start) if first => assert!(
+                    matches!(syntax, Some(crate::NodeSyntax::Item { number, .. }) if number == start),
+                    "{}: {:?} {:?}",
+                    context,
+                    id,
+                    syntax
+                ),
+                Some(_) => assert!(
+                    matches!(syntax, Some(crate::NodeSyntax::Item { .. })),
+                    "{}: {:?} {:?}",
+                    context,
+                    id,
+                    syntax
+                ),
+            }
+            first = false;
+            item = document.nodes[id.index()].next_sibling;
+        }
+    }
 }
 
 fn kind(random: &mut Random) -> EventKind<'static> {
@@ -186,7 +226,7 @@ fn kind(random: &mut Random) -> EventKind<'static> {
         1 => EventKind::Start(Tag::Heading(if random.below(2) == 0 { 2 } else { 4 })),
         2 => EventKind::Start(Tag::BlockQuote),
         3 => EventKind::Start(Tag::List {
-            start: None,
+            start: [None, Some(1), Some(7)][random.below(3)],
             tight: random.below(2) == 0,
         }),
         4 => EventKind::Start(Tag::Item {
@@ -408,6 +448,11 @@ fn random_edits(seeds: usize, inside: bool) {
             let read = serde_json::from_str::<Document>(&json)
                 .unwrap_or_else(|error| panic!("seed {}, deserialized: {}", seed, error));
             assert_linked(&read, &alloc::format!("seed {seed}, deserialized"));
+            // And with the syntax it was written with, item numbers included.
+            for index in 0..document.nodes.len() {
+                let id = NodeId::new(index);
+                assert_eq!(read.syntax(id), document.syntax(id), "seed {seed}: {id:?}");
+            }
         }
     });
 }

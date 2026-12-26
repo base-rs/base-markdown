@@ -1020,8 +1020,8 @@ fn custom_heading_helpers_capture_the_same_leaf_set_and_line_endings_as_html() {
 
 /// An item's spread is what the parser records in its kind: whether the source has a blank line
 /// between two of its blocks, under every line ending. Edits leave it alone, whatever blocks they
-/// add to the item, move into or out of it, or remove. An item has no syntax, so `set_kind` is the
-/// one way to change its spread. A document built from its events keeps it.
+/// add to the item, move into or out of it, or remove. An item's syntax is at most its number, so
+/// `set_kind` is the one way to change its spread. A document built from its events keeps it.
 #[test]
 fn an_items_spread_is_recorded_and_edits_leave_it_alone() {
     use base_markdown::AstBuilder;
@@ -1075,7 +1075,7 @@ fn an_items_spread_is_recorded_and_edits_leave_it_alone() {
         (spread(&document, loose), spread(&document, tight)),
         (true, false)
     );
-    // An item has no syntax to set, and its new kind gives it a new spread.
+    // An item of a bullet list has no syntax to set, and its new kind gives it a new spread.
     assert!(matches!(
         document.set_syntax(tight, None),
         Err(base_markdown::stream::StreamError::InvalidRange)

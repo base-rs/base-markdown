@@ -72,6 +72,9 @@ impl<S: AsRef<str>> Document<S> {
     ///   [`Document::normalize`] records, and the paragraphs of all its items then render in
     ///   `<p>`, as section 3.4 of [the contract](crate::contract) states.
     /// - [`InsertOptions::heading_shift`] is added to each copied heading's level.
+    /// - A copy placed in an ordered list is numbered for where it lands, as
+    ///   [`Document::attach`] numbers an item, and an item copied with its list keeps its number,
+    ///   without leading zeros ([`NodeSyntax::Item`](crate::NodeSyntax::Item)).
     ///
     /// Frontmatter is never copied. This takes time linear in the copied content.
     ///
@@ -347,7 +350,8 @@ impl<S: AsRef<str>> Document<S> {
                     id: NodeId,
                     parent: NodeId,
                     previous: Option<NodeId>,
-                    next: Option<NodeId>| {
+                    next: Option<NodeId>,
+                    nested: bool| {
             let node = &source.nodes[id.index()];
             let mut kind =
                 borrow_kind(&node.kind).map_text(|value| value.materialized(source.source()));
@@ -356,16 +360,21 @@ impl<S: AsRef<str>> Document<S> {
             }
             let copy = document.insert_child(parent, kind, previous, next);
             // A link's form describes only the copied node, so it survives; an item's spread is in
-            // its kind.
-            if let Some(NodeSyntax::Link { form }) = source.syntax(id) {
-                document.syntax.set(
+            // its kind. An item copied with its list keeps its number, which placing it gave it
+            // anew, but for a list's first, whose number is the list's start.
+            match source.syntax(id) {
+                Some(NodeSyntax::Link { form }) => document.syntax.set(
                     copy,
                     super::spellings::Spelling::Explicit(NodeSyntax::Link { form }),
-                );
+                ),
+                Some(NodeSyntax::Item { number, .. }) if nested && previous.is_some() => {
+                    document.syntax.set_number(copy, number);
+                }
+                _ => {}
             }
             copy
         };
-        let copied_root = copy(self, root, parent, previous, next);
+        let copied_root = copy(self, root, parent, previous, next, false);
         let mut stack = Vec::new();
         if let Some(first) = source.nodes[root.index()].first_child {
             stack.push((Some(first), copied_root, None));
@@ -377,7 +386,7 @@ impl<S: AsRef<str>> Document<S> {
             };
             *child = source.nodes[id.index()].next_sibling;
             let (parent, last) = (*parent, *previous);
-            let copied = copy(self, id, parent, last, None);
+            let copied = copy(self, id, parent, last, None, true);
             *previous = Some(copied);
             if let Some(first) = source.nodes[id.index()].first_child {
                 stack.push((Some(first), copied, None));
