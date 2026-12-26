@@ -46,24 +46,31 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v7
+        timeout-minutes: 5
         with:
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+        timeout-minutes: 5
         with:
           cache-shared-key: instructions-cargo-bake-v1
           cache-on-failure: false
       - name: Install Bake launcher
+        timeout-minutes: 5
         run: cargo install cargo-bake --locked
       - uses: actions/cache@v6
+        timeout-minutes: 5
         with:
           path: benches/comparison/data/real-documents
           key: real-documents-${{ hashFiles('benches/comparison/real-documents.json') }}
-      # The Bake tasks' build, and the workloads, with the real documents downloaded.
+      # The Bake tasks' build, and the workloads, with the real documents downloaded, whose retries
+      # take up to about six minutes for a document (bake/src/workloads.rs).
       - name: Write the workloads
+        timeout-minutes: 10
         run: cargo bake --locked bench:workloads --output "$RUNNER_TEMP/workloads"
       # The driver's dependencies, in each of the target directories that the gate builds it in
       # (base-benchmark's `instructions`).
       - name: Build the driver
+        timeout-minutes: 5
         run: |
           for target in base head; do
             CARGO_TARGET_DIR=target/base-benchmark/instructions/target-$target \
@@ -76,40 +83,33 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
+        timeout-minutes: 5
         with:
           # The commit and its first parent, the base it merges into.
           fetch-depth: 2
           persist-credentials: false
       - uses: actions-rust-lang/setup-rust-toolchain@v2
+        timeout-minutes: 5
         with:
           cache-shared-key: instructions-cargo-bake-v1
-      # APT's own retries and timeout (APT 3.2): it tries each file again on a timeout, a lost or
-      # refused connection, a failed lookup, or a 408, 429, 500, 502, 503 or 504, up to seven
-      # times, 1, 2, 4, 8, 16, 30 and 30 s apart, so that it rides out an outage of a minute and a
-      # half, and gives up on a connection that sends nothing for 30 s, while connecting or
-      # mid-file, over https too. The step's timeout bounds what they do not, such as a mirror that
-      # sends a byte at a time, so that a real failure fails within 10 minutes.
+      # A stall, such as one mid-transfer in `apt-get update`, fails at the step's timeout, which
+      # leaves room for the slowest installs seen, and a re-run handles it.
       - name: Install callgrind
         timeout-minutes: 10
-        run: |
-          sudo tee /etc/apt/apt.conf.d/80-retries > /dev/null <<'EOF'
-          Acquire::Retries "7";
-          Acquire::http::Timeout "30";
-          EOF
-          apt-get --version
-          apt-config dump Acquire
-          sudo apt-get update
-          sudo apt-get install --yes valgrind
+        run: sudo apt-get update && sudo apt-get install -y valgrind
       - name: Install Bake launcher
+        timeout-minutes: 5
         run: cargo install cargo-bake --locked
       # The workloads' real documents, downloaded with curl at their pinned revisions and checked
       # against their recorded SHA-256 (bake/src/workloads.rs), so that a run reaches the network
       # only when they change.
       - uses: actions/cache@v6
+        timeout-minutes: 5
         with:
           path: benches/comparison/data/real-documents
           key: real-documents-${{ hashFiles('benches/comparison/real-documents.json') }}
       - name: Read the pull request's description
+        timeout-minutes: 5
         if: github.event_name == 'pull_request'
         env:
           PULL_REQUEST_BODY: ${{ github.event.pull_request.body }}
@@ -117,6 +117,7 @@ jobs:
       # Each queued commit is one squash commit on the one queued before it, named in its ref,
       # `gh-readonly-queue/main/pr-<number>-<parent>`; another shape would gate the wrong change.
       - name: Read the queued pull request's description
+        timeout-minutes: 5
         if: github.event_name == 'merge_group'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -132,7 +133,10 @@ jobs:
           fi
           gh api "repos/$GITHUB_REPOSITORY/pulls/$number" --jq '.body // ""' > "$RUNNER_TEMP/description.md"
           echo "QUEUED_PULL_REQUEST=$number" >> "$GITHUB_ENV"
+      # It writes the workloads too, whose downloads' retries take up to about six minutes for a
+      # document (bake/src/workloads.rs), as well as counting.
       - name: Count each stage's instructions against the base
+        timeout-minutes: 10
         run: |
           if cargo bake --locked benchmark:instructions --base HEAD^1 --description "$RUNNER_TEMP/description.md" --summary "$GITHUB_STEP_SUMMARY"; then exit 0; fi
           if [ -n "$QUEUED_PULL_REQUEST" ]; then
