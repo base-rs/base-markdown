@@ -4317,16 +4317,21 @@ pub(crate) struct Spacing<'a>(State<'a>);
 
 impl<'a> Spacing<'a> {
     /// A judge under `options`, the writer's, and `document`'s parse options, of the tree under
-    /// `root`, which it indexes by its nodes (`Local::subtree`), so that it takes room and time in
-    /// the tree rather than the arena.
+    /// `root`, which a walk that reached `reached` nodes found. It keeps what it learns of each node
+    /// by the node's place in the arena where the arena is at most twice that, as in a parsed
+    /// document, and otherwise by the tree's own nodes (`Local::subtree`), one walk more, so that it
+    /// takes room and time in the tree, not in what edits left in the arena.
     pub(crate) fn new<S: AsRef<str>>(
         options: &'a Options,
         document: &Document<S>,
         root: NodeId,
+        reached: usize,
     ) -> Self {
         let mut state = State::new(options);
         state.parse = document.parse_options().clone();
-        state.local = Local::subtree(document, root, |_| {});
+        if document.nodes().len() > 2 * reached {
+            state.local = Local::subtree(document, root, |_| {});
+        }
         Spacing(state)
     }
 

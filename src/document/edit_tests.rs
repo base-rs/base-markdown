@@ -430,7 +430,14 @@ fn random_edits(seeds: usize, inside: bool) {
                         detached.push(id);
                     }
                 }
-                _ => document.normalize(),
+                _ => {
+                    document.normalize();
+                    // `normalize` checks only the tree it normalized, so the sweep checks the
+                    // whole arena, the spellings of detached nodes too.
+                    document.validate_storage().unwrap_or_else(|error| {
+                        panic!("seed {}, step {}, normalized: {:?}", seed, step, error)
+                    });
+                }
             }
             assert_linked(&document, &alloc::format!("seed {seed}, step {step}"));
         }

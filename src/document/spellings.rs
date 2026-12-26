@@ -225,7 +225,7 @@ impl Spellings {
     /// holds, that each entry is held, that each spelling can belong to its node, and that an
     /// item's is a number, as an item is spelled explicitly by nothing else, in time linear in
     /// the slots and entries.
-    #[cfg(feature = "serde")]
+    #[cfg(any(test, feature = "serde"))]
     pub(crate) fn validate(
         &self,
         nodes: &[super::Node],
@@ -269,7 +269,7 @@ impl Spellings {
 
     /// Whether `spelling` can belong to `node`: an explicit one fits its kind, and an item is
     /// spelled explicitly only by a number.
-    #[cfg(any(debug_assertions, feature = "serde"))]
+    #[cfg(any(debug_assertions, test, feature = "serde"))]
     fn validate_entry(
         spelling: &Spelling,
         node: &super::Node,
