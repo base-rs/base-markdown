@@ -1341,15 +1341,15 @@ fn lookups_follow_every_edit() {
                 }
                 _ => {
                     document.normalize();
-                    // Normalizing leaves no reference unbound in its tree, other than a
-                    // detached root, and no footnote call in the attached document.
+                    // Normalizing leaves no reference or footnote call unbound in the attached
+                    // document, and leaves detached trees as they are.
                     let bindings = document.resolve();
                     for &id in &known {
                         let node = document.node(id).unwrap();
                         match &node.kind {
                             EventKind::Start(Tag::Link(Target::Reference(_)))
                             | EventKind::Start(Tag::Image(Target::Reference(_)))
-                                if node.parent().is_some() =>
+                                if attached(&document, id) =>
                             {
                                 assert!(
                                     document.resolve().destination(id).is_some(),
@@ -2055,8 +2055,8 @@ fn copies_of_one_key_go_in_linear_time() {
 
 /// Normalizing many trees that hold copies takes time linear in the document, not in the trees
 /// times the arena: copies of a footnote definition that hold copies of a definition, which go
-/// with them, and detached block quotes that hold copies, against controls whose trees hold no
-/// copy.
+/// with them, against controls whose trees hold no copy. So does resolving detached block quotes
+/// that hold copies, each a tree of its own, which `normalize` leaves as they are.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn many_trees_with_copies_normalize_in_linear_time() {
@@ -2079,17 +2079,17 @@ fn many_trees_with_copies_normalize_in_linear_time() {
         document
     };
     // Allocating the arena's size for each tree shows only from hundreds of them.
-    for (label, make) in [
-        (
-            "normalize copies holding copies",
-            &copies as &dyn Fn(usize, bool) -> Document,
-        ),
-        ("normalize detached quotes", &quotes),
-    ] {
-        growth_against_control_from(1 << 8, label, make, |document| {
+    growth_against_control_from(
+        1 << 8,
+        "normalize copies holding copies",
+        copies,
+        |document| {
             document.clone().normalize();
-        });
-    }
+        },
+    );
+    growth_against_control_from(1 << 8, "resolve detached quotes", quotes, |document| {
+        std::hint::black_box(document.resolve());
+    });
 }
 
 /// `render_node` renders a footnote call bound outside the subtree as it resolves a reference

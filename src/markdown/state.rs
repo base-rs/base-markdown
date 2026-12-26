@@ -2684,9 +2684,9 @@ impl<'a> State<'a> {
                     let written = self.inline_content(document, id, info);
                     self.depth += 1;
                     // Attention that writes no character, as with no children, is written as
-                    // nothing, which reads back as no attention. Normalizing removes it from a
-                    // child list, but never the root of a detached tree, so it has no spelling
-                    // there (#351).
+                    // nothing, which reads back as no attention. Normalizing removes it from the
+                    // document's child lists, but leaves a detached tree as it is, so it has no
+                    // spelling there (#351).
                     if self.planned(id) == attention::EMPTY {
                         self.no_spelling_of(id);
                     }
@@ -4316,10 +4316,22 @@ fn quote_ending<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> Option
 pub(crate) struct Spacing<'a>(State<'a>);
 
 impl<'a> Spacing<'a> {
-    /// A judge under `options`, the writer's, and the document's parse options `parse`.
-    pub(crate) fn new(options: &'a Options, parse: &ParseOptions) -> Self {
+    /// A judge under `options`, the writer's, and `document`'s parse options, of the tree under
+    /// `root`, which a walk that reached `reached` nodes found. It keeps what it learns of each node
+    /// by the node's place in the arena where the arena is at most twice that, as in a parsed
+    /// document, and otherwise by the tree's own nodes (`Local::subtree`), one walk more, so that it
+    /// takes room and time in the tree, not in what edits left in the arena.
+    pub(crate) fn new<S: AsRef<str>>(
+        options: &'a Options,
+        document: &Document<S>,
+        root: NodeId,
+        reached: usize,
+    ) -> Self {
         let mut state = State::new(options);
-        state.parse = parse.clone();
+        state.parse = document.parse_options().clone();
+        if document.nodes().len() > 2 * reached {
+            state.local = Local::subtree(document, root, |_| {});
+        }
         Spacing(state)
     }
 

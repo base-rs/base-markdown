@@ -1987,23 +1987,61 @@ fn settling_the_spacing_of_lists_is_linear() {
     });
 }
 
-/// Normalizing many detached lists that hold HTML blocks takes linear time, as one judge of their
-/// spacing serves them all: what it keeps of each block, by the block's place in the arena, would
-/// take time in the arena for each tree (`Spacing`).
+/// Edits that leave the tree as it was, each followed by `normalize`, take time linear in the
+/// number of cycles, though each cycle leaves its garbage in the arena, as `normalize` walks only
+/// the document's tree, and so do its checks in debug builds (#640): ending emphasis in
+/// whitespace, which normalizing moves out of it as a new text, then emptying that text, which
+/// normalizing removes; and adding an item that ends in an HTML block to a list and detaching its
+/// first, as the judge of the list's spacing keeps the shape of each block by node.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
-fn normalizing_many_detached_lists_of_html_is_linear() {
-    for list in ["- <!--\n- b\n", "- - <!--\n  > b\n\n- c\n"] {
-        assert_linear(list, 1 << 10, |count| {
-            let mut document = parse(&(list.to_owned() + "\n***\n\n").repeat(count));
-            for list in children(&document, document.root(), |kind| {
-                matches!(kind, EventKind::Start(Tag::List { .. }))
-            }) {
-                document.detach(list).unwrap();
+fn editing_and_normalizing_again_and_again_is_linear() {
+    assert_linear("emphasis ending in whitespace", 1 << 10, |cycles| {
+        let mut document = parse("*a*\n");
+        let paragraph = document.children(document.root()).next().unwrap();
+        timed(|| {
+            for _ in 0..cycles {
+                let emphasis = document.children(paragraph).next().unwrap();
+                let text = document.children(emphasis).next().unwrap();
+                document.set_text(text, "a ").unwrap();
+                document.normalize();
+                let space = document.children(paragraph).last().unwrap();
+                document.set_text(space, "").unwrap();
+                document.normalize();
+                assert_eq!(document.children(paragraph).count(), 1);
             }
-            timed(|| document.normalize())
-        });
-    }
+        })
+    });
+    assert_linear("items ending in HTML", 1 << 10, |cycles| {
+        let mut document = parse("- a\n- <div>\n");
+        let list = document.children(document.root()).next().unwrap();
+        timed(|| {
+            for _ in 0..cycles {
+                let item = document
+                    .append_child(
+                        list,
+                        EventKind::Start(Tag::Item {
+                            checked: None,
+                            spread: false,
+                        }),
+                    )
+                    .unwrap();
+                document
+                    .append_child(
+                        item,
+                        EventKind::Html {
+                            value: Text::Literal("<div>"),
+                            block: true,
+                        },
+                    )
+                    .unwrap();
+                let first = document.children(list).next().unwrap();
+                document.detach(first).unwrap();
+                document.normalize();
+                assert_eq!(document.children(list).count(), 2);
+            }
+        })
+    });
 }
 
 /// Writing lists beside paragraphs that write nothing takes linear time: many lists after one long
@@ -3181,13 +3219,12 @@ fn counting_calls_in_footnote_definitions_is_linear() {
     });
 }
 
-/// What normalizing removes from a tree before it in the arena is normalized as a tree of its own
-/// once, so many lists of an empty task item, each removed from after a paragraph in a tight item
-/// of a detached list that comes after them, take linear time (#452).
+/// Normalizing removes many lists of an empty task item, each left after a paragraph in a tight
+/// item of a list that comes after them, in linear time, and leaves each as it is.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
-fn normalizing_what_it_removes_before_the_tree_is_linear() {
-    assert_linear("removed before the tree", 1 << 8, |count| {
+fn removing_many_lists_of_an_empty_task_item_is_linear() {
+    assert_linear("lists of an empty task item", 1 << 8, |count| {
         let source = (0..count)
             .map(|index| {
                 if index % 2 == 0 {
@@ -3211,7 +3248,6 @@ fn normalizing_what_it_removes_before_the_tree_is_linear() {
             .collect();
         let (tasks, last) = (&lists[..count], lists[count]);
         let items: Vec<NodeId> = document.children(last).collect();
-        document.detach(last).unwrap();
         for (&list, &item) in tasks.iter().zip(&items) {
             let task = document.children(list).next().unwrap();
             let paragraph = document.children(task).next().unwrap();
@@ -3219,10 +3255,14 @@ fn normalizing_what_it_removes_before_the_tree_is_linear() {
             document.detach(list).unwrap();
             document.attach(item, list, None).unwrap();
         }
-        timed(|| {
+        let time = timed(|| {
             document.normalize();
             black_box(&document);
-        })
+        });
+        assert!(tasks
+            .iter()
+            .all(|&list| document.node(list).unwrap().parent().is_none()));
+        time
     });
 }
 

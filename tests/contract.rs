@@ -1587,7 +1587,7 @@ fn clause_2_5_unbound_references_render_as_text_until_normalized() {
 // 3. Normalize.
 
 #[test]
-fn clause_3_1_normalize_covers_detached_trees() {
+fn clause_3_1_normalize_leaves_detached_trees_as_they_are() {
     let mut document = parse("a\n\nb\n");
     let second = all(&document, is_paragraph)[1];
     document.detach(second).unwrap();
@@ -1595,14 +1595,19 @@ fn clause_3_1_normalize_covers_detached_trees() {
     document
         .append_child(second, EventKind::Start(Tag::Emphasis))
         .unwrap();
+    // The separators that detaching left in the document's tree are not yet normalized.
     assert!(!unchanged_by_normalize(&document));
     document.normalize();
     assert!(unchanged_by_normalize(&document));
+    // The detached paragraph keeps its text, its new text and its empty emphasis.
+    assert_eq!(document.children(second).count(), 3);
+    // Attached, the paragraph is normalized, and written.
+    let root = document.root();
+    document.attach(root, second, None).unwrap();
+    document.normalize();
+    assert!(unchanged_by_normalize(&document));
     assert_eq!(document.children(second).count(), 1);
-    assert_eq!(
-        to_markdown_node(&document, second, &MarkdownOptions::default()).unwrap(),
-        "bc\n"
-    );
+    assert_eq!(to_markdown(&document).unwrap(), "a\n\nbc\n");
 }
 
 #[test]
@@ -1618,43 +1623,6 @@ fn clause_3_1_unbound_references_become_text_before_joining() {
         .collect();
     assert_eq!(kinds.len(), 2, "one text, then emphasis");
     assert_eq!(html(&document), "<p>x [a][b] <em>y</em></p>\n");
-}
-
-#[test]
-fn clause_3_1_a_reference_that_roots_a_detached_tree_stays_a_reference() {
-    let mut document = parse("x\n");
-    let paragraph_id = first(&document, document.root());
-    let link = document
-        .append_child(
-            paragraph_id,
-            EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
-                kind: ReferenceKind::Shortcut,
-                label: Text::Literal("a"),
-            })))),
-        )
-        .unwrap();
-    document.append_child(link, text("a")).unwrap();
-    let call = document
-        .append_child(
-            paragraph_id,
-            EventKind::FootnoteReference {
-                identifier: Text::Literal("N"),
-                label: Some(Text::Literal("n")),
-            },
-        )
-        .unwrap();
-    document.detach(link).unwrap();
-    document.detach(call).unwrap();
-    document.normalize();
-    assert!(unchanged_by_normalize(&document));
-    assert!(matches!(
-        document.node(link).unwrap().kind,
-        EventKind::Start(Tag::Link(Target::Reference(_)))
-    ));
-    assert!(matches!(
-        document.node(call).unwrap().kind,
-        EventKind::FootnoteReference { .. }
-    ));
 }
 
 #[test]
@@ -2693,8 +2661,8 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
 }
 
 /// Attention that writes no character, as with no children, would be written as nothing, which
-/// reads back as no attention. Normalizing removes it from a child list but never removes the
-/// root of a detached tree, so written on its own it has no spelling (#351).
+/// reads back as no attention. Normalizing removes it from the document's child lists, but leaves
+/// a detached tree as it is, so written on its own it has no spelling (#351).
 #[test]
 fn clause_3_3_empty_attention_written_alone_has_no_spelling() {
     for (source, tag) in [
@@ -2716,12 +2684,9 @@ fn clause_3_3_empty_attention_written_alone_has_no_spelling() {
             to_markdown_node(&document, attention, &MarkdownOptions::default()).unwrap_err();
         assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
         document.normalize();
-        assert!(document.node(attention).is_some());
-        assert!(
-            document.children(attention).next().is_none(),
-            "{:?}",
-            source
-        );
+        assert_eq!(document.children(attention).count(), 1, "{:?}", source);
+        // Nor is no child at all.
+        document.detach(child).unwrap();
         let error =
             to_markdown_node(&document, attention, &MarkdownOptions::default()).unwrap_err();
         assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
