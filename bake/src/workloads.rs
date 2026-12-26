@@ -212,23 +212,61 @@ fn real_documents(harness: &Path) -> bake::Result<Vec<(String, Vec<u8>)>> {
     Ok(documents)
 }
 
-/// Download `url` to `path` with `curl`, which retries, over HTTPS alone, redirects included.
+/// The attempts `download` makes at each document, ten seconds apart.
+const DOWNLOAD_ATTEMPTS: u32 = 3;
+
+/// Download `url` to `path` with `curl`, over HTTPS alone, redirects included, in up to
+/// `DOWNLOAD_ATTEMPTS` attempts of at most a minute each, so that a flaky network is tried again
+/// and a run still fails within minutes. A final response that is a client error, as a 404 for
+/// a document that is gone, or a redirect that curl does not follow, as one to plain HTTP or a
+/// loop, fails at once, since trying again gives the same answer; a server error, 408, 429, or
+/// a failure with no response or a cut-off body, as a timeout or a lost connection, is tried
+/// again, as is any other failure of curl's. The caller checks the SHA-256 after, once: a
+/// document whose bytes are not the pinned ones fails without another attempt.
 fn download(url: &str, path: &Path) -> bake::Result<()> {
-    let status = std::process::Command::new("curl")
-        .args(["--fail", "--silent", "--show-error", "--location"])
-        .args(["--proto", "=https", "--proto-redir", "=https"])
-        .args(["--retry", "3", "--retry-all-errors", "--retry-delay", "10"])
-        .args(["--max-time", "60", "--output"])
-        .arg(path)
-        .args(["--url", url])
-        .status()
-        .map_err(|error| bake::Error::new(format!("cannot run curl: {error}")))?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(bake::Error::new(format!(
-            "downloading {url} failed: {status}"
-        )))
+    let mut attempt = 1;
+    loop {
+        let output = std::process::Command::new("curl")
+            .args(["--fail", "--silent", "--show-error", "--location"])
+            .args(["--proto", "=https", "--proto-redir", "=https"])
+            .args(["--connect-timeout", "20", "--max-time", "60"])
+            .args(["--write-out", "%{response_code}", "--output"])
+            .arg(path)
+            .args(["--url", url])
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .map_err(|error| bake::Error::new(format!("cannot run curl: {error}")))?;
+        if output.status.success() {
+            return Ok(());
+        }
+        // `--write-out` gives the last response's status, 000 where none came, and a 200 where
+        // the body was cut off, which the status alone reports.
+        let code = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        let failure = match code.as_bytes().first() {
+            Some(b'3'..=b'5') => format!("HTTP {code}, curl's {}", output.status),
+            _ => format!("curl's {}", output.status),
+        };
+        // A 3xx is the last response after a redirect too, so it is final only where curl says
+        // that it did not follow it: 1, to a protocol it refuses, or 47, in a loop.
+        let unfollowed = code.starts_with('3') && matches!(output.status.code(), Some(1 | 47));
+        if unfollowed || (code.starts_with('4') && code != "408" && code != "429") {
+            return Err(bake::Error::new(format!(
+                "downloading {url} failed with {failure}, which trying again would not change: \
+                 check the document's url in benches/comparison/real-documents.json"
+            )));
+        }
+        if attempt == DOWNLOAD_ATTEMPTS {
+            return Err(bake::Error::new(format!(
+                "downloading {url} failed {DOWNLOAD_ATTEMPTS} times, the last with {failure}"
+            )));
+        }
+        eprintln!(
+            "downloading {url} failed with {failure}; \
+             trying again in 10 s, attempt {} of {DOWNLOAD_ATTEMPTS}",
+            attempt + 1
+        );
+        std::thread::sleep(std::time::Duration::from_secs(10));
+        attempt += 1;
     }
 }
 
