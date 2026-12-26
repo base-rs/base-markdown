@@ -1239,7 +1239,7 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
     assert_eq!(html(&document), "b <em>c</em>");
 }
 
-/// A copied item keeps the spread its kind records, and has no syntax.
+/// A copied item keeps the spread its kind records, and an item of a bullet list has no syntax.
 #[test]
 fn a_copied_item_keeps_its_spread() {
     let spreads = |document: &Document| -> Vec<bool> {

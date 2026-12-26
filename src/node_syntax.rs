@@ -22,6 +22,16 @@ pub enum NodeSyntax<'a> {
     },
     /// How a link that is not a reference was written.
     Link { form: LinkForm },
+    /// The number written before the delimiter of an item of an ordered list, with `leading_zeros`
+    /// zeros before its digits, as `003.` is written with two. The first item's number is its
+    /// list's start, [`Tag::List`]'s `start`, which keeps its source's zeros only while it is its
+    /// list's first in the source; a later item's is spelling, which a parsed item has in its
+    /// source, and an edit gives an item it places after another, as one more than the number of
+    /// the item before it, and a later item with neither shows its list's start, as a list made
+    /// ordered does, whose `1.` `1.` `1.` renders as 1, 2, 3. An explicit number has no leading
+    /// zeros, and is at most 999,999,999, as `CommonMark` reads at most nine digits as an item's
+    /// number.
+    Item { number: u32, leading_zeros: u8 },
 }
 
 /// The authored form of a link that is not a reference.
@@ -55,13 +65,30 @@ impl NodeSyntax<'_> {
                 fence: *fence,
                 closing_fence_length: *closing_fence_length,
             },
-            Self::Link { form } => NodeSyntax::Link { form: *form },
+            // The others hold no text, so a copy borrows nothing.
+            other => other.clone(),
         }
     }
 
-    /// Whether this syntax can belong to a node of `kind`: an error for syntax of another kind of
-    /// node or an invalid source range, as [`StreamError::InvalidRange`].
+    /// Whether this syntax can belong to a node of `kind` explicitly: an error for syntax of
+    /// another kind of node or an invalid source range, as [`StreamError::InvalidRange`], and for
+    /// an item's number that is more than nine digits or has leading zeros, as
+    /// [`StreamError::InvalidValue`].
     pub(crate) fn validate(&self, kind: &EventKind<'_>, source: &str) -> Result<(), StreamError> {
+        if let (
+            Self::Item {
+                number,
+                leading_zeros,
+            },
+            EventKind::Start(Tag::Item { .. }),
+        ) = (self, kind)
+        {
+            return if *number > crate::util::constant::LIST_START_LIMIT || *leading_zeros != 0 {
+                Err(StreamError::InvalidValue)
+            } else {
+                Ok(())
+            };
+        }
         if self.valid_for(kind, source) {
             Ok(())
         } else {
@@ -301,6 +328,39 @@ pub(crate) fn normalized_label(
         value.push_str(&label[cursor..]);
         value
     })
+}
+
+/// The number of an item whose source, `span` of `source`, spells it, and the leading zeros
+/// before its digits: at most three spaces or tabs, one to nine digits and a delimiter, as the
+/// parser reads an ordered list's marker. It reads at most 13 bytes, so it takes constant time.
+pub(crate) fn item_number(source: &str, span: core::ops::Range<usize>) -> Option<(u32, u8)> {
+    let bytes = source
+        .as_bytes()
+        .get(span)
+        .expect("document source extents are validated before syntax inference");
+    let indent = bytes
+        .iter()
+        .take(3)
+        .take_while(|&&byte| matches!(byte, b' ' | b'\t'))
+        .count();
+    let rest = &bytes[indent..];
+    let digits = rest
+        .iter()
+        .take(10)
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    if !(1..=9).contains(&digits) || !matches!(rest.get(digits), Some(b'.' | b')')) {
+        return None;
+    }
+    let number = rest[..digits]
+        .iter()
+        .fold(0, |number, &digit| number * 10 + u32::from(digit - b'0'));
+    // At most eight, as the last digit is not one of them.
+    let zeros = rest[..digits - 1]
+        .iter()
+        .take_while(|&&byte| byte == b'0')
+        .fold(0, |zeros, _| zeros + 1);
+    Some((number, zeros))
 }
 
 pub(crate) fn infer(

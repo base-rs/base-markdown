@@ -946,8 +946,8 @@ fn per_call_lookups_sections_and_syntax_are_linear() {
 }
 
 /// Giving every node of a built document an explicit spelling, taking each link's back, which
-/// moves another into its place in the table, and writing and serializing the document, take time
-/// linear in it, as each spelling is looked up by the node's index.
+/// writes its entry in place, and writing and serializing the document, take time linear in it,
+/// as each spelling is looked up by the node's index.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_a_built_document_spelled_explicitly_throughout_is_linear() {
@@ -3310,5 +3310,247 @@ fn joining_code_in_a_table_cell_is_linear() {
                 timed(|| document.normalize())
             },
         );
+    }
+}
+
+// An ordered list of `count` items, each of a paragraph of `a`, as Markdown.
+fn numbered(count: usize) -> String {
+    (0..count)
+        .map(|index| format!("{}. a\n", index % 7))
+        .collect()
+}
+
+// The items of the first ordered list of `document`.
+fn first_items(document: &Document) -> Vec<NodeId> {
+    let list = document
+        .descendants(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::List { start: Some(_), .. })
+            )
+        })
+        .unwrap();
+    document.children(list).collect()
+}
+
+// A document of one ordered list of `count` items, made as `how` names: parsed, built from the
+// parser's events or from events without spans, appended, attached, copied or deserialized.
+fn numbered_list(how: &str, count: usize) -> Document {
+    let source = numbered(count);
+    let options = ParseOptions::gfm();
+    let item = EventKind::Start(Tag::Item {
+        checked: None,
+        spread: false,
+    });
+    let ordered = EventKind::Start(Tag::List {
+        start: Some(3),
+        tight: true,
+    });
+    let build = |spans: bool| {
+        let mut builder = AstBuilder::with_options(options.clone());
+        // Without spans, its values still read from the source.
+        let mut events = EventParser::new(&source, &options).map(|event| {
+            event.map(|mut event| {
+                if !spans {
+                    event.span = 0..0;
+                }
+                event
+            })
+        });
+        while builder.consume(&mut events, usize::MAX).unwrap() == BuildProgress::Pending {}
+        builder.finish(source.clone()).unwrap()
+    };
+    match how {
+        "parsed" => parse(&source),
+        "built" => build(true),
+        "built without spans" => build(false),
+        "appended" | "attached" => {
+            let mut document = parse("");
+            let root = document.root();
+            let list = document.append_child(root, ordered.clone()).unwrap();
+            for _ in 0..count {
+                let item = document.append_child(list, item.clone()).unwrap();
+                if how == "attached" {
+                    // Each new item goes first, so the one before it keeps the start explicitly.
+                    let first = document.children(list).next();
+                    document.attach(list, item, first).unwrap();
+                }
+            }
+            document
+        }
+        "copied" => {
+            let other = parse(&source);
+            let list = document_list(&other);
+            let mut document = parse("x\n");
+            let root = document.root();
+            document
+                .insert_from(root, None, &other, [list], &Default::default())
+                .unwrap();
+            document
+        }
+        #[cfg(feature = "serde")]
+        "deserialized" => {
+            serde_json::from_value(serde_json::to_value(numbered_list("appended", count)).unwrap())
+                .unwrap()
+        }
+        _ => unreachable!("{}", how),
+    }
+}
+
+fn document_list(document: &Document) -> NodeId {
+    document
+        .children(document.root())
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::List { .. })
+            )
+        })
+        .unwrap()
+}
+
+/// Looking up the number of every item of a long ordered list takes time linear in the list,
+/// however the list was made, as each lookup takes constant time.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn looking_up_every_items_number_is_linear() {
+    let ways = [
+        "parsed",
+        "built",
+        "built without spans",
+        "appended",
+        "attached",
+        "copied",
+        #[cfg(feature = "serde")]
+        "deserialized",
+    ];
+    for how in ways {
+        assert_linear(how, 1 << 10, |count| {
+            let document = numbered_list(how, count);
+            let items = first_items(&document);
+            assert_eq!(items.len(), count);
+            timed(|| {
+                for _ in 0..8 {
+                    for &item in &items {
+                        black_box(document.syntax(item));
+                    }
+                }
+            })
+        });
+    }
+}
+
+/// Numbering every item of a large built list takes time linear in it: appending each item, to a
+/// new list or to a long parsed one, whose first numbered item grows the table of spellings once,
+/// attaching each into the middle of a long list, copying them into its middle, replacing a
+/// section with them, and finishing a list built without spans.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn numbering_every_item_of_a_large_built_list_is_linear() {
+    assert_linear("appended", 1 << 10, |count| {
+        timed(|| {
+            black_box(numbered_list("appended", count));
+        })
+    });
+    let item = EventKind::Start(Tag::Item {
+        checked: None,
+        spread: false,
+    });
+    assert_linear("appended to a parsed list", 1 << 10, |count| {
+        let mut document = parse(&numbered(count));
+        let list = document_list(&document);
+        timed(|| {
+            for _ in 0..count {
+                document.append_child(list, item.clone()).unwrap();
+            }
+        })
+    });
+    assert_linear("attached into the middle", 1 << 10, |count| {
+        let mut document = parse(&numbered(count));
+        let list = document_list(&document);
+        let middle = document.children(list).nth(count / 2);
+        let root = document.root();
+        let bullets = EventKind::Start(Tag::List {
+            start: None,
+            tight: true,
+        });
+        let other = document.append_child(root, bullets).unwrap();
+        let moved: Vec<NodeId> = (0..count)
+            .map(|_| document.append_child(other, item.clone()).unwrap())
+            .collect();
+        timed(|| {
+            for &id in &moved {
+                document.attach(list, id, middle).unwrap();
+            }
+        })
+    });
+    assert_linear("copied into the middle", 1 << 10, |count| {
+        let other = parse(&numbered(count));
+        let copies = first_items(&other);
+        let mut document = parse(&numbered(count));
+        let list = document_list(&document);
+        let middle = document.children(list).nth(count / 2);
+        timed(|| {
+            black_box(
+                document
+                    .insert_from(
+                        list,
+                        middle,
+                        &other,
+                        copies.iter().copied(),
+                        &Default::default(),
+                    )
+                    .unwrap(),
+            );
+        })
+    });
+    assert_linear("replaced a section", 1 << 10, |count| {
+        let replacement = parse(&numbered(count));
+        let mut document = parse("# a\n\nb\n");
+        let root = document.root();
+        timed(|| {
+            assert!(document
+                .replace_heading_section(root, 0, &replacement, false, false)
+                .unwrap());
+        })
+    });
+    assert_linear("finished", 1 << 10, |count| {
+        timed(|| {
+            black_box(numbered_list("built without spans", count));
+        })
+    });
+}
+
+/// Switching a list of many items between bullet and ordered as many times takes time linear in
+/// them, as each switch takes constant time: a list made ordered numbers none of its items, whose
+/// number is then its start, and keeps the numbers its items were given.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn switching_a_long_list_between_bullet_and_ordered_is_linear() {
+    let kinds = [
+        EventKind::Start(Tag::List {
+            start: None,
+            tight: true,
+        }),
+        EventKind::Start(Tag::List {
+            start: Some(1),
+            tight: true,
+        }),
+    ];
+    for how in ["parsed bullets", "appended"] {
+        assert_linear(how, 1 << 10, |count| {
+            let mut document = match how {
+                "parsed bullets" => parse(&"- a\n".repeat(count)),
+                // Its items numbered as they were appended.
+                _ => numbered_list("appended", count),
+            };
+            let list = document_list(&document);
+            timed(|| {
+                for index in 0..count {
+                    document.set_kind(list, kinds[index % 2].clone()).unwrap();
+                }
+            })
+        });
     }
 }

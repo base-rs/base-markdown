@@ -5,8 +5,9 @@
 
 use alloc::vec::Vec;
 
-use super::NodeId;
+use super::{Node, NodeId};
 use crate::node_syntax::NodeSyntax;
+use crate::stream::{EventKind, Tag};
 
 /// How a node is spelled.
 #[derive(Clone, Debug)]
@@ -65,6 +66,11 @@ impl Spellings {
         (entry < self.entries.len()).then_some(entry)
     }
 
+    /// Whether no node has an entry, as in a parsed document.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.slots.is_empty()
+    }
+
     /// How `id` is spelled.
     pub(crate) fn get(&self, id: NodeId) -> &Spelling {
         self.entry(id)
@@ -112,16 +118,120 @@ impl Spellings {
         self.slots.truncate(base);
     }
 
+    /// The number that item `id` of an ordered list of `nodes` shows, and the leading zeros it
+    /// is written with, in constant time ([`super::Document::syntax`]), or `None` for an item of
+    /// no ordered list. A later item with no explicit number, whose source in `source` spells
+    /// none, such as one of a bullet list made ordered, shows its list's start.
+    pub(crate) fn item_number(
+        &self,
+        nodes: &[Node],
+        source: &str,
+        id: NodeId,
+    ) -> Option<(u32, u8)> {
+        let start = list_start(nodes, id)?;
+        let span = nodes[id.index()].span.clone();
+        let at = span.start;
+        let spelled = || crate::node_syntax::item_number(source, span);
+        let first = first_item(nodes, id);
+        Some(match self.get(id) {
+            // The first item shows its list's start, written as its source writes it where it is
+            // its list's first in the source, where a parsed list's span starts, and that number
+            // is the start: an edit that makes another item first, or gives the list another
+            // start, spells it from the start.
+            Spelling::Source if first => {
+                let list = nodes[id.index()].parent.expect("an item of a list");
+                // A list an edit made has an empty span, which no parsed list has.
+                let list = &nodes[list.index()].span;
+                let source_first = !list.is_empty() && list.start == at;
+                spelled()
+                    .filter(|&(number, _)| source_first && number == start)
+                    .unwrap_or((start, 0))
+            }
+            _ if first => (start, 0),
+            Spelling::Explicit(NodeSyntax::Item { number, .. }) => (*number, 0),
+            _ => spelled().unwrap_or((start, 0)),
+        })
+    }
+
+    /// Give item `id` the explicit number `number`, without leading zeros.
+    pub(crate) fn set_number(&mut self, id: NodeId, number: u32) {
+        self.set(
+            id,
+            Spelling::Explicit(NodeSyntax::Item {
+                number,
+                leading_zeros: 0,
+            }),
+        );
+    }
+
+    /// Give item `id` of `nodes`, which an edit has just placed in its list between `previous`
+    /// and `next`, the number it shows: none for the first, whose old first, which shows the
+    /// list's start until now, keeps it explicitly, and one more than the number of the item
+    /// before it for any other, but never more than a list's start can be, in constant time. An
+    /// item of a list that is not ordered has none.
+    pub(crate) fn number_placed(
+        &mut self,
+        nodes: &[Node],
+        source: &str,
+        id: NodeId,
+        previous: Option<NodeId>,
+        next: Option<NodeId>,
+    ) {
+        let Some(start) = list_start(nodes, id) else {
+            return;
+        };
+        match (previous, next) {
+            (None, None) => {}
+            (None, Some(next)) => self.set_number(next, start),
+            (Some(previous), _) => {
+                let (number, _) = self
+                    .item_number(nodes, source, previous)
+                    .expect("its list is ordered");
+                let number = number.saturating_add(1);
+                self.set_number(id, number.min(crate::util::constant::LIST_START_LIMIT));
+            }
+        }
+    }
+
+    /// Number each later item of each ordered list of `nodes` that its source does not number
+    /// and no edit has, one more than the item before it, as an edit would have, in time linear
+    /// in the arena, for `AstBuilder::finish`, as events carry no syntax. A parsed document has
+    /// none (`Document::parse`), and deserialization numbers none, so that a document loads with
+    /// the numbers it was written with.
+    pub(crate) fn number_items(&mut self, nodes: &[Node], source: &str) {
+        for node in nodes {
+            if !matches!(
+                node.kind,
+                EventKind::Start(Tag::List { start: Some(_), .. })
+            ) {
+                continue;
+            }
+            let mut previous = node.first_child;
+            let mut item = previous.and_then(|first| nodes[first.index()].next_sibling);
+            while let Some(id) = item {
+                if matches!(self.get(id), Spelling::Source)
+                    && crate::node_syntax::item_number(source, nodes[id.index()].span.clone())
+                        .is_none()
+                {
+                    self.number_placed(nodes, source, id, previous, None);
+                }
+                previous = Some(id);
+                item = nodes[id.index()].next_sibling;
+            }
+        }
+    }
+
     /// Check that each slot belongs to a node of `nodes` and holds an entry that no other slot
-    /// holds, that each entry is held, that each spelling can belong to its node, and that no
-    /// item has an entry, as an item has no syntax, in time linear in the slots and entries.
+    /// holds, that each entry is held, that each spelling can belong to its node, and that an
+    /// item's is a number, as an item is spelled explicitly by nothing else, in time linear in
+    /// the slots and entries.
     #[cfg(any(debug_assertions, feature = "serde"))]
     pub(crate) fn validate(
         &self,
         nodes: &[super::Node],
         source: &str,
     ) -> Result<(), crate::stream::StreamError> {
-        use crate::stream::{EventKind, StreamError, Tag};
+        use crate::stream::StreamError;
         if self.slots.len() > nodes.len() {
             return Err(StreamError::InvalidRange);
         }
@@ -135,11 +245,13 @@ impl Spellings {
                 _ => return Err(StreamError::InvalidRange),
             }
             let node = &nodes[index];
-            if matches!(node.kind, EventKind::Start(Tag::Item { .. })) {
-                return Err(StreamError::InvalidRange);
-            }
-            if let Spelling::Explicit(syntax) = &self.entries[slot as usize - 1] {
-                syntax.validate(&node.kind, source)?;
+            match &self.entries[slot as usize - 1] {
+                Spelling::Explicit(syntax) => syntax.validate(&node.kind, source)?,
+                // An item is spelled explicitly only by a number.
+                _ if matches!(node.kind, EventKind::Start(Tag::Item { .. })) => {
+                    return Err(StreamError::InvalidRange);
+                }
+                _ => {}
             }
         }
         if held.contains(&false) {
@@ -147,4 +259,26 @@ impl Spellings {
         }
         Ok(())
     }
+}
+
+/// The start of the ordered list of `nodes` that holds `id`, if one does.
+fn list_start(nodes: &[Node], id: NodeId) -> Option<u32> {
+    let parent = nodes[id.index()].parent?;
+    match nodes[parent.index()].kind {
+        EventKind::Start(Tag::List { start, .. }) => start,
+        _ => None,
+    }
+}
+
+/// Whether `id` is the first child of its parent in `nodes`.
+fn first_item(nodes: &[Node], id: NodeId) -> bool {
+    nodes[id.index()]
+        .parent
+        .is_some_and(|parent| nodes[parent.index()].first_child == Some(id))
+}
+
+/// Whether item `id` of `nodes` can take an explicit number, one that shows: whether it is an
+/// item of an ordered list after its first, as the first shows its list's start.
+pub(crate) fn takes_number(nodes: &[Node], id: NodeId) -> bool {
+    list_start(nodes, id).is_some() && !first_item(nodes, id)
 }
