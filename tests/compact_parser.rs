@@ -435,7 +435,7 @@ fn inline_angles_preserve_syntax_and_authored_ranges() {
     }
     let source = "text <ab:é> and <i q='x'>";
     let document = Document::parse(source, &Default::default()).unwrap();
-    for node in document.nodes() {
+    for node in document.slots().flatten() {
         if matches!(
             node.kind,
             EventKind::Start(base_markdown::stream::Tag::Link { .. })

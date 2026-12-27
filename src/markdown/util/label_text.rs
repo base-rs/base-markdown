@@ -80,16 +80,16 @@ fn parses_as<S: AsRef<str>>(
     }
     // The attention that holds `id`, outermost last.
     let mut holders = Vec::new();
-    let mut ancestor = document.node(id).unwrap().parent();
+    let mut ancestor = document.linked(id).parent();
     while let Some(node) = ancestor {
-        match &document.node(node).unwrap().kind {
+        match &document.linked(node).kind {
             kind @ EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => {
                 holders.push(kind.clone());
             }
             EventKind::Start(Tag::Link(_) | Tag::Image(_)) => {}
             _ => break,
         }
-        ancestor = document.node(node).unwrap().parent();
+        ancestor = document.linked(node).parent();
     }
     // Attention holds phrasing wherever it is, and the options are those it was valid under.
     let mut parent = block;
@@ -130,9 +130,9 @@ pub(crate) fn text_ranges<S: AsRef<str>>(
             ..
         } = parsed;
         let mut ranges = Vec::new();
-        let mut next = parsed.node(link).unwrap().first_child();
+        let mut next = parsed.linked(link).first_child();
         while let Some(node) = next {
-            let entry = parsed.node(node).unwrap();
+            let entry = parsed.linked(node);
             match entry.kind {
                 EventKind::Text(_) | EventKind::SoftBreak(_) => ranges.push(
                     entry.span.start.saturating_sub(offset).min(spelling.len())
@@ -150,10 +150,10 @@ pub(crate) fn text_ranges<S: AsRef<str>>(
             // one.
             let mut at = node;
             next = loop {
-                if let Some(sibling) = parsed.node(at).unwrap().next_sibling() {
+                if let Some(sibling) = parsed.linked(at).next_sibling() {
                     break Some(sibling);
                 }
-                match parsed.node(at).unwrap().parent() {
+                match parsed.linked(at).parent() {
                     Some(parent) if parent != link => at = parent,
                     _ => break None,
                 }
@@ -183,10 +183,7 @@ fn parse<S: AsRef<str>>(
     cell: bool,
     probe: bool,
 ) -> Option<Parsed> {
-    let image = matches!(
-        document.node(id).unwrap().kind,
-        EventKind::Start(Tag::Image(_))
-    );
+    let image = matches!(document.linked(id).kind, EventKind::Start(Tag::Image(_)));
     let mut source = String::with_capacity(spelling.len() * 2 + 64);
     if cell {
         source.push_str("| ");
@@ -216,11 +213,11 @@ fn parse<S: AsRef<str>>(
     }
     let link = first.filter(|&node| {
         matches!(
-            parsed.node(node).unwrap().kind,
+            parsed.linked(node).kind,
             EventKind::Start(Tag::Link(_) | Tag::Image(_))
         )
     })?;
-    let block = parsed.node(link).unwrap().parent().unwrap();
+    let block = parsed.linked(link).parent().unwrap();
     Some(Parsed {
         document: parsed,
         block,
@@ -252,12 +249,12 @@ pub(crate) fn code_rewritten<S: AsRef<str>>(
     let mut result = String::with_capacity(spelling.len());
     let mut cursor = 0;
     for (&our, &their) in ours.iter().zip(&theirs) {
-        let EventKind::Code { value, .. } = &document.node(our).unwrap().kind else {
+        let EventKind::Code { value, .. } = &document.linked(our).kind else {
             unreachable!("only code is collected")
         };
         let value = value.resolve(document.source()).unwrap();
         // The code is the spelling's, between its brackets.
-        let span = parsed.document.node(their).unwrap().span.clone();
+        let span = parsed.document.linked(their).span.clone();
         let (start, end) = (span.start - parsed.offset, span.end - parsed.offset);
         let written = &spelling[start..end];
         // A language is written before the delimiter.
@@ -307,7 +304,7 @@ pub(crate) fn open_ticks<S: AsRef<str>>(
     // Where code, HTML and autolinks are in the spelling, in order.
     let mut inert: Vec<core::ops::Range<usize>> = Vec::new();
     for node in parsed.document.descendants(parsed.link).skip(1) {
-        let closed = match &parsed.document.node(node).unwrap().kind {
+        let closed = match &parsed.document.linked(node).kind {
             EventKind::Code { .. } | EventKind::Html { .. } => true,
             EventKind::Start(Tag::Link(_)) => matches!(
                 parsed.document.syntax(node),
@@ -319,7 +316,7 @@ pub(crate) fn open_ticks<S: AsRef<str>>(
         };
         // None holds another, as an autolink holds only text.
         if closed {
-            let span = parsed.document.node(node).unwrap().span.clone();
+            let span = parsed.document.linked(node).span.clone();
             inert.push(span.start - parsed.offset..span.end - parsed.offset);
         }
     }
@@ -379,7 +376,7 @@ pub(crate) fn binds_in_cell(
     for _ in 0..5 {
         first = first.and_then(|node| parsed.children(node).next());
     }
-    first.is_some_and(|node| match &parsed.node(node).unwrap().kind {
+    first.is_some_and(|node| match &parsed.linked(node).kind {
         EventKind::FootnoteReference { identifier, .. } => {
             footnote == Some(identifier.resolve(parsed.source()).unwrap())
         }
@@ -407,7 +404,7 @@ pub(crate) fn binds_in_cell(
 fn code_nodes<S: AsRef<str>>(document: &Document<S>, root: NodeId) -> Vec<NodeId> {
     document
         .descendants(root)
-        .filter(|&node| matches!(document.node(node).unwrap().kind, EventKind::Code { .. }))
+        .filter(|&node| matches!(document.linked(node).kind, EventKind::Code { .. }))
         .collect()
 }
 
@@ -416,7 +413,7 @@ fn code_nodes<S: AsRef<str>>(document: &Document<S>, root: NodeId) -> Vec<NodeId
 pub(crate) fn unwrapping_changes<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
     document
         .descendants(id)
-        .any(|node| match &document.node(node).unwrap().kind {
+        .any(|node| match &document.linked(node).kind {
             EventKind::SoftBreak(_) => true,
             EventKind::Text(value) => value.resolve(document.source()).unwrap().contains('\n'),
             _ => false,
@@ -466,14 +463,14 @@ fn tokens<S: AsRef<str>>(
     let source = document.source();
     let mut text = String::new();
     let mut open = Vec::new();
-    let mut next = document.node(id).unwrap().first_child();
+    let mut next = document.linked(id).first_child();
     loop {
         let Some(node) = next else {
             flush(&mut text, output);
             let Some(parent) = open.pop() else {
                 break;
             };
-            let parent = document.node(parent).unwrap();
+            let parent = document.linked(parent);
             if matches!(
                 (&parent.kind, output.last()),
                 (
@@ -493,7 +490,7 @@ fn tokens<S: AsRef<str>>(
             next = parent.next_sibling();
             continue;
         };
-        let kind = &document.node(node).unwrap().kind;
+        let kind = &document.linked(node).kind;
         match kind {
             // Unwrapped, as `LineWrapping::Unwrap` writes them: each text value on its own, and
             // each soft break as a space.
@@ -516,12 +513,12 @@ fn tokens<S: AsRef<str>>(
                 })));
                 if let EventKind::Start(_) = kind {
                     open.push(node);
-                    next = document.node(node).unwrap().first_child();
+                    next = document.linked(node).first_child();
                     continue;
                 }
             }
         }
-        next = document.node(node).unwrap().next_sibling();
+        next = document.linked(node).next_sibling();
     }
 }
 
@@ -556,12 +553,12 @@ pub(crate) fn kept_line_endings<S: AsRef<str>>(
             .descendants(link)
             .filter(|&node| {
                 matches!(
-                    parsed.node(node).unwrap().kind,
+                    parsed.linked(node).kind,
                     EventKind::Html { block: false, .. }
                 )
             })
             .map(|node| {
-                let span = &parsed.node(node).unwrap().span;
+                let span = &parsed.linked(node).span;
                 span.start.saturating_sub(offset)..span.end.saturating_sub(offset)
             })
             .peekable();

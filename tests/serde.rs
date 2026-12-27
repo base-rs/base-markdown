@@ -87,7 +87,7 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
     let stored = serde_json::to_string(&document).unwrap();
     let restored: Document = serde_json::from_str(&stored).unwrap();
     assert_eq!(restored.source(), source);
-    assert_eq!(restored.nodes().len(), document.nodes().len());
+    assert_eq!(restored.slots().len(), document.slots().len());
     assert_eq!(html(&restored), html(&document));
     assert_eq!(restored.resolve().text_content(detached), "detached");
     assert_eq!(
@@ -915,6 +915,17 @@ fn explicit_spellings_are_a_table_of_slots_and_entries() {
     older["syntax"] = json!({});
     let older: Document = serde_json::from_value(older).unwrap();
     assert_eq!(older.syntax(code), None);
+    // Slots that are all 0 hold no entry, so each node is spelled by its source, as parsed, and
+    // they read back as they are.
+    let parsed = Document::parse(source.to_owned(), &Options::gfm().parse).unwrap();
+    for slots in [json!([0]), json!([0, 0, 0])] {
+        let mut zeros = value.clone();
+        zeros["syntax"] = json!({"slots": slots, "entries": []});
+        let read: Document = serde_json::from_value(zeros.clone()).unwrap();
+        assert_eq!(read.syntax(link), parsed.syntax(link));
+        assert_eq!(read.syntax(code), parsed.syntax(code));
+        assert_eq!(serde_json::to_value(&read).unwrap(), zeros);
+    }
     let mut cases = Vec::new();
     for syntax in [
         json!({ (code_at + 1).to_string(): null }),
@@ -924,11 +935,89 @@ fn explicit_spellings_are_a_table_of_slots_and_entries() {
         json!({"slots": [0, 0, 1, 1], "entries": ["Nothing"]}),
         // An entry that no slot holds.
         json!({"slots": [], "entries": ["Nothing"]}),
+        json!({"slots": [0, 0], "entries": ["Nothing"]}),
     ] {
         let mut wire = value.clone();
         wire["syntax"] = syntax;
         cases.push(wire);
     }
+    for wire in cases {
+        assert!(
+            serde_json::from_value::<Document>(wire.clone()).is_err(),
+            "{}",
+            wire
+        );
+    }
+}
+
+/// A freed node is stored as `null`, a slot that holds no node, with any spelling entry it kept,
+/// and reads back freed; a freed root, or a link to a freed node, is refused.
+#[test]
+fn freed_nodes_are_stored_as_null() {
+    // Without `unbound_references`, so that an unbound shortcut becomes text.
+    let mut options = Options::default().parse;
+    options.unbound_references = false;
+    let mut document = Document::parse("x [a]\n\n[a]: /u\n".to_owned(), &options).unwrap();
+    let root = document.root();
+    let find = |document: &Document<String>, wanted: fn(&EventKind<'_>) -> bool| {
+        document
+            .descendants(document.root())
+            .find(|&id| wanted(&document.node(id).unwrap().kind))
+            .unwrap()
+    };
+    let link = find(&document, |kind| {
+        matches!(kind, EventKind::Start(Tag::Link { .. }))
+    });
+    let text = find(&document, |kind| matches!(kind, EventKind::Text(_)));
+    let definition = find(&document, |kind| {
+        matches!(kind, EventKind::Definition { .. })
+    });
+    document
+        .set_syntax(
+            link,
+            Some(NodeSyntax::Link {
+                form: LinkForm::Explicit,
+            }),
+        )
+        .unwrap();
+    let spelling = serde_json::to_value(&document).unwrap()["syntax"]["entries"][0].clone();
+    assert_ne!(spelling, json!("Nothing"));
+    // Unbound, the reference becomes text, which is joined into the text before it, and freed.
+    document.detach(definition).unwrap();
+    document.normalize();
+    assert!(document.node(link).is_none());
+    let index = |id| serde_json::to_value(id).unwrap().as_u64().unwrap() as usize - 1;
+    let value = serde_json::to_value(&document).unwrap();
+    assert_eq!(value["nodes"][index(link)], Value::Null);
+    assert_eq!(value["syntax"]["slots"][index(link)], json!(1));
+    // Freeing empties the entry, which the slot still holds.
+    assert_eq!(value["syntax"]["entries"][0], json!("Nothing"));
+    let restored: Document = serde_json::from_value(value.clone()).unwrap();
+    assert!(restored.node(link).is_none());
+    assert_eq!(restored.syntax(link), None);
+    assert_eq!(html(&restored), html(&document));
+    assert_eq!(serde_json::to_value(&restored).unwrap(), value);
+    let mut cases = Vec::new();
+    let mut root_freed = value.clone();
+    root_freed["nodes"][index(root)] = Value::Null;
+    cases.push(root_freed);
+    let mut linked = value.clone();
+    linked["nodes"][index(text)]["next_sibling"] = json!(index(link) + 1);
+    cases.push(linked);
+    // A stored end, even one shaped as a freed node is kept, is refused, not read as freed.
+    let mut end = value.clone();
+    end["nodes"][index(link)] = json!({
+        "kind": {"End": "Document"},
+        "span": {"start": 0, "end": 0},
+        "parent": null,
+        "first_child": null,
+        "next_sibling": null,
+    });
+    cases.push(end);
+    // A freed node's entry spells nothing, so one that spells something is refused.
+    let mut spelled = value.clone();
+    spelled["syntax"]["entries"][0] = spelling;
+    cases.push(spelled);
     for wire in cases {
         assert!(
             serde_json::from_value::<Document>(wire.clone()).is_err(),

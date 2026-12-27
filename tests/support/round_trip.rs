@@ -43,11 +43,11 @@ pub fn refuses_reference_text<S: AsRef<str>>(
     error.rule_id == "unwritable-node"
         && index.is_some_and(|index| {
             matches!(
-                &document.nodes()[index - 1].kind,
-                EventKind::Start(
+                document.slots().nth(index - 1).flatten().map(|node| &node.kind),
+                Some(EventKind::Start(
                     base_markdown::stream::Tag::Link(target)
                         | base_markdown::stream::Tag::Image(target)
-                ) if target.reference().is_some_and(|reference| {
+                )) if target.reference().is_some_and(|reference| {
                     reference.kind != base_markdown::ReferenceKind::Full
                 })
             )
@@ -70,12 +70,18 @@ pub fn refuses_ancestor_rule<S: AsRef<str>>(
     error.rule_id == "unwritable-node"
         && index.is_some_and(|index| {
             matches!(
-                &document.nodes()[index - 1].kind,
-                EventKind::FootnoteReference { .. }
-                    | EventKind::SoftBreak(_)
-                    | EventKind::HardBreak
-                    | EventKind::Code { .. }
-                    | EventKind::Html { block: false, .. }
+                document
+                    .slots()
+                    .nth(index - 1)
+                    .flatten()
+                    .map(|node| &node.kind),
+                Some(
+                    EventKind::FootnoteReference { .. }
+                        | EventKind::SoftBreak(_)
+                        | EventKind::HardBreak
+                        | EventKind::Code { .. }
+                        | EventKind::Html { block: false, .. }
+                )
             )
         })
 }
@@ -89,8 +95,8 @@ pub fn assert_refused_and_rendered<S: AsRef<str>>(document: &Document<S>) -> Str
         "{}: {:?}",
         error,
         document
-            .nodes()
-            .iter()
+            .slots()
+            .flatten()
             .map(|node| &node.kind)
             .collect::<Vec<_>>()
     );

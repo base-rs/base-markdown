@@ -243,12 +243,9 @@ mod tests {
     fn parsed(document: &mut Document<String>) -> NodeId {
         let source = String::from(document.source()) + "a *b* c\n";
         *document = Document::parse(source, &ParseOptions::default()).unwrap();
-        let paragraphs = document.children(document.root()).filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::Paragraph)
-            )
-        });
+        let paragraphs = document
+            .children(document.root())
+            .filter(|&id| matches!(document.linked(id).kind, EventKind::Start(Tag::Paragraph)));
         paragraphs.last().unwrap()
     }
 

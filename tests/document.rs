@@ -1409,8 +1409,8 @@ fn every_parser_path_builds_the_document_that_parsing_does() {
         let parsed = Document::parse(source.clone(), &options).unwrap();
         let nodes = |document: &Document<String>| {
             document
-                .nodes()
-                .iter()
+                .slots()
+                .flatten()
                 .map(|node| format!("{:?} {:?}", node.kind, node.span))
                 .collect::<Vec<_>>()
         };
@@ -1461,7 +1461,7 @@ fn set_text_rejects_an_invalid_value_and_changes_nothing() {
     document.set_text(set, "de").unwrap();
     document.set_text(soft_break, "\n").unwrap();
     // The arena, as it shows whether each value is still a range of the source.
-    let state = |document: &Document<String>| format!("{:?}", document.nodes());
+    let state = |document: &Document<String>| format!("{:?}", document.slots().collect::<Vec<_>>());
     let before = state(&document);
     for id in [parsed, soft_break, literal, set] {
         assert!(matches!(

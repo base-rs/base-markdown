@@ -79,10 +79,8 @@ impl<S: AsRef<str>> Document<S> {
     /// Frontmatter is never copied. This takes time linear in the copied content.
     ///
     /// A stale ID of `source`, one of a node that [`Document::normalize`] removed, joined, merged
-    /// or unwrapped, is still in its arena, as a detached slot whose contents are unspecified
-    /// (section 3.6 of [the contract](crate::contract)), so it is copied as whatever its slot
-    /// holds, where it was rejected with [`StreamError::InvalidRange`] as outside the attached
-    /// document; keep only the IDs that `normalize` documents as kept.
+    /// or unwrapped, is freed (section 3.6 of [the contract](crate::contract)), and is rejected
+    /// with [`StreamError::InvalidRange`], as `parent` and `after` are.
     ///
     /// To insert another document's content under a heading, after the heading's section:
     ///
@@ -126,7 +124,7 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// # Errors
     /// Rejects an invalid parent, `after` that is not a child of `parent`, and a node that is not
-    /// in `source`'s arena with [`StreamError::InvalidRange`], and a leaf parent
+    /// in `source`'s arena or is freed with [`StreamError::InvalidRange`], and a leaf parent
     /// with [`StreamError::Unbalanced`]. Rejects with [`StreamError::InvalidNesting`] a copy that
     /// the parent cannot hold, as for [`Document::append_child`], such as a document root, a
     /// block in a paragraph or phrasing in a root that holds blocks. Rejects with
@@ -298,7 +296,7 @@ impl<S: AsRef<str>> Document<S> {
                 if let EventKind::Start(Tag::Heading(level)) = kind {
                     shifted(*level, shift)?;
                 }
-                current = next_descendant(&source.nodes, root, id);
+                current = next_descendant(source.nodes.view(), root, id);
             }
         }
         Ok(Plan {

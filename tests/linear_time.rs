@@ -3220,7 +3220,7 @@ fn counting_calls_in_footnote_definitions_is_linear() {
 }
 
 /// Normalizing removes many lists of an empty task item, each left after a paragraph in a tight
-/// item of a list that comes after them, in linear time, and leaves each as it is.
+/// item of a list that comes after them, in linear time, and frees each.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn removing_many_lists_of_an_empty_task_item_is_linear() {
@@ -3259,9 +3259,7 @@ fn removing_many_lists_of_an_empty_task_item_is_linear() {
             document.normalize();
             black_box(&document);
         });
-        assert!(tasks
-            .iter()
-            .all(|&list| document.node(list).unwrap().parent().is_none()));
+        assert!(tasks.iter().all(|&list| document.node(list).is_none()));
         time
     });
 }

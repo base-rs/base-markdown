@@ -114,7 +114,7 @@ fn main() {
         let (_, markdown) = measure(|| base_markdown::to_markdown(&document).unwrap());
         println!(
             "{}",
-            json!({"document": case["name"], "bytes": source.len(), "events": event_count, "nodes": document.nodes().len(), "node_bytes": std::mem::size_of::<base_markdown::DocumentNode>(), "prepare": prepare, "pull_after_prepare": pull, "arena_total": arena, "arena_traversal": traversal, "html_total": html_cold, "html_reserved_output": html_reserved, "ast_html":ast_html,"ast_markdown":markdown})
+            json!({"document": case["name"], "bytes": source.len(), "events": event_count, "nodes": document.slots().len(), "node_bytes": std::mem::size_of::<base_markdown::DocumentNode>(), "prepare": prepare, "pull_after_prepare": pull, "arena_total": arena, "arena_traversal": traversal, "html_total": html_cold, "html_reserved_output": html_reserved, "ast_html":ast_html,"ast_markdown":markdown})
         );
     }
 }

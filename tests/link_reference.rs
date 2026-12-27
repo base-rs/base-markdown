@@ -24,8 +24,8 @@ fn references_share_keys_across_borrowed_and_normalized_definitions() {
     assert_eq!(output, expected);
     assert_eq!(
         document
-            .nodes()
-            .iter()
+            .slots()
+            .flatten()
             .filter(|node| matches!(
                 node.kind,
                 base_markdown::stream::EventKind::Definition { .. }

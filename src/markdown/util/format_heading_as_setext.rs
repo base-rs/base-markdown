@@ -25,7 +25,7 @@ pub fn format_heading_as_setext<S: AsRef<str>>(
 ) -> bool {
     let unwrap = state.options.line_wrapping == LineWrapping::Unwrap;
     if !matches!(
-        document.node(id).unwrap().kind,
+        document.linked(id).kind,
         EventKind::Start(Tag::Heading(1 | 2))
     ) {
         return false;
@@ -34,9 +34,9 @@ pub fn format_heading_as_setext<S: AsRef<str>>(
     let mut setext = false;
     // Unwrapping writes soft breaks as spaces, so they no longer need a multi-line heading. Inline code holds no line ending ([`EventKind::Code`]), and a code block cannot be written in a heading.
     // Walk the descendants in document order.
-    let mut current = document.node(id).unwrap().first_child();
+    let mut current = document.linked(id).first_child();
     while let Some(child) = current {
-        let node = document.node(child).unwrap();
+        let node = document.linked(child);
         let kind = &node.kind;
         // A full reference's label is written as it is, so one that holds a line ending needs a
         // setext heading wherever it is, and a link or footnote call is never empty.
@@ -75,7 +75,7 @@ pub fn format_heading_as_setext<S: AsRef<str>>(
         }
         let mut at = child;
         current = loop {
-            let node = document.node(at).unwrap();
+            let node = document.linked(at);
             if let Some(next) = node.next_sibling() {
                 break Some(next);
             }

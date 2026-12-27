@@ -790,8 +790,8 @@ fn leaves_detached_trees_as_they_are() {
     document.attach(root, paragraph, None).unwrap();
     document.normalize();
     assert_eq!(describe(&document, paragraph), r#"paragraph("ab")"#);
-    // What normalizing removes from the tree is left detached as it is, and normalizing again
-    // changes no slot of the arena.
+    // What normalizing removes from the tree is freed, and normalizing again changes no slot of
+    // the arena.
     let mut document = build(concat([
         vec![text("a")],
         strong(concat([vec![text("")], emphasis(vec![text("")])])),
@@ -799,11 +799,11 @@ fn leaves_detached_trees_as_they_are() {
     let paragraph = document.children(document.root()).next().unwrap();
     let removed = document.children(paragraph).nth(1).unwrap();
     document.normalize();
-    assert!(document.node(removed).unwrap().parent().is_none());
-    assert_eq!(describe(&document, removed), "strong()");
-    let once = format!("{:?}", document.nodes());
+    assert!(document.node(removed).is_none());
+    assert_eq!(document.syntax(removed), None);
+    let once = format!("{:?}", document.slots().collect::<Vec<_>>());
     document.normalize();
-    assert_eq!(format!("{:?}", document.nodes()), once);
+    assert_eq!(format!("{:?}", document.slots().collect::<Vec<_>>()), once);
 }
 
 #[test]
@@ -2503,8 +2503,8 @@ fn append_block(document: &mut Document<String>, parent: NodeId, block: &Block) 
         Block::Footnote(blocks) => {
             // Numbered in order, as an edit adds no second definition of an identifier.
             let number = 1 + document
-                .nodes()
-                .iter()
+                .slots()
+                .flatten()
                 .filter(|node| {
                     matches!(node.kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
                 })
@@ -7536,4 +7536,146 @@ fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
         support::fixture::to_markdown(&document).unwrap(),
         "- a\n\n- c\n"
     );
+}
+
+/// Normalizing frees what it takes out of the tree, and every entry point that takes an ID
+/// refuses a freed one, in each place that an ID goes, and changes nothing.
+#[test]
+fn entry_points_refuse_a_freed_node() {
+    use base_markdown::{to_markdown_node, InsertOptions, MarkdownOptions};
+    let options = ParseOptions::default();
+    let mut document = Document::parse("a\n\n# h\n".to_owned(), &options).unwrap();
+    let root = document.root();
+    let paragraph = document.children(root).next().unwrap();
+    let heading = document
+        .descendants(root)
+        .find(|&id| {
+            matches!(
+                document.node(id).unwrap().kind,
+                EventKind::Start(Tag::Heading(_))
+            )
+        })
+        .unwrap();
+    // Emphasis without children, and empty text, which normalizing removes.
+    let container = document
+        .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+        .unwrap();
+    let leaf = document
+        .append_child(paragraph, EventKind::Text(Text::Literal("")))
+        .unwrap();
+    // A table without a row, which is removed with its head and body.
+    let table = document
+        .append_child(
+            root,
+            EventKind::Start(Tag::Table {
+                alignments: Box::new([]),
+            }),
+        )
+        .unwrap();
+    let parts = [
+        document
+            .append_child(table, EventKind::Start(Tag::TableHead))
+            .unwrap(),
+        document
+            .append_child(table, EventKind::Start(Tag::TableBody))
+            .unwrap(),
+    ];
+    document.normalize();
+    assert!(document.node(container).is_none());
+    assert!(document.node(leaf).is_none());
+    assert!(document.node(table).is_none());
+    assert!(parts.iter().all(|&part| document.node(part).is_none()));
+    // A live tree of its own, to attach.
+    let loose = document
+        .append_child(paragraph, EventKind::Text(Text::Literal("c")))
+        .unwrap();
+    document.detach(loose).unwrap();
+    let other = Document::parse("b\n".to_owned(), &options).unwrap();
+    let copied: Vec<NodeId> = other.children(other.root()).collect();
+    let stale = document.clone();
+    let text = || EventKind::Text(Text::Literal("b"));
+    let state = |document: &Document| format!("{:?}", document);
+    let before = state(&document);
+    let insert = InsertOptions::default();
+
+    // Childless nodes, and a table and its head, which had children when they were removed.
+    for freed in [container, leaf, table, parts[0]] {
+        assert!(document.node(freed).is_none());
+        assert_eq!(document.children(freed).count(), 0);
+        assert_eq!(document.descendants(freed).count(), 0);
+        assert_eq!(document.syntax(freed), None);
+        assert_eq!(document.heading_section_last(freed, true), None);
+        let resolution = document.resolve();
+        assert_eq!(resolution.destination(freed), None);
+        assert_eq!(resolution.subtree_events(freed).count(), 0);
+        assert_eq!(resolution.text_content(freed), "");
+        let mut html = String::new();
+        assert!(resolution
+            .render_node(freed, &CompileOptions::default(), &mut html)
+            .is_err());
+        assert!(resolution.parse_children(freed, "x").is_err());
+        assert!(to_markdown_node(&resolution, freed, &MarkdownOptions::default()).is_err());
+        assert!(base_markdown::markdown::runs_as_planned(
+            &document,
+            freed,
+            &MarkdownOptions::default()
+        )
+        .is_err());
+
+        assert!(document.set_kind(freed, text()).is_err());
+        assert!(document.set_text(freed, "b").is_err());
+        assert!(document.set_syntax(freed, None).is_err());
+        assert!(document.append_child(freed, text()).is_err());
+        assert!(document.detach(freed).is_err());
+        assert!(document.attach(paragraph, freed, None).is_err());
+        assert!(document.attach(freed, loose, None).is_err());
+        assert!(document.attach(paragraph, loose, Some(freed)).is_err());
+        assert!(document.extract_children(freed).is_err());
+        assert!(document
+            .replace_heading_section(freed, 0, &other, true, true)
+            .is_err());
+        assert!(document
+            .insert_from(freed, None, &other, copied.clone(), &insert)
+            .is_err());
+        assert!(document
+            .insert_from(paragraph, Some(freed), &other, copied.clone(), &insert)
+            .is_err());
+        assert!(document
+            .insert_from(paragraph, None, &stale, [freed], &insert)
+            .is_err());
+        assert_eq!(state(&document), before);
+
+        let mut editor = document.edit(MarkdownOptions::default());
+        assert!(editor.emphasize(freed, 0..1).is_err());
+        assert!(editor.strong(freed, 0..1).is_err());
+        assert!(editor.strike(freed, 0..1).is_err());
+        assert!(editor.unemphasize(freed, 0..1).is_err());
+        assert!(editor.unstrong(freed, 0..1).is_err());
+        assert!(editor.unstrike(freed, 0..1).is_err());
+        assert!(editor.set_kind(freed, text()).is_err());
+        assert!(editor.set_text(freed, "b").is_err());
+        assert!(editor.set_syntax(freed, None).is_err());
+        assert!(editor.append_child(freed, text()).is_err());
+        assert!(editor.detach(freed).is_err());
+        assert!(editor.attach(paragraph, freed, None).is_err());
+        assert!(editor.attach(freed, loose, None).is_err());
+        assert!(editor.attach(paragraph, loose, Some(freed)).is_err());
+        assert!(editor.extract_children(freed).is_err());
+        assert!(editor
+            .replace_heading_section(freed, 0, &other, true, true)
+            .is_err());
+        assert!(editor
+            .insert_from(freed, None, &other, copied.clone(), &insert)
+            .is_err());
+        assert!(editor
+            .insert_from(paragraph, Some(freed), &other, copied.clone(), &insert)
+            .is_err());
+        assert!(editor
+            .insert_from(paragraph, None, &stale, [freed], &insert)
+            .is_err());
+        drop(editor);
+        assert_eq!(state(&document), before);
+    }
+    // The heading is still live, and the section edits still work beside the freed nodes.
+    assert!(document.heading_section_last(heading, true).is_some());
 }
