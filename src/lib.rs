@@ -29,13 +29,14 @@
 //! Nodes use stable [`NodeId`] indices. Setting text with [`Document::set_text`] checks the new value and changes nothing else; detaching or moving a subtree retains its IDs and source metadata, and a detached subtree stays readable, while the nodes that normalizing removes are freed, as are the trees that an editing session leaves detached once it commits, and their IDs refused:
 //!
 //! ```
-//! use base_markdown::{to_markdown, Document, HeadingOptions, ParseOptions};
+//! use base_markdown::{to_markdown, Document, HeadingOptions, MarkdownOptions, ParseOptions};
 //!
-//! let mut document = Document::parse(String::from("# Introduction\n\nHello"), &ParseOptions::default()).unwrap();
+//! let document = Document::parse(String::from("# Introduction\n\nHello"), &ParseOptions::default()).unwrap();
 //! let heading = document.resolve().headings(&HeadingOptions::default())[0].node;
 //! let text = document.children(heading).next().unwrap();
-//! document.set_text(text, "Introduction updated").unwrap();
-//! document.normalize();
+//! let mut editor = document.edit(MarkdownOptions::default());
+//! editor.set_text(text, "Introduction updated").unwrap();
+//! let document = editor.commit();
 //! assert!(to_markdown(&document).unwrap().starts_with("# Introduction updated"));
 //! ```
 //!

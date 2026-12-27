@@ -1503,7 +1503,7 @@ fn namespaced_tag_names_start_html_blocks() {
         "<p>a\n<svg:circle/></p>"
     );
     // A document's HTML block and a renderer's take the names the block parser reads.
-    let mut document = Document::parse("<div>\n", &default.parse).unwrap();
+    let document = Document::parse("<div>\n", &default.parse).unwrap();
     let block = document.children(document.root()).next().unwrap();
     let html = |value: &'static str| EventKind::Html {
         value: Text::Literal(value),
@@ -1527,6 +1527,7 @@ fn namespaced_tag_names_start_html_blocks() {
             &mut String::new(),
         )
     };
+    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     for value in accepted {
         document.set_kind(block, html(value)).unwrap();
         render(value).unwrap();

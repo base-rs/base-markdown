@@ -1978,8 +1978,9 @@ fn respelling_link_text_after_footnote_calls_is_linear() {
             let source = unit.repeat(size)
                 + "\n\n[<b title=\"xxxxxxxxxxxx\">]: /d\n\n[<https://example.com/a>]: /d\n\n[`c` *a*]: /d\n\n[^n]: note\n";
             timed(|| {
-                let mut document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
-                document.normalize();
+                let document = support::session::normalized_once(
+                    Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap(),
+                );
                 to_markdown(&document).unwrap();
             })
         });

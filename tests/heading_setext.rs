@@ -360,8 +360,8 @@ fn thematic_break_between_setext_headings() {
         options.parse.frontmatter = frontmatter;
         assert_eq!(to_html_with_options(source, &options), expected);
 
-        let mut document = base_markdown::Document::parse(source, &options.parse).unwrap();
-        document.normalize();
+        let document =
+            support::normalized(base_markdown::Document::parse(source, &options.parse).unwrap());
         let markdown = support::fixture::to_markdown(&document).unwrap();
         assert_eq!(to_html_with_options(&markdown, &options), expected);
     }

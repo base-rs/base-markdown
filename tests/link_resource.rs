@@ -663,8 +663,7 @@ fn titles_holding_parentheses_round_trip() {
             "![a](u \"(\")\n\n[b]: v \")\"\n",
         ),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-        document.normalize();
+        let document = support::normalized(Document::parse(source, &ParseOptions::gfm()).unwrap());
         assert_eq!(to_markdown(&document).unwrap(), written, "{source:?}");
         assert!(
             matches!(

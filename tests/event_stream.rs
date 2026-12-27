@@ -1,7 +1,9 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use base_markdown::{render_events, AstBuilder, BuildProgress, Document, EventParser, Options};
+use base_markdown::{
+    render_events, AstBuilder, BuildProgress, Document, EventParser, MarkdownOptions, Options,
+};
 
 #[test]
 fn parser_and_document_use_the_same_html_consumer() {
@@ -77,7 +79,7 @@ fn construction_pulls_only_its_budget_and_detaches_edits() {
         assert_eq!(builder.len(), 1);
         while builder.consume(&mut events, 2).unwrap() == BuildProgress::Pending {}
     }
-    let mut document = builder.finish(source).unwrap();
+    let document = builder.finish(source).unwrap();
     let paragraph = document
         .node(document.root())
         .unwrap()
@@ -85,16 +87,13 @@ fn construction_pulls_only_its_budget_and_detaches_edits() {
         .unwrap();
     let text = document.node(paragraph).unwrap().first_child().unwrap();
     let value = format!("{}edited ", document.resolve().text_content(text));
+    // Read in the session, as the edit leaves the tree.
+    let mut document = document.edit(MarkdownOptions::default());
     document.set_text(text, value).unwrap();
-    assert_eq!(document.source(), "one **two** three");
+    let view = document.view();
+    assert_eq!(view.source(), "one **two** three");
     let mut output = String::new();
-    render_events(
-        document.source(),
-        document.events(),
-        &options.compile,
-        &mut output,
-    )
-    .unwrap();
+    render_events(view.source(), view.events(), &options.compile, &mut output).unwrap();
     assert_eq!(output, "<p>one edited <strong>two</strong> three</p>");
 }
 
@@ -271,10 +270,12 @@ fn consumers_reject_broken_streams_and_propagate_writer_errors() {
 fn edits_and_consumers_validate_the_same_contract() {
     use base_markdown::stream::{Event, EventKind, Tag, TagKind, Text};
     let options = Options::default();
-    let mut document = Document::parse("abc", &options.parse).unwrap();
+    let document = Document::parse("abc", &options.parse).unwrap();
     let root = document.root();
     let paragraph = document.node(root).unwrap().first_child().unwrap();
     let text = document.node(paragraph).unwrap().first_child().unwrap();
+    // Read in the session, as the edits leave the tree.
+    let mut document = document.edit(MarkdownOptions::default());
     for (id, kind) in [
         (text, EventKind::Text(Text::Source(999..1000))),
         (paragraph, EventKind::Text(Text::Literal("hidden"))),
@@ -306,16 +307,11 @@ fn edits_and_consumers_validate_the_same_contract() {
     document
         .set_kind(text, EventKind::Text(Text::Literal("new")))
         .unwrap();
-    let value = format!("{}!", document.resolve().text_content(text));
+    let value = format!("{}!", document.resolution().text_content(text));
     document.set_text(text, value).unwrap();
+    let view = document.view();
     let mut output = String::new();
-    render_events(
-        document.source(),
-        document.events(),
-        &options.compile,
-        &mut output,
-    )
-    .unwrap();
+    render_events(view.source(), view.events(), &options.compile, &mut output).unwrap();
     assert_eq!(output, "<p>new!</p>");
     for kind in [
         EventKind::Html {

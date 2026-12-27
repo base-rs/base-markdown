@@ -24,12 +24,12 @@ use support::unchanged_by_normalize;
 
 /// Serialize the normalized `document`, and check that the output is `expected`, that it parses
 /// and normalizes back to the same tree, and that serializing that gives the same output.
-fn assert_round_trip(mut document: Document<String>, expected: &str, label: &str) {
-    document.normalize();
+fn assert_round_trip(document: Document<String>, expected: &str, label: &str) {
+    let document = support::normalized(document);
     let output = to_markdown(&document).unwrap();
     assert_eq!(output, expected, "{label}");
-    let mut reparsed = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
-    reparsed.normalize();
+    let reparsed =
+        support::normalized(Document::parse(output.clone(), &ParseOptions::default()).unwrap());
     assert!(unchanged_by_normalize(&reparsed), "{}", label);
     assert_eq!(canonical(&reparsed), canonical(&document), "{label}");
     assert_eq!(to_markdown(&reparsed).unwrap(), output, "{label}");
@@ -229,48 +229,82 @@ fn constructed_trees_round_trip() {
 
 /// A paragraph built from `children`, where `None` is a soft break, which the fixture cannot build.
 fn with_soft_breaks(children: &[Option<&str>]) -> Document<String> {
-    let mut document = Node::Root(Root {
-        children: vec![paragraph(vec![])],
-        position: None,
-    })
-    .document();
-    let paragraph = document.children(document.root()).next().unwrap();
-    for child in children {
-        let kind = match child {
-            Some(value) => EventKind::Text(Value::from(value.to_string())),
-            None => EventKind::SoftBreak(Value::Literal("\n")),
-        };
-        document.append_child(paragraph, kind).unwrap();
-    }
-    document
+    in_block(children, &[])
 }
 
-/// The phrasing of the paragraph of `document` moved into the one cell of a table that replaces it.
-fn in_cell(mut document: Document<String>) -> Document<String> {
-    let paragraph = document.children(document.root()).next().unwrap();
+/// A document of a paragraph built from `children`, where `None` is a soft break, in nested
+/// `containers`, or of a heading of that phrasing, where the last container is a heading. It is
+/// given as events, as `Node::document` gives a fixture's tree, so that the writer meets soft
+/// breaks in a row, which edits, whose commit normalizes them into one, would not leave.
+fn in_block(children: &[Option<&str>], containers: &[Tag<'static>]) -> Document<String> {
+    use base_markdown::stream::Event;
+    let options = ParseOptions {
+        unbound_references: false,
+        ..ParseOptions::default()
+    };
+    let empty = Document::parse(String::new(), &options).unwrap();
+    let EventKind::Start(Tag::Document { line_ending, .. }) =
+        empty.node(empty.root()).unwrap().kind.clone()
+    else {
+        unreachable!("the root is a document")
+    };
+    let mut open = vec![Tag::Document {
+        line_ending,
+        frontmatter: None,
+    }];
+    open.extend(containers.iter().cloned());
+    if !matches!(containers.last(), Some(Tag::Heading(_))) {
+        open.push(Tag::Paragraph);
+    }
+    let mut events: Vec<EventKind<'static>> = open.iter().cloned().map(EventKind::Start).collect();
+    for child in children {
+        events.push(match child {
+            Some(value) => EventKind::Text(Value::from(value.to_string())),
+            None => EventKind::SoftBreak(Value::Literal("\n")),
+        });
+    }
+    events.extend(open.iter().rev().map(|tag| EventKind::End(tag.kind())));
+    let mut builder = base_markdown::AstBuilder::with_options(options);
+    builder
+        .consume(
+            &mut events
+                .into_iter()
+                .map(|kind| Ok(Event { kind, span: 0..0 })),
+            usize::MAX,
+        )
+        .unwrap();
+    builder.finish(String::new()).unwrap()
+}
+
+/// The phrasing of the paragraph of `document` moved into the one cell of a table that replaces
+/// it, in a session, whose commit normalizes the document.
+fn in_cell(document: Document<String>) -> Document<String> {
+    let root = document.root();
+    let paragraph = document.children(root).next().unwrap();
     let children: Vec<_> = document.children(paragraph).collect();
-    let table = document
+    let mut editor = document.edit(Default::default());
+    let table = editor
         .append_child(
-            document.root(),
+            root,
             EventKind::Start(Tag::Table {
                 alignments: Box::new([base_markdown::AlignKind::None]),
             }),
         )
         .unwrap();
-    let head = document
+    let head = editor
         .append_child(table, EventKind::Start(Tag::TableHead))
         .unwrap();
-    let row = document
+    let row = editor
         .append_child(head, EventKind::Start(Tag::TableRow))
         .unwrap();
-    let cell = document
+    let cell = editor
         .append_child(row, EventKind::Start(Tag::TableCell))
         .unwrap();
     for child in children {
-        document.attach(cell, child, None).unwrap();
+        editor.attach(cell, child, None).unwrap();
     }
-    document.detach(paragraph).unwrap();
-    document
+    editor.detach(paragraph).unwrap();
+    editor.commit()
 }
 
 #[test]
@@ -291,8 +325,8 @@ fn whitespace_after_an_encoded_soft_break_is_written_as_it_is() {
         let built = with_soft_breaks(children);
         let output = to_markdown(&built).unwrap();
         assert_eq!(output, expected, "{children:?}");
-        let mut reparsed = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
-        reparsed.normalize();
+        let reparsed =
+            support::normalized(Document::parse(output.clone(), &ParseOptions::default()).unwrap());
         let render = |document: &Document<String>| {
             let mut html = String::new();
             document
@@ -325,40 +359,17 @@ fn whitespace_after_an_encoded_soft_break_is_written_as_it_is() {
             .iter()
             .map(|child| Some(child.unwrap_or("\n")))
             .collect();
-        let mut document = in_cell(with_soft_breaks(&text));
-        document.normalize();
+        let document = support::normalized(in_cell(with_soft_breaks(&text)));
         let output = to_markdown(&document).unwrap();
         assert_eq!(output, format!("{expected}\n| --- |\n"), "{children:?}");
-        let mut reparsed = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
-        reparsed.normalize();
+        let reparsed =
+            support::normalized(Document::parse(output.clone(), &ParseOptions::default()).unwrap());
         assert_eq!(to_markdown(&reparsed).unwrap(), output, "{children:?}");
     }
     // A soft break moved out of emphasis is written the same.
     assert_source("a\n&#xA;&#x20;*b*", "a\n&#xA; *b*\n");
     // So is literal text that reads `&#xA;`.
     assert_source("\\&#xA; b", "\\&#xA; b\n");
-}
-
-/// `document` with the phrasing of its paragraph moved into a heading, or its paragraph moved into
-/// nested `containers`.
-fn in_block(mut document: Document<String>, containers: &[Tag<'static>]) -> Document<String> {
-    let paragraph = document.children(document.root()).next().unwrap();
-    document.detach(paragraph).unwrap();
-    let mut parent = document.root();
-    for container in containers {
-        parent = document
-            .append_child(parent, EventKind::Start(container.clone()))
-            .unwrap();
-    }
-    if matches!(containers.last(), Some(Tag::Heading(_))) {
-        let children: Vec<_> = document.children(paragraph).collect();
-        for child in children {
-            document.attach(parent, child, None).unwrap();
-        }
-    } else {
-        document.attach(parent, paragraph, None).unwrap();
-    }
-    document
 }
 
 #[test]
@@ -399,10 +410,7 @@ fn line_starts_after_an_encoded_soft_break_are_written_as_they_are() {
             ("\t12. x", "\t12. x"),
             ("a#", "a#"),
         ] {
-            let document = in_block(
-                with_soft_breaks(&[Some("a"), None, None, Some(value)]),
-                containers,
-            );
+            let document = in_block(&[Some("a"), None, None, Some(value)], containers);
             // Written as it is, as normalizing joins the two soft breaks (#492).
             let output = to_markdown(&document).unwrap();
             // A heading of more than one line is written as a setext heading.
@@ -416,8 +424,9 @@ fn line_starts_after_an_encoded_soft_break_are_written_as_they_are() {
             } else {
                 assert_eq!(output, lines, "{containers:?} {value:?}");
             }
-            let mut reparsed = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
-            reparsed.normalize();
+            let reparsed = support::normalized(
+                Document::parse(output.clone(), &ParseOptions::default()).unwrap(),
+            );
             let render = |document: &Document<String>| {
                 let mut html = String::new();
                 document
@@ -576,11 +585,8 @@ const RICH: &[&str] = &[
 fn source_line_endings_are_stored_as_line_feeds() {
     let source = RICH;
     let options = ParseOptions::default();
-    let parse = |ending: &str| {
-        let mut document = Document::parse(source.join(ending), &options).unwrap();
-        document.normalize();
-        document
-    };
+    let parse =
+        |ending: &str| support::normalized(Document::parse(source.join(ending), &options).unwrap());
     let expected = to_markdown(&parse("\n")).unwrap();
     // The shortcut reference, whose label has a line ending, stays a shortcut.
     assert!(expected.contains("e [f\ng] ![h"), "{}", expected);
@@ -660,8 +666,7 @@ fn encoding_line_endings_is_linear() {
     ];
     for (label, build) in cases {
         assert_linear(label, 1 << 7, |count| {
-            let mut document = Document::parse(build(count), &options).unwrap();
-            document.normalize();
+            let document = support::normalized(Document::parse(build(count), &options).unwrap());
             timed(|| {
                 to_markdown(&document).unwrap();
             })
@@ -675,12 +680,13 @@ fn encoding_line_endings_is_linear() {
 fn carriage_returns_in_constructed_labels_are_rejected() {
     use base_markdown::{stream::StreamError, ReferenceKind};
     for label in ["l\rm", "l\r\nm", "\\\r", "\rl\r"] {
-        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         let root = document.root();
-        let paragraph = document
+        let mut editor = document.edit(Default::default());
+        let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
-        let link = document
+        let link = editor
             .append_child(
                 paragraph,
                 EventKind::Start(Tag::Link(Target::Resource {
@@ -691,7 +697,7 @@ fn carriage_returns_in_constructed_labels_are_rejected() {
             .unwrap();
         assert!(matches!(
             support::fixture::set_reference(
-                &mut document,
+                &mut editor,
                 link,
                 ReferenceKind::Full,
                 Value::Value(label.to_string().into()),
@@ -699,7 +705,7 @@ fn carriage_returns_in_constructed_labels_are_rejected() {
             Err(StreamError::InvalidValue)
         ));
         assert!(matches!(
-            document.append_child(
+            editor.append_child(
                 root,
                 EventKind::Definition {
                     label: Value::Value(label.to_string().into()),
@@ -772,8 +778,7 @@ fn encodes_a_line_ending_in_text_after_a_soft_break_that_starts_a_task_paragraph
     ] {
         for parse in [ParseOptions::default(), ParseOptions::gfm()] {
             let document = Document::parse(source, &parse).unwrap();
-            let mut normalized = document.clone();
-            normalized.normalize();
+            let normalized = support::normalized(document.clone());
             assert_eq!(
                 support::fixture::to_markdown(&normalized).unwrap(),
                 written,

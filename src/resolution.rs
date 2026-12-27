@@ -247,34 +247,36 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     /// ```
     /// use base_markdown::{
     ///     stream::{EventKind, StreamError, Tag, Target}, to_markdown, Document, InsertOptions,
-    ///     ParseOptions,
+    ///     MarkdownOptions, ParseOptions,
     /// };
     ///
     /// # fn main() -> Result<(), StreamError> {
     /// let options = ParseOptions::gfm();
-    /// let mut document = Document::parse("Old text.\n".to_owned(), &options)?;
+    /// let document = Document::parse("Old text.\n".to_owned(), &options)?;
     /// let paragraph = document.children(document.root()).next().unwrap();
     /// let markdown = "Visit www.google.com for more details.";
+    /// let mut editor = document.edit(MarkdownOptions::default());
     ///
     /// // Reading first refuses what reading after extracting would, as below, so a refused
     /// // fragment changes nothing.
-    /// document.resolve().parse_children(paragraph, markdown)?;
-    /// document.extract_children(paragraph)?;
-    /// let fragment = document
-    ///     .resolve()
+    /// editor.resolution().parse_children(paragraph, markdown)?;
+    /// editor.extract_children(paragraph)?;
+    /// let fragment = editor
+    ///     .resolution()
     ///     .parse_children(paragraph, markdown)
     ///     .expect("a fragment read once is read again without the old children");
     /// let children = fragment.children(fragment.root());
-    /// document.insert_from(paragraph, None, &fragment, children, &InsertOptions::default())?;
+    /// editor.insert_from(paragraph, None, &fragment, children, &InsertOptions::default())?;
     ///
     /// // The literal autolink is parsed into a link.
-    /// let link = document.children(paragraph).nth(1).unwrap();
+    /// let view = editor.view();
+    /// let link = view.children(paragraph).nth(1).unwrap();
     /// assert!(matches!(
-    ///     &document.node(link).unwrap().kind,
+    ///     &view.node(link).unwrap().kind,
     ///     EventKind::Start(Tag::Link(Target::Resource { destination, .. }))
-    ///         if destination.resolve(document.source()).ok() == Some("https://www.google.com")
+    ///         if destination.resolve(view.source()).ok() == Some("https://www.google.com")
     /// ));
-    /// document.normalize();
+    /// let document = editor.commit();
     /// assert_eq!(
     ///     to_markdown(&document).unwrap(),
     ///     "Visit www.google.com for more details.\n"

@@ -5,12 +5,13 @@
 
 mod support;
 use base_markdown::stream::{EventKind, Tag};
-use base_markdown::{CompileOptions, Document, MarkdownOptions, ParseOptions};
+use base_markdown::{CompileOptions, Document, Editor, MarkdownOptions, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::to_markdown as to;
 use support::fixture::to_markdown;
 use support::fixture::{Break, Html, Node, Paragraph, Text};
 use support::round_trip::{round_trip, Outcome};
+use support::session::commit_unchanged;
 
 #[test]
 fn html() {
@@ -204,8 +205,7 @@ fn inline_html_lines_shaped_like_delimiter_rows_are_judged_in_their_block() {
             "- [x] a <!--\n  |-|-|\n  -->\n",
         ),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-        document.normalize();
+        let document = support::normalized(Document::parse(source, &ParseOptions::gfm()).unwrap());
         assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
         assert!(
             matches!(
@@ -435,9 +435,10 @@ fn html_blocks_continue_no_block_before_them() {
 fn html_blocks_with_no_column_are_unwritable() {
     let options = ParseOptions::default();
     // A tab after a space is 4 columns wide at the root.
-    let mut document = Document::parse("<div>", &options).unwrap();
+    let document = Document::parse("<div>", &options).unwrap();
     let block = document.children(document.root()).next().unwrap();
-    document
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor
         .set_kind(
             block,
             base_markdown::stream::EventKind::Html {
@@ -446,6 +447,7 @@ fn html_blocks_with_no_column_are_unwritable() {
             },
         )
         .unwrap();
+    let document = commit_unchanged(editor);
     assert_eq!(
         to_markdown(&document).unwrap_err().rule_id,
         "unwritable-node"
@@ -453,12 +455,13 @@ fn html_blocks_with_no_column_are_unwritable() {
 }
 
 /// Sets the kind of the HTML block at `path`, by child index from the root, to one of `value`.
-fn set_html(document: &mut Document<String>, path: &[usize], value: &'static str) {
-    let mut id = document.root();
+fn set_html(editor: &mut Editor, path: &[usize], value: &'static str) {
+    let view = editor.view();
+    let mut id = view.root();
     for &index in path {
-        id = document.children(id).nth(index).unwrap();
+        id = view.children(id).nth(index).unwrap();
     }
-    document
+    editor
         .set_kind(
             id,
             base_markdown::stream::EventKind::Html {
@@ -474,9 +477,11 @@ fn html_block_containers_that_cannot_be_written_are_unwritable() {
     let options = ParseOptions::default();
     // An item that starts with a blank line cannot interrupt the paragraph before its list, so a
     // blank line comes between them, which makes the list around them loose.
-    let mut document = Document::parse(String::from("- a\n  - <pre>\n"), &options).unwrap();
-    set_html(&mut document, &[0, 0, 1, 0, 0], " <pre>");
-    document.normalize();
+    let document = Document::parse(String::from("- a\n  - <pre>\n"), &options).unwrap();
+    let mut editor = document.edit(MarkdownOptions::default());
+    set_html(&mut editor, &[0, 0, 1, 0, 0], " <pre>");
+    // The commit normalizes the tree before it is written.
+    let document = editor.commit();
     assert_eq!(to_markdown(&document).unwrap(), "- a\n\n  -\n     <pre>\n");
     assert!(matches!(
         round_trip(document, &MarkdownOptions::default(), true),
@@ -484,9 +489,11 @@ fn html_block_containers_that_cannot_be_written_are_unwritable() {
     ));
     // The block in the item fits only the columns that a line indented 3 columns, which the
     // item must be wider than, takes.
-    let mut document = Document::parse(String::from("- <div>\n\n<div>\n"), &options).unwrap();
-    set_html(&mut document, &[0, 0, 0], "\t <div>");
-    set_html(&mut document, &[2], "   <div>");
+    let document = Document::parse(String::from("- <div>\n\n<div>\n"), &options).unwrap();
+    let mut editor = document.edit(MarkdownOptions::default());
+    set_html(&mut editor, &[0, 0, 0], "\t <div>");
+    set_html(&mut editor, &[2], "   <div>");
+    let document = commit_unchanged(editor);
     assert_eq!(
         to_markdown(&document).unwrap_err().rule_id,
         "unwritable-node"
@@ -676,15 +683,17 @@ fn a_loose_list_after_detaching_an_item_is_written_loose() {
     // Detaching the item whose blank line made the list loose leaves the blank line before the
     // last item, as an HTML block of kind 6 or 7 ends before a blank line that no HTML follows.
     let options = parse_options(true, false);
-    let mut document = Document::parse("1. <div>\n   y\n\n2. x\n\n3. q\n", &options).unwrap();
+    let document = Document::parse("1. <div>\n   y\n\n2. x\n\n3. q\n", &options).unwrap();
     let list = document.children(document.root()).next().unwrap();
     let third = document.children(list).nth(2).unwrap();
     assert!(matches!(
         document.node(third).unwrap().kind,
         base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Item { .. })
     ));
-    document.detach(third).unwrap();
-    document.normalize();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.detach(third).unwrap();
+    // The commit normalizes the tree before it is written.
+    let document = editor.commit();
     assert_eq!(to_markdown(&document).unwrap(), "1. <div>\n   y\n\n2. x\n");
     assert!(matches!(
         round_trip(document, &MarkdownOptions::default(), false),
@@ -710,7 +719,7 @@ fn html_block_plans_cover_every_container() {
     // At column four the tab reaches column eight, so this HTML block fits neither
     // layout of the footnote, whether it starts the definition or follows a paragraph.
     for source in ["[^a]: <div>\n", "[^a]: text\n\n    <div>\n"] {
-        let mut document = Document::parse(source, &footnotes).unwrap();
+        let document = Document::parse(source, &footnotes).unwrap();
         let definition = document.children(document.root()).next().unwrap();
         let block = document
             .children(definition)
@@ -721,7 +730,8 @@ fn html_block_plans_cover_every_container() {
                 )
             })
             .unwrap();
-        document
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor
             .set_kind(
                 block,
                 base_markdown::stream::EventKind::Html {
@@ -730,6 +740,8 @@ fn html_block_plans_cover_every_container() {
                 },
             )
             .unwrap();
+        // The round trip normalizes first, as the commit does.
+        let document = editor.commit();
         assert!(matches!(
             round_trip(document, &MarkdownOptions::default(), false),
             Outcome::Unwritable(_)
@@ -826,13 +838,15 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
     );
     // A node moved after its parent was made sits past the parent in the arena, and its plan
     // stops at it.
-    let mut document = Document::parse("> <div>\n\n- x\n", &parse).unwrap();
+    let document = Document::parse("> <div>\n\n- x\n", &parse).unwrap();
     let mut flow = document.children(document.root());
     let (quote, list) = (flow.next().unwrap(), flow.nth(1).unwrap());
     let item = document.children(list).next().unwrap();
-    document.detach(quote).unwrap();
-    document.attach(item, quote, None).unwrap();
-    document.normalize();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.detach(quote).unwrap();
+    editor.attach(item, quote, None).unwrap();
+    // The commit normalizes the tree before it is written.
+    let document = editor.commit();
     assert_eq!(
         support::fixture::to_markdown(&document).unwrap(),
         "- x\n  > <div>\n"
@@ -876,13 +890,14 @@ fn loose_lists_show_that_they_are_loose_between_their_items() {
     ] {
         for options in [ParseOptions::default(), ParseOptions::gfm()] {
             assert_writes(source, &options, &MarkdownOptions::default());
-            let mut document = Document::parse(source, &options).unwrap();
+            let document = Document::parse(source, &options).unwrap();
             let list = document.children(document.root()).next().unwrap();
             let EventKind::Start(Tag::List { start, .. }) = document.node(list).unwrap().kind
             else {
                 panic!("{:?} starts with a list", source);
             };
-            document
+            let mut editor = document.edit(MarkdownOptions::default());
+            editor
                 .set_kind(
                     list,
                     EventKind::Start(Tag::List {
@@ -891,7 +906,8 @@ fn loose_lists_show_that_they_are_loose_between_their_items() {
                     }),
                 )
                 .unwrap();
-            document.normalize();
+            // The commit normalizes the tree before it is written.
+            let document = editor.commit();
             let output = to_markdown(&document).unwrap();
             assert_eq!(output, written, "{:?}", source);
             let read = Document::parse(output.as_str(), &options).unwrap();
@@ -915,12 +931,12 @@ fn copies_between_html_blocks_stay() {
         "[a]: /u\n<div>\n\n[a]: /u\n\n<div>",
         "[a]: /u\n<div>\n\n[a]: /u\n[a]: /u\n\n<p>",
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let mut before = String::new();
         document
             .render_html(&CompileOptions::default(), &mut before)
             .unwrap();
-        document.normalize();
+        let document = support::normalized(document);
         let mut after = String::new();
         document
             .render_html(&CompileOptions::default(), &mut after)
@@ -1076,14 +1092,16 @@ fn a_block_whose_first_line_starts_an_html_block_is_written_only_after_a_definit
     // the line after a definition, which the paragraph continues, and has no spelling elsewhere
     // (#193), as a comment before code (#296).
     let paragraph = |children: &[EventKind<'static>]| {
-        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-        let paragraph = document
-            .append_child(document.root(), EventKind::Start(Tag::Paragraph {}))
+        let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let mut editor = document.edit(MarkdownOptions::default());
+        let paragraph = editor
+            .append_child(root, EventKind::Start(Tag::Paragraph {}))
             .unwrap();
         for child in children {
-            document.append_child(paragraph, child.clone()).unwrap();
+            editor.append_child(paragraph, child.clone()).unwrap();
         }
-        document
+        commit_unchanged(editor)
     };
     let html = |value: &'static str| EventKind::Html {
         value: Value::Literal(value),
@@ -1122,8 +1140,9 @@ fn a_block_whose_first_line_starts_an_html_block_is_written_only_after_a_definit
             "> [x]: /1\n\n> [x]: /2\n>     <b>\n",
         ),
     ] {
-        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document = support::normalized(
+            Document::parse(source.to_owned(), &ParseOptions::default()).unwrap(),
+        );
         assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
     }
     // After a definition, it continues the definition's paragraph, indented.
@@ -1150,14 +1169,16 @@ fn html_after_a_line_ending_written_as_a_reference_is_not_indented() {
         block: false,
     };
     let paragraph = |children: [EventKind<'static>; 3]| {
-        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-        let paragraph = document
-            .append_child(document.root(), EventKind::Start(Tag::Paragraph {}))
+        let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let mut editor = document.edit(MarkdownOptions::default());
+        let paragraph = editor
+            .append_child(root, EventKind::Start(Tag::Paragraph {}))
             .unwrap();
         for child in children {
-            document.append_child(paragraph, child).unwrap();
+            editor.append_child(paragraph, child).unwrap();
         }
-        document
+        commit_unchanged(editor)
     };
     for (first, then, written) in [
         ("</b>", "<!-- c -->", "</b>&#xA;<!-- c -->\n"),
@@ -1288,7 +1309,7 @@ fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
         "- <pre>\n\n- b\n",
         "- - <pre>\n\n- b\n",
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let list = document
             .descendants(document.root())
             .find(|&id| {
@@ -1307,7 +1328,8 @@ fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
         else {
             unreachable!("the node is a list");
         };
-        document
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor
             .set_kind(
                 list,
                 base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::List {
@@ -1316,7 +1338,8 @@ fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
                 }),
             )
             .unwrap();
-        document.normalize();
+        // The commit normalizes, which makes the list loose again.
+        let document = editor.commit();
         assert!(matches!(
             document.node(list).unwrap().kind,
             EventKind::Start(Tag::List { tight: false, .. })
@@ -1379,9 +1402,10 @@ fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definiti
     );
     // A tight list whose join after a definition shows it loose, which only an edit gives, is made
     // loose.
-    let mut document = Document::parse("- [^1]:* <!--\n\n  -\n", &ParseOptions::default()).unwrap();
+    let document = Document::parse("- [^1]:* <!--\n\n  -\n", &ParseOptions::default()).unwrap();
     let list = document.children(document.root()).next().unwrap();
-    document
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor
         .set_kind(
             list,
             EventKind::Start(Tag::List {
@@ -1390,7 +1414,8 @@ fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definiti
             }),
         )
         .unwrap();
-    document.normalize();
+    // The commit normalizes, which makes the list loose again.
+    let document = editor.commit();
     assert!(matches!(
         document.node(list).unwrap().kind,
         EventKind::Start(Tag::List { tight: false, .. })
@@ -1445,7 +1470,7 @@ fn a_loose_list_is_shown_loose_by_an_item_that_records_spread() {
             "- 1. [x]: 2\n     <pre\n  <pre\n- ```\n  c\n  ```\n\n  r\n",
         ),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
         let all: Vec<_> = document.descendants(document.root()).collect();
         let html = *all
             .iter()
@@ -1468,7 +1493,10 @@ fn a_loose_list_is_shown_loose_by_an_item_that_records_spread() {
             .unwrap();
         let item = document.node(definition).unwrap().parent().unwrap();
         let after = document.node(definition).unwrap().next_sibling();
-        document.attach(item, html, after).unwrap();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.attach(item, html, after).unwrap();
+        // The commit normalizes the tree, as the round trip does before it writes.
+        let document = editor.commit();
         assert!(
             matches!(
                 round_trip(document.clone(), &MarkdownOptions::default(), true),
@@ -1477,7 +1505,6 @@ fn a_loose_list_is_shown_loose_by_an_item_that_records_spread() {
             "{:?}",
             source
         );
-        document.normalize();
         assert_eq!(to_markdown(&document).unwrap(), expected, "{:?}", source);
     }
 }
@@ -1515,7 +1542,7 @@ fn a_loose_list_that_nothing_shows_loose_reads_back_tight() {
             "- [x]: /u\n      <x>\n\n- q\n",
         ),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let list = document.children(document.root()).next().unwrap();
         let kind = document.node(list).unwrap().kind.clone();
         let EventKind::Start(Tag::List { start, .. }) = kind else {
@@ -1525,9 +1552,18 @@ fn a_loose_list_that_nothing_shows_loose_reads_back_tight() {
             start,
             tight: false,
         });
-        document.set_kind(list, loose.clone()).unwrap();
-        assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
-        document.normalize();
+        // The writer meets the loose list before normalizing in a copy given as events, as an
+        // edit, whose commit normalizes, leaves the list as normalizing records it.
+        let mut first = true;
+        let copy = rebuilt(&document, |event| {
+            let list = first && matches!(event, EventKind::Start(Tag::List { .. }));
+            first &= !list;
+            list.then(|| loose.clone())
+        });
+        assert_eq!(to_markdown(&copy).unwrap(), written, "{:?}", source);
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.set_kind(list, loose.clone()).unwrap();
+        let document = editor.commit();
         let expected = if tight { &kind } else { &loose };
         assert_eq!(&document.node(list).unwrap().kind, expected, "{:?}", source);
         assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
@@ -1540,6 +1576,26 @@ fn a_loose_list_that_nothing_shows_loose_reads_back_tight() {
             source
         );
     }
+}
+
+/// The tree of `document` given as events to an `AstBuilder`, each event's kind replaced by the
+/// one that `replace` gives for it, where it gives one, so that the tree need not be normalized,
+/// as an edit's, whose commit normalizes, would be.
+fn rebuilt(
+    document: &Document<&str>,
+    mut replace: impl FnMut(&EventKind<'_>) -> Option<EventKind<'static>>,
+) -> Document<String> {
+    let mut events = document.events().map(|event| {
+        event.map(|mut event| {
+            if let Some(kind) = replace(&event.kind) {
+                event.kind = kind;
+            }
+            event
+        })
+    });
+    let mut builder = base_markdown::AstBuilder::with_options(document.parse_options().clone());
+    builder.consume(&mut events, usize::MAX).unwrap();
+    builder.finish(document.source().to_owned()).unwrap()
 }
 
 /// A line ending in text after a complete tag on a paragraph's first line is written `&#xA;`,
@@ -1565,7 +1621,7 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
         ),
         ("[b]:n\n\t<a>\rx@y.z", "[b]: n\n\n- i\n\n<a>&#xA;<x@y.z>\n"),
     ] {
-        let mut document =
+        let document =
             Document::parse(source.to_owned(), &base_markdown::ParseOptions::gfm()).unwrap();
         let paragraph = document
             .descendants(document.root())
@@ -1577,7 +1633,8 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
             })
             .unwrap();
         let root = document.root();
-        let list = document
+        let mut editor = document.edit(MarkdownOptions::default());
+        let list = editor
             .append_child(
                 root,
                 EventKind::Start(Tag::List {
@@ -1586,7 +1643,7 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
                 }),
             )
             .unwrap();
-        let item = document
+        let item = editor
             .append_child(
                 list,
                 EventKind::Start(Tag::Item {
@@ -1595,14 +1652,15 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
                 }),
             )
             .unwrap();
-        let text = document
+        let text = editor
             .append_child(item, EventKind::Start(Tag::Paragraph))
             .unwrap();
-        document
+        editor
             .append_child(text, EventKind::Text(Text::Literal("i")))
             .unwrap();
-        document.attach(root, list, Some(paragraph)).unwrap();
-        document.normalize();
+        editor.attach(root, list, Some(paragraph)).unwrap();
+        // The commit normalizes the tree before it is written.
+        let document = editor.commit();
         assert_eq!(
             base_markdown::to_markdown(&document).unwrap_err().rule_id,
             "unwritable-node",
@@ -1613,14 +1671,16 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
             .descendants(paragraph)
             .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::SoftBreak(_)))
             .unwrap();
-        let line_ending = document
+        let mut editor = document.edit(MarkdownOptions::default());
+        let line_ending = editor
             .append_child(paragraph, EventKind::Text(Text::Literal("\n")))
             .unwrap();
-        document
+        editor
             .attach(paragraph, line_ending, Some(soft_break))
             .unwrap();
-        document.detach(soft_break).unwrap();
-        document.normalize();
+        editor.detach(soft_break).unwrap();
+        // The commit normalizes the tree before it is written.
+        let document = editor.commit();
         assert_eq!(
             base_markdown::to_markdown(&document).unwrap(),
             written,
@@ -1687,8 +1747,7 @@ fn a_tag_before_a_line_ending_reads_back_with_what_follows_it() {
         ),
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-        let mut normalized = document.clone();
-        normalized.normalize();
+        let normalized = support::normalized(document.clone());
         assert_eq!(to_markdown(&normalized).unwrap(), written, "{source:?}");
         assert!(
             matches!(
@@ -1714,9 +1773,10 @@ fn a_tag_before_a_line_ending_reads_back_with_what_follows_it() {
             "- [x]: /u\n      <x>\n  b\n",
         ),
     ] {
-        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
         let list = document.children(document.root()).next().unwrap();
         let item = document.children(list).next().unwrap();
+        let mut editor = document.edit(MarkdownOptions::default());
         for (id, kind) in [
             (
                 list,
@@ -1733,9 +1793,10 @@ fn a_tag_before_a_line_ending_reads_back_with_what_follows_it() {
                 },
             ),
         ] {
-            document.set_kind(id, EventKind::Start(kind)).unwrap();
+            editor.set_kind(id, EventKind::Start(kind)).unwrap();
         }
-        document.normalize();
+        // The commit normalizes the tree before it is written.
+        let document = editor.commit();
         assert_eq!(to_markdown(&document).unwrap(), written, "{source:?}");
         assert_eq!(
             document.node(list).unwrap().kind,

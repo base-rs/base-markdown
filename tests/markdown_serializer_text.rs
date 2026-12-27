@@ -14,6 +14,7 @@ use support::fixture::{
     Blockquote, Delete, Emphasis, List, ListItem, Node, Paragraph, Root, Strong, Text,
 };
 use support::linear::{assert_linear, timed};
+use support::session::commit_unchanged;
 
 #[test]
 fn text() {
@@ -116,12 +117,11 @@ fn unwrapping_judges_line_starts_as_one_text() {
         ("&#x20;\n\\`\n", "&#x20; \\`\n"),
         ("&#x20;\n\\<div>\n", "&#x20; \\<div>\n"),
     ] {
-        let mut document = Document::parse(source, &Default::default()).unwrap();
-        document.normalize();
+        let document = support::normalized(Document::parse(source, &Default::default()).unwrap());
         let output = to_with_options(&document, &options).unwrap();
         assert_eq!(output, expected, "{:?}", source);
-        let mut reparsed = Document::parse(output.as_str(), &Default::default()).unwrap();
-        reparsed.normalize();
+        let reparsed =
+            support::normalized(Document::parse(output.as_str(), &Default::default()).unwrap());
         assert_eq!(
             to_with_options(&reparsed, &options).unwrap(),
             output,
@@ -254,8 +254,7 @@ fn intraword_underscores() {
 fn two_passes(source: &str) -> (String, String) {
     let options = base_markdown::ParseOptions::gfm();
     let pass = |value: &str| {
-        let mut document = Document::parse(value, &options).unwrap();
-        document.normalize();
+        let document = support::normalized(Document::parse(value, &options).unwrap());
         support::fixture::to_markdown(&document).unwrap()
     };
     let first = pass(source);
@@ -689,10 +688,11 @@ fn whitespace_at_the_edge_of_attention_keeps_the_text_before_it() {
                             format!("{start}{prefix}{space}{open}{whitespace}x{close}{end}\n");
                         let (first, second) = two_passes(&source);
                         assert_eq!(second, first, "{source:?}");
-                        let mut document = Document::parse(source.as_str(), &options).unwrap();
-                        document.normalize();
-                        let mut reparsed = Document::parse(first.as_str(), &options).unwrap();
-                        reparsed.normalize();
+                        let document = support::normalized(
+                            Document::parse(source.as_str(), &options).unwrap(),
+                        );
+                        let reparsed =
+                            support::normalized(Document::parse(first.as_str(), &options).unwrap());
                         assert_eq!(canonical(&reparsed), canonical(&document), "{source:?}");
                     }
                 }
@@ -716,11 +716,10 @@ fn text_that_gfm_would_link_is_escaped() {
         let document = Document::parse(source, &base_markdown::ParseOptions::commonmark()).unwrap();
         let written = support::fixture::to_markdown(&document).unwrap();
         assert_eq!(written, expected);
-        let mut reparsed =
-            Document::parse(written.as_str(), &base_markdown::ParseOptions::gfm()).unwrap();
-        reparsed.normalize();
-        let mut document = document;
-        document.normalize();
+        let reparsed = support::normalized(
+            Document::parse(written.as_str(), &base_markdown::ParseOptions::gfm()).unwrap(),
+        );
+        let document = support::normalized(document);
         assert_eq!(canonical(&reparsed), canonical(&document), "{source:?}");
     }
 }
@@ -764,10 +763,8 @@ fn assert_roundtrip(source: &str, expected: &str) {
     let (first, second) = two_passes(source);
     assert_eq!(first, expected, "{source:?}");
     assert_eq!(second, first, "{source:?}");
-    let mut document = Document::parse(source, &options).unwrap();
-    document.normalize();
-    let mut reparsed = Document::parse(first.as_str(), &options).unwrap();
-    reparsed.normalize();
+    let document = support::normalized(Document::parse(source, &options).unwrap());
+    let reparsed = support::normalized(Document::parse(first.as_str(), &options).unwrap());
     assert_eq!(canonical(&reparsed), canonical(&document), "{source:?}");
 }
 
@@ -871,8 +868,7 @@ fn a_tilde_in_constructed_text_that_could_pair_is_escaped() {
         let output = to(&node).unwrap();
         assert_eq!(output, expected);
         let options = base_markdown::ParseOptions::gfm();
-        let mut reparsed = Document::parse(output.as_str(), &options).unwrap();
-        reparsed.normalize();
+        let reparsed = support::normalized(Document::parse(output.as_str(), &options).unwrap());
         assert_eq!(
             canonical(&reparsed),
             canonical(&node.document()),
@@ -889,8 +885,8 @@ fn escaping_tildes_is_linear() {
     // Escaped tildes are added to the list of escapes, and each run is checked against the list without searching it from the start: `\~` adds many escapes, and in `\* ~~a` escapes of `*` are already in the list. Runs of `~`, `a~` and `~~a ` take no path that rescans (a run of `~` is a code fence), so they are not timed.
     for unit in ["\\~", "\\* ~~a"] {
         assert_linear(unit, 1 << 9, |count| {
-            let mut document = Document::parse(unit.repeat(count) + "\n", &options).unwrap();
-            document.normalize();
+            let document =
+                support::normalized(Document::parse(unit.repeat(count) + "\n", &options).unwrap());
             timed(|| {
                 base_markdown::to_markdown(&document).unwrap();
             })
@@ -909,18 +905,21 @@ fn starts_no_line_after_a_carriage_return_written_as_a_reference() {
         ("a\r\r- b", "a&#xD;&#xD;- b\n"),
         ("a\r\n- b", "a&#xD;&#xA;- b\n"),
     ] {
-        let mut document = Document::parse("x\n", &ParseOptions::default()).unwrap();
+        let document = Document::parse("x\n", &ParseOptions::default()).unwrap();
         let paragraph = document
             .node(document.root())
             .unwrap()
             .first_child()
             .unwrap();
         let text = document.node(paragraph).unwrap().first_child().unwrap();
-        document.set_text(text, value).unwrap();
+        let mut editor = document.edit(Default::default());
+        editor.set_text(text, value).unwrap();
+        let document = commit_unchanged(editor);
         let output = support::fixture::to_markdown(&document).unwrap();
         assert_eq!(output, written, "{:?}", value);
-        let mut read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();
-        read.normalize();
+        let read = support::normalized(
+            Document::parse(output.as_str(), &ParseOptions::default()).unwrap(),
+        );
         assert_eq!(canonical(&read), canonical(&document), "{:?}", value);
     }
 }
@@ -971,8 +970,7 @@ fn markers_that_cannot_open_or_close_are_written_as_they_are() {
         ])
         .zip(written)
         {
-            let mut document = Document::parse(source, &options).unwrap();
-            document.normalize();
+            let document = support::normalized(Document::parse(source, &options).unwrap());
             assert_eq!(
                 support::fixture::to_markdown(&document).unwrap(),
                 written,
@@ -992,9 +990,9 @@ fn markers_that_cannot_open_or_close_are_written_as_they_are() {
         }
     }
     // In a table cell.
-    let mut document =
-        Document::parse("| h |\n| - |\n| a \\* b |\n", &ParseOptions::gfm()).unwrap();
-    document.normalize();
+    let document = support::normalized(
+        Document::parse("| h |\n| - |\n| a \\* b |\n", &ParseOptions::gfm()).unwrap(),
+    );
     assert_eq!(
         support::fixture::to_markdown(&document).unwrap(),
         "| h |\n| --- |\n| a * b |\n"

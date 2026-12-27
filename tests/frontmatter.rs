@@ -7,13 +7,14 @@
 mod support;
 
 use base_markdown::{
-    message, to_html, to_html_with_options, Document, NodeSyntax, Options, ParseOptions,
+    message, to_html, to_html_with_options, Document, Editor, NodeSyntax, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{Frontmatter, Node, Root};
-use support::unchanged_by_normalize;
+use support::session::edit;
+use support::{normalized, unchanged_by_normalize};
 
 #[test]
 fn frontmatter() -> Result<(), message::Message> {
@@ -431,7 +432,7 @@ fn both_html_paths_omit_frontmatter_and_keep_later_code() {
 #[test]
 fn frontmatter_belongs_to_the_root() {
     let source = "--- json title=x\n{}\n---";
-    let mut document = parse_document(source, &parse_options());
+    let document = parse_document(source, &parse_options());
     let root = document.root();
     assert_eq!(document.node(root).unwrap().span, 0..23);
     assert_eq!(document.frontmatter(), Some("{}\n"));
@@ -444,8 +445,9 @@ fn frontmatter_belongs_to_the_root() {
         support::fixture::to_markdown(&document).unwrap(),
         "--- json title=x\n{}\n---\n"
     );
+    let mut document = edit(document);
     set_frontmatter(&mut document, "a: 1\n").unwrap();
-    assert_eq!(document.frontmatter(), Some("a: 1\n"));
+    assert_eq!(document.view().frontmatter(), Some("a: 1\n"));
     // A body is its lines, each with its line ending, as the parser stores them, so one without a
     // final line ending, or with a carriage return, is rejected.
     for body in ["a: 1", "a: 1\r\n", "a\rb\n", "a\0\n"] {
@@ -458,19 +460,20 @@ fn frontmatter_belongs_to_the_root() {
             body
         );
     }
-    assert_eq!(document.frontmatter(), Some("a: 1\n"));
+    assert_eq!(document.view().frontmatter(), Some("a: 1\n"));
 }
 
-// Give the root of `document` the frontmatter body `body`, keeping its line ending.
+// Give the root of the session's `document` the frontmatter body `body`, keeping its line ending.
 fn set_frontmatter<S: AsRef<str>>(
-    document: &mut Document<S>,
+    document: &mut Editor<S>,
     body: &str,
 ) -> Result<(), base_markdown::stream::StreamError> {
-    let root = document.root();
+    let view = document.view();
+    let root = view.root();
     let base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Document {
         line_ending,
         ..
-    }) = &document.node(root).unwrap().kind
+    }) = &view.node(root).unwrap().kind
     else {
         panic!("the root is a document");
     };
@@ -487,11 +490,14 @@ fn set_frontmatter<S: AsRef<str>>(
 #[test]
 fn an_edited_lf_body_equal_to_the_whole_block_stays_an_edit_after_rebuilding() {
     let source = "---\na: 1\n---\n\n# x\n";
-    let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+    let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+    // Rebuilt from the session's events, as the edit leaves the tree.
+    let mut document = edit(document);
     set_frontmatter(&mut document, "---\na: 1\n---\n").unwrap();
+    let view = document.view();
     let mut builder = base_markdown::AstBuilder::new();
-    builder.consume(&mut document.events(), usize::MAX).unwrap();
-    let rebuilt = builder.finish(document.source().to_string()).unwrap();
+    builder.consume(&mut view.events(), usize::MAX).unwrap();
+    let rebuilt = builder.finish(view.source().to_string()).unwrap();
     assert_eq!(rebuilt.frontmatter(), Some("---\na: 1\n---\n"));
     assert_eq!(
         support::fixture::to_markdown(&rebuilt).unwrap(),
@@ -503,17 +509,23 @@ fn an_edited_lf_body_equal_to_the_whole_block_stays_an_edit_after_rebuilding() {
 fn an_edited_body_equal_to_the_whole_block_stays_an_edit() {
     for ending in ["\n", "\r\n", "\r"] {
         let source = "---\na\n---\n\nx\n".replace('\n', ending);
-        let mut document = parse_document(source.as_str(), &parse_options());
+        let document = parse_document(source.as_str(), &parse_options());
         assert_eq!(document.frontmatter(), Some("a\n"), "{source:?}");
+        let mut document = edit(document);
         set_frontmatter(&mut document, "---\na\n---\n").unwrap();
-        assert_eq!(document.frontmatter(), Some("---\na\n---\n"), "{source:?}");
+        assert_eq!(
+            document.view().frontmatter(),
+            Some("---\na\n---\n"),
+            "{source:?}"
+        );
+        let document = document.commit();
         assert_eq!(
             support::fixture::to_markdown(&document).unwrap(),
             "+++ yaml\n---\na\n---\n+++\n\nx\n",
             "{source:?}"
         );
         // Replacing the root's frontmatter with the parsed block, as a value, is an edit too.
-        let mut document = parse_document(source.as_str(), &parse_options());
+        let document = parse_document(source.as_str(), &parse_options());
         let root = document.root();
         let Some(NodeSyntax::Frontmatter {
             fence,
@@ -530,6 +542,7 @@ fn an_edited_body_equal_to_the_whole_block_stays_an_edit() {
             }) => line_ending.clone(),
             _ => unreachable!("the root is a document"),
         };
+        let mut document = edit(document);
         document
             .set_kind(
                 root,
@@ -551,7 +564,12 @@ fn an_edited_body_equal_to_the_whole_block_stays_an_edit() {
                 }),
             )
             .unwrap();
-        assert_eq!(document.frontmatter(), Some("---\na\n---\n"), "{source:?}");
+        assert_eq!(
+            document.view().frontmatter(),
+            Some("---\na\n---\n"),
+            "{source:?}"
+        );
+        let document = document.commit();
         assert_eq!(
             support::fixture::to_markdown(&document).unwrap(),
             "+++ yaml\n---\na\n---\n+++\n\nx\n",
@@ -627,8 +645,7 @@ fn serialization_escapes_text_that_would_open_frontmatter() {
             (ParseOptions::default(), expected),
             (ParseOptions::commonmark(), without),
         ] {
-            let mut document = Document::parse(source, &options).unwrap();
-            document.normalize();
+            let document = normalized(Document::parse(source, &options).unwrap());
             let output = support::fixture::to_markdown(&document).unwrap();
             assert_eq!(output, expected, "{:?}", source);
             assert!(
@@ -646,8 +663,9 @@ fn serialization_escapes_text_that_would_open_frontmatter() {
         }
     }
     // An inline document is written as a paragraph's content.
-    let mut document = Document::parse("", &ParseOptions::default()).unwrap();
+    let document = Document::parse("", &ParseOptions::default()).unwrap();
     let root = document.root();
+    let mut document = edit(document);
     document
         .append_child(
             root,
@@ -656,7 +674,7 @@ fn serialization_escapes_text_that_would_open_frontmatter() {
             )),
         )
         .unwrap();
-    document.normalize();
+    let document = document.commit();
     assert_eq!(
         support::fixture::to_markdown(&document).unwrap(),
         "+++&#xA;+++\n"
@@ -713,8 +731,9 @@ fn serialization_rejects_invalid_edited_frontmatter_metadata() {
         ('-', "", "a\n---\n+++\nb\n"),
         ('+', "toml", "---\n+++ \n"),
     ] {
-        let mut document = parse_document("--- json\n---", &parse_options());
+        let document = parse_document("--- json\n---", &parse_options());
         let id = document.root();
+        let mut document = edit(document);
         set_frontmatter(&mut document, body).unwrap();
         let result = document.set_syntax(
             id,
@@ -733,7 +752,7 @@ fn serialization_rejects_invalid_edited_frontmatter_metadata() {
         } else {
             result.unwrap();
             assert_eq!(
-                support::fixture::to_markdown(&document)
+                support::fixture::to_markdown(&document.commit())
                     .unwrap_err()
                     .rule_id,
                 "invalid-frontmatter"
@@ -798,11 +817,11 @@ fn parsed_bodies_of_blank_lines_are_written_as_they_were() {
                 for bom in ["", "\u{feff}"] {
                     let source =
                         format!("{bom}{fence}\n{body}{close}\n# h\n").replace('\n', ending);
-                    let mut document = parse_document(&source, &parse_options());
+                    let document = parse_document(&source, &parse_options());
                     assert_eq!(document.frontmatter(), Some(body), "{:?}", source);
                     assert!(unchanged_by_normalize(&document), "{:?}", source);
                     assert_eq!(support::fixture::to_markdown(&document).unwrap(), expected);
-                    document.normalize();
+                    let document = normalized(document);
                     assert_eq!(support::fixture::to_markdown(&document).unwrap(), expected);
                     assert_eq!(
                         base_markdown::normalize_markdown_with_options(&source, &parse_options())

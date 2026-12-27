@@ -125,8 +125,8 @@ fn thematic_break_dash_falls_back_to_star() {
             "should write rules after the start of the document w/ `-`",
         ),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document =
+            support::normalized(Document::parse(source, &ParseOptions::default()).unwrap());
         assert_eq!(
             to_markdown_with_options(&document, &options).unwrap(),
             expected,

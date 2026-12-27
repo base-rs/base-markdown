@@ -130,8 +130,10 @@ fn renders_footnotes() -> Result<(), message::Message> {
 
 #[test]
 fn renders_constructed_nodes_and_subtrees() {
-    let mut document = Document::parse(String::new(), &ParseOptions::commonmark()).unwrap();
+    let document = Document::parse(String::new(), &ParseOptions::commonmark()).unwrap();
     let root = document.root();
+    // Rendered in the session, as the edits leave the tree.
+    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     let heading = document
         .append_child(root, EventKind::Start(Tag::Heading(2)))
         .unwrap();
@@ -175,7 +177,7 @@ fn renders_constructed_nodes_and_subtrees() {
     ] {
         let mut output = String::new();
         document
-            .resolve()
+            .resolution()
             .render_node(node, &options, &mut output)
             .unwrap();
         assert_eq!(output, expected);

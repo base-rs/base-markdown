@@ -19,7 +19,7 @@ use support::fixture::Position;
 use support::fixture::ReplaceChildren;
 use support::fixture::{Emphasis, List, ListItem, Node, Paragraph, Root, Text};
 use support::linear::{assert_linear, timed};
-use support::unchanged_by_normalize;
+use support::{normalized, unchanged_by_normalize};
 
 #[test]
 fn task_list_item() -> Result<(), message::Message> {
@@ -643,7 +643,7 @@ fn a_marker_that_ends_the_paragraph_is_an_empty_task() {
                     expected,
                     "{source:?} reads back from {markdown:?}"
                 );
-                document.normalize();
+                document = normalized(document);
             }
         }
     }
@@ -654,9 +654,9 @@ fn a_marker_that_ends_the_paragraph_is_an_empty_task() {
         ("- [x]\n\n[x]: /d", "- [x]\n\n[x]: /d\n"),
         ("- [ ]\n\n  b", "- [ ]\n\n  b\n"),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
         assert!(unchanged_by_normalize(&document), "{:?}", source);
-        document.normalize();
+        let document = normalized(document);
         assert_eq!(to_markdown(&document).unwrap(), written, "{source:?}");
     }
 }
@@ -668,8 +668,9 @@ fn empty_tasks_are_linear() {
         assert_linear(unit, 1 << 9, |size| {
             let source = unit.repeat(size);
             timed(|| {
-                let mut document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
-                document.normalize();
+                let document = support::session::normalized_once(
+                    Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap(),
+                );
                 to_markdown(&document).unwrap();
                 to_html_with_options(&source, &Options::gfm());
             })
@@ -739,10 +740,10 @@ fn task_markers_that_github_reads_otherwise() {
 
 /// `- [ ]`, or `- [x]`, with a paragraph of each of `paragraphs`, parsed as phrasing, after its
 /// empty task paragraph, which only an edit or the removal of a copy between them gives in a tight
-/// item.
+/// item. The edits are a session's, whose commit normalizes the tree, as each caller does.
 fn empty_task_then(paragraphs: &[&str], checked: bool) -> Document<String> {
     let source = if checked { "- [x]\n" } else { "- [ ]\n" };
-    let mut document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+    let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
     let item = document
         .descendants(document.root())
         .find(|&id| {
@@ -752,13 +753,14 @@ fn empty_task_then(paragraphs: &[&str], checked: bool) -> Document<String> {
             )
         })
         .unwrap();
+    let mut document = document.edit(MarkdownOptions::default());
     for phrasing in paragraphs {
         let paragraph = document
             .append_child(item, EventKind::Start(Tag::Paragraph))
             .unwrap();
         document.replace_children(paragraph, phrasing).unwrap();
     }
-    document
+    document.commit()
 }
 
 /// An empty task and a paragraph after it stay two blocks, and the blank line that keeps them apart
@@ -772,8 +774,7 @@ fn an_empty_task_keeps_the_paragraph_after_it_apart() {
         (&["a", "b"][..], false, "- [ ]\n\n  a\n\n  b\n"),
         (&["[ ] a"][..], false, "- [ ]\n\n  \\[ ] a\n"),
     ] {
-        let mut document = empty_task_then(paragraphs, checked);
-        document.normalize();
+        let document = normalized(empty_task_then(paragraphs, checked));
         assert!(unchanged_by_normalize(&document), "{:?}", paragraphs);
         assert_eq!(to_markdown(&document).unwrap(), written, "{paragraphs:?}");
         assert!(
@@ -852,15 +853,16 @@ fn task_leaf(random: &mut Random) -> EventKind<'static> {
 
 /// One random edit of `document`, which may be refused: half the time of a node in or of a task
 /// item, so that tasks are detached, moved, emptied and filled, and given blocks around them.
-fn task_edit(document: &mut Document<String>, random: &mut Random) {
-    let ids: Vec<NodeId> = document.descendants(document.root()).collect();
+fn task_edit(document: &mut base_markdown::Editor, random: &mut Random) {
+    let view = document.view();
+    let ids: Vec<NodeId> = view.descendants(view.root()).collect();
     let in_tasks: Vec<NodeId> = ids
         .iter()
         .copied()
         .filter(|&id| {
-            core::iter::successors(Some(id), |&id| document.node(id).unwrap().parent()).any(|id| {
+            core::iter::successors(Some(id), |&id| view.node(id).unwrap().parent()).any(|id| {
                 matches!(
-                    document.node(id).unwrap().kind,
+                    view.node(id).unwrap().kind,
                     EventKind::Start(Tag::Item {
                         checked: Some(_),
                         ..
@@ -889,7 +891,7 @@ fn task_edit(document: &mut Document<String>, random: &mut Random) {
         0 | 1 => document.detach(id),
         2..=4 => {
             // Move `id` under `other`, before one of its children or last.
-            let children: Vec<NodeId> = document.children(other).collect();
+            let children: Vec<NodeId> = document.view().children(other).collect();
             let before = (!children.is_empty() && random.below(2) == 0)
                 .then(|| children[random.below(children.len())])
                 .filter(|&before| before != id);
@@ -933,12 +935,24 @@ fn normalizing_edited_tasks_never_panics() {
         let source: String = (0..count)
             .map(|_| TASK_PIECES[random.below(TASK_PIECES.len())])
             .collect();
-        let mut document = Document::parse(source.clone(), &options[random.below(2)]).unwrap();
+        let document = Document::parse(source.clone(), &options[random.below(2)]).unwrap();
+        let mut document = document.edit(MarkdownOptions::default());
         for _ in 0..random.below(7) {
             task_edit(&mut document, &mut random);
         }
-        let edited = format!("{:?}", support::fixture::canonical(&document));
-        document.normalize();
+        // The edited tree's events, as the session's view gives them, unnormalized.
+        let edited = format!(
+            "{:?}",
+            document
+                .view()
+                .events()
+                .map(|event| event.map(|event| event.kind))
+                .collect::<Vec<_>>()
+        );
+        // Normalized once in the session, so that a session whose every edit was refused is
+        // normalized too, and committed, checking that the commit's own normalize then changes
+        // nothing.
+        let document = support::session::normalize_and_commit(document);
         assert!(
             unchanged_by_normalize(&document),
             "run {}, {:?} edited to {}",
@@ -947,7 +961,7 @@ fn normalizing_edited_tasks_never_panics() {
             edited
         );
         let once = format!("{document:?}");
-        document.normalize();
+        let document = normalized(document);
         assert_eq!(
             format!("{document:?}"),
             once,

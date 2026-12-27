@@ -53,15 +53,16 @@ fn a_start_of_ten_digits_is_an_invalid_value() {
             tight: true,
         })
     };
-    let mut document = Document::parse("1. a\n", &ParseOptions::default()).unwrap();
+    let document = Document::parse("1. a\n", &ParseOptions::default()).unwrap();
     let id = document.children(document.root()).next().unwrap();
+    let mut editor = document.edit(Options::default());
     for start in [1_000_000_000, u32::MAX] {
         assert!(matches!(
-            document.set_kind(id, list(start)),
+            editor.set_kind(id, list(start)),
             Err(base_markdown::stream::StreamError::InvalidValue)
         ));
     }
-    document.set_kind(id, list(999_999_999)).unwrap();
+    editor.set_kind(id, list(999_999_999)).unwrap();
     let event = |kind| base_markdown::stream::Event { kind, span: 0..0 };
     for (start, valid) in [(999_999_999, true), (1_000_000_000, false)] {
         let events = vec![
@@ -113,18 +114,17 @@ fn empty_list_is_written() {
 
 #[test]
 fn non_item_child_is_rejected() {
-    let mut document = ordered(1, &["a"]).document();
+    let document = ordered(1, &["a"]).document();
     let (list, _) = built_items(&document);
+    let mut editor = document.edit(Options::default());
     assert!(matches!(
-        document.append_child(list, EventKind::Rule),
+        editor.append_child(list, EventKind::Rule),
         Err(base_markdown::stream::StreamError::InvalidNesting)
     ));
 }
 
 fn parse(source: &str) -> Document<&str> {
-    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-    document.normalize();
-    document
+    support::normalized(Document::parse(source, &ParseOptions::default()).unwrap())
 }
 
 fn list_kind(start: Option<u32>) -> EventKind<'static> {
@@ -136,9 +136,11 @@ fn list_kind(start: Option<u32>) -> EventKind<'static> {
 #[test]
 fn a_list_made_ordered_is_written_with_its_start_on_every_item() {
     for (start, expected) in [(1, "1. a\n1. b\n1. c\n"), (5, "5. a\n5. b\n5. c\n")] {
-        let mut document = parse("- a\n- b\n- c\n");
+        let document = parse("- a\n- b\n- c\n");
         let list = document.children(document.root()).next().unwrap();
-        document.set_kind(list, list_kind(Some(start))).unwrap();
+        let mut editor = document.edit(Options::default());
+        editor.set_kind(list, list_kind(Some(start))).unwrap();
+        let document = editor.commit();
         let written = to_markdown(&document).unwrap();
         assert_eq!(written, expected);
         assert_eq!(items(&parse(&written)).len(), 3);
@@ -150,16 +152,22 @@ fn a_list_made_ordered_is_written_with_its_start_on_every_item() {
 /// shows, without the zeros its source wrote for another number (#634).
 #[test]
 fn an_edit_renumbers_none_of_the_other_items() {
-    let mut document = parse("1. a\n2. b\n3. c\n");
+    let document = parse("1. a\n2. b\n3. c\n");
     let list = document.children(document.root()).next().unwrap();
     let first = document.children(list).next().unwrap();
-    document.detach(first).unwrap();
+    let mut editor = document.edit(Options::default());
+    editor.detach(first).unwrap();
+    let document = editor.commit();
     assert_eq!(to_markdown(&document).unwrap(), "1. b\n3. c\n");
-    let mut document = parse("01. a\n02. b\n03. c\n");
+    let document = parse("01. a\n02. b\n03. c\n");
     let list = document.children(document.root()).next().unwrap();
-    document.set_kind(list, list_kind(Some(7))).unwrap();
+    let mut editor = document.edit(Options::default());
+    editor.set_kind(list, list_kind(Some(7))).unwrap();
+    let document = editor.commit();
     assert_eq!(to_markdown(&document).unwrap(), "7. a\n02. b\n03. c\n");
-    document.set_kind(list, list_kind(Some(1))).unwrap();
+    let mut editor = document.edit(Options::default());
+    editor.set_kind(list, list_kind(Some(1))).unwrap();
+    let document = editor.commit();
     assert_eq!(to_markdown(&document).unwrap(), "01. a\n02. b\n03. c\n");
 }
 
@@ -185,8 +193,7 @@ fn parsed_numbers_keep_their_leading_zeros() {
         ("0001. a\n\n      b\n", "0001. a\n\n      b\n"),
         ("- p\n  01. a\n", "- p\n  01. a\n"),
     ] {
-        let mut document = parse(source);
-        document.normalize();
+        let document = support::normalized(parse(source));
         let written = to_markdown(&document).unwrap();
         assert_eq!(written, expected, "{source:?}");
         assert_eq!(
@@ -277,10 +284,11 @@ fn built_items(document: &Document<String>) -> (NodeId, Vec<NodeId>) {
 /// A list holds only items: the parser writes no separator between them, so none can be added.
 #[test]
 fn separators_are_not_list_children() {
-    let mut document = ordered(999_999_998, &["a", "b"]).document();
+    let document = ordered(999_999_998, &["a", "b"]).document();
     let (list, _) = built_items(&document);
+    let mut editor = document.edit(Options::default());
     assert!(matches!(
-        document.append_child(
+        editor.append_child(
             list,
             EventKind::Separator {
                 value: EventText::Literal("\n"),
@@ -289,6 +297,8 @@ fn separators_are_not_list_children() {
         ),
         Err(base_markdown::stream::StreamError::InvalidNesting)
     ));
+    // The refused edit changed nothing, so the commit gives the document back as it was.
+    let document = editor.commit();
     assert_eq!(document.children(list).count(), 2);
     assert_eq!(
         to_markdown(&document).unwrap(),

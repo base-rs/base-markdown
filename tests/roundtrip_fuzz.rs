@@ -27,7 +27,7 @@ mod sweep;
 
 use base_markdown::{
     stream::{EventKind, Tag, Text as EventText},
-    Document, IncrementalParser, MarkdownOptions, ParseOptions,
+    Document, Editor, IncrementalParser, MarkdownOptions, ParseOptions, View,
 };
 use regex::Regex;
 use std::collections::BTreeMap;
@@ -41,6 +41,7 @@ use support::fixture::{
 };
 use support::linear::{assert_linear, timed, TIMING};
 use support::round_trip::{fail, round_trip, Failure, Outcome};
+use support::session::{as_built, normalize_and_commit};
 
 /// Inputs per corpus when `FUZZ_INPUTS` is not set, in `cargo test`; a baseline records the
 /// failures at this size.
@@ -205,30 +206,37 @@ fn phrasing(random: &mut Random, depth: usize, outside: &[&str]) -> Vec<Node> {
     children
 }
 
-/// `document` with each text of a lone line ending outside a table cell, which holds no break, replaced by a soft break, which the fixture cannot build, so that whitespace text and breaks meet soft breaks as separate nodes.
-fn soft_breaks(mut document: Document) -> Document {
-    let mut pending = vec![document.root()];
+/// The session's document with each text of a lone line ending outside a table cell, which holds no break, replaced by a soft break, which the fixture cannot build, so that whitespace text and breaks meet soft breaks as separate nodes.
+fn soft_breaks(document: &mut Editor) {
+    let view = document.view();
+    let mut pending = vec![view.root()];
     let mut soft = Vec::new();
     while let Some(id) = pending.pop() {
-        let kind = &document.node(id).unwrap().kind;
+        let kind = &view.node(id).unwrap().kind;
         if let EventKind::Text(value) = kind {
-            if value.resolve(document.source()).unwrap() == "\n" {
+            if value.resolve(view.source()).unwrap() == "\n" {
                 soft.push(id);
             }
         }
         if !matches!(kind, EventKind::Start(Tag::TableCell)) {
-            pending.extend(document.children(id));
+            pending.extend(view.children(id));
         }
     }
     // A text cannot become a soft break in place, so a soft break takes its place.
     for id in soft {
-        let parent = document.node(id).unwrap().parent().unwrap();
+        let parent = document.view().node(id).unwrap().parent().unwrap();
         let soft = document
             .append_child(parent, EventKind::SoftBreak(EventText::Literal("\n")))
             .unwrap();
         document.attach(parent, soft, Some(id)).unwrap();
         document.detach(id).unwrap();
     }
+}
+
+/// A session over the tree that `node` builds, with its soft breaks (`soft_breaks`), unnormalized.
+fn tree_session(node: &Node) -> Editor {
+    let mut document = node.document().edit(MarkdownOptions::default());
+    soft_breaks(&mut document);
     document
 }
 
@@ -403,7 +411,8 @@ fn check(input: &Input, options: &MarkdownOptions) -> Outcome {
             }
             round_trip(document, options, false)
         }
-        Input::Tree(node) => round_trip(soft_breaks(node.document()), options, true),
+        // Normalized once in the session, which the commit checks, before the round trip.
+        Input::Tree(node) => round_trip(normalize_and_commit(tree_session(node)), options, true),
     }
 }
 
@@ -852,7 +861,7 @@ const HTML_FRAGMENTS: &[&str] = &[
 /// Make an edit of a random kind at random nodes, as the contract tests' edits do, but with leaves,
 /// kinds and fragments that hold `PAYLOAD` or `PROBE`, trying again where the document refuses one,
 /// up to eight times.
-fn html_edit<S: AsRef<str>>(document: &mut Document<S>, random: &mut Random) {
+fn html_edit<S: AsRef<str>>(document: &mut Editor<S>, random: &mut Random) {
     for _ in 0..8 {
         if html_edit_once(document, random).is_ok() {
             return;
@@ -861,11 +870,12 @@ fn html_edit<S: AsRef<str>>(document: &mut Document<S>, random: &mut Random) {
 }
 
 fn html_edit_once<S: AsRef<str>>(
-    document: &mut Document<S>,
+    document: &mut Editor<S>,
     random: &mut Random,
 ) -> Result<(), base_markdown::stream::StreamError> {
     use base_markdown::stream::Target;
-    let ids: Vec<_> = document.descendants(document.root()).collect();
+    let view = document.view();
+    let ids: Vec<_> = view.descendants(view.root()).collect();
     let (id, other) = (ids[random.below(ids.len())], ids[random.below(ids.len())]);
     let payload = || EventText::Literal(PAYLOAD);
     let resource = || Target::Resource {
@@ -1037,28 +1047,28 @@ fn breakout_finds_what_ends_an_attribute_or_starts_an_element() {
     assert_eq!(breakout(safe), None);
 }
 
-/// Render `document` under `flags`, failing on an error, and a copy of it whose inline HTML and
-/// HTML blocks are all `PROBE`, or `SAFE_PROBE` where the options do not allow HTML, failing where
-/// its HTML breaks out of an attribute or element (`breakout`). One that the document refuses as
-/// a probe, as where the probe would not end where the node does, is detached.
-fn render_safely<S: AsRef<str> + Clone>(
-    document: &Document<S>,
-    flags: usize,
-) -> Result<(), String> {
+/// Render the session's `document` under `flags`, failing on an error, and a copy of it whose
+/// inline HTML and HTML blocks are all `PROBE`, or `SAFE_PROBE` where the options do not allow
+/// HTML, failing where its HTML breaks out of an attribute or element (`breakout`). One that the
+/// document refuses as a probe, as where the probe would not end where the node does, is detached.
+/// The copy is the attached tree, built again (`built`), in a session of its own, which renders it
+/// unnormalized.
+fn render_safely<S: AsRef<str>>(document: View<'_, S>, flags: usize) -> Result<(), String> {
     let options = html_options(flags);
     let mut html = String::new();
     document
         .render_html(&options, &mut html)
         .map_err(|error| format!("render_html returned {error:?}"))?;
-    let mut probed = document.clone();
-    let ids: Vec<_> = probed.descendants(probed.root()).collect();
+    let mut probed = as_built(document).edit(MarkdownOptions::default());
+    let view = probed.view();
+    let ids: Vec<_> = view.descendants(view.root()).collect();
     let probe = if options.allow_dangerous_html {
         PROBE
     } else {
         SAFE_PROBE
     };
     for id in ids {
-        if let EventKind::Html { block, .. } = probed.node(id).unwrap().kind {
+        if let EventKind::Html { block, .. } = probed.view().node(id).unwrap().kind {
             let probe = EventKind::Html {
                 value: EventText::Literal(probe),
                 block,
@@ -1070,6 +1080,7 @@ fn render_safely<S: AsRef<str> + Clone>(
     }
     let mut html = String::new();
     probed
+        .view()
         .render_html(&options, &mut html)
         .map_err(|error| format!("render_html returned {error:?}"))?;
     match breakout(&html) {
@@ -1119,9 +1130,9 @@ fn html_of_unnormalized_trees_is_safe() {
             let sweep = |random: &mut Random| match &generated {
                 Input::Source(source) | Input::Frontmatter(source, _) => {
                     let document = Document::parse(source.as_str(), &parse[input % 3]).unwrap();
-                    edited_html(document, random, input)
+                    edited_html(document.edit(MarkdownOptions::default()), random, input)
                 }
-                Input::Tree(node) => edited_html(soft_breaks(node.document()), random, input),
+                Input::Tree(node) => edited_html(tree_session(node), random, input),
             };
             let failure = match catch_unwind(AssertUnwindSafe(|| sweep(&mut edits))) {
                 Ok(Ok(())) => continue,
@@ -1145,9 +1156,10 @@ fn html_of_unnormalized_trees_is_safe() {
     );
 }
 
-/// Render `document`, then each of four random edits of it, safely (`render_safely`).
-fn edited_html<S: AsRef<str> + Clone>(
-    mut document: Document<S>,
+/// Render the session's `document`, then each of four random edits of it, safely
+/// (`render_safely`), all in the session, so that the tree is never normalized.
+fn edited_html<S: AsRef<str>>(
+    mut document: Editor<S>,
     random: &mut Random,
     input: usize,
 ) -> Result<(), String> {
@@ -1157,7 +1169,7 @@ fn edited_html<S: AsRef<str> + Clone>(
         }
         // 5 and 64 are coprime, so the inputs take the sets in turn.
         let flags = (input * 5 + edits) % 64;
-        render_safely(&document, flags)
+        render_safely(document.view(), flags)
             .map_err(|failure| format!("after {edits} edits, flags {flags:#08b}: {failure}"))?;
     }
     Ok(())

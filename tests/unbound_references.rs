@@ -411,20 +411,19 @@ fn rendered<S: AsRef<str>>(document: &Document<S>) -> String {
 #[test]
 fn calls_next_to_each_other_and_labels_that_are_calls() {
     let options = Options::default().parse;
-    let mut document =
-        Document::parse("x [^n] y [^m] z\n\n[^n]: n\n\n[^m]: m\n", &options).unwrap();
+    let document = Document::parse("x [^n] y [^m] z\n\n[^n]: n\n\n[^m]: m\n", &options).unwrap();
     let paragraph = document.children(document.root()).next().unwrap();
     let between = document.children(paragraph).nth(2).unwrap();
-    document.detach(between).unwrap();
-    document.normalize();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.detach(between).unwrap();
+    let document = support::session::normalize_and_commit(editor);
     let written = to_markdown(&document).unwrap();
     assert_eq!(written, "x [^n][^m] z\n\n[^n]: n\n\n[^m]: m\n");
-    let mut reparsed = Document::parse(written.as_str(), &options).unwrap();
-    reparsed.normalize();
+    let reparsed = support::normalized(Document::parse(written.as_str(), &options).unwrap());
     assert_eq!(names(&reparsed), names(&document));
     assert_eq!(names(&reparsed), ["^N", "^M"]);
     // A full reference whose label an edit made a call's.
-    let mut document = Document::parse("[t][a]\n\n[a]: /a\n", &options).unwrap();
+    let document = Document::parse("[t][a]\n\n[a]: /a\n", &options).unwrap();
     let link = document
         .descendants(document.root())
         .find(|&id| {
@@ -434,28 +433,55 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
             )
         })
         .unwrap();
-    document
-        .set_kind(
-            link,
-            EventKind::Start(Tag::Link(Target::Reference(Box::new(
-                base_markdown::stream::Reference {
-                    kind: base_markdown::ReferenceKind::Full,
-                    label: base_markdown::stream::Text::Literal("^n"),
-                },
-            )))),
-        )
-        .unwrap();
+    let call = EventKind::Start(Tag::Link(Target::Reference(Box::new(
+        base_markdown::stream::Reference {
+            kind: base_markdown::ReferenceKind::Full,
+            label: base_markdown::stream::Text::Literal("^n"),
+        },
+    ))));
+    // The parsed tree's events with the link given the label, as the edit gives it, which the
+    // tree's own events cannot carry once it has it, as they give a reference with no spelling
+    // as its text.
+    let parsed = document.clone();
+    let events: Vec<_> = parsed
+        .events()
+        .map(|event| {
+            let mut event = event.unwrap();
+            if matches!(event.kind, EventKind::Start(Tag::Link(_))) {
+                event.kind = call.clone();
+            }
+            Ok(event)
+        })
+        .collect();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.set_kind(link, call).unwrap();
+    let document = editor.commit();
     assert_eq!(
         to_markdown(&document).unwrap_err().rule_id,
         "unwritable-node"
     );
     // By definitions, it is written full.
-    document
-        .set_parse_options(ParseOptions {
-            unbound_references: false,
-            ..ParseOptions::default()
-        })
+    let definitions = ParseOptions {
+        unbound_references: false,
+        ..ParseOptions::default()
+    };
+    let mut editor = document.clone().edit(MarkdownOptions::default());
+    editor.set_parse_options(definitions.clone()).unwrap();
+    assert!(matches!(
+        editor.view().node(link).unwrap().kind,
+        EventKind::Start(Tag::Link(_))
+    ));
+    // The commit normalizes, which makes the reference, which binds nothing by definitions,
+    // text; so the writer meets the tree that the edits leave built from events instead.
+    assert_eq!(
+        to_markdown(&editor.commit()).unwrap(),
+        "\\[t]\\[^n]\n\n[a]: /a\n"
+    );
+    let mut builder = base_markdown::AstBuilder::with_options(definitions);
+    builder
+        .consume(&mut events.into_iter(), usize::MAX)
         .unwrap();
+    let document = builder.finish(parsed.source()).unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "[t][^n]\n\n[a]: /a\n");
 }
 
@@ -484,8 +510,7 @@ fn unbound_references_are_normalized_and_written_as_references() {
     ] {
         let document = Document::parse(source, &Options::default().parse).unwrap();
         assert!(unchanged_by_normalize(&document), "{:?}", source);
-        let mut normalized = document.clone();
-        normalized.normalize();
+        let normalized = support::normalized(document.clone());
         assert_eq!(
             format!("{:?}", normalized.events().collect::<Vec<_>>()),
             format!("{:?}", document.events().collect::<Vec<_>>()),
@@ -515,14 +540,15 @@ fn unbound_references_are_normalized_and_written_as_references() {
 #[test]
 fn unbound_names_that_read_back_as_text_become_text() {
     let long = format!("[a{}b] x", "\t".repeat(1000));
-    let mut document =
+    let document =
         Document::parse(format!("{long}\n\n[a b]: /u\n"), &Options::default().parse).unwrap();
     let definition = document.children(document.root()).last().unwrap();
-    document.detach(definition).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.normalize();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.detach(definition).unwrap();
+    let (document, unchanged) = support::session::normalize_and_compare(editor);
+    assert!(!unchanged);
     assert_eq!(to_markdown(&document).unwrap(), format!("\\{long}\n"));
-    let mut document = Document::parse("x[^n] y\n", &Options::default().parse).unwrap();
+    let document = Document::parse("x[^n] y\n", &Options::default().parse).unwrap();
     let call = document
         .descendants(document.root())
         .find(|&id| {
@@ -532,7 +558,8 @@ fn unbound_names_that_read_back_as_text_become_text() {
             )
         })
         .unwrap();
-    document
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor
         .set_kind(
             call,
             EventKind::FootnoteReference {
@@ -541,8 +568,8 @@ fn unbound_names_that_read_back_as_text_become_text() {
             },
         )
         .unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.normalize();
+    let (document, unchanged) = support::session::normalize_and_compare(editor);
+    assert!(!unchanged);
     assert_eq!(to_markdown(&document).unwrap(), "x\\[^n m] y\n");
 }
 
@@ -561,9 +588,9 @@ fn shortcuts_before_links_and_links_after_calls() {
         ("[^n][[b]](/u)\n\n[^n]: x", "[^n][[b]](/u)\n\n[^n]: x"),
         ("[^n][[b]][c]\n\n[^n]: x", "[^n][[b]][c]\n\n[^n]: x"),
     ] {
-        let mut document = Document::parse(source, &options).unwrap();
+        let document = Document::parse(source, &options).unwrap();
         let before = rendered(&document);
-        document.normalize();
+        let document = support::normalized(document);
         assert_eq!(rendered(&document), before, "{:?}", source);
         assert_eq!(
             to_markdown(&document).unwrap(),
@@ -586,7 +613,7 @@ fn shortcuts_before_links_and_links_after_calls() {
         ("[a]x[b](/u)\n", "\\[a][b](/u)\n"),
         ("[a]x[^n]\n\n[^n]: y\n", "\\[a][^n]\n\n[^n]: y\n"),
     ] {
-        let mut document = Document::parse(source, &options).unwrap();
+        let document = Document::parse(source, &options).unwrap();
         let text = document
             .descendants(document.root())
             .find(|&id| {
@@ -594,9 +621,10 @@ fn shortcuts_before_links_and_links_after_calls() {
                     EventKind::Text(value) if value.resolve(document.source()).unwrap() == "x")
             })
             .unwrap();
-        document.set_text(text, "").unwrap();
-        assert!(!unchanged_by_normalize(&document));
-        document.normalize();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.set_text(text, "").unwrap();
+        let (document, unchanged) = support::session::normalize_and_compare(editor);
+        assert!(!unchanged);
         assert!(unchanged_by_normalize(&document));
         assert_eq!(to_markdown(&document).unwrap(), expected);
     }
@@ -640,7 +668,7 @@ fn shortcuts_that_would_read_as_checkboxes() {
         ("- a![x] b\n", &["a"][..], "- ![x] b\n"),
         ("- a[x]<b> c\n", &["a"][..], "- [x]<b> c\n"),
     ] {
-        let mut document = Document::parse(source, &options).unwrap();
+        let document = Document::parse(source, &options).unwrap();
         let emptied_nodes: Vec<_> = document
             .descendants(document.root())
             .filter(|&id| match &document.node(id).unwrap().kind {
@@ -650,17 +678,18 @@ fn shortcuts_that_would_read_as_checkboxes() {
                 _ => false,
             })
             .collect();
+        let mut editor = document.edit(MarkdownOptions::default());
         for id in emptied_nodes {
-            let kind = match document.node(id).unwrap().kind.clone() {
+            let kind = match editor.view().node(id).unwrap().kind.clone() {
                 EventKind::Code { language, .. } => EventKind::Code {
                     value: Text::Literal(""),
                     language,
                 },
                 _ => EventKind::Text(Text::Literal("")),
             };
-            document.set_kind(id, kind).unwrap();
+            editor.set_kind(id, kind).unwrap();
         }
-        document.normalize();
+        let document = support::session::normalize_and_commit(editor);
         assert!(unchanged_by_normalize(&document), "{:?}", source);
         let written = to_markdown(&document).unwrap();
         assert_eq!(written, expected, "{:?}", source);
@@ -681,21 +710,23 @@ fn shortcuts_that_would_read_as_checkboxes() {
     }
     // Before text that an edit starts with a line ending, which unwrapping writes as a space, and
     // which is otherwise written as an entity.
-    let mut document = Document::parse("- a[x] b\n", &options).unwrap();
+    let document = Document::parse("- a[x] b\n", &options).unwrap();
     let ids: Vec<_> = document.descendants(document.root()).collect();
+    let mut editor = document.edit(MarkdownOptions::default());
     for id in ids {
-        if let EventKind::Text(value) = &document.node(id).unwrap().kind {
-            let value = match value.resolve(document.source()).unwrap() {
+        let view = editor.view();
+        if let EventKind::Text(value) = &view.node(id).unwrap().kind {
+            let value = match value.resolve(view.source()).unwrap() {
                 "a" => "",
                 " b" => "\nb",
                 _ => continue,
             };
-            document
+            editor
                 .set_kind(id, EventKind::Text(Text::Literal(value)))
                 .unwrap();
         }
     }
-    document.normalize();
+    let document = support::session::normalize_and_commit(editor);
     assert!(unchanged_by_normalize(&document));
     for (line_wrapping, expected) in [
         (LineWrapping::Preserve, "- \\[x]&#xA;b\n"),
@@ -717,12 +748,14 @@ fn shortcuts_that_would_read_as_checkboxes() {
         );
     }
     // A shortcut whose text is no single character, as code, stays however its label reads.
-    let mut document = Document::parse("- a[`x`] b\n", &options).unwrap();
+    let document = Document::parse("- a[`x`] b\n", &options).unwrap();
     let ids: Vec<_> = document.descendants(document.root()).collect();
+    let mut editor = document.edit(MarkdownOptions::default());
     for id in ids {
-        match document.node(id).unwrap().kind.clone() {
-            EventKind::Text(value) if value.resolve(document.source()).unwrap() == "a" => {
-                document
+        let view = editor.view();
+        match view.node(id).unwrap().kind.clone() {
+            EventKind::Text(value) if value.resolve(view.source()).unwrap() == "a" => {
+                editor
                     .set_kind(id, EventKind::Text(Text::Literal("")))
                     .unwrap();
             }
@@ -733,12 +766,12 @@ fn shortcuts_that_would_read_as_checkboxes() {
                         ..*reference
                     },
                 ))));
-                document.set_kind(id, kind).unwrap();
+                editor.set_kind(id, kind).unwrap();
             }
             _ => {}
         }
     }
-    document.normalize();
+    let document = support::session::normalize_and_commit(editor);
     assert!(document.descendants(document.root()).any(|id| matches!(
         document.node(id).unwrap().kind,
         EventKind::Start(Tag::Link(_))

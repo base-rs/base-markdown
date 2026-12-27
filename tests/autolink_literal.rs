@@ -3189,7 +3189,7 @@ fn www_does_not_start_after_a_bracket() {
         assert_eq!(to_html_with_options(input, &options), html, "{:?}", input);
     }
     // A literal that an edit puts after `]` is not written bare, which would read back as text.
-    let mut document =
+    let document =
         base_markdown::Document::parse("[r]x www.a.com\n\n[r]: /r\n", &options.parse).unwrap();
     let text = document
         .descendants(document.root())
@@ -3201,8 +3201,10 @@ fn www_does_not_start_after_a_bracket() {
             )
         })
         .unwrap();
+    // The commit normalizes the edited tree.
+    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     document.detach(text).unwrap();
-    document.normalize();
+    let document = document.commit();
     let markdown = to_markdown(&document).unwrap();
     assert_eq!(markdown, "[r][][www.a.com](https://www.a.com)\n\n[r]: /r\n");
     assert_eq!(
@@ -3260,7 +3262,7 @@ fn literals_run_on_through_brackets() {
         assert_eq!(to_html_with_options(input, &options), html, "{:?}", input);
     }
     // A literal that an edit puts before a reference is written so that it does not take it.
-    let mut document =
+    let document =
         base_markdown::Document::parse("www.a.com x[r]\n\n[r]: /r\n", &options.parse).unwrap();
     let text = document
         .descendants(document.root())
@@ -3272,8 +3274,10 @@ fn literals_run_on_through_brackets() {
             )
         })
         .unwrap();
+    // The commit normalizes the edited tree.
+    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     document.detach(text).unwrap();
-    document.normalize();
+    let document = document.commit();
     let markdown = to_markdown(&document).unwrap();
     assert_eq!(markdown, "[www.a.com](https://www.a.com)[r]\n\n[r]: /r\n");
     assert_eq!(

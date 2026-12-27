@@ -5,18 +5,23 @@ mod support;
 
 use base_markdown::stream::Target;
 use base_markdown::{
-    stream::{EventKind, StreamError, Tag, Text},
-    Document, ParseOptions,
+    stream::{Event, EventKind, StreamError, Tag, Text},
+    AstBuilder, Document, MarkdownOptions, ParseOptions,
 };
 use support::fixture::{to_markdown, to_markdown_node};
+use support::session::{as_built, edit, Read};
 use support::unchanged_by_normalize;
 
-fn html(document: &Document<&str>) -> String {
-    let mut html = String::new();
-    document
-        .render_html(&Default::default(), &mut html)
+// A document of the events `kinds`, each with an empty span, built without normalizing them.
+fn build(kinds: Vec<EventKind<'static>>) -> Document {
+    let mut builder = AstBuilder::new();
+    builder
+        .consume(
+            &mut kinds.into_iter().map(|kind| Ok(Event { kind, span: 0..0 })),
+            usize::MAX,
+        )
         .unwrap();
-    html
+    builder.finish(String::new()).unwrap()
 }
 
 #[test]
@@ -47,7 +52,7 @@ fn references_follow_definition_edits_and_removal() {
         (1, "/old\" title=\"New"),
         (2, "/ignored"),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let definition = document
             .descendants(document.root())
             .find(|&id| {
@@ -57,6 +62,7 @@ fn references_follow_definition_edits_and_removal() {
                 )
             })
             .unwrap();
+        let mut document = edit(document);
         match operation {
             0 => document
                 .set_kind(
@@ -82,12 +88,14 @@ fn references_follow_definition_edits_and_removal() {
         }
         // A reference is a name, so it leads where the first definition of its label now does,
         // and is written as itself.
-        let rendered = html(&document);
+        let rendered = document.view().html();
         assert!(
             rendered.contains(&format!("<a href=\"{}\">label</a>", destination)),
             "{}",
             rendered
         );
+        let document = document.commit();
+        assert_eq!(document.html(), rendered);
         let serialized = to_markdown(&document).unwrap();
         assert!(
             serialized.starts_with("[label][Ref] ![alt][ref]\n"),
@@ -95,7 +103,7 @@ fn references_follow_definition_edits_and_removal() {
             serialized
         );
         let reparsed = Document::parse(serialized.as_str(), &ParseOptions::default()).unwrap();
-        assert_eq!(html(&reparsed), rendered);
+        assert_eq!(reparsed.html(), rendered);
     }
 }
 
@@ -134,8 +142,9 @@ fn empty() -> Document<&'static str> {
 fn built_references_are_bound_by_the_definitions_of_the_document() {
     use base_markdown::{stream::Reference, ReferenceKind};
     for target in ["/original", "/changed"] {
-        let mut document = empty();
+        let document = empty();
         let root = document.root();
+        let mut document = edit(document);
         let paragraph = document
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -151,17 +160,19 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
         document
             .append_child(link, EventKind::Text(Text::Literal("label")))
             .unwrap();
-        assert_eq!(document.resolve().destination(link), None);
+        assert_eq!(document.resolution().destination(link), None);
         // Unbound, it reads back as text, so it is not normalized, but with unbound references,
         // which the default options read, as a reference (`ParseOptions::unbound_references`).
-        assert!(unchanged_by_normalize(&document));
-        let mut by_definitions = document.clone();
+        let unbound = as_built(document.view());
+        assert!(unchanged_by_normalize(&unbound));
+        let mut by_definitions = unbound.edit(MarkdownOptions::default());
         by_definitions
             .set_parse_options(ParseOptions {
                 unbound_references: false,
                 ..ParseOptions::default()
             })
             .unwrap();
+        let by_definitions = as_built(by_definitions.view());
         assert!(!unchanged_by_normalize(&by_definitions));
         // The line ending the parser puts after a paragraph.
         document
@@ -183,8 +194,12 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
                 },
             )
             .unwrap();
-        assert_eq!(document.resolve().destination(link), Some((target, None)));
-        assert!(unchanged_by_normalize(&document));
+        assert_eq!(
+            document.resolution().destination(link),
+            Some((target, None))
+        );
+        assert!(unchanged_by_normalize(&as_built(document.view())));
+        let document = document.commit();
         let serialized = to_markdown(&document).unwrap();
         assert_eq!(serialized, format!("[label][ref]\n\n[ref]: {}\n", target));
     }
@@ -213,8 +228,9 @@ fn labels_the_parser_cannot_read_are_rejected() {
         stream::{Reference, StreamError},
         ReferenceKind,
     };
-    let mut document = empty();
+    let document = empty();
     let root = document.root();
+    let mut document = edit(document);
     let paragraph = document
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -467,23 +483,19 @@ fn labels_the_parser_cannot_read_are_rejected() {
     };
     assert!(identifier.resolve(parsed.source()).unwrap().len() > 999);
     let kind = parsed.node(call).unwrap().kind.clone();
-    let mut parsed = parsed;
+    let mut parsed = edit(parsed);
     parsed.set_kind(call, kind).unwrap();
+    let parsed = parsed.commit();
     assert_eq!(to_markdown(&parsed).unwrap(), source);
 }
 
 #[test]
 fn detached_nodes_and_invalid_subtree_indices_are_handled() {
-    let mut document = Document::parse("a\n\n- item\n", &ParseOptions::default()).unwrap();
+    let document = Document::parse("a\n\n- item\n", &ParseOptions::default()).unwrap();
     let text = document
         .descendants(document.root())
         .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
         .unwrap();
-    document.detach(text).unwrap();
-    assert_eq!(
-        to_markdown_node(&document, text, &Default::default()).unwrap(),
-        "a"
-    );
     let item = document
         .descendants(document.root())
         .find(|&id| {
@@ -493,11 +505,24 @@ fn detached_nodes_and_invalid_subtree_indices_are_handled() {
             )
         })
         .unwrap();
+    let mut document = edit(document);
+    document.detach(text).unwrap();
     document.detach(item).unwrap();
-    assert_eq!(
-        to_markdown_node(&document, item, &Default::default()).unwrap(),
-        "- item\n"
-    );
+    // A detached subtree stays whole until the commit, which frees it.
+    let view = document.view();
+    assert_eq!(view.node(text).unwrap().parent(), None);
+    assert_eq!(view.node(item).unwrap().parent(), None);
+    assert_eq!(view.descendants(item).count(), 3);
+    let document = document.commit();
+    for id in [text, item] {
+        assert!(document.node(id).is_none());
+        assert_eq!(
+            to_markdown_node(&document, id, &Default::default())
+                .unwrap_err()
+                .rule_id,
+            "invalid-node"
+        );
+    }
     let other = empty();
     assert_eq!(
         to_markdown_node(&other, text, &Default::default())
@@ -543,8 +568,17 @@ fn serialized_fragments_support_table_sections_and_nonrendered_metadata() {
             "",
         ),
     ] {
-        let mut document = empty();
-        let id = document.append_child(document.root(), kind).unwrap();
+        // Built from events, as normalizing removes a separator alone in a root, and a commit
+        // normalizes.
+        let document = build(vec![
+            EventKind::Start(Tag::Document {
+                line_ending: None,
+                frontmatter: None,
+            }),
+            kind,
+            EventKind::End(base_markdown::stream::TagKind::Document),
+        ]);
+        let id = document.children(document.root()).next().unwrap();
         assert_eq!(
             to_markdown_node(&document, id, &Default::default()).unwrap(),
             expected
@@ -561,9 +595,11 @@ fn structured_image_alt_and_link_text_use_their_semantic_content() {
 
 #[test]
 fn block_leaves_inside_a_heading_are_rejected() {
-    let mut document = empty();
+    let document = empty();
+    let root = document.root();
+    let mut document = edit(document);
     let heading = document
-        .append_child(document.root(), EventKind::Start(Tag::Heading(1)))
+        .append_child(root, EventKind::Start(Tag::Heading(1)))
         .unwrap();
     assert!(matches!(
         document.append_child(
@@ -605,8 +641,9 @@ fn table_parts_hold_only_their_own_parts() {
             Tag::TableRow,
         ],
     ] {
-        let mut document = empty();
+        let document = empty();
         let mut container = document.root();
+        let mut document = edit(document);
         for tag in chain {
             container = document
                 .append_child(container, EventKind::Start(tag.clone()))
@@ -617,10 +654,12 @@ fn table_parts_hold_only_their_own_parts() {
             Err(StreamError::InvalidNesting)
         ));
     }
-    let mut document = empty();
+    let document = empty();
+    let root = document.root();
+    let mut document = edit(document);
     let table = document
         .append_child(
-            document.root(),
+            root,
             EventKind::Start(Tag::Table {
                 alignments: Box::new([base_markdown::AlignKind::None]),
             }),
@@ -643,10 +682,12 @@ fn table_parts_hold_only_their_own_parts() {
 #[test]
 fn table_separator_metadata_does_not_add_empty_rows_or_cells() {
     use base_markdown::AlignKind;
-    let mut document = empty();
+    let document = empty();
+    let root = document.root();
+    let mut document = edit(document);
     let table = document
         .append_child(
-            document.root(),
+            root,
             EventKind::Start(Tag::Table {
                 alignments: Box::new([AlignKind::Left]),
             }),
@@ -679,15 +720,20 @@ fn table_separator_metadata_does_not_add_empty_rows_or_cells() {
             Err(StreamError::InvalidNesting)
         ));
     }
-    assert_eq!(to_markdown(&document).unwrap(), "| value |\n| :--- |\n");
+    assert_eq!(
+        to_markdown(&as_built(document.view())).unwrap(),
+        "| value |\n| :--- |\n"
+    );
 }
 
 #[test]
 fn empty_item_paragraphs_and_code_without_info_serialize() {
-    let mut document = empty();
+    let document = empty();
+    let root = document.root();
+    let mut document = edit(document);
     let list = document
         .append_child(
-            document.root(),
+            root,
             EventKind::Start(Tag::List {
                 start: None,
                 tight: true,
@@ -706,11 +752,13 @@ fn empty_item_paragraphs_and_code_without_info_serialize() {
     document
         .append_child(item, EventKind::Start(Tag::Paragraph))
         .unwrap();
-    assert_eq!(to_markdown(&document).unwrap(), "-\n");
-    let mut document = empty();
+    assert_eq!(to_markdown(&as_built(document.view())).unwrap(), "-\n");
+    let document = empty();
+    let root = document.root();
+    let mut document = edit(document);
     document
         .append_child(
-            document.root(),
+            root,
             EventKind::CodeBlock {
                 value: Text::Literal("x\n"),
                 info: None,
@@ -719,15 +767,20 @@ fn empty_item_paragraphs_and_code_without_info_serialize() {
             },
         )
         .unwrap();
-    assert_eq!(to_markdown(&document).unwrap(), "```\nx\n```\n");
+    assert_eq!(
+        to_markdown(&as_built(document.view())).unwrap(),
+        "```\nx\n```\n"
+    );
 }
 
 #[test]
 fn list_children_must_be_items() {
-    let mut document = empty();
+    let document = empty();
+    let root = document.root();
+    let mut document = edit(document);
     let list = document
         .append_child(
-            document.root(),
+            root,
             EventKind::Start(Tag::List {
                 start: None,
                 tight: true,
@@ -741,7 +794,7 @@ fn list_children_must_be_items() {
     // And an item is only ever in a list.
     assert!(matches!(
         document.append_child(
-            document.root(),
+            root,
             EventKind::Start(Tag::Item {
                 checked: None,
                 spread: false

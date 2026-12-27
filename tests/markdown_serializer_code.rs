@@ -11,6 +11,7 @@ use pretty_assertions::assert_eq;
 use support::fixture::{canonical, Code, Node};
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
 use support::fixture::{to_markdown, to_markdown_with_options};
+use support::session::commit_unchanged;
 
 #[test]
 fn text() {
@@ -350,12 +351,10 @@ fn block_values(document: &Document<String>) -> Vec<String> {
 
 /// Parses `source`, normalizes and serializes it as `expected`, which reads back as the same tree and serializes the same.
 fn assert_round_trip(source: &str, options: &ParseOptions, expected: &str) {
-    let mut document = Document::parse(source.to_string(), options).unwrap();
-    document.normalize();
+    let document = support::normalized(Document::parse(source.to_string(), options).unwrap());
     let markdown = to_markdown(&document).unwrap();
     assert_eq!(markdown, expected, "{source:?}");
-    let mut reparsed = Document::parse(markdown.clone(), options).unwrap();
-    reparsed.normalize();
+    let reparsed = support::normalized(Document::parse(markdown.clone(), options).unwrap());
     assert_eq!(
         block_values(&reparsed),
         block_values(&document),
@@ -407,12 +406,10 @@ fn infos<S: AsRef<str>>(document: &Document<S>) -> Vec<Option<String>> {
 /// Parses `source`, normalizes and serializes it as `expected`, which reads back with the same
 /// info strings and serializes the same.
 fn assert_info_round_trip(source: &str, options: &ParseOptions, expected: &str) {
-    let mut document = Document::parse(source.to_string(), options).unwrap();
-    document.normalize();
+    let document = support::normalized(Document::parse(source.to_string(), options).unwrap());
     let markdown = to_markdown(&document).unwrap();
     assert_eq!(markdown, expected, "{source:?}");
-    let mut reparsed = Document::parse(markdown.clone(), options).unwrap();
-    reparsed.normalize();
+    let reparsed = support::normalized(Document::parse(markdown.clone(), options).unwrap());
     assert_eq!(infos(&reparsed), infos(&document), "{source:?}");
     assert_eq!(canonical(&reparsed), canonical(&document), "{source:?}");
     assert_eq!(to_markdown(&reparsed).unwrap(), markdown, "{source:?}");
@@ -485,10 +482,12 @@ fn assert_written<S: AsRef<str> + Clone>(
 /// Hand-built code with info string `info`.
 fn hand_built(info: &str) -> Document<String> {
     use base_markdown::stream::Text;
-    let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    document
+    let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let mut editor = document.edit(Options::default());
+    editor
         .append_child(
-            document.root(),
+            root,
             EventKind::CodeBlock {
                 value: Text::Literal(""),
                 info: Some(Text::from(info.to_string())),
@@ -497,7 +496,7 @@ fn hand_built(info: &str) -> Document<String> {
             },
         )
         .unwrap();
-    document
+    commit_unchanged(editor)
 }
 
 /// The spaces and tabs at the edges of an info string are encoded so they read back, and those
@@ -535,10 +534,12 @@ fn code_info_edges_round_trip() {
         assert_written(&document, &options, expected);
     }
     // The parser stores NUL as U+FFFD, so an info string with NUL is rejected (#257).
-    let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+    let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let mut editor = document.edit(Options::default());
     assert!(matches!(
-        document.append_child(
-            document.root(),
+        editor.append_child(
+            root,
             EventKind::CodeBlock {
                 value: base_markdown::stream::Text::Literal(""),
                 info: Some(base_markdown::stream::Text::Literal("a\0 b")),
@@ -592,9 +593,10 @@ fn code_language_is_the_first_word_of_the_info_string() {
     }
     // Code whose info string has no language keeps its info string, which reads back.
     let options = Options::default();
-    let mut document = hand_built(" x");
+    let document = hand_built(" x");
     let code = document.children(document.root()).next().unwrap();
-    document
+    let mut editor = document.edit(Options::default());
+    editor
         .set_kind(
             code,
             EventKind::CodeBlock {
@@ -605,6 +607,7 @@ fn code_language_is_the_first_word_of_the_info_string() {
             },
         )
         .unwrap();
+    let document = commit_unchanged(editor);
     assert_written(&document, &options, "```&#x20;x\nv\n```\n");
     // So it does after a list or indented code, with no `<!---->` before it.
     for (source, expected) in [
@@ -614,13 +617,14 @@ fn code_language_is_the_first_word_of_the_info_string() {
             "```\ni\n```\n\n```&#x20;x\nv\n```\n",
         ),
     ] {
-        let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+        let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
         let code = document
             .children(document.root())
             .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::CodeBlock { .. }))
             .last()
             .unwrap();
-        document
+        let mut editor = document.edit(Options::default());
+        editor
             .set_kind(
                 code,
                 EventKind::CodeBlock {
@@ -631,6 +635,7 @@ fn code_language_is_the_first_word_of_the_info_string() {
                 },
             )
             .unwrap();
+        let document = commit_unchanged(editor);
         assert_written(&document, &options, expected);
     }
 }
@@ -687,7 +692,11 @@ fn parsed_code_blocks_are_valid_and_read_back() {
         source.push_str(OPENERS[next(OPENERS.len())]);
         for parse in &parses {
             let document = Document::parse(source.clone(), parse).unwrap();
-            let mut copy = Document::parse(String::new(), parse).unwrap();
+            // Each info string is appended in a session, whose edits check it, and which is
+            // dropped, as nothing reads the copy.
+            let copy = Document::parse(String::new(), parse).unwrap();
+            let root = copy.root();
+            let mut copy = copy.edit(Options::default());
             for id in document.descendants(document.root()) {
                 let EventKind::CodeBlock { info, .. } = &document.node(id).unwrap().kind else {
                     continue;
@@ -697,7 +706,7 @@ fn parsed_code_blocks_are_valid_and_read_back() {
                     Text::from(text.resolve(document.source()).unwrap().to_string())
                 };
                 copy.append_child(
-                    copy.root(),
+                    root,
                     EventKind::CodeBlock {
                         value: Text::Literal(""),
                         info: info.as_ref().map(own),

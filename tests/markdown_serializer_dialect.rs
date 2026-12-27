@@ -6,6 +6,7 @@
 //! `unwritable-node`.
 
 mod support;
+use support::session::commit_unchanged;
 
 use support::unchanged_by_normalize;
 
@@ -49,8 +50,7 @@ fn check(cases: &[(&[&str], &str, &str)]) {
 fn check_with(markdown: &MarkdownOptions, cases: &[(&[&str], &str, &str)]) {
     for &(changes, source, expected) in cases {
         let options = options(changes);
-        let mut document = Document::parse(source, &options).unwrap();
-        document.normalize();
+        let document = support::normalized(Document::parse(source, &options).unwrap());
         assert_eq!(
             to_markdown_with_options(&document, markdown).unwrap(),
             expected,
@@ -337,24 +337,25 @@ fn www_language_in_edited_trees() {
         (None, true, "*www.a:`c`*\n"),
         (Some("x "), true, "x *www.a:`c`*\n"),
     ] {
-        let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+        let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         let root = document.root();
-        let paragraph = document
+        let mut editor = document.edit(MarkdownOptions::default());
+        let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
         if let Some(text) = before {
-            document
+            editor
                 .append_child(paragraph, EventKind::Text(Text::from(String::from(text))))
                 .unwrap();
         }
         let parent = if emphasis {
-            document
+            editor
                 .append_child(paragraph, EventKind::Start(Tag::Emphasis))
                 .unwrap()
         } else {
             paragraph
         };
-        document
+        editor
             .append_child(
                 parent,
                 EventKind::Code {
@@ -363,7 +364,8 @@ fn www_language_in_edited_trees() {
                 },
             )
             .unwrap();
-        document.normalize();
+        // The commit normalizes the tree before it is written.
+        let document = editor.commit();
         assert_eq!(to_markdown(&document).unwrap(), expected, "{:?}", before);
         assert!(
             matches!(
@@ -457,8 +459,7 @@ fn attention_next_to_a_language() {
         ("*a*rust:`v`", "*a*rust:`v`\n"),
         ("xa*rust:`v`*", "xa*rust:`v`*\n"),
     ] {
-        let mut document = Document::parse(source, &options).unwrap();
-        document.normalize();
+        let document = support::normalized(Document::parse(source, &options).unwrap());
         assert_eq!(
             support::fixture::to_markdown_with_options(&document, &markdown).unwrap(),
             expected,
@@ -488,8 +489,7 @@ fn code_after_html_block_blank_lines() {
         ("<div>\n\n```\nx\n```\n", "<div>\n\n```\nx\n```\n"),
         ("> <div>\n\n```\n<p>\n```\n", "> <div>\n\n```\n<p>\n```\n"),
     ] {
-        let mut document = Document::parse(source, &options).unwrap();
-        document.normalize();
+        let document = support::normalized(Document::parse(source, &options).unwrap());
         let output = support::fixture::to_markdown_with_options(&document, &markdown).unwrap();
         assert_eq!(output, written, "{:?}", source);
         assert!(matches!(
@@ -634,9 +634,9 @@ fn a_list_written_alone_reads_back_as_one_block() {
         bullet: '+',
         ..MarkdownOptions::default()
     };
-    let mut document =
-        Document::parse("* a\n+     - -\n+     * *\n", &ParseOptions::default()).unwrap();
-    document.normalize();
+    let document = support::normalized(
+        Document::parse("* a\n+     - -\n+     * *\n", &ParseOptions::default()).unwrap(),
+    );
     assert_eq!(
         to_markdown_with_options(&document, &options).unwrap(),
         "+ a\n\n* ```\n  - -\n  ```\n* ```\n  * *\n  ```\n"
@@ -654,8 +654,8 @@ fn a_list_written_alone_reads_back_as_one_block() {
     {
         let alone = support::fixture::to_markdown_node(&document, *list, &options).unwrap();
         assert_eq!(alone, written);
-        let mut read = Document::parse(alone.as_str(), &ParseOptions::default()).unwrap();
-        read.normalize();
+        let read =
+            support::normalized(Document::parse(alone.as_str(), &ParseOptions::default()).unwrap());
         let blocks = read
             .children(read.root())
             .filter(|&id| !matches!(read.node(id).unwrap().kind, EventKind::Separator { .. }))
@@ -702,8 +702,7 @@ fn code_that_starts_an_item_is_fenced() {
             "* * +\n    + ---\n    * ```\n      --\n      ```\n    * ```\n      **\n      ```\n",
         ),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document = support::normalized(Document::parse(source, &ParseOptions::default()).unwrap());
         assert_eq!(
             to_markdown_with_options(&document, options).unwrap(),
             written,
@@ -752,8 +751,8 @@ fn bullets_of_empty_items_after_the_other_bullet() {
             "* > * a\n  >\n  > - - *\n  >   - ***\n",
         ),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document =
+            support::normalized(Document::parse(source, &ParseOptions::default()).unwrap());
         assert_eq!(
             to_markdown_with_options(&document, options).unwrap(),
             written
@@ -772,8 +771,8 @@ fn bullets_of_empty_items_after_the_other_bullet() {
 #[test]
 fn bullets_in_a_quote_after_markers_outside_it() {
     for source in ["- > - -\n", "- > > - -\n", "- - > - -\n", "- >\n  > - -\n"] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document =
+            support::normalized(Document::parse(source, &ParseOptions::default()).unwrap());
         let written = to_markdown(&document).unwrap();
         assert_eq!(written, source.replace(">\n  > ", "> "));
         assert!(matches!(
@@ -795,8 +794,7 @@ fn bullets_of_empty_items_are_checked_against_the_line() {
         ..MarkdownOptions::default()
     };
     let source = "+ + +\n    -     **\n    - ***\n  + ___\n+     --\n";
-    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-    document.normalize();
+    let document = support::normalized(Document::parse(source, &ParseOptions::default()).unwrap());
     assert_eq!(
         to_markdown_with_options(&document, &options).unwrap(),
         "- * -\n    * ```\n      **\n      ```\n    * ---\n  * ---\n- ```\n  --\n  ```\n"
@@ -812,17 +810,27 @@ fn unwritable(document: &Document<String>) -> bool {
     to_markdown(document).is_err_and(|error| error.rule_id == "unwritable-node")
 }
 
-/// A document of one heading of rank 1 holding `children`, under `options`.
+/// A document of one heading of rank 1 holding `children`, under `options`. It is given as
+/// events, as a producer gives one, so that the writer meets the heading as it is built, which
+/// edits, whose commit normalizes, would not leave.
 fn heading(options: &ParseOptions, children: Vec<EventKind<'static>>) -> Document<String> {
-    let mut document = Document::parse(String::new(), options).unwrap();
-    let root = document.root();
-    let heading = document
-        .append_child(root, EventKind::Start(Tag::Heading(1)))
+    use base_markdown::stream::{Event, TagKind};
+    let empty = Document::parse(String::new(), options).unwrap();
+    let mut events = vec![empty.node(empty.root()).unwrap().kind.clone()];
+    events.push(EventKind::Start(Tag::Heading(1)));
+    events.extend(children);
+    events.push(EventKind::End(TagKind::Heading));
+    events.push(EventKind::End(TagKind::Document));
+    let mut builder = base_markdown::AstBuilder::with_options(options.clone());
+    builder
+        .consume(
+            &mut events
+                .into_iter()
+                .map(|kind| Ok(Event { kind, span: 0..0 })),
+            usize::MAX,
+        )
         .unwrap();
-    for child in children {
-        document.append_child(heading, child).unwrap();
-    }
-    document
+    builder.finish(String::new()).unwrap()
 }
 
 /// A definition whose label starts with `^` is joined to the definition before it, indented so
@@ -838,18 +846,21 @@ fn caret_definitions() {
         ),
         (&[], "[^a b]: /u\n", "[^a b]: /u\n"),
     ]);
-    let mut document =
-        Document::parse(String::from("[^b]: /u\n"), &options(&["!footnote"])).unwrap();
+    let document = Document::parse(String::from("[^b]: /u\n"), &options(&["!footnote"])).unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "[^b]: /u\n");
     // Footnotes make it unwritable (#281).
-    document.set_parse_options(ParseOptions::default()).unwrap();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.set_parse_options(ParseOptions::default()).unwrap();
+    let document = commit_unchanged(editor);
     assert_eq!(
         to_markdown(&document).unwrap_err().rule_id,
         "unwritable-node"
     );
-    let mut document =
+    let document =
         Document::parse(String::from("[a]: /u\n[^b]: #\n"), &options(&["!footnote"])).unwrap();
-    document.set_parse_options(ParseOptions::default()).unwrap();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.set_parse_options(ParseOptions::default()).unwrap();
+    let document = commit_unchanged(editor);
     assert_eq!(to_markdown(&document).unwrap(), "[a]: /u\n    [^b]: #\n");
 }
 
@@ -942,8 +953,8 @@ fn a_caret_definition_after_a_copy_stays_written() {
             "[a]: /u\n    [^b]: #\n\n[a]: /v\n    [^b]: #\n    [^c]: #\n",
         ),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document =
+            support::normalized(Document::parse(source, &ParseOptions::default()).unwrap());
         assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert_eq!(to_markdown(&document).unwrap(), expected, "{:?}", source);
     }
@@ -953,7 +964,7 @@ fn a_caret_definition_after_a_copy_stays_written() {
         "[a]: /u\n\nx\n\n[a]: /u\n    [^b]: #\n",
     )]);
     // So does a detached tree.
-    let mut document = Document::parse(
+    let document = Document::parse(
         "> [a]: /u\n>\n> [a]: /v\n>     [^b]: #\n\n[c]: /w\n",
         &ParseOptions::default(),
     )
@@ -963,10 +974,15 @@ fn a_caret_definition_after_a_copy_stays_written() {
         .unwrap()
         .first_child()
         .unwrap();
-    document.detach(quote).unwrap();
-    document.normalize();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.detach(quote).unwrap();
+    editor.normalize();
+    // Normalizing leaves the detached tree as it is, which the commit then frees. The commit's
+    // own normalize, the second, changes nothing.
+    assert_eq!(editor.view().descendants(quote).count(), 4);
+    let document = commit_unchanged(editor);
     assert!(unchanged_by_normalize(&document));
-    assert_eq!(document.descendants(quote).count(), 4);
+    assert!(document.node(quote).is_none());
 }
 
 /// Escape a line that could start a delimiter row.
@@ -983,7 +999,7 @@ fn delimiter_rows_checked_once_escaped() {
 /// Strikethrough between a letter and punctuation needs a character reference on each side.
 #[test]
 fn strikethrough_between_letters() {
-    let mut document = heading(
+    let document = heading(
         &ParseOptions::default(),
         vec![EventKind::Text(Text::Literal("a"))],
     );
@@ -992,15 +1008,17 @@ fn strikethrough_between_letters() {
         .unwrap()
         .first_child()
         .unwrap();
-    let delete = document
+    let mut editor = document.edit(MarkdownOptions::default());
+    let delete = editor
         .append_child(heading, EventKind::Start(Tag::Delete))
         .unwrap();
-    document
+    editor
         .append_child(delete, EventKind::Text(Text::Literal(".b.")))
         .unwrap();
-    document
+    editor
         .append_child(heading, EventKind::Text(Text::Literal("c")))
         .unwrap();
+    let document = commit_unchanged(editor);
     assert_eq!(to_markdown(&document).unwrap(), "# &#x61;~~.b.~~&#x63;\n");
 }
 
@@ -1008,12 +1026,12 @@ fn strikethrough_between_letters() {
 #[test]
 fn headings_without_spelling() {
     let options = ParseOptions::default();
-    let mut document = heading(
+    let document = heading(
         &options,
         vec![EventKind::Text(Text::Literal("ab")), EventKind::HardBreak],
     );
     assert!(unwritable(&document));
-    document.normalize();
+    let document = support::normalized(document);
     let markdown = to_markdown(&document).unwrap();
     assert_eq!(markdown, "# ab\n");
     assert!(unwritable(&heading(
@@ -1034,18 +1052,20 @@ fn unclosed_html_blocks() {
         ("<!A\n", "<!A\n>\n\na\n"),
         ("<![CDATA[\n", "<![CDATA[\n]]>\n\na\n"),
     ] {
-        let mut document = Document::parse(String::from(source), &ParseOptions::default()).unwrap();
+        let document = Document::parse(String::from(source), &ParseOptions::default()).unwrap();
         let html = document
             .descendants(document.root())
             .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
             .unwrap();
         let parent = document.node(html).unwrap().parent().unwrap();
-        // The line ending a tight item renders between its blocks is a separator's.
-        if matches!(
+        let item = matches!(
             document.node(parent).unwrap().kind,
             EventKind::Start(Tag::Item { .. })
-        ) {
-            document
+        );
+        let mut editor = document.edit(MarkdownOptions::default());
+        // The line ending a tight item renders between its blocks is a separator's.
+        if item {
+            editor
                 .append_child(
                     parent,
                     EventKind::Separator {
@@ -1055,15 +1075,17 @@ fn unclosed_html_blocks() {
                 )
                 .unwrap();
         }
-        let paragraph = document
+        let paragraph = editor
             .append_child(parent, EventKind::Start(Tag::Paragraph))
             .unwrap();
-        document
+        editor
             .append_child(paragraph, EventKind::Text(Text::Literal("a")))
             .unwrap();
-        assert!(unwritable(&document), "{:?}", source);
-        assert!(!unchanged_by_normalize(&document), "{:?}", source);
-        document.normalize();
+        // The writer and `normalize` meet the tree as the edits built it in a copy of it.
+        let built = support::session::as_built(editor.view());
+        assert!(unwritable(&built), "{:?}", source);
+        assert!(!unchanged_by_normalize(&built), "{:?}", source);
+        let document = editor.commit();
         assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert_eq!(to_markdown(&document).unwrap(), expected, "{:?}", source);
         assert!(
@@ -1084,15 +1106,17 @@ fn unclosed_html_blocks() {
 #[test]
 fn closing_sequence_before_a_language() {
     for source in ["*a*rust:`v`", "**a**rust:`v`", "~~a~~rust:`v`"] {
-        let mut document =
+        let document =
             Document::<String>::parse(String::from(source), &ParseOptions::default()).unwrap();
         let text = document
             .descendants(document.root())
             .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
             .unwrap();
-        document
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor
             .set_kind(text, EventKind::Text(Text::from(String::from("a."))))
             .unwrap();
+        let document = commit_unchanged(editor);
         assert!(unwritable(&document), "{:?}", source);
     }
 }
@@ -1104,13 +1128,14 @@ fn closing_sequence_before_a_language() {
 #[test]
 fn html_block_before_an_html_block() {
     for (second, written) in [("<p>", None), ("<!-- c -->", Some("<div>\n\n<!-- c -->\n"))] {
-        let mut document = Document::parse(
+        let document = Document::parse(
             String::from("<div>\n"),
             &options(&["html_block_blank_lines"]),
         )
         .unwrap();
         let root = document.root();
-        document
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor
             .append_child(
                 root,
                 EventKind::Html {
@@ -1119,7 +1144,8 @@ fn html_block_before_an_html_block() {
                 },
             )
             .unwrap();
-        document.normalize();
+        // The commit normalizes the tree before it is written.
+        let document = editor.commit();
         match written {
             None => assert!(unwritable(&document)),
             Some(written) => assert_eq!(to_markdown(&document).unwrap(), written),
@@ -1152,12 +1178,16 @@ fn continued_html_left_unclosed_is_closed() {
             "<div>\n\n    <PRE x>\n\n</PRE>\n\n***\n",
         ),
     ] {
-        let mut document =
+        let document =
             Document::parse(String::from(value), &options(&["html_block_blank_lines"])).unwrap();
         let root = document.root();
-        document.append_child(root, after).unwrap();
-        assert!(!unchanged_by_normalize(&document));
-        document.normalize();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.append_child(root, after).unwrap();
+        // `normalize` meets the tree as the edit built it in a copy of it.
+        assert!(!unchanged_by_normalize(&support::session::as_built(
+            editor.view()
+        )));
+        let document = editor.commit();
         if written.is_empty() {
             // Closed, the block of kind 6 or 7 would continue over the blank line to the next.
             assert!(unwritable(&document));
@@ -1186,7 +1216,7 @@ fn text_an_email_would_take_before_a_language_is_refused() {
         ("*x a@b.c*k:`c`", "x ", "x@", Some("*x&#x40;a@b.c*k:`c`\n")),
         ("*x a@b.c*k:`c`", "x ", "x:", Some("*x:a@b.c*k:`c`\n")),
     ] {
-        let mut document = Document::parse(source, &options).unwrap();
+        let document = Document::parse(source, &options).unwrap();
         let text = document
             .descendants(document.root())
             .find(|&id| {
@@ -1194,7 +1224,9 @@ fn text_an_email_would_take_before_a_language_is_refused() {
                     if text.resolve(document.source()).ok() == Some(from))
             })
             .unwrap();
-        document.set_text(text, to).unwrap();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.set_text(text, to).unwrap();
+        let document = commit_unchanged(editor);
         match written {
             Some(expected) => {
                 let markdown = to_markdown(&document).unwrap();
@@ -1227,41 +1259,50 @@ fn a_caret_definition_is_written_only_after_a_definition() {
         to_markdown(document).map_err(|error| error.rule_id) == Err("unwritable-node")
     };
     // Appended after a definition, through separators, it is written as its continuation line.
-    let mut document = Document::parse("p\n".to_owned(), &ParseOptions::default()).unwrap();
+    let document = Document::parse("p\n".to_owned(), &ParseOptions::default()).unwrap();
     let root = document.root();
-    let before = document.append_child(root, definition("a")).unwrap();
+    let mut editor = document.edit(MarkdownOptions::default());
+    let before = editor.append_child(root, definition("a")).unwrap();
     for _ in 0..2 {
         let separator = EventKind::Separator {
             value: Text::Literal("\n"),
             conditional: false,
         };
-        document.append_child(root, separator).unwrap();
+        editor.append_child(root, separator).unwrap();
     }
-    let caret = document.append_child(root, definition("^n")).unwrap();
+    let caret = editor.append_child(root, definition("^n")).unwrap();
+    // The writer meets the separators, which normalizing removes, in a copy of the tree that the
+    // edits built.
     assert_eq!(
-        to_markdown(&document).unwrap(),
+        to_markdown(&support::session::as_built(editor.view())).unwrap(),
         "p\n\n[a]: #\n    [^n]: #\n"
     );
     // After a paragraph, it is refused, relabelled too.
-    document.detach(before).unwrap();
+    editor.detach(before).unwrap();
+    assert!(unwritable(&support::session::as_built(editor.view())));
+    editor.set_kind(caret, definition("^m")).unwrap();
+    let document = support::session::as_built(editor.view());
     assert!(unwritable(&document));
-    document.set_kind(caret, definition("^m")).unwrap();
-    assert!(unwritable(&document));
+    // The tree as the edits built it still rebuilds from its events.
     let mut builder = base_markdown::AstBuilder::new();
-    builder.consume(&mut document.events(), usize::MAX).unwrap();
-    builder.finish(document.source().to_owned()).unwrap();
+    builder
+        .consume(&mut editor.view().events(), usize::MAX)
+        .unwrap();
+    builder.finish(editor.view().source().to_owned()).unwrap();
     #[cfg(feature = "serde")]
     {
         let json = serde_json::to_string(&document).unwrap();
         let _: Document = serde_json::from_str(&json).unwrap();
     }
     // First in a container, it is refused.
-    let mut item = Document::parse("- [c]: /v\n".to_owned(), &ParseOptions::default()).unwrap();
+    let item = Document::parse("- [c]: /v\n".to_owned(), &ParseOptions::default()).unwrap();
     let first = item
         .descendants(item.root())
         .find(|&id| matches!(item.node(id).unwrap().kind, EventKind::Definition { .. }))
         .unwrap();
-    item.set_kind(first, definition("^b")).unwrap();
+    let mut editor = item.edit(MarkdownOptions::default());
+    editor.set_kind(first, definition("^b")).unwrap();
+    let item = commit_unchanged(editor);
     assert!(unwritable(&item));
     // Without footnotes, it is an ordinary definition, written anywhere, and turning them on
     // makes it one that only a definition before it writes.
@@ -1269,9 +1310,11 @@ fn a_caret_definition_is_written_only_after_a_definition() {
         ("x\n\n[^n]: #\n", None),
         ("[a]: /u\n[^n]: #\n", Some("[a]: /u\n    [^n]: #\n")),
     ] {
-        let mut off = Document::parse(source.to_owned(), &options(&["!footnote"])).unwrap();
+        let off = Document::parse(source.to_owned(), &options(&["!footnote"])).unwrap();
         assert!(to_markdown(&off).is_ok(), "{:?}", source);
-        off.set_parse_options(ParseOptions::default()).unwrap();
+        let mut editor = off.edit(MarkdownOptions::default());
+        editor.set_parse_options(ParseOptions::default()).unwrap();
+        let off = commit_unchanged(editor);
         match written {
             Some(written) => assert_eq!(to_markdown(&off).unwrap(), written),
             None => assert!(unwritable(&off)),

@@ -8,7 +8,7 @@
 mod support;
 use base_markdown::{
     stream::{Event, EventKind, Reference, Resolved, Tag, Target, Text},
-    CodeFence, Document, LinkForm, NodeSyntax, Options, ReferenceKind,
+    CodeFence, Document, LinkForm, MarkdownOptions, NodeSyntax, Options, ReferenceKind,
 };
 use serde_json::{json, Value};
 
@@ -36,7 +36,7 @@ fn html(document: &Document<String>) -> String {
 #[test]
 fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees() {
     let source=String::from("# Title\n\nA [link][name] and **bold**.\n\n[name]: /url \"title\"\n\n```rust extra\nx\n```\n");
-    let mut document = Document::parse(source.clone(), &Options::gfm().parse).unwrap();
+    let document = Document::parse(source.clone(), &Options::gfm().parse).unwrap();
     let paragraph = document
         .children(document.root())
         .find(|id| {
@@ -48,14 +48,6 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
         .unwrap();
     let text = document.children(paragraph).next().unwrap();
     let value = format!("{}edited ", document.resolve().text_content(text));
-    document.set_text(text, value).unwrap();
-    let detached = document
-        .append_child(document.root(), EventKind::Start(Tag::Paragraph))
-        .unwrap();
-    document
-        .append_child(detached, EventKind::Text(Text::from("detached".to_owned())))
-        .unwrap();
-    document.detach(detached).unwrap();
     let link = document
         .descendants(paragraph)
         .find(|id| {
@@ -64,15 +56,6 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
                 EventKind::Start(Tag::Link { .. })
             )
         })
-        .unwrap();
-    document
-        .set_kind(
-            link,
-            EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
-                kind: ReferenceKind::Full,
-                label: Text::Literal("Name"),
-            })))),
-        )
         .unwrap();
     let code = document
         .children(document.root())
@@ -83,7 +66,47 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
             )
         })
         .unwrap();
-    document.set_syntax(code, None).unwrap();
+    let root = document.root();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.set_text(text, value).unwrap();
+    let detached = editor
+        .append_child(root, EventKind::Start(Tag::Paragraph))
+        .unwrap();
+    let detached_text = editor
+        .append_child(detached, EventKind::Text(Text::from("detached".to_owned())))
+        .unwrap();
+    editor.detach(detached).unwrap();
+    editor
+        .set_kind(
+            link,
+            EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                kind: ReferenceKind::Full,
+                label: Text::Literal("Name"),
+            })))),
+        )
+        .unwrap();
+    editor.set_syntax(code, None).unwrap();
+    // A session's document is not serialized, and its commit frees the detached tree, whose slots
+    // it stores as null; so the detached tree, as the session's view holds it, is put back in
+    // them, and the document read from that, which holds it, is the one serialized.
+    let index = |id| serde_json::to_value(id).unwrap().as_u64().unwrap() as usize - 1;
+    let view = editor.view();
+    let held: Vec<_> = [detached, detached_text]
+        .iter()
+        .map(|&id| {
+            (
+                index(id),
+                serde_json::to_value(view.node(id).unwrap()).unwrap(),
+            )
+        })
+        .collect();
+    let mut wire = serde_json::to_value(editor.commit()).unwrap();
+    for (at, node) in held {
+        assert_eq!(wire["nodes"][at], Value::Null);
+        wire["nodes"][at] = node;
+    }
+    let document: Document = serde_json::from_value(wire).unwrap();
+    assert_eq!(document.node(detached).unwrap().parent(), None);
     let stored = serde_json::to_string(&document).unwrap();
     let restored: Document = serde_json::from_str(&stored).unwrap();
     assert_eq!(restored.source(), source);
@@ -144,7 +167,7 @@ fn a_paragraph_is_written_without_tightness_and_reads_an_older_form() {
 
 #[test]
 fn link_forms_round_trip() {
-    let mut document = Document::parse(
+    let document = Document::parse(
         "www.a.b <https://c.d> [e](f)\n".to_owned(),
         &Options::gfm().parse,
     )
@@ -159,7 +182,8 @@ fn link_forms_round_trip() {
         })
         .collect();
     // An explicit override is stored, and inferred forms are derived again from the source.
-    document
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor
         .set_syntax(
             links[2],
             Some(NodeSyntax::Link {
@@ -167,6 +191,7 @@ fn link_forms_round_trip() {
             }),
         )
         .unwrap();
+    let document = editor.commit();
     let stored = serde_json::to_string(&document).unwrap();
     assert!(stored.contains(r#"{"Link":{"form":"bare"}}"#), "{}", stored);
     let restored: Document = serde_json::from_str(&stored).unwrap();
@@ -842,7 +867,7 @@ fn an_items_spread_is_serialized_and_item_syntax_does_not_load() {
             at = Some(index);
         }
     }
-    let mut older: Document<String> = serde_json::from_value(value.clone()).unwrap();
+    let older: Document<String> = serde_json::from_value(value.clone()).unwrap();
     assert!(!spread(&older));
     let html = |document: &Document<String>| {
         let mut html = String::new();
@@ -852,7 +877,7 @@ fn an_items_spread_is_serialized_and_item_syntax_does_not_load() {
         html
     };
     assert_eq!(html(&older), html(&parsed));
-    older.normalize();
+    let older = support::normalized(older);
     assert_eq!(base_markdown::to_markdown(&older).unwrap(), "- a\n  - b\n");
     assert!(html(&parsed).contains("<p>a</p>") && !html(&older).contains("<p>"));
     for syntax in [json!({ "ListItem": { "spread": true } }), Value::Null] {
@@ -867,7 +892,7 @@ fn an_items_spread_is_serialized_and_item_syntax_does_not_load() {
 #[test]
 fn explicit_spellings_are_a_table_of_slots_and_entries() {
     let source = "<https://a>\n\n```\nx\n```\n";
-    let mut document = Document::parse(source.to_owned(), &Options::gfm().parse).unwrap();
+    let document = Document::parse(source.to_owned(), &Options::gfm().parse).unwrap();
     let find = |document: &Document<String>, wanted: fn(&EventKind<'_>) -> bool| {
         document
             .descendants(document.root())
@@ -887,13 +912,15 @@ fn explicit_spellings_are_a_table_of_slots_and_entries() {
         form: LinkForm::Explicit,
     });
     // A node keeps its entry, which spelling it again writes in place.
+    let mut editor = document.edit(MarkdownOptions::default());
     for _ in 0..3 {
-        document.set_syntax(link, explicit.clone()).unwrap();
-        document.set_syntax(code, None).unwrap();
-        document.set_syntax(code, explicit.clone()).unwrap_err();
-        document.set_syntax(link, None).unwrap();
+        editor.set_syntax(link, explicit.clone()).unwrap();
+        editor.set_syntax(code, None).unwrap();
+        editor.set_syntax(code, explicit.clone()).unwrap_err();
+        editor.set_syntax(link, None).unwrap();
     }
-    document.set_syntax(link, explicit.clone()).unwrap();
+    editor.set_syntax(link, explicit.clone()).unwrap();
+    let document = editor.commit();
     let value = serde_json::to_value(&document).unwrap();
     let mut slots = vec![json!(0); code_at + 1];
     slots[link_at] = json!(1);
@@ -957,7 +984,7 @@ fn freed_nodes_are_stored_as_null() {
     // Without `unbound_references`, so that an unbound shortcut becomes text.
     let mut options = Options::default().parse;
     options.unbound_references = false;
-    let mut document = Document::parse("x [a]\n\n[a]: /u\n".to_owned(), &options).unwrap();
+    let document = Document::parse("x [a]\n\n[a]: /u\n".to_owned(), &options).unwrap();
     let root = document.root();
     let find = |document: &Document<String>, wanted: fn(&EventKind<'_>) -> bool| {
         document
@@ -972,7 +999,8 @@ fn freed_nodes_are_stored_as_null() {
     let definition = find(&document, |kind| {
         matches!(kind, EventKind::Definition { .. })
     });
-    document
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor
         .set_syntax(
             link,
             Some(NodeSyntax::Link {
@@ -980,12 +1008,19 @@ fn freed_nodes_are_stored_as_null() {
             }),
         )
         .unwrap();
+    // The document is serialized once committed, as a session's is not.
+    let document = editor.commit();
     let spelling = serde_json::to_value(&document).unwrap()["syntax"]["entries"][0].clone();
     assert_ne!(spelling, json!("Nothing"));
     // Unbound, the reference becomes text, which is joined into the text before it, and freed.
-    document.detach(definition).unwrap();
-    document.normalize();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.detach(definition).unwrap();
+    editor.normalize();
+    assert!(editor.view().node(link).is_none());
+    // The commit frees the detached definition too, and its own normalize changes nothing.
+    let document = support::session::commit_unchanged(editor);
     assert!(document.node(link).is_none());
+    assert!(document.node(definition).is_none());
     let index = |id| serde_json::to_value(id).unwrap().as_u64().unwrap() as usize - 1;
     let value = serde_json::to_value(&document).unwrap();
     assert_eq!(value["nodes"][index(link)], Value::Null);

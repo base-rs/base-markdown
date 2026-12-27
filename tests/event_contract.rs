@@ -5,7 +5,8 @@ use base_markdown::stream::Target;
 use base_markdown::{
     render_events,
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    AstBuilder, BuildProgress, Document, EventHtmlRenderer, Options, ParseOptions,
+    AstBuilder, BuildProgress, Document, Editor, EventHtmlRenderer, MarkdownOptions, Options,
+    ParseOptions,
 };
 
 fn event(kind: EventKind<'static>) -> Result<Event<'static>, StreamError> {
@@ -237,13 +238,14 @@ fn all_invalid_metadata_is_rejected_before_rendering_or_editing() {
         .into_iter()
         .chain(INVALID_LANGUAGES.iter().map(|&language| code(language)));
     let options = Options::default();
-    let mut ast = Document::parse("x", &options.parse).unwrap();
+    let ast = Document::parse("x", &options.parse).unwrap();
     let leaf = ast.events().count();
     assert!(leaf > 0);
     let paragraph = ast.node(ast.root()).unwrap().first_child().unwrap();
     let text = ast.node(paragraph).unwrap().first_child().unwrap();
+    let mut editor = ast.edit(MarkdownOptions::default());
     for kind in kinds {
-        assert!(ast.set_kind(text, kind.clone()).is_err());
+        assert!(editor.set_kind(text, kind.clone()).is_err());
         assert!(render_events(
             "x",
             document(vec![kind]),
@@ -309,16 +311,18 @@ fn build(source: &str, kind: EventKind<'static>) -> Result<(), StreamError> {
 fn inline_code_languages_outside_the_prefix_grammar_are_rejected() {
     let options = Options::default();
     // Options without inline code languages read none, valid or not.
-    let mut ast = Document::parse("`x`", &ParseOptions::gfm()).unwrap();
+    let ast = Document::parse("`x`", &ParseOptions::gfm()).unwrap();
     let paragraph_id = ast.node(ast.root()).unwrap().first_child().unwrap();
     let text = ast.node(paragraph_id).unwrap().first_child().unwrap();
+    let mut editor = ast.edit(MarkdownOptions::default());
     assert!(matches!(
-        ast.set_kind(text, code("rust")),
+        editor.set_kind(text, code("rust")),
         Err(StreamError::InvalidValue)
     ));
-    let mut ast = Document::parse("`x`", &ParseOptions::default()).unwrap();
+    let ast = Document::parse("`x`", &ParseOptions::default()).unwrap();
     let paragraph_id = ast.node(ast.root()).unwrap().first_child().unwrap();
     let text = ast.node(paragraph_id).unwrap().first_child().unwrap();
+    let mut editor = ast.edit(MarkdownOptions::default());
     let invalid = |result: Result<(), StreamError>| {
         assert!(
             matches!(result, Err(StreamError::InvalidValue)),
@@ -332,8 +336,8 @@ fn inline_code_languages_outside_the_prefix_grammar_are_rejected() {
             language: Some(Text::from(String::from(language))),
         };
         for kind in [code(language), owned] {
-            invalid(ast.set_kind(text, kind.clone()));
-            invalid(ast.append_child(paragraph_id, kind.clone()).map(drop));
+            invalid(editor.set_kind(text, kind.clone()));
+            invalid(editor.append_child(paragraph_id, kind.clone()).map(drop));
             invalid(render_events(
                 "x",
                 paragraph(kind.clone()),
@@ -364,8 +368,8 @@ fn inline_code_languages_outside_the_prefix_grammar_are_rejected() {
     }
     assert_eq!(StreamError::InvalidValue.to_string(), "invalid event value");
     for language in VALID_LANGUAGES {
-        ast.set_kind(text, code(language)).unwrap();
-        ast.append_child(paragraph_id, code(language)).unwrap();
+        editor.set_kind(text, code(language)).unwrap();
+        editor.append_child(paragraph_id, code(language)).unwrap();
         let mut html = String::new();
         render_events("x", paragraph(code(language)), &options.compile, &mut html).unwrap();
         assert_eq!(
@@ -398,16 +402,17 @@ fn block(info: Option<Text<'static>>) -> EventKind<'static> {
 fn code_block_info_strings_that_cannot_be_written_are_rejected() {
     let options = Options::default();
     let source = "x\n\n```\n```\n";
-    let mut ast = Document::parse(source, &options.parse).unwrap();
+    let ast = Document::parse(source, &options.parse).unwrap();
     let root = ast.root();
     let code = ast
         .descendants(root)
         .find(|&id| matches!(ast.node(id).unwrap().kind, EventKind::CodeBlock { .. }))
         .unwrap();
-    let check = |ast: &mut Document<&str>, kind: EventKind<'static>, valid: bool| {
+    let mut editor = ast.edit(MarkdownOptions::default());
+    let check = |editor: &mut Editor<&str>, kind: EventKind<'static>, valid: bool| {
         let results = [
-            ast.set_kind(code, kind.clone()),
-            ast.append_child(root, kind.clone()).map(drop),
+            editor.set_kind(code, kind.clone()),
+            editor.append_child(root, kind.clone()).map(drop),
             render_events(
                 source,
                 document(vec![kind.clone()]),
@@ -436,14 +441,14 @@ fn code_block_info_strings_that_cannot_be_written_are_rejected() {
         Text::from(String::new()),
         Text::Source(1..1),
     ] {
-        check(&mut ast, block(Some(empty)), false);
+        check(&mut editor, block(Some(empty)), false);
     }
     for info in [
         "x", "~x", "`x", "a b", " x\t", "a\nb", "\r", "&amp;", "\\", "math", " ",
     ] {
-        check(&mut ast, block(Some(Text::Literal(info))), true);
+        check(&mut editor, block(Some(Text::Literal(info))), true);
     }
-    check(&mut ast, block(Some(Text::Source(0..1))), true);
+    check(&mut editor, block(Some(Text::Source(0..1))), true);
     // Out-of-range text is reported as such, in the info string or the value.
     let out_of_range = EventKind::CodeBlock {
         value: Text::Source(0..99),
@@ -453,11 +458,11 @@ fn code_block_info_strings_that_cannot_be_written_are_rejected() {
     };
     for kind in [block(Some(Text::Source(0..99))), out_of_range] {
         assert!(matches!(
-            ast.set_kind(code, kind),
+            editor.set_kind(code, kind),
             Err(StreamError::InvalidRange)
         ));
     }
-    check(&mut ast, block(None), true);
+    check(&mut editor, block(None), true);
 }
 
 #[test]
@@ -587,40 +592,45 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
         builder
             .consume(&mut document(kinds).into_iter(), usize::MAX)
             .unwrap();
-        let mut ast = builder.finish("x").unwrap();
-        let root = ast.root();
-        assert!(ast.node(root).unwrap().parent().is_none());
+        let mut ast = builder
+            .finish("x")
+            .unwrap()
+            .edit(MarkdownOptions::default());
+        let root = ast.view().root();
+        assert!(ast.view().node(root).unwrap().parent().is_none());
         assert!(ast.set_text(root, "").is_err());
-        let mut id = ast.node(root).unwrap().first_child();
+        let mut id = ast.view().node(root).unwrap().first_child();
         while let Some(current) = id {
-            let node = ast.node(current).unwrap();
+            let node = ast.view().node(current).unwrap();
             assert_eq!(node.parent(), Some(root));
             id = node.next_sibling();
-            if matches!(ast.node(current).unwrap().kind, EventKind::Text(_)) {
-                let value = format!("{}!", ast.resolve().text_content(current));
+            if matches!(ast.view().node(current).unwrap().kind, EventKind::Text(_)) {
+                let value = format!("{}!", ast.resolution().text_content(current));
                 ast.set_text(current, value).unwrap();
             } else {
                 ast.set_text(current, "\n").unwrap();
             }
         }
-        for event in ast.events() {
+        let view = ast.view();
+        for event in view.events() {
             match event.unwrap().kind {
                 EventKind::Text(value) => {
-                    assert!(value.resolve(ast.source()).unwrap().ends_with('!'))
+                    assert!(value.resolve(view.source()).unwrap().ends_with('!'))
                 }
                 EventKind::SoftBreak(value) => {
-                    assert_eq!(value.resolve(ast.source()).unwrap(), "\n")
+                    assert_eq!(value.resolve(view.source()).unwrap(), "\n")
                 }
                 _ => {}
             }
         }
     }
     // Other values keep the form the parser stores, so they are set through `set_kind`.
-    let mut ast =
-        Document::parse("`x`\n\n```\nx\n```\n\n<div>\n", &Options::default().parse).unwrap();
-    for id in ast.descendants(ast.root()).collect::<Vec<_>>() {
+    let ast = Document::parse("`x`\n\n```\nx\n```\n\n<div>\n", &Options::default().parse).unwrap();
+    let ids = ast.descendants(ast.root()).collect::<Vec<_>>();
+    let mut ast = ast.edit(MarkdownOptions::default());
+    for id in ids {
         if matches!(
-            ast.node(id).unwrap().kind,
+            ast.view().node(id).unwrap().kind,
             EventKind::Code { .. } | EventKind::CodeBlock { .. } | EventKind::Html { .. }
         ) {
             assert!(matches!(
@@ -636,8 +646,9 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
     while let Some(next) = other.node(id).unwrap().next_sibling() {
         id = next;
     }
-    let mut tiny = Document::parse("", &Options::default().parse).unwrap();
+    let tiny = Document::parse("", &Options::default().parse).unwrap();
     assert!(tiny.node(id).is_none());
+    let mut tiny = tiny.edit(MarkdownOptions::default());
     assert!(tiny.set_text(id, "x").is_err());
     assert!(tiny.set_kind(id, EventKind::Rule).is_err());
 }
@@ -893,21 +904,23 @@ fn capture_nesting_is_checked_during_construction_rendering_and_edits() {
             }
         }
     }
-    let mut ast = Document::parse("> # h", &options.parse).unwrap();
+    let ast = Document::parse("> # h", &options.parse).unwrap();
     let quote = ast.node(ast.root()).unwrap().first_child().unwrap();
-    assert!(ast
+    let mut editor = ast.edit(MarkdownOptions::default());
+    assert!(editor
         .set_kind(quote, EventKind::Start(Tag::Heading(1)))
         .is_err());
-    let heading = ast.node(quote).unwrap().first_child().unwrap();
-    let text = ast.node(heading).unwrap().first_child().unwrap();
-    assert!(ast
+    let heading = editor.view().node(quote).unwrap().first_child().unwrap();
+    let text = editor.view().node(heading).unwrap().first_child().unwrap();
+    assert!(editor
         .set_kind(text, EventKind::Start(Tag::Heading(2)))
         .is_err());
     // A block cannot become phrasing, which its place and its children could not hold.
-    let mut ast = Document::parse("> a\n\n# h", &options.parse).unwrap();
+    let ast = Document::parse("> a\n\n# h", &options.parse).unwrap();
     let quote = ast.node(ast.root()).unwrap().first_child().unwrap();
+    let mut editor = ast.edit(MarkdownOptions::default());
     assert!(matches!(
-        ast.set_kind(
+        editor.set_kind(
             quote,
             EventKind::Start(Tag::Image(Target::Resource {
                 destination: Text::Literal("x"),
@@ -1177,13 +1190,14 @@ fn set_text_reads_nothing_of_a_buffer_with_interior_mutability() {
         }
     }
     let changed = Rc::new(Cell::new(false));
-    let mut ast = Document::parse(Source(changed.clone()), &Options::default().parse).unwrap();
+    let ast = Document::parse(Source(changed.clone()), &Options::default().parse).unwrap();
     let paragraph = ast.node(ast.root()).unwrap().first_child().unwrap();
     let text = ast.node(paragraph).unwrap().first_child().unwrap();
+    let mut ast = ast.edit(MarkdownOptions::default());
     changed.set(true);
     ast.set_text(text, "x").unwrap();
     assert!(matches!(
-        &ast.node(text).unwrap().kind,
+        &ast.view().node(text).unwrap().kind,
         EventKind::Text(value) if value.resolve("").unwrap() == "x"
     ));
 }
@@ -1340,8 +1354,9 @@ fn definition(label: Text<'static>) -> EventKind<'static> {
 #[test]
 fn definition_labels_longer_than_the_parser_reads_are_rejected() {
     let options = Options::default();
-    let mut ast = Document::parse("[r]: /u", &options.parse).unwrap();
+    let ast = Document::parse("[r]: /u", &options.parse).unwrap();
     let id = ast.node(ast.root()).unwrap().first_child().unwrap();
+    let mut ast = ast.edit(MarkdownOptions::default());
     let a = |count: usize| "a".repeat(count);
     let render = |source: &str, kind: EventKind<'static>| {
         render_events(
@@ -1374,8 +1389,9 @@ fn definition_labels_longer_than_the_parser_reads_are_rejected() {
             ast.set_kind(id, kind.clone()),
             // A fresh document, as an edit adds no second definition of a label.
             {
-                let mut fresh = Document::parse("", &options.parse).unwrap();
+                let fresh = Document::parse("", &options.parse).unwrap();
                 let root = fresh.root();
+                let mut fresh = fresh.edit(MarkdownOptions::default());
                 fresh.append_child(root, kind.clone()).map(drop)
             },
             render("", kind.clone()),

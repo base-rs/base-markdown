@@ -17,6 +17,7 @@ use support::fixture::{
     Blockquote, FootnoteDefinition, Heading, List, ListItem, Node, Paragraph, Root, Text,
 };
 use support::linear::{assert_linear, timed};
+use support::normalized;
 
 #[test]
 fn list() -> Result<(), message::Message> {
@@ -847,18 +848,23 @@ fn a_list_after_a_tab_starts_at_the_tab() {
 fn item_spread_ignores_lines_of_detached_blocks() {
     // Once the last block of a nested item or footnote definition is detached, the lines it took up are still in the container's span, but they are not blank.
     for source in ["- - a\n\n    b\n  # h\n", "- [^1]: a\n\n      b\n  # h\n"] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let outer = items(&document, document.root()).next().unwrap();
         let nested = document.children(outer).next().unwrap();
         let inner = items(&document, nested).next().unwrap_or(nested);
-        for block in document
-            .children(inner)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-        {
+        let blocks: Vec<NodeId> = document.children(inner).collect();
+        // Read in the session, as each detach leaves the tree.
+        let mut document = document.edit(MarkdownOptions::default());
+        for block in blocks.into_iter().rev() {
             document.detach(block).unwrap();
-            assert!(!spread(&document, outer), "{:?}", source);
+            assert!(
+                matches!(
+                    document.view().node(outer).unwrap().kind,
+                    EventKind::Start(Tag::Item { spread: false, .. })
+                ),
+                "{:?}",
+                source
+            );
         }
     }
 }
@@ -989,17 +995,18 @@ fn a_blank_line_after_a_nested_list_is_written_stably() {
             "- a\n\n  [^1]: b\n\n  c\n\n- d\n",
         ),
     ] {
-        let mut document = Node::Root(Root {
-            children: vec![tree],
-            position: None,
-        })
-        .document();
-        document.normalize();
+        let document = normalized(
+            Node::Root(Root {
+                children: vec![tree],
+                position: None,
+            })
+            .document(),
+        );
         let written = to_markdown(&document).unwrap();
         assert_eq!(written, expected);
-        let mut read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
+        let read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
         assert!(spread(&read, items(&read, read.root()).next().unwrap()));
-        read.normalize();
+        let read = normalized(read);
         assert_eq!(to_markdown(&read).unwrap(), expected);
     }
 }
@@ -1067,12 +1074,10 @@ fn a_block_after_a_nested_list_in_a_block_quote_is_written_after_a_line_of_quote
             "- > > - a\n  >\n  h\n  i\n  =\n\n- q\n",
         ),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document = normalized(Document::parse(source, &ParseOptions::default()).unwrap());
         let written = support::fixture::to_markdown_with_options(&document, &setext).unwrap();
         assert_eq!(written, expected, "{source:?}");
-        let mut read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
-        read.normalize();
+        let read = normalized(Document::parse(written.as_str(), &ParseOptions::default()).unwrap());
         assert_eq!(
             support::fixture::to_markdown_with_options(&read, &setext).unwrap(),
             expected,
@@ -1086,24 +1091,25 @@ fn a_block_after_a_nested_list_in_a_block_quote_is_written_after_a_line_of_quote
         ),
         (footnote(vec![p("b")]), "- > [^1]: b\n  >\n  c\n\n- d\n"),
     ] {
-        let mut document = Node::Root(Root {
-            children: vec![list(
-                true,
-                vec![
-                    item(false, vec![quote(vec![last]), p("c")]),
-                    item(false, vec![p("d")]),
-                ],
-            )],
-            position: None,
-        })
-        .document();
-        document.normalize();
+        let document = normalized(
+            Node::Root(Root {
+                children: vec![list(
+                    true,
+                    vec![
+                        item(false, vec![quote(vec![last]), p("c")]),
+                        item(false, vec![p("d")]),
+                    ],
+                )],
+                position: None,
+            })
+            .document(),
+        );
         for options in [MarkdownOptions::default(), setext.clone()] {
             let written = support::fixture::to_markdown_with_options(&document, &options).unwrap();
             assert_eq!(written, expected);
-            let mut read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
+            let read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
             assert!(!spread(&read, items(&read, read.root()).next().unwrap()));
-            read.normalize();
+            let read = normalized(read);
             assert_eq!(
                 support::fixture::to_markdown_with_options(&read, &options).unwrap(),
                 expected

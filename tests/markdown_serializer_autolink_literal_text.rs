@@ -24,15 +24,16 @@ fn texts(document: &Document<String>) -> Vec<NodeId> {
 }
 
 /// Parse `source`, set the text that reads `placeholder` to `value` and normalize.
-fn edit(source: &str, placeholder: &str, value: &str) -> Document<String> {
-    let mut document = parse(source);
+fn with_text(source: &str, placeholder: &str, value: &str) -> Document<String> {
+    let document = parse(source);
     let id = texts(&document)
         .into_iter()
         .find(|&id| matches!(&document.node(id).unwrap().kind, EventKind::Text(text) if text.resolve(document.source()).ok() == Some(placeholder)))
         .unwrap_or_else(|| panic!("{:?} has the text {:?}", source, placeholder));
-    document.set_text(id, value).unwrap();
-    document.normalize();
-    document
+    let mut editor = document.edit(Default::default());
+    editor.set_text(id, value).unwrap();
+    // The commit normalizes.
+    editor.commit()
 }
 
 /// `document` serializes to `expected`, which reads back as the same tree and serializes back to
@@ -40,8 +41,7 @@ fn edit(source: &str, placeholder: &str, value: &str) -> Document<String> {
 fn assert_round_trip(document: &Document<String>, expected: &str) {
     let markdown = to_markdown(document).unwrap();
     assert_eq!(markdown, expected);
-    let mut reparsed = parse(&markdown);
-    reparsed.normalize();
+    let reparsed = support::normalized(parse(&markdown));
     assert_eq!(canonical(&reparsed), canonical(document), "{markdown:?}");
     assert_eq!(to_markdown(&reparsed).unwrap(), markdown);
 }
@@ -49,7 +49,7 @@ fn assert_round_trip(document: &Document<String>, expected: &str) {
 /// Each `(value, expected)` as the whole text of a paragraph.
 fn assert_paragraphs(cases: &[(&str, &str)]) {
     for (value, expected) in cases {
-        assert_round_trip(&edit("x\n", "x", value), &format!("{expected}\n"));
+        assert_round_trip(&with_text("x\n", "x", value), &format!("{expected}\n"));
     }
 }
 
@@ -143,7 +143,7 @@ fn text_that_forms_no_literal_is_unchanged() {
         "x.org",
         "a: b. c",
     ] {
-        assert_round_trip(&edit("x\n", "x", value), &format!("{value}\n"));
+        assert_round_trip(&with_text("x\n", "x", value), &format!("{value}\n"));
     }
 }
 
@@ -199,59 +199,62 @@ fn www_starts_a_literal_only_after_whitespace_or_some_punctuation() {
         ("x[www.a.b", "x\\[www.a.b"),
     ]);
     // After a soft or hard break. A line ending in text is written `&#xA;`, after which none forms.
-    assert_round_trip(&edit("a\nx\n", "x", "www.b.c"), "a\nwww\\.b.c\n");
-    assert_round_trip(&edit("x\n", "x", "a\nwww.b.c"), "a&#xA;www.b.c\n");
-    assert_round_trip(&edit("x\n", "x", "www.\na"), "www.&#xA;a\n");
-    assert_round_trip(&edit("a\\\nx\n", "x", "www.b.c"), "a\\\nwww\\.b.c\n");
+    assert_round_trip(&with_text("a\nx\n", "x", "www.b.c"), "a\nwww\\.b.c\n");
+    assert_round_trip(&with_text("x\n", "x", "a\nwww.b.c"), "a&#xA;www.b.c\n");
+    assert_round_trip(&with_text("x\n", "x", "www.\na"), "www.&#xA;a\n");
+    assert_round_trip(&with_text("a\\\nx\n", "x", "www.b.c"), "a\\\nwww\\.b.c\n");
 }
 
 #[test]
 fn literals_next_to_attention() {
     // After the closing sequence, `www` can start a literal; inside, the text starts after the
     // opening one.
-    assert_round_trip(&edit("*a*x\n", "x", "www.b.c"), "*a*www\\.b.c\n");
-    assert_round_trip(&edit("~~a~~x\n", "x", "www.b.c"), "~~a~~www\\.b.c\n");
-    assert_round_trip(&edit("*x*\n", "x", "www.b.c"), "*www\\.b.c*\n");
-    assert_round_trip(&edit("**x**\n", "x", "a@b.co"), "**a\\@b.co**\n");
-    assert_round_trip(&edit("x*a*\n", "x", "http://b.c"), "http\\://b.c*a*\n");
+    assert_round_trip(&with_text("*a*x\n", "x", "www.b.c"), "*a*www\\.b.c\n");
+    assert_round_trip(&with_text("~~a~~x\n", "x", "www.b.c"), "~~a~~www\\.b.c\n");
+    assert_round_trip(&with_text("*x*\n", "x", "www.b.c"), "*www\\.b.c*\n");
+    assert_round_trip(&with_text("**x**\n", "x", "a@b.co"), "**a\\@b.co**\n");
+    assert_round_trip(&with_text("x*a*\n", "x", "http://b.c"), "http\\://b.c*a*\n");
 }
 
 #[test]
 fn literals_next_to_other_nodes() {
     // `www` cannot start a literal after a code span, but a scheme can.
-    assert_round_trip(&edit("`c`x\n", "x", "www.a.b"), "`c`www.a.b\n");
-    assert_round_trip(&edit("`c`x\n", "x", "http://a.b"), "`c`http\\://a.b\n");
-    assert_round_trip(&edit("[a](b)x\n", "x", "c@d.ef"), "[a](b)c\\@d.ef\n");
+    assert_round_trip(&with_text("`c`x\n", "x", "www.a.b"), "`c`www.a.b\n");
+    assert_round_trip(&with_text("`c`x\n", "x", "http://a.b"), "`c`http\\://a.b\n");
+    assert_round_trip(&with_text("[a](b)x\n", "x", "c@d.ef"), "[a](b)c\\@d.ef\n");
 }
 
 #[test]
 fn literal_before_a_code_span_keeps_the_code_span() {
     // A literal runs to whitespace or `<`, so it would take the backtick and leave the code as
     // raw HTML (#97).
-    let document = edit("Use `<script>` here.\n", "Use ", "Use https://a.b");
+    let document = with_text("Use `<script>` here.\n", "Use ", "Use https://a.b");
     assert_round_trip(&document, "Use https\\://a.b`<script>` here.\n");
-    let document = edit("Use `<script>` here.\n", "Use ", "Use www.a.b");
+    let document = with_text("Use `<script>` here.\n", "Use ", "Use www.a.b");
     assert_round_trip(&document, "Use www\\.a.b`<script>` here.\n");
 }
 
 #[test]
 fn literals_cannot_form_in_link_text() {
-    assert_round_trip(&edit("[x](y)\n", "x", "www.a.b"), "[www.a.b](y)\n");
-    assert_round_trip(&edit("[x](y)\n", "x", "https://a.b"), "[https://a.b](y)\n");
-    assert_round_trip(&edit("[x](y)\n", "x", "a@b.co"), "[a@b.co](y)\n");
-    assert_round_trip(&edit("[*x*](y)\n", "x", "a@b.co"), "[*a@b.co*](y)\n");
+    assert_round_trip(&with_text("[x](y)\n", "x", "www.a.b"), "[www.a.b](y)\n");
+    assert_round_trip(
+        &with_text("[x](y)\n", "x", "https://a.b"),
+        "[https://a.b](y)\n",
+    );
+    assert_round_trip(&with_text("[x](y)\n", "x", "a@b.co"), "[a@b.co](y)\n");
+    assert_round_trip(&with_text("[*x*](y)\n", "x", "a@b.co"), "[*a@b.co*](y)\n");
 }
 
 #[test]
 fn literals_in_headings_and_table_cells() {
-    assert_round_trip(&edit("# x\n", "x", "www.a.b"), "# www\\.a.b\n");
-    assert_round_trip(&edit("x\n=\n", "x", "a@b.co"), "# a\\@b.co\n");
+    assert_round_trip(&with_text("# x\n", "x", "www.a.b"), "# www\\.a.b\n");
+    assert_round_trip(&with_text("x\n=\n", "x", "a@b.co"), "# a\\@b.co\n");
     assert_round_trip(
-        &edit("| x |\n| - |\n| y |\n", "y", "www.a.b"),
+        &with_text("| x |\n| - |\n| y |\n", "y", "www.a.b"),
         "| x |\n| --- |\n| www\\.a.b |\n",
     );
     assert_round_trip(
-        &edit("| x |\n| - |\n| y |\n", "x", "see http://a.b"),
+        &with_text("| x |\n| - |\n| y |\n", "x", "see http://a.b"),
         "| see http\\://a.b |\n| --- |\n| y |\n",
     );
 }
@@ -259,11 +262,9 @@ fn literals_in_headings_and_table_cells() {
 #[test]
 fn literals_after_trimmed_leading_whitespace() {
     // Normalizing trims the space before `www`, which leaves it at the start of the paragraph.
-    let mut document = parse("&#x20;www.a.b\n");
-    document.normalize();
+    let document = support::normalized(parse("&#x20;www.a.b\n"));
     let markdown = to_markdown(&document).unwrap();
-    let mut reparsed = parse(&markdown);
-    reparsed.normalize();
+    let reparsed = support::normalized(parse(&markdown));
     assert_eq!(canonical(&reparsed), canonical(&document), "{markdown:?}");
 }
 
@@ -279,8 +280,7 @@ fn parsed_literals_are_links_and_are_written_as_they_were() {
         // Image text forms no literal, so its text is written as it is.
         "![www.a.b and c@d.ef](g)\n",
     ] {
-        let mut document = parse(source);
-        document.normalize();
+        let document = support::normalized(parse(source));
         assert_eq!(to_markdown(&document).unwrap(), source);
     }
 }
@@ -296,8 +296,7 @@ fn emails_a_www_literal_would_take_are_written_as_autolinks() {
         // The same holds for a `www.` literal in an `xmpp:` resource.
         ("[ xmpp:a@b.cd/_www.e.fg\n", "\\[ <xmpp:a@b.cd/_www.e.fg>\n"),
     ] {
-        let mut document = parse(source);
-        document.normalize();
+        let document = support::normalized(parse(source));
         assert_round_trip(&document, expected);
     }
 }
@@ -315,8 +314,7 @@ fn emails_no_www_literal_takes_are_written_bare() {
         ("x _www.a.@b.cd\n", "x <_www.a.@b.cd>\n"),
         ("x www.a_www.b_c@d.ef y\n", "x www.a_www.b_c@d.ef y\n"),
     ] {
-        let mut document = parse(source);
-        document.normalize();
+        let document = support::normalized(parse(source));
         let links = document
             .descendants(document.root())
             .filter(|&id| {
@@ -342,7 +340,7 @@ fn literal_scans_stay_linear() {
         let source = unit.repeat(count) + "\n";
         let mut document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
         if normalize {
-            document.normalize();
+            document = support::normalized(document);
         }
         timed(|| {
             to_markdown(&document).unwrap();
@@ -367,8 +365,7 @@ fn www_at_the_end_of_text_needs_no_escape() {
         "a www\\.<b>\n",
         "a www\\.[^1]\n\n[^1]: c\n",
     ] {
-        let mut document = parse(source);
-        document.normalize();
+        let document = support::normalized(parse(source));
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(markdown, source.replace("www\\.", "www."), "{:?}", source);
         assert_round_trip(&document, &markdown);
@@ -401,8 +398,7 @@ fn www_at_the_end_of_text_needs_no_escape() {
         }),
     ] {
         let first = support::fixture::to_markdown(&tree).unwrap();
-        let mut reparsed = parse(&first);
-        reparsed.normalize();
+        let reparsed = support::normalized(parse(&first));
         assert!(
             !canonical(&reparsed)
                 .iter()
@@ -417,23 +413,23 @@ fn www_at_the_end_of_text_needs_no_escape() {
 #[test]
 fn literals_in_image_text() {
     // No literal forms in image text, as in link text, so its text is written as it is.
-    assert_round_trip(&edit("![x](u)\n", "x", "www.a.b"), "![www.a.b](u)\n");
+    assert_round_trip(&with_text("![x](u)\n", "x", "www.a.b"), "![www.a.b](u)\n");
     assert_round_trip(
-        &edit("![x](u)\n", "x", "see https://a.b"),
+        &with_text("![x](u)\n", "x", "see https://a.b"),
         "![see https://a.b](u)\n",
     );
-    assert_round_trip(&edit("![a\\@b.c](u)\n", "a", "a"), "![a@b.c](u)\n");
+    assert_round_trip(&with_text("![a\\@b.c](u)\n", "a", "a"), "![a@b.c](u)\n");
     assert_round_trip(
-        &edit("![x](u)\n", "x", "c@d.ef www.a.b http://c.d"),
+        &with_text("![x](u)\n", "x", "c@d.ef www.a.b http://c.d"),
         "![c@d.ef www.a.b http://c.d](u)\n",
     );
     assert_round_trip(
-        &edit("[![x](i)](u)\n", "x", "www.a.b"),
+        &with_text("[![x](i)](u)\n", "x", "www.a.b"),
         "[![www.a.b](i)](u)\n",
     );
     // Its bytes stay open to emphasis and code spans.
     assert_round_trip(
-        &edit("![x *y*](u)\n", "x ", "http://a.b"),
+        &with_text("![x *y*](u)\n", "x ", "http://a.b"),
         "![http://a.b*y*](u)\n",
     );
 }
@@ -445,8 +441,7 @@ fn literals_are_judged_after_attention_encodes_the_first_character() {
         ("***.***&#x77;ww.a.b\n", "*__.__*&#x77;ww.a.b\n"),
         ("**.**&#x77;ww.a.b\n", "**.**&#x77;ww.a.b\n"),
     ] {
-        let mut document = parse(source);
-        document.normalize();
+        let document = support::normalized(parse(source));
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(markdown, expected, "{:?}", source);
         assert_round_trip(&document, &markdown);
@@ -492,8 +487,7 @@ fn a_prefix_before_underscore_attention_needs_no_escape() {
             let first = support::fixture::to_markdown_with_options(&tree, &options).unwrap();
             let marker = if strong { "__" } else { "_" };
             assert_eq!(first, format!("{prefix}{marker}a.b.c{marker}\n"));
-            let mut reparsed = parse(&first);
-            reparsed.normalize();
+            let reparsed = support::normalized(parse(&first));
             assert!(
                 !canonical(&reparsed)
                     .iter()
@@ -529,8 +523,7 @@ fn escapes_after_www_change_no_email() {
         // An email with `_` in its domain is none, through the escape or not.
         ("[a@b.c_www.d.e", "\\[a@b.c_www\\.d.e\n"),
     ] {
-        let mut document = parse(source);
-        document.normalize();
+        let document = support::normalized(parse(source));
         assert_round_trip(&document, expected);
     }
     assert_paragraphs(&[
@@ -565,12 +558,10 @@ fn dropped_email_escapes_move_with_edits_to_the_start_of_text() {
         ),
     ] {
         let options = ParseOptions::commonmark();
-        let mut document = Document::parse(source.to_owned(), &options).unwrap();
-        document.normalize();
+        let document = support::normalized(Document::parse(source.to_owned(), &options).unwrap());
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(markdown, expected, "{:?}", source);
-        let mut reparsed = Document::parse(markdown.clone(), &options).unwrap();
-        reparsed.normalize();
+        let reparsed = support::normalized(Document::parse(markdown.clone(), &options).unwrap());
         assert_eq!(canonical(&reparsed), canonical(&document), "{:?}", source);
     }
 }

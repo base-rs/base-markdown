@@ -179,8 +179,7 @@ fn writes_as(tree: &Node, options: &MarkdownOptions, expected: &str) {
         "{:?} should read back as the tree",
         expected
     );
-    let mut document = tree.document();
-    document.normalize();
+    let document = support::normalized(tree.document());
     assert_eq!(
         support::fixture::to_markdown_with_options(&document, options).unwrap(),
         expected
@@ -543,8 +542,7 @@ fn parsed_writes_as(source: &str, options: &MarkdownOptions, expected: &str) {
         "{:?} should read back as itself",
         source
     );
-    let mut document = document;
-    document.normalize();
+    let document = support::normalized(document);
     assert_eq!(
         support::fixture::to_markdown_with_options(&document, options).unwrap(),
         expected
