@@ -21,13 +21,22 @@ use super::{Node, NodeId};
 #[derive(Default)]
 pub(crate) struct Arena {
     slots: Vec<Node>,
-    // While `Document::normalize` runs, each node that lost its parent, as every write that takes
-    // one notes (`Arena::unlinked`), so that what normalizing leaves detached is found without a
-    // walk of the tree (`Document::free_removed`); `None` otherwise. It records no fact of the
-    // document, so a clone, `Debug` and serialization leave it out. Were `normalize` to panic, a
-    // bug, and the panic be caught, edits would add to it until the next `normalize`, which starts
-    // it afresh, so it never frees what they detach.
+    // While an editing session owns the document, and while `Document::normalize` runs, each node
+    // that lost its parent, as every write that takes one notes (`Arena::unlinked`), so that what
+    // the session or normalizing leaves detached is found without a walk of the tree
+    // (`Document::free_detached`); `None` otherwise. Normalizing lists its own, apart from the
+    // session's, which `Editor::normalize` takes out before and gives back after, rather than
+    // `normalize` keeping it through its pass. It records no fact of the document, so a clone,
+    // `Debug` and serialization leave it out. Were `normalize` to panic, a bug, and the panic be
+    // caught, the session's list would be lost, and its commit would free only what normalizing
+    // listed and what the session did and made after; outside a session, edits would add to
+    // normalizing's list until the next `normalize` or session, which starts its own afresh, so
+    // it never frees what they detach.
     unlinked: Option<Vec<NodeId>>,
+    // How many slots hold a tombstone, so that what a whole-document read costs is told from the
+    // live nodes in constant time (`Arena::live_len`). A clone keeps it, and deserialization
+    // counts it again.
+    freed: usize,
 }
 
 impl Clone for Arena {
@@ -35,6 +44,7 @@ impl Clone for Arena {
         Self {
             slots: self.slots.clone(),
             unlinked: None,
+            freed: self.freed,
         }
     }
 }
@@ -52,12 +62,20 @@ impl Arena {
         self.slots.len()
     }
 
+    /// The number of live nodes, in the document's tree or detached, the slots but the
+    /// tombstones, in constant time.
+    #[inline]
+    pub(crate) fn live_len(&self) -> usize {
+        self.slots.len() - self.freed
+    }
+
     /// An empty arena with room for `capacity` slots.
     #[inline]
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             slots: Vec::with_capacity(capacity),
             unlinked: None,
+            freed: 0,
         }
     }
 
@@ -74,9 +92,15 @@ impl Arena {
         self.slots.push(node);
     }
 
-    /// Forget the slots from `len` on, nodes an edit made and takes back.
+    /// Forget the slots from `len` on, nodes an edit made and takes back, none of them freed.
     #[inline]
     pub(crate) fn truncate(&mut self, len: usize) {
+        debug_assert!(
+            self.slots[len.min(self.slots.len())..]
+                .iter()
+                .all(|node| !node.is_tombstone()),
+            "an edit takes back a freed node"
+        );
         self.slots.truncate(len);
     }
 
@@ -90,6 +114,13 @@ impl Arena {
     #[inline]
     pub(crate) fn list_unlinked(&mut self) {
         self.unlinked = Some(Vec::new());
+    }
+
+    /// Go on listing each node unlinked from its parent, after `unlinked`, the list that
+    /// [`Arena::take_unlinked`] gave, as an editing session does once its `normalize` returns.
+    #[inline]
+    pub(crate) fn resume_unlinked(&mut self, unlinked: Vec<NodeId>) {
+        self.unlinked = Some(unlinked);
     }
 
     /// Note that `id` was unlinked from its parent, if the arena lists them.
@@ -118,6 +149,7 @@ impl Arena {
             "a node is freed under a live parent"
         );
         self.slots[index] = Node::TOMBSTONE;
+        self.freed += 1;
     }
 
     /// Every slot, in arena order: its node, or `None` for a tombstone.
@@ -159,10 +191,12 @@ impl Arena {
                 Some(node) => Ok(node),
                 None => Ok(Node::TOMBSTONE),
             })
-            .collect::<Result<_, _>>()?;
+            .collect::<Result<Vec<_>, _>>()?;
+        let freed = slots.iter().filter(|node| node.is_tombstone()).count();
         Ok(Self {
             slots,
             unlinked: None,
+            freed,
         })
     }
 }

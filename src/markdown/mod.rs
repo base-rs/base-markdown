@@ -186,15 +186,19 @@ fn write<'a, S: AsRef<str>>(
     let mut state = State::new(options);
     state.parse = document.parse_options().clone();
     state.serialization_root = Some(node);
-    // The whole document reads nodes from all of the arena; a subtree is sized by its nodes. Only
-    // a tree that an edit gave or that was built holds what writes nothing, which the writer then
-    // looks for, found in the walk over what is written that sizes a subtree's index, so that
-    // nodes the tree does not hold, such as detached ones, do not count. For the whole document,
-    // a pass over the arena, which is cheaper than a walk, finds whether any node with a parent
-    // may, as none of a parsed one does, and only then the walk over the document decides: what
-    // normalizing removed, which is left without a parent, leaves the filter off without it.
+    // The whole document reads nodes from all of the arena, where at most half of its slots are
+    // tombstones, as in a parsed document; a subtree, or a document whose commits and
+    // normalizing freed more, is sized by its nodes, so that a write takes time in the tree, not
+    // in what sessions freed. Only a tree that an edit gave or that was built holds what writes
+    // nothing, which the writer then looks for, found in the walk over what is written that
+    // sizes a subtree's index, so that nodes the tree does not hold, such as detached ones, do
+    // not count. For the whole document read from the arena, a pass over it, which is cheaper
+    // than a walk, finds whether any node with a parent may, as none of a parsed one does, and
+    // only then the walk over the document decides: what an edit detached, which is left without
+    // a parent, leaves the filter off without it.
     let holds_nothing = |id: NodeId| state::may_write_nothing(document.linked(id));
-    if node != document.root() {
+    let arena = document.arena();
+    if node != document.root() || arena.len() > 2 * arena.live_len() {
         let mut nothing = false;
         state.local = local::Local::subtree(document, node, |id| {
             nothing = nothing || holds_nothing(id);

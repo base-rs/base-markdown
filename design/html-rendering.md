@@ -6,7 +6,7 @@ Rendering any tree as HTML, normalized or not, parsed, edited or built, renders 
 
 ## Rationale
 
-HTML has no round trip to keep, so it can promise every tree: a caller that renders a document it has edited, without normalizing it, gets what the tree holds, never a panic or unsafe output.
+HTML has no round trip to keep, so it can promise every tree: a caller that renders a document it has edited, without normalizing it, or an editing session's tree through the session's read view, before the commit, gets what the tree holds, never a panic or unsafe output.
 
 ## Scope
 

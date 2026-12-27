@@ -3,7 +3,9 @@
 
 //! Edits in Markdown's terms, made in an editing session (`design/semantic-api.md`).
 use crate::bindings::Table;
-use crate::document::{Document, InsertOptions, Inserted, NodeId};
+use crate::document::{
+    Children, Descendants, Document, DocumentEvents, InsertOptions, Inserted, Node, NodeId,
+};
 use crate::markdown::Options as MarkdownOptions;
 use crate::message::Message;
 use crate::node_syntax::NodeSyntax;
@@ -40,36 +42,36 @@ impl core::fmt::Display for Refusal {
     }
 }
 
-/// An editing session over a document, which [`Document::edit`] starts: it holds the document's
-/// only mutable borrow, the [`MarkdownOptions`] that its edits are for, and the bindings of a
-/// [`Resolution`], which it keeps valid across its edits, so that a loop of edits that read them
-/// takes time linear in what it touches, not in the document each time round.
+/// An editing session over a document, which [`Document::edit`] starts: it owns the document,
+/// the [`MarkdownOptions`] that its edits are for, and the bindings of a [`Resolution`], which it
+/// keeps valid across its edits, so that a loop of edits that read them takes time linear in what
+/// it touches, not in the document each time round.
 ///
-/// **Call [`Document::normalize`] once after editing**, before rendering the tree or saving its
-/// Markdown. An edit leaves whether each list is loose as the tree records it, though it can take
-/// the blank line that shows it, so until then the tree can render a list's paragraphs in `<p>`
-/// where its Markdown reads back without.
+/// **[`Editor::commit`] ends the session**, and gives the document back, settled: it frees every
+/// tree that the session left detached, and normalizes the document's tree, so that it renders as
+/// its Markdown reads back. An edit leaves whether each list is loose as the tree records it,
+/// though it can take the blank line that shows it, so until the commit the tree can render a
+/// list's paragraphs in `<p>` where its Markdown reads back without. Dropping the editor drops the
+/// document.
 ///
 /// ```
 /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
 ///
 /// let source = "- [a]: /u\n\n  *<div>* x\n";
-/// let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+/// let document = Document::parse(source, &ParseOptions::default()).unwrap();
 /// let list = document.children(document.root()).next().unwrap();
 /// let item = document.children(list).next().unwrap();
 /// let paragraph = document.children(item).last().unwrap();
 /// let mut editor = document.edit(MarkdownOptions::default());
 /// editor.unemphasize(paragraph, 0..1).unwrap();
-/// drop(editor);
-/// let render = |document: &Document<&str>| {
-///     let mut html = String::new();
-///     document.render_html(&Default::default(), &mut html).unwrap();
-///     html
-/// };
+/// let mut html = String::new();
+/// editor.view().render_html(&Default::default(), &mut html).unwrap();
+/// assert!(html.contains("<p>"));
+/// let document = editor.commit();
 /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "- [a]: /u\n      <div> x\n");
-/// assert!(render(&document).contains("<p>"));
-/// document.normalize();
-/// assert!(!render(&document).contains("<p>"));
+/// let mut html = String::new();
+/// document.render_html(&Default::default(), &mut html).unwrap();
+/// assert!(!html.contains("<p>"));
 /// ```
 ///
 /// It offers the tree's edits, which forward to the document's, with their checks and errors.
@@ -77,11 +79,10 @@ impl core::fmt::Display for Refusal {
 /// among what it adds or changes, or becomes one, keeps the bindings, filing a new node in the
 /// tree that holds its parent; every other one marks them, to be rebuilt, in one pass over the
 /// arena, by the next read of them. So a batch of edits that change bindings, then a batch that
-/// read them, cost one rebuild. Dropping the editor ends the borrow, and leaves the document
-/// holding only data.
+/// read them, cost one rebuild.
 #[derive(Debug)]
-pub struct Editor<'d, S = String> {
-    document: &'d mut Document<S>,
+pub struct Editor<S = String> {
+    document: Document<S>,
     options: MarkdownOptions,
     bindings: Bindings,
     // Whether `bindings` are to be rebuilt before they are read, as they are before the first.
@@ -89,32 +90,48 @@ pub struct Editor<'d, S = String> {
     // The tree in `bindings` with no definitions, if one has been added, in which an operation
     // files what it detaches.
     empty: Option<u32>,
+    // The arena's length when the session opened: the nodes from there on are the session's.
+    opened: usize,
+    // Whether an edit has changed the document, so that the commit settles it.
+    changed: bool,
 }
 
 impl<S: AsRef<str>> Document<S> {
     /// Start an editing session over the document, whose edits are for `options`, the options
-    /// it will be written with. The session holds the document's mutable borrow, so nothing can
-    /// edit, render or resolve the document past it while it lives; it lends the document, and a
-    /// resolution, for reading. Its bindings are built when first read, in one pass over the
+    /// it will be written with. The session owns the document, which moves into it without being
+    /// copied, so nothing edits, renders or writes it past the session: it lends a read view of
+    /// it, and a resolution through that view, and [`Editor::commit`] gives it back. Opening a
+    /// session builds nothing; its bindings are built when first read, in one pass over the
     /// arena.
     ///
     /// ```
     /// use base_markdown::stream::{EventKind, Tag, Text};
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
-    /// let mut document = Document::parse("[a]\n\n[a]: /u\n", &ParseOptions::default()).unwrap();
+    /// let document = Document::parse("[a]\n\n[a]: /u\n", &ParseOptions::default()).unwrap();
     /// let root = document.root();
     /// let mut editor = document.edit(MarkdownOptions::default());
     /// let paragraph = editor.append_child(root, EventKind::Start(Tag::Paragraph)).unwrap();
     /// editor.append_child(paragraph, EventKind::Text(Text::Literal("b"))).unwrap();
-    /// assert_eq!(editor.resolution().definition("a"), Some(editor.document().children(root).nth(2).unwrap()));
-    /// drop(editor);
+    /// assert_eq!(editor.resolution().definition("a"), Some(editor.view().children(root).nth(2).unwrap()));
+    /// let document = editor.commit();
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "[a]\n\n[a]: /u\n\nb\n");
     /// ```
     ///
-    /// While the session lives, the document cannot be edited directly:
+    /// The document moves into the session, so it cannot be used past it:
     ///
-    /// ```compile_fail
+    /// ```compile_fail,E0382
+    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    ///
+    /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+    /// let block = document.children(document.root()).next().unwrap();
+    /// let mut editor = document.edit(MarkdownOptions::default());
+    /// editor.emphasize(block, 0..1).unwrap();
+    /// let mut html = String::new();
+    /// document.render_html(&Default::default(), &mut html).unwrap();
+    /// ```
+    ///
+    /// ```compile_fail,E0382
     /// use base_markdown::stream::{EventKind, Tag};
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
@@ -126,26 +143,248 @@ impl<S: AsRef<str>> Document<S> {
     /// editor.emphasize(block, 0..1).unwrap();
     /// ```
     ///
-    /// nor rendered:
+    /// Its view gives no `Document` to clone:
     ///
-    /// ```compile_fail
-    /// use base_markdown::{CompileOptions, Document, MarkdownOptions, ParseOptions};
+    /// ```compile_fail,E0308
+    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
-    /// let mut document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// let block = document.children(document.root()).next().unwrap();
-    /// let mut editor = document.edit(MarkdownOptions::default());
-    /// let mut html = String::new();
-    /// document.render_html(&CompileOptions::default(), &mut html).unwrap();
-    /// editor.emphasize(block, 0..1).unwrap();
+    /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+    /// let editor = document.edit(MarkdownOptions::default());
+    /// let copy: Document<&str> = editor.view().clone();
     /// ```
-    pub fn edit(&mut self, options: MarkdownOptions) -> Editor<'_, S> {
+    ///
+    /// nor one to write as Markdown, and neither does its resolution:
+    ///
+    /// ```compile_fail,E0308
+    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    ///
+    /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+    /// let editor = document.edit(MarkdownOptions::default());
+    /// base_markdown::to_markdown(&editor.view()).unwrap();
+    /// ```
+    ///
+    /// ```compile_fail,E0599
+    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    ///
+    /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+    /// let mut editor = document.edit(MarkdownOptions::default());
+    /// let resolution = editor.resolution();
+    /// base_markdown::to_markdown(resolution.document()).unwrap();
+    /// ```
+    ///
+    /// ```compile_fail,E0308
+    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    ///
+    /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+    /// let mut editor = document.edit(MarkdownOptions::default());
+    /// let root = editor.view().root();
+    /// let resolution = editor.resolution();
+    /// base_markdown::to_markdown_node(&resolution, root, &MarkdownOptions::default()).unwrap();
+    /// ```
+    pub fn edit(mut self, options: MarkdownOptions) -> Editor<S> {
+        let opened = self.open_session();
         Editor {
             document: self,
             options,
             bindings: Bindings::default(),
             stale: true,
             empty: None,
+            opened,
+            changed: false,
         }
+    }
+}
+
+/// A read of the document that an [`Editor`] owns, which [`Editor::view`] lends: the tree, its
+/// spellings and source, its events and HTML. It gives no [`Document`], so the session's tree,
+/// which only its commit settles, is neither cloned out of the session nor written as Markdown,
+/// which only a settled document is (`design/spelling.md`, *Reading during a session*). Each read
+/// is the document's of the same name. Its events are the tree's, which an [`AstBuilder`] can
+/// build into a document of their own, as it builds any stream's, until
+/// [`AstBuilder::finish`] gives an [`Editor`] (`design/spelling.md`, *Order*).
+///
+/// [`AstBuilder`]: crate::AstBuilder
+/// [`AstBuilder::finish`]: crate::AstBuilder::finish
+pub struct View<'a, S = String> {
+    document: &'a Document<S>,
+}
+
+impl<S> Clone for View<'_, S> {
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+
+impl<S> Copy for View<'_, S> {}
+
+impl<S> core::fmt::Debug for View<'_, S> {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.debug_struct("View").finish_non_exhaustive()
+    }
+}
+
+impl<'a, S: AsRef<str>> View<'a, S> {
+    /// [`Document::root`].
+    pub fn root(&self) -> NodeId {
+        self.document.root()
+    }
+
+    /// [`Document::node`].
+    pub fn node(&self, id: NodeId) -> Option<&'a Node> {
+        self.document.node(id)
+    }
+
+    /// [`Document::children`].
+    pub fn children(&self, id: NodeId) -> Children<'a> {
+        self.document.children(id)
+    }
+
+    /// [`Document::descendants`].
+    pub fn descendants(&self, id: NodeId) -> Descendants<'a> {
+        self.document.descendants(id)
+    }
+
+    /// [`Document::syntax`].
+    pub fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'a>> {
+        self.document.syntax(id)
+    }
+
+    /// [`Document::source`].
+    pub fn source(&self) -> &'a str {
+        self.document.source()
+    }
+
+    /// [`Document::parse_options`].
+    pub fn parse_options(&self) -> &'a crate::ParseOptions {
+        self.document.parse_options()
+    }
+
+    /// [`Document::frontmatter`].
+    pub fn frontmatter(&self) -> Option<&'a str> {
+        self.document.frontmatter()
+    }
+
+    /// [`Document::events`].
+    pub fn events(&self) -> DocumentEvents<'a, S> {
+        self.document.events()
+    }
+
+    /// [`Document::render_html`]: the session's tree, which renders as its Markdown reads back
+    /// only once committed.
+    ///
+    /// # Errors
+    /// As [`Document::render_html`]'s.
+    pub fn render_html(
+        &self,
+        options: &crate::CompileOptions,
+        output: &mut impl core::fmt::Write,
+    ) -> Result<(), StreamError> {
+        self.document.render_html(options, output)
+    }
+
+    /// [`Document::heading_section_last`].
+    pub fn heading_section_last(&self, heading: NodeId, subsections: bool) -> Option<NodeId> {
+        self.document.heading_section_last(heading, subsections)
+    }
+
+    /// A resolution of the document as it is, which builds its own bindings, in one pass over the
+    /// arena, as [`Document::resolve`] does, where [`Editor::resolution`] keeps the session's.
+    pub fn resolve(&self) -> ViewResolution<'a, S> {
+        ViewResolution {
+            resolution: self.document.resolve(),
+        }
+    }
+
+    /// [`Document::slots`], for tests and measurements.
+    #[doc(hidden)]
+    pub fn slots(&self) -> impl ExactSizeIterator<Item = Option<&'a Node>> + 'a {
+        self.document.slots()
+    }
+}
+
+/// A resolution of the document that an [`Editor`] owns, over the session's bindings, which
+/// [`Editor::resolution`] lends: what [`Resolution`] gives but the document and its Markdown,
+/// so that it hands out no unsettled tree, as [`View`] does not (open question 10 of
+/// `design/spelling.md`). Each query is the resolution's of the same name.
+#[derive(Debug)]
+pub struct ViewResolution<'a, S = String> {
+    resolution: Resolution<'a, S>,
+}
+
+impl<'a, S: AsRef<str>> ViewResolution<'a, S> {
+    /// The view of the document that this resolves.
+    pub fn view(&self) -> View<'a, S> {
+        View {
+            document: self.resolution.document(),
+        }
+    }
+
+    /// [`Resolution::definition`].
+    pub fn definition(&self, label: &str) -> Option<NodeId> {
+        self.resolution.definition(label)
+    }
+
+    /// [`Resolution::footnote_definition`].
+    pub fn footnote_definition(&self, identifier: &str) -> Option<NodeId> {
+        self.resolution.footnote_definition(identifier)
+    }
+
+    /// [`Resolution::destination`].
+    pub fn destination(&self, id: NodeId) -> Option<(&'a str, Option<&'a str>)> {
+        self.resolution.destination(id)
+    }
+
+    /// [`Resolution::subtree_events`].
+    pub fn subtree_events(&self, id: NodeId) -> DocumentEvents<'_, S> {
+        self.resolution.subtree_events(id)
+    }
+
+    /// [`Resolution::text_content`].
+    pub fn text_content(&self, id: NodeId) -> String {
+        self.resolution.text_content(id)
+    }
+
+    /// [`Resolution::headings`].
+    pub fn headings(&self, options: &crate::HeadingOptions) -> Vec<crate::HeadingEntry> {
+        self.resolution.headings(options)
+    }
+
+    /// [`Resolution::render_html`].
+    ///
+    /// # Errors
+    /// As [`Resolution::render_html`]'s.
+    pub fn render_html(
+        &self,
+        options: &crate::CompileOptions,
+        output: &mut impl core::fmt::Write,
+    ) -> Result<(), StreamError> {
+        self.resolution.render_html(options, output)
+    }
+
+    /// [`Resolution::render_node`].
+    ///
+    /// # Errors
+    /// As [`Resolution::render_node`]'s.
+    pub fn render_node(
+        &self,
+        id: NodeId,
+        options: &crate::CompileOptions,
+        output: &mut impl core::fmt::Write,
+    ) -> Result<(), StreamError> {
+        self.resolution.render_node(id, options, output)
+    }
+
+    /// [`Resolution::parse_children`], whose fragment is read in its parent's context and is not
+    /// settled on its own (`design/spelling.md`, *Step 1.5*).
+    ///
+    /// # Errors
+    /// As [`Resolution::parse_children`]'s.
+    pub fn parse_children(
+        &self,
+        parent: NodeId,
+        markdown: &str,
+    ) -> Result<Document<String>, StreamError> {
+        self.resolution.parse_children(parent, markdown)
     }
 }
 
@@ -157,39 +396,87 @@ fn defines(kind: &EventKind<'_>) -> bool {
     )
 }
 
-impl<S: AsRef<str>> Editor<'_, S> {
+impl<S: AsRef<str>> Editor<S> {
     /// The options that the session's edits are for.
     pub fn options(&self) -> &MarkdownOptions {
         &self.options
     }
 
     /// The document, for reading.
-    pub fn document(&self) -> &Document<S> {
-        self.document
+    pub fn view(&self) -> View<'_, S> {
+        View {
+            document: &self.document,
+        }
     }
 
     /// A resolution of the document over the session's bindings, rebuilt first if an edit has
     /// marked them, which gives what [`Document::resolve`] would.
-    pub fn resolution(&mut self) -> Resolution<'_, S> {
+    pub fn resolution(&mut self) -> ViewResolution<'_, S> {
         self.refresh();
-        Resolution::with(self.document, Cow::Borrowed(&self.bindings))
+        ViewResolution {
+            resolution: Resolution::with(&self.document, Cow::Borrowed(&self.bindings)),
+        }
+    }
+
+    /// End the session and give the document back, settled. Every tree that the session left
+    /// detached, which an edit detached or made, as the old children that an operation of
+    /// attention replaces, is freed, so its nodes' IDs are refused by every call that takes an ID,
+    /// as those of the nodes that normalizing removes are; then the document's tree is normalized
+    /// ([`Document::normalize`]), so that it renders as its Markdown reads back. A session in
+    /// which no edit succeeded, each refused or, as `replace_heading_section` giving `false`,
+    /// reporting that it changed nothing, gives the document back as it was; one that succeeded
+    /// counts as a change, though it may leave the tree as it was. A tree that edits of the
+    /// document detached before the session is not the session's, and stays, with what the
+    /// session moved or made into it, though a subtree that the session unlinked from it is
+    /// freed. It takes time linear in the document's tree and the session's own
+    /// edits, never in the arena: a freed node keeps its slot, so the arena still grows by each
+    /// session's garbage, which a long-lived editor gets back by writing the document and parsing
+    /// it again, with new IDs.
+    ///
+    /// ```
+    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    ///
+    /// let document = Document::parse("a\n\nb\n", &ParseOptions::default()).unwrap();
+    /// let first = document.children(document.root()).next().unwrap();
+    /// let mut editor = document.edit(MarkdownOptions::default());
+    /// editor.detach(first).unwrap();
+    /// let document = editor.commit();
+    /// assert!(document.node(first).is_none());
+    /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "b\n");
+    /// ```
+    pub fn commit(mut self) -> Document<S> {
+        self.document.commit_session(self.opened, self.changed);
+        self.document
+    }
+
+    // End the session without committing it, so the random edit sweeps go on editing a tree that
+    // is not normalized.
+    #[cfg(test)]
+    pub(crate) fn end(mut self) -> Document<S> {
+        self.document.commit_session(self.opened, false);
+        self.document
     }
 
     // Rebuild the bindings if an edit marked them.
     fn refresh(&mut self) {
         if self.stale {
-            self.bindings = Bindings::new(self.document);
+            self.bindings = Bindings::new(&self.document);
             self.stale = false;
             self.empty = None;
         }
     }
 
+    // Note that `result`, of an edit, changed the document where it is `Ok`.
+    fn changed<T, E>(&mut self, result: Result<T, E>) -> Result<T, E> {
+        self.changed |= result.is_ok();
+        result
+    }
+
     /// Emphasize the characters `range` of the visible text of `block`, a paragraph, heading or
     /// table cell, so that they render inside `<em>`, or refuse, changing nothing.
     ///
-    /// Call [`Document::normalize`] after editing, before rendering the tree or saving its Markdown:
-    /// until then the two can differ in the spacing of a list, which an operation leaves as it is
-    /// recorded.
+    /// Until [`Editor::commit`], the session's tree can render otherwise than its Markdown reads
+    /// back in the spacing of a list, which an operation leaves as it is recorded.
     ///
     /// A range is in characters, Unicode scalar values, of the block's visible text, what it
     /// renders as characters, in document order: each character of text and of inline code's
@@ -227,20 +514,21 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// place, as its container writes it after what comes before it, and put back as it was where
     /// it has no spelling there, so it has one, and the attached tree of a normalized
     /// document stays normalized, but for the spacing of its lists, which an operation leaves as
-    /// they record it; the block's old children, which it detaches, stay as they were.
+    /// they record it; the block's old children, which it detaches, stay as they were until the
+    /// commit frees them.
     /// The block's children are new nodes; its old ones are detached. Emphasis changes no
     /// binding, so the session's bindings stay valid.
     ///
     /// ```
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
-    /// let mut document = Document::parse("a [b c](u) d\n", &ParseOptions::default()).unwrap();
+    /// let document = Document::parse("a [b c](u) d\n", &ParseOptions::default()).unwrap();
     /// let block = document.children(document.root()).next().unwrap();
     /// let mut editor = document.edit(MarkdownOptions::default());
     /// editor.emphasize(block, 2..7).unwrap();
     /// let refusal = editor.emphasize(block, 0..0).unwrap_err();
     /// assert_eq!(refusal.message.rule_id, "empty-range");
-    /// drop(editor);
+    /// let document = editor.commit();
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "a [*b c*](u) *d*\n");
     /// ```
     ///
@@ -251,8 +539,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
     }
 
     /// Make the characters `range` of the visible text of `block` strong, as
-    /// [`Editor::emphasize`] emphasizes them; as there, call [`Document::normalize`]
-    /// after editing.
+    /// [`Editor::emphasize`] emphasizes them.
     ///
     /// # Errors
     /// As [`Editor::emphasize`].
@@ -261,8 +548,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
     }
 
     /// Strike the characters `range` of the visible text of `block` through, as
-    /// [`Editor::emphasize`] emphasizes them; as there, call [`Document::normalize`]
-    /// after editing.
+    /// [`Editor::emphasize`] emphasizes them.
     ///
     /// # Errors
     /// As [`Editor::emphasize`].
@@ -281,9 +567,8 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// A range need not be emphasized, and may be whitespace or cover inline code with a
     /// language, which taking attention out of leaves spelled.
     ///
-    /// Call [`Document::normalize`] after editing, before rendering the tree or saving its Markdown:
-    /// until then the two can differ in the spacing of a list, which an operation leaves as it is
-    /// recorded.
+    /// Until [`Editor::commit`], the session's tree can render otherwise than its Markdown reads
+    /// back in the spacing of a list, which an operation leaves as it is recorded.
     ///
     /// It can change how the block's first line starts, as `*<div>* a` becomes `<div> a`, which
     /// starts an HTML block where a block starts, as inline HTML of any of kinds 1 to 7 can: so
@@ -292,16 +577,16 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// task item's checkbox. Text that would start
     /// another block, as `*1.* a` becomes `1. a`, is escaped by the writer. A block that comes to
     /// continue a definition loses the blank line between them, which can leave its list to read
-    /// back tight: the tree records so once [`Document::normalize`] is called.
+    /// back tight: the tree records so once the session is committed.
     ///
     /// ```
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
-    /// let mut document = Document::parse("*a b c*\n", &ParseOptions::default()).unwrap();
+    /// let document = Document::parse("*a b c*\n", &ParseOptions::default()).unwrap();
     /// let block = document.children(document.root()).next().unwrap();
     /// let mut editor = document.edit(MarkdownOptions::default());
     /// editor.unemphasize(block, 2..3).unwrap();
-    /// drop(editor);
+    /// let document = editor.commit();
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "*a* b *c*\n");
     /// ```
     ///
@@ -315,8 +600,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
     }
 
     /// Take the characters `range` of the visible text of `block` out of strong, as
-    /// [`Editor::unemphasize`] takes them out of emphasis; as there, call
-    /// [`Document::normalize`] after editing.
+    /// [`Editor::unemphasize`] takes them out of emphasis.
     ///
     /// # Errors
     /// As [`Editor::unemphasize`].
@@ -325,8 +609,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
     }
 
     /// Take the characters `range` of the visible text of `block` out of strikethrough, as
-    /// [`Editor::unemphasize`] takes them out of emphasis; as there, call
-    /// [`Document::normalize`] after editing.
+    /// [`Editor::unemphasize`] takes them out of emphasis.
     ///
     /// # Errors
     /// As [`Editor::unemphasize`].
@@ -351,6 +634,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
         let old = self
             .document
             .attend(block, range, kind, lookup, &self.options)?;
+        self.changed = true;
         let empty = if let Some(empty) = self.empty {
             empty
         } else {
@@ -392,7 +676,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
     // Mark the bindings to be rebuilt where `result` is of an edit that changed something.
     fn mark<T>(&mut self, result: Result<T, StreamError>) -> Result<T, StreamError> {
         self.stale |= result.is_ok();
-        result
+        self.changed(result)
     }
 
     /// [`Document::append_child`], keeping the bindings unless `kind` is a definition or
@@ -410,6 +694,7 @@ impl<S: AsRef<str>> Editor<'_, S> {
             return self.mark(result);
         }
         let id = self.document.append_child(parent, kind)?;
+        self.changed = true;
         self.keep();
         Ok(id)
     }
@@ -425,7 +710,8 @@ impl<S: AsRef<str>> Editor<'_, S> {
             let result = self.document.set_kind(id, kind);
             return self.mark(result);
         }
-        self.document.set_kind(id, kind)
+        let result = self.document.set_kind(id, kind);
+        self.changed(result)
     }
 
     /// [`Document::set_text`], which sets text or a soft break, so keeps the bindings.
@@ -433,7 +719,8 @@ impl<S: AsRef<str>> Editor<'_, S> {
     /// # Errors
     /// As [`Document::set_text`]'s, each changing nothing.
     pub fn set_text(&mut self, id: NodeId, value: impl Into<String>) -> Result<(), StreamError> {
-        self.document.set_text(id, value)
+        let result = self.document.set_text(id, value);
+        self.changed(result)
     }
 
     /// [`Document::set_syntax`], which changes no kind, so keeps the bindings.
@@ -445,7 +732,8 @@ impl<S: AsRef<str>> Editor<'_, S> {
         id: NodeId,
         syntax: Option<NodeSyntax<'static>>,
     ) -> Result<(), StreamError> {
-        self.document.set_syntax(id, syntax)
+        let result = self.document.set_syntax(id, syntax);
+        self.changed(result)
     }
 
     /// [`Document::detach`], marking the bindings, as the subtree becomes a tree of its own.
@@ -500,7 +788,8 @@ impl<S: AsRef<str>> Editor<'_, S> {
     }
 
     /// [`Document::replace_heading_section`], marking the bindings, as what it removes and copies
-    /// can hold definitions.
+    /// can hold definitions, where it replaces a section: one that gives `false` changes nothing,
+    /// so the commit does not count it.
     ///
     /// # Errors
     /// As [`Document::replace_heading_section`]'s, each changing nothing.
@@ -519,6 +808,9 @@ impl<S: AsRef<str>> Editor<'_, S> {
             replace_heading,
             remove_subsections,
         );
+        if matches!(result, Ok(false)) {
+            return result;
+        }
         self.mark(result)
     }
 
@@ -532,9 +824,11 @@ impl<S: AsRef<str>> Editor<'_, S> {
     }
 
     /// [`Document::normalize`], marking the bindings, as it frees what it removes and makes
-    /// each unbound reference text.
+    /// each unbound reference text. It frees only what it removes: the trees that the session's
+    /// edits left detached stay until the commit, which frees them.
     pub fn normalize(&mut self) {
-        self.document.normalize();
+        self.document.normalize_in_session();
         self.stale = true;
+        self.changed = true;
     }
 }

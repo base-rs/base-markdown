@@ -9,14 +9,15 @@ use core::cell::RefCell;
 
 /// The dense index of each node that a write keeps something for, by which the write keeps it,
 /// so that what it keeps is sized by what it writes. A write of the whole document indexes each
-/// node by its place in the arena, and so does the judge of a document's list spacing where the
-/// arena is at most twice its tree (`Spacing::new`). A write of a subtree whose nodes are close in
-/// the arena, as a parsed or built one is, indexes each by its offset from the first of them; one
-/// whose nodes are far apart, as when an edit moved an early node into a late block, numbers them
-/// in walk order in a table of their size.
-/// Any other node that the write keeps something for, such as an item's list, is numbered in the
-/// table after them. So a write takes room and time linear in its subtree, wherever its nodes are
-/// in the arena.
+/// node by its place in the arena where at most half of the arena's slots are freed, and so does
+/// the judge of a document's list spacing where the arena is at most twice its tree
+/// (`Spacing::new`). A write of a subtree, or of a document whose arena is more than half freed,
+/// indexes each node by its offset from the first of them where they are close in the arena, as
+/// a parsed or built one's are; one whose nodes are far apart, as when an edit moved an early
+/// node into a late block, or sessions made them late in a long arena, numbers them in walk
+/// order in a table of their size. Any other node that the write keeps something for, such as an
+/// item's list, is numbered in the table after them. So a write takes room and time linear in
+/// its subtree, wherever its nodes are in the arena.
 pub(super) struct Local {
     // The first node indexed by its offset, and how many are.
     base: usize,
