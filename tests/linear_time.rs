@@ -775,6 +775,167 @@ fn late_block(name: &str, paragraphs: usize) -> (Document, NodeId) {
     (editor.commit(), block)
 }
 
+/// Whether the writer's table of nodes as v0.8.0 released it, an unseeded Fibonacci hash of each
+/// node's arena index with linear probing over a power of two of slots, at most half full, started
+/// the search for the node at `index` in the first sixteenth of its `slots`. An input that put
+/// every node it wrote at such an index, an arena sixteen times as long as them, made one cluster
+/// of them, so that each search passed every node before it, and a write took time quadratic in
+/// them. The writer now numbers its nodes in a radix trie, which no index slows.
+fn clustered(index: usize, slots: usize) -> bool {
+    let mixed = (index as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    ((mixed >> 32) as usize & (slots - 1)) < slots / 16
+}
+
+/// The slots of that table once it held `nodes` nodes.
+fn clustered_slots(nodes: usize) -> usize {
+    let mut slots = 16;
+    while 2 * nodes > slots {
+        slots *= 2;
+    }
+    slots
+}
+
+/// The arena index of `id`, which its `Debug` form counts from 1.
+fn arena_index(id: NodeId) -> usize {
+    let debug = format!("{id:?}");
+    let digits = debug.trim_start_matches("NodeId(").trim_end_matches(')');
+    digits.parse::<usize>().unwrap() - 1
+}
+
+/// `document`, stored with each node of the subtree at arena index `root` (0 for the whole
+/// document) at an index that `clustered` holds for a table of as many nodes, in walk order, with
+/// tombstones between them, and the others after them, as a stored document may place them.
+#[cfg(feature = "serde")]
+fn stored_clustered(document: &Document, root: usize) -> Document {
+    use serde_json::Value;
+    let mut json = serde_json::to_value(document).unwrap();
+    let nodes = json["nodes"].as_array().unwrap().clone();
+    // A node's links count from 1, as `NodeId`'s serialized form does.
+    let parents: Vec<Option<usize>> = nodes
+        .iter()
+        .map(|node| node["parent"].as_u64().map(|id| id as usize - 1))
+        .collect();
+    // Each node under `root`, but the document's root, which stays first.
+    let chosen: Vec<bool> = (0..nodes.len())
+        .map(|node| {
+            let mut index = node;
+            loop {
+                if index == root {
+                    break node != 0;
+                }
+                match parents[index] {
+                    Some(parent) => index = parent,
+                    None => break false,
+                }
+            }
+        })
+        .collect();
+    let slots = clustered_slots(chosen.iter().filter(|&&chosen| chosen).count());
+    let mut place = vec![0; nodes.len()];
+    let mut next = 1;
+    for index in (1..nodes.len()).filter(|&index| chosen[index]) {
+        while !clustered(next, slots) {
+            next += 1;
+        }
+        place[index] = next;
+        next += 1;
+    }
+    for index in (1..nodes.len()).filter(|&index| !chosen[index]) {
+        place[index] = next;
+        next += 1;
+    }
+    let mut slots = vec![Value::Null; next];
+    for (index, mut node) in nodes.into_iter().enumerate() {
+        for link in ["parent", "first_child", "next_sibling"] {
+            if let Some(id) = node[link].as_u64() {
+                node[link] = Value::from(place[id as usize - 1] + 1);
+            }
+        }
+        slots[place[index]] = node;
+    }
+    json["nodes"] = Value::Array(slots);
+    serde_json::from_value(json).unwrap()
+}
+
+/// Writing a stored document takes time linear in it wherever its arena places its nodes, among
+/// tombstones: whole, with the nodes of its tree at indices that once made one cluster of the
+/// writer's table (`clustered`), and one block of it, a block quote whose nodes are so placed.
+#[cfg(feature = "serde")]
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_a_stored_document_is_linear_wherever_its_nodes_are() {
+    let quote = |paragraphs: usize| parse(&"> a\n>\n".repeat(paragraphs));
+    assert_linear("a stored document, whole", 1 << 10, |paragraphs| {
+        let document = stored_clustered(&quote(paragraphs), 0);
+        timed(|| {
+            black_box(to_markdown(&document).unwrap());
+        })
+    });
+    assert_linear("a stored document's block", 1 << 10, |paragraphs| {
+        let document = stored_clustered(&quote(paragraphs), 1);
+        let block = document.children(document.root()).next().unwrap();
+        let resolution = document.resolve();
+        timed(|| {
+            let options = MarkdownOptions::default();
+            black_box(base_markdown::to_markdown_node(&resolution, block, &options).unwrap());
+        })
+    });
+}
+
+/// Normalizing a stored document takes time linear in it wherever its arena places its nodes,
+/// among tombstones: a list whose nodes are at indices that once made one cluster of the table
+/// that the judge of its spacing numbered them in (`clustered`).
+#[cfg(feature = "serde")]
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn normalizing_a_stored_document_is_linear_wherever_its_nodes_are() {
+    assert_linear("a stored list, normalized", 1 << 10, |items| {
+        let document = stored_clustered(&parse(&"- a\n\n  b\n".repeat(items)), 0);
+        timed(|| {
+            let mut editor = document.edit(MarkdownOptions::default());
+            editor.normalize();
+            black_box(editor.commit());
+        })
+    });
+}
+
+/// Writing a document takes time linear in it wherever the edits that made it placed its nodes:
+/// a session that adds paragraphs and keeps those at indices that once made one cluster of the
+/// writer's table (`clustered`), detaching the others, which its commit frees, so that the
+/// document's tree is its kept paragraphs among tombstones.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_an_edited_document_is_linear_wherever_its_nodes_are() {
+    assert_linear("kept paragraphs, written", 1 << 10, |kept| {
+        // The tree holds the root, the paragraph and text of `x`, each kept paragraph and its
+        // text, and a separator between paragraphs, which is fewer than 4 times `kept`, and more
+        // than twice, so that its table has `8 * kept` slots.
+        let slots = clustered_slots(4 * kept);
+        let document = parse("x\n");
+        let root = document.root();
+        let mut editor = document.edit(MarkdownOptions::default());
+        let mut count = 0;
+        while count < kept {
+            let paragraph = editor
+                .append_child(root, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            editor
+                .append_child(paragraph, EventKind::Text(Text::Literal("y")))
+                .unwrap();
+            if clustered(arena_index(paragraph), slots) {
+                count += 1;
+            } else {
+                editor.detach(paragraph).unwrap();
+            }
+        }
+        let document = editor.commit();
+        assert_eq!(document.children(root).count(), 2 * kept + 1);
+        timed(|| {
+            black_box(to_markdown(&document).unwrap());
+        })
+    });
+}
+
 /// Writing one block takes time linear in the block, not in the arena around it: the writer keeps
 /// what it works out by node by an index of its own for each node it writes. Each block of
 /// `late_block`, written a hundred times, takes as long after many paragraphs as after one. The
