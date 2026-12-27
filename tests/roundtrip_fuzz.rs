@@ -235,7 +235,7 @@ fn soft_breaks(document: &mut Editor) {
 
 /// A session over the tree that `node` builds, with its soft breaks (`soft_breaks`), unnormalized.
 fn tree_session(node: &Node) -> Editor {
-    let mut document = node.document().edit(MarkdownOptions::default());
+    let mut document = node.editor();
     soft_breaks(&mut document);
     document
 }
@@ -1051,15 +1051,15 @@ fn breakout_finds_what_ends_an_attribute_or_starts_an_element() {
 /// inline HTML and HTML blocks are all `PROBE`, or `SAFE_PROBE` where the options do not allow
 /// HTML, failing where its HTML breaks out of an attribute or element (`breakout`). One that the
 /// document refuses as a probe, as where the probe would not end where the node does, is detached.
-/// The copy is the attached tree, built again (`built`), in a session of its own, which renders it
-/// unnormalized.
+/// The copy is the attached tree, built again (`as_built`), in a session of its own, which renders
+/// it unnormalized.
 fn render_safely<S: AsRef<str>>(document: View<'_, S>, flags: usize) -> Result<(), String> {
     let options = html_options(flags);
     let mut html = String::new();
     document
         .render_html(&options, &mut html)
         .map_err(|error| format!("render_html returned {error:?}"))?;
-    let mut probed = as_built(document).edit(MarkdownOptions::default());
+    let mut probed = as_built(document);
     let view = probed.view();
     let ids: Vec<_> = view.descendants(view.root()).collect();
     let probe = if options.allow_dangerous_html {

@@ -5,7 +5,10 @@
 //! it writes what those options read, and where no spelling reads back under them, returns
 //! `unwritable-node`.
 
+#[path = "helpers/markdown_serializer_dialect.rs"]
+mod helpers;
 mod support;
+use helpers::{heading, options, unwritable};
 use support::session::commit_unchanged;
 
 use support::unchanged_by_normalize;
@@ -17,28 +20,6 @@ use base_markdown::{
 use pretty_assertions::assert_eq;
 use support::fixture::{to_markdown, to_markdown_with_options};
 use support::round_trip::{round_trip, Outcome};
-
-/// Options from a list of changes to the defaults: `!name` turns a construct off, and `name` turns
-/// an option on.
-fn options(changes: &[&str]) -> ParseOptions {
-    let mut options = ParseOptions::default();
-    for change in changes {
-        let (on, name) = match change.strip_prefix('!') {
-            Some(name) => (false, name),
-            None => (true, *change),
-        };
-        match name {
-            "autolink_literal" => options.autolink_literal = on,
-            "footnote" => options.footnote = on,
-            "table" => options.table = on,
-            "html_block_blank_lines" => options.html_block_blank_lines = on,
-            "inline_code_info" => options.inline_code_info = on,
-            "unbound_references" => options.unbound_references = on,
-            _ => panic!("unknown option {}", name),
-        }
-    }
-    options
-}
 
 /// Each source, parsed under its options and normalized, is written as expected, and reads back
 /// under the same options as the same document.
@@ -805,34 +786,6 @@ fn bullets_of_empty_items_are_checked_against_the_line() {
     ));
 }
 
-/// Whether writing `document` returns `unwritable-node`.
-fn unwritable(document: &Document<String>) -> bool {
-    to_markdown(document).is_err_and(|error| error.rule_id == "unwritable-node")
-}
-
-/// A document of one heading of rank 1 holding `children`, under `options`. It is given as
-/// events, as a producer gives one, so that the writer meets the heading as it is built, which
-/// edits, whose commit normalizes, would not leave.
-fn heading(options: &ParseOptions, children: Vec<EventKind<'static>>) -> Document<String> {
-    use base_markdown::stream::{Event, TagKind};
-    let empty = Document::parse(String::new(), options).unwrap();
-    let mut events = vec![empty.node(empty.root()).unwrap().kind.clone()];
-    events.push(EventKind::Start(Tag::Heading(1)));
-    events.extend(children);
-    events.push(EventKind::End(TagKind::Heading));
-    events.push(EventKind::End(TagKind::Document));
-    let mut builder = base_markdown::AstBuilder::with_options(options.clone());
-    builder
-        .consume(
-            &mut events
-                .into_iter()
-                .map(|kind| Ok(Event { kind, span: 0..0 })),
-            usize::MAX,
-        )
-        .unwrap();
-    builder.finish(String::new()).unwrap()
-}
-
 /// A definition whose label starts with `^` is joined to the definition before it, indented so
 /// it starts no footnote definition, and otherwise has no spelling (#208).
 #[test]
@@ -999,16 +952,12 @@ fn delimiter_rows_checked_once_escaped() {
 /// Strikethrough between a letter and punctuation needs a character reference on each side.
 #[test]
 fn strikethrough_between_letters() {
-    let document = heading(
+    let mut editor = heading(
         &ParseOptions::default(),
         vec![EventKind::Text(Text::Literal("a"))],
     );
-    let heading = document
-        .node(document.root())
-        .unwrap()
-        .first_child()
-        .unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
+    let view = editor.view();
+    let heading = view.node(view.root()).unwrap().first_child().unwrap();
     let delete = editor
         .append_child(heading, EventKind::Start(Tag::Delete))
         .unwrap();
@@ -1020,83 +969,6 @@ fn strikethrough_between_letters() {
         .unwrap();
     let document = commit_unchanged(editor);
     assert_eq!(to_markdown(&document).unwrap(), "# &#x61;~~.b.~~&#x63;\n");
-}
-
-/// A heading ending in a hard break has no spelling until normalized (#271).
-#[test]
-fn headings_without_spelling() {
-    let options = ParseOptions::default();
-    let document = heading(
-        &options,
-        vec![EventKind::Text(Text::Literal("ab")), EventKind::HardBreak],
-    );
-    assert!(unwritable(&document));
-    let document = support::normalized(document);
-    let markdown = to_markdown(&document).unwrap();
-    assert_eq!(markdown, "# ab\n");
-    assert!(unwritable(&heading(
-        &ParseOptions::default(),
-        vec![EventKind::HardBreak]
-    )));
-}
-
-/// An HTML block of kinds 1–5 that its last line does not close takes the blocks after it, so it
-/// has no spelling there, and `normalize` closes it with a line of its end condition (#191).
-#[test]
-fn unclosed_html_blocks() {
-    for (source, expected) in [
-        ("<pre>\n", "<pre>\n</pre>\n\na\n"),
-        ("- <PRE>\n- b\n", "- <PRE>\n  </PRE>\n  a\n- b\n"),
-        ("> <!-- x\n", "> <!-- x\n> -->\n>\n> a\n"),
-        ("<?\n", "<?\n?>\n\na\n"),
-        ("<!A\n", "<!A\n>\n\na\n"),
-        ("<![CDATA[\n", "<![CDATA[\n]]>\n\na\n"),
-    ] {
-        let document = Document::parse(String::from(source), &ParseOptions::default()).unwrap();
-        let html = document
-            .descendants(document.root())
-            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
-            .unwrap();
-        let parent = document.node(html).unwrap().parent().unwrap();
-        let item = matches!(
-            document.node(parent).unwrap().kind,
-            EventKind::Start(Tag::Item { .. })
-        );
-        let mut editor = document.edit(MarkdownOptions::default());
-        // The line ending a tight item renders between its blocks is a separator's.
-        if item {
-            editor
-                .append_child(
-                    parent,
-                    EventKind::Separator {
-                        value: Text::Literal("\n"),
-                        conditional: false,
-                    },
-                )
-                .unwrap();
-        }
-        let paragraph = editor
-            .append_child(parent, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        editor
-            .append_child(paragraph, EventKind::Text(Text::Literal("a")))
-            .unwrap();
-        // The writer and `normalize` meet the tree as the edits built it in a copy of it.
-        let built = support::session::as_built(editor.view());
-        assert!(unwritable(&built), "{:?}", source);
-        assert!(!unchanged_by_normalize(&built), "{:?}", source);
-        let document = editor.commit();
-        assert!(unchanged_by_normalize(&document), "{:?}", source);
-        assert_eq!(to_markdown(&document).unwrap(), expected, "{:?}", source);
-        assert!(
-            matches!(
-                round_trip(document, &MarkdownOptions::default(), false),
-                Outcome::Pass
-            ),
-            "{:?} does not round trip",
-            source
-        );
-    }
 }
 
 /// Emphasis, strong or strikethrough whose closing sequence follows punctuation before code with a
@@ -1184,9 +1056,7 @@ fn continued_html_left_unclosed_is_closed() {
         let mut editor = document.edit(MarkdownOptions::default());
         editor.append_child(root, after).unwrap();
         // `normalize` meets the tree as the edit built it in a copy of it.
-        assert!(!unchanged_by_normalize(&support::session::as_built(
-            editor.view()
-        )));
+        assert!(!support::view_unchanged_by_normalize(editor.view()));
         let document = editor.commit();
         if written.is_empty() {
             // Closed, the block of kind 6 or 7 would continue over the blank line to the next.
@@ -1239,85 +1109,6 @@ fn text_an_email_would_take_before_a_language_is_refused() {
                 "unwritable-node",
                 "{to:?}"
             ),
-        }
-    }
-}
-
-/// With footnotes, a link reference definition whose label reads as a footnote definition's, as
-/// `[^n]`, has no spelling but as the continuation line of the link reference definition before
-/// it, through the separators between them, which the writer writes nothing for there. Whether
-/// one has a spelling depends on its siblings, so edits and options accept one anywhere, and the
-/// writer refuses one elsewhere, which still serializes and rebuilds (#281).
-#[test]
-fn a_caret_definition_is_written_only_after_a_definition() {
-    let definition = |label: &'static str| EventKind::Definition {
-        label: Text::Literal(label),
-        destination: Text::Literal("#"),
-        title: None,
-    };
-    let unwritable = |document: &Document| {
-        to_markdown(document).map_err(|error| error.rule_id) == Err("unwritable-node")
-    };
-    // Appended after a definition, through separators, it is written as its continuation line.
-    let document = Document::parse("p\n".to_owned(), &ParseOptions::default()).unwrap();
-    let root = document.root();
-    let mut editor = document.edit(MarkdownOptions::default());
-    let before = editor.append_child(root, definition("a")).unwrap();
-    for _ in 0..2 {
-        let separator = EventKind::Separator {
-            value: Text::Literal("\n"),
-            conditional: false,
-        };
-        editor.append_child(root, separator).unwrap();
-    }
-    let caret = editor.append_child(root, definition("^n")).unwrap();
-    // The writer meets the separators, which normalizing removes, in a copy of the tree that the
-    // edits built.
-    assert_eq!(
-        to_markdown(&support::session::as_built(editor.view())).unwrap(),
-        "p\n\n[a]: #\n    [^n]: #\n"
-    );
-    // After a paragraph, it is refused, relabelled too.
-    editor.detach(before).unwrap();
-    assert!(unwritable(&support::session::as_built(editor.view())));
-    editor.set_kind(caret, definition("^m")).unwrap();
-    let document = support::session::as_built(editor.view());
-    assert!(unwritable(&document));
-    // The tree as the edits built it still rebuilds from its events.
-    let mut builder = base_markdown::AstBuilder::new();
-    builder
-        .consume(&mut editor.view().events(), usize::MAX)
-        .unwrap();
-    builder.finish(editor.view().source().to_owned()).unwrap();
-    #[cfg(feature = "serde")]
-    {
-        let json = serde_json::to_string(&document).unwrap();
-        let _: Document = serde_json::from_str(&json).unwrap();
-    }
-    // First in a container, it is refused.
-    let item = Document::parse("- [c]: /v\n".to_owned(), &ParseOptions::default()).unwrap();
-    let first = item
-        .descendants(item.root())
-        .find(|&id| matches!(item.node(id).unwrap().kind, EventKind::Definition { .. }))
-        .unwrap();
-    let mut editor = item.edit(MarkdownOptions::default());
-    editor.set_kind(first, definition("^b")).unwrap();
-    let item = commit_unchanged(editor);
-    assert!(unwritable(&item));
-    // Without footnotes, it is an ordinary definition, written anywhere, and turning them on
-    // makes it one that only a definition before it writes.
-    for (source, written) in [
-        ("x\n\n[^n]: #\n", None),
-        ("[a]: /u\n[^n]: #\n", Some("[a]: /u\n    [^n]: #\n")),
-    ] {
-        let off = Document::parse(source.to_owned(), &options(&["!footnote"])).unwrap();
-        assert!(to_markdown(&off).is_ok(), "{:?}", source);
-        let mut editor = off.edit(MarkdownOptions::default());
-        editor.set_parse_options(ParseOptions::default()).unwrap();
-        let off = commit_unchanged(editor);
-        match written {
-            Some(written) => assert_eq!(to_markdown(&off).unwrap(), written),
-            None => assert!(unwritable(&off)),
         }
     }
 }

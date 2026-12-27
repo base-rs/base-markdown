@@ -288,10 +288,14 @@ fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
                 usize::MAX,
             )
             .unwrap();
-        let mut document = builder.finish(String::new()).unwrap();
-        if normalize {
-            document = support::normalized(document);
-        }
+        let editor = builder
+            .finish(String::new(), base_markdown::MarkdownOptions::default())
+            .unwrap();
+        let document = if normalize {
+            support::session::normalize_and_commit(editor)
+        } else {
+            support::session::commit_unchanged(editor)
+        };
         let html = rendered(&document);
         assert_eq!(alt(&html), expected, "{children:?}");
         let markdown = to_markdown(&document).unwrap();

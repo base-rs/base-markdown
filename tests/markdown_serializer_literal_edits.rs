@@ -3,60 +3,14 @@
 
 use base_markdown::stream::Target;
 use base_markdown::stream::{EventKind, Tag, Text};
-use base_markdown::{Document, LinkForm, MarkdownOptions, NodeId, NodeSyntax, ParseOptions};
+use base_markdown::{Document, LinkForm, MarkdownOptions, NodeSyntax};
 use pretty_assertions::assert_eq;
 
+#[path = "helpers/markdown_serializer_literal_edits.rs"]
+mod helpers;
 mod support;
-use support::fixture::canonical;
+use helpers::{assert_serializes, bare, links, paragraphs, parse};
 use support::session::commit_unchanged;
-
-fn parse(source: &str) -> Document<String> {
-    Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap()
-}
-
-fn links(document: &Document<String>) -> Vec<NodeId> {
-    document
-        .descendants(document.root())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::Link { .. })
-            )
-        })
-        .collect()
-}
-
-fn paragraphs(document: &Document<String>) -> Vec<NodeId> {
-    document
-        .children(document.root())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::Paragraph { .. })
-            )
-        })
-        .collect()
-}
-
-fn markdown(document: &Document<String>) -> String {
-    support::fixture::to_markdown(document).unwrap()
-}
-
-/// Serializing an edited tree gives `expected`, which reads back as the same tree and serializes
-/// back to itself.
-fn assert_serializes(document: &Document<String>, expected: &str) {
-    let markdown = markdown(document);
-    assert_eq!(markdown, expected);
-    let reparsed = parse(&markdown);
-    assert_eq!(canonical(&reparsed), canonical(document), "{markdown:?}");
-    assert_eq!(self::markdown(&reparsed), markdown);
-}
-
-fn bare() -> Option<NodeSyntax<'static>> {
-    Some(NodeSyntax::Link {
-        form: LinkForm::Bare,
-    })
-}
 
 #[test]
 fn moved_literal_autolinks_keep_their_form_but_fall_back_next_to_each_other() {
@@ -158,50 +112,6 @@ fn copied_links_keep_their_form() {
             .map(|form| Some(NodeSyntax::Link { form }))
     );
     assert_serializes(&document, "# x\n\nwww.a.b <https://c.d> [e](f)\n");
-}
-
-#[test]
-fn constructed_links_are_explicit() {
-    for (destination, text, expected) in [
-        ("", None, "www.a.b\n\n[]()\n"),
-        ("", Some(""), "www.a.b\n\n[]()\n"),
-        ("http://", None, "www.a.b\n\n[](http://)\n"),
-        ("http://", Some(""), "www.a.b\n\n[](http://)\n"),
-        (
-            "https://www.c.d",
-            Some("www.c.d"),
-            "www.a.b\n\n[www.c.d](https://www.c.d)\n",
-        ),
-        (
-            "https://c.d",
-            Some("https://c.d"),
-            "www.a.b\n\n[https://c.d](https://c.d)\n",
-        ),
-    ] {
-        let document = parse("www.a.b\n");
-        let root = document.root();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let paragraph = editor
-            .append_child(root, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        let link = editor
-            .append_child(
-                paragraph,
-                EventKind::Start(Tag::Link(Target::Resource {
-                    destination: Text::from(destination.to_owned()),
-                    title: None,
-                })),
-            )
-            .unwrap();
-        if let Some(text) = text {
-            editor
-                .append_child(link, EventKind::Text(Text::from(text.to_owned())))
-                .unwrap();
-        }
-        assert!(editor.view().syntax(link).is_none());
-        // The writer meets the empty text, which normalizing removes, in a copy of the tree.
-        assert_serializes(&support::session::as_built(editor.view()), expected);
-    }
 }
 
 #[test]
@@ -474,72 +384,6 @@ fn constructed_bare_links_are_bare_only_between_boundaries() {
 }
 
 #[test]
-fn bare_links_in_table_cells_with_a_pipe_stay_bare() {
-    let document = parse("www.a.b/x|y\n\n| a |\n| - |\n| b |\n");
-    let link = links(&document)[0];
-    let cell = document
-        .descendants(document.root())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::TableCell)
-            )
-        })
-        .last()
-        .unwrap();
-    let text = document.children(cell).next().unwrap();
-    let paragraph = paragraphs(&document)[0];
-    let mut editor = document.edit(MarkdownOptions::default());
-    editor.detach(text).unwrap();
-    editor.attach(cell, link, None).unwrap();
-    editor.detach(paragraph).unwrap();
-    assert_eq!(editor.view().syntax(link), bare());
-    // The writer meets the separator before the table, which normalizing removes, in a copy of
-    // the tree, whose link keeps the form that its source shows.
-    let document = support::session::as_built(editor.view());
-    assert_eq!(document.syntax(links(&document)[0]), bare());
-    assert_serializes(
-        &document,
-        // The literal there reads `\\|` as `|`, as cmark-gfm does (#477).
-        "| a |\n| --- |\n| www.a.b/x\\|y |\n",
-    );
-}
-
-#[test]
-fn empty_text_after_a_bare_link_writes_nothing_beside_it() {
-    let document = parse("www.a.b\n");
-    let paragraph = paragraphs(&document)[0];
-    let link = links(&document)[0];
-    let mut editor = document.edit(MarkdownOptions::default());
-    let empty = editor
-        .append_child(paragraph, EventKind::Text(Text::from(String::new())))
-        .unwrap();
-    assert_eq!(
-        editor.view().children(paragraph).collect::<Vec<_>>(),
-        [link, empty]
-    );
-    // The writer meets the empty text, which normalizing removes, in a copy of the tree.
-    assert_serializes(&support::session::as_built(editor.view()), "www.a.b\n");
-}
-
-#[test]
-fn text_moved_after_strong_around_a_bare_link_makes_it_fall_back() {
-    let document = parse("**bold www.x.y**\n\n-x\n");
-    let paragraphs = paragraphs(&document);
-    let moved = document.children(paragraphs[1]).next().unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
-    editor.detach(moved).unwrap();
-    editor.attach(paragraphs[0], moved, None).unwrap();
-    editor.detach(paragraphs[1]).unwrap();
-    // The writer meets the two separators in a row, which normalizing joins, in a copy of the
-    // tree.
-    assert_serializes(
-        &support::session::as_built(editor.view()),
-        "**bold [www.x.y](https://www.x.y)**-x\n",
-    );
-}
-
-#[test]
 fn a_tilde_written_at_the_edges_of_strikethrough_is_escaped() {
     for (value, expected) in [
         ("~5 min", "~~\\~5 min~~\n"),
@@ -612,31 +456,4 @@ fn bare_links_are_bare_only_when_their_text_reads_back_as_the_same_literal() {
         let document = constructed("", None, text, destination, "");
         assert_serializes(&document, expected);
     }
-}
-
-#[test]
-fn literal_autolinks_moved_into_image_text_are_written_explicitly() {
-    // No literal forms while a link or image opener is pending, so a bare link moved into image
-    // text keeps its form but is written explicitly, which reads back as the same link.
-    let document = parse("![x ](i)\n\nwww.a.b\n");
-    let image = document
-        .descendants(document.root())
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::Image { .. })
-            )
-        })
-        .unwrap();
-    let link = links(&document)[0];
-    let paragraph = paragraphs(&document)[1];
-    let mut editor = document.edit(MarkdownOptions::default());
-    editor.attach(image, link, None).unwrap();
-    editor.detach(paragraph).unwrap();
-    assert_eq!(editor.view().syntax(link), bare());
-    // The writer meets the two separators in a row, which normalizing joins, in a copy of the
-    // tree, whose link keeps the form that its source shows.
-    let document = support::session::as_built(editor.view());
-    assert_eq!(document.syntax(links(&document)[0]), bare());
-    assert_serializes(&document, "![x [www.a.b](https://www.a.b)](i)\n");
 }

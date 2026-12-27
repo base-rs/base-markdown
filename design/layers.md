@@ -38,6 +38,6 @@ Planned: the preserving write, with its recognition of untouched blocks, and the
 
 ## Validation
 
-Review a change for the layer it belongs to: a guard in the writer or in `normalize` for a shape that only an edit gives, or a check in an edit that depends on siblings or descendants, belongs to another layer. Run `tests/contract.rs`, whose clauses state what each layer keeps, and the round trips of `design/round-trip.md`.
+Review a change for the layer it belongs to: a guard in the writer or in `normalize` for a shape that only an edit gives, or a check in an edit that depends on siblings or descendants, belongs to another layer. Run `tests/contract.rs`, whose clauses state what each layer keeps, with those of its tests that need a document that normalizing would change, in `src/markdown/tests/contract.rs` and `src/tests/contract.rs` (`design/spelling.md`), and the round trips of `design/round-trip.md`.
 
 - The tests of the ancestor rules check that the edit is accepted, that the writer refuses the tree and that the renderer gives the rule's output, as `a_footnote_reference_inside_a_link_is_added_and_renders_as_text` in `tests/content_model.rs` and `clause_5_4_trees_that_break_an_ancestor_rule_render` in `tests/contract.rs` do.

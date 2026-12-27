@@ -98,6 +98,38 @@ impl<S: AsRef<str>> Read for View<'_, S> {
     }
 }
 
+/// A session's tree, as its view lends it (`Editor::view`): a built tree, which an `AstBuilder`
+/// gives in a session, is read there, before the commit normalizes it.
+impl<S: AsRef<str>> Read for Editor<S> {
+    fn root(&self) -> NodeId {
+        self.view().root()
+    }
+    fn node(&self, id: NodeId) -> Option<&DocumentNode> {
+        self.view().node(id)
+    }
+    fn children(&self, id: NodeId) -> Children<'_> {
+        self.view().children(id)
+    }
+    fn descendants(&self, id: NodeId) -> Descendants<'_> {
+        self.view().descendants(id)
+    }
+    fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>> {
+        self.view().syntax(id)
+    }
+    fn source(&self) -> &str {
+        self.view().source()
+    }
+    fn parse_options(&self) -> &ParseOptions {
+        self.view().parse_options()
+    }
+    fn slots(&self) -> Vec<Option<&DocumentNode>> {
+        self.view().slots().collect()
+    }
+    fn html_with(&self, options: &CompileOptions) -> String {
+        self.view().html_with(options)
+    }
+}
+
 /// The tree that `tree`'s root holds, node by node: each node's ID, links, kind, span and syntax,
 /// in document order.
 pub fn tree_state<T: Read + ?Sized>(tree: &T) -> Vec<String> {
@@ -188,16 +220,54 @@ pub fn normalized_once<S: AsRef<str>>(document: Document<S>) -> Document<S> {
 }
 
 /// The tree of `view`'s root, as a document of its own, given to an `AstBuilder` as events, as a
-/// producer gives them, so that what reads it meets the tree as the session left it, which a
-/// commit would normalize. Each event is a node's kind as stored, so a reference that nothing
-/// binds stays a reference, where the session's own events give it as its text. Events carry no
-/// syntax and the builder numbers the nodes in document order, so the copy has the syntax that
-/// the builder reads from the source, not one that an edit set, and its own IDs; what the session
-/// left detached is not in it.
+/// producer gives them, in the session that `AstBuilder::finish` opens over it, so that what reads
+/// its view meets the tree as the session left it, which a commit would normalize. Each event is a
+/// node's kind as stored, so a reference that nothing binds stays a reference, where the session's
+/// own events give it as its text. Events carry no syntax and the builder numbers the nodes in
+/// document order, so the copy has the syntax that the builder reads from the source, not one that
+/// an edit set, and its own IDs; what the session left detached is not in it. Only the crate's own
+/// tests, of writing trees that are not normalized, end that session without its commit
+/// (`src/markdown/tests.rs`).
 ///
 /// # Panics
 /// Where the copy does not hold the session's tree, kind for kind in document order.
-pub fn as_built<S: AsRef<str>>(view: View<'_, S>) -> Document<String> {
+pub fn as_built<S: AsRef<str>>(view: View<'_, S>) -> Editor<String> {
+    let mut builder = AstBuilder::with_options(view.parse_options().clone());
+    builder
+        .consume(&mut stored_events(view).into_iter().map(Ok), usize::MAX)
+        .unwrap();
+    let copy = builder
+        .finish(
+            view.source().to_owned(),
+            base_markdown::MarkdownOptions::default(),
+        )
+        .unwrap();
+    let kinds = |tree: &dyn Read| -> Vec<String> {
+        tree.descendants(tree.root())
+            .map(|id| format!("{:?}", tree.node(id).unwrap().kind))
+            .collect()
+    };
+    assert_eq!(
+        kinds(&copy.view()),
+        kinds(&view),
+        "the copy holds the session's tree"
+    );
+    copy
+}
+
+/// The tree of `view`'s session, rebuilt by [`as_built`] and committed, for a tree that is
+/// normalized, as a document of its own.
+///
+/// # Panics
+/// Where the commit's normalize changes the copy, as for a tree that is not normalized.
+pub fn rebuilt<S: AsRef<str>>(view: View<'_, S>) -> Document<String> {
+    commit_unchanged(as_built(view))
+}
+
+/// The events of the tree of `view`'s root, each node's kind as stored, so a reference that nothing
+/// binds stays a reference, where the view's own events give it as its text, as a document's
+/// events do (`Document::events`), with each node's span, and a container's end at its end.
+pub fn stored_events<'a, S: AsRef<str>>(view: View<'a, S>) -> Vec<Event<'static>> {
     let mut events = Vec::new();
     // Each node's event, and a container's end after its children, in document order.
     let mut work = vec![(view.root(), false)];
@@ -222,20 +292,5 @@ pub fn as_built<S: AsRef<str>>(view: View<'_, S>) -> Document<String> {
         }
         events.push(Event { kind, span });
     }
-    let mut builder = AstBuilder::with_options(view.parse_options().clone());
-    builder
-        .consume(&mut events.into_iter().map(Ok), usize::MAX)
-        .unwrap();
-    let copy = builder.finish(view.source().to_owned()).unwrap();
-    let kinds = |tree: &dyn Read| -> Vec<String> {
-        tree.descendants(tree.root())
-            .map(|id| format!("{:?}", tree.node(id).unwrap().kind))
-            .collect()
-    };
-    assert_eq!(
-        kinds(&copy),
-        kinds(&view),
-        "the copy holds the session's tree"
-    );
-    copy
+    events
 }

@@ -1376,8 +1376,9 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
 /// image whose target is a [`Target::Reference`][crate::stream::Target::Reference] by name is
 /// rejected. A footnote call is rendered from the stream alone, so one that no footnote
 /// definition in the stream calls fails the render with [`StreamError::Unbalanced`], while a
-/// document built from such a stream, with [`AstBuilder`][crate::AstBuilder], keeps the call and
-/// renders it as the text it reads back as, as it does any unbound call.
+/// tree built from such a stream, with [`AstBuilder`][crate::AstBuilder], keeps the call and
+/// renders it as the text it reads back as, as it does any unbound call, which its commit makes it
+/// (contract 2.5).
 ///
 /// # Errors
 /// Returns parser, malformed-stream, invalid-range, or output errors, and

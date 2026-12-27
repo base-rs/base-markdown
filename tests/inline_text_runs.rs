@@ -4,8 +4,7 @@
 use base_markdown::{
     render_events,
     stream::{EventKind, Tag, Text},
-    to_html_with_options, AstBuilder, BuildProgress, Document, EventParser, MarkdownOptions,
-    Options,
+    to_html_with_options, AstBuilder, BuildProgress, Document, EventParser, Options,
 };
 
 fn assert_rendering_paths(source: &str, options: &Options, expected: &str) {
@@ -56,15 +55,13 @@ fn escaped_text_runs_retain_source_offsets_and_support_bounded_ast_edits() {
         let mut events = EventParser::new(source, &options.parse);
         while builder.consume(&mut events, 1).unwrap() == BuildProgress::Pending {}
         assert_eq!(builder.len(), 6); // Document, paragraph, and four source-backed text nodes.
-        let document = builder.finish(source.to_owned()).unwrap();
-        let paragraph = document
-            .node(document.root())
-            .unwrap()
-            .first_child()
+        let mut document = builder
+            .finish(source.to_owned(), base_markdown::MarkdownOptions::default())
             .unwrap();
-        let text = document.node(paragraph).unwrap().first_child().unwrap();
+        let view = document.view();
+        let paragraph = view.node(view.root()).unwrap().first_child().unwrap();
+        let text = view.node(paragraph).unwrap().first_child().unwrap();
         // Read in the session, as the edit leaves the tree.
-        let mut document = document.edit(MarkdownOptions::default());
         document.set_text(text, "changed").unwrap();
         let view = document.view();
         assert_eq!(view.source(), source);

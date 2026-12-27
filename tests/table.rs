@@ -15,20 +15,22 @@ use support::fixture::Position;
 use support::fixture::{AlignKind, InlineCode, Node, Root, Table, TableCell, TableRow, Text};
 use support::linear::{assert_linear, timed};
 use support::round_trip::{round_trip, Outcome};
-use support::session::{as_built, edit, normalize_and_commit};
-use support::{normalized, unchanged_by_normalize};
+use support::session::{as_built, edit, normalize_and_commit, rebuilt, Read};
+use support::{normalized, unchanged_by_normalize, view_unchanged_by_normalize};
 
 // The document of `events`, built over `source` without normalizing it.
 fn build(
     options: ParseOptions,
     source: &str,
     events: Vec<base_markdown::stream::Event<'static>>,
-) -> Document {
+) -> base_markdown::Editor {
     let mut builder = base_markdown::AstBuilder::with_options(options);
     builder
         .consume(&mut events.into_iter().map(Ok), usize::MAX)
         .unwrap();
-    builder.finish(source.to_owned()).unwrap()
+    builder
+        .finish(source.to_owned(), base_markdown::MarkdownOptions::default())
+        .unwrap()
 }
 
 #[test]
@@ -2501,12 +2503,13 @@ fn cells_after_the_last_column_call_no_footnote() {
 }
 
 /// A document of one table of columns aligned as `alignments`, of `parts`, each a head or body
-/// of rows of cells of those texts, and the rows' IDs. It is given as events, which build it as
-/// they give it, where edits, whose commit normalizes, would not leave it so.
+/// of rows of cells of those texts, in the session that builds it, and the rows' IDs. It is given
+/// as events, which build it as they give it, where edits would not leave it so, and is read in
+/// the session, before its commit normalizes it.
 fn built_table(
     alignments: &[AlignKind],
     parts: &[(bool, &[&[&str]])],
-) -> (Document, Vec<base_markdown::NodeId>) {
+) -> (base_markdown::Editor, Vec<base_markdown::NodeId>) {
     use base_markdown::stream::{Event, EventKind, Tag, TagKind, Text};
     let event = |kind| Event { kind, span: 0..0 };
     let mut events = vec![
@@ -2552,13 +2555,35 @@ fn built_table(
 }
 
 /// The HTML of `id` in `document`.
-fn node_html(document: &Document, id: base_markdown::NodeId) -> String {
-    let mut html = String::new();
-    document
-        .resolve()
-        .render_node(id, &CompileOptions::default(), &mut html)
-        .unwrap();
-    html
+/// The HTML of `id` alone, in a document or in a session's tree.
+fn node_html(document: &impl NodeHtml, id: base_markdown::NodeId) -> String {
+    document.node_html(id)
+}
+
+/// What renders a node alone: a document, or a session's view.
+trait NodeHtml {
+    fn node_html(&self, id: base_markdown::NodeId) -> String;
+}
+
+impl NodeHtml for Document {
+    fn node_html(&self, id: base_markdown::NodeId) -> String {
+        let mut html = String::new();
+        self.resolve()
+            .render_node(id, &CompileOptions::default(), &mut html)
+            .unwrap();
+        html
+    }
+}
+
+impl NodeHtml for base_markdown::Editor {
+    fn node_html(&self, id: base_markdown::NodeId) -> String {
+        let mut html = String::new();
+        self.view()
+            .resolve()
+            .render_node(id, &CompileOptions::default(), &mut html)
+            .unwrap();
+        html
+    }
 }
 
 /// The HTML of `id` in the session's tree, before the commit normalizes it.
@@ -2607,7 +2632,7 @@ fn built_tables_render_their_rows_by_their_columns() {
     assert_eq!(node_html(&document, body).matches("<td").count(), 6);
     // A row outside a table has no columns, so its cells are rendered as they are, until the
     // commit frees it.
-    let mut alone = edit(document.clone());
+    let mut alone = as_built(document.view());
     alone.detach(rows[2]).unwrap();
     assert_eq!(
         session_html(&mut alone, rows[2]),
@@ -2616,7 +2641,7 @@ fn built_tables_render_their_rows_by_their_columns() {
     // Normalizing gives the empty row a cell and the table an alignment for each column, and
     // keeps the HTML, as the writer writes it.
     let before = node_html(&document, root);
-    let document = normalized(document);
+    let document = normalize_and_commit(document);
     assert_eq!(row_widths(&document), [3, 1, 4]);
     let after = node_html(&document, root);
     assert_eq!(after.replace('\n', ""), before.replace('\n', ""));
@@ -2672,7 +2697,7 @@ fn built_tables_render_their_rows_by_their_columns() {
         let (document, _) = built_table(alignments, parts);
         let root = document.root();
         assert_eq!(node_html(&document, root), expected);
-        let document = support::normalized(document);
+        let document = normalize_and_commit(document);
         let after = node_html(&document, root);
         assert_eq!(
             cells(&after),
@@ -2692,7 +2717,7 @@ fn built_tables_render_their_rows_by_their_columns() {
         conditional: false,
     };
     for in_part in [false, true] {
-        let (document, rows) = built_table(&[], &[(false, &[&["x"][..], &["y", "z"]][..])]);
+        let (mut document, rows) = built_table(&[], &[(false, &[&["x"][..], &["y", "z"]][..])]);
         let root = document.root();
         let table = document.children(root).next().unwrap();
         let body = document.children(table).next().unwrap();
@@ -2702,7 +2727,6 @@ fn built_tables_render_their_rows_by_their_columns() {
             (table, body)
         };
         // Rendered in the session, before the commit normalizes the separator away.
-        let mut document = edit(document);
         let id = document.append_child(parent, separator()).unwrap();
         document.attach(parent, id, Some(before)).unwrap();
         let html = session_html(&mut document, root);
@@ -2754,13 +2778,11 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
     let [head, body] = document.children(table).collect::<Vec<_>>()[..] else {
         unreachable!("a head and a body")
     };
-    assert!(!unchanged_by_normalize(&document));
-    let document = normalized(document);
+    assert!(!view_unchanged_by_normalize(document.view()));
+    let document = normalize_and_commit(document);
     assert!(unchanged_by_normalize(&document));
     // The tree a session's view gives, built again, is the document itself.
-    assert!(unchanged_by_normalize(&as_built(
-        edit(document.clone()).view()
-    )));
+    assert!(view_unchanged_by_normalize(edit(document.clone()).view()));
     let html = |document: &Document| {
         let mut html = String::new();
         document
@@ -2793,7 +2815,7 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
                 )
                 .unwrap();
         }
-        assert!(!unchanged_by_normalize(&as_built(edited.view())));
+        assert!(!view_unchanged_by_normalize(edited.view()));
         let edited = edited.commit();
         assert_eq!(html(&edited), html(&read));
     }
@@ -3018,166 +3040,6 @@ fn autolinks_and_html_in_cells_read_escaped_pipes_as_pipes() {
 }
 
 #[test]
-fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
-    use base_markdown::stream::{EventKind, Tag, Target, Text as Value};
-    // In a cell, the parser reads `\|` as `|` in an autolink, so text with a `<` before a local
-    // part that holds a `|` and an address would read back as an email were its `<` not escaped.
-    // A local part that starts with a letter has its `<` escaped anyway, as it could start HTML,
-    // but one that starts with other characters has it escaped only before an email (#477).
-    let cell_of = |document: &Document<String>| {
-        document
-            .descendants(document.root())
-            .filter(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Start(Tag::TableCell)
-                )
-            })
-            .last()
-            .unwrap()
-    };
-    for (value, written) in [
-        ("<&|@b>", "\\<&\\|@b>"),
-        ("<-|@b>", "\\<-\\|@b>"),
-        ("<.|.@b>", "\\<.\\|.@b>"),
-        ("<9|b@c>", "\\<9\\|b@c>"),
-        ("<|@b.c>", "\\<\\|@b.c>"),
-    ] {
-        for link in [false, true] {
-            let document =
-                Document::parse("| h |\n| - |\n| x |\n".to_owned(), &ParseOptions::gfm()).unwrap();
-            let cell = cell_of(&document);
-            let old = document.children(cell).next().unwrap();
-            let mut document = edit(document);
-            document.detach(old).unwrap();
-            let parent = if link {
-                document
-                    .append_child(
-                        cell,
-                        EventKind::Start(Tag::Link(Target::Resource {
-                            destination: Value::Literal("m"),
-                            title: None,
-                        })),
-                    )
-                    .unwrap()
-            } else {
-                cell
-            };
-            document
-                .append_child(parent, EventKind::Text(Value::from(value.to_owned())))
-                .unwrap();
-            let expected = if link {
-                format!("| h |\n| --- |\n| [{written}](m) |\n")
-            } else {
-                format!("| h |\n| --- |\n| {written} |\n")
-            };
-            // Written as the edits leave it, and normalized once in the session before the round
-            // trip.
-            assert_eq!(
-                to_markdown(&as_built(document.view())).unwrap(),
-                expected,
-                "{:?}",
-                value
-            );
-            assert!(
-                matches!(
-                    round_trip(
-                        normalize_and_commit(document),
-                        &MarkdownOptions::default(),
-                        true
-                    ),
-                    Outcome::Pass
-                ),
-                "{:?}",
-                value
-            );
-        }
-    }
-    // Such text parsed from escapes and character references is written so too.
-    for source in [
-        "| <\\|\\@c> |\n|-|\n",
-        "| <\\|&amp;@b> |\n|-|\n",
-        "| <&amp;\\|@c> |\n|-|\n",
-    ] {
-        let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-        assert!(
-            matches!(
-                round_trip(document, &MarkdownOptions::default(), false),
-                Outcome::Pass
-            ),
-            "{:?}",
-            source
-        );
-    }
-    // A reference's label is written as it is, so its `<` is not escaped, and in a cell
-    // `<mailto:a\|b@c?` in one is an address whose query runs on past the `]` to a `>` after it.
-    // Code that holds one is padded there, so the space after its backticks ends the address,
-    // and the parser strips the padding; in a paragraph, `<mailto:a@c?` runs on so too.
-    for (source, written) in [
-        (
-            "| h |\n| - |\n| [<mailto:a\\|b@c?] |\n\n[<mailto:a|b@c?]: /u\n",
-            "| [<mailto:a\\|b@c?]` > ` |",
-        ),
-        (
-            "[<mailto:a@c?]\n\n[<mailto:a@c?]: /u\n",
-            "[<mailto:a@c?]` > `",
-        ),
-    ] {
-        let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-        let parent = document
-            .descendants(document.root())
-            .filter(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Start(Tag::TableCell | Tag::Paragraph)
-                )
-            })
-            .last()
-            .unwrap();
-        let mut document = edit(document);
-        document
-            .append_child(
-                parent,
-                EventKind::Code {
-                    value: Value::Literal(">"),
-                    language: None,
-                },
-            )
-            .unwrap();
-        // Written as the edit leaves it, and normalized once in the session before the round
-        // trip.
-        let markdown = to_markdown(&as_built(document.view())).unwrap();
-        assert!(
-            markdown.lines().any(|line| line == written),
-            "{:?}",
-            markdown
-        );
-        assert!(
-            matches!(
-                round_trip(
-                    normalize_and_commit(document),
-                    &MarkdownOptions::default(),
-                    true
-                ),
-                Outcome::Pass
-            ),
-            "{:?}",
-            markdown
-        );
-    }
-    // A parsed document whose source is that spelling is written so too.
-    let document = Document::parse(
-        "| h |\n| - |\n| [<mailto:a\\|b@c?]` > ` |\n\n[<mailto:a|b@c?]: /u\n".to_owned(),
-        &ParseOptions::gfm(),
-    )
-    .unwrap();
-    assert!(matches!(
-        round_trip(document, &MarkdownOptions::default(), false),
-        Outcome::Pass
-    ));
-}
-
-#[test]
 fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
     use base_markdown::stream::{EventKind, Tag, Text as Value};
     // Code is written in a cell with a backslash before each pipe, which the parser takes out of
@@ -3203,12 +3065,12 @@ fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
     for value in ["a\\|b", "a\\\\\\|b"] {
         let mut edited = edit(document.clone());
         edited.append_child(cell, code(value)).unwrap();
-        support::round_trip::assert_refused_and_rendered(&as_built(edited.view()));
+        support::round_trip::assert_refused_and_rendered(&rebuilt(edited.view()));
     }
     for (value, written) in [("a|b", "`a\\|b`"), ("a\\\\|b", "`a\\\\\\|b`")] {
         let mut edited = edit(document.clone());
         edited.append_child(cell, code(value)).unwrap();
-        let markdown = to_markdown(&as_built(edited.view())).unwrap();
+        let markdown = to_markdown(&rebuilt(edited.view())).unwrap();
         assert_eq!(markdown, format!("| h |\n| --- |\n| a{written} |\n"));
         let read = Document::parse(markdown.clone(), &ParseOptions::gfm()).unwrap();
         assert!(
@@ -3357,7 +3219,7 @@ fn a_cell_that_starts_with_a_line_tabulation_after_another_has_no_spelling() {
         .unwrap();
     let mut document = edit(document);
     document.set_text(cell, "\u{b}b").unwrap();
-    let error = to_markdown(&as_built(document.view())).unwrap_err();
+    let error = to_markdown(&rebuilt(document.view())).unwrap_err();
     assert_eq!(error.rule_id, "unwritable-node");
 }
 

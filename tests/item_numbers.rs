@@ -424,7 +424,9 @@ fn a_built_item_is_numbered_by_its_span_or_after_the_item_before_it() {
     while builder.consume(&mut events, usize::MAX).unwrap() == base_markdown::BuildProgress::Pending
     {
     }
-    let document = builder.finish(source.to_owned()).unwrap();
+    let document = builder
+        .finish(source.to_owned(), base_markdown::MarkdownOptions::default())
+        .unwrap();
     assert_eq!(numbers(&document, first_list(&document)), plain(&[4, 9]));
     // A first item shows its list's start, not the number its span spells.
     let mut builder = AstBuilder::with_options(options.clone());
@@ -437,7 +439,9 @@ fn a_built_item_is_numbered_by_its_span_or_after_the_item_before_it() {
         })
     });
     builder.consume(&mut events, usize::MAX).unwrap();
-    let document = builder.finish(source.to_owned()).unwrap();
+    let document = builder
+        .finish(source.to_owned(), base_markdown::MarkdownOptions::default())
+        .unwrap();
     assert_eq!(numbers(&document, first_list(&document)), plain(&[2, 9]));
     // Without spans, they count from the start.
     let mut kinds = vec![
@@ -467,7 +471,9 @@ fn a_built_item_is_numbered_by_its_span_or_after_the_item_before_it() {
             usize::MAX,
         )
         .unwrap();
-    let document = builder.finish(String::new()).unwrap();
+    let document = builder
+        .finish(String::new(), base_markdown::MarkdownOptions::default())
+        .unwrap();
     assert_eq!(numbers(&document, first_list(&document)), plain(&[4, 5, 6]));
 }
 

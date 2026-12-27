@@ -653,8 +653,13 @@ fn random_edits(seeds: usize, inside: bool) {
         builder
             .consume(&mut document.events(), usize::MAX)
             .unwrap_or_else(|error| panic!("seed {}, built: {:?}", seed, error));
-        let built = builder.finish(document.source().to_owned()).unwrap();
-        assert_linked(&built, &alloc::format!("seed {seed}, built"));
+        let built = builder
+            .finish(
+                document.source().to_owned(),
+                base_markdown::MarkdownOptions::default(),
+            )
+            .unwrap();
+        assert_linked(built.document(), &alloc::format!("seed {seed}, built"));
         #[cfg(feature = "serde")]
         {
             // A stored document holds no detached tree, so this one's JSON is refused where it

@@ -3,10 +3,16 @@
 
 //! The clauses of `context/normalize-serialize.md`, the `base_markdown::contract` module, one or more tests each, named `clause_<section>_<clause>_…`. The known gaps (section 8) have ignored repros, named after their issue, with the issue in the reason.
 
+#[path = "helpers/contract.rs"]
+mod helpers;
 mod support;
+use helpers::{
+    all, assert_rejected, built_paragraph, find, first, html, is_item, is_paragraph, normalized,
+    paragraph, parse, text,
+};
 
 use support::fixture::ReplaceChildren;
-use support::session::{as_built, commit_unchanged, edit, normalize_and_commit, Read};
+use support::session::{commit_unchanged, edit, normalize_and_commit, Read};
 use support::unchanged_by_normalize;
 // The sweep sizes, compiled only into the tests that size sweeps, which `cargo bake test:fuzz` finds
 // by it and runs at their full size.
@@ -22,7 +28,7 @@ use base_markdown::{
 use regex::Regex;
 use std::sync::LazyLock;
 use support::corpus::{self, Random};
-use support::fixture::{canonical, canonical_merging_soft_breaks};
+use support::fixture::canonical;
 use support::fixture::{to_markdown_node, to_markdown_with_options};
 use support::linear::{assert_linear, timed};
 use support::parallel;
@@ -80,10 +86,6 @@ fn each_input(check: impl Fn(&str, &str) + Sync) {
     each_input_map(|name, source, _| check(name, source));
 }
 
-fn parse(source: &str) -> Document<&str> {
-    Document::parse(source, &ParseOptions::default()).unwrap()
-}
-
 /// The default options, but with HTML blocks that end at a blank line, as `CommonMark` reads
 /// them, for the tests that check what is written both ways.
 fn blank_line_html_blocks() -> ParseOptions {
@@ -100,18 +102,6 @@ fn by_definitions() -> ParseOptions {
         unbound_references: false,
         ..ParseOptions::default()
     }
-}
-
-fn html<S: AsRef<str>>(document: &Document<S>) -> String {
-    let mut output = String::new();
-    document
-        .render_html(&CompileOptions::default(), &mut output)
-        .unwrap();
-    output
-}
-
-fn normalized(source: &str) -> Document<&str> {
-    support::normalized(parse(source))
 }
 
 /// Whether normalizing the tree of a session changes nothing, as `unchanged_by_normalize` tells of
@@ -138,116 +128,9 @@ fn unchanged_by_normalize_in<S: AsRef<str>>(view: View<'_, S>, mut replay: Edito
             .all(|id| normalized.syntax(id) == view.syntax(id))
 }
 
-/// A document of `body`, between the document's start and end, built from its events under
-/// `options` rather than parsed or edited, so not normalized.
-fn built_with(options: &ParseOptions, body: Vec<EventKind<'static>>) -> Document<&'static str> {
-    let mut events = vec![EventKind::Start(Tag::Document {
-        line_ending: None,
-        frontmatter: None,
-    })];
-    events.extend(body);
-    events.push(EventKind::End(TagKind::Document));
-    let mut builder = base_markdown::AstBuilder::with_options(options.clone());
-    builder
-        .consume(
-            &mut events
-                .into_iter()
-                .map(|kind| Ok(Event { kind, span: 0..0 })),
-            usize::MAX,
-        )
-        .unwrap();
-    builder.finish("").unwrap()
-}
-
-/// `document` without the subtree of `id`, as detaching it leaves the attached tree, built from
-/// the document's events under its options, so not normalized, as a session's commit would
-/// normalize it. Events carry no syntax, so the nodes have the builder's. A reference is given by
-/// its name, as the document stores it, so that one that the subtree bound is left unbound.
-fn built_without<'s>(document: &'s Document<&'s str>, id: NodeId) -> Document<&'s str> {
-    let events: Vec<Event<'_>> = document.events().map(Result::unwrap).collect();
-    let resolution = document.resolve();
-    let subtree: Vec<Event<'_>> = resolution.subtree_events(id).map(Result::unwrap).collect();
-    let at = events
-        .windows(subtree.len())
-        .position(|window| window == &subtree[..])
-        .expect("the subtree's events are in the document's");
-    let mut builder = base_markdown::AstBuilder::with_options(document.parse_options().clone());
-    builder
-        .consume(
-            &mut events[..at]
-                .iter()
-                .chain(&events[at + subtree.len()..])
-                .cloned()
-                .map(by_name)
-                .map(Ok),
-            usize::MAX,
-        )
-        .unwrap();
-    builder.finish(document.source()).unwrap()
-}
-
-/// `event` with a reference given by its name, as a document stores it, rather than bound.
-fn by_name(mut event: Event<'_>) -> Event<'_> {
-    if let EventKind::Start(Tag::Link(target) | Tag::Image(target)) = &mut event.kind {
-        if let Target::Resolved(resolved) = target {
-            *target = Target::Reference(Box::new(resolved.reference.clone()));
-        }
-    }
-    event
-}
-
-/// An inline document of the subtree of `node` of `document`, followed by `after` if any, as
-/// moving the node into the emptied root and appending `after` leaves it, built from their events
-/// under the document's options, so not normalized, as a session's commit would normalize it.
-/// Events carry no syntax, so the nodes have the builder's.
-fn built_inline<'s>(
-    document: &'s Document<&'s str>,
-    node: NodeId,
-    after: Option<EventKind<'static>>,
-) -> Document<&'s str> {
-    let events: Vec<Event<'_>> = document.events().map(Result::unwrap).collect();
-    let resolution = document.resolve();
-    let subtree: Vec<Event<'_>> = resolution
-        .subtree_events(node)
-        .map(Result::unwrap)
-        .collect();
-    let mut builder = base_markdown::AstBuilder::with_options(document.parse_options().clone());
-    builder
-        .consume(
-            &mut std::iter::once(events[0].clone())
-                .chain(subtree)
-                .chain(after.map(|kind| Event { kind, span: 0..0 }))
-                .chain(events.last().cloned())
-                .map(by_name)
-                .map(Ok),
-            usize::MAX,
-        )
-        .unwrap();
-    builder.finish(document.source()).unwrap()
-}
-
 /// Everything about a document, its IDs and values, for comparing before and after.
 fn snapshot<S: AsRef<str> + core::fmt::Debug>(document: &Document<S>) -> String {
     format!("{:?}", document)
-}
-
-fn first(document: &impl Read, id: NodeId) -> NodeId {
-    document.children(id).next().unwrap()
-}
-
-/// The first node in document order, attached, that `matches`.
-fn find(document: &impl Read, matches: impl Fn(&EventKind) -> bool) -> NodeId {
-    document
-        .descendants(document.root())
-        .find(|&id| matches(&document.node(id).unwrap().kind))
-        .unwrap()
-}
-
-fn all(document: &impl Read, matches: impl Fn(&EventKind) -> bool) -> Vec<NodeId> {
-    document
-        .descendants(document.root())
-        .filter(|&id| matches(&document.node(id).unwrap().kind))
-        .collect()
 }
 
 fn is_definition(kind: &EventKind) -> bool {
@@ -255,18 +138,6 @@ fn is_definition(kind: &EventKind) -> bool {
         kind,
         EventKind::Definition { .. } | EventKind::Start(Tag::FootnoteDefinition { .. })
     )
-}
-
-fn is_paragraph(kind: &EventKind) -> bool {
-    matches!(kind, EventKind::Start(Tag::Paragraph { .. }))
-}
-
-fn is_item(kind: &EventKind) -> bool {
-    matches!(kind, EventKind::Start(Tag::Item { .. }))
-}
-
-fn text(value: &'static str) -> EventKind<'static> {
-    EventKind::Text(Text::Literal(value))
 }
 
 fn definition(label: &'static str, destination: &'static str) -> EventKind<'static> {
@@ -277,39 +148,11 @@ fn definition(label: &'static str, destination: &'static str) -> EventKind<'stat
     }
 }
 
-fn paragraph() -> EventKind<'static> {
-    EventKind::Start(Tag::Paragraph)
-}
-
 /// The tags of attention, which merging, unwrapping and moving whitespace out of attention move (3.4).
 fn without_attention(html: &str) -> String {
     ["<em>", "</em>", "<strong>", "</strong>", "<del>", "</del>"]
         .iter()
         .fold(html.to_owned(), |html, tag| html.replace(tag, ""))
-}
-
-/// Assert that `edit` fails with `error` and changes nothing (6.1): not the document, and not the
-/// session's state, which a session in which no edit succeeded commits as it was.
-fn assert_rejected<S: AsRef<str> + core::fmt::Debug, T: core::fmt::Debug>(
-    editor: &mut Editor<S>,
-    error: StreamError,
-    edit: impl FnOnce(&mut Editor<S>) -> Result<T, StreamError>,
-) {
-    // The session's bindings are built first, so that an edit that reads them builds none.
-    editor.resolution();
-    let before = format!("{:?}", editor);
-    let result = edit(editor);
-    assert!(
-        matches!(&result, Err(found) if core::mem::discriminant(found) == core::mem::discriminant(&error)),
-        "expected {:?}, got {:?}",
-        error,
-        result
-    );
-    assert_eq!(
-        format!("{:?}", editor),
-        before,
-        "a failed edit changed the document"
-    );
 }
 
 // 1. The model.
@@ -538,7 +381,10 @@ fn clause_1_2_inline_html_is_one_construct() {
                 usize::MAX,
             )
             .unwrap();
-        builder.finish("").unwrap();
+        builder
+            .finish("", base_markdown::MarkdownOptions::default())
+            .map(base_markdown::Editor::commit)
+            .unwrap();
         let mut output = String::new();
         render_events(
             "",
@@ -562,7 +408,10 @@ fn clause_1_2_inline_html_is_one_construct() {
                     &mut paragraph_of(inline_html(value)).into_iter().map(Ok),
                     usize::MAX
                 )
-                .and_then(|_| builder.finish("").map(|_| ())),
+                .and_then(|_| builder
+                    .finish("", base_markdown::MarkdownOptions::default())
+                    .map(base_markdown::Editor::commit)
+                    .map(|_| ())),
             Err(StreamError::InvalidValue)
         ));
         let mut output = String::new();
@@ -589,7 +438,9 @@ fn clause_1_2_inline_html_is_one_construct() {
         )
         .unwrap();
     assert!(matches!(
-        builder.finish(document.source()),
+        builder
+            .finish(document.source(), base_markdown::MarkdownOptions::default())
+            .map(base_markdown::Editor::commit),
         Err(StreamError::InvalidValue)
     ));
     // `set_text` sets only the values of text and soft breaks, so no HTML.
@@ -939,7 +790,12 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
                 &mut document_of(vec![html_block(value)]).into_iter().map(Ok),
                 usize::MAX,
             )
-            .and_then(|_| builder.finish("").map(|_| ()))
+            .and_then(|_| {
+                builder
+                    .finish("", base_markdown::MarkdownOptions::default())
+                    .map(base_markdown::Editor::commit)
+                    .map(|_| ())
+            })
             .unwrap_or_else(|error| panic!("{:?}: {:?}", value, error));
     }
     for value in invalid {
@@ -957,7 +813,10 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
                         &mut document_of(vec![html_block(value)]).into_iter().map(Ok),
                         usize::MAX
                     )
-                    .and_then(|_| builder.finish("").map(|_| ())),
+                    .and_then(|_| builder
+                        .finish("", base_markdown::MarkdownOptions::default())
+                        .map(base_markdown::Editor::commit)
+                        .map(|_| ())),
                 Err(StreamError::InvalidValue)
             ),
             "{:?}",
@@ -1203,7 +1062,15 @@ fn clause_1_2_parsed_values_are_valid() {
                     let mut builder = base_markdown::AstBuilder::with_options(options.clone());
                     builder
                         .consume(&mut document.events(), usize::MAX)
-                        .and_then(|_| builder.finish(document.source()).map(|_| ()))
+                        .and_then(|_| {
+                            builder
+                                .finish(
+                                    document.source(),
+                                    base_markdown::MarkdownOptions::default(),
+                                )
+                                .map(base_markdown::Editor::commit)
+                                .map(|_| ())
+                        })
                         .unwrap_or_else(|error| panic!("{} {:?}: {}", name, source, error));
                 }
             }
@@ -1331,7 +1198,12 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
                 &mut Document::parse(*source, options).unwrap().events(),
                 usize::MAX,
             )
-            .and_then(|_| builder.finish(*source).map(|_| ()));
+            .and_then(|_| {
+                builder
+                    .finish(*source, base_markdown::MarkdownOptions::default())
+                    .map(base_markdown::Editor::commit)
+                    .map(|_| ())
+            });
         assert!(
             matches!(built, Err(StreamError::InvalidValue)),
             "{:?}: {:?}",
@@ -1339,10 +1211,10 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
             built
         );
     }
-    // A footnote call is checked alone: a call without a definition, which a document builds,
-    // rejects options without footnotes, attached and detached in its paragraph, as detached
-    // nodes are checked too.
-    let document = built_paragraph(vec![
+    // A footnote call is checked alone: a call without a definition, which a session built from
+    // events holds before its commit, rejects options without footnotes, attached and detached in
+    // its paragraph, as detached nodes are checked too.
+    let mut document = built_paragraph(vec![
         EventKind::Text(Text::Literal("a")),
         EventKind::FootnoteReference {
             identifier: Text::Literal("1"),
@@ -1351,6 +1223,7 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
     ]);
     assert!(!document
         .slots()
+        .into_iter()
         .flatten()
         .any(|node| matches!(node.kind, EventKind::Start(Tag::FootnoteDefinition { .. }))));
     let call = find(&document, |kind| {
@@ -1360,7 +1233,6 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         footnote: false,
         ..ParseOptions::default()
     };
-    let mut document = edit(document);
     assert_rejected(&mut document, StreamError::InvalidValue, |document| {
         document.set_parse_options(other.clone())
     });
@@ -1370,7 +1242,7 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         document.set_parse_options(other.clone())
     });
     // Without the call, they are accepted.
-    let mut document = edit(built_paragraph(vec![EventKind::Text(Text::Literal("a"))]));
+    let mut document = built_paragraph(vec![EventKind::Text(Text::Literal("a"))]);
     document.set_parse_options(other.clone()).unwrap();
     assert_eq!(document.commit().parse_options(), &other);
     // A bare link can always be written explicitly or in angle brackets.
@@ -1463,7 +1335,12 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
         builder
             .consume(&mut events.clone().into_iter().map(Ok), usize::MAX)
             .unwrap();
-        round_trip::assert_refused_and_rendered(&builder.finish("").unwrap());
+        round_trip::assert_refused_and_rendered(
+            &builder
+                .finish("", base_markdown::MarkdownOptions::default())
+                .map(base_markdown::Editor::commit)
+                .unwrap(),
+        );
         let mut output = String::new();
         render_events(
             "",
@@ -1497,81 +1374,6 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
     document
         .set_parse_options(ParseOptions::commonmark())
         .unwrap();
-}
-
-/// A copy is checked against this document's options, which it is not converted to: a construct
-/// that they turn off is rejected, a reference bound in the source becomes a resource, which they
-/// must read, and one that nothing binds becomes text, which any options read (6.3, #257).
-#[test]
-fn clause_6_3_copies_are_checked_against_this_documents_options() {
-    let gfm = ParseOptions::gfm();
-    let commonmark = ParseOptions::commonmark();
-    let insert = |document: &mut Editor<&str>, source: &Document<&str>, shift: i8| {
-        let root = document.view().root();
-        let options = InsertOptions {
-            heading_shift: shift,
-        };
-        document
-            .insert_from(root, None, source, source.children(source.root()), &options)
-            .map(|_| ())
-    };
-    let mut document = edit(Document::parse("a\n", &commonmark).unwrap());
-    let source = Document::parse("~~a~~ [^1]\n\n[^1]: b\n", &gfm).unwrap();
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        insert(document, &source, 0)
-    });
-    // A call is copied as it is, bound or not, which these options do not read. Its source is
-    // built without the definition, as detaching it left the source, which a session's commit
-    // would normalize, making the call text.
-    let source = Document::parse("a [^1]\n\n[^1]: b\n", &gfm).unwrap();
-    let definition = find(&source, |kind| {
-        matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
-    });
-    let source = built_without(&source, definition);
-    assert!(
-        all(&source, |kind| matches!(
-            kind,
-            EventKind::FootnoteReference { .. }
-        ))
-        .len()
-            == 1
-    );
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        insert(document, &source, 0)
-    });
-    // A reference is copied as a name, which every preset reads.
-    let source = Document::parse("[a]\n\n[a]: /u\n", &gfm).unwrap();
-    let mut other = edit(Document::parse("a\n", &commonmark).unwrap());
-    // So is one that nothing binds, which the source is built without its definition to hold.
-    let definition = find(&source, |kind| matches!(kind, EventKind::Definition { .. }));
-    let unbound = built_without(&source, definition);
-    assert!(matches!(
-        unbound
-            .node(find(&unbound, |kind| matches!(
-                kind,
-                EventKind::Start(Tag::Link(_))
-            )))
-            .unwrap()
-            .kind,
-        EventKind::Start(Tag::Link(Target::Reference(_)))
-    ));
-    insert(&mut other, &unbound, 0).unwrap();
-    insert(&mut other, &source, 0).unwrap();
-    let source = Document::parse("![a]\n\n[a]: /u\n", &gfm).unwrap();
-    insert(&mut other, &source, 0).unwrap();
-    // A shifted heading holds a break that it can spell only at levels 1 and 2: shifted further,
-    // the copy is made, and the writer refuses its break (1.2).
-    let source = Document::parse("# a\n", &gfm).unwrap();
-    insert(&mut other, &source, 1).unwrap();
-    insert(&mut other, &source, 2).unwrap();
-    let mut same = edit(Document::parse("a\n", &gfm).unwrap());
-    let source = Document::parse("a\nb\n-\n", &gfm).unwrap();
-    insert(&mut same, &source, 0).unwrap();
-    let same = commit_unchanged(same);
-    assert!(to_markdown(&same).is_ok());
-    let mut same = edit(same);
-    insert(&mut same, &source, 1).unwrap();
-    round_trip::assert_refused_and_rendered(&commit_unchanged(same));
 }
 
 // 2. Names and bindings.
@@ -1626,7 +1428,13 @@ fn clause_2_3_copies_are_accepted_and_render_nothing() {
     builder
         .consume(&mut with_copy.events(), usize::MAX)
         .unwrap();
-    let built = builder.finish(with_copy.source()).unwrap();
+    let built = builder
+        .finish(
+            with_copy.source(),
+            base_markdown::MarkdownOptions::default(),
+        )
+        .map(base_markdown::Editor::commit)
+        .unwrap();
     assert_eq!(all(&built, is_definition).len(), 4);
     assert_eq!(html(&built), html(&without));
 }
@@ -1991,133 +1799,6 @@ fn clause_3_3_normalize_round_trips() {
     }
 }
 
-/// A paragraph of `kinds`, built rather than parsed.
-fn built_paragraph(kinds: Vec<EventKind<'static>>) -> Document<&'static str> {
-    let mut events = vec![
-        EventKind::Start(Tag::Document {
-            line_ending: None,
-            frontmatter: None,
-        }),
-        EventKind::Start(Tag::Paragraph),
-    ];
-    events.extend(kinds);
-    events.extend([
-        EventKind::End(TagKind::Paragraph),
-        EventKind::End(TagKind::Document),
-    ]);
-    let mut builder = base_markdown::AstBuilder::new();
-    builder
-        .consume(
-            &mut events
-                .into_iter()
-                .map(|kind| Ok(Event { kind, span: 0..0 })),
-            usize::MAX,
-        )
-        .unwrap();
-    builder.finish("").unwrap()
-}
-
-/// A hard break holds its line ending, so a soft break right after a built one, which the parser gave before 0.6, is a second line ending, which normalizing joins into it, as it joins a soft break after a soft break (#492): each shape is then written as one break, and renders and reads as what it reads back as, a hard break with the soft break or without. A text that starts with a line ending after a hard break is no soft break, is encoded and stays.
-#[test]
-fn clause_3_3_a_soft_break_after_a_built_hard_break_joins_into_it() {
-    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
-    let shapes = [
-        (vec![EventKind::HardBreak, soft(), text("~")], "\\\n\\~\n"),
-        (vec![EventKind::HardBreak, text("~")], "\\\n\\~\n"),
-        // A second soft break joins into the first, as the parser gives none (#492).
-        (
-            vec![EventKind::HardBreak, soft(), soft(), text("~")],
-            "\\\n\\~\n",
-        ),
-        (
-            vec![
-                EventKind::Start(Tag::Delete),
-                EventKind::HardBreak,
-                EventKind::End(TagKind::Delete),
-                soft(),
-                text("~"),
-            ],
-            "\\\n\\~\n",
-        ),
-        (
-            vec![
-                EventKind::HardBreak,
-                EventKind::Start(Tag::Strong),
-                soft(),
-                EventKind::End(TagKind::Strong),
-                text("&*"),
-            ],
-            "\\\n&\\*\n",
-        ),
-        (
-            vec![
-                EventKind::HardBreak,
-                EventKind::Start(Tag::Emphasis),
-                soft(),
-                text("~"),
-                EventKind::End(TagKind::Emphasis),
-            ],
-            "\\\n*\\~*\n",
-        ),
-        (vec![EventKind::HardBreak, text("\n~")], "\\\n&#xA;\\~\n"),
-    ];
-    for (kinds, written) in shapes {
-        let soft_break = kinds
-            .iter()
-            .any(|kind| matches!(kind, EventKind::SoftBreak(_)));
-        let document = built_paragraph(kinds);
-        assert_eq!(
-            unchanged_by_normalize(&document),
-            !soft_break,
-            "{written:?}"
-        );
-        let normalized = support::normalized(document.clone());
-        assert!(unchanged_by_normalize(&normalized), "{:?}", written);
-        assert_eq!(to_markdown(&normalized).unwrap(), written);
-        let read = parse(written);
-        assert_eq!(round_trip::html(&normalized), round_trip::html(&read));
-        assert!(
-            matches!(
-                round_trip(document, &MarkdownOptions::default(), true),
-                Outcome::Pass
-            ),
-            "{:?}",
-            written
-        );
-    }
-    // A hard break renders its line ending, with the soft break joined into it or without one,
-    // and the text after it the line ending it holds; unnormalized, the soft break is a second.
-    let normalized = |kinds| support::normalized(built_paragraph(kinds));
-    for kinds in [
-        vec![EventKind::HardBreak, text("~")],
-        vec![EventKind::HardBreak, soft(), text("~")],
-    ] {
-        assert_eq!(round_trip::html(&normalized(kinds)), "<p><br />\n~</p>");
-    }
-    assert_eq!(
-        round_trip::html(&normalized(vec![EventKind::HardBreak, text("\n~")])),
-        "<p><br />\n\n~</p>"
-    );
-    assert_eq!(
-        round_trip::html(&built_paragraph(vec![
-            EventKind::HardBreak,
-            soft(),
-            text("~")
-        ])),
-        "<p><br />\n\n~</p>"
-    );
-    // Its text is one line ending too, as a parsed one's is.
-    let parsed = parse("a\\\nb\n");
-    assert_eq!(parsed.resolve().text_content(parsed.root()), "a\nb");
-    for kinds in [
-        vec![text("a"), EventKind::HardBreak, text("b")],
-        vec![text("a"), EventKind::HardBreak, soft(), text("b")],
-    ] {
-        let built = normalized(kinds);
-        assert_eq!(built.resolve().text_content(built.root()), "a\nb");
-    }
-}
-
 #[test]
 fn clause_3_3_a_dash_rule_round_trips() {
     let options = MarkdownOptions {
@@ -2200,99 +1881,6 @@ fn clause_3_3_unwrapped_literals_before_breaks_are_written_stably() {
             source
         );
         assert_round_trips_with(source, &options);
-    }
-}
-
-/// A soft break that ends an inline document, which normalizing keeps, is written `&#xA;`,
-/// which a `www.` or scheme literal before it would take, so such a literal is not written bare
-/// there, nor before text that ends a paragraph in a line ending, which an edit gives; an email,
-/// which ends before `&`, is (#347).
-#[test]
-fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
-    let read_back = |document: &Document<&str>, inline: bool| {
-        let output = to_markdown(document).unwrap();
-        let read = normalized(&output);
-        // A soft break that ends an inline document reads back as text that holds it (3.3).
-        let mut expected = canonical_merging_soft_breaks(document);
-        if inline {
-            expected.insert(1, "Paragraph".into());
-            expected.insert(expected.len() - 1, "End(Paragraph)".into());
-        }
-        assert_eq!(
-            canonical_merging_soft_breaks(&read),
-            expected,
-            "{:?}",
-            output
-        );
-        assert_eq!(to_markdown(&read).unwrap(), output);
-        output
-    };
-    for (source, written) in [
-        ("www.a.b c", "[www.a.b](https://www.a.b)&#xA;\n"),
-        ("https://a.b c", "<https://a.b>&#xA;\n"),
-        ("x@y.z c", "x@y.z&#xA;\n"),
-    ] {
-        // A soft break that ends an inline document, which normalizing removes, as from a
-        // paragraph (#347), but which the writer writes where it is given one. A session's commit
-        // would remove it, so the document is built from the events of the parsed link and the
-        // soft break, as moving the link into the root and appending the break left it.
-        let parsed = parse(source);
-        let paragraph = first(&parsed, parsed.root());
-        let link = first(&parsed, paragraph);
-        let document = built_inline(
-            &parsed,
-            link,
-            Some(EventKind::SoftBreak(Text::Literal("\n"))),
-        );
-        assert_eq!(read_back(&document, true), written);
-        // Text that ends a paragraph in a line ending.
-        let document = parse(source);
-        let paragraph = first(&document, document.root());
-        let text = document.children(paragraph).nth(1).unwrap();
-        let mut document = edit(document);
-        document
-            .set_kind(text, EventKind::Text(Text::Literal("\n")))
-            .unwrap();
-        let document = document.commit();
-        assert_eq!(read_back(&document, false), written);
-    }
-    // In a table cell and an ATX heading every line ending is written `&#xA;`, wherever it is.
-    for (source, written) in [
-        (
-            "| h |\n| - |\n| www.a.b c |\n",
-            "| h |\n| --- |\n| [www.a.b](https://www.a.b)&#xA;b |\n",
-        ),
-        (
-            "| h |\n| - |\n| https://a.b c |\n",
-            "| h |\n| --- |\n| <https://a.b>&#xA;b |\n",
-        ),
-        (
-            "| h |\n| - |\n| x@y.z c |\n",
-            "| h |\n| --- |\n| x@y.z&#xA;b |\n",
-        ),
-        ("### www.a.b c\n", "### [www.a.b](https://www.a.b)&#xA;b\n"),
-    ] {
-        let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-        let link = document
-            .descendants(document.root())
-            .find(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Start(Tag::Link(_))
-                )
-            })
-            .unwrap();
-        let text = document.node(link).unwrap().next_sibling().unwrap();
-        let mut document = edit(document);
-        document
-            .set_kind(text, EventKind::Text(Text::Literal("\nb")))
-            .unwrap();
-        let document = document.commit();
-        let output = to_markdown(&document).unwrap();
-        assert_eq!(output, written);
-        let read =
-            support::normalized(Document::parse(output.as_str(), &ParseOptions::gfm()).unwrap());
-        assert_eq!(canonical(&read), canonical(&document), "{:?}", output);
     }
 }
 
@@ -2521,103 +2109,6 @@ fn clause_3_3_an_inline_document_is_written_as_a_paragraphs_content() {
     assert_eq!(to_markdown(&read).unwrap(), output);
 }
 
-/// An inline document is written as a paragraph's content, and a paragraph ends in no hard break
-/// and holds no inline code without a value, which normalizing removes from an inline document as
-/// from a paragraph (#347), so the writer has no spelling for either in one it is given
-/// unnormalized: `a\` would read back as text, and so would the backticks of empty code. A soft
-/// break at either edge is written `&#xA;`, or a space when unwrapped, which reads back as text
-/// that holds it, and a hard break that starts it, which normalizing keeps, reads back as it is, as
-/// does one that a soft break follows, a second line ending, which no longer leaves the hard break
-/// at the end. The text before a soft break that ends it is written as it is before that break's
-/// line ending once read back: `-` before it was escaped as before a line ending written as it is,
-/// and a backslash before it, unwrapped, was not.
-#[test]
-fn clause_3_3_an_inline_document_refuses_what_no_paragraph_holds() {
-    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
-    let code = || EventKind::Code {
-        value: Text::Literal(""),
-        language: None,
-    };
-    // The root of an empty document given `kinds`, built from their events, as appending them
-    // left it, which a session's commit would normalize.
-    let inline = |kinds: Vec<EventKind<'static>>| {
-        let document = built_with(&ParseOptions::default(), kinds);
-        let ids: Vec<NodeId> = document.children(document.root()).collect();
-        (document, ids)
-    };
-    // The node that has no spelling, by its index.
-    for (kinds, unwritable) in [
-        (vec![text("a"), EventKind::HardBreak], 1),
-        (vec![EventKind::HardBreak], 0),
-        (vec![text("a"), code(), text("b")], 1),
-        (vec![code()], 0),
-    ] {
-        let (document, ids) = inline(kinds);
-        let error = to_markdown(&document).unwrap_err();
-        assert_eq!(error.rule_id, "unwritable-node");
-        assert!(
-            error.reason.contains(&format!("{:?}", ids[unwritable])),
-            "{}",
-            error.reason
-        );
-    }
-    let unwrap = MarkdownOptions {
-        line_wrapping: LineWrapping::Unwrap,
-        ..MarkdownOptions::default()
-    };
-    for (kinds, written, unwrapped) in [
-        (vec![soft(), text("a")], "&#xA;a\n", "&#x20;a\n"),
-        (vec![text("a"), soft()], "a&#xA;\n", "a&#x20;\n"),
-        (vec![soft()], "&#xA;\n", "&#x20;\n"),
-        (vec![text("-"), soft()], "-&#xA;\n", "\\-&#x20;\n"),
-        (vec![text("1."), soft()], "1.&#xA;\n", "1\\.&#x20;\n"),
-        (vec![text("a "), soft()], "a &#xA;\n", "a &#x20;\n"),
-        (vec![text("\\"), soft()], "\\\\&#xA;\n", "\\\\&#x20;\n"),
-        (vec![EventKind::HardBreak, text("a")], "\\\na\n", "\\\na\n"),
-        // A soft break after the hard break is a second line ending, which ends the document.
-        (
-            vec![text("a"), EventKind::HardBreak, soft()],
-            "a\\\n&#xA;\n",
-            "a\\\n&#x20;\n",
-        ),
-        (
-            vec![text("a"), EventKind::HardBreak, text("b")],
-            "a\\\nb\n",
-            "a\\\nb\n",
-        ),
-        (vec![], "", ""),
-    ] {
-        let (document, _) = inline(kinds);
-        for (options, written) in [
-            (MarkdownOptions::default(), written),
-            (unwrap.clone(), unwrapped),
-        ] {
-            let output = to_markdown_with_options(&document, &options).unwrap();
-            assert_eq!(output, written);
-            let read = normalized(&output);
-            // The root's phrasing reads back as a paragraph's, compared as 3.3 compares them, with
-            // a soft break at its edge as text that holds it.
-            let mut expected =
-                canonical_merging_soft_breaks(&if options.line_wrapping == LineWrapping::Unwrap {
-                    round_trip::unwrapped(&document)
-                } else {
-                    document.clone()
-                });
-            if expected.len() > 2 {
-                expected.insert(1, "Paragraph".into());
-                expected.insert(expected.len() - 1, "End(Paragraph)".into());
-            }
-            assert_eq!(
-                canonical_merging_soft_breaks(&read),
-                expected,
-                "{:?}",
-                output
-            );
-            assert_eq!(to_markdown_with_options(&read, &options).unwrap(), output);
-        }
-    }
-}
-
 /// An inline document's text is escaped as a paragraph's is, so a `*` in it neither joins the
 /// runs of its attention nor pairs with another (#337), and the output is stable (#223).
 /// Emphasis of `*` was written `***`, a thematic break, `a*` before emphasis `a**a*`, text, and
@@ -2800,183 +2291,6 @@ fn clause_3_3_a_link_image_or_cell_written_alone_escapes_its_content() {
             source,
             table
         );
-    }
-}
-
-/// A phrasing node written on its own with `to_markdown_node` is written as the inline document
-/// that holds only it is, without the line ending that `to_markdown` ends it with, so it is
-/// escaped as a paragraph's content and reads back on its own as that node in a paragraph:
-/// text `*a*` was written as it is, emphasis, and text `[b][c]` as `\[b][c]`, which writes
-/// `\[b]\[c]` once read back (#337). One node of each phrasing kind, normalized; a reference
-/// reads back as its node only with its definition, and a soft break, which no paragraph starts
-/// or ends with, as text that holds its line ending. A hard break, which no paragraph ends with,
-/// has no spelling on its own, nor has inline code without a value (#347).
-#[test]
-fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
-    fn kind_of(kind: &EventKind) -> &'static str {
-        match kind {
-            EventKind::Text(_) => "text",
-            EventKind::Start(Tag::Emphasis) => "emphasis",
-            EventKind::Start(Tag::Strong) => "strong",
-            EventKind::Start(Tag::Delete) => "delete",
-            EventKind::Start(Tag::Link(Target::Reference(_))) => "reference",
-            EventKind::Start(Tag::Link(_)) => "link",
-            EventKind::Start(Tag::Image(_)) => "image",
-            EventKind::Code { .. } => "code",
-            EventKind::Html { block: false, .. } => "html",
-            EventKind::FootnoteReference { .. } => "footnote",
-            EventKind::HardBreak => "hard",
-            EventKind::SoftBreak(_) => "soft",
-            _ => "",
-        }
-    }
-    // The source, the kind of the first node of that kind written, and what it is written as.
-    let cases = [
-        ("\\*a\\*\n", "text", "\\*a\\*"),
-        ("\\[b\\]\\[c\\]\n", "text", "\\[b]\\[c]"),
-        ("a *b*\n", "text", "a&#x20;"),
-        ("\\# a\n", "text", "\\# a"),
-        ("1\\. a\n", "text", "1\\. a"),
-        ("\\[a]\\: /u\n", "text", "\\[a]: /u"),
-        ("*a\\**\n", "emphasis", "*a\\**"),
-        ("**a\\***\n", "strong", "**a\\***"),
-        ("~~a\\*~~\n", "delete", "~~a\\*~~"),
-        ("[a\\**a*](/l)\n", "link", "[a\\**a*](/l)"),
-        ("![a\\**a*](/l)\n", "image", "![a\\**a*](/l)"),
-        ("`c`\n", "code", "`c`"),
-        ("[a]\n\n[a]: /u\n", "reference", "[a](/u)"),
-        ("a[^1]\n\n[^1]: n\n", "footnote", "[^1]"),
-        ("a\nb\n", "soft", "&#xA;"),
-    ];
-    // Inline HTML that a line holds alone starts an HTML block, of kind 7 for a tag, so it has no
-    // spelling written alone (#193).
-    let document = normalized("a <b> c\n");
-    let id = find(&document, |node| kind_of(node) == "html");
-    assert_eq!(
-        to_markdown_node(&document, id, &MarkdownOptions::default())
-            .unwrap_err()
-            .rule_id,
-        "unwritable-node"
-    );
-    for (source, kind, expected) in cases {
-        let document = normalized(source);
-        let id = find(&document, |node| kind_of(node) == kind);
-        let output = to_markdown_node(&document, id, &MarkdownOptions::default()).unwrap();
-        assert_eq!(output, expected, "{:?}", source);
-        // The inline document that holds only the node, but for a reference, which needs its
-        // definition, which the document would then not hold.
-        if !matches!(kind, "reference" | "footnote") {
-            let inline = if kind == "soft" {
-                // Normalizing removes a soft break that ends an inline document (#347), so the
-                // commit would empty it: it is built from the events of the soft break.
-                built_inline(&document, id, None)
-            } else {
-                let mut inline = edit(document.clone());
-                let root = inline.view().root();
-                inline.extract_children(root).unwrap();
-                inline.attach(root, id, None).unwrap();
-                commit_unchanged(inline)
-            };
-            let written = to_markdown(&inline).unwrap();
-            let written = if output.ends_with('\n') {
-                written.as_str()
-            } else {
-                written.strip_suffix('\n').unwrap()
-            };
-            assert_eq!(output, written, "{:?}", source);
-        }
-        // A soft break is an edge of a paragraph (#347).
-        if matches!(kind, "footnote" | "soft") {
-            continue;
-        }
-        let read = normalized(&output);
-        let paragraph = find(&read, is_paragraph);
-        let mut node = String::new();
-        document
-            .resolve()
-            .render_node(id, &CompileOptions::default(), &mut node)
-            .unwrap();
-        assert_eq!(
-            html(&read).trim_end(),
-            format!("<p>{}</p>", node),
-            "{:?}",
-            source
-        );
-        let again = first(&read, paragraph);
-        assert_eq!(
-            to_markdown_node(&read, again, &MarkdownOptions::default()).unwrap(),
-            output,
-            "{:?}",
-            source
-        );
-    }
-    let document = normalized("a\\\nb\n");
-    let hard = find(&document, |node| kind_of(node) == "hard");
-    let error = to_markdown_node(&document, hard, &MarkdownOptions::default()).unwrap_err();
-    assert_eq!(error.rule_id, "unwritable-node");
-}
-
-/// Attention that writes no character, as with no children, would be written as nothing, which
-/// reads back as no attention. Normalizing removes it from the document's child lists, but leaves
-/// a detached tree as it is, so written on its own it has no spelling (#351). A session's view
-/// writes no Markdown, and its commit frees what it left detached, so the attention is written
-/// alone where it is attached, in a tree built from events, which normalizing has not emptied it
-/// out of.
-#[test]
-fn clause_3_3_empty_attention_written_alone_has_no_spelling() {
-    for (source, tag) in [
-        ("a *b* c\n", Tag::Emphasis),
-        ("a **b** c\n", Tag::Strong),
-        ("a ~~b~~ c\n", Tag::Delete),
-    ] {
-        let document = parse(source);
-        let attention = find(&document, |kind| *kind == EventKind::Start(tag.clone()));
-        assert_eq!(
-            to_markdown_node(&document, attention, &MarkdownOptions::default()).unwrap(),
-            source[2..source.len() - 3]
-        );
-        let child = first(&document, attention);
-        // The paragraph, its attention holding `children`.
-        let built = |children: Vec<EventKind<'static>>| {
-            let mut body = vec![paragraph(), text("a "), EventKind::Start(tag.clone())];
-            body.extend(children);
-            body.extend([
-                EventKind::End(tag.kind()),
-                text(" c"),
-                EventKind::End(TagKind::Paragraph),
-            ]);
-            let document = built_with(&ParseOptions::default(), body);
-            let attention = find(&document, |kind| *kind == EventKind::Start(tag.clone()));
-            (document, attention)
-        };
-        // Text written as nothing is no character either.
-        let (empty, built_attention) = built(vec![text("")]);
-        let error =
-            to_markdown_node(&empty, built_attention, &MarkdownOptions::default()).unwrap_err();
-        assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
-        let mut document = edit(document);
-        document.detach(attention).unwrap();
-        document.set_kind(child, text("")).unwrap();
-        document.normalize();
-        assert_eq!(
-            document.view().children(attention).count(),
-            1,
-            "{:?}",
-            source
-        );
-        // Nor is no child at all.
-        document.detach(child).unwrap();
-        let (bare, built_attention) = built(vec![]);
-        let error =
-            to_markdown_node(&bare, built_attention, &MarkdownOptions::default()).unwrap_err();
-        assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
-        assert!(
-            error.reason.contains(&format!("{:?}", built_attention)),
-            "{}",
-            error.reason
-        );
-        // The document it was detached from is written as before.
-        assert_eq!(to_markdown(&document.commit()).unwrap(), "a  c\n");
     }
 }
 
@@ -3754,33 +3068,6 @@ fn clause_5_1_output_is_lf_terminated_and_deterministic() {
         );
         assert_eq!(to_markdown(document).unwrap(), output);
     });
-}
-
-#[test]
-fn clause_5_2_unnormalized_trees_are_written_as_they_are() {
-    let document = parse("- a\n- b\n");
-    let source = parse("Para\n");
-    let item = find(&document, is_item);
-    let paragraph_id = first(&document, item);
-    let mut document = edit(document);
-    document
-        .insert_from(
-            item,
-            Some(paragraph_id),
-            &source,
-            source.children(source.root()),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    assert_eq!(all(&document.view(), is_paragraph).len(), 3, "two stay two");
-    // A session's view writes no Markdown, and its commit normalizes, so the unnormalized tree is
-    // rebuilt from the view by `as_built`.
-    let unnormalized = as_built(document.view());
-    assert_eq!(all(&unnormalized, is_paragraph).len(), 3, "two stay two");
-    assert_eq!(to_markdown(&unnormalized).unwrap(), "- a\n\n  Para\n- b\n");
-    let document = document.commit();
-    assert_eq!(all(&document, is_paragraph).len(), 3, "two stay two");
-    assert_eq!(to_markdown(&document).unwrap(), "- a\n\n  Para\n\n- b\n");
 }
 
 #[test]
@@ -4814,7 +4101,15 @@ fn gap_issue_231() {
         .consume(&mut events.into_iter().map(Ok), usize::MAX)
         .unwrap();
     assert_eq!(
-        html(&builder.finish(document.view().source()).unwrap()),
+        html(
+            &builder
+                .finish(
+                    document.view().source(),
+                    base_markdown::MarkdownOptions::default()
+                )
+                .map(base_markdown::Editor::commit)
+                .unwrap()
+        ),
         "a"
     );
     // A document serializes only outside a session, so the JSON is of the commit, which leaves
@@ -4900,110 +4195,4 @@ fn gap_issue_231() {
         EventKind::Separator { .. }
     ));
     assert_eq!(html(&document), "<pre><code>c\n</code></pre>");
-}
-
-/// A table cell holds no inline HTML with a line ending, which would read back as more rows
-/// (#257), or a `|` after an odd number of backslashes: the parser splits a row at each `|` that
-/// an even number of backslashes precedes before it reads inline content, so HTML is written in a
-/// cell with a backslash before each `|`, which the parser takes out of HTML there, as cmark-gfm
-/// takes it out of the cell (#477), and no spelling reads back as a `|` after an odd number.
-/// The rule looks at ancestors, so it is one of spellability: every path adds such HTML there,
-/// and the writer refuses it (1.2), and any other `|` stays.
-#[test]
-fn a_table_cell_holds_no_inline_html_that_would_end_it() {
-    let html = |value: &'static str| EventKind::Html {
-        value: Text::Literal(value),
-        block: false,
-    };
-    let options = ParseOptions::gfm();
-    let source = "| h |\n| - |\n| a <b> c |\n";
-    let document = Document::parse(source.to_owned(), &options).unwrap();
-    let cells: Vec<NodeId> = document
-        .descendants(document.root())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::TableCell)
-            )
-        })
-        .collect();
-    let cell = cells[1];
-    let existing = document
-        .children(cell)
-        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
-        .unwrap();
-    for value in ["<a b=\"\\|\">", "<a\nb>", "<a b=\"\\\\\\|\">"] {
-        let mut edited = edit(document.clone());
-        edited.append_child(cell, html(value)).unwrap();
-        round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
-        let mut edited = edit(document.clone());
-        edited.set_kind(existing, html(value)).unwrap();
-        round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
-        // Outside a cell it is valid.
-        let paragraph = Document::parse("p\n".to_owned(), &options).unwrap();
-        let p = paragraph.children(paragraph.root()).next().unwrap();
-        let mut paragraph = edit(paragraph);
-        paragraph.append_child(p, html(value)).unwrap();
-    }
-    // Any other `|` stays, and reads back as the HTML it is in.
-    for (value, expected) in [
-        ("<a b=\"|\">", "| h |\n| --- |\n| a <a b=\"\\|\"> c |\n"),
-        (
-            "<a b=\"\\\\|\">",
-            "| h |\n| --- |\n| a <a b=\"\\\\\\|\"> c |\n",
-        ),
-    ] {
-        let mut edited = edit(document.clone());
-        edited.set_kind(existing, html(value)).unwrap();
-        let written = support::fixture::to_markdown(&commit_unchanged(edited)).unwrap();
-        assert_eq!(written, expected);
-        let read = Document::parse(written.clone(), &options).unwrap();
-        assert!(
-            read.descendants(read.root()).any(|id| matches!(
-                &read.node(id).unwrap().kind,
-                EventKind::Html { value: read_value, block: false }
-                    if read_value.resolve(read.source()).ok() == Some(value)
-            )),
-            "{:?}",
-            written
-        );
-    }
-    // A stream with such HTML in a cell is built, whether its value is a literal or a range of
-    // the source, and rendered, and the writer refuses it.
-    let built_source = "| h |\n| - |\n| <a b=\"\\|\"> |\n";
-    let parsed = Document::parse(source.to_owned(), &options).unwrap();
-    let mut events: Vec<Event<'_>> = parsed.events().map(Result::unwrap).collect();
-    for event in &mut events {
-        if matches!(event.kind, EventKind::Html { .. }) {
-            event.kind = html("<a b=\"\\|\">");
-        }
-    }
-    let mut builder = base_markdown::AstBuilder::with_options(options.clone());
-    let built = builder
-        .consume(&mut events.clone().into_iter().map(Ok), usize::MAX)
-        .and_then(|_| builder.finish(source.to_owned()));
-    round_trip::assert_refused_and_rendered(&built.unwrap());
-    let mut ranged = events.clone();
-    for event in &mut ranged {
-        if matches!(event.kind, EventKind::Html { .. }) {
-            event.kind = EventKind::Html {
-                value: Text::Source(14..24),
-                block: false,
-            };
-        }
-    }
-    assert_eq!(&built_source[14..24], "<a b=\"\\|\">");
-    let mut builder = base_markdown::AstBuilder::with_options(options.clone());
-    let built = builder
-        .consume(&mut ranged.into_iter().map(Ok), usize::MAX)
-        .and_then(|_| builder.finish(built_source.to_owned()));
-    round_trip::assert_refused_and_rendered(&built.unwrap());
-    let mut output = String::new();
-    base_markdown::render_events(
-        source,
-        events.into_iter().map(Ok),
-        &base_markdown::CompileOptions::gfm(),
-        &mut output,
-    )
-    .unwrap();
 }
