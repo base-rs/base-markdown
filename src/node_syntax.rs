@@ -268,7 +268,7 @@ pub(crate) fn valid_footnote_definition_label(label: &str) -> bool {
         && valid_label(label, true)
 }
 
-/// The label that [`crate::Document::normalize`] gives a reference, a definition, `definition`, or
+/// The label that [`crate::Editor::normalize`] gives a reference, a definition, `definition`, or
 /// a footnote call whose label is `label`, which reads back as [`valid_label`] checks, if it
 /// changes. Where it is written on one line, `one_line`, as in an ATX heading or a table cell,
 /// each run of spaces, tabs and line endings in a label that holds a line ending becomes one

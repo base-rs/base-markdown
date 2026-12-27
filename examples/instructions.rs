@@ -20,7 +20,7 @@
 //! stage's function must be neither generic nor recursive, and hold no closure named after it, so
 //! that the pattern names it once and nothing inside it.
 
-use base_markdown::{Document, EventParser, Options};
+use base_markdown::{Document, EventParser, MarkdownOptions, Options};
 use std::hint::black_box;
 
 #[inline(never)]
@@ -40,9 +40,13 @@ fn stage_html(source: &str, options: &Options) -> String {
     base_markdown::to_html_with_options(source, options)
 }
 
+/// A session that normalizes the document and commits it, counting the commit too
+/// (`design/spelling.md`, *Scope*).
 #[inline(never)]
-fn stage_normalize(document: &mut Document<&str>) {
-    document.normalize();
+fn stage_normalize(document: Document<&str>) -> Document<&str> {
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.normalize();
+    editor.commit()
 }
 
 /// The canonical write, of a normalized document (`design/layers.md`).
@@ -74,13 +78,11 @@ fn main() {
         "parse" => drop(black_box(stage_parse(source, &options))),
         "html" => drop(black_box(stage_html(source, &options))),
         "normalize" => {
-            let mut document = stage_parse(source, &options);
-            stage_normalize(&mut document);
-            black_box(document);
+            let document = stage_parse(source, &options);
+            black_box(stage_normalize(document));
         }
         "markdown" => {
-            let mut document = stage_parse(source, &options);
-            stage_normalize(&mut document);
+            let document = stage_normalize(stage_parse(source, &options));
             drop(black_box(stage_markdown(&document)));
         }
         other => panic!("unknown stage {}", other),

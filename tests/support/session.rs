@@ -134,8 +134,11 @@ pub fn normalize_and_compare<S: AsRef<str>>(mut editor: Editor<S>) -> (Document<
     (commit_unchanged(editor), unchanged)
 }
 
-/// Commit `editor`'s session, checking that the commit leaves the root's tree as the session's
-/// view showed it: no node, link, kind, span or syntax of it changes. Only the root's tree is
+/// Commit `editor`'s session so that the commit normalizes the tree, checking that it leaves the
+/// root's tree as the session's view showed it: no node, link, kind, span or syntax of it
+/// changes. A commit right after `Editor::normalize` does not normalize again, so a no-op edit
+/// first makes it normalize (`commit_normalizing_once`), and after `normalize` this checks that
+/// normalizing a normalized tree changes nothing (contract 3.2). Only the root's tree is
 /// compared, not the arena: the commit still frees what the session left detached, and the
 /// arena keeps the freed slots.
 ///
@@ -143,7 +146,7 @@ pub fn normalize_and_compare<S: AsRef<str>>(mut editor: Editor<S>) -> (Document<
 /// Where the commit's normalize changes the tree.
 pub fn commit_unchanged<S: AsRef<str>>(editor: Editor<S>) -> Document<S> {
     let before = tree_state(&editor.view());
-    let document = editor.commit();
+    let document = commit_normalizing_once(editor);
     assert_eq!(
         tree_state(&document),
         before,
@@ -152,9 +155,9 @@ pub fn commit_unchanged<S: AsRef<str>>(editor: Editor<S>) -> Document<S> {
     document
 }
 
-/// Normalize `editor`'s tree, then commit the session, checking that the commit's own
-/// normalize, the second, changes nothing, as normalizing a normalized tree must not (contract
-/// 3.2). So the document comes back normalized once, and every call checks idempotence.
+/// Normalize `editor`'s tree, then commit the session, checking that the commit's normalize, the
+/// second, which `commit_unchanged` asks for, changes nothing, as normalizing a normalized tree
+/// must not (contract 3.2). So every call checks idempotence.
 ///
 /// # Panics
 /// Where normalizing the normalized tree changes it.
@@ -164,10 +167,11 @@ pub fn normalize_and_commit<S: AsRef<str>>(mut editor: Editor<S>) -> Document<S>
 }
 
 /// Commit `editor`'s session so that the commit normalizes the tree exactly once, unchecked,
-/// whatever the session's edits were: a session in which an edit succeeded is normalized by its
-/// commit, so one more edit sets the root's kind to the kind it has, which changes nothing and
-/// costs nothing. For a timed part that must time one normalize and nothing else, and for a check
-/// that reports a normalize that is not idempotent as its own failure rather than a panic.
+/// whatever the session's edits were: the commit of a session in which an edit succeeded since
+/// its last `Editor::normalize`, if any, normalizes the tree, so one more edit sets the root's
+/// kind to the kind it has, which changes nothing and costs no more than checking that kind. For
+/// a timed part that must time one normalize and nothing else, and for a check that reports a
+/// normalize that is not idempotent as its own failure rather than a panic.
 pub fn commit_normalizing_once<S: AsRef<str>>(mut editor: Editor<S>) -> Document<S> {
     let root = editor.view().root();
     let kind = editor.view().node(root).unwrap().kind.clone();

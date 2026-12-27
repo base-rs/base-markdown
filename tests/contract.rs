@@ -342,6 +342,30 @@ fn clause_1_1_detached_trees_render_write_and_attach_again() {
     );
 }
 
+/// A document outside a session is exactly its tree, so a stored one whose arena holds a detached
+/// tree, a live node that the root does not reach, is refused, as no commit gives one.
+#[cfg(feature = "serde")]
+#[test]
+fn clause_1_1_a_stored_document_holds_no_detached_tree() {
+    let document = Document::parse(String::from("a\n\nb\n"), &ParseOptions::gfm()).unwrap();
+    let root = document.root();
+    let first = document.children(root).next().unwrap();
+    let next = document.node(first).unwrap().next_sibling();
+    // An ID is stored as its slot's index plus one.
+    let slot = |id: NodeId| serde_json::to_value(id).unwrap().as_u64().unwrap() as usize - 1;
+    let mut wire = serde_json::to_value(&document).unwrap();
+    serde_json::from_value::<Document>(wire.clone()).unwrap();
+    // The root's first child unlinked, as a detach would leave it.
+    wire["nodes"][slot(root)]["first_child"] = serde_json::to_value(next).unwrap();
+    wire["nodes"][slot(first)]["parent"] = serde_json::Value::Null;
+    wire["nodes"][slot(first)]["next_sibling"] = serde_json::Value::Null;
+    let error = serde_json::from_value::<Document>(wire).unwrap_err();
+    assert_eq!(
+        error.to_string(),
+        "a live node that the root does not reach: a stored document holds no detached tree"
+    );
+}
+
 #[test]
 fn clause_1_1_detached_trees_bind_their_own_definitions() {
     let document = parse("> [a]\n>\n> [a]: /inner\n\n[a]: /outer\n");

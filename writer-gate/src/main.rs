@@ -14,13 +14,13 @@
 //! writer-gate detail CHUNK INDEX...   # each write of those inputs, as JSON lines
 //! ```
 //!
-//! An input is parsed under each of the six presets ([`presets`]) into four trees: as parsed,
-//! normalized, given one to eight seeded random edits through the public API ([`edit`]), and
-//! edited then normalized. Each tree is written whole under each option set ([`option_sets`]),
-//! which makes a cell, `PRESET/TREE/OPTIONS`. For each cell `run` writes `WRITE:CLASS:HTML`: the
-//! FNV-1a hash of the write, or `refused-RULE`, or `panic`; how it reads back ([`check`]); and the
-//! hash of the HTML it reads back as, normalized, or `-`. An input whose parse panics is the one
-//! word `panicked`.
+//! An input is parsed under each of the six presets ([`presets`]) into three trees: as parsed,
+//! normalized, and given one to eight seeded random edits in an editing session through the public
+//! API ([`edit`]), whose commit normalizes it. Each tree is written whole under each option set
+//! ([`option_sets`]), which makes a cell, `PRESET/TREE/OPTIONS`. For each cell `run` writes
+//! `WRITE:CLASS:HTML`: the FNV-1a hash of the write, or `refused-RULE`, or `panic`; how it reads
+//! back ([`check`]); and the hash of the HTML it reads back as, normalized, or `-`. An input whose
+//! parse panics is the one word `panicked`.
 
 #[path = "../../tests/support/mod.rs"]
 #[allow(unused_imports)]
@@ -28,8 +28,8 @@ mod support;
 
 use base_markdown::stream::{EventKind, Reference, Tag, Target, Text};
 use base_markdown::{
-    AlignKind, Document, IndentOptions, LineWrapping, MarkdownOptions, NodeId, ParseOptions,
-    ReferenceKind,
+    AlignKind, Document, Editor, IndentOptions, LineWrapping, MarkdownOptions, NodeId,
+    ParseOptions, ReferenceKind,
 };
 use std::collections::{BTreeSet, HashSet};
 use std::io::Write;
@@ -90,8 +90,10 @@ fn presets() -> Vec<(String, ParseOptions)> {
     all
 }
 
-/// The trees made of each parse, in the order of [`labels`].
-const TREES: [&str; 4] = ["parsed", "normalized", "edited", "edited-normalized"];
+/// The trees made of each parse, in the order of [`labels`]. A session's commit normalizes the
+/// tree its edits leave, so the edited tree before normalizing, which an earlier driver wrote, is
+/// not written: a caller gets one only by building the view's events again, or loading one.
+const TREES: [&str; 3] = ["parsed", "normalized", "edited-normalized"];
 
 /// The writer's option sets: the default, and `unwrap`, which the earlier gates ran, and two
 /// that set every other option away from its default between them.
@@ -186,14 +188,14 @@ fn check(document: &Document<String>, options: &MarkdownOptions) -> Cell {
         Ok(Ok(text)) => text,
     };
     let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut expected = document.clone();
-        expected.normalize();
+        let mut expected = support::session::normalized_once(document.clone());
         if options.line_wrapping == LineWrapping::Unwrap {
             expected = support::round_trip::unwrapped(&expected);
         }
-        let mut read = Document::parse(written.clone(), document.parse_options())
-            .expect("a parse of a string never fails");
-        read.normalize();
+        let read = support::session::normalized_once(
+            Document::parse(written.clone(), document.parse_options())
+                .expect("a parse of a string never fails"),
+        );
         let html = support::round_trip::html(&read);
         let class = if !support::unchanged_by_normalize(&read) {
             "norm"
@@ -227,17 +229,15 @@ fn cells(source: &str, index: usize) -> Vec<Cell> {
     for (preset, (_, parse)) in presets().iter().enumerate() {
         let parsed =
             Document::parse(source.to_owned(), parse).expect("a parse of a string never fails");
-        let mut normalized = parsed.clone();
-        normalized.normalize();
-        let mut edited = parsed.clone();
+        let normalized = support::session::normalized_once(parsed.clone());
+        let mut editor = support::session::edit(parsed.clone());
         let mut random = Random::new(index as u64 * 8 + preset as u64 + 1);
         let (mut loose, mut built) = (Vec::new(), BTreeSet::new());
         for _ in 0..1 + random.below(8) {
-            edit(&mut edited, &mut random, &mut loose, &mut built);
+            edit(&mut editor, &mut random, &mut loose, &mut built);
         }
-        let mut edited_normalized = edited.clone();
-        edited_normalized.normalize();
-        for document in [&parsed, &normalized, &edited, &edited_normalized] {
+        let edited = support::session::commit_normalizing_once(editor);
+        for document in [&parsed, &normalized, &edited] {
             for (_, options) in option_sets() {
                 all.push(check(document, &options));
             }
@@ -634,8 +634,8 @@ fn string_literals(text: &str) -> Vec<String> {
     literals
 }
 
-// The edits, which `edited` trees are given, through the public API only, so that the driver
-// builds against an earlier revision too.
+// The edits, which `edited-normalized` trees are given in a session, through the public API
+// only, so that the driver builds against an earlier revision that has the `Editor`'s edits too.
 
 /// A xorshift generator, as `tests/support/corpus.rs` has, seeded apart from it.
 struct Random(u64);
@@ -689,8 +689,9 @@ fn text(value: &str) -> Text<'static> {
 
 /// Attach `id`, now the last child of `parent`, before a random child of `parent`, or leave it
 /// last.
-fn place(document: &mut Document<String>, random: &mut Random, parent: NodeId, id: NodeId) {
+fn place(document: &mut Editor<String>, random: &mut Random, parent: NodeId, id: NodeId) {
     let children: Vec<NodeId> = document
+        .view()
         .children(parent)
         .filter(|&child| child != id)
         .collect();
@@ -703,20 +704,22 @@ fn place(document: &mut Document<String>, random: &mut Random, parent: NodeId, i
 /// table, a reference, a footnote call, inline content, a paragraph or a list, or set a text.
 /// Each edit may refuse, which leaves the tree as it was.
 fn edit(
-    document: &mut Document<String>,
+    document: &mut Editor<String>,
     random: &mut Random,
     loose: &mut Vec<NodeId>,
     built: &mut BTreeSet<NodeId>,
 ) {
-    let ids: Vec<NodeId> = document.descendants(document.root()).collect();
-    let kind = |document: &Document<String>, id: NodeId| {
+    let view = document.view();
+    let ids: Vec<NodeId> = view.descendants(view.root()).collect();
+    let kind = |document: &Editor<String>, id: NodeId| {
         document
+            .view()
             .node(id)
             .expect("an ID of the document")
             .kind
             .clone()
     };
-    let of = |document: &Document<String>, test: fn(&EventKind<'_>) -> bool| -> Vec<NodeId> {
+    let of = |document: &Editor<String>, test: fn(&EventKind<'_>) -> bool| -> Vec<NodeId> {
         ids.iter()
             .copied()
             .filter(|&id| test(&kind(document, id)))

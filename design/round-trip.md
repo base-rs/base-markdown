@@ -26,7 +26,7 @@ The maintainers decided in December 2026 that an edit may change a list's spacin
 
 ## Scope
 
-`to_markdown`, `to_markdown_with_options`, `to_markdown_node` and `normalize_markdown`, with `Document::normalize` before them and the parser after them, for every node type and every `MarkdownOptions`. This includes the attention planner (`src/markdown/attention.rs`) and the check that the runs it writes read back as it planned them (`State::check_runs`), which runs when the tests and fuzz sweeps ask it through `runs_as_planned`, for normalized trees (#512). HTML rendering, which has no round trip, is `design/html-rendering.md`.
+`to_markdown`, `to_markdown_with_options`, `to_markdown_node` and `normalize_markdown`, with `Editor::normalize` before them and the parser after them, for every node type and every `MarkdownOptions`. This includes the attention planner (`src/markdown/attention.rs`) and the check that the runs it writes read back as it planned them (`State::check_runs`), which runs when the tests and fuzz sweeps ask it through `runs_as_planned`, for normalized trees (#512). HTML rendering, which has no round trip, is `design/html-rendering.md`.
 
 ## Validation
 
