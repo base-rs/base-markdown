@@ -50,10 +50,16 @@ fn serializes_a_markdown_document() -> Result<(), base_markdown::message::Messag
 
 #[test]
 fn serializes_extracted_fragments() -> Result<(), base_markdown::message::Message> {
-    let mut node = parse("**hello**", &ParseOptions::default())?;
-    let fragment = node
-        .extract_children(node.root())
-        .expect("root has children");
+    let node = parse("**hello**", &ParseOptions::default())?;
+    let root = node.root();
+    let mut node = node.edit(MarkdownOptions::default());
+    let fragment = node.extract_children(root).expect("root has children");
+    // Extracted, the fragment is out of the tree, and a session's view writes no Markdown, while
+    // its commit frees a detached node, so the fragment is written attached again, once committed.
+    assert_eq!(node.view().children(root).count(), 0);
+    assert_eq!(node.view().node(fragment[0]).unwrap().parent(), None);
+    node.attach(root, fragment[0], None).unwrap();
+    let node = node.commit();
 
     assert_eq!(
         support::fixture::to_markdown_node(&node, fragment[0], &Default::default()).unwrap(),

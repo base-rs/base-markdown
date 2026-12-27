@@ -391,8 +391,8 @@ fn deeply_nested_parsed_documents_are_an_error() {
             .map(|level| format!("z{} ", marker(level))),
     );
     // Emphasis in emphasis is unwrapped, so emphasis 16,000 deep is written as one.
-    let mut document = Document::parse(attention.as_str(), &ParseOptions::default()).unwrap();
-    document.normalize();
+    let document =
+        support::normalized(Document::parse(attention.as_str(), &ParseOptions::default()).unwrap());
     assert!(to_markdown(&document).unwrap().starts_with("*a a a "));
     // Images in images, which stay, 8,000 deep.
     let images = format!("{}{}\n", "![a ".repeat(8_000), "](u)".repeat(8_000));
@@ -409,8 +409,9 @@ fn deeply_nested_parsed_documents_are_an_error() {
     for source in &sources {
         // Parsing, normalizing and dropping the document do not recurse, and serializing stops at
         // the limit, so all of it fits in a test thread's stack.
-        let mut document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document = support::normalized(
+            Document::parse(source.as_str(), &ParseOptions::default()).unwrap(),
+        );
         assert!(unchanged_by_normalize(&document));
         assert_too_deep(to_markdown(&document), &source[..10]);
         assert_too_deep(normalize_markdown(source), &source[..10]);

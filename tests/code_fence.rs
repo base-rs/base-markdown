@@ -3,7 +3,7 @@
 
 mod support;
 use base_markdown::stream::EventKind;
-use base_markdown::{CodeFence, Document, NodeId, NodeSyntax, ParseOptions};
+use base_markdown::{CodeFence, Document, MarkdownOptions, NodeId, NodeSyntax, ParseOptions, View};
 use pretty_assertions::assert_eq;
 
 fn code(source: &str, options: &ParseOptions) -> EventKind<'static> {
@@ -25,6 +25,13 @@ fn fence(kind: &EventKind<'_>) -> Option<CodeFence> {
 }
 fn document_fence<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Option<CodeFence> {
     fence(&document.node(id).unwrap().kind).or_else(|| match document.syntax(id) {
+        Some(NodeSyntax::Frontmatter { fence, .. }) => Some(fence),
+        _ => None,
+    })
+}
+// `document_fence` of a session's tree.
+fn view_fence<S: AsRef<str>>(view: View<'_, S>, id: NodeId) -> Option<CodeFence> {
+    fence(&view.node(id).unwrap().kind).or_else(|| match view.syntax(id) {
         Some(NodeSyntax::Frontmatter { fence, .. }) => Some(fence),
         _ => None,
     })
@@ -140,16 +147,18 @@ fn frontmatter_exposes_its_existing_opening_fence() {
 #[test]
 fn detached_and_edited_nodes_keep_fence_metadata() {
     let source = "  ~~~~ruby\n  puts 'wow'\n  ~~~~";
-    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-    let children = document.extract_children(document.root()).unwrap();
+    let document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let root = document.root();
+    let mut document = document.edit(MarkdownOptions::default());
+    let children = document.extract_children(root).unwrap();
     let node = children[0];
     let expected = Some(CodeFence {
         character: '~',
         length: 4,
         indent: 2,
     });
-    assert_eq!(document_fence(&document, node), expected);
-    let EventKind::CodeBlock { fence, .. } = document.node(node).unwrap().kind else {
+    assert_eq!(view_fence(document.view(), node), expected);
+    let EventKind::CodeBlock { fence, .. } = document.view().node(node).unwrap().kind else {
         panic!("code block");
     };
     document
@@ -164,6 +173,11 @@ fn detached_and_edited_nodes_keep_fence_metadata() {
         )
         .unwrap();
     document.set_syntax(node, None).unwrap();
+    assert_eq!(view_fence(document.view(), node), expected);
+    // A session's view writes no Markdown, and its commit frees a detached node, so the node is
+    // written attached again, once committed.
+    document.attach(root, node, None).unwrap();
+    let document = document.commit();
     assert_eq!(document_fence(&document, node), expected);
     assert_eq!(
         support::fixture::to_markdown_node(&document, node, &Default::default()).unwrap(),

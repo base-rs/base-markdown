@@ -439,8 +439,8 @@ fn a_heading_that_starts_with_block_html_is_written_atx_where_it_can_be() {
         // first line would start an HTML block.
         ("<x>&#xA;\na\n===\n", "<x>&#xA;\na\n=\n"),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document =
+            support::normalized(Document::parse(source, &ParseOptions::default()).unwrap());
         assert_eq!(
             support::fixture::to_markdown(&document).unwrap(),
             written,

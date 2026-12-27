@@ -268,9 +268,10 @@ fn a_commit_frees_what_its_session_left_detached() {
         assert!(document.node(id).is_none(), "{:?} is not freed", id);
     }
     assert_eq!(to_markdown(&document).unwrap(), "a b\n");
-    // Before a session, an edit of the document detaches a subtree, which the commit keeps.
-    let kept = document.children(document.root()).next().unwrap();
-    document.detach(kept).unwrap();
+    // A subtree detached before the session, which the commit keeps. Only a document loaded with
+    // one comes to a session so, as every edit is a session's, whose commit frees what it detached.
+    #[cfg(feature = "serde")]
+    let (mut document, kept) = with_first_child_detached(&document);
     let slots = format!("{:?}", document.slots().collect::<Vec<_>>());
     let mut editor = document.edit(MarkdownOptions::default());
     assert!(editor.set_text(text, "e").is_err());
@@ -286,7 +287,30 @@ fn a_commit_frees_what_its_session_left_detached() {
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
     document = editor.commit();
+    #[cfg(feature = "serde")]
     assert!(document.node(kept).is_some());
+    #[cfg(not(feature = "serde"))]
+    let _ = document;
+}
+
+// `document` written and loaded again with the first child of its root detached, which no
+// document holds once a session commits, as the commit frees what the session left detached, and
+// that child.
+#[cfg(feature = "serde")]
+fn with_first_child_detached(document: &Document) -> (Document, NodeId) {
+    let root = document.root();
+    let kept = document.children(root).next().unwrap();
+    let next = document.node(kept).unwrap().next_sibling();
+    // An ID is stored as its slot's index plus one.
+    let slot = |id: NodeId| serde_json::to_value(id).unwrap().as_u64().unwrap() as usize - 1;
+    let mut wire = serde_json::to_value(document).unwrap();
+    wire["nodes"][slot(root)]["first_child"] = serde_json::to_value(next).unwrap();
+    wire["nodes"][slot(kept)]["parent"] = serde_json::Value::Null;
+    wire["nodes"][slot(kept)]["next_sibling"] = serde_json::Value::Null;
+    let loaded: Document = serde_json::from_value(wire).unwrap();
+    assert!(loaded.node(kept).unwrap().parent().is_none());
+    assert!(loaded.children(root).all(|id| id != kept));
+    (loaded, kept)
 }
 
 /// The session's view and resolution read what the document and its resolution read, each read

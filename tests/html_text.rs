@@ -556,7 +556,7 @@ fn namespaced_inline_tag_names() {
         );
     }
     // A document's inline HTML and a renderer's take the names the inline parser reads.
-    let mut document = Document::parse("a <b>\n", &default.parse).unwrap();
+    let document = Document::parse("a <b>\n", &default.parse).unwrap();
     let html = document
         .descendants(document.root())
         .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
@@ -585,6 +585,7 @@ fn namespaced_inline_tag_names() {
             &mut String::new(),
         )
     };
+    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     for value in ["<svg:circle/>", "</m:math>", "<a-b:c-d1>"] {
         document.set_kind(html, inline(value)).unwrap();
         render(value).unwrap();

@@ -16,10 +16,9 @@ use support::linear::{assert_linear, timed};
 /// same tree, renders the same HTML and is written again the same.
 fn round_trip(source: &str) -> String {
     let options = Options::gfm();
-    let mut document = Document::parse(source, &options.parse).unwrap();
-    document.normalize();
+    let document = support::normalized(Document::parse(source, &options.parse).unwrap());
     let markdown = to_markdown(&document).unwrap();
-    let mut reparsed = Document::parse(markdown.as_str(), &options.parse).unwrap();
+    let reparsed = Document::parse(markdown.as_str(), &options.parse).unwrap();
     assert_eq!(canonical(&reparsed), canonical(&document), "{source:?}");
     let html = |value: &str| to_html_with_options(value, &options);
     assert_eq!(
@@ -27,7 +26,7 @@ fn round_trip(source: &str) -> String {
         html(source).trim_end(),
         "{source:?}"
     );
-    reparsed.normalize();
+    let reparsed = support::normalized(reparsed);
     assert_eq!(to_markdown(&reparsed).unwrap(), markdown, "{source:?}");
     markdown
 }
@@ -196,8 +195,8 @@ fn images_nested_in_images_read_back_up_to_the_limit() {
 fn image_text_is_linear() {
     let options = ParseOptions::gfm();
     let check = |source: &str| {
-        let mut document = Document::parse(source, &options).unwrap();
-        document.normalize();
+        let document =
+            support::session::normalized_once(Document::parse(source, &options).unwrap());
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(markdown, format!("{source}\n"));
     };
@@ -224,7 +223,8 @@ fn image_text_is_linear() {
 /// renders as its written form does (#528).
 #[test]
 fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
-    use base_markdown::stream::{EventKind, Tag, Text};
+    use base_markdown::stream::{Event, EventKind, Tag, TagKind, Target, Text};
+    use base_markdown::{AstBuilder, LineEnding};
     let options = Options::gfm();
     let alt = |html: &str| {
         let start = html.find("alt=\"").expect("an image") + 5;
@@ -258,19 +258,39 @@ fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
         ),
         (vec![text("a"), EventKind::HardBreak], false, "a "),
     ] {
-        let mut document = Document::parse("![x](/i)\n".to_owned(), &options.parse).unwrap();
-        let paragraph = document.children(document.root()).next().unwrap();
-        let image = document.children(paragraph).next().unwrap();
-        assert!(matches!(
-            document.node(image).unwrap().kind,
-            EventKind::Start(Tag::Image { .. })
-        ));
-        document.extract_children(image).unwrap();
-        for child in children.clone() {
-            document.append_child(image, child).unwrap();
-        }
+        // The image of `![x](/i)` with `children` in place of its text, given as events, as
+        // edits, whose commit normalizes, would not leave a tree that is not normalized.
+        let mut events = vec![
+            EventKind::Start(Tag::Document {
+                line_ending: Some(LineEnding::LineFeed),
+                frontmatter: None,
+            }),
+            EventKind::Start(Tag::Paragraph),
+            EventKind::Start(Tag::Image(Target::Resource {
+                destination: Text::from("/i".to_owned()),
+                title: None,
+            })),
+        ];
+        events.extend(children.clone());
+        events.push(EventKind::End(TagKind::Image));
+        events.push(EventKind::End(TagKind::Paragraph));
+        events.push(EventKind::Separator {
+            value: Text::from("\n".to_owned()),
+            conditional: false,
+        });
+        events.push(EventKind::End(TagKind::Document));
+        let mut builder = AstBuilder::with_options(options.parse.clone());
+        builder
+            .consume(
+                &mut events
+                    .into_iter()
+                    .map(|kind| Ok(Event { kind, span: 0..0 })),
+                usize::MAX,
+            )
+            .unwrap();
+        let mut document = builder.finish(String::new()).unwrap();
         if normalize {
-            document.normalize();
+            document = support::normalized(document);
         }
         let html = rendered(&document);
         assert_eq!(alt(&html), expected, "{children:?}");

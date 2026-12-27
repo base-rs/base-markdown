@@ -517,13 +517,17 @@ fn mixed_adjacent_delimiters_preserve_partial_match_precedence() {
 fn strikethrough_is_valid_unless_it_is_off() {
     use base_markdown::{stream::StreamError, Document};
     // The writer writes `~~`, which both tilde settings read.
-    let mut document = Document::parse("~a~\n", &ParseOptions::gfm()).unwrap();
+    let document = Document::parse("~a~\n", &ParseOptions::gfm()).unwrap();
+    // The commit normalizes the edited tree.
+    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     document.set_parse_options(ParseOptions::default()).unwrap();
-    document.normalize();
+    let document = document.commit();
     assert_eq!(to_markdown(&document).unwrap(), "~~a~~\n");
+    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     assert!(matches!(
         document.set_parse_options(ParseOptions::commonmark()),
         Err(StreamError::InvalidValue)
     ));
-    assert_eq!(document.parse_options(), &ParseOptions::default());
+    assert_eq!(document.view().parse_options(), &ParseOptions::default());
+    assert_eq!(document.commit().parse_options(), &ParseOptions::default());
 }

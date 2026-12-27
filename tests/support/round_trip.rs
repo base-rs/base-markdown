@@ -140,11 +140,11 @@ pub fn fail(kind: &'static str, output: String, before: String, after: String) -
 
 /// Normalize, serialize, parse under the document's own options and normalize `document`, and compare. A hand-built tree, which a serializer error rejects rather than fails, is `built`.
 pub fn round_trip<S: AsRef<str> + Clone>(
-    mut document: Document<S>,
+    document: Document<S>,
     options: &MarkdownOptions,
     built: bool,
 ) -> Outcome {
-    document.normalize();
+    let document = super::session::normalized_once(document);
     let before = html(&document);
     // Normalizing is idempotent (contract 3.2).
     if !super::unchanged_by_normalize(&document) {
@@ -167,8 +167,8 @@ pub fn round_trip<S: AsRef<str> + Clone>(
         return fail("runs", output, before, String::new());
     }
     // The output reads back under the document's own options (contract 3.3).
-    let mut reparsed = Document::parse(output.as_str(), document.parse_options()).unwrap();
-    reparsed.normalize();
+    let reparsed = Document::parse(output.as_str(), document.parse_options()).unwrap();
+    let reparsed = super::session::normalized_once(reparsed);
     let after = html(&reparsed);
     if !super::unchanged_by_normalize(&reparsed) {
         return fail("normalized", output, before, after);
@@ -202,7 +202,7 @@ pub fn round_trip<S: AsRef<str> + Clone>(
 /// `document` with each soft break, and each run of line endings, spaces and tabs in a text value that holds a line ending, one space, as `LineWrapping::Unwrap` writes them (3.3); a hard break keeps its line ending. A shortcut or collapsed reference whose text unwrapping makes no spelling of its label, as where an encoded line ending in it becomes a space, is full, as 3.3 has the writer write it (#504).
 pub fn unwrapped<S: AsRef<str> + Clone>(document: &Document<S>) -> Document<S> {
     let line_endings = Regex::new(r"[ \t]*\n[ \t\n]*").unwrap();
-    let mut unwrapped = document.clone();
+    let mut unwrapped = document.clone().edit(MarkdownOptions::default());
     for id in document.descendants(document.root()) {
         let node = document.node(id).unwrap();
         match &node.kind {
@@ -241,7 +241,7 @@ pub fn unwrapped<S: AsRef<str> + Clone>(document: &Document<S>) -> Document<S> {
                         matches!(&document.node(node).unwrap().kind,
                             EventKind::Text(value) if value.resolve(source).unwrap().contains('\n'))
                     })
-                    && label_key(&unwrapped.resolve().text_content(id))
+                    && label_key(&unwrapped.resolution().text_content(id))
                         != label_key(reference.label.resolve(source).unwrap())
             })
         })
@@ -269,8 +269,7 @@ pub fn unwrapped<S: AsRef<str> + Clone>(document: &Document<S>) -> Document<S> {
         };
         unwrapped.set_kind(id, kind).unwrap();
     }
-    unwrapped.normalize();
-    unwrapped
+    super::session::commit_normalizing_once(unwrapped)
 }
 
 /// What a label matches as: its whitespace collapsed and its case folded, as `fixture`'s

@@ -62,8 +62,7 @@ fn markers(emphasis: char, strong: char) -> Options {
 /// reads back as: normalizing merges adjacent attention and unwraps attention inside its own
 /// kind, which changes where tags open and close (3.4).
 fn html(value: &str) -> String {
-    let mut document = Document::parse(value, &ParseOptions::gfm()).unwrap();
-    document.normalize();
+    let document = support::normalized(Document::parse(value, &ParseOptions::gfm()).unwrap());
     support::round_trip::html(&document)
 }
 
@@ -100,8 +99,7 @@ fn to_markdown<S: AsRef<str> + Clone>(document: &Document<S>, options: &Options)
 
 /// Check that serializing `markdown` again changes nothing.
 fn assert_stable(markdown: &str, options: &Options) {
-    let mut parsed = Document::parse(markdown, &ParseOptions::gfm()).unwrap();
-    parsed.normalize();
+    let parsed = support::normalized(Document::parse(markdown, &ParseOptions::gfm()).unwrap());
     assert_eq!(
         to_markdown(&parsed, options),
         markdown,
@@ -114,8 +112,7 @@ fn serialize(children: Vec<Node>, options: &Options) -> String {
     let tree = paragraph(children);
     let markdown = to_md_with_opts(&tree, options).unwrap();
     let parsed = Document::parse(&markdown, &ParseOptions::gfm()).unwrap();
-    let mut expected = tree.document();
-    expected.normalize();
+    let expected = support::normalized(tree.document());
     assert_eq!(
         merged(&parsed),
         merged(&expected),
@@ -127,8 +124,7 @@ fn serialize(children: Vec<Node>, options: &Options) -> String {
 
 /// Parse and serialize Markdown, checking the rendered HTML is unchanged.
 fn roundtrip(source: &str, options: &Options) -> String {
-    let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-    document.normalize();
+    let document = support::normalized(Document::parse(source, &ParseOptions::gfm()).unwrap());
     let markdown = to_markdown(&document, options);
     assert_eq!(
         html(&markdown),
@@ -780,7 +776,7 @@ fn encode_after_empty_text() {
 #[test]
 fn encode_after_cleared_text() {
     // Clearing the text a reference was split off keeps the reference for the text after it.
-    let mut document =
+    let document =
         Document::parse("see *old.*&#x6E;ew text\n".to_owned(), &ParseOptions::gfm()).unwrap();
     let cleared = document
         .descendants(document.root())
@@ -792,8 +788,10 @@ fn encode_after_cleared_text() {
             )
         })
         .unwrap();
-    document.set_text(cleared, "").unwrap();
-    document.normalize();
+    let mut editor = document.edit(Default::default());
+    editor.set_text(cleared, "").unwrap();
+    // The commit normalizes the tree before it is written.
+    let document = editor.commit();
     let markdown = to_markdown(&document, &Options::default());
     assert_eq!(markdown, "see *old.*&#x65;w text\n");
     assert_stable(&markdown, &Options::default());
@@ -1011,20 +1009,18 @@ fn roundtrip_documents() {
 fn exact(children: Vec<Node>, options: &Options) -> (String, bool) {
     let tree = paragraph(children);
     let markdown = to_md_with_opts(&tree, options).unwrap();
-    let mut parsed = Document::parse(&markdown, &ParseOptions::gfm()).unwrap();
+    let parsed = Document::parse(&markdown, &ParseOptions::gfm()).unwrap();
     // The serializer writes the normalized tree, so that is what the output must parse back to.
-    let mut expected = tree.document();
-    expected.normalize();
+    let expected = support::normalized(tree.document());
     let same = merged(&parsed) == merged(&expected);
-    parsed.normalize();
+    let parsed = support::normalized(parsed);
     let stable = to_markdown(&parsed, options) == markdown;
     (markdown, same && stable)
 }
 
 /// Parse, normalize and serialize Markdown, checking the result parses to the same tree and serializes to itself again.
 fn exact_roundtrip(source: &str, options: &Options) -> String {
-    let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-    document.normalize();
+    let document = support::normalized(Document::parse(source, &ParseOptions::gfm()).unwrap());
     let markdown = to_markdown(&document, options);
     let parsed = Document::parse(&markdown, &ParseOptions::gfm()).unwrap();
     assert_eq!(

@@ -387,8 +387,7 @@ fn title_lines_shaped_like_delimiter_rows_are_escaped() {
         ),
     ] {
         for options in [ParseOptions::default(), ParseOptions::gfm()] {
-            let mut document = Document::parse(source, &options).unwrap();
-            document.normalize();
+            let document = support::normalized(Document::parse(source, &options).unwrap());
             assert_eq!(
                 support::fixture::to_markdown(&document).unwrap(),
                 expected,
@@ -409,8 +408,7 @@ fn title_lines_shaped_like_delimiter_rows_are_escaped() {
     // without the marker of an item or the label of a footnote before it, whose `|` added a cell,
     // so `|-|`, which reads back as a delimiter row under `[c]: /u`, was not escaped (#611).
     let source = "x[^a|b]\n\n[^a|b]: - [c]: /u\n      \\|-|\n";
-    let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-    document.normalize();
+    let document = support::normalized(Document::parse(source, &ParseOptions::gfm()).unwrap());
     assert_eq!(support::fixture::to_markdown(&document).unwrap(), source);
     assert!(matches!(
         round_trip(document, &MarkdownOptions::default(), false),
@@ -418,8 +416,8 @@ fn title_lines_shaped_like_delimiter_rows_are_escaped() {
     ));
     // Without tables, no line is.
     let source = "[d]: /d \"|\n| - |\n|\"\n\n[d]\n";
-    let mut document = Document::parse(source, &ParseOptions::commonmark()).unwrap();
-    document.normalize();
+    let document =
+        support::normalized(Document::parse(source, &ParseOptions::commonmark()).unwrap());
     assert_eq!(support::fixture::to_markdown(&document).unwrap(), source);
 }
 
@@ -431,8 +429,8 @@ fn escaping_title_lines_shaped_like_delimiter_rows_is_linear() {
     // Each line of the title is judged once, under the line before it, as written (#264).
     assert_linear("title lines shaped like delimiter rows", 1 << 7, |count| {
         let source = format!("[d]: /d \"|{}\n\"\n\n[d]\n", "\n\\| - |".repeat(count));
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document =
+            support::normalized(Document::parse(source, &ParseOptions::default()).unwrap());
         timed(|| {
             base_markdown::to_markdown(&document).unwrap();
         })
@@ -470,8 +468,7 @@ fn ampersands_that_would_start_a_reference_are_escaped() {
             ParseOptions::gfm(),
             ParseOptions::commonmark(),
         ] {
-            let mut document = Document::parse(source, &options).unwrap();
-            document.normalize();
+            let document = support::normalized(Document::parse(source, &options).unwrap());
             assert_eq!(
                 support::fixture::to_markdown(&document).unwrap(),
                 written,

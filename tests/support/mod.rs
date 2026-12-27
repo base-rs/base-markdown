@@ -8,30 +8,24 @@ pub mod fixture;
 pub mod linear;
 pub mod parallel;
 pub mod round_trip;
+pub mod session;
 
 use base_markdown::Document;
 
+/// `document`, normalized once in an editing session, checking that the commit's own normalize
+/// then changes nothing (`session::normalize_and_commit`).
+///
+/// # Panics
+/// Where normalizing the normalized tree changes it, which contract 3.2 rules out.
+pub fn normalized<S: AsRef<str>>(document: Document<S>) -> Document<S> {
+    session::normalize_and_commit(session::edit(document))
+}
+
 /// Whether normalizing `document` changes nothing, as normalizing a normalized tree does
-/// (contract 3.2): a clone of it, normalized, holds the same nodes, each with the same kind, span
-/// and links, and the attached tree's nodes the same syntax, so not the tree, not an ID and not a
-/// value changes.
+/// (contract 3.2): a clone of it, normalized in a session whose view is then read, holds the same
+/// nodes, each with the same kind, span and links, and the attached tree's nodes the same syntax,
+/// so not the tree, not an ID and not a value changes.
 pub fn unchanged_by_normalize<S: AsRef<str> + Clone>(document: &Document<S>) -> bool {
-    let mut normalized = document.clone();
-    normalized.normalize();
-    normalized.slots().len() == document.slots().len()
-        && normalized
-            .slots()
-            .zip(document.slots())
-            .all(|slots| match slots {
-                (Some(after), Some(before)) => {
-                    (after.parent(), after.first_child(), after.next_sibling())
-                        == (before.parent(), before.first_child(), before.next_sibling())
-                        && after.span == before.span
-                        && after.kind == before.kind
-                }
-                (after, before) => after.is_none() && before.is_none(),
-            })
-        && document
-            .descendants(document.root())
-            .all(|id| normalized.syntax(id) == document.syntax(id))
+    let mut editor = session::edit(document.clone());
+    session::normalize_unchanged(&mut editor)
 }

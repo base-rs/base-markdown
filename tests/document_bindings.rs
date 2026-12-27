@@ -10,26 +10,43 @@ mod support;
 use base_markdown::{
     markdown::{to_markdown, to_markdown_node},
     stream::{Event, EventKind, Reference, Resolved, StreamError, Tag, Target, Text},
-    to_html, AstBuilder, Document, EventParser, NodeId, ParseOptions, ReferenceKind, Resolution,
+    to_html, AstBuilder, Document, Editor, EventParser, NodeId, ParseOptions, ReferenceKind,
+    Resolution, View,
 };
 use support::fixture::canonical;
 use support::linear::timed;
-use support::unchanged_by_normalize;
+use support::session::{commit_unchanged, edit, normalize_and_commit, Read};
+use support::{normalized, unchanged_by_normalize};
 
 fn parse(source: &str) -> Document {
     Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap()
 }
 
-fn html<S: AsRef<str>>(document: &Document<S>) -> String {
-    let mut output = String::new();
-    document
-        .render_html(&base_markdown::Options::gfm().compile, &mut output)
-        .unwrap();
-    output
+/// What the helpers read of a tree beyond `Read`, a document's or the one that a session's view
+/// reads, so that a session's tree is read before its commit, which frees what it detaches and
+/// normalizes it: where a label's definition is.
+trait Lookup: Read {
+    fn definition(&self, label: &str) -> Option<NodeId>;
 }
 
-/// The first node of `document` for which `find` holds.
-fn find(document: &Document, find: impl Fn(&EventKind<'_>) -> bool) -> NodeId {
+impl<S: AsRef<str>> Lookup for Document<S> {
+    fn definition(&self, label: &str) -> Option<NodeId> {
+        self.resolve().definition(label)
+    }
+}
+
+impl<S: AsRef<str>> Lookup for View<'_, S> {
+    fn definition(&self, label: &str) -> Option<NodeId> {
+        self.resolve().definition(label)
+    }
+}
+
+fn html(document: &impl Read) -> String {
+    document.html_with(&base_markdown::Options::gfm().compile)
+}
+
+/// The first node of `document`'s attached tree, in document order, for which `find` holds.
+fn find(document: &impl Lookup, find: impl Fn(&EventKind<'_>) -> bool) -> NodeId {
     document
         .descendants(document.root())
         .find(|&id| find(&document.node(id).unwrap().kind))
@@ -37,14 +54,26 @@ fn find(document: &Document, find: impl Fn(&EventKind<'_>) -> bool) -> NodeId {
 }
 
 /// The definition of `label`, as the parser reads its label.
-fn definition(document: &Document, label: &str) -> NodeId {
-    document.resolve().definition(label).unwrap()
+fn definition(document: &impl Lookup, label: &str) -> NodeId {
+    document.definition(label).unwrap()
 }
 
-/// Normalize `document`, write it, and check that it reads back as the same tree and renders the
-/// same, and return what was written.
-fn round_trip(mut document: Document) -> String {
-    document.normalize();
+/// Normalize the tree of `editor`'s session once and commit it, checking that the commit's own
+/// normalize then changes nothing, and write it as `reads_back` does, returning what was written.
+fn round_trip(editor: Editor<String>) -> String {
+    reads_back(normalize_and_commit(editor))
+}
+
+/// `round_trip` for a session whose tree is normalized once already, by `Editor::normalize` or
+/// `support::session::normalize_unchanged`: the commit, whose own normalize is then the second, is checked to
+/// change nothing.
+fn round_trip_normalized(editor: Editor<String>) -> String {
+    reads_back(commit_unchanged(editor))
+}
+
+/// Check that normalizing `document` changes nothing, write it, and check that it reads back as
+/// the same tree and renders the same, and return what was written.
+fn reads_back(document: Document) -> String {
     assert!(unchanged_by_normalize(&document));
     let written = to_markdown(&document).unwrap();
     let reparsed = parse(&written);
@@ -65,13 +94,15 @@ fn references_follow_edits_to_definitions() {
     // Nothing edited: everything is bound, and the copy of `a` stays.
     let document = parse(SOURCE);
     assert!(unchanged_by_normalize(&document));
-    assert_eq!(round_trip(document), SOURCE);
+    assert_eq!(round_trip(edit(document)), SOURCE);
 
     // Removing a definition unbinds its references.
-    let mut document = parse(SOURCE);
-    document.detach(definition(&document, "x")).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    let written = round_trip(document);
+    let document = parse(SOURCE);
+    let x = definition(&document, "x");
+    let mut editor = edit(document);
+    editor.detach(x).unwrap();
+    assert!(!support::session::normalize_unchanged(&mut editor));
+    let written = round_trip_normalized(editor);
     assert!(
         written.starts_with("[a] \\[b]\\[x] ![c][] [^n]\n"),
         "{:?}",
@@ -79,11 +110,13 @@ fn references_follow_edits_to_definitions() {
     );
 
     // Removing the first definition of a label binds the next one.
-    let mut document = parse(SOURCE);
-    document.detach(definition(&document, "a")).unwrap();
-    assert!(unchanged_by_normalize(&document));
-    assert!(html(&document).contains("<a href=\"/4\">a</a>"));
-    let written = round_trip(document);
+    let document = parse(SOURCE);
+    let a = definition(&document, "a");
+    let mut editor = edit(document);
+    editor.detach(a).unwrap();
+    assert!(html(&editor.view()).contains("<a href=\"/4\">a</a>"));
+    assert!(support::session::normalize_unchanged(&mut editor));
+    let written = round_trip(editor);
     assert!(written.starts_with("[a] [b][x]"), "{:?}", written);
 
     // Relabelling a definition unbinds the references to its old label and binds those to its new
@@ -93,21 +126,23 @@ fn references_follow_edits_to_definitions() {
         destination: Text::Literal("/5"),
         title: None,
     };
-    let mut document = parse(SOURCE);
+    let document = parse(SOURCE);
     let id = definition(&document, "c");
     let x = definition(&document, "x");
-    document.set_kind(id, relabelled("X")).unwrap();
-    assert_eq!(document.resolve().definition("X"), Some(x));
-    assert!(html(&document).contains("<a href=\"/2\">b</a>"));
-    let written = round_trip(document);
+    let mut editor = edit(document);
+    editor.set_kind(id, relabelled("X")).unwrap();
+    assert_eq!(editor.view().resolve().definition("X"), Some(x));
+    assert!(html(&editor.view()).contains("<a href=\"/2\">b</a>"));
+    let written = round_trip(editor);
     assert!(written.contains("\n\n[X]: /5\n"), "{:?}", written);
-    let mut document = parse(SOURCE);
+    let document = parse(SOURCE);
     let id = definition(&document, "c");
-    document.set_kind(id, relabelled("q")).unwrap();
-    assert_eq!(document.resolve().definition("Q"), Some(id));
-    assert!(!unchanged_by_normalize(&document));
-    assert!(html(&document).contains("<a href=\"/2\">b</a>"));
-    let written = round_trip(document);
+    let mut editor = edit(document);
+    editor.set_kind(id, relabelled("q")).unwrap();
+    assert_eq!(editor.view().resolve().definition("Q"), Some(id));
+    assert!(html(&editor.view()).contains("<a href=\"/2\">b</a>"));
+    assert!(!support::session::normalize_unchanged(&mut editor));
+    let written = round_trip_normalized(editor);
     assert!(
         written.starts_with("[a] [b][x] !\\[c]\\[] [^n]\n"),
         "{:?}",
@@ -116,33 +151,35 @@ fn references_follow_edits_to_definitions() {
 
     // Moving a definition of a label defined more than once before the one that binds it makes it
     // the binding, and the other a copy, and the one left of a label moves with its binding.
-    let mut document = parse(SOURCE);
+    let document = parse(SOURCE);
     let first = document.children(document.root()).next().unwrap();
-    let last = |document: &Document| {
+    fn last(document: &impl Lookup) -> NodeId {
         document
             .descendants(document.root())
-            .filter(|&id| {
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .find(|&id| {
                 matches!(
                     document.node(id).unwrap().kind,
                     EventKind::Definition { .. }
                 )
             })
-            .last()
             .unwrap()
-    };
+    }
     let copy = last(&document);
-    let mut moved = document.clone();
-    moved.attach(moved.root(), copy, Some(first)).unwrap();
-    assert_eq!(moved.resolve().definition("a"), Some(copy));
-    assert!(html(&moved).contains("<a href=\"/4\">a</a>"));
+    let mut moved = edit(document.clone());
+    let root = document.root();
+    moved.attach(root, copy, Some(first)).unwrap();
+    assert_eq!(moved.view().resolve().definition("a"), Some(copy));
+    assert!(html(&moved.view()).contains("<a href=\"/4\">a</a>"));
     round_trip(moved);
-    document.detach(copy).unwrap();
-    let upper = last(&document);
-    document
-        .attach(document.root(), upper, Some(first))
-        .unwrap();
-    assert!(html(&document).contains("<img src=\"/3\" alt=\"c\" />"));
-    let written = round_trip(document);
+    let mut editor = edit(document);
+    editor.detach(copy).unwrap();
+    let upper = last(&editor.view());
+    editor.attach(root, upper, Some(first)).unwrap();
+    assert!(html(&editor.view()).contains("<img src=\"/3\" alt=\"c\" />"));
+    let written = round_trip(editor);
     assert!(
         written.starts_with("[c]: /3\n\n[a] [b][x]"),
         "{:?}",
@@ -151,32 +188,39 @@ fn references_follow_edits_to_definitions() {
 
     // Adding a definition binds a reference by name that was unbound, and one of a label already
     // bound after the binding is a copy, which changes nothing it binds.
-    let mut document = parse(SOURCE);
+    let document = parse(SOURCE);
     let root = document.root();
     let added = EventKind::Definition {
         label: Text::Literal("C"),
         destination: Text::Literal("/6"),
         title: None,
     };
-    let mut copied = document.clone();
+    let mut copied = edit(document.clone());
     copied.append_child(root, added.clone()).unwrap();
-    assert!(html(&copied).contains("<img src=\"/3\" alt=\"c\" />"));
+    assert!(html(&copied.view()).contains("<img src=\"/3\" alt=\"c\" />"));
     round_trip(copied);
-    document.detach(definition(&document, "c")).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.append_child(root, added).unwrap();
-    assert!(html(&document).contains("<img src=\"/6\" alt=\"c\" />"));
-    let written = round_trip(document);
+    let c = definition(&document, "c");
+    // Normalizing would make the unbound image text before the definition is added, so the
+    // removal alone is checked in a session of its own.
+    let mut removed = edit(document.clone());
+    removed.detach(c).unwrap();
+    assert!(!support::session::normalize_unchanged(&mut removed));
+    let mut editor = edit(document);
+    editor.detach(c).unwrap();
+    editor.append_child(root, added).unwrap();
+    assert!(html(&editor.view()).contains("<img src=\"/6\" alt=\"c\" />"));
+    let written = round_trip(editor);
     assert!(written.ends_with("[C]: /6\n"), "{:?}", written);
 
     // Removing a footnote definition unbinds its calls.
-    let mut document = parse(SOURCE);
+    let document = parse(SOURCE);
     let note = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
     });
-    document.detach(note).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    let written = round_trip(document);
+    let mut editor = edit(document);
+    editor.detach(note).unwrap();
+    assert!(!support::session::normalize_unchanged(&mut editor));
+    let written = round_trip_normalized(editor);
     assert!(
         written.starts_with("[a] [b][x] ![c][] \\[^n]\n"),
         "{:?}",
@@ -190,9 +234,10 @@ fn references_follow_edits_to_definitions() {
 #[test]
 fn bracketed_text_reads_back_as_itself_whatever_the_definitions() {
     // A definition added: the text stays text, as its brackets are escaped.
-    let mut document = parse("*[foo*]\n");
+    let document = parse("*[foo*]\n");
     let root = document.root();
-    document
+    let mut editor = edit(document);
+    editor
         .append_child(
             root,
             EventKind::Definition {
@@ -202,16 +247,18 @@ fn bracketed_text_reads_back_as_itself_whatever_the_definitions() {
             },
         )
         .unwrap();
-    assert!(unchanged_by_normalize(&document));
-    assert_eq!(round_trip(document), "*\\[foo*]\n\n[foo*]: /url\n");
+    assert!(support::session::normalize_unchanged(&mut editor));
+    assert_eq!(round_trip(editor), "*\\[foo*]\n\n[foo*]: /url\n");
 
     // The only definition removed: the link becomes its text.
-    let mut document = parse("*[foo*]\n\n[foo*]: /url\n");
+    let document = parse("*[foo*]\n\n[foo*]: /url\n");
     assert!(html(&document).contains("<a href=\"/url\">foo*</a>"));
-    document.detach(definition(&document, "foo*")).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    assert_eq!(html(&document), "<p>*[foo*]</p>\n");
-    assert_eq!(round_trip(document), "\\*\\[foo\\*]\n");
+    let id = definition(&document, "foo*");
+    let mut editor = edit(document);
+    editor.detach(id).unwrap();
+    assert_eq!(html(&editor.view()), "<p>*[foo*]</p>\n");
+    assert!(!support::session::normalize_unchanged(&mut editor));
+    assert_eq!(round_trip_normalized(editor), "\\*\\[foo\\*]\n");
 }
 
 /// An unbound reference renders as the text it reads back as, with its label decoded, and
@@ -227,7 +274,7 @@ fn unbound_references_render_as_their_text() {
             "<p>[<em>b</em>][x* &amp;y]</p>\n",
         ),
     ] {
-        let mut document = parse("*b*\n");
+        let document = parse("*b*\n");
         let paragraph = document.children(document.root()).next().unwrap();
         let emphasis = document.children(paragraph).next().unwrap();
         let target = Target::Reference(Box::new(Reference {
@@ -239,16 +286,17 @@ fn unbound_references_render_as_their_text() {
         } else {
             Tag::Link(target)
         };
-        let link = document
+        let mut editor = edit(document);
+        let link = editor
             .append_child(paragraph, EventKind::Start(tag))
             .unwrap();
-        document.attach(link, emphasis, None).unwrap();
-        assert_eq!(document.resolve().destination(link), None);
-        assert_eq!(html(&document), expected);
-        let mut normalized = document.clone();
-        normalized.normalize();
-        assert_eq!(html(&normalized), expected);
-        round_trip(document);
+        editor.attach(link, emphasis, None).unwrap();
+        assert_eq!(editor.view().resolve().destination(link), None);
+        assert_eq!(html(&editor.view()), expected);
+        // Normalized, in the same session, as it cannot be cloned, it renders the same.
+        editor.normalize();
+        assert_eq!(html(&editor.view()), expected);
+        round_trip_normalized(editor);
     }
 }
 
@@ -281,29 +329,33 @@ fn lookups_find_the_first_definition_of_a_label() {
     assert_eq!(bindings.destination(note), None);
 
     // A detached subtree is not part of the document, so it binds only its own references.
-    let mut document = parse("> [a]\n>\n> [a]: /inner\n\n[a]: /outer\n");
+    let document = parse("> [a]\n>\n> [a]: /inner\n\n[a]: /outer\n");
     let quote = document.children(document.root()).next().unwrap();
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
     assert_eq!(document.resolve().destination(link), Some(("/inner", None)));
-    document.detach(quote).unwrap();
-    assert_eq!(document.resolve().destination(link), Some(("/inner", None)));
+    let mut editor = edit(document);
+    editor.detach(quote).unwrap();
+    let view = editor.view();
+    assert_eq!(view.resolve().destination(link), Some(("/inner", None)));
     assert_eq!(
-        document.resolve().destination(definition(&document, "a")),
+        view.resolve().destination(definition(&view, "a")),
         None,
         "a definition is not a link"
     );
     let mut rendered = String::new();
-    document
-        .resolve()
+    view.resolve()
         .render_node(quote, &Default::default(), &mut rendered)
         .unwrap();
     assert!(rendered.contains("href=\"/inner\""), "{}", rendered);
-    // Normalizing keeps it, as it is bound in its own tree.
-    document.normalize();
-    assert!(unchanged_by_normalize(&document));
-    assert_eq!(document.resolve().destination(link), Some(("/inner", None)));
+    // Normalizing keeps it, as it is bound in its own tree; the session's commit would free it.
+    editor.normalize();
+    assert!(support::session::normalize_unchanged(&mut editor));
+    assert_eq!(
+        editor.view().resolve().destination(link),
+        Some(("/inner", None))
+    );
 }
 
 /// A parsed document's events are the parser's: each bound reference is given resolved, with
@@ -346,7 +398,7 @@ fn events_resolve_and_documents_store_names() {
     let built = builder.finish(source).unwrap();
     assert_eq!(html(&built), html(&document));
 
-    let mut document = parse(source);
+    let document = parse(source);
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
@@ -365,11 +417,13 @@ fn events_resolve_and_documents_store_names() {
         destination: Text::Literal("/v"),
         title: None,
     }));
-    document.set_kind(link, resolved.clone()).unwrap();
-    assert_eq!(document.node(link).unwrap().kind, resource);
-    let appended = document.append_child(paragraph, resolved).unwrap();
-    assert_eq!(document.node(appended).unwrap().kind, resource);
-    assert_eq!(document.resolve().destination(appended), Some(("/v", None)));
+    let mut editor = edit(document);
+    editor.set_kind(link, resolved.clone()).unwrap();
+    assert_eq!(editor.view().node(link).unwrap().kind, resource);
+    let appended = editor.append_child(paragraph, resolved).unwrap();
+    let view = editor.view();
+    assert_eq!(view.node(appended).unwrap().kind, resource);
+    assert_eq!(view.resolve().destination(appended), Some(("/v", None)));
 }
 
 /// A subtree is written with references only to the definitions it holds that are the bindings
@@ -402,7 +456,7 @@ fn subtrees_write_references_bound_outside_as_resources() {
 fn binding_edges() {
     // A footnote definition can take an identifier another one has: coming first, it binds the
     // calls of the identifier, and the other is a copy.
-    let mut document = parse("[^n] [^m]\n\n[^n]: note\n\n[^m]: other\n");
+    let document = parse("[^n] [^m]\n\n[^n]: note\n\n[^m]: other\n");
     let note = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
     });
@@ -411,18 +465,21 @@ fn binding_edges() {
         label: Some(Text::Value("m".into())),
     });
     let other = document.resolve().footnote_definition("M").unwrap();
-    document.set_kind(note, renamed).unwrap();
-    assert_eq!(document.resolve().footnote_definition("M"), Some(note));
+    let mut editor = edit(document);
+    editor.set_kind(note, renamed).unwrap();
+    assert_eq!(editor.view().resolve().footnote_definition("M"), Some(note));
     assert_ne!(other, note);
-    assert!(!unchanged_by_normalize(&document));
-    let written = round_trip(document);
+    assert!(!support::session::normalize_unchanged(&mut editor));
+    let written = round_trip_normalized(editor);
     assert!(written.starts_with("\\[^n] [^m]\n"), "{:?}", written);
 
     // A label that ends with a line ending reads back with a space for it.
-    let mut document = parse("[a][b\n]\n\n[b\n]: /u\n");
-    document.detach(definition(&document, "b")).unwrap();
-    assert_eq!(html(&document), "<p>[a][b ]</p>\n");
-    let written = round_trip(document);
+    let document = parse("[a][b\n]\n\n[b\n]: /u\n");
+    let b = definition(&document, "b");
+    let mut editor = edit(document);
+    editor.detach(b).unwrap();
+    assert_eq!(html(&editor.view()), "<p>[a][b ]</p>\n");
+    let written = round_trip(editor);
     assert_eq!(written, "\\[a]\\[b ]\n");
 
     // A resource leads where it says; a node that is not a link, or not in the document, leads
@@ -457,31 +514,63 @@ fn binding_edges() {
             }
         }
     }
-    let mut document = parse("[a]\n\n[a]: /u\n");
-    document.detach(definition(&document, "a")).unwrap();
-    assert!(document
+    let document = parse("[a]\n\n[a]: /u\n");
+    let a = definition(&document, "a");
+    let mut editor = edit(document);
+    editor.detach(a).unwrap();
+    assert!(editor
+        .view()
         .render_html(&base_markdown::Options::gfm().compile, &mut Failing)
         .is_err());
 
     // An unbound shortcut whose text is no longer its label is written as a full reference, which
     // reads back as the same text.
-    let mut document = parse("[foo]\n\n[foo]: /u\n");
-    document.detach(definition(&document, "foo")).unwrap();
+    let source = "[foo]\n\n[foo]: /u\n";
+    let document = parse(source);
+    let foo = definition(&document, "foo");
     let text = find(&document, |kind| matches!(kind, EventKind::Text(_)));
-    document
+    let link = find(&document, |kind| {
+        matches!(kind, EventKind::Start(Tag::Link(_)))
+    });
+    let mut editor = edit(document);
+    editor.detach(foo).unwrap();
+    editor
         .set_kind(text, EventKind::Text(Text::Literal("bar")))
         .unwrap();
-    assert_eq!(html(&document), "<p>[bar]</p>\n");
-    assert_eq!(to_markdown(&document).unwrap(), "[bar][foo]\n");
+    assert_eq!(html(&editor.view()), "<p>[bar]</p>\n");
+    // A session's tree is written only once committed, which makes the unbound reference text,
+    // so what is written is the tree the edits leave given as the parsed events with the same
+    // edits, which a builder keeps unbound: the reference to `label`, its text `bar`, and no
+    // definition.
+    let unbound = |label: Text<'static>| -> Document {
+        let events: Vec<_> = parsed_events(source, |kind| match kind {
+            EventKind::Start(Tag::Link(_)) => {
+                *kind = EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                    kind: ReferenceKind::Shortcut,
+                    label: label.clone(),
+                }))));
+            }
+            EventKind::Text(_) => *kind = EventKind::Text(Text::Literal("bar")),
+            _ => {}
+        })
+        .into_iter()
+        .filter(|event| !matches!(event.kind, EventKind::Definition { .. }))
+        .collect();
+        let mut builder = AstBuilder::with_options(ParseOptions::gfm());
+        builder
+            .consume(&mut events.into_iter().map(Ok), usize::MAX)
+            .unwrap();
+        builder.finish(source.to_owned()).unwrap()
+    };
+    let built = unbound(Text::Literal("foo"));
+    assert_eq!(html(&built), html(&editor.view()));
+    assert_eq!(to_markdown(&built).unwrap(), "[bar][foo]\n");
 
     // One whose label is too long for a full reference to read back is written as one all the
     // same, as text reads back as text. Its label is then part of that text, which the document
     // does not render, so a document is normalized before it is written to read back as itself.
-    let link = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
-    });
     let label = "a".repeat(1000);
-    document
+    editor
         .set_kind(
             link,
             EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
@@ -490,11 +579,13 @@ fn binding_edges() {
             })))),
         )
         .unwrap();
-    let written = to_markdown(&document).unwrap();
+    let built = unbound(Text::Value(label.clone().into()));
+    let written = to_markdown(&built).unwrap();
     assert_eq!(written, format!("[bar][{}]\n", label));
     assert_eq!(to_html(&written), format!("<p>[bar][{}]</p>\n", label));
-    assert_eq!(html(&document), "<p>[bar]</p>\n");
-    assert_eq!(round_trip(document), "\\[bar]\n");
+    assert_eq!(html(&editor.view()), "<p>[bar]</p>\n");
+    assert_eq!(html(&built), html(&editor.view()));
+    assert_eq!(round_trip(editor), "\\[bar]\n");
 
     // A reference bound outside the written subtree is written as a resource with its title.
     let document = parse("[a]: /outer \"T\"\n\n> [a]\n");
@@ -567,6 +658,55 @@ fn growth_given_a_resolution_from(
     panic!("{}: grew {:?} times the control's growth", label, ratios);
 }
 
+/// [`growth_against_control`] of work on an editing session over each document, opened and given
+/// `prepare` before it is timed, as a session cannot be cloned, so that what is timed is `run`.
+fn growth_of_sessions(
+    label: &str,
+    make: impl Fn(usize, bool) -> Document,
+    prepare: impl Fn(&mut Editor<String>),
+    run: impl Fn(&mut Editor<String>),
+) {
+    growth_of_sessions_from(1 << 6, label, make, prepare, run);
+}
+
+/// [`growth_of_sessions`] from `small` items.
+fn growth_of_sessions_from(
+    small: usize,
+    label: &str,
+    make: impl Fn(usize, bool) -> Document,
+    prepare: impl Fn(&mut Editor<String>),
+    run: impl Fn(&mut Editor<String>),
+) {
+    let _timing = support::linear::TIMING
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let large = small * support::linear::SCALE;
+    let documents = [
+        make(small, false),
+        make(large, false),
+        make(small, true),
+        make(large, true),
+    ];
+    let mut ratios = Vec::new();
+    for _ in 0..3 {
+        let mut times = [f64::MAX; 4];
+        for _ in 0..3 {
+            for (time, document) in times.iter_mut().zip(&documents) {
+                let mut editor = edit(document.clone());
+                prepare(&mut editor);
+                *time = time.min(timed(|| run(&mut editor)).as_secs_f64());
+            }
+        }
+        let ratio = (times[1] / times[0]) / (times[3] / times[2]);
+        eprintln!("linear {label}: {times:?}, {ratio:.2}x the control's growth");
+        if ratio < 2.5 {
+            return;
+        }
+        ratios.push(ratio);
+    }
+    panic!("{}: grew {:?} times the control's growth", label, ratios);
+}
+
 /// Resolving, rendering, writing and normalizing references takes time linear in the document,
 /// however many references and definitions it has: each is timed against a control of as many resources, whose growth the references' would exceed
 /// `SCALE` times if a lookup scanned the document.
@@ -607,30 +747,25 @@ fn reference_work_is_linear() {
             bindings.destination(id);
         }
     });
-    growth_against_control("normalize", bound, |document| {
-        std::hint::black_box(document.clone()).normalize();
-    });
-    // With the definitions removed, normalizing makes each reference text.
-    let unbound = |count: usize, control: bool| {
-        let mut document = bound(count, control);
-        let definitions: Vec<_> = document
-            .children(document.root())
-            .filter(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Definition { .. }
-                )
-            })
+    growth_of_sessions(
+        "normalize",
+        bound,
+        |_| {},
+        |editor| std::hint::black_box(editor).normalize(),
+    );
+    // With the definitions removed, in the session before it is timed, as its commit would
+    // normalize, normalizing makes each reference text.
+    let unbind = |editor: &mut Editor<String>| {
+        let view = editor.view();
+        let definitions: Vec<_> = view
+            .children(view.root())
+            .filter(|&id| matches!(view.node(id).unwrap().kind, EventKind::Definition { .. }))
             .collect();
         for id in definitions {
-            document.detach(id).unwrap();
+            editor.detach(id).unwrap();
         }
-        document
     };
-    growth_against_control("normalize", unbound, |document| {
-        let mut document = document.clone();
-        document.normalize();
-    });
+    growth_of_sessions("normalize", bound, unbind, |editor| editor.normalize());
     // `count` references, or as many resources, in a block quote nested `count` deep, bound
     // outside it: writing the deepest quote finds the tree it is in once, not once a reference.
     let deep = |count: usize, control: bool| {
@@ -803,12 +938,13 @@ fn per_node_work_on_deep_nesting_is_linear() {
     // An edited document takes the same path as a parsed one, as nothing records whether its
     // names are bound.
     let edited = |count: usize, control: bool| {
-        let mut document = nested(true)(count, control);
+        let document = nested(true)(count, control);
         let paragraph = document.children(document.root()).next().unwrap();
-        document
+        let mut editor = edit(document);
+        editor
             .append_child(paragraph, EventKind::Text(Text::from(String::from("c"))))
             .unwrap();
-        document
+        editor.commit()
     };
     for (label, make) in [
         ("parsed", &nested(true) as &dyn Fn(usize, bool) -> Document),
@@ -858,33 +994,40 @@ fn per_node_work_on_deep_nesting_is_linear() {
         let resolution = document.resolve();
         each(document, text, &|id| drop(resolution.text_content(id)));
     });
-    growth_against_control("detach each text", plain, |document| {
-        let mut document = document.clone();
-        let ids: Vec<NodeId> = document
-            .descendants(document.root())
-            .filter(|&id| text(&document.node(id).unwrap().kind))
-            .collect();
-        for id in ids {
-            document.detach(id).unwrap();
-        }
-    });
+    growth_of_sessions(
+        "detach each text",
+        plain,
+        |_| {},
+        |editor| {
+            let view = editor.view();
+            let ids: Vec<NodeId> = view
+                .descendants(view.root())
+                .filter(|&id| text(&view.node(id).unwrap().kind))
+                .collect();
+            for id in ids {
+                editor.detach(id).unwrap();
+            }
+        },
+    );
     // Detaching each emphasis from the outside in moves each out of the attached document
     // once.
-    growth_against_control("detach outside in", plain, |document| {
-        let mut document = document.clone();
-        let ids: Vec<NodeId> = document
-            .descendants(document.root())
-            .filter(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Start(Tag::Emphasis)
-                )
-            })
-            .collect();
-        for id in ids {
-            document.detach(id).unwrap();
-        }
-    });
+    growth_of_sessions(
+        "detach outside in",
+        plain,
+        |_| {},
+        |editor| {
+            let view = editor.view();
+            let ids: Vec<NodeId> = view
+                .descendants(view.root())
+                .filter(|&id| {
+                    matches!(view.node(id).unwrap().kind, EventKind::Start(Tag::Emphasis))
+                })
+                .collect();
+            for id in ids {
+                editor.detach(id).unwrap();
+            }
+        },
+    );
 }
 
 /// A label defined twice, with the copies far apart from the first definitions, costs a
@@ -922,9 +1065,7 @@ fn whole_document_work_with_copies_far_apart_is_linear() {
     growth_against_control_from(1 << 7, "headings", make, |document| {
         drop(document.resolve().headings(&Default::default()));
     });
-    growth_against_control("normalize", make, |document| {
-        document.clone().normalize();
-    });
+    growth_of_sessions("normalize", make, |_| {}, |editor| editor.normalize());
 }
 
 /// The events of `source`, from the parser, with `edit` applied to each.
@@ -1081,15 +1222,17 @@ fn built_references_keep_their_targets() {
 /// [`base_markdown::Resolution::destination`] gives, as for the attached document.
 #[test]
 fn detached_references_are_bound_in_their_own_tree() {
-    let mut document = parse("> [a]\n>\n> [a]: /inner\n\n[a]: /outer\n");
+    let document = parse("> [a]\n>\n> [a]: /inner\n\n[a]: /outer\n");
     let quote = document.children(document.root()).next().unwrap();
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
     assert_eq!(document.resolve().destination(link), Some(("/inner", None)));
-    document.detach(quote).unwrap();
+    let mut editor = edit(document);
+    editor.detach(quote).unwrap();
     let mut rendered = String::new();
-    document
+    editor
+        .view()
         .resolve()
         .render_node(quote, &base_markdown::Options::gfm().compile, &mut rendered)
         .unwrap();
@@ -1100,46 +1243,51 @@ fn detached_references_are_bound_in_their_own_tree() {
 /// text it reads back as, as it is once normalized.
 #[test]
 fn unbound_references_are_text_everywhere() {
-    let mut document = parse("# [b] and ![c][b] x[^n]\n\n[b]: /u\n\n[^n]: note\n");
-    document.detach(definition(&document, "b")).unwrap();
+    let document = parse("# [b] and ![c][b] x[^n]\n\n[b]: /u\n\n[^n]: note\n");
+    let b = definition(&document, "b");
     let footnote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
     });
-    document.detach(footnote).unwrap();
     let heading = document.children(document.root()).next().unwrap();
+    let mut editor = edit(document);
+    editor.detach(b).unwrap();
+    editor.detach(footnote).unwrap();
     let expected = "[b] and ![c][b] x[^n]";
-    assert_eq!(document.resolve().text_content(heading), expected);
-    let headings = document.resolve().headings(&Default::default());
+    let view = editor.view();
+    assert_eq!(view.resolve().text_content(heading), expected);
+    let headings = view.resolve().headings(&Default::default());
     assert_eq!(headings[0].text, expected);
-    let mut normalized = document.clone();
-    normalized.normalize();
+    let rendered = html(&view);
+    // Normalized, in the same session once it is read, as it cannot be cloned, and committed.
+    let normalized = normalize_and_commit(editor);
     let written = to_markdown(&normalized).unwrap();
     let reparsed = parse(&written);
     let mut read = reparsed.resolve().headings(&Default::default());
     read[0].node = headings[0].node;
     assert_eq!(read, headings);
     // It renders as text, with the heading's id, and no footnote section.
-    assert_eq!(html(&document), html(&normalized));
-    assert_eq!(html(&document), to_html(&written));
-    assert!(!html(&document).contains("footnote"), "{}", html(&document));
+    assert_eq!(rendered, html(&normalized));
+    assert_eq!(rendered, to_html(&written));
+    assert!(!rendered.contains("footnote"), "{}", rendered);
 }
 
 /// A footnote call whose definition is detached renders as the text it reads back as, without
 /// an error or a footnote section.
 #[test]
 fn unbound_footnote_calls_render_as_text() {
-    let mut document = parse("x [^n]\n\n[^n]: x\n");
+    let document = parse("x [^n]\n\n[^n]: x\n");
     let footnote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
     });
-    document.detach(footnote).unwrap();
-    assert_eq!(html(&document), "<p>x [^n]</p>\n");
-    let call = find(&document, |kind| {
+    let mut editor = edit(document);
+    editor.detach(footnote).unwrap();
+    let view = editor.view();
+    assert_eq!(html(&view), "<p>x [^n]</p>\n");
+    let call = find(&view, |kind| {
         matches!(kind, EventKind::FootnoteReference { .. })
     });
     let mut rendered = String::new();
-    document
-        .resolve()
+    view.resolve()
         .render_node(call, &base_markdown::Options::gfm().compile, &mut rendered)
         .unwrap();
     assert_eq!(rendered, "[^n]");
@@ -1149,24 +1297,28 @@ fn unbound_footnote_calls_render_as_text() {
 /// tree binds, and forgets the syntax of a reference it makes text.
 #[test]
 fn normalizing_detached_references() {
-    let mut document = parse("x [a]\n\n[a]: /u\n");
+    let document = parse("x [a]\n\n[a]: /u\n");
     assert!(unchanged_by_normalize(&document));
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    document.detach(link).unwrap();
-    assert!(unchanged_by_normalize(&document));
-    document.normalize();
+    let mut editor = edit(document);
+    editor.detach(link).unwrap();
+    assert!(support::session::normalize_unchanged(&mut editor));
+    editor.normalize();
+    // Read in the session, as its commit frees the detached link.
     assert!(matches!(
-        document.node(link).unwrap().kind,
+        editor.view().node(link).unwrap().kind,
         EventKind::Start(Tag::Link(Target::Reference(_)))
     ));
 
-    let mut document = parse("x [a]\n\n[a]: /u\n");
+    let document = parse("x [a]\n\n[a]: /u\n");
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    document
+    let a = definition(&document, "a");
+    let mut editor = edit(document);
+    editor
         .set_syntax(
             link,
             Some(base_markdown::NodeSyntax::Link {
@@ -1174,12 +1326,11 @@ fn normalizing_detached_references() {
             }),
         )
         .unwrap();
-    document.detach(definition(&document, "a")).unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.normalize();
+    editor.detach(a).unwrap();
+    assert!(!support::session::normalize_unchanged(&mut editor));
     // Its text is joined into the text before it, so its ID is freed, with its spelling.
-    assert!(document.node(link).is_none());
-    assert_eq!(document.syntax(link), None);
+    assert!(editor.view().node(link).is_none());
+    assert_eq!(editor.view().syntax(link), None);
 }
 
 /// A stream that carries a reference by name, which no definition binds in it, renders it as
@@ -1233,22 +1384,31 @@ fn lookups_follow_every_edit() {
     let identifiers = ["N", "M", "O"];
     let source = "# s\n\n[a]: /1\n> [A]: /2\n> - [b]: /3\n>\n> [^N]: x [c] [^M]\n\n# t [b]\n\n[a  b]: /4\n[^m]: y [ä]\n[ä]: /5\n\n# u\n\n[a][] [^n] [x][c]\n\n[c]: /c\n";
     let replacement = parse("[c]: /6\n[A]: /7\n\n> [^o]: z\n> [b]: /8\n");
-    let check = |document: &Document| {
-        let bindings = document.resolve();
-        for label in labels {
-            assert_eq!(
-                document.resolve().definition(label),
-                bindings.definition(label)
-            );
-        }
-        for identifier in identifiers {
-            assert_eq!(
-                document.resolve().footnote_definition(identifier),
-                bindings.footnote_definition(identifier)
-            );
-        }
+    // The session's bindings, which it keeps as it is edited, find what a resolution of the tree
+    // as it is, which builds its own, finds.
+    let check = |editor: &mut Editor<String>| {
+        let fresh: Vec<_> = labels
+            .iter()
+            .map(|&label| editor.view().resolve().definition(label))
+            .chain(
+                identifiers
+                    .iter()
+                    .map(|&identifier| editor.view().resolve().footnote_definition(identifier)),
+            )
+            .collect();
+        let bindings = editor.resolution();
+        let kept: Vec<_> = labels
+            .iter()
+            .map(|&label| bindings.definition(label))
+            .chain(
+                identifiers
+                    .iter()
+                    .map(|&identifier| bindings.footnote_definition(identifier)),
+            )
+            .collect();
+        assert_eq!(kept, fresh);
     };
-    let attached = |document: &Document, mut id: NodeId| {
+    let attached = |document: View<'_, String>, mut id: NodeId| {
         while let Some(parent) = document.node(id).unwrap().parent() {
             id = parent;
         }
@@ -1262,12 +1422,13 @@ fn lookups_follow_every_edit() {
             state ^= state << 17;
             std::convert::TryFrom::try_from(state % bound as u64).unwrap()
         };
-        let mut document = parse(source);
-        check(&document);
+        let mut editor = edit(parse(source));
+        check(&mut editor);
         // Every node met, attached or detached, but for those that normalizing freed.
         let mut known: Vec<NodeId> = Vec::new();
         for _ in 0..64 {
-            for id in document.descendants(document.root()) {
+            let view = editor.view();
+            for id in view.descendants(view.root()) {
                 if !known.contains(&id) {
                     known.push(id);
                 }
@@ -1277,7 +1438,7 @@ fn lookups_follow_every_edit() {
             match next(7) {
                 0 => {
                     let label = labels[next(labels.len())];
-                    let kind = match &document.node(id).unwrap().kind {
+                    let kind = match &editor.view().node(id).unwrap().kind {
                         EventKind::Definition { .. } => EventKind::Definition {
                             label: Text::from(label.to_owned()),
                             destination: Text::Literal("/e"),
@@ -1291,7 +1452,7 @@ fn lookups_follow_every_edit() {
                         }
                         _ => continue,
                     };
-                    let _ = document.set_kind(id, kind);
+                    let _ = editor.set_kind(id, kind);
                 }
                 1 => {
                     let label = labels[next(labels.len())];
@@ -1315,21 +1476,21 @@ fn lookups_follow_every_edit() {
                             label: None,
                         },
                     };
-                    if let Ok(id) = document.append_child(id, kind) {
+                    if let Ok(id) = editor.append_child(id, kind) {
                         known.push(id);
                     }
                 }
                 2 => {
-                    let _ = document.detach(id);
+                    let _ = editor.detach(id);
                 }
                 3 => {
-                    let _ = document.attach(id, other, None);
+                    let _ = editor.attach(id, other, None);
                 }
                 4 => {
-                    let _ = document.extract_children(id);
+                    let _ = editor.extract_children(id);
                 }
                 5 => {
-                    let _ = document.replace_heading_section(
+                    let _ = editor.replace_heading_section(
                         id,
                         next(8),
                         &replacement,
@@ -1338,8 +1499,10 @@ fn lookups_follow_every_edit() {
                     );
                 }
                 _ => {
-                    document.normalize();
-                    // What normalizing took out of the tree is freed.
+                    editor.normalize();
+                    let document = editor.view();
+                    // What normalizing took out of the tree is freed; the session keeps what its
+                    // edits detached until its commit.
                     known.retain(|&id| document.node(id).is_some());
                     // Normalizing leaves no reference or footnote call unbound in the attached
                     // document, and leaves detached trees as they are.
@@ -1349,7 +1512,7 @@ fn lookups_follow_every_edit() {
                         match &node.kind {
                             EventKind::Start(Tag::Link(Target::Reference(_)))
                             | EventKind::Start(Tag::Image(Target::Reference(_)))
-                                if attached(&document, id) =>
+                                if attached(document, id) =>
                             {
                                 assert!(
                                     document.resolve().destination(id).is_some(),
@@ -1358,7 +1521,7 @@ fn lookups_follow_every_edit() {
                                 );
                             }
                             EventKind::FootnoteReference { identifier, .. }
-                                if attached(&document, id) =>
+                                if attached(document, id) =>
                             {
                                 let identifier = identifier.resolve(document.source()).unwrap();
                                 assert!(bindings.footnote_definition(identifier).is_some());
@@ -1368,7 +1531,7 @@ fn lookups_follow_every_edit() {
                     }
                 }
             }
-            check(&document);
+            check(&mut editor);
         }
     }
 }
@@ -1378,13 +1541,14 @@ fn lookups_follow_every_edit() {
 #[test]
 fn unbound_reference_text_starts_where_it_does() {
     let source = "a [b][x] c\n\n[x]: /u\n";
-    let mut document = parse(source);
-    document.detach(definition(&document, "x")).unwrap();
-    let link = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
-    });
-    let start = document.node(link).unwrap().span.start;
-    let resolution = document.resolve();
+    let document = parse(source);
+    let x = definition(&document, "x");
+    let mut editor = edit(document);
+    editor.detach(x).unwrap();
+    let view = editor.view();
+    let link = find(&view, |kind| matches!(kind, EventKind::Start(Tag::Link(_))));
+    let start = view.node(link).unwrap().span.start;
+    let resolution = view.resolve();
     let events: Vec<_> = resolution
         .subtree_events(link)
         .map(Result::unwrap)
@@ -1407,45 +1571,52 @@ fn lookups_order_nested_and_detached_definitions() {
     };
     // A definition can be nested in one of its own identifier, in either order, and the inner
     // one, which ends first, binds it (2.2).
-    let mut document = parse("[^n]\n\n[^n]: x\n");
+    let document = parse("[^n]\n\n[^n]: x\n");
     let outer = document.resolve().footnote_definition("N").unwrap();
-    let inner = document.append_child(outer, footnote("N")).unwrap();
-    assert_eq!(document.resolve().footnote_definition("N"), Some(inner));
-    document.set_kind(outer, footnote("Z")).unwrap();
-    assert_eq!(document.resolve().footnote_definition("N"), Some(inner));
-    assert_eq!(document.resolve().footnote_definition("Z"), Some(outer));
-    document.set_kind(outer, footnote("N")).unwrap();
-    assert_eq!(document.resolve().footnote_definition("N"), Some(inner));
-    document.detach(inner).unwrap();
-    assert_eq!(document.resolve().footnote_definition("N"), Some(outer));
-    assert_eq!(document.resolve().footnote_definition("Z"), None);
+    let mut editor = edit(document);
+    let note = |editor: &Editor<String>, identifier| {
+        editor.view().resolve().footnote_definition(identifier)
+    };
+    let inner = editor.append_child(outer, footnote("N")).unwrap();
+    assert_eq!(note(&editor, "N"), Some(inner));
+    editor.set_kind(outer, footnote("Z")).unwrap();
+    assert_eq!(note(&editor, "N"), Some(inner));
+    assert_eq!(note(&editor, "Z"), Some(outer));
+    editor.set_kind(outer, footnote("N")).unwrap();
+    assert_eq!(note(&editor, "N"), Some(inner));
+    editor.detach(inner).unwrap();
+    assert_eq!(note(&editor, "N"), Some(outer));
+    assert_eq!(note(&editor, "Z"), None);
 
-    let mut document = parse("> # a\n>\n> [x]: /1\n\n[r][x]\n");
-    let quote = document.children(document.root()).next().unwrap();
-    document.detach(quote).unwrap();
+    let document = parse("> # a\n>\n> [x]: /1\n\n[r][x]\n");
+    let root = document.root();
+    let quote = document.children(root).next().unwrap();
+    let mut editor = edit(document);
+    editor.detach(quote).unwrap();
     let replacement = parse("[^x]\n\n[^x]: 2\n");
-    assert!(document
+    assert!(editor
         .replace_heading_section(quote, 0, &replacement, true, true)
         .unwrap());
-    assert_eq!(document.resolve().definition("x"), None);
-    assert_eq!(document.resolve().footnote_definition("X"), None);
-    document.attach(document.root(), quote, None).unwrap();
-    let x = document.resolve().footnote_definition("X").unwrap();
-    assert_eq!(document.resolve().text_content(x), "2");
+    assert_eq!(editor.view().resolve().definition("x"), None);
+    assert_eq!(note(&editor, "X"), None);
+    editor.attach(root, quote, None).unwrap();
+    let x = note(&editor, "X").unwrap();
+    assert_eq!(editor.view().resolve().text_content(x), "2");
 }
 
 /// Normalizing a normalized document looks nothing up, but any edit after it can unbind a
 /// reference or add one that nothing binds, which the next normalizing then makes text.
 #[test]
 fn edits_after_normalizing_unbind() {
-    let is_text = |document: &Document, id: NodeId| {
+    let is_text = |document: View<'_, String>, id: NodeId| {
         matches!(document.node(id).unwrap().kind, EventKind::Text(_))
     };
     // A reference appended without a definition.
-    let mut document = parse("a\n");
-    document.normalize();
+    let document = parse("a\n");
     let paragraph = document.children(document.root()).next().unwrap();
-    let link = document
+    let mut editor = edit(document);
+    editor.normalize();
+    let link = editor
         .append_child(
             paragraph,
             EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
@@ -1454,28 +1625,25 @@ fn edits_after_normalizing_unbind() {
             })))),
         )
         .unwrap();
-    document
+    editor
         .append_child(link, EventKind::Text(Text::Literal("t")))
         .unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.normalize();
+    assert!(!support::session::normalize_unchanged(&mut editor));
     // Its text is joined into the text before it, which frees it.
-    assert!(document.node(link).is_none());
-    assert!(unchanged_by_normalize(&document));
+    assert!(editor.view().node(link).is_none());
+    assert!(support::session::normalize_unchanged(&mut editor));
     // A definition moved into a detached tree.
-    let mut document = parse("> q\n\n[x][y]\n\n[y]: /u\n");
+    let document = parse("> q\n\n[x][y]\n\n[y]: /u\n");
     let quote = document.children(document.root()).next().unwrap();
-    document.detach(quote).unwrap();
-    document.normalize();
-    let link = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
-    });
-    document
-        .attach(quote, definition(&document, "y"), None)
-        .unwrap();
-    assert!(!unchanged_by_normalize(&document));
-    document.normalize();
-    assert!(is_text(&document, link));
+    let mut editor = edit(document);
+    editor.detach(quote).unwrap();
+    editor.normalize();
+    let view = editor.view();
+    let link = find(&view, |kind| matches!(kind, EventKind::Start(Tag::Link(_))));
+    let y = definition(&view, "y");
+    editor.attach(quote, y, None).unwrap();
+    assert!(!support::session::normalize_unchanged(&mut editor));
+    assert!(is_text(editor.view(), link));
 }
 
 /// A built document whose stream gave a reference by name, or a footnote call without its
@@ -1523,9 +1691,9 @@ fn built_names_without_definitions_are_unbound() {
             builder
                 .consume(&mut events.clone().into_iter().map(Ok), usize::MAX)
                 .unwrap();
-            let mut document = builder.finish("").unwrap();
+            let document = builder.finish("").unwrap();
             assert_eq!(unchanged_by_normalize(&document), unbound);
-            document.normalize();
+            let document = normalized(document);
             assert!(unchanged_by_normalize(&document));
             let paragraph = document.children(document.root()).next().unwrap();
             assert_eq!(
@@ -1591,7 +1759,8 @@ fn footnote_definition(identifier: &'static str) -> EventKind<'static> {
 // Check that each label of `document`'s attached tree is bound by its first definition in
 // document order, as the start of each comes, as no footnote definition here holds another,
 // and that normalizing keeps every copy and reads back.
-fn binds_first(document: &Document, context: &str) {
+fn binds_first(editor: Editor<String>, context: &str) {
+    let document = editor.view();
     let source = document.source();
     let resolution = document.resolve();
     let mut labels = std::collections::HashSet::new();
@@ -1623,8 +1792,8 @@ fn binds_first(document: &Document, context: &str) {
             _ => {}
         }
     }
-    let mut normalized = document.clone();
-    normalized.normalize();
+    // The session's tree, read, is normalized and committed, as it cannot be cloned.
+    let normalized = normalize_and_commit(editor);
     let written = to_markdown(&normalized).unwrap();
     assert_eq!(
         canonical(&parse(&written)),
@@ -1655,91 +1824,86 @@ fn binds_first(document: &Document, context: &str) {
 /// (contract 2.2, 2.4); the others are copies, which normalizing keeps (2.3).
 #[test]
 fn edits_that_add_a_copy_bind_by_document_order() {
-    type Edit = fn(&mut Document);
+    type Edit = fn(&mut Editor<String>);
     let edits: [(&str, Edit); 9] = [
-        ("append at the root", |document| {
-            let root = document.root();
-            document.append_child(root, link_definition("A")).unwrap();
-            document
-                .append_child(root, footnote_definition("N"))
-                .unwrap();
+        ("append at the root", |editor| {
+            let root = editor.view().root();
+            editor.append_child(root, link_definition("A")).unwrap();
+            editor.append_child(root, footnote_definition("N")).unwrap();
         }),
-        ("append in a footnote definition", |document| {
-            let note = document.resolve().footnote_definition("N").unwrap();
-            document.append_child(note, link_definition("a")).unwrap();
+        ("append in a footnote definition", |editor| {
+            let note = editor.view().resolve().footnote_definition("N").unwrap();
+            editor.append_child(note, link_definition("a")).unwrap();
         }),
-        ("append in a block quote", |document| {
-            let quote = find(document, |kind| {
+        ("append in a block quote", |editor| {
+            let quote = find(&editor.view(), |kind| {
                 matches!(kind, EventKind::Start(Tag::BlockQuote))
             });
-            document.append_child(quote, link_definition("a")).unwrap();
+            editor.append_child(quote, link_definition("a")).unwrap();
         }),
-        ("prepend in a block quote", |document| {
-            let quote = find(document, |kind| {
+        ("prepend in a block quote", |editor| {
+            let quote = find(&editor.view(), |kind| {
                 matches!(kind, EventKind::Start(Tag::BlockQuote))
             });
-            let root = document.root();
-            let first = document.children(root).next();
-            document.attach(root, quote, first).unwrap();
-            document.append_child(quote, link_definition("a")).unwrap();
+            let root = editor.view().root();
+            let first = editor.view().children(root).next();
+            editor.attach(root, quote, first).unwrap();
+            editor.append_child(quote, link_definition("a")).unwrap();
         }),
-        ("relabel", |document| {
-            let root = document.root();
-            let b = document.append_child(root, link_definition("b")).unwrap();
-            document.set_kind(b, link_definition("a")).unwrap();
-            let other = document
-                .append_child(root, footnote_definition("O"))
-                .unwrap();
-            document.set_kind(other, footnote_definition("N")).unwrap();
+        ("relabel", |editor| {
+            let root = editor.view().root();
+            let b = editor.append_child(root, link_definition("b")).unwrap();
+            editor.set_kind(b, link_definition("a")).unwrap();
+            let other = editor.append_child(root, footnote_definition("O")).unwrap();
+            editor.set_kind(other, footnote_definition("N")).unwrap();
         }),
-        ("attach a tree", |document| {
-            let root = document.root();
-            let detached = document
+        ("attach a tree", |editor| {
+            let root = editor.view().root();
+            let detached = editor
                 .append_child(root, EventKind::Start(Tag::BlockQuote))
                 .unwrap();
-            document.detach(detached).unwrap();
-            document
-                .append_child(detached, link_definition("a"))
-                .unwrap();
-            document
-                .append_child(detached, link_definition("a"))
-                .unwrap();
-            document.attach(root, detached, None).unwrap();
+            editor.detach(detached).unwrap();
+            editor.append_child(detached, link_definition("a")).unwrap();
+            editor.append_child(detached, link_definition("a")).unwrap();
+            editor.attach(root, detached, None).unwrap();
         }),
-        ("move the binding after its copy", |document| {
-            let root = document.root();
-            let first = document.resolve().definition("a").unwrap();
-            document.append_child(root, link_definition("a")).unwrap();
-            document.attach(root, first, None).unwrap();
+        ("move the binding after its copy", |editor| {
+            let root = editor.view().root();
+            let first = editor.view().resolve().definition("a").unwrap();
+            editor.append_child(root, link_definition("a")).unwrap();
+            editor.attach(root, first, None).unwrap();
         }),
-        ("move a copy before its binding", |document| {
-            let root = document.root();
-            let copy = document.append_child(root, link_definition("a")).unwrap();
-            let first = document.children(root).next();
-            document.attach(root, copy, first).unwrap();
+        ("move a copy before its binding", |editor| {
+            let root = editor.view().root();
+            let copy = editor.append_child(root, link_definition("a")).unwrap();
+            let first = editor.view().children(root).next();
+            editor.attach(root, copy, first).unwrap();
         }),
-        ("replace a section", |document| {
-            let root = document.root();
+        ("replace a section", |editor| {
+            let root = editor.view().root();
             let replacement = parse("# s\n\n[a]: /3\n\n[A]: /4\n\n> [^n]: a\n>\n> [^n]: b\n");
-            assert!(document
+            assert!(editor
                 .replace_heading_section(root, 0, &replacement, true, false)
                 .unwrap());
         }),
     ];
-    for (context, edit) in edits {
-        let mut document = parse("# s\n\n[a] [^n]\n\n[a]: /1\n\n[^n]: note\n\n> quote\n");
-        edit(&mut document);
-        binds_first(&document, context);
+    for (context, edit_with) in edits {
+        let mut editor = edit(parse(
+            "# s\n\n[a] [^n]\n\n[a]: /1\n\n[^n]: note\n\n> quote\n",
+        ));
+        edit_with(&mut editor);
+        binds_first(editor, context);
     }
     // The only definition of a label, detached, can be attached again.
-    let mut document = parse("[a] [^n]\n\n[a]: /1\n\n[^n]: note\n");
+    let document = parse("[a] [^n]\n\n[a]: /1\n\n[^n]: note\n");
     let root = document.root();
     let note = document.resolve().footnote_definition("N").unwrap();
-    document.detach(note).unwrap();
-    assert!(html(&document).contains("[^n]"));
-    document.attach(root, note, None).unwrap();
-    assert_eq!(document.resolve().footnote_definition("N"), Some(note));
-    assert!(html(&document).contains("data-footnote-ref"));
+    let mut editor = edit(document);
+    editor.detach(note).unwrap();
+    assert!(html(&editor.view()).contains("[^n]"));
+    editor.attach(root, note, None).unwrap();
+    assert_eq!(editor.view().resolve().footnote_definition("N"), Some(note));
+    assert!(html(&editor.view()).contains("data-footnote-ref"));
 }
 
 /// Removing the binding of a label makes its next copy in document order the binding, and
@@ -1747,8 +1911,8 @@ fn edits_that_add_a_copy_bind_by_document_order() {
 #[test]
 fn removing_a_binding_binds_its_next_copy() {
     let source = "[x]\n\n[x]: /1\n\n> [x]: /2\n\n- [x]: /3\n\n[x]: /4\n";
-    let destination = |document: &Document| {
-        let link = find(document, |kind| {
+    let destination = |document: View<'_, String>| {
+        let link = find(&document, |kind| {
             matches!(kind, EventKind::Start(Tag::Link(_)))
         });
         assert_eq!(
@@ -1760,7 +1924,7 @@ fn removing_a_binding_binds_its_next_copy() {
             .destination(link)
             .map(|(destination, _)| destination.to_owned())
     };
-    let definitions = |document: &Document| -> Vec<NodeId> {
+    let definitions = |document: View<'_, String>| -> Vec<NodeId> {
         document
             .descendants(document.root())
             .filter(|&id| {
@@ -1771,33 +1935,34 @@ fn removing_a_binding_binds_its_next_copy() {
             })
             .collect()
     };
-    let mut document = parse(source);
-    let ids = definitions(&document);
-    assert_eq!(destination(&document).as_deref(), Some("/1"));
+    let mut editor = edit(parse(source));
+    let ids = definitions(editor.view());
+    assert_eq!(destination(editor.view()).as_deref(), Some("/1"));
     // A copy goes, and the binding stays.
-    document.detach(ids[2]).unwrap();
-    assert_eq!(destination(&document).as_deref(), Some("/1"));
+    editor.detach(ids[2]).unwrap();
+    assert_eq!(destination(editor.view()).as_deref(), Some("/1"));
     // The binding goes, by a new label, and the next copy binds, then by detaching.
-    document.set_kind(ids[0], link_definition("y")).unwrap();
-    assert_eq!(destination(&document).as_deref(), Some("/2"));
-    let quote = document.node(ids[1]).unwrap().parent().unwrap();
-    document.extract_children(quote).unwrap();
-    assert_eq!(destination(&document).as_deref(), Some("/4"));
-    assert!(html(&document).contains("<a href=\"/4\">x</a>"));
-    document.detach(ids[3]).unwrap();
-    assert_eq!(destination(&document), None);
+    editor.set_kind(ids[0], link_definition("y")).unwrap();
+    assert_eq!(destination(editor.view()).as_deref(), Some("/2"));
+    let quote = editor.view().node(ids[1]).unwrap().parent().unwrap();
+    editor.extract_children(quote).unwrap();
+    assert_eq!(destination(editor.view()).as_deref(), Some("/4"));
+    assert!(html(&editor.view()).contains("<a href=\"/4\">x</a>"));
+    editor.detach(ids[3]).unwrap();
+    assert_eq!(destination(editor.view()), None);
 
     // Replacing the section that holds the binding binds the copy after it.
-    let mut document = parse("[x]\n\n# s\n\n[x]: /1\n\n# t\n\n[x]: /2\n");
+    let document = parse("[x]\n\n# s\n\n[x]: /1\n\n# t\n\n[x]: /2\n");
     let root = document.root();
     let index = document
         .children(root)
         .position(|id| document.resolve().text_content(id) == "s")
         .unwrap();
-    assert!(document
+    let mut editor = edit(document);
+    assert!(editor
         .replace_heading_section(root, index, &parse("# s\n"), true, false)
         .unwrap());
-    assert_eq!(destination(&document).as_deref(), Some("/2"));
+    assert_eq!(destination(editor.view()).as_deref(), Some("/2"));
 }
 
 /// Detaching a definition leaves the others bound.
@@ -1808,7 +1973,7 @@ fn detaching_a_definition_keeps_the_others_bound() {
         "[{0}] [{1}]\n\n[{0}]: /0\n\n[{1}]: /1\n",
         labels[0], labels[1]
     );
-    let mut document = parse(&source);
+    let document = parse(&source);
     let links: Vec<NodeId> = document
         .descendants(document.root())
         .filter(|&id| {
@@ -1827,10 +1992,11 @@ fn detaching_a_definition_keeps_the_others_bound() {
             )
         })
         .unwrap();
-    document.detach(first).unwrap();
+    let mut editor = edit(document);
+    editor.detach(first).unwrap();
+    let view = editor.view();
     let destination = |link| {
-        document
-            .resolve()
+        view.resolve()
             .destination(link)
             .map(|(destination, _)| destination.to_owned())
     };
@@ -1840,8 +2006,8 @@ fn detaching_a_definition_keeps_the_others_bound() {
 
 /// Whether each lookup of `document`, through its index, finds what a walk of it from scratch
 /// does, for each label and identifier it has.
-fn lookups_match_a_walk(document: &Document, context: &str) {
-    let bindings = document.resolve();
+fn lookups_match_a_walk(editor: &mut Editor<String>, context: &str) {
+    let document = editor.view();
     let mut labels = Vec::new();
     let mut identifiers = Vec::new();
     for node in document.slots().flatten() {
@@ -1865,19 +2031,31 @@ fn lookups_match_a_walk(document: &Document, context: &str) {
             _ => {}
         }
     }
-    for label in &labels {
+    // A resolution of the tree as it is builds its own index, from scratch; the session's is the
+    // one it keeps as it is edited.
+    let walked = document.resolve();
+    let definitions: Vec<_> = labels
+        .iter()
+        .map(|label| walked.definition(label))
+        .collect();
+    let notes: Vec<_> = identifiers
+        .iter()
+        .map(|identifier| walked.footnote_definition(identifier))
+        .collect();
+    let bindings = editor.resolution();
+    for (label, found) in labels.iter().zip(definitions) {
         assert_eq!(
-            document.resolve().definition(label),
             bindings.definition(label),
+            found,
             "{}: {:?}",
             context,
             label
         );
     }
-    for identifier in &identifiers {
+    for (identifier, found) in identifiers.iter().zip(notes) {
         assert_eq!(
-            document.resolve().footnote_definition(identifier),
             bindings.footnote_definition(identifier),
+            found,
             "{}: {:?}",
             context,
             identifier
@@ -1888,14 +2066,22 @@ fn lookups_match_a_walk(document: &Document, context: &str) {
 /// Normalize `document`, and check that it then is normalized, that normalizing again changes
 /// nothing, that its lookups find what a walk does, and that detaching any of its definitions
 /// and normalizing again keeps all of that.
-fn normalizes_soundly(document: &mut Document, context: &str) {
-    document.normalize();
-    assert!(unchanged_by_normalize(document), "{}", context);
-    let once = state(document);
-    let mut again = document.clone();
-    again.normalize();
+fn normalizes_soundly(mut editor: Editor<String>, context: &str) -> Document {
+    editor.normalize();
+    assert!(
+        support::session::normalize_unchanged(&mut editor),
+        "{}",
+        context
+    );
+    lookups_match_a_walk(&mut editor, context);
+    // Committed, as a session cannot be cloned, checking that the commit's own normalize changes
+    // nothing.
+    let document = commit_unchanged(editor);
+    assert!(unchanged_by_normalize(&document), "{}", context);
+    let once = state(&document);
+    let again = normalized(document.clone());
     assert_eq!(state(&again), once, "{}", context);
-    lookups_match_a_walk(document, context);
+    lookups_match_a_walk(&mut edit(document.clone()), context);
     let definitions: Vec<NodeId> = document
         .descendants(document.root())
         .filter(|&id| {
@@ -1906,13 +2092,19 @@ fn normalizes_soundly(document: &mut Document, context: &str) {
         })
         .collect();
     for id in definitions {
-        let mut detached = document.clone();
+        let mut detached = edit(document.clone());
         detached.detach(id).unwrap();
-        lookups_match_a_walk(&detached, context);
+        lookups_match_a_walk(&mut detached, context);
         detached.normalize();
-        assert!(unchanged_by_normalize(&detached), "{}: {:?}", context, id);
-        lookups_match_a_walk(&detached, context);
+        assert!(
+            support::session::normalize_unchanged(&mut detached),
+            "{}: {:?}",
+            context,
+            id
+        );
+        lookups_match_a_walk(&mut detached, context);
     }
+    document
 }
 
 /// Random documents of footnote definitions nested in each other, copies of each other or
@@ -1964,35 +2156,39 @@ fn normalizing_random_nested_copies() {
         let mut source = String::new();
         blocks(&mut next, 0, &mut source);
         blocks(&mut next, 0, &mut source);
-        let mut document = parse(&source);
+        let document = parse(&source);
         let context = format!("seed {}: {:?}", seed, source);
-        lookups_match_a_walk(&document, &context);
         let ids: Vec<NodeId> = document.descendants(document.root()).skip(1).collect();
+        let root = document.root();
+        let mut editor = edit(document);
+        lookups_match_a_walk(&mut editor, &context);
         for _ in 0..next(3) {
-            let _ = document.detach(ids[next(ids.len())]);
+            let _ = editor.detach(ids[next(ids.len())]);
         }
         // Some of what was detached moves under another node, attached or not, unless that
         // would add a copy or the nesting is not one Markdown has.
         let roots: Vec<NodeId> = ids
             .iter()
             .copied()
-            .filter(|&id| document.node(id).unwrap().parent().is_none())
+            .filter(|&id| editor.view().node(id).unwrap().parent().is_none())
             .collect();
         for _ in 0..next(3).min(roots.len()) {
             let moved = roots[next(roots.len())];
-            let parent = [document.root(), ids[next(ids.len())]][next(2)];
-            let _ = document.attach(parent, moved, None);
+            let parent = [root, ids[next(ids.len())]][next(2)];
+            let _ = editor.attach(parent, moved, None);
         }
-        lookups_match_a_walk(&document, &context);
-        let mut loaded = reloaded(&document);
+        lookups_match_a_walk(&mut editor, &context);
+        // A session's document is serialized only once committed, which frees what it detached,
+        // so what is loaded is the normalized, committed document.
+        let document = normalizes_soundly(editor, &context);
+        let loaded = reloaded(&document);
         assert_eq!(state(&loaded), state(&document), "{}", context);
-        lookups_match_a_walk(&loaded, &context);
-        normalizes_soundly(&mut document, &context);
-        normalizes_soundly(&mut loaded, &context);
+        lookups_match_a_walk(&mut edit(loaded.clone()), &context);
+        let loaded = normalizes_soundly(edit(loaded), &context);
         assert_eq!(state(&loaded), state(&document), "{}", context);
-        let mut again = reloaded(&document);
+        let again = reloaded(&document);
         assert!(unchanged_by_normalize(&again), "{}", context);
-        again.normalize();
+        let again = normalized(again);
         assert_eq!(state(&again), state(&document), "{}", context);
     }
 }
@@ -2042,16 +2238,25 @@ fn copies_of_one_key_go_in_linear_time() {
             .1
             .clone()
     };
-    growth_against_control_from(small, "normalize copies", make, |document| {
-        document.clone().normalize();
-    });
-    growth_against_control_from(small, "detach bindings", make, |document| {
-        let mut document = document.clone();
-        let root = document.root();
-        while let Some(id) = document.children(root).next() {
-            document.detach(id).unwrap();
-        }
-    });
+    growth_of_sessions_from(
+        small,
+        "normalize copies",
+        make,
+        |_| {},
+        |editor| editor.normalize(),
+    );
+    growth_of_sessions_from(
+        small,
+        "detach bindings",
+        make,
+        |_| {},
+        |editor| {
+            let root = editor.view().root();
+            while let Some(id) = editor.view().children(root).next() {
+                editor.detach(id).unwrap();
+            }
+        },
+    );
 }
 
 /// Normalizing many trees that hold copies takes time linear in the document, not in the trees
@@ -2072,25 +2277,32 @@ fn many_trees_with_copies_normalize_in_linear_time() {
     };
     let quotes = |count: usize, control: bool| {
         let second = if control { "b" } else { "a" };
-        let mut document = parse(&format!("> [a]: /1\n>\n> [{second}]: /2\n\n").repeat(count));
-        let root = document.root();
-        while let Some(id) = document.children(root).next() {
-            document.detach(id).unwrap();
+        parse(&format!("> [a]: /1\n>\n> [{second}]: /2\n\n").repeat(count))
+    };
+    // The quotes are detached in the session before it is timed, as its commit would free them.
+    let detach_quotes = |editor: &mut Editor<String>| {
+        let root = editor.view().root();
+        while let Some(id) = editor.view().children(root).next() {
+            editor.detach(id).unwrap();
         }
-        document
     };
     // Allocating the arena's size for each tree shows only from hundreds of them.
-    growth_against_control_from(
+    growth_of_sessions_from(
         1 << 8,
         "normalize copies holding copies",
         copies,
-        |document| {
-            document.clone().normalize();
+        |_| {},
+        |editor| editor.normalize(),
+    );
+    growth_of_sessions_from(
+        1 << 8,
+        "resolve detached quotes",
+        quotes,
+        detach_quotes,
+        |editor| {
+            std::hint::black_box(editor.view().resolve());
         },
     );
-    growth_against_control_from(1 << 8, "resolve detached quotes", quotes, |document| {
-        std::hint::black_box(document.resolve());
-    });
 }
 
 /// `render_node` renders a footnote call bound outside the subtree as it resolves a reference
@@ -2126,11 +2338,13 @@ fn render_node_renders_the_footnote_definitions_a_subtree_calls() {
         assert_eq!(output, html(&document), "{:?}", source);
     }
     // Detached, the quote's tree defines nothing, so its call is text.
-    let mut document = parse("> x [^n]\n\n[^n]: note\n");
+    let document = parse("> x [^n]\n\n[^n]: note\n");
     let quote = document.children(document.root()).next().unwrap();
-    document.detach(quote).unwrap();
+    let mut editor = edit(document);
+    editor.detach(quote).unwrap();
     let mut output = String::new();
-    document
+    editor
+        .view()
         .resolve()
         .render_node(quote, &base_markdown::Options::gfm().compile, &mut output)
         .unwrap();

@@ -587,8 +587,7 @@ fn resource_link_keeps_autolinks_in_link_text() {
         ),
     ] {
         for parse in [ParseOptions::default(), ParseOptions::gfm()] {
-            let mut document = Document::parse(source, &parse).unwrap();
-            document.normalize();
+            let document = support::normalized(Document::parse(source, &parse).unwrap());
             let markdown = support::fixture::to_markdown_with_options(&document, &options).unwrap();
             assert_eq!(markdown, expected);
             let html = HtmlOptions {
@@ -683,7 +682,7 @@ fn a_link_whose_text_would_start_a_definition_has_no_spelling() {
         ),
     ];
     for (source, options, children, written) in cases {
-        let mut document = Document::parse(source.to_owned(), &options).unwrap();
+        let document = Document::parse(source.to_owned(), &options).unwrap();
         let x = document
             .descendants(document.root())
             .find(|&id| {
@@ -692,11 +691,13 @@ fn a_link_whose_text_would_start_a_definition_has_no_spelling() {
             })
             .unwrap();
         let link = document.node(x).unwrap().parent().unwrap();
+        let mut editor = document.edit(Default::default());
         for child in children {
-            document.append_child(link, child).unwrap();
+            editor.append_child(link, child).unwrap();
         }
-        document.detach(x).unwrap();
-        document.normalize();
+        editor.detach(x).unwrap();
+        // The commit normalizes the tree before it is written.
+        let document = editor.commit();
         if written {
             assert!(
                 matches!(

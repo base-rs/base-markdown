@@ -681,13 +681,13 @@ fn a_label_counts_each_nul_as_the_replacement_character_it_is_stored_as() {
                     "{name} {shape:?} {} bytes",
                     label.len()
                 );
-                let mut document =
-                    base_markdown::Document::parse(source.as_str(), options).unwrap();
-                document.normalize();
+                let document = support::normalized(
+                    base_markdown::Document::parse(source.as_str(), options).unwrap(),
+                );
                 let written = base_markdown::to_markdown(&document).unwrap();
-                let mut reparsed =
-                    base_markdown::Document::parse(written.as_str(), options).unwrap();
-                reparsed.normalize();
+                let reparsed = support::normalized(
+                    base_markdown::Document::parse(written.as_str(), options).unwrap(),
+                );
                 let render = |document: &base_markdown::Document<&str>| {
                     let mut html = String::new();
                     document
@@ -782,17 +782,18 @@ fn a_label_holding_nul_keys_alike_in_source_and_built_from_pieces() {
                     .unwrap();
                 html
             };
-            let mut document = base_markdown::Document::parse(source, options).unwrap();
+            let document = base_markdown::Document::parse(source, options).unwrap();
             assert_eq!(render(&document), html, "{name} {source:?}");
-            document.normalize();
+            let document = support::normalized(document);
             let written = base_markdown::to_markdown(&document).unwrap();
             assert_eq!(
                 to_html_with_options(&written, &options_html),
                 html,
                 "{name} {source:?}"
             );
-            let mut reparsed = base_markdown::Document::parse(written.as_str(), options).unwrap();
-            reparsed.normalize();
+            let reparsed = support::normalized(
+                base_markdown::Document::parse(written.as_str(), options).unwrap(),
+            );
             assert_eq!(render(&reparsed), render(&document), "{name} {source:?}");
             assert_eq!(base_markdown::to_markdown(&reparsed).unwrap(), written);
         }

@@ -905,8 +905,8 @@ fn a_list_before_a_definition_ends_with_a_line_ending() {
             source
         );
         // Normalizing keeps the copy of `[b]`, and the HTML.
-        let mut document = base_markdown::Document::parse(source, &options.parse).unwrap();
-        document.normalize();
+        let document =
+            support::normalized(base_markdown::Document::parse(source, &options.parse).unwrap());
         let mut normalized = String::new();
         document
             .render_html(&options.compile, &mut normalized)

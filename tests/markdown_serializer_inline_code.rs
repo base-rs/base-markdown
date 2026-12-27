@@ -266,8 +266,7 @@ fn language_after_text_reads_back_alone() {
         });
         let markdown = to(&node).unwrap();
         assert_eq!(markdown, expected, "{before:?}");
-        let mut document = Document::parse(markdown.as_str(), &options).unwrap();
-        document.normalize();
+        let document = support::normalized(Document::parse(markdown.as_str(), &options).unwrap());
         assert_eq!(
             canonical(&document),
             canonical(&node.document()),

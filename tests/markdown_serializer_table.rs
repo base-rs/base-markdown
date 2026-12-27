@@ -2,6 +2,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+use support::session::commit_unchanged;
 
 use base_markdown::{
     stream::{EventKind, Tag, Text},
@@ -68,8 +69,7 @@ fn table_cells_encode_whitespace_at_their_edges() {
             "| a | &#x20;b |\n| --- | --- |\n",
         ),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-        document.normalize();
+        let document = support::normalized(Document::parse(source, &ParseOptions::gfm()).unwrap());
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(markdown, expected, "{source:?}");
         let html = |value: &str| to_html_with_options(value, &Options::gfm());
@@ -78,8 +78,8 @@ fn table_cells_encode_whitespace_at_their_edges() {
             html(source),
             "{source:?} should round-trip"
         );
-        let mut reparsed = Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap();
-        reparsed.normalize();
+        let reparsed =
+            support::normalized(Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap());
         assert_eq!(to_markdown(&reparsed).unwrap(), markdown, "{source:?}");
     }
 }
@@ -131,8 +131,7 @@ fn table_cells_escape_pipes_in_reference_labels() {
 /// as cmark-gfm does, and refused where it keeps the escape in the label (#209).
 #[test]
 fn table_cells_escape_bare_pipes_in_edited_reference_labels() {
-    let mut document =
-        Document::parse("| [x][a] |\n| - |\n\n[a]: c\n", &ParseOptions::gfm()).unwrap();
+    let document = Document::parse("| [x][a] |\n| - |\n\n[a]: c\n", &ParseOptions::gfm()).unwrap();
     let link = document
         .descendants(document.root())
         .find(|&id| {
@@ -142,13 +141,6 @@ fn table_cells_escape_bare_pipes_in_edited_reference_labels() {
             )
         })
         .unwrap();
-    support::fixture::set_reference(
-        &mut document,
-        link,
-        ReferenceKind::Full,
-        Text::Literal("a|b"),
-    )
-    .unwrap();
     let definition = document
         .descendants(document.root())
         .find(|&id| {
@@ -158,7 +150,10 @@ fn table_cells_escape_bare_pipes_in_edited_reference_labels() {
             )
         })
         .unwrap();
-    document
+    let mut editor = document.edit(Default::default());
+    support::fixture::set_reference(&mut editor, link, ReferenceKind::Full, Text::Literal("a|b"))
+        .unwrap();
+    editor
         .set_kind(
             definition,
             EventKind::Definition {
@@ -168,6 +163,7 @@ fn table_cells_escape_bare_pipes_in_edited_reference_labels() {
             },
         )
         .unwrap();
+    let document = commit_unchanged(editor);
     let decodes = to_html_with_options("| [x][a\\|b] |\n| - |\n\n[a|b]: c\n", &Options::gfm())
         .contains("<a href");
     match to_markdown(&document) {
@@ -203,7 +199,7 @@ fn labels_keep_their_raw_text() {
 /// as it is (#192).
 #[test]
 fn edited_labels_are_written_as_they_are() {
-    let mut document = Document::parse("[a]: c\n", &ParseOptions::gfm()).unwrap();
+    let document = Document::parse("[a]: c\n", &ParseOptions::gfm()).unwrap();
     let definition = document
         .descendants(document.root())
         .find(|&id| {
@@ -218,13 +214,15 @@ fn edited_labels_are_written_as_they_are() {
         destination: Text::Literal("c"),
         title: None,
     };
+    let mut editor = document.edit(Default::default());
     assert!(matches!(
-        document.set_kind(definition, definition_of("a[b\\")),
+        editor.set_kind(definition, definition_of("a[b\\")),
         Err(base_markdown::stream::StreamError::InvalidValue)
     ));
-    document
+    editor
         .set_kind(definition, definition_of("a\\[b\\\\"))
         .unwrap();
+    let document = commit_unchanged(editor);
     let markdown = to_markdown(&document).unwrap();
     assert_eq!(markdown, "[a\\[b\\\\]: c\n");
     let reparsed = Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap();
@@ -277,9 +275,10 @@ fn synthetic_delimiter_rows_in_paragraphs_stay_text() {
         ("a\nb\n| - |\n| - |", true, "a\nb\n\\| - |\n\\| - |\n"),
         ("a\n| - |", false, "a&#xA;| - |\n"),
     ] {
-        let mut document = Document::parse("", &ParseOptions::gfm()).unwrap();
+        let document = Document::parse("", &ParseOptions::gfm()).unwrap();
         let root = document.root();
-        let paragraph = document
+        let mut editor = document.edit(Default::default());
+        let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
         let lines: Vec<_> = if soft {
@@ -289,14 +288,15 @@ fn synthetic_delimiter_rows_in_paragraphs_stay_text() {
         };
         for (index, line) in lines.into_iter().enumerate() {
             if index > 0 {
-                document
+                editor
                     .append_child(paragraph, EventKind::SoftBreak(Text::Literal("\n")))
                     .unwrap();
             }
-            document
+            editor
                 .append_child(paragraph, EventKind::Text(Text::from(line.to_string())))
                 .unwrap();
         }
+        let document = commit_unchanged(editor);
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(markdown, expected, "{value:?}");
         let reparsed = Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap();
@@ -344,8 +344,7 @@ fn tables_parsed_as_text_stay_text() {
     assert!(!html.contains("<table>"), "{}", html);
 
     let source = "| a | b |\n\\| --- | :-: |\n";
-    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-    document.normalize();
+    let document = support::normalized(Document::parse(source, &ParseOptions::default()).unwrap());
     let markdown = to_markdown(&document).unwrap();
     assert_eq!(markdown, "| a | b |\n\\| --- | :-: |\n");
     let html = to_html_with_options(&markdown, &Options::default());
@@ -353,39 +352,53 @@ fn tables_parsed_as_text_stay_text() {
 }
 
 /// A document of one table of columns aligned as `alignments`, whose head is the first of `rows`
-/// and body the others, each of cells of those texts.
+/// and body the others, each of cells of those texts. It is given as events, as a producer gives
+/// one, so that the writer meets the table as it is built, which edits, whose commit normalizes,
+/// would not leave.
 fn built_table(alignments: &[AlignKind], rows: &[&[&str]]) -> Document<String> {
-    let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    let root = document.root();
-    let table = document
-        .append_child(
-            root,
-            EventKind::Start(Tag::Table {
-                alignments: alignments.into(),
-            }),
+    use base_markdown::stream::{Event, TagKind};
+    let mut events = vec![
+        EventKind::Start(Tag::Document {
+            line_ending: None,
+            frontmatter: None,
+        }),
+        EventKind::Start(Tag::Table {
+            alignments: alignments.into(),
+        }),
+        EventKind::Start(Tag::TableHead),
+    ];
+    for (index, cells) in rows.iter().enumerate() {
+        if index == 1 {
+            events.push(EventKind::End(TagKind::TableHead));
+            events.push(EventKind::Start(Tag::TableBody));
+        }
+        events.push(EventKind::Start(Tag::TableRow));
+        for value in *cells {
+            events.push(EventKind::Start(Tag::TableCell));
+            events.push(EventKind::Text(Text::from(value.to_string())));
+            events.push(EventKind::End(TagKind::TableCell));
+        }
+        events.push(EventKind::End(TagKind::TableRow));
+    }
+    if rows.len() > 1 {
+        events.push(EventKind::End(TagKind::TableBody));
+    } else {
+        events.push(EventKind::End(TagKind::TableHead));
+        events.push(EventKind::Start(Tag::TableBody));
+        events.push(EventKind::End(TagKind::TableBody));
+    }
+    events.push(EventKind::End(TagKind::Table));
+    events.push(EventKind::End(TagKind::Document));
+    let mut builder = base_markdown::AstBuilder::new();
+    builder
+        .consume(
+            &mut events
+                .into_iter()
+                .map(|kind| Ok(Event { kind, span: 0..0 })),
+            usize::MAX,
         )
         .unwrap();
-    let head = document
-        .append_child(table, EventKind::Start(Tag::TableHead))
-        .unwrap();
-    let body = document
-        .append_child(table, EventKind::Start(Tag::TableBody))
-        .unwrap();
-    for (index, cells) in rows.iter().enumerate() {
-        let part = if index == 0 { head } else { body };
-        let row = document
-            .append_child(part, EventKind::Start(Tag::TableRow))
-            .unwrap();
-        for value in *cells {
-            let cell = document
-                .append_child(row, EventKind::Start(Tag::TableCell))
-                .unwrap();
-            document
-                .append_child(cell, EventKind::Text(Text::from(value.to_string())))
-                .unwrap();
-        }
-    }
-    document
+    builder.finish(String::new()).unwrap()
 }
 
 #[test]
@@ -410,8 +423,7 @@ fn rows_are_written_with_the_cells_they_have() {
         let document = built_table(alignments, rows);
         let output = to_markdown(&document).unwrap();
         assert_eq!(output, expected);
-        let mut normalized = document.clone();
-        normalized.normalize();
+        let normalized = support::normalized(document.clone());
         assert_eq!(to_markdown(&normalized).unwrap(), output);
         let read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();
         assert!(unchanged_by_normalize(&read));
@@ -430,24 +442,24 @@ fn tables_that_the_limit_would_end_early_are_refused() {
     let narrow: &[&str] = &["r"];
     rows.extend(std::iter::repeat_n(narrow, 129));
     let whole = built_table(&[], &rows);
-    let mut normalized = whole.clone();
-    normalized.normalize();
+    let normalized = support::normalized(whole.clone());
     let mut output = to_markdown(&normalized).unwrap();
     assert!(output.ends_with("| r |\n| r |\n"), "{}", output);
     rows.push(narrow);
-    let mut cut = built_table(&[], &rows);
-    cut.normalize();
+    let cut = support::normalized(built_table(&[], &rows));
     let error = to_markdown(&cut).unwrap_err();
     assert_eq!(error.rule_id, "unwritable-node");
     // A paragraph after the whole table reads back after it.
     let root = normalized.root();
-    let paragraph = normalized
+    let mut editor = normalized.edit(Default::default());
+    let paragraph = editor
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
-    normalized
+    editor
         .append_child(paragraph, EventKind::Text(Text::Literal("z")))
         .unwrap();
-    normalized.normalize();
+    // The commit normalizes the tree before it is written.
+    let normalized = editor.commit();
     output = to_markdown(&normalized).unwrap();
     assert!(output.ends_with("| r |\n\nz\n"), "{}", output);
     let read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();

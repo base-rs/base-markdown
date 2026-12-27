@@ -12,61 +12,15 @@ mod support;
 
 use base_markdown::stream::{Event, EventKind, Reference, Tag, Target, Text};
 use base_markdown::{
-    to_markdown_node, Children, Descendants, Document, DocumentEvents, DocumentNode, Editor,
-    LineWrapping, LinkForm, MarkdownOptions, NodeId, NodeSyntax, ParseOptions, ReferenceKind,
-    Refusal, Resolution, View, ViewResolution,
+    to_markdown_node, Children, Document, DocumentEvents, DocumentNode, Editor, LineWrapping,
+    LinkForm, MarkdownOptions, NodeId, NodeSyntax, ParseOptions, ReferenceKind, Refusal,
+    Resolution, ViewResolution,
 };
 use std::collections::BTreeMap;
 use support::corpus::{self, Random};
+use support::normalized;
 use support::round_trip::{round_trip, Outcome};
-
-// A character of a block's visible text, with the attention around it, emphasis, strong and
-// strikethrough, the innermost span of each that holds it, and whether it is the syntax of a
-// reference that nothing binds.
-// What the tests read of a tree: a document's, or the one an editing session lends its view of.
-trait Tree {
-    fn root(&self) -> NodeId;
-    fn node(&self, id: NodeId) -> Option<&DocumentNode>;
-    fn descendants(&self, id: NodeId) -> Descendants<'_>;
-    fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>>;
-    fn slots(&self) -> Vec<Option<&DocumentNode>>;
-}
-
-impl Tree for Document<String> {
-    fn root(&self) -> NodeId {
-        Document::root(self)
-    }
-    fn node(&self, id: NodeId) -> Option<&DocumentNode> {
-        Document::node(self, id)
-    }
-    fn descendants(&self, id: NodeId) -> Descendants<'_> {
-        Document::descendants(self, id)
-    }
-    fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>> {
-        Document::syntax(self, id)
-    }
-    fn slots(&self) -> Vec<Option<&DocumentNode>> {
-        Document::slots(self).collect()
-    }
-}
-
-impl Tree for View<'_, String> {
-    fn root(&self) -> NodeId {
-        View::root(self)
-    }
-    fn node(&self, id: NodeId) -> Option<&DocumentNode> {
-        View::node(self, id)
-    }
-    fn descendants(&self, id: NodeId) -> Descendants<'_> {
-        View::descendants(self, id)
-    }
-    fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>> {
-        View::syntax(self, id)
-    }
-    fn slots(&self) -> Vec<Option<&DocumentNode>> {
-        View::slots(self).collect()
-    }
-}
+use support::session::{as_built, edit, Read};
 
 // What the tests read of a resolution: a document's own, or an editing session's.
 trait Resolves {
@@ -106,6 +60,9 @@ impl Resolves for ViewResolution<'_, String> {
     }
 }
 
+// A character of a block's visible text, with the attention around it, emphasis, strong and
+// strikethrough, the innermost span of each that holds it, and whether it is the syntax of a
+// reference that nothing binds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Visible {
     character: char,
@@ -227,7 +184,7 @@ fn visible(resolution: &impl Resolves, block: NodeId) -> Vec<Visible> {
 
 // Every node of the arena, its kind, span and links, which a refused operation leaves as they
 // were.
-fn snapshot(document: &impl Tree) -> Vec<String> {
+fn snapshot(document: &impl Read) -> Vec<String> {
     document
         .slots()
         .into_iter()
@@ -515,7 +472,7 @@ fn check(
 // Each node of `tree`'s attached tree, with its links, span, kind and spelling, but its lists'
 // spacing, which normalizing can change where an operation on a normalized document leaves the
 // rest as it is: the old children that the operation detaches are not in it.
-fn attached(tree: &impl Tree) -> Vec<String> {
+fn attached(tree: &impl Read) -> Vec<String> {
     let shape = |id: NodeId| {
         let node = tree.node(id).unwrap();
         let links = (node.parent(), node.first_child(), node.next_sibling());
@@ -545,8 +502,7 @@ fn attached(tree: &impl Tree) -> Vec<String> {
 // Each block of `document` and ranges of it, as parsed and as normalized, under the default
 // options and with unwrapping, for each kind of attention.
 fn sweep(document: &Document<String>, random: &mut Random, tally: &mut Tally) {
-    let mut normalized = document.clone();
-    normalized.normalize();
+    let normalized = normalized(document.clone());
     let unwrap = MarkdownOptions {
         line_wrapping: LineWrapping::Unwrap,
         ..MarkdownOptions::default()
@@ -658,15 +614,15 @@ fn attention_on_a_range_refuses_or_gives_what_the_oracle_expects() {
     assert!(tally.taken_out > 1000, "{} taken out", tally.taken_out);
 }
 
-fn paragraph_of(document: &mut Document<String>) -> NodeId {
-    let root = document.root();
-    document
+fn paragraph_of(editor: &mut Editor<String>) -> NodeId {
+    let root = editor.view().root();
+    editor
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap()
 }
 
-fn text(document: &mut Document<String>, parent: NodeId, value: &'static str) {
-    document
+fn text(editor: &mut Editor<String>, parent: NodeId, value: &'static str) {
+    editor
         .append_child(parent, EventKind::Text(Text::Literal(value)))
         .unwrap();
 }
@@ -674,33 +630,35 @@ fn text(document: &mut Document<String>, parent: NodeId, value: &'static str) {
 // `a [b [^n] c](/u) d` with the footnote defined, and a bound call outside the link.
 fn built_calls_in_links() -> Document<String> {
     let options = ParseOptions::gfm();
-    let mut document = Document::parse(String::from("[^n]: x\n"), &options).unwrap();
-    let paragraph = paragraph_of(&mut document);
-    text(&mut document, paragraph, "a ");
+    let document = Document::parse(String::from("[^n]: x\n"), &options).unwrap();
+    let mut editor = edit(document);
+    let paragraph = paragraph_of(&mut editor);
+    text(&mut editor, paragraph, "a ");
     let target = Target::Resource {
         destination: Text::Literal("/u"),
         title: None,
     };
-    let link = document
+    let link = editor
         .append_child(paragraph, EventKind::Start(Tag::Link(target)))
         .unwrap();
-    text(&mut document, link, "b ");
+    text(&mut editor, link, "b ");
     let call = EventKind::FootnoteReference {
         identifier: Text::Literal("N"),
         label: Some(Text::Literal("n")),
     };
-    document.append_child(link, call.clone()).unwrap();
-    text(&mut document, link, " c");
-    text(&mut document, paragraph, " d ");
-    document.append_child(paragraph, call).unwrap();
-    document
+    editor.append_child(link, call.clone()).unwrap();
+    text(&mut editor, link, " c");
+    text(&mut editor, paragraph, " d ");
+    editor.append_child(paragraph, call).unwrap();
+    as_built(editor.view())
 }
 
 // `see [a] and [b][c] and [d][]`, none of them bound, as nodes.
 fn built_unbound_references() -> Document<String> {
-    let mut document = Document::parse(String::from("x\n"), &ParseOptions::default()).unwrap();
-    let paragraph = paragraph_of(&mut document);
-    text(&mut document, paragraph, "see ");
+    let document = Document::parse(String::from("x\n"), &ParseOptions::default()).unwrap();
+    let mut editor = edit(document);
+    let paragraph = paragraph_of(&mut editor);
+    text(&mut editor, paragraph, "see ");
     for (index, &(kind, children, label)) in [
         (ReferenceKind::Shortcut, "a", "a"),
         (ReferenceKind::Full, "b", "c"),
@@ -710,18 +668,18 @@ fn built_unbound_references() -> Document<String> {
     .enumerate()
     {
         if index > 0 {
-            text(&mut document, paragraph, " and ");
+            text(&mut editor, paragraph, " and ");
         }
         let reference = Target::Reference(Box::new(Reference {
             kind,
             label: Text::Literal(label),
         }));
-        let link = document
+        let link = editor
             .append_child(paragraph, EventKind::Start(Tag::Link(reference)))
             .unwrap();
-        text(&mut document, link, children);
+        text(&mut editor, link, children);
     }
-    document
+    as_built(editor.view())
 }
 
 // Emphasize `ranges` of the first paragraph of `source`, parsed under `options` and normalized
@@ -735,10 +693,10 @@ fn emphasized(
 ) -> Result<String, (&'static str, bool)> {
     let mut document = Document::parse(source.to_owned(), options).unwrap();
     if normalize {
-        document.normalize();
+        document = normalized(document);
     }
     let block = blocks(&document)[0];
-    let mut editor = document.edit(MarkdownOptions::default());
+    let mut editor = edit(document);
     for range in ranges {
         editor
             .emphasize(block, range.clone())
@@ -895,7 +853,7 @@ fn ranges_count_the_characters_of_the_visible_text() {
     let document = built_calls_in_links();
     let block = *blocks(&document).last().unwrap();
     let edited = document.clone();
-    let mut editor = edited.edit(MarkdownOptions::default());
+    let mut editor = edit(edited);
     let rule = |result: Result<(), Refusal>| result.err().map(|refusal| refusal.message.rule_id);
     assert_eq!(rule(editor.emphasize(block, 2..5)), Some("end-inside"));
     assert_eq!(rule(editor.emphasize(block, 13..15)), Some("outside-range"));
@@ -932,7 +890,7 @@ fn refusals_name_what_is_in_the_way() {
     let gfm = ParseOptions::gfm();
     let large = Document::parse("a\n\nb\n\nc\n\nd\n".repeat(8), &gfm).unwrap();
     let beyond = large.descendants(large.root()).last().unwrap();
-    let mut document = Document::parse(String::from("- a\n\nb <http://x.y> c\n"), &gfm).unwrap();
+    let document = Document::parse(String::from("- a\n\nb <http://x.y> c\n"), &gfm).unwrap();
     let root = document.root();
     let list = document.children(root).next().unwrap();
     let paragraph = *blocks(&document).last().unwrap();
@@ -949,14 +907,14 @@ fn refusals_name_what_is_in_the_way() {
     let syntax = base_markdown::NodeSyntax::Link {
         form: base_markdown::LinkForm::Angle,
     };
-    document.set_syntax(link, Some(syntax)).unwrap();
-    let emphasis = document
+    let mut editor = edit(document);
+    editor.set_syntax(link, Some(syntax)).unwrap();
+    let emphasis = editor
         .append_child(link, EventKind::Start(Tag::Emphasis))
         .unwrap();
-    document
+    editor
         .append_child(emphasis, EventKind::Text(Text::Literal("z")))
         .unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
     let refused = |result: Result<(), Refusal>| {
         let refusal = result.unwrap_err();
         (refusal.message.rule_id, refusal.node)
@@ -997,14 +955,14 @@ fn an_operation_normalizes_a_block_that_is_not_normalized() {
         ("a b\n", Some(EventKind::Start(Tag::Emphasis)), 2, "a *b*\n"),
     ];
     for (source, appended, at, expected) in cases {
-        let mut document = Document::parse(String::from(source), &gfm).unwrap();
+        let document = Document::parse(String::from(source), &gfm).unwrap();
         let block = blocks(&document)[0];
+        let mut editor = edit(document);
         if let Some(kind) = appended.clone() {
-            document.append_child(block, kind).unwrap();
+            editor.append_child(block, kind).unwrap();
         }
-        let mut editor = document.edit(MarkdownOptions::default());
         editor.emphasize(block, at..at + 1).unwrap();
-        document = editor.commit();
+        let document = editor.commit();
         assert_eq!(
             base_markdown::to_markdown(&document).unwrap(),
             expected,
@@ -1016,13 +974,13 @@ fn an_operation_normalizes_a_block_that_is_not_normalized() {
     // A shortcut that nothing binds directly before a link, which an edit leaves, anywhere in
     // the block: `[x]` then `[l](/u)`, once the space between them is detached.
     let unbound = ParseOptions::default();
-    let mut document = Document::parse(String::from("[x] [l](/u) *a*\n"), &unbound).unwrap();
+    let document = Document::parse(String::from("[x] [l](/u) *a*\n"), &unbound).unwrap();
     let block = blocks(&document)[0];
     let space = document.children(block).nth(1).unwrap();
-    document.detach(space).unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
+    let mut editor = edit(document);
+    editor.detach(space).unwrap();
     editor.unemphasize(block, 5..6).unwrap();
-    document = editor.commit();
+    let document = editor.commit();
     assert_eq!(
         base_markdown::to_markdown(&document).unwrap(),
         "\\[x][l](/u) a\n"
@@ -1097,8 +1055,7 @@ fn taking_attention_out_checks_the_block_in_its_place() {
         });
         for source in cases {
             {
-                let mut document = Document::parse(source.clone(), &options).unwrap();
-                document.normalize();
+                let mut document = normalized(Document::parse(source.clone(), &options).unwrap());
                 let Some(emphasis) = document.descendants(document.root()).find(|&id| {
                     matches!(
                         document.node(id).unwrap().kind,
@@ -1109,12 +1066,12 @@ fn taking_attention_out_checks_the_block_in_its_place() {
                 };
                 let block = document.node(emphasis).unwrap().parent().unwrap();
                 // By hand: the emphasis unwrapped, normalized, written whole and read back.
-                let mut expected = document.clone();
-                for child in expected.children(emphasis).collect::<Vec<_>>() {
+                let mut expected = edit(document.clone());
+                for child in expected.view().children(emphasis).collect::<Vec<_>>() {
                     expected.attach(block, child, Some(emphasis)).unwrap();
                 }
                 expected.detach(emphasis).unwrap();
-                expected.normalize();
+                let expected = expected.commit();
                 let reads_back =
                     base_markdown::to_markdown(&expected)
                         .ok()
@@ -1123,7 +1080,7 @@ fn taking_attention_out_checks_the_block_in_its_place() {
                         });
                 let length = visible(&document.resolve(), block).len();
                 let snapshot_before = snapshot(&document);
-                let mut editor = document.edit(MarkdownOptions::default());
+                let mut editor = edit(document);
                 let result = editor.unemphasize(block, 0..length);
                 document = editor.commit();
                 let context = format!("{:?} {:?}", source, options.unbound_references);
@@ -1131,7 +1088,7 @@ fn taking_attention_out_checks_the_block_in_its_place() {
                     Ok(()) => {
                         assert!(reads_back, "{} taken out, but it has no spelling", context);
                         let edited = base_markdown::to_markdown(&document).unwrap();
-                        document.normalize();
+                        document = normalized(document);
                         assert_eq!(html(&document), html(&expected), "{}", context);
                         let written = base_markdown::to_markdown(&document).unwrap();
                         assert_eq!(written, edited, "{} written before normalizing", context);
@@ -1151,7 +1108,7 @@ fn taking_attention_out_checks_the_block_in_its_place() {
 }
 
 // The lists and items of `document`, as they record their spacing.
-fn spacing(document: &impl Tree) -> Vec<(NodeId, EventKind<'static>)> {
+fn spacing(document: &impl Read) -> Vec<(NodeId, EventKind<'static>)> {
     document
         .descendants(document.root())
         .map(|id| (id, document.node(id).unwrap().kind.clone()))
@@ -1211,8 +1168,8 @@ fn an_operation_leaves_the_spacing_of_lists_to_the_commit() {
             &[(false, false), (false, false)],
         ),
     ] {
-        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document =
+            normalized(Document::parse(source.to_owned(), &ParseOptions::default()).unwrap());
         let before = spacing(&document);
         let block = *blocks(&document)
             .iter()
@@ -1277,8 +1234,8 @@ fn a_tag_before_a_soft_break_is_taken_out_only_where_it_has_a_spelling() {
             "- [a]: /u\n\n  <b> y\n\n  z\n",
         ),
     ] {
-        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document =
+            normalized(Document::parse(source.to_owned(), &ParseOptions::default()).unwrap());
         let block = *blocks(&document)
             .iter()
             .find(|&&block| {
@@ -1330,8 +1287,7 @@ fn normalizing_after_an_operation_judges_spacing_under_the_default_options() {
         ..MarkdownOptions::default()
     };
     let source = "- [a]: /u\n\n  *<b>*\n  y\n".to_owned();
-    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
-    document.normalize();
+    let mut document = normalized(Document::parse(source, &ParseOptions::default()).unwrap());
     let block = blocks(&document)[0];
     let mut editor = document.edit(options.clone());
     editor.unemphasize(block, 0..1).unwrap();
@@ -1394,11 +1350,11 @@ fn an_operation_changes_the_spacing_of_no_other_paragraph() {
     let mut random = Random(7);
     for _ in 0..4_000 {
         let source = random.concatenate(&pieces, 6);
-        let mut document = Document::parse(source.clone(), &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document =
+            normalized(Document::parse(source.clone(), &ParseOptions::default()).unwrap());
         for block in blocks(&document) {
             for operation in [Kind::Unemphasis, Kind::Unstrong, Kind::Unstrike] {
-                let mut editor = document.clone().edit(MarkdownOptions::default());
+                let mut editor = edit(document.clone());
                 if operation.apply(&mut editor, block, 0..1).is_err() {
                     continue;
                 }
@@ -1433,7 +1389,7 @@ fn an_operation_changes_the_spacing_of_no_other_paragraph() {
     let source = "- p\n  - <!--\n- [d]: /d\n\n  *<div>* x\n".to_owned();
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
     let paragraph = blocks(&document)[1];
-    let mut editor = document.edit(MarkdownOptions::default());
+    let mut editor = edit(document);
     editor.unemphasize(paragraph, 0..1).unwrap();
     let document = editor.commit();
     assert_eq!(
@@ -1471,8 +1427,7 @@ fn taking_out_what_was_put_in_gives_the_block_back() {
         let mut random = Random(seed * 2 + 3);
         let options = random.parse_options();
         let source = random.concatenate(ATTENTION, 8);
-        let mut document = Document::parse(source, &options).unwrap();
-        document.normalize();
+        let document = normalized(Document::parse(source, &options).unwrap());
         let blocks = blocks(&document);
         for block in blocks.iter().flat_map(|&block| [block; 3]) {
             let before = visible(&document.resolve(), block);
@@ -1491,7 +1446,7 @@ fn taking_out_what_was_put_in_gives_the_block_back() {
                 (Kind::Strike, Kind::Unstrike),
             ][index];
             let mut edited = document.clone();
-            let mut editor = edited.edit(MarkdownOptions::default());
+            let mut editor = edit(edited);
             if put.apply(&mut editor, block, range.clone()).is_err() {
                 continue;
             }
@@ -1574,10 +1529,9 @@ fn taking_attention_out_splits_spans_around_the_range() {
             };
             String::from(text) + tail
         };
-        let mut document = Document::parse(with(source), options).unwrap();
-        document.normalize();
+        let mut document = normalized(Document::parse(with(source), options).unwrap());
         let block = blocks(&document)[0];
-        let mut editor = document.edit(MarkdownOptions::default());
+        let mut editor = edit(document);
         let result = editor.unemphasize(block, range.clone());
         document = editor.commit();
         let got = result
@@ -1594,10 +1548,9 @@ fn taking_attention_out_splits_spans_around_the_range() {
 fn taking_attention_out_of_spans_inside_one_reference_and_empty_ones() {
     let gfm = ParseOptions::gfm();
     let source = "[*a* b *c*] x\n\n[*a* b *c*]: /d\n";
-    let mut document = Document::parse(String::from(source), &gfm).unwrap();
-    document.normalize();
+    let mut document = normalized(Document::parse(String::from(source), &gfm).unwrap());
     let block = blocks(&document)[0];
-    let mut editor = document.edit(MarkdownOptions::default());
+    let mut editor = edit(document);
     editor.unemphasize(block, 0..5).unwrap();
     document = editor.commit();
     assert_eq!(
@@ -1605,16 +1558,16 @@ fn taking_attention_out_of_spans_inside_one_reference_and_empty_ones() {
         "[a b c][*a* b *c*] x\n\n[*a* b *c*]: /d\n"
     );
     // `a `, empty emphasis and `b`.
-    let mut document = Document::parse(String::new(), &gfm).unwrap();
-    let block = paragraph_of(&mut document);
-    text(&mut document, block, "a ");
-    document
+    let document = Document::parse(String::new(), &gfm).unwrap();
+    let mut editor = edit(document);
+    let block = paragraph_of(&mut editor);
+    text(&mut editor, block, "a ");
+    editor
         .append_child(block, EventKind::Start(Tag::Emphasis))
         .unwrap();
-    text(&mut document, block, "b");
-    let mut editor = document.edit(MarkdownOptions::default());
+    text(&mut editor, block, "b");
     editor.unemphasize(block, 0..3).unwrap();
-    document = editor.commit();
+    let document = editor.commit();
     assert_eq!(base_markdown::to_markdown(&document).unwrap(), "a b\n");
 }
 
@@ -1636,16 +1589,14 @@ fn a_shortcut_merged_before_a_link_becomes_text() {
         ("[x]*[l](/u) y*\n", "*\\[x][l](/u) y*\n"),
         ("[x]*[^n] y*\n\n[^n]: n\n", "*\\[x][^n] y*\n\n[^n]: n\n"),
     ] {
-        let mut document = Document::parse(String::from(source), &unbound).unwrap();
-        document.normalize();
+        let mut document = normalized(Document::parse(String::from(source), &unbound).unwrap());
         let block = blocks(&document)[0];
-        let mut editor = document.edit(MarkdownOptions::default());
+        let mut editor = edit(document);
         editor.emphasize(block, 0..3).unwrap();
         document = editor.commit();
         let output = base_markdown::to_markdown(&document).unwrap();
         assert_eq!(output, written, "{:?}", source);
-        let mut back = Document::parse(output, &unbound).unwrap();
-        back.normalize();
+        let back = normalized(Document::parse(output, &unbound).unwrap());
         assert_eq!(html(&back), html(&document), "{:?}", source);
     }
 }
@@ -1666,18 +1617,16 @@ fn the_check_writes_references_by_name_as_in_place() {
         html
     };
     for range in [0..14, 0..12, 5..14] {
-        let mut document = Document::parse(String::from(source), &gfm).unwrap();
-        document.normalize();
+        let mut document = normalized(Document::parse(String::from(source), &gfm).unwrap());
         let block = blocks(&document)[0];
         let before = snapshot(&document);
-        let mut editor = document.edit(MarkdownOptions::default());
+        let mut editor = edit(document);
         let result = editor.strike(block, range.clone());
         document = editor.commit();
         match result {
             Ok(()) => {
                 let written = base_markdown::to_markdown(&document).unwrap();
-                let mut back = Document::parse(written, &gfm).unwrap();
-                back.normalize();
+                let back = normalized(Document::parse(written, &gfm).unwrap());
                 assert_eq!(html(&back), html(&document), "{:?}", range);
             }
             Err(_) => assert_eq!(snapshot(&document), before, "{:?}", range),
@@ -1694,32 +1643,33 @@ fn the_definition_before_a_block_is_past_at_most_one_separator() {
     for separators in 0..3 {
         let unbound = ParseOptions::default();
         let source = String::from("[d]: /u\n*<div>* a\n");
-        let mut document = Document::parse(source, &unbound).unwrap();
+        let document = Document::parse(source, &unbound).unwrap();
         let root = document.root();
         let block = blocks(&document)[0];
+        let mut editor = edit(document);
         for _ in 0..separators {
             let separator = EventKind::Separator {
                 value: Text::Literal("\n"),
                 conditional: false,
             };
-            let separator = document.append_child(root, separator).unwrap();
-            document.detach(separator).unwrap();
-            document.attach(root, separator, Some(block)).unwrap();
+            let separator = editor.append_child(root, separator).unwrap();
+            editor.detach(separator).unwrap();
+            editor.attach(root, separator, Some(block)).unwrap();
         }
-        let before = snapshot(&document);
-        let mut editor = document.edit(MarkdownOptions::default());
+        // The session's tree, as the separators leave it, which the commit normalizes.
+        let before = snapshot(&editor.view());
         let result = editor.unemphasize(block, 0..1);
-        document = editor.commit();
         match separators {
             0 | 1 => {
                 assert_eq!(result, Ok(()), "{}", separators);
+                let document = editor.commit();
                 let written = base_markdown::to_markdown(&document).unwrap();
                 assert_eq!(written, "[d]: /u\n    <div> a\n", "{}", separators);
             }
             _ => {
                 let rule = result.unwrap_err().message.rule_id;
                 assert_eq!(rule, "unwritable-node");
-                assert_eq!(snapshot(&document), before);
+                assert_eq!(snapshot(&editor.view()), before);
             }
         }
     }
@@ -1735,24 +1685,26 @@ fn an_edit_of_a_detached_block_checks_it_alone() {
         ("[d]: /u\n*a* b\n", Ok(())),
         ("[d]: /u\n*<div>* b\n", Err("unwritable-node")),
     ] {
-        let mut document = Document::parse(String::from(source), &unbound).unwrap();
+        let document = Document::parse(String::from(source), &unbound).unwrap();
         let block = blocks(&document)[0];
-        document.detach(block).unwrap();
-        let before = snapshot(&document);
-        let mut editor = document.edit(MarkdownOptions::default());
+        let mut editor = edit(document);
+        editor.detach(block).unwrap();
+        // The session's tree, with the block detached, which the commit frees.
+        let before = snapshot(&editor.view());
         let result = editor.unemphasize(block, 0..1);
-        document = editor.commit();
         assert_eq!(result.map_err(|refusal| refusal.message.rule_id), expected);
         if expected.is_err() {
-            assert_eq!(snapshot(&document), before, "{:?}", source);
+            assert_eq!(snapshot(&editor.view()), before, "{:?}", source);
         }
+        let document = editor.commit();
+        assert!(document.node(block).is_none());
     }
     // Built with `append_child`, then detached.
-    let mut document = Document::parse(String::from("[d]: /u\n"), &unbound).unwrap();
-    let block = paragraph_of(&mut document);
-    text(&mut document, block, "a b");
-    document.detach(block).unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
+    let document = Document::parse(String::from("[d]: /u\n"), &unbound).unwrap();
+    let mut editor = edit(document);
+    let block = paragraph_of(&mut editor);
+    text(&mut editor, block, "a b");
+    editor.detach(block).unwrap();
     editor.emphasize(block, 0..1).unwrap();
     editor.strong(block, 2..3).unwrap();
 }
@@ -1762,9 +1714,9 @@ fn an_edit_of_a_detached_block_checks_it_alone() {
 #[test]
 fn a_refused_edit_takes_back_the_spellings_of_its_copy() {
     let source = String::from("[d]: /u\n*<div>* <https://e> <https://f>\n");
-    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let root = document.root();
     let block = blocks(&document)[0];
-    document.detach(block).unwrap();
     let links: Vec<NodeId> = document
         .descendants(block)
         .filter(|&id| {
@@ -1777,17 +1729,23 @@ fn a_refused_edit_takes_back_the_spellings_of_its_copy() {
     let explicit = Some(NodeSyntax::Link {
         form: LinkForm::Explicit,
     });
-    document.set_syntax(links[0], explicit.clone()).unwrap();
-    document.set_syntax(links[1], None).unwrap();
-    let before = snapshot(&document);
-    let mut editor = document.edit(MarkdownOptions::default());
+    let mut editor = edit(document);
+    editor.detach(block).unwrap();
+    editor.set_syntax(links[0], explicit.clone()).unwrap();
+    editor.set_syntax(links[1], None).unwrap();
+    // The session's tree, with the block detached, which the commit would free.
+    let before = snapshot(&editor.view());
     let result = editor.unemphasize(block, 0..1);
-    document = editor.commit();
     assert_eq!(
         result.map_err(|refusal| refusal.message.rule_id),
         Err("unwritable-node")
     );
-    assert_eq!(snapshot(&document), before);
+    assert_eq!(snapshot(&editor.view()), before);
+    assert_eq!(editor.view().syntax(links[0]), explicit);
+    assert_eq!(editor.view().syntax(links[1]), None);
+    // The block attached again, so that the commit keeps it and its spellings, the links'.
+    editor.attach(root, block, None).unwrap();
+    let document = editor.commit();
     assert_eq!(document.syntax(links[0]), explicit);
     assert_eq!(document.syntax(links[1]), None);
     // The table holds the block's spellings and no copy's.
@@ -1805,20 +1763,15 @@ fn a_refused_edit_takes_back_the_spellings_of_its_copy() {
 
 // Put `count` separators in `parent` before its child `before`, as a built or edited tree can
 // hold them.
-fn separators_before(
-    document: &mut Document<String>,
-    parent: NodeId,
-    before: NodeId,
-    count: usize,
-) {
+fn separators_before(editor: &mut Editor<String>, parent: NodeId, before: NodeId, count: usize) {
     for _ in 0..count {
         let separator = EventKind::Separator {
             value: Text::Literal("\n"),
             conditional: false,
         };
-        let separator = document.append_child(parent, separator).unwrap();
-        document.detach(separator).unwrap();
-        document.attach(parent, separator, Some(before)).unwrap();
+        let separator = editor.append_child(parent, separator).unwrap();
+        editor.detach(separator).unwrap();
+        editor.attach(parent, separator, Some(before)).unwrap();
     }
 }
 
@@ -1837,39 +1790,41 @@ fn a_task_paragraph_is_the_first_child_past_at_most_one_separator() {
     };
     for separators in 0..3 {
         let source = String::from("- [ ] *<div>* a\n");
-        let mut document = Document::parse(source, &gfm).unwrap();
+        let document = Document::parse(source, &gfm).unwrap();
         let (parent, block) = item(&document);
-        separators_before(&mut document, parent, block, separators);
-        let before = snapshot(&document);
-        let mut editor = document.edit(MarkdownOptions::default());
+        let mut editor = edit(document);
+        separators_before(&mut editor, parent, block, separators);
+        // The session's tree, as the separators leave it, which the commit normalizes.
+        let before = snapshot(&editor.view());
         let result = editor.unemphasize(block, 0..1);
-        document = editor.commit();
         if separators < 2 {
             assert_eq!(result, Ok(()), "{}", separators);
+            let document = editor.commit();
             let written = base_markdown::to_markdown(&document).unwrap();
             assert_eq!(written, "- [ ] <div> a\n", "{}", separators);
         } else {
             let rule = result.unwrap_err().message.rule_id;
             assert_eq!(rule, "unwritable-node");
-            assert_eq!(snapshot(&document), before);
+            assert_eq!(snapshot(&editor.view()), before);
         }
     }
     // The item's second paragraph, after a separator and its first, and a detached task
     // paragraph, are each checked alone, where the first line has no spelling.
     let source = String::from("- [ ] a\n\n  *<div>* b\n");
-    let mut document = Document::parse(source, &gfm).unwrap();
+    let document = Document::parse(source, &gfm).unwrap();
     let (parent, first) = item(&document);
-    separators_before(&mut document, parent, first, 1);
     let second = blocks(&document)[1];
-    let mut detached = Document::parse(String::from("- [ ] *<div>* a\n"), &gfm).unwrap();
+    let mut editor = edit(document);
+    separators_before(&mut editor, parent, first, 1);
+    let detached = Document::parse(String::from("- [ ] *<div>* a\n"), &gfm).unwrap();
     let block = item(&detached).1;
+    let mut detached = edit(detached);
     detached.detach(block).unwrap();
-    for (document, block) in [(document, second), (detached, block)] {
-        let before = snapshot(&document);
-        let mut editor = document.edit(MarkdownOptions::default());
+    for (mut editor, block) in [(editor, second), (detached, block)] {
+        // The session's tree, which the commit normalizes.
+        let before = snapshot(&editor.view());
         let rule = editor.unemphasize(block, 0..1).unwrap_err().message.rule_id;
-        let document = editor.commit();
         assert_eq!(rule, "unwritable-node");
-        assert_eq!(snapshot(&document), before);
+        assert_eq!(snapshot(&editor.view()), before);
     }
 }

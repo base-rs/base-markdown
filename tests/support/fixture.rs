@@ -6,9 +6,11 @@
 #![allow(dead_code)]
 use base_markdown::stream::Text as EventText;
 pub use base_markdown::{AlignKind, CodeFence, ReferenceKind};
-use base_markdown::{Document, NodeId, NodeSyntax, ParseOptions};
+use base_markdown::{
+    AstBuilder, Document, Editor, MarkdownOptions, NodeId, NodeSyntax, ParseOptions,
+};
 
-use base_markdown::stream::{EventKind, Reference, Tag, Target};
+use base_markdown::stream::{Event, EventKind, Reference, Tag, Target};
 /// Historical source coordinates retained only as fixture descriptions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Position([usize; 6]);
@@ -267,65 +269,136 @@ impl Node {
     /// The tree as a document, under the default options, which read the inline code languages
     /// that a fixture can hold, but with references read by their definitions, as mdast, which
     /// the fixtures come from, reads them: an unbound reference reads back as text
-    /// (`ParseOptions::unbound_references`).
+    /// (`ParseOptions::unbound_references`). The tree is given to an `AstBuilder` as events, so
+    /// it is not normalized. The frontmatter, which the fixture holds as a node at the top or
+    /// among the top's children, becomes the root's; a fence the builder does not give is set in
+    /// a session, whose commit is checked to change nothing else.
     pub fn document(&self) -> Document {
         let options = ParseOptions {
             unbound_references: false,
             ..ParseOptions::default()
         };
-        let mut document = Document::parse(String::new(), &options).unwrap();
-        let root = document.root();
+        // The tree is given as events, as a producer gives one, so that the writer meets it as
+        // the fixture describes it, which edits, whose commit normalizes, would not leave.
+        let empty = Document::parse(String::new(), &options).unwrap();
+        let EventKind::Start(Tag::Document { line_ending, .. }) =
+            empty.node(empty.root()).unwrap().kind.clone()
+        else {
+            unreachable!("the root is a document")
+        };
+        let frontmatter = match self {
+            Self::Frontmatter(n) => Some(n),
+            _ => self.children().and_then(|children| {
+                children.iter().find_map(|child| match child {
+                    Node::Frontmatter(n) => Some(n),
+                    _ => None,
+                })
+            }),
+        };
+        let mut tree = Tree::default();
+        tree.add(EventKind::Start(Tag::Document {
+            line_ending,
+            frontmatter: frontmatter.map(|n| value(&n.value)),
+        }));
         if matches!(self, Self::Root(_) | Self::Fragment(_)) {
             let children = self.children().unwrap();
             // Phrasing among blocks is put in paragraphs, as in any container of blocks.
             let blocks = !children.iter().all(phrasing);
             for child in children {
-                let parent = if blocks && phrasing(child) {
-                    document
-                        .append_child(root, EventKind::Start(Tag::Paragraph))
-                        .unwrap()
-                } else {
-                    root
-                };
-                append(&mut document, parent, child, false);
+                let paragraph = blocks && phrasing(child);
+                if paragraph {
+                    tree.add(EventKind::Start(Tag::Paragraph));
+                }
+                append(&mut tree, child, false);
+                if paragraph {
+                    tree.close();
+                }
             }
         } else if let Self::ListItem(n) = self {
             // An item is only ever in a list, so a lone item is the only item of one, which is
             // tight unless the item records spread.
-            let list = document
-                .append_child(
-                    root,
-                    EventKind::Start(Tag::List {
-                        start: None,
-                        tight: !n.spread,
-                    }),
-                )
-                .unwrap();
-            append(&mut document, list, self, !n.spread);
+            tree.add(EventKind::Start(Tag::List {
+                start: None,
+                tight: !n.spread,
+            }));
+            append(&mut tree, self, !n.spread);
+            tree.close();
         } else if matches!(self, Self::TableRow(_) | Self::TableCell(_)) {
             // A row is only ever in a table, so a lone row is a table's head row, and a lone cell
             // its only cell.
-            let mut parent = root;
-            for tag in [
-                Tag::Table {
-                    alignments: Box::new([]),
-                },
-                Tag::TableHead,
-            ] {
-                parent = document
-                    .append_child(parent, EventKind::Start(tag))
-                    .unwrap();
+            tree.add(EventKind::Start(Tag::Table {
+                alignments: Box::new([]),
+            }));
+            tree.add(EventKind::Start(Tag::TableHead));
+            let cell = matches!(self, Self::TableCell(_));
+            if cell {
+                tree.add(EventKind::Start(Tag::TableRow));
             }
-            if matches!(self, Self::TableCell(_)) {
-                parent = document
-                    .append_child(parent, EventKind::Start(Tag::TableRow))
-                    .unwrap();
+            append(&mut tree, self, false);
+            for _ in 0..2 + usize::from(cell) {
+                tree.close();
             }
-            append(&mut document, parent, self, false);
         } else {
-            append(&mut document, root, self, false);
+            append(&mut tree, self, false);
         }
-        document
+        tree.close();
+        let mut builder = AstBuilder::with_options(options);
+        builder
+            .consume(&mut tree.events.into_iter().map(Ok), usize::MAX)
+            .unwrap_or_else(|error| panic!("{:?} building {:?}", error, self));
+        let document = builder.finish(String::new()).unwrap();
+        let Some(n) = frontmatter else {
+            return document;
+        };
+        let syntax = NodeSyntax::Frontmatter {
+            info: value(&n.info),
+            fence: CodeFence {
+                character: n.fence,
+                length: n.fence_length,
+                indent: 0,
+            },
+            closing_fence_length: n.closing_fence_length,
+        };
+        let root = document.root();
+        if document.syntax(root) == Some(syntax.clone()) {
+            return document;
+        }
+        // Events carry no syntax, so a fence other than the one the root shows is set in a
+        // session, whose commit must leave the rest of the tree as the events built it.
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.set_syntax(root, Some(syntax)).unwrap();
+        super::session::commit_unchanged(editor)
+    }
+}
+
+// The events of a tree as it is built, with the kinds of the containers open.
+#[derive(Default)]
+struct Tree {
+    events: Vec<Event<'static>>,
+    open: Vec<Tag<'static>>,
+}
+
+impl Tree {
+    // Add `kind`, opening it where it is a container's start.
+    fn add(&mut self, kind: EventKind<'static>) {
+        if let EventKind::Start(tag) = &kind {
+            self.open.push(tag.clone());
+        }
+        self.events.push(Event { kind, span: 0..0 });
+    }
+
+    // Close the innermost container open.
+    fn close(&mut self) {
+        let tag = self.open.pop().expect("a container is open");
+        self.events.push(Event {
+            kind: EventKind::End(tag.kind()),
+            span: 0..0,
+        });
+    }
+
+    // The innermost container open.
+    fn parent(&self) -> &Tag<'static> {
+        self.open.last().expect("a container is open")
     }
 }
 
@@ -398,15 +471,16 @@ fn escape_label(label: &str) -> String {
 /// Whether `kind`, appended to an empty document, in a paragraph if it is phrasing, is rejected as
 /// an invalid value.
 pub fn rejected(kind: EventKind<'static>, phrasing: bool) -> bool {
-    let mut document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
+    let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let mut parent = document.root();
+    let mut editor = document.edit(MarkdownOptions::default());
     if phrasing {
-        parent = document
+        parent = editor
             .append_child(parent, EventKind::Start(Tag::Paragraph))
             .unwrap();
     }
     matches!(
-        document.append_child(parent, kind),
+        editor.append_child(parent, kind),
         Err(base_markdown::stream::StreamError::InvalidValue)
     )
 }
@@ -436,7 +510,7 @@ fn phrasing(node: &Node) -> bool {
     )
 }
 
-fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> NodeId {
+fn append(tree: &mut Tree, node: &Node, tight: bool) {
     let kind = match node {
         Node::Root(_) | Node::Fragment(_) => unreachable!("only the fixture root is transparent"),
         Node::Paragraph(_) => EventKind::Start(Tag::Paragraph),
@@ -456,17 +530,15 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
         Node::Html(n) => EventKind::Html {
             value: value(&n.value),
             block: !matches!(
-                document.node(parent).unwrap().kind,
-                EventKind::Start(
-                    Tag::Paragraph { .. }
-                        | Tag::Heading(_)
-                        | Tag::Emphasis
-                        | Tag::Strong
-                        | Tag::Delete
-                        | Tag::Link { .. }
-                        | Tag::Image { .. }
-                        | Tag::TableCell
-                )
+                tree.parent(),
+                Tag::Paragraph { .. }
+                    | Tag::Heading(_)
+                    | Tag::Emphasis
+                    | Tag::Strong
+                    | Tag::Delete
+                    | Tag::Link { .. }
+                    | Tag::Image { .. }
+                    | Tag::TableCell
             ),
         },
         Node::Text(n) => EventKind::Text(value(&n.value)),
@@ -527,70 +599,31 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
         }),
         Node::TableRow(_) => EventKind::Start(Tag::TableRow),
         Node::TableCell(_) => EventKind::Start(Tag::TableCell),
-        Node::Frontmatter(n) => {
-            let root = document.root();
-            let line_ending = match &document.node(root).unwrap().kind {
-                EventKind::Start(Tag::Document { line_ending, .. }) => line_ending.clone(),
-                _ => unreachable!("the root is a document"),
-            };
-            document
-                .set_kind(
-                    root,
-                    EventKind::Start(Tag::Document {
-                        line_ending,
-                        frontmatter: Some(value(&n.value)),
-                    }),
-                )
-                .unwrap();
-            document
-                .set_syntax(
-                    root,
-                    Some(NodeSyntax::Frontmatter {
-                        info: value(&n.info),
-                        fence: CodeFence {
-                            character: n.fence,
-                            length: n.fence_length,
-                            indent: 0,
-                        },
-                        closing_fence_length: n.closing_fence_length,
-                    }),
-                )
-                .unwrap();
-            return root;
-        }
+        // The root's kind holds it (`Node::document`).
+        Node::Frontmatter(_) => return,
     };
-    let id = document
-        .append_child(parent, kind.clone())
-        .unwrap_or_else(|e| {
-            panic!(
-                "{e:?} {kind:?} in {:?}",
-                document.node(parent).unwrap().kind
-            )
-        });
-    if let Node::Image(n) = node {
-        document
-            .append_child(id, EventKind::Text(value(&n.alt)))
-            .unwrap();
-    }
-    if let Node::ImageReference(n) = node {
-        document
-            .append_child(id, EventKind::Text(value(&n.alt)))
-            .unwrap();
+    let container = matches!(kind, EventKind::Start(_));
+    tree.add(kind);
+    let alt = match node {
+        Node::Image(n) => Some(&n.alt),
+        Node::ImageReference(n) => Some(&n.alt),
+        _ => None,
+    };
+    if let Some(alt) = alt {
+        tree.add(EventKind::Text(value(alt)));
     }
     if let Node::Table(n) = node {
-        let head = document
-            .append_child(id, EventKind::Start(Tag::TableHead))
-            .unwrap();
+        tree.add(EventKind::Start(Tag::TableHead));
         if let Some(row) = n.children.first() {
-            append(document, head, row, false);
+            append(tree, row, false);
         }
+        tree.close();
         if n.children.len() > 1 {
-            let body = document
-                .append_child(id, EventKind::Start(Tag::TableBody))
-                .unwrap();
+            tree.add(EventKind::Start(Tag::TableBody));
             for row in &n.children[1..] {
-                append(document, body, row, false);
+                append(tree, row, false);
             }
+            tree.close();
         }
     } else if let Some(children) = node.children() {
         let child_tight = if let Node::List(n) = node {
@@ -606,17 +639,19 @@ fn append(document: &mut Document, parent: NodeId, node: &Node, tight: bool) -> 
             Node::Blockquote(_) | Node::ListItem(_) | Node::FootnoteDefinition(_)
         );
         for child in children {
-            let parent = if blocks && phrasing(child) {
-                document
-                    .append_child(id, EventKind::Start(Tag::Paragraph))
-                    .unwrap()
-            } else {
-                id
-            };
-            append(document, parent, child, child_tight);
+            let paragraph = blocks && phrasing(child);
+            if paragraph {
+                tree.add(EventKind::Start(Tag::Paragraph));
+            }
+            append(tree, child, child_tight);
+            if paragraph {
+                tree.close();
+            }
         }
     }
-    id
+    if container {
+        tree.close();
+    }
 }
 
 /// Assert, where `document` is normalized, that writing `node` writes each run of attention as
@@ -671,7 +706,7 @@ impl MarkdownFixture for Node {
                     if target.reference().is_some() && bindings.destination(id).is_none())
         });
         if !unbound {
-            document.normalize();
+            document = super::normalized(document);
         }
         let written = base_markdown::to_markdown_with_options(&document, options);
         assert_runs_as_planned(&document, document.root(), options);
@@ -688,9 +723,10 @@ impl<S: AsRef<str> + Clone> MarkdownFixture for Document<S> {
         written
     }
 }
-/// The fixture's document with every link given `form`, as a parser records it.
+/// The fixture's document with every link given `form`, as a parser records it, set in a
+/// session, whose commit must leave the tree as the fixture describes it.
 pub fn with_link_form(node: &Node, form: base_markdown::LinkForm) -> Document {
-    let mut document = node.document();
+    let document = node.document();
     let links: Vec<_> = document
         .descendants(document.root())
         .filter(|&id| {
@@ -700,12 +736,13 @@ pub fn with_link_form(node: &Node, form: base_markdown::LinkForm) -> Document {
             )
         })
         .collect();
+    let mut editor = document.edit(MarkdownOptions::default());
     for link in links {
-        document
+        editor
             .set_syntax(link, Some(NodeSyntax::Link { form }))
             .unwrap();
     }
-    document
+    super::session::commit_unchanged(editor)
 }
 pub fn to_markdown(node: &impl MarkdownFixture) -> Result<String, base_markdown::message::Message> {
     node.markdown(&Default::default())
@@ -965,29 +1002,30 @@ impl Frontmatter {
     }
 }
 
-/// Set link or image `id` of `document` to the reference `kind` with `label`.
+/// Set link or image `id` of the document that `editor` edits to the reference `kind` with
+/// `label`.
 ///
 /// # Errors
-/// Returns what [`Document::set_kind`] returns.
+/// Returns what [`Editor::set_kind`] returns.
 pub fn set_reference<S: AsRef<str>>(
-    document: &mut Document<S>,
+    editor: &mut Editor<S>,
     id: NodeId,
     kind: ReferenceKind,
     label: EventText<'static>,
 ) -> Result<(), base_markdown::stream::StreamError> {
     let target = Target::Reference(Box::new(Reference { kind, label }));
-    let kind = match document.node(id).unwrap().kind {
+    let kind = match editor.view().node(id).unwrap().kind {
         EventKind::Start(Tag::Link(_)) => Tag::Link(target),
         EventKind::Start(Tag::Image(_)) => Tag::Image(target),
         ref kind => panic!("not a link or image: {:?}", kind),
     };
-    document.set_kind(id, EventKind::Start(kind))
+    editor.set_kind(id, EventKind::Start(kind))
 }
 
 /// Replace the children of a node with what Markdown reads as there, as pasting over them
 /// would: the old children are detached first, as they are left, so that the fragment that
 /// [`base_markdown::Resolution::parse_children`] reads is read against the document without
-/// them, and it is copied in with [`Document::insert_from`]. Nothing changes when the fragment
+/// them, and it is copied in with [`Editor::insert_from`]. Nothing changes when the fragment
 /// is refused, as reading it before detaching them refuses what reading it after would: a parent
 /// of blocks is refused only for its kind, and a parent of phrasing, which is refused for the
 /// fragment's shape too, holds no definition, so detaching its children changes nothing that
@@ -1000,16 +1038,16 @@ pub trait ReplaceChildren {
     ) -> Result<(), base_markdown::stream::StreamError>;
 }
 
-impl<S: AsRef<str>> ReplaceChildren for Document<S> {
+impl<S: AsRef<str>> ReplaceChildren for Editor<S> {
     fn replace_children(
         &mut self,
         parent: NodeId,
         markdown: &str,
     ) -> Result<(), base_markdown::stream::StreamError> {
-        self.resolve().parse_children(parent, markdown)?;
+        self.resolution().parse_children(parent, markdown)?;
         self.extract_children(parent)?;
         let fragment = self
-            .resolve()
+            .resolution()
             .parse_children(parent, markdown)
             .expect("a fragment read once is read again without the old children");
         let children: Vec<NodeId> = fragment.children(fragment.root()).collect();

@@ -710,11 +710,10 @@ fn text_angle_brackets_escape_before_emails_that_later_siblings_complete() {
             assert_eq!(semantics(&reparsed), semantics(&tree), "{:?}", input);
             assert_eq!(to(&reparsed).unwrap(), first, "{:?}", input);
             // Normalized, as its texts are joined.
-            let mut normalized = tree.clone();
-            normalized.normalize();
+            let normalized = support::normalized(tree.clone());
             let written = to(&normalized).unwrap();
-            let mut reparsed = Document::parse(written.as_str(), &options).unwrap();
-            reparsed.normalize();
+            let reparsed =
+                support::normalized(Document::parse(written.as_str(), &options).unwrap());
             assert_eq!(semantics(&reparsed), semantics(&normalized), "{:?}", input);
         }
     }
@@ -755,8 +754,7 @@ fn text_angle_brackets_before_inline_code_stay_stable_with_gfm() {
         assert!(!first.contains("\\<"), "{:?}", first);
         // The text is literal, so it is escaped where GFM would read a literal autolink, and
         // reads back as the same text once normalized.
-        let mut reparsed = Document::parse(&first, &ParseOptions::gfm()).unwrap();
-        reparsed.normalize();
+        let reparsed = support::normalized(Document::parse(&first, &ParseOptions::gfm()).unwrap());
         let second = to(&reparsed).unwrap();
         assert_eq!(second, first, "{:?}", value);
         assert_eq!(

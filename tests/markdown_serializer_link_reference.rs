@@ -4,6 +4,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+use support::session::commit_unchanged;
 
 use base_markdown::stream::Target;
 use base_markdown::stream::{EventKind, Reference, Tag, Text as EventText};
@@ -202,12 +203,11 @@ fn link_reference() {
 }
 
 /// Serializes `document`, normalized, as `expected`, which reads back as the same tree and serializes the same.
-fn assert_round_trip(mut document: Document<String>, options: &ParseOptions, expected: &str) {
-    document.normalize();
+fn assert_round_trip(document: Document<String>, options: &ParseOptions, expected: &str) {
+    let document = support::normalized(document);
     let markdown = to_markdown(&document).unwrap();
     assert_eq!(markdown, expected);
-    let mut reparsed = Document::parse(markdown.clone(), options).unwrap();
-    reparsed.normalize();
+    let reparsed = support::normalized(Document::parse(markdown.clone(), options).unwrap());
     assert_eq!(canonical(&reparsed), canonical(&document), "{markdown:?}");
     assert_eq!(to_markdown(&reparsed).unwrap(), markdown, "{markdown:?}");
 }
@@ -224,14 +224,13 @@ fn by_definitions() -> ParseOptions {
 /// `document`, a fixture, read by its definitions, round-trips as `expected`, and with
 /// `ParseOptions::unbound_references` as `unbound`, or has no spelling where that is `None`.
 fn by_definitions_and_unbound(document: Document<String>, expected: &str, unbound: Option<&str>) {
-    let mut unbound_document = document.clone();
-    unbound_document
-        .set_parse_options(ParseOptions::default())
-        .unwrap();
+    // The options are set in a session, whose commit normalizes the copy, as each case did.
+    let mut editor = document.clone().edit(MarkdownOptions::default());
+    editor.set_parse_options(ParseOptions::default()).unwrap();
+    let unbound_document = editor.commit();
     match unbound {
         Some(unbound) => assert_round_trip(unbound_document, &ParseOptions::default(), unbound),
         None => {
-            unbound_document.normalize();
             let error = to_markdown(&unbound_document).unwrap_err();
             assert_eq!(error.rule_id, "unwritable-node", "{expected:?}");
         }
@@ -574,8 +573,9 @@ fn multiline_labels_in_containers_round_trip() {
     }
 }
 
-/// Set the inferred label of the first link in `document` back, and return it.
-fn set_label_back(document: &mut Document<String>) -> String {
+/// Set the inferred label of the first link in `document` back, in a session, whose commit
+/// normalizes the document, and return the document and the label.
+fn set_label_back(document: Document<String>) -> (Document<String>, String) {
     use base_markdown::stream::{EventKind, Reference, Tag, Text as Value};
     let link = document
         .descendants(document.root())
@@ -593,8 +593,9 @@ fn set_label_back(document: &mut Document<String>) -> String {
     };
     let Reference { kind, label } = *reference;
     let label = label.resolve(document.source()).unwrap().to_string();
-    support::fixture::set_reference(document, link, kind, Value::from(label.clone())).unwrap();
-    label
+    let mut editor = document.edit(MarkdownOptions::default());
+    support::fixture::set_reference(&mut editor, link, kind, Value::from(label.clone())).unwrap();
+    (editor.commit(), label)
 }
 
 /// The label of a parsed reference in a block quote is what the parser read, without the `>`
@@ -611,8 +612,8 @@ fn parsed_labels_in_block_quotes_can_be_set_back() {
             "a".repeat(500),
             "b".repeat(499),
         );
-        let mut document = Document::parse(source.clone(), &ParseOptions::default()).unwrap();
-        let label = set_label_back(&mut document);
+        let document = Document::parse(source.clone(), &ParseOptions::default()).unwrap();
+        let (document, label) = set_label_back(document);
         assert_eq!(label, format!("{}\n{}", "a".repeat(500), "b".repeat(499)));
         assert_round_trip(document, &ParseOptions::default(), &format!("{source}\n"));
     }
@@ -622,8 +623,9 @@ fn parsed_labels_in_block_quotes_can_be_set_back() {
         vec!["a"; 400].join("\n> "),
         vec!["a"; 400].join(" ")
     );
-    let mut document = Document::parse(source.clone(), &ParseOptions::default()).unwrap();
-    assert_eq!(set_label_back(&mut document), vec!["a"; 400].join("\n"));
+    let document = Document::parse(source.clone(), &ParseOptions::default()).unwrap();
+    let (document, label) = set_label_back(document);
+    assert_eq!(label, vec!["a"; 400].join("\n"));
     assert_round_trip(document, &ParseOptions::default(), &format!("{source}\n"));
 }
 
@@ -928,18 +930,25 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
         // Once its text no longer spells its label, it has no spelling as a shortcut or
         // collapsed reference, and cannot be written full either, so the serializer refuses it
         // (#211), and normalizing makes it a resource.
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let text = document
             .descendants(document.root())
             .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
             .unwrap();
-        document
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor
             .set_kind(text, EventKind::Text(Value::Literal("c")))
             .unwrap();
+        // The writer meets the reference, which normalizing makes a resource, in a copy of the
+        // tree, and the round trip the committed document, which it normalizes first, as the
+        // commit does.
         assert_eq!(
-            to_markdown(&document).unwrap_err().rule_id,
+            to_markdown(&support::session::as_built(editor.view()))
+                .unwrap_err()
+                .rule_id,
             "unwritable-node"
         );
+        let document = editor.commit();
         assert_round_trip(
             document,
             &ParseOptions::default(),
@@ -958,23 +967,27 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
     // One left unbound, by an edit that is not normalized, reads back as text however it is
     // written, so it is written as a full reference, which the parser does not read as one.
     let source = format!("[a{tabs}b] x\n\n[a b]: /u");
-    let mut document = Document::parse(source.clone(), &by_definitions()).unwrap();
+    let document = Document::parse(source.clone(), &by_definitions()).unwrap();
     let definition = document.children(document.root()).last().unwrap();
-    document.detach(definition).unwrap();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.detach(definition).unwrap();
+    // The writer meets the unbound reference, which normalizing makes text, in a copy of the tree.
     assert_eq!(
-        to_markdown(&document).unwrap(),
+        to_markdown(&support::session::as_built(editor.view())).unwrap(),
         format!("[a{tabs}b][a{tabs}b] x\n")
     );
     // With `ParseOptions::unbound_references`, a reference reads back unbound only where
     // its label is one, so it has no spelling, and normalizing makes it text.
-    let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let document = Document::parse(source, &ParseOptions::default()).unwrap();
     let definition = document.children(document.root()).last().unwrap();
-    document.detach(definition).unwrap();
-    assert_eq!(
-        to_markdown(&document).unwrap_err().rule_id,
-        "unwritable-node"
-    );
-    assert!(!unchanged_by_normalize(&document));
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.detach(definition).unwrap();
+    // The writer and `normalize` meet the unbound reference in a copy of the tree, and the round
+    // trip the committed document, which it normalizes first, as the commit does.
+    let built = support::session::as_built(editor.view());
+    assert_eq!(to_markdown(&built).unwrap_err().rule_id, "unwritable-node");
+    assert!(!unchanged_by_normalize(&built));
+    let document = editor.commit();
     assert_round_trip(
         document,
         &ParseOptions::default(),
@@ -986,11 +999,9 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
 /// output reads back as the same tree, references of the same kinds, unwrapped under
 /// `LineWrapping::Unwrap`, and is written again as it is.
 fn written(source: &str, options: &ParseOptions, markdown: &MarkdownOptions) -> String {
-    let mut document = Document::parse(source.to_string(), options).unwrap();
-    document.normalize();
+    let document = support::normalized(Document::parse(source.to_string(), options).unwrap());
     let output = to_markdown_with_options(&document, markdown).unwrap();
-    let mut reparsed = Document::parse(output.clone(), options).unwrap();
-    reparsed.normalize();
+    let reparsed = support::normalized(Document::parse(output.clone(), options).unwrap());
     let expected = if markdown.line_wrapping == LineWrapping::Unwrap {
         support::round_trip::unwrapped(&document)
     } else {
@@ -1123,8 +1134,8 @@ fn shortcut_text_written_as_authored_reads_back_nested_until_normalized() {
                             if collapsed.is_empty() { "]" } else { "][]" },
                         )
                     };
-                    let mut document = Document::parse(source.clone(), &options).unwrap();
-                    document.normalize();
+                    let document =
+                        support::normalized(Document::parse(source.clone(), &options).unwrap());
                     let normalized = support::round_trip::html(&document);
                     assert_eq!(
                         normalized,
@@ -1134,7 +1145,7 @@ fn shortcut_text_written_as_authored_reads_back_nested_until_normalized() {
                     let output = to_markdown(&document).unwrap();
                     assert_eq!(output.lines().next(), Some(line.as_str()), "{source:?}");
                     // Read back without normalizing, it renders the nesting of its source.
-                    let mut reparsed = Document::parse(output.clone(), &options).unwrap();
+                    let reparsed = Document::parse(output.clone(), &options).unwrap();
                     let raw = support::round_trip::html(&reparsed);
                     assert_eq!(
                         raw,
@@ -1143,7 +1154,7 @@ fn shortcut_text_written_as_authored_reads_back_nested_until_normalized() {
                     );
                     assert_eq!(tags(&raw), tags(&normalized), "{source:?}");
                     // Normalized, it is the tree.
-                    reparsed.normalize();
+                    let reparsed = support::normalized(reparsed);
                     assert_eq!(canonical(&reparsed), canonical(&document), "{source:?}");
                     assert_eq!(
                         support::round_trip::html(&reparsed),
@@ -1218,7 +1229,7 @@ fn shortcut_text_closed_by_a_later_label_is_unwritable() {
         ("[a\\\\`b] [c][d]\n\n[a\\\\`b]: /u\n[d]: /d\n", "d`e"),
         ("[<http://a][][c][d]\n\n[<http://a]: /u\n[d]: /d\n", "e>"),
     ] {
-        let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+        let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
         let link = document
             .descendants(document.root())
             .filter(|&id| {
@@ -1229,7 +1240,9 @@ fn shortcut_text_closed_by_a_later_label_is_unwritable() {
             })
             .nth(1)
             .unwrap();
-        document
+        let root = document.root();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor
             .set_kind(
                 link,
                 EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
@@ -1238,8 +1251,7 @@ fn shortcut_text_closed_by_a_later_label_is_unwritable() {
                 })))),
             )
             .unwrap();
-        let root = document.root();
-        document
+        editor
             .append_child(
                 root,
                 EventKind::Definition {
@@ -1249,7 +1261,8 @@ fn shortcut_text_closed_by_a_later_label_is_unwritable() {
                 },
             )
             .unwrap();
-        document.normalize();
+        // The commit normalizes the tree before it is written.
+        let document = editor.commit();
         let error = to_markdown(&document).unwrap_err();
         assert!(
             support::round_trip::refuses_reference_text(&document, &error),
@@ -1311,20 +1324,23 @@ fn shortcut_whose_text_an_edit_changed_is_unwritable() {
             },
         ),
     ] {
-        let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+        let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
         let text = first(&document, true);
-        document.set_kind(text, child).unwrap();
-        document.normalize();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.set_kind(text, child).unwrap();
+        // The commit normalizes the tree before it is written.
+        let document = editor.commit();
         let error = to_markdown(&document).unwrap_err();
         assert!(support::round_trip::refuses_reference_text(
             &document, &error
         ));
     }
     // A label with a backtick and no code, after whose text an edit put code.
-    let mut document =
+    let document =
         Document::parse("[a`b]\n\n[a`b]: /q\n".to_string(), &ParseOptions::default()).unwrap();
     let link = first(&document, false);
-    document
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor
         .append_child(
             link,
             EventKind::Code {
@@ -1333,44 +1349,52 @@ fn shortcut_whose_text_an_edit_changed_is_unwritable() {
             },
         )
         .unwrap();
+    // The writer meets the tree as the edit left it in a copy of it, here and below, as
+    // normalizing would make the reference a resource.
+    let document = support::session::as_built(editor.view());
     let error = to_markdown(&document).unwrap_err();
     assert!(support::round_trip::refuses_reference_text(
         &document, &error
     ));
     // A label with code that an edit followed with other text.
-    let mut document = Document::parse(
+    let document = Document::parse(
         "[`a` x]\n\n[`a` x]: /q\n".to_string(),
         &ParseOptions::default(),
     )
     .unwrap();
     let link = first(&document, false);
     let text = document.children(link).nth(1).unwrap();
-    document
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor
         .set_kind(text, EventKind::Text(Value::Literal(" y")))
         .unwrap();
+    let document = support::session::as_built(editor.view());
     let error = to_markdown(&document).unwrap_err();
     assert!(support::round_trip::refuses_reference_text(
         &document, &error
     ));
     // A shortcut reference with no text.
-    let mut document =
+    let document =
         Document::parse("[a] b\n\n[a]: /u\n".to_string(), &ParseOptions::default()).unwrap();
     let text = first(&document, true);
-    document.detach(text).unwrap();
-    document.normalize();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor.detach(text).unwrap();
+    // The commit normalizes the tree before it is written.
+    let document = editor.commit();
     let error = to_markdown(&document).unwrap_err();
     assert!(support::round_trip::refuses_reference_text(
         &document, &error
     ));
     // A footnote definition that binds what follows `^` would make `[^b]` a call. With
     // `ParseOptions::unbound_references`, it is one already.
-    let mut document = Document::parse(
+    let document = Document::parse(
         "[^b] x\n\n[a]: u\n    [^b]: #\n".to_string(),
         &by_definitions(),
     )
     .unwrap();
     let root = document.root();
-    let footnote = document
+    let mut editor = document.edit(MarkdownOptions::default());
+    let footnote = editor
         .append_child(
             root,
             EventKind::Start(Tag::FootnoteDefinition {
@@ -1379,9 +1403,10 @@ fn shortcut_whose_text_an_edit_changed_is_unwritable() {
             }),
         )
         .unwrap();
-    document
+    editor
         .append_child(footnote, EventKind::Start(Tag::Paragraph))
         .unwrap();
+    let document = support::session::as_built(editor.view());
     let error = to_markdown(&document).unwrap_err();
     assert!(support::round_trip::refuses_reference_text(
         &document, &error
@@ -1389,7 +1414,7 @@ fn shortcut_whose_text_an_edit_changed_is_unwritable() {
     // Unbound, it reads back as text, but with unbound references as a reference, which has no
     // spelling, as a bound one has none.
     for options in [by_definitions(), ParseOptions::default()] {
-        let mut document = Document::parse("[a] b\n\n[a]: /u\n".to_string(), &options).unwrap();
+        let document = Document::parse("[a] b\n\n[a]: /u\n".to_string(), &options).unwrap();
         let definition = document
             .descendants(document.root())
             .find(|&id| {
@@ -1399,13 +1424,17 @@ fn shortcut_whose_text_an_edit_changed_is_unwritable() {
                 )
             })
             .unwrap();
-        document.detach(definition).unwrap();
         let text = first(&document, true);
-        document
+        let link = first(&document, false);
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.detach(definition).unwrap();
+        editor
             .set_kind(text, EventKind::Text(Value::Literal("c")))
             .unwrap();
-        let link = first(&document, false);
-        assert!(document.resolve().destination(link).is_none());
+        assert!(editor.resolution().destination(link).is_none());
+        // The writer meets the unbound reference, which normalizing makes text, in a copy of the
+        // tree.
+        let document = support::session::as_built(editor.view());
         if options.unbound_references {
             let error = to_markdown(&document).unwrap_err();
             assert!(support::round_trip::refuses_reference_text(
@@ -1463,8 +1492,9 @@ fn shortcut_text_under_unwrap() {
             "# [a b ][a b&#xA;]\n\n[a\nb&#xA;]: /u\n",
         ),
     ] {
-        let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
-        document.normalize();
+        let document = support::normalized(
+            Document::parse(source.to_string(), &ParseOptions::default()).unwrap(),
+        );
         assert_eq!(
             to_markdown_with_options(&document, &unwrap).unwrap(),
             expected
@@ -1509,7 +1539,7 @@ fn shortcut_text_under_unwrap_is_the_text_as_written() {
     );
     // The first link's first text, edited to `value`, or its children, to `markdown`.
     let edited = |source: &str, value: Option<&str>, markdown: &str| {
-        let mut document = Document::parse(source.to_string(), &options).unwrap();
+        let document = Document::parse(source.to_string(), &options).unwrap();
         let link = document
             .descendants(document.root())
             .find(|&id| {
@@ -1519,26 +1549,26 @@ fn shortcut_text_under_unwrap_is_the_text_as_written() {
                 )
             })
             .unwrap();
+        let text = document.children(link).next().unwrap();
+        let children: Vec<_> = document.children(link).collect();
+        let mut editor = document.edit(MarkdownOptions::default());
         if let Some(value) = value {
-            let text = document.children(link).next().unwrap();
-            document.set_text(text, value.to_string()).unwrap();
+            editor.set_text(text, value.to_string()).unwrap();
         } else {
-            let children: Vec<_> = document.children(link).collect();
             for child in children {
-                document.detach(child).unwrap();
+                editor.detach(child).unwrap();
             }
-            document.replace_children(link, markdown).unwrap();
+            editor.replace_children(link, markdown).unwrap();
         }
-        document.normalize();
-        document
+        // The commit normalizes, as the closure did.
+        editor.commit()
     };
     // `x  `, a soft break and `a` are `x   a` unwrapped, which its own spelling is a spelling of
     // `x a`, while the label reads back as `x a`.
     let document = edited("[x\na]\n\n[x a]: /u\n", Some("x  "), "");
     let output = to_markdown_with_options(&document, &unwrap).unwrap();
     assert_eq!(output, "[x   a]\n\n[x a]: /u\n");
-    let mut reparsed = Document::parse(output, &options).unwrap();
-    reparsed.normalize();
+    let reparsed = support::normalized(Document::parse(output, &options).unwrap());
     assert_eq!(
         canonical(&reparsed),
         canonical(&support::round_trip::unwrapped(&document))
@@ -1618,7 +1648,7 @@ fn shortcut_text_that_closes_its_own_code() {
         "[<b title=\"`\">x`y] ``z``\n\n[<b title=\"`\">x`y]: /u\n"
     );
     // Code that an edit gives a run of its size has no delimiter that keeps the run open.
-    let mut document = Document::parse(
+    let document = Document::parse(
         "[<b title=\"`\">x`y] ``z``\n\n[<b title=\"`\">x`y]: /u\n",
         &ParseOptions::default(),
     )
@@ -1627,7 +1657,8 @@ fn shortcut_text_that_closes_its_own_code() {
         .descendants(document.root())
         .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Code { .. }))
         .unwrap();
-    document
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor
         .set_kind(
             code,
             EventKind::Code {
@@ -1636,7 +1667,8 @@ fn shortcut_text_that_closes_its_own_code() {
             },
         )
         .unwrap();
-    document.normalize();
+    // The commit normalizes the tree before it is written.
+    let document = editor.commit();
     let error = to_markdown(&document).unwrap_err();
     assert!(support::round_trip::refuses_reference_text(
         &document, &error
@@ -1673,7 +1705,7 @@ fn shortcut_whose_text_an_edit_respelled_keeps_its_kind() {
             "| h |\n| --- |\n| [`a\\|b  c`] |\n\n[`a|b c`]: /u\n",
         ),
     ] {
-        let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+        let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
         let link = document
             .descendants(document.root())
             .find(|&id| {
@@ -1684,7 +1716,10 @@ fn shortcut_whose_text_an_edit_respelled_keeps_its_kind() {
             })
             .unwrap();
         let child = document.children(link).next().unwrap();
-        document.set_kind(child, value).unwrap();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.set_kind(child, value).unwrap();
+        // The round trip normalizes first, as the commit does.
+        let document = editor.commit();
         assert_round_trip(document, &ParseOptions::default(), expected);
     }
 }
@@ -1726,8 +1761,7 @@ fn shortcut_text_that_starts_with_a_caret_keeps_its_kind() {
             } else {
                 expected
             };
-            let mut document = Document::parse(source.clone(), &options).unwrap();
-            document.normalize();
+            let document = support::normalized(Document::parse(source.clone(), &options).unwrap());
             for markdown in [
                 MarkdownOptions::default(),
                 MarkdownOptions {
@@ -1795,7 +1829,7 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
         } else {
             format!("| h |\n| - |\n| [x][q] |\n\n[{label}]: /u\n[q]: /q\n")
         };
-        let mut document = Document::parse(source, &options).unwrap();
+        let document = Document::parse(source, &options).unwrap();
         let id = document
             .descendants(document.root())
             .find(|&id| {
@@ -1816,8 +1850,10 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
                 label: Value::from(String::from(label)),
             }))))
         };
-        document.set_kind(id, kind).unwrap();
-        document.normalize();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.set_kind(id, kind).unwrap();
+        // The commit normalizes the tree before it is written.
+        let document = editor.commit();
         // A label that holds an escaped pipe keeps it where the parser keeps the escape, and is
         // written with another before it where it does not; one that holds a pipe alone is
         // written escaped where the parser takes the escape out, and has no spelling otherwise.
@@ -1835,8 +1871,8 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
                     format!("[x][{written}]")
                 };
                 assert!(output.contains(&call), "{:?}: {:?}", label, output);
-                let mut reparsed = Document::parse(output.clone(), &options).unwrap();
-                reparsed.normalize();
+                let reparsed =
+                    support::normalized(Document::parse(output.clone(), &options).unwrap());
                 assert_eq!(canonical(&reparsed), canonical(&document), "{output:?}");
             }
             (Err(error), None) => assert_eq!(error.rule_id, "unwritable-node"),
@@ -1845,7 +1881,7 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
     }
     // A shortcut reference whose label holds a pipe alone, as only an edit gives one in a cell
     // here, is refused where no cell spells it, and one parsed in a cell keeps its kind.
-    let mut document = Document::parse(
+    let document = Document::parse(
         "| h |\n| - |\n| [a] |\n\n[a]: /u\n[a|b]: /v\n".to_string(),
         &options,
     )
@@ -1859,7 +1895,9 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
             )
         })
         .unwrap();
-    document
+    let text = document.children(link).next().unwrap();
+    let mut editor = document.edit(MarkdownOptions::default());
+    editor
         .set_kind(
             link,
             EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
@@ -1868,11 +1906,11 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
             })))),
         )
         .unwrap();
-    let text = document.children(link).next().unwrap();
-    document
+    editor
         .set_kind(text, EventKind::Text(Value::Literal("a|b")))
         .unwrap();
-    document.normalize();
+    // The commit normalizes the tree before it is written.
+    let document = editor.commit();
     match to_markdown(&document) {
         Ok(output) => {
             assert!(decodes, "{:?}", output);
@@ -1993,7 +2031,7 @@ fn reference_text_with_a_hard_break_is_written_as_its_label() {
             "[a\\\nb]\n\n[a\\ b]: /u\n",
         ),
     ] {
-        let mut document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+        let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
         let link = document
             .descendants(document.root())
             .find(|&id| {
@@ -2004,11 +2042,13 @@ fn reference_text_with_a_hard_break_is_written_as_its_label() {
             })
             .unwrap();
         let children: Vec<_> = document.children(link).collect();
+        let mut editor = document.edit(MarkdownOptions::default());
         for child in children {
-            document.detach(child).unwrap();
+            editor.detach(child).unwrap();
         }
-        document.replace_children(link, edited).unwrap();
-        document.normalize();
+        editor.replace_children(link, edited).unwrap();
+        // The commit normalizes the tree before it is written.
+        let document = editor.commit();
         for options in [
             MarkdownOptions::default(),
             MarkdownOptions {
@@ -2018,8 +2058,8 @@ fn reference_text_with_a_hard_break_is_written_as_its_label() {
         ] {
             let output = to_markdown_with_options(&document, &options).unwrap();
             assert_eq!(output, expected);
-            let mut reparsed = Document::parse(output, &ParseOptions::default()).unwrap();
-            reparsed.normalize();
+            let reparsed =
+                support::normalized(Document::parse(output, &ParseOptions::default()).unwrap());
             assert_eq!(canonical(&reparsed), canonical(&document));
         }
     }
@@ -2044,8 +2084,7 @@ fn links_after_footnote_calls_respell_text_after_html_and_autolinks() {
     ] {
         let source = format!("[^n][{text}](/u)\n\n[{label}]: /d\n\n[^n]: note\n");
         for options in [ParseOptions::default(), ParseOptions::gfm()] {
-            let mut document = Document::parse(source.as_str(), &options).unwrap();
-            document.normalize();
+            let document = support::normalized(Document::parse(source.as_str(), &options).unwrap());
             let written = to_markdown(&document);
             assert!(written.is_ok(), "{:?} {:?}", source, written);
             assert!(
@@ -2062,9 +2101,10 @@ fn links_after_footnote_calls_respell_text_after_html_and_autolinks() {
 }
 
 /// `source`, parsed with `options`, with every text `X` detached, so that what was on either side
-/// of it meets, as an edit leaves it.
+/// of it meets, as an edit leaves it: a copy of the tree that the edits built, as the session's
+/// commit would normalize it.
 fn without_x(source: &str, options: &ParseOptions) -> Document<String> {
-    let mut document = Document::parse(source.to_string(), options).unwrap();
+    let document = Document::parse(source.to_string(), options).unwrap();
     let xs: Vec<_> = document
         .descendants(document.root())
         .filter(|&id| {
@@ -2074,10 +2114,11 @@ fn without_x(source: &str, options: &ParseOptions) -> Document<String> {
             )
         })
         .collect();
+    let mut editor = document.edit(MarkdownOptions::default());
     for id in xs {
-        document.detach(id).unwrap();
+        editor.detach(id).unwrap();
     }
-    document
+    support::session::as_built(editor.view())
 }
 
 #[test]
@@ -2163,13 +2204,13 @@ fn a_reference_whose_label_holds_an_encoded_line_ending_is_written_full_when_unw
         ("![a\nb]\n\n[a b]: /u\n", "![a b]\n\n[a b]: /u\n"),
         ("[a\nb]\n\n[a b]: /u\n", "[a b]\n\n[a b]: /u\n"),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
         assert!(
             matches!(round_trip(document.clone(), &unwrap, false), Outcome::Pass),
             "{:?}",
             source
         );
-        document.normalize();
+        let document = support::normalized(document);
         assert_eq!(
             to_markdown_with_options(&document, &unwrap).unwrap(),
             written,
@@ -2209,13 +2250,13 @@ fn an_unwrapped_label_keeps_the_line_endings_of_its_inline_html() {
         ("- [\n  <a\n  a>`]", "- [ <a\n  a>`]\n"),
         ("> [\n> <a\n> a>`]", "> [ <a\n> a>`]\n"),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
         assert!(
             matches!(round_trip(document.clone(), &unwrap, false), Outcome::Pass),
             "{:?}",
             source
         );
-        document.normalize();
+        let document = support::normalized(document);
         assert_eq!(
             to_markdown_with_options(&document, &unwrap).unwrap(),
             written,
@@ -2265,16 +2306,18 @@ fn what_writes_nothing_in_a_references_text_leaves_its_label() {
             .unwrap();
         for before in parsed.children(reference).map(Some).chain([None]) {
             for kinds in &silent {
-                let mut document = parsed.clone();
-                let node = document.append_child(reference, kinds[0].clone()).unwrap();
+                let mut editor = parsed.clone().edit(MarkdownOptions::default());
+                let node = editor.append_child(reference, kinds[0].clone()).unwrap();
                 let mut parent = node;
                 for kind in &kinds[1..] {
-                    parent = document.append_child(parent, kind.clone()).unwrap();
+                    parent = editor.append_child(parent, kind.clone()).unwrap();
                 }
-                document.detach(node).unwrap();
-                document.attach(reference, node, before).unwrap();
+                editor.detach(node).unwrap();
+                editor.attach(reference, node, before).unwrap();
+                // The writer meets the nodes that write nothing, which normalizing removes, in a
+                // copy of the tree.
                 assert_eq!(
-                    to_markdown(&document).unwrap(),
+                    to_markdown(&support::session::as_built(editor.view())).unwrap(),
                     source,
                     "{source:?}, {kinds:?} at {before:?}"
                 );
@@ -2294,7 +2337,7 @@ fn an_empty_image_or_link_in_a_references_text_is_content() {
     };
     for kind in [Tag::Image(target()), Tag::Link(target())] {
         let source = "[a\\!b] x\n\n[a\\!b]: /u\n";
-        let mut document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
         let reference = document
             .descendants(document.root())
             .find(|&id| {
@@ -2304,9 +2347,13 @@ fn an_empty_image_or_link_in_a_references_text_is_content() {
                 )
             })
             .unwrap();
-        document
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor
             .append_child(reference, EventKind::Start(kind.clone()))
             .unwrap();
+        // The writer meets the empty link or image, which normalizing removes, in a copy of the
+        // tree.
+        let document = support::session::as_built(editor.view());
         assert_eq!(
             to_markdown(&document).unwrap_err().rule_id,
             "unwritable-node",
@@ -2330,7 +2377,7 @@ fn a_line_ending_an_edit_gives_a_shortcut_reference_has_no_spelling() {
         ("x [a b] y\n\n[a b]: u\n", "x [a b] y\n\n[a b]: u\n"),
         ("[a b][c]\n\n[c]: u\n", "[a b][c]\n\n[c]: u\n"),
     ] {
-        let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let text = document
             .descendants(document.root())
             .find(|&id| {
@@ -2346,7 +2393,9 @@ fn a_line_ending_an_edit_gives_a_shortcut_reference_has_no_spelling() {
             .resolve(document.source())
             .unwrap()
             .replace("a b", "a\nb");
-        document.set_text(text, value).unwrap();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.set_text(text, value).unwrap();
+        let document = commit_unchanged(editor);
         let written = to_markdown(&document).map_err(|error| error.rule_id);
         if source.starts_with("[a b][c]") {
             assert_eq!(written.unwrap(), "[a&#xA;b][c]\n\n[c]: u\n");
