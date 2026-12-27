@@ -12,12 +12,14 @@ use alloc::{borrow::Cow, collections::BTreeSet, string::String, vec::Vec};
 use core::{num::NonZeroUsize, ops::Range};
 
 pub(crate) use arena::{Arena, Nodes};
+pub(crate) use node_table::NodeTable;
 
 mod arena;
 mod attention;
 #[cfg(test)]
 mod edit_tests;
 mod insert;
+mod node_table;
 mod spellings;
 pub use insert::{InsertOptions, Inserted};
 
@@ -405,9 +407,16 @@ impl<S: AsRef<str>> Document<S> {
         options: crate::ParseOptions,
     ) -> Result<(), StreamError> {
         let source = self.source.as_ref();
-        // Options affect values. Check every slot, including detached trees.
-        for (_, node) in self.nodes.live() {
-            node.kind.validate(Some(source), Some(&options))?;
+        // Options affect values. Check every node: the document's tree, and each tree that the
+        // session left detached, which its list holds once compacted, never the arena.
+        self.nodes.compact_unlinked();
+        let roots = core::iter::once(self.root()).chain(self.nodes.listed().iter().copied());
+        for root in roots {
+            for id in self.descendants(root) {
+                self.nodes[id.index()]
+                    .kind
+                    .validate(Some(source), Some(&options))?;
+            }
         }
         self.options = options;
         Ok(())
@@ -543,10 +552,11 @@ impl<S: AsRef<str>> Document<S> {
         DocumentEvents::new(self, Some(self.root()), None)
     }
 
-    /// The bindings of the document's references, in each of its trees: a [`Resolution`], built
-    /// in one pass over the arena, which the queries that need bindings are methods of. It
-    /// borrows the document, so the document cannot move into an editing session while it lives,
-    /// and a resolution cannot be stale.
+    /// The bindings of the document's references, in each of its trees: a [`Resolution`], which
+    /// the queries that need bindings are methods of, built in one walk of the document's tree,
+    /// which is all of it outside an editing session, and, through a session's view, of each tree
+    /// that the session detached, never of the arena. It borrows the document, so the document
+    /// cannot move into an editing session while it lives, and a resolution cannot be stale.
     ///
     /// ```compile_fail,E0505
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
@@ -1706,10 +1716,12 @@ impl<S: AsRef<str>> Document<S> {
         next: Option<NodeId>,
     ) -> NodeId {
         let id = NodeId::new(self.nodes.len());
+        // Made with its parent, which `link_child` links it to, so the arena does not list it as
+        // a tree's root.
         self.nodes.push(Node {
             kind,
             span: 0..0,
-            parent: None,
+            parent: Some(parent),
             first_child: None,
             next_sibling: None,
             previous: None,
@@ -3372,37 +3384,60 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Open an editing session over the document, which lists each node unlinked from its parent
-    // until the session's commit, and give the arena's length, from which the nodes are the
-    // session's. A document outside a session lists nothing, but after a `normalize` that
-    // panicked, a bug, and whose panic was caught, whose list records nothing of the document.
-    pub(crate) fn open_session(&mut self) -> usize {
-        self.nodes.list_unlinked();
-        self.nodes.len()
+    // Open an editing session over the document, which lists the root of each tree it detaches,
+    // each node unlinked from its parent or made without one, until the session's commit. A
+    // document outside a session lists nothing, but after a `normalize` that panicked, a bug,
+    // and whose panic was caught, whose list records nothing of the document.
+    pub(crate) fn open_session(&mut self) {
+        self.nodes.list_unlinked(true);
     }
 
-    // Commit the session opened when the arena was `opened` long: where it `changed` the
-    // document, free every tree that it left detached, of those it unlinked and those it made,
-    // then, if `normalize`, normalize the document's tree (`Editor::commit`).
-    pub(crate) fn commit_session(&mut self, opened: usize, changed: bool, normalize: bool) {
+    // Commit the session: where it `changed` the document, free every tree that it left
+    // detached, exactly those its list holds, then, if `normalize`, normalize the document's tree
+    // (`Editor::commit`). The document is then exactly its tree.
+    pub(crate) fn commit_session(&mut self, changed: bool, normalize: bool) {
         let unlinked = self.nodes.take_unlinked();
         if changed {
-            self.free_detached(unlinked, opened, &mut Vec::new());
+            self.free_detached(unlinked, &mut Vec::new());
             if normalize {
                 self.normalize();
             }
+            self.debug_assert_exactly_its_tree();
         }
     }
 
-    // Normalize the document's tree during an editing session, which lists the nodes unlinked
-    // since it opened: normalizing lists its own, so that it frees only what it removes, and the
-    // session's list is taken out before and given back after, with nothing added, as what
-    // normalizing unlinks it frees or links again (`Editor::normalize`). The pass itself holds
+    // In debug builds, check that the document is exactly its tree, the nodes its root reaches,
+    // as it is outside a session, in time linear in it.
+    pub(crate) fn debug_assert_exactly_its_tree(&self) {
+        debug_assert_eq!(
+            self.descendants(self.root()).count(),
+            self.nodes.live_len(),
+            "a document outside a session is exactly its tree"
+        );
+    }
+
+    // Keep the session's list to the roots of its detached trees, `roots`, which its bindings'
+    // walk of them found.
+    pub(crate) fn settle_session(&mut self, roots: Vec<NodeId>) {
+        self.nodes.settle_unlinked(roots);
+    }
+
+    // Compact the session's list where it has grown long, between edits (`Arena::unlinked`).
+    pub(crate) fn compact_session(&mut self) {
+        self.nodes.compact_unlinked_when_long();
+    }
+
+    // Normalize the document's tree during an editing session, which lists the root of each tree
+    // it detaches, each node unlinked or made without a parent since it opened: normalizing lists
+    // its own, so that it frees only what it removes, and the session's list is taken out before
+    // and given back after, with nothing added, with the limit it had, and compacted if
+    // normalizing freed much of what it lists (`Arena::give_back_unlinked`), as what normalizing
+    // unlinks it frees or links again (`Editor::normalize`). The pass itself holds
     // nothing of the session's, which its code would carry through every call it makes.
     pub(crate) fn normalize_in_session(&mut self) {
-        let session = self.nodes.take_unlinked();
+        let session = self.nodes.take_session_unlinked();
         self.normalize();
-        self.nodes.resume_unlinked(session);
+        self.nodes.give_back_unlinked(session);
     }
 
     // Normalize the document's tree, the nodes its root reaches, in time linear in it, making each
@@ -3412,8 +3447,7 @@ impl<S: AsRef<str>> Document<S> {
     fn normalize_pass(&mut self) {
         let mut scratch = Scratch::default();
         let root = self.root();
-        let made = self.nodes.len();
-        self.nodes.list_unlinked();
+        self.nodes.list_unlinked(false);
         let reached = self.remove_subtree(root, &mut scratch.blocks, Some(&mut scratch.shortcuts));
         self.normalize_subtree(root, None, None, &mut scratch.trailing);
         // With unbound references, what normalizing removed can leave a link or footnote call
@@ -3433,35 +3467,24 @@ impl<S: AsRef<str>> Document<S> {
         self.settle_blocks(root, &spacing, &mut scratch);
         let unlinked = self.nodes.take_unlinked();
         // The blocks' scratch holds what the last list kept.
-        self.free_detached(unlinked, made, &mut scratch.blocks);
+        self.free_detached(unlinked, &mut scratch.blocks);
     }
 
-    // Free what normalizing, or an editing session, left detached, in time linear in it plus the
-    // nodes in `unlinked`, those it unlinked, and those it made, from arena index `made` on: what
-    // normalizing removed, joined, merged or unwrapped, or every tree that a session detached or
-    // made and left detached. A node leaves a tree only as one unlinked from its parent, which the
-    // arena lists, or under one, so of those unlinked and made, each left without a parent, other
-    // than the root, is the root of a subtree that it detached, as neither links anything into a
-    // tree that it did not detach, and its whole subtree is freed. One that was moved has a parent
-    // again, and stays, and so does one freed already. So every node that the tree held, or that
-    // was made, is in the tree or freed, and what edits left detached before stays as it was.
-    // `pending` is scratch storage.
-    pub(crate) fn free_detached(
-        &mut self,
-        unlinked: Vec<NodeId>,
-        made: usize,
-        pending: &mut Vec<NodeId>,
-    ) {
-        let root = self.root();
-        let made = (made..self.nodes.len()).map(NodeId::new);
+    // Free what normalizing, an editing session or an operation of attention left detached, in
+    // time linear in it plus the nodes in `unlinked`, the list of what it unlinked or made without
+    // a parent: what normalizing removed, joined, merged or unwrapped, every tree that a session
+    // detached or made and left detached, or what an operation of attention replaced, copied and
+    // merged away. A node leaves a tree only as one unlinked from its parent, or under one, and a
+    // tree of its own starts only at a node made without a parent, both of which the arena lists,
+    // so of those listed, each left without a parent, other than the root, is the root of a subtree
+    // that it detached, as neither links anything into a tree that it did not detach, and its
+    // whole subtree is freed. One that was moved has a parent again, and stays, and so does one
+    // freed already, or listed twice. So every node that the tree held, or that was made, is in
+    // the tree or freed. `pending` is scratch storage.
+    pub(crate) fn free_detached(&mut self, unlinked: Vec<NodeId>, pending: &mut Vec<NodeId>) {
         pending.clear();
-        for id in unlinked.into_iter().chain(made) {
-            if id != root
-                && self
-                    .nodes
-                    .get(id.index())
-                    .is_some_and(|node| node.parent.is_none())
-            {
+        for id in unlinked {
+            if self.nodes.detached_root(id) {
                 free_subtree(&mut self.nodes, &mut self.syntax, id, pending);
             }
         }

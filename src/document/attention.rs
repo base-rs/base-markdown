@@ -491,7 +491,8 @@ impl<S: AsRef<str>> Document<S> {
     // them out of it where `remove`, whose references `lookup` binds, as `Editor::emphasize` and
     // `Editor::unemphasize` state: plan on a copy of the block, merge it by normalizing its
     // phrasing, give the block the copy's children, and check that it has a spelling in its
-    // place under `options`, returning the block's old ones, now detached, or putting them back.
+    // place under `options`, returning the block's old ones, now detached, which the editor frees,
+    // or putting them back.
     // A refusal leaves the document as it was, the arena too.
     pub(crate) fn attend(
         &mut self,

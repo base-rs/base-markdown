@@ -277,6 +277,19 @@ pub(crate) struct Table {
 }
 
 impl Table {
+    // The table of the tree under `root`, or `None` where it files nothing: at once, without a
+    // walk, where the root holds no blocks and is no definition, as phrasing, so nothing under it
+    // is (`each_definition`).
+    pub(crate) fn of_tree(source: &str, nodes: Nodes<'_>, root: NodeId) -> Option<Self> {
+        let kind = &nodes[root.index()].kind;
+        if !holds_blocks(kind) && !matches!(kind, EventKind::Definition { .. }) {
+            return None;
+        }
+        let table = Self::new(source, nodes, root);
+        let empty = table.definitions.entries.is_empty() && table.footnotes.entries.is_empty();
+        (!empty).then_some(table)
+    }
+
     // The table of the tree under `root`, or of a subtree whose own bindings are wanted.
     // The definitions are collected first, so that each map is made once with room for them, as
     // growing one places every key filed again. A label defined more than once has room for each

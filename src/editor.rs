@@ -2,7 +2,6 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! Edits in Markdown's terms, made in an editing session (`design/semantic-api.md`).
-use crate::bindings::Table;
 use crate::document::{
     Children, Descendants, Document, DocumentEvents, InsertOptions, Inserted, Node, NodeId,
 };
@@ -12,7 +11,6 @@ use crate::node_syntax::NodeSyntax;
 use crate::resolution::{Bindings, Resolution};
 use crate::stream::{EventKind, StreamError, Tag};
 use alloc::{borrow::Cow, string::String, vec::Vec};
-use core::convert::TryFrom;
 use core::ops::Range;
 
 /// Why a semantic operation of an [`Editor`] changed nothing: a reason, in the form of the
@@ -77,9 +75,10 @@ impl core::fmt::Display for Refusal {
 /// It offers the tree's edits, the only ones a document has, each with its checks and errors.
 /// One that adds a node, or sets a kind or text, where no definition or footnote definition is
 /// among what it adds or changes, or becomes one, keeps the bindings, filing a new node in the
-/// tree that holds its parent; every other one marks them, to be rebuilt, in one pass over the
-/// arena, by the next read of them. So a batch of edits that change bindings, then a batch that
-/// read them, cost one rebuild.
+/// tree that holds its parent; every other one marks them, to be rebuilt by the next read of them,
+/// in one walk of the document's tree and of each tree that the session left detached, never of
+/// the arena. So a batch of edits that change bindings, then a batch that read them, cost one
+/// rebuild.
 #[derive(Debug)]
 pub struct Editor<S = String> {
     document: Document<S>,
@@ -87,11 +86,6 @@ pub struct Editor<S = String> {
     bindings: Bindings,
     // Whether `bindings` are to be rebuilt before they are read, as they are before the first.
     stale: bool,
-    // The tree in `bindings` with no definitions, if one has been added, in which an operation
-    // files what it detaches.
-    empty: Option<u32>,
-    // The arena's length when the session opened: the nodes from there on are the session's.
-    opened: usize,
     // Whether an edit has changed the document, so that the commit settles it.
     changed: bool,
     // Whether the document's tree is as `Editor::normalize` last left it, no edit having
@@ -105,8 +99,8 @@ impl<S: AsRef<str>> Document<S> {
     /// it will be written with. The session owns the document, which moves into it without being
     /// copied, so nothing edits, renders or writes it past the session: it lends a read view of
     /// it, and a resolution through that view, and [`Editor::commit`] gives it back. Opening a
-    /// session builds nothing; its bindings are built when first read, in one pass over the
-    /// arena.
+    /// session builds nothing; its bindings are built when first read, in one walk of the
+    /// document's tree and of each tree that the session has detached by then.
     ///
     /// ```
     /// use base_markdown::stream::{EventKind, Tag, Text};
@@ -185,14 +179,12 @@ impl<S: AsRef<str>> Document<S> {
     /// base_markdown::to_markdown_node(&resolution, root, &MarkdownOptions::default()).unwrap();
     /// ```
     pub fn edit(mut self, options: MarkdownOptions) -> Editor<S> {
-        let opened = self.open_session();
+        self.open_session();
         Editor {
             document: self,
             options,
             bindings: Bindings::default(),
             stale: true,
-            empty: None,
-            opened,
             changed: false,
             normalized: false,
         }
@@ -291,8 +283,9 @@ impl<'a, S: AsRef<str>> View<'a, S> {
         self.document.heading_section_last(heading, subsections)
     }
 
-    /// A resolution of the document as it is, which builds its own bindings, in one pass over the
-    /// arena, as [`Document::resolve`] does, where [`Editor::resolution`] keeps the session's.
+    /// A resolution of the document as it is, which builds its own bindings, in one walk of the
+    /// document's tree and of each tree that the session detached, as [`Document::resolve`] does,
+    /// where [`Editor::resolution`] keeps the session's.
     pub fn resolve(&self) -> ViewResolution<'a, S> {
         ViewResolution {
             resolution: self.document.resolve(),
@@ -423,12 +416,13 @@ impl<S: AsRef<str>> Editor<S> {
     }
 
     /// End the session and give the document back, settled. Every tree that the session left
-    /// detached, which an edit detached or made, as the old children that an operation of attention
-    /// replaces, is freed, so its nodes' IDs are refused by every call that takes an ID, as those
-    /// of the nodes that normalizing removes are; then the document's tree is normalized
-    /// ([`Editor::normalize`]), so that it renders as its Markdown reads back, unless no edit
-    /// succeeded since the session last normalized it, as normalizing a normalized tree changes
-    /// nothing (contract 3.2). A session in which nothing succeeded, no edit and no `normalize`,
+    /// detached, which an edit detached or made, as what [`Editor::detach`] or
+    /// [`Editor::replace_heading_section`] took out, is freed, so its nodes' IDs are refused by
+    /// every call that takes an ID, as those of the nodes that normalizing removes are; then the
+    /// document's tree is normalized ([`Editor::normalize`]), so that it renders as its Markdown
+    /// reads back, unless no edit succeeded since the session last normalized it, as normalizing a
+    /// normalized tree changes nothing (contract 3.2). A session in which nothing succeeded, no
+    /// edit and no `normalize`,
     /// each edit refused or, as `replace_heading_section` giving `false`, reporting that it changed
     /// nothing, gives the document back as it was; one in which an edit succeeded counts as a
     /// change, though it may leave the tree as it was. So the document given back is exactly its
@@ -449,25 +443,50 @@ impl<S: AsRef<str>> Editor<S> {
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "b\n");
     /// ```
     pub fn commit(mut self) -> Document<S> {
-        self.document
-            .commit_session(self.opened, self.changed, !self.normalized);
+        self.document.commit_session(self.changed, !self.normalized);
         self.document
     }
 
     // End the session without committing it, so the random edit sweeps go on editing a tree that
-    // is not normalized.
+    // is not normalized. The document it gives can hold detached trees, so it is not resolved.
     #[cfg(test)]
     pub(crate) fn end(mut self) -> Document<S> {
-        self.document.commit_session(self.opened, false, false);
+        self.document.commit_session(false, false);
         self.document
     }
 
-    // Rebuild the bindings if an edit marked them.
+    // The session's document, for the crate's random edit sweeps, which edit it with the edits
+    // behind the editor's, whose list records what they detach as it does for the editor's: each
+    // call counts as an edit, and marks the bindings, as those edits keep none.
+    #[cfg(test)]
+    pub(crate) fn document_mut(&mut self) -> &mut Document<S> {
+        self.stale = true;
+        self.edited();
+        &mut self.document
+    }
+
+    // The session's document, for the crate's random edit sweeps.
+    #[cfg(test)]
+    pub(crate) fn document(&self) -> &Document<S> {
+        &self.document
+    }
+
+    // The bindings the session keeps, unless an edit has marked them, for the crate's random
+    // edit sweeps, which check them as edits that keep them leave them.
+    #[cfg(test)]
+    pub(crate) fn kept(&self) -> Option<&Bindings> {
+        (!self.stale).then_some(&self.bindings)
+    }
+
+    // Rebuild the bindings if an edit marked them, and keep the session's list to the roots of the
+    // trees that the rebuild found, so that the next costs those trees, not what the session
+    // unlinked and attached again.
     fn refresh(&mut self) {
         if self.stale {
-            self.bindings = Bindings::new(&self.document);
+            let (bindings, roots) = Bindings::build(&self.document);
+            self.bindings = bindings;
+            self.document.settle_session(roots);
             self.stale = false;
-            self.empty = None;
         }
     }
 
@@ -480,10 +499,11 @@ impl<S: AsRef<str>> Editor<S> {
     }
 
     // Note that an edit changed the document, so that the commit settles it, normalizing it
-    // again.
+    // again, and compact the session's list if it has grown long, between edits.
     fn edited(&mut self) {
         self.changed = true;
         self.normalized = false;
+        self.document.compact_session();
     }
 
     /// Emphasize the characters `range` of the visible text of `block`, a paragraph, heading or
@@ -528,10 +548,12 @@ impl<S: AsRef<str>> Editor<S> {
     /// place, as its container writes it after what comes before it, and put back as it was where
     /// it has no spelling there, so it has one, and the attached tree of a normalized
     /// document stays normalized, but for the spacing of its lists, which an operation leaves as
-    /// they record it; the block's old children, which it detaches, stay as they were until the
-    /// commit frees them.
-    /// The block's children are new nodes; its old ones are detached. Emphasis changes no
-    /// binding, so the session's bindings stay valid.
+    /// they record it.
+    /// The block's children are new nodes. Its old ones, which they replace, are freed at once,
+    /// with the copy it planned on and what its merge left over, rather than at the commit, so
+    /// their IDs are refused by every call that takes an ID from then on, as those of the nodes
+    /// that normalizing removes are. Emphasis changes no binding, so the session's bindings stay
+    /// valid.
     ///
     /// ```
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
@@ -579,7 +601,8 @@ impl<S: AsRef<str>> Editor<S> {
     /// are: a span cut at a link that the range cuts ends before the link, so
     /// `*[a  b](/ab) [x y z](/u)*` with `z` unemphasized becomes `*[a  b](/ab)* [*x y* z](/u)`.
     /// A range need not be emphasized, and may be whitespace or cover inline code with a
-    /// language, which taking attention out of leaves spelled.
+    /// language, which taking attention out of leaves spelled. As [`Editor::emphasize`] does, it
+    /// frees the block's old children at once.
     ///
     /// Until [`Editor::commit`], the session's tree can render otherwise than its Markdown reads
     /// back in the spacing of a list, which an operation leaves as it is recorded.
@@ -631,9 +654,14 @@ impl<S: AsRef<str>> Editor<S> {
         self.attend(block, (range, true), &Tag::Delete)
     }
 
-    // Wrap the range in attention of `kind`, and keep the bindings: the block's subtree in the
-    // tree that holds it, and what the operation detached, its old children and what merging
-    // left over, in a tree with no definitions, as phrasing holds none.
+    // Wrap the range in attention of `kind`, and keep the bindings: the block's subtree in the tree
+    // that holds it. What the operation left detached, the block's old children, the copy it
+    // planned on and what merging left over, each a tree whose root the session's list gained in
+    // the operation, is freed at once, in time linear in it, as no tree a caller chose to keep
+    // detached, though a caller may hold IDs under the old children, which are refused from then
+    // on, so that no later read of every tree pays for them (`design/spelling.md`, *Detached
+    // trees*). A refused operation has taken back what it made and listed before it returns, so
+    // nothing is freed for it.
     fn attend(
         &mut self,
         block: NodeId,
@@ -645,46 +673,39 @@ impl<S: AsRef<str>> Editor<S> {
             Some(_) => self.bindings.lookup(block),
             None => crate::bindings::Lookup::Owned(alloc::boxed::Box::default()),
         };
-        let old = self
-            .document
+        let listed = self.document.arena().listed().len();
+        self.document
             .attend(block, range, kind, lookup, &self.options)?;
-        self.edited();
-        let empty = if let Some(empty) = self.empty {
-            empty
-        } else {
-            let empty = u32::try_from(self.bindings.tables.len())
-                .expect("an arena holds fewer trees than u32::MAX");
-            self.bindings.tables.push(Table::default());
-            self.empty = Some(empty);
-            empty
-        };
-        let trees = &mut self.bindings.trees;
-        trees.resize(self.document.arena().len(), empty);
-        for &child in &old {
-            for id in self.document.descendants(child) {
-                trees[id.index()] = empty;
+        let left = self.document.arena().listed()[listed..].to_vec();
+        self.document.free_detached(left, &mut Vec::new());
+        // The block's new children are in its tree, which only a detached one records.
+        if let Some(tree) = self.bindings.tree(block) {
+            for id in self.document.descendants(block) {
+                self.bindings.file(id, tree);
             }
         }
-        let tree = trees[block.index()];
-        for id in self.document.descendants(block) {
-            trees[id.index()] = tree;
-        }
+        self.bindings.covered = self.document.arena().len();
+        self.edited();
         Ok(())
     }
 
     // Keep the bindings after an edit that changed none: file each node it added in the tree
-    // that holds its parent, which an earlier slot holds, as an edit adds a node after its parent.
+    // that holds its parent, where that is a detached one, which an earlier slot holds, as an edit
+    // adds a node after its parent, in time linear in what it added.
     fn keep(&mut self) {
         if self.stale {
             return;
         }
         let nodes = self.document.arena();
-        for node in nodes.slots_from(self.bindings.trees.len()) {
+        let covered = self.bindings.covered;
+        for (at, node) in nodes.slots_from(covered).enumerate() {
             let node = node.expect("an edit adds no freed node");
             let parent = node.parent().expect("an edit adds a node to a parent");
-            let tree = self.bindings.trees[parent.index()];
-            self.bindings.trees.push(tree);
+            if let Some(tree) = self.bindings.tree(parent) {
+                self.bindings.file(NodeId::new(covered + at), tree);
+            }
         }
+        self.bindings.covered = nodes.len();
     }
 
     // Mark the bindings to be rebuilt where `result` is of an edit that changed something.
@@ -1043,7 +1064,8 @@ impl<S: AsRef<str>> Editor<S> {
     /// makes them invalid. Nothing is converted, so to move content to options
     /// that do not read it, change the nodes first. A tree the session left detached counts
     /// until the commit frees it, so to drop content that the options do not read, detach it
-    /// and commit before setting them, in another session. This takes time linear in the nodes.
+    /// and commit before setting them, in another session. This takes time linear in the document's
+    /// tree and the trees that the session left detached, never in the arena.
     ///
     /// ```
     /// use base_markdown::{stream::StreamError, Document, MarkdownOptions, ParseOptions};
@@ -1071,7 +1093,7 @@ impl<S: AsRef<str>> Editor<S> {
         self.mark(result)
     }
 
-    /// Normalize every child list of the document's tree, the nodes its root reaches, in place, so that the tree is one the Markdown serializer can write correctly and stably, in time linear in the tree. A detached tree, what the session's edits left without a parent, is left as it is and costs no time, and the commit frees it.
+    /// Normalize every child list of the document's tree, the nodes its root reaches, in place, so that the tree is one the Markdown serializer can write correctly and stably, in time linear in the tree. A detached tree, what the session's edits left without a parent, is left as it is and costs no time but compacting the session's list of the roots of such trees, amortized over the nodes normalizing frees, and the commit frees it.
     ///
     /// What this guarantees, idempotence, the round trip and which HTML changes, is stated in [the contract](crate::contract), sections 3 and 4; this says how each rule works.
     ///
@@ -1170,5 +1192,108 @@ mod tests {
             let texts = document.children(paragraph).count();
             assert_eq!(texts, if skip { parsed } else { 1 });
         }
+    }
+
+    // The session's list holds the root of each tree it detached, so that reading the bindings
+    // costs those trees: the session compacts it between edits once it has doubled, keeping each
+    // root once and dropping a node that has a parent again, so a run of moves leaves it short,
+    // and a rebuild of the bindings trims it to the roots, in the order listed. The commit frees
+    // exactly them.
+    #[test]
+    fn the_sessions_list_is_kept_to_its_detached_roots() {
+        let document = Document::parse("a\n\nb\n\nc\n", &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let blocks: alloc::vec::Vec<_> = document
+            .children(root)
+            .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::Start(_)))
+            .collect();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.detach(blocks[2]).unwrap();
+        for _ in 0..200 {
+            for &block in &blocks[..2] {
+                editor.detach(block).unwrap();
+                editor.attach(root, block, None).unwrap();
+                assert!(editor.document().arena().listed().len() <= 65);
+            }
+        }
+        editor.detach(blocks[1]).unwrap();
+        assert!(editor.resolution().definition("a").is_none());
+        assert_eq!(editor.document().arena().listed(), [blocks[2], blocks[1]]);
+        let document = editor.commit();
+        assert!(document.node(blocks[1]).is_none() && document.node(blocks[2]).is_none());
+        assert_eq!(document.children(root).count(), 1);
+    }
+
+    // A refused operation of attention, which plans on a copy and takes it back, leaves the
+    // session's list as it was, so a loop of refusals and reads of the view's bindings stays
+    // linear.
+    #[test]
+    fn a_refused_attention_leaves_the_sessions_list_as_it_was() {
+        let document = Document::parse("[*a*]\n\n[*a*]: /u\n", &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let block = document.children(root).next().unwrap();
+        let definition = document
+            .descendants(root)
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind,
+                    EventKind::Definition { .. }
+                )
+            })
+            .unwrap();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.detach(definition).unwrap();
+        assert!(editor.resolution().definition("a").is_none());
+        let listed = editor.document().arena().listed().len();
+        for _ in 0..100 {
+            let refusal = editor.unemphasize(block, 0..3).unwrap_err();
+            assert_eq!(refusal.message.rule_id, "in-label");
+        }
+        assert_eq!(editor.document().arena().listed().len(), listed);
+    }
+
+    // `Editor::normalize` neither puts off the compacting of the session's list, which keeps its
+    // limit, nor leaves it holding what normalizing freed: once normalizing has freed a quarter
+    // as many nodes as the list holds since it was last compacted, it is compacted.
+    #[test]
+    fn normalizing_keeps_the_sessions_list_short() {
+        let document =
+            Document::parse("a\n\nb\n\nc\n\n[a]: /u\n", &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let blocks: alloc::vec::Vec<_> = document
+            .children(root)
+            .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::Start(_)))
+            .collect();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.detach(blocks[2]).unwrap();
+        // A move and a normalize each time round, which frees nothing: the list is compacted
+        // once it passes its limit, as without the normalize.
+        for _ in 0..200 {
+            editor.detach(blocks[1]).unwrap();
+            editor.attach(root, blocks[1], None).unwrap();
+            editor.normalize();
+            assert!(editor.document().arena().listed().len() <= 65);
+        }
+        // Texts detached, each a tree, and attached again, then joined by normalizing, which
+        // frees all but one: the list, which listed each, is compacted.
+        let texts: alloc::vec::Vec<_> = (0..200)
+            .map(|_| {
+                editor
+                    .append_child(blocks[0], EventKind::Text(Text::Literal("x")))
+                    .unwrap()
+            })
+            .collect();
+        for &text in &texts {
+            editor.detach(text).unwrap();
+        }
+        for &text in &texts {
+            editor.attach(blocks[0], text, None).unwrap();
+        }
+        assert!(editor.document().arena().listed().len() >= 100);
+        editor.normalize();
+        assert_eq!(editor.document().arena().listed(), [blocks[2]]);
+        let document = editor.commit();
+        assert_eq!(document.children(blocks[0]).count(), 1);
+        assert!(document.node(blocks[2]).is_none());
     }
 }

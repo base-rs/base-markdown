@@ -218,11 +218,11 @@ fn the_session_keeps_its_bindings_those_of_a_fresh_resolution_across_edits() {
     }
 }
 
-/// A commit frees every tree that its session left detached, the old children that each operation
-/// of attention replaces and the subtrees that edits detach, and normalizes the document's tree,
-/// so a loop of sessions that leave the tree as it was leaves as many live nodes as the tree holds,
-/// and the IDs of what each freed are refused. A session that changes nothing gives the document
-/// back as it was.
+/// A commit frees every tree that its session left detached, the subtrees that edits detach, as
+/// each operation of attention frees the old children it replaces at once, and normalizes the
+/// document's tree, so a loop of sessions that leave the tree as it was leaves as many live nodes
+/// as the tree holds, and the IDs of what each freed are refused. A session that changes nothing
+/// gives the document back as it was.
 #[test]
 fn a_commit_frees_what_its_session_left_detached() {
     let live = |document: &Document| document.slots().flatten().count();

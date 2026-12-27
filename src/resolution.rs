@@ -3,7 +3,7 @@
 
 //! Which definition binds each name of a document, as a context borrowed while it is read.
 use crate::bindings::{Lookup, Scratch, Table};
-use crate::document::{Document, DocumentEvents, NodeId};
+use crate::document::{Document, DocumentEvents, NodeId, NodeTable};
 use crate::stream::StreamError;
 use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
 use core::convert::TryFrom;
@@ -16,15 +16,17 @@ use core::convert::TryFrom;
 /// identifier to end, which is one nested in another of its identifier before the other (contract
 /// 2.2).
 ///
-/// [`Document::resolve`] builds one in one pass over the arena, which files the definitions of each
-/// tree by a hash of their keys, with an overflow ordered by key for keys whose hashes collide, so
-/// that each lookup takes constant time usually and at most time logarithmic in the number of keys,
-/// whatever they are. The document stores no binding, so a resolution built after an edit sees it.
-/// A resolution borrows the document, so the document cannot move into an editing session while it
-/// lives: build one, make every query that needs bindings with it, and build another after editing,
-/// or use the session's own ([`Editor::resolution`](crate::Editor::resolution)). The queries that
-/// read the document as it binds take time linear in what they read, given one. A detached tree,
-/// which only a session holds, is a tree of its own, whose references its own definitions bind.
+/// [`Document::resolve`] builds one in one walk of each tree, the document's, and, in a session,
+/// each that it detached, whose roots the session lists, never of the arena. It files the
+/// definitions of each tree by a hash of their keys, with an overflow ordered by key for keys whose
+/// hashes collide, so that each lookup takes constant time usually and at most time logarithmic in
+/// the number of keys, whatever they are. The document stores no binding, so a resolution built
+/// after an edit sees it. A resolution borrows the document, so the document cannot move into an
+/// editing session while it lives: build one, make every query that needs bindings with it, and
+/// build another after editing, or use the session's own
+/// ([`Editor::resolution`](crate::Editor::resolution)). The queries that read the document as it
+/// binds take time linear in what they read, given one. A detached tree, which only a session
+/// holds, is a tree of its own, whose references its own definitions bind.
 ///
 /// Rendering the whole document, writing it, [`Document::events`] and normalizing build what
 /// they need themselves.
@@ -35,41 +37,108 @@ pub struct Resolution<'d, S = String> {
     bindings: Cow<'d, Bindings>,
 }
 
-// What a resolution reads of a document, which owns nothing of it: the tree of each node and
-// the table of each tree's definitions.
+// What a resolution reads of a document, which owns nothing of it: the table of each tree's
+// definitions, and the tree of each node of a detached tree, which only a session holds, so that
+// they cost the document's tree and those detached trees, never the arena.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Bindings {
-    // The tree of each node of the arena, an index into `tables`.
-    pub(crate) trees: Vec<u32>,
-    // The table of each tree's definitions.
-    pub(crate) tables: Vec<Table>,
+    // The table of each tree's definitions: the document's tree first, then each detached one.
+    tables: Vec<Table>,
+    // The nodes of the detached trees, each with its place in `trees`. A node not here is in the
+    // document's tree.
+    detached: NodeTable,
+    // The tree of each node of `detached`, by its place there, an index into `tables`.
+    trees: Vec<u32>,
+    // The tree whose table is empty, which every detached tree that holds no definition shares,
+    // as a tree of phrasing does, if one has been added, so that each such tree costs no table of
+    // its own (`Bindings::empty_tree`).
+    empty: Option<u32>,
+    // The arena's length that the bindings cover: an edit that keeps them files the nodes it made
+    // from there on (`Editor::keep`).
+    pub(crate) covered: usize,
 }
 
 impl Bindings {
-    // The bindings of `document`, in one walk of each of its trees, numbered in the order of
-    // their roots in the arena.
-    pub(crate) fn new<S: AsRef<str>>(document: &Document<S>) -> Self {
+    // The bindings of `document`, in one walk of each of its trees: the document's, then each
+    // that its editing session detached, whose roots its list holds (`Arena::listed`), so in time
+    // linear in those trees and the list, and the roots of those trees, each once, in the order
+    // the list gave them.
+    pub(crate) fn build<S: AsRef<str>>(document: &Document<S>) -> (Self, Vec<NodeId>) {
         let nodes = document.arena();
-        let mut trees = alloc::vec![0; nodes.len()];
-        let mut tables = Vec::new();
-        for (index, node) in nodes.live() {
-            if node.parent().is_some() {
+        let source = document.source();
+        let mut bindings = Self {
+            tables: alloc::vec![Table::new(source, nodes.view(), document.root())],
+            covered: nodes.len(),
+            ..Self::default()
+        };
+        let mut roots = Vec::new();
+        for &root in nodes.listed() {
+            if !nodes.detached_root(root) || bindings.detached.get(root).is_some() {
                 continue;
             }
-            let number =
-                u32::try_from(tables.len()).expect("an arena holds fewer trees than u32::MAX");
-            let root = NodeId::new(index);
+            let tree = match Table::of_tree(source, nodes.view(), root) {
+                Some(table) => bindings.add(table),
+                None => bindings.empty_tree(),
+            };
             for id in document.descendants(root) {
-                trees[id.index()] = number;
+                bindings.file(id, tree);
             }
-            tables.push(Table::new(document.source(), nodes.view(), root));
+            roots.push(root);
         }
-        Self { trees, tables }
+        // The list holds the root of every detached tree, so the trees hold every live node.
+        debug_assert_eq!(
+            document.descendants(document.root()).count() + bindings.detached.len(),
+            nodes.live_len(),
+            "a session lists the root of every tree it detached"
+        );
+        (bindings, roots)
+    }
+
+    // The bindings of `document`, as `Bindings::build` gives them.
+    pub(crate) fn new<S: AsRef<str>>(document: &Document<S>) -> Self {
+        Self::build(document).0
+    }
+
+    // Add the tree whose definitions `table` holds, giving its number.
+    pub(crate) fn add(&mut self, table: Table) -> u32 {
+        let tree =
+            u32::try_from(self.tables.len()).expect("an arena holds fewer trees than u32::MAX");
+        self.tables.push(table);
+        tree
+    }
+
+    // The tree whose table is empty, which the detached trees that hold no definition share,
+    // added the first time it is asked for.
+    pub(crate) fn empty_tree(&mut self) -> u32 {
+        if let Some(tree) = self.empty {
+            return tree;
+        }
+        let tree = self.add(Table::default());
+        self.empty = Some(tree);
+        tree
+    }
+
+    // The detached tree that holds `id`, or `None` for one in the document's tree.
+    #[inline]
+    pub(crate) fn tree(&self, id: NodeId) -> Option<u32> {
+        self.detached.get(id).map(|at| self.trees[at])
+    }
+
+    // File `id`, a node of a detached tree, in the tree `tree`.
+    pub(crate) fn file(&mut self, id: NodeId, tree: u32) {
+        let at = self.detached.insert(id);
+        if at == self.trees.len() {
+            self.trees.push(tree);
+        } else {
+            self.trees[at] = tree;
+        }
     }
 
     // The lookup of the tree that holds `id`, a node of the document.
+    #[inline]
     pub(crate) fn lookup(&self, id: NodeId) -> Lookup<'_> {
-        Lookup::Borrowed(&self.tables[self.trees[id.index()] as usize])
+        let tree = self.tree(id).map_or(0, |tree| tree as usize);
+        Lookup::Borrowed(&self.tables[tree])
     }
 }
 
