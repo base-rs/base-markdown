@@ -36,7 +36,7 @@
 use super::util::safe;
 use crate::util::attention::{closes_enclosing, pairs, sides, Run as AttentionRun};
 use crate::util::char::Kind;
-use alloc::{string::String, vec::Vec};
+use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use core::convert::TryFrom;
 use core::ops::Range;
 
@@ -208,9 +208,9 @@ fn plan_stages(
     for stage in [Stage::Sequences, Stage::Shared, Stage::Full] {
         // What one stage works out holds for its choices alone.
         planner.stage = stage;
-        planner.costs.clear();
+        planner.costs.clear(pieces.len());
         planner.written.clear();
-        planner.tables.clear();
+        planner.tables.clear(pieces.len());
         planner.computed.clear();
         if planner
             .assign(root.clone(), &scope, start, &ends, choices)
@@ -540,39 +540,44 @@ struct List {
 }
 
 /// The code of a run attention is written in, as a number below `1 << 8`, zero for none.
-fn code(join: Option<Join>, close: Option<Close>) -> u128 {
+fn code(join: Option<Join>, close: Option<Close>) -> u64 {
     let join = join.map_or(0, |join| {
         1 + ((usize::from(join.marker) * 3 + usize::from(join.size)) * 2 + usize::from(join.closes))
             * 3
             + usize::from(join.sizes)
     });
     let close = close.map_or(0, |close| 1 + usize::from(close.marker));
-    u128::try_from(join << 2 | close).expect("a code is small")
+    u64::try_from(join << 2 | close).expect("a code is small")
 }
 
 impl Context {
-    /// A key for attention piece `index` in this context, which tells them apart.
-    fn key(&self, index: usize) -> u128 {
-        let index = u128::try_from(index).expect("an index fits");
-        index << 32 | code(self.join, self.close) << 16 | u128::from(self.open)
+    /// A key for attention piece `index` in this context, which tells them apart: the piece,
+    /// and the context within it (`Memo`).
+    fn key(&self, index: usize) -> (usize, u64) {
+        (
+            index,
+            code(self.join, self.close) << 16 | u64::from(self.open),
+        )
     }
 }
 
 impl List {
     /// A key for `pieces` of this list from state `start`, which tells them apart: the pieces
     /// of a list start with the first child of their attention, which says where its first
-    /// and last pieces are.
-    fn key(&self, pieces: Range<usize>, start: usize) -> u128 {
-        let at = |index: usize| u128::try_from(index).expect("an index fits");
+    /// and last pieces are, so the first piece, and the rest within it (`Memo`).
+    fn key(&self, pieces: Range<usize>, start: usize) -> (usize, u64) {
+        let at = |index: usize| u64::try_from(index).expect("an index fits");
         let runs = code(
             self.first.map(|first| first.1),
             self.last.map(|last| last.1),
         );
-        at(pieces.start) << 72
-            | at(pieces.end) << 40
-            | at(start) << 32
-            | runs << 16
-            | u128::from(self.open)
+        // A list is all its attention's children, or those before the last that writes
+        // anything (`outcomes`), so its first piece and its length tell it apart.
+        let length = u32::try_from(pieces.len()).expect("a scope has fewer than 2³² pieces");
+        (
+            pieces.start,
+            u64::from(length) << 32 | at(start) << 24 | runs << 16 | u64::from(self.open),
+        )
     }
 
     fn context(&self, index: usize) -> Context {
@@ -682,52 +687,131 @@ fn tested(pieces: &[Piece]) -> Vec<u16> {
     tested
 }
 
-/// A map from keys to indexes, by open addressing, of what the planner works out once.
+/// A map from keys to indexes of what the planner works out once, by the piece a key is of, with no
+/// hashing for the input to aim at. A key's piece is a dense index into the scope (`pieces`), which
+/// each piece has a head of: the input chooses which pieces are attention, but cannot make two
+/// pieces share one. A piece is planned in a number of contexts and lists that the format of its
+/// keys bounds, whatever the input: its bits of open attention (`tested`), nine at most, the code
+/// of the runs it is written in (`code`), below `1 << 8`, and for a list the state before it, below
+/// `STATES`, and which of its two ends it has (`List::key`), though nested attention can reach
+/// hundreds of them. So the keys of a piece are a chain of up to `SHORT`, which most pieces never
+/// outgrow, and past that an ordered map of their own, so that each lookup and insertion takes time
+/// bounded by a constant: at most `SHORT` steps or a search of a map of that bounded size, whatever
+/// pieces the input makes attention.
 #[derive(Default)]
 struct Memo {
-    /// Each key with its index plus one, zero for none.
-    slots: Vec<(u128, usize)>,
-    len: usize,
+    /// For each piece, its keys.
+    heads: Vec<Head>,
+    /// Each key of a chain, without its piece, with its index and the entry before it in the
+    /// chain plus one, zero for none.
+    entries: Vec<(u64, usize, usize)>,
+    /// The keys of each piece that outgrew its chain.
+    maps: Vec<BTreeMap<u64, usize>>,
+}
+
+/// The keys of a piece (`Memo`): a chain, by its latest entry plus one, zero for none, and its
+/// length, or a map.
+#[derive(Clone, Copy)]
+enum Head {
+    Chain(usize, usize),
+    Map(usize),
+}
+
+impl Default for Head {
+    fn default() -> Self {
+        Head::Chain(0, 0)
+    }
+}
+
+/// The most keys a piece keeps in a chain (`Memo`), which most pieces never reach: on random
+/// nestings, 32 cost about as few instructions as 64, and halved the longest walk.
+const SHORT: usize = 32;
+
+#[cfg(test)]
+extern crate std;
+
+/// The thread that a test counts on, while it counts, and the stored keys that the memo has
+/// compared with those it was given on that thread, which other tests running at the same time
+/// do not change, as one test counts at a time; and how many tests count, so that while none
+/// does, none waits on the lock.
+#[cfg(test)]
+static COMPARED: std::sync::Mutex<(Option<std::thread::ThreadId>, usize)> =
+    std::sync::Mutex::new((None, 0));
+#[cfg(test)]
+static COUNTING: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// Count `keys` stored keys compared, for a test that counts them (`COMPARED`); a search of a
+/// map, logarithmic in a map that the key's format bounds, counts once.
+fn compared(keys: usize) {
+    #[cfg(test)]
+    if COUNTING.load(core::sync::atomic::Ordering::Relaxed) > 0 {
+        let mut counting = COMPARED.lock().unwrap();
+        if counting.0 == Some(std::thread::current().id()) {
+            counting.1 += keys;
+        }
+    }
+    let _ = keys;
 }
 
 impl Memo {
-    fn slot(slots: &[(u128, usize)], key: u128) -> usize {
-        let mask = slots.len() - 1;
-        let low = (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        let high = ((key >> 64) as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
-        let mixed = (low ^ high.rotate_left(29)).wrapping_mul(0x1656_67B1_9E37_79F9);
-        let mut at = (mixed >> 32) as usize & mask;
-        while slots[at].1 != 0 && slots[at].0 != key {
-            at = (at + 1) & mask;
-        }
-        at
-    }
-
-    fn get(&self, key: u128) -> Option<usize> {
-        if self.slots.is_empty() {
-            return None;
-        }
-        let (_, value) = self.slots[Self::slot(&self.slots, key)];
-        value.checked_sub(1)
-    }
-
-    fn insert(&mut self, key: u128, value: usize) {
-        if (self.len + 1) * 2 > self.slots.len() {
-            let size = (self.slots.len() * 2).max(64);
-            let old = core::mem::replace(&mut self.slots, alloc::vec![(0, 0); size]);
-            for (key, value) in old.into_iter().filter(|entry| entry.1 != 0) {
-                let at = Self::slot(&self.slots, key);
-                self.slots[at] = (key, value);
+    fn get(&self, (piece, key): (usize, u64)) -> Option<usize> {
+        match *self.heads.get(piece)? {
+            Head::Chain(mut at, length) => {
+                let mut walked = 0;
+                while let Some(entry) = at.checked_sub(1) {
+                    let (found, value, next) = self.entries[entry];
+                    walked += 1;
+                    if found == key {
+                        compared(walked);
+                        return Some(value);
+                    }
+                    at = next;
+                }
+                compared(length);
+                None
+            }
+            Head::Map(map) => {
+                compared(1);
+                self.maps[map].get(&key).copied()
             }
         }
-        let at = Self::slot(&self.slots, key);
-        self.slots[at] = (key, value + 1);
-        self.len += 1;
     }
 
-    fn clear(&mut self) {
-        self.slots.iter_mut().for_each(|slot| slot.1 = 0);
-        self.len = 0;
+    /// Give `key` its value, after `clear` for a scope that holds its piece.
+    fn insert(&mut self, (piece, key): (usize, u64), value: usize) {
+        // SECURITY: A paragraph chooses which of its pieces are attention, so its keys are filed
+        // by piece, which no two pieces share, never by a hash the input could aim at.
+        match self.heads[piece] {
+            Head::Chain(last, length) if length < SHORT => {
+                self.entries.push((key, value, last));
+                self.heads[piece] = Head::Chain(self.entries.len(), length + 1);
+            }
+            Head::Chain(mut at, _) => {
+                // The latest entry of a key stands, as in a chain, where it is found first.
+                let mut map = BTreeMap::new();
+                map.insert(key, value);
+                while let Some(entry) = at.checked_sub(1) {
+                    let (found, value, next) = self.entries[entry];
+                    map.entry(found).or_insert(value);
+                    at = next;
+                }
+                compared(SHORT + 1);
+                self.heads[piece] = Head::Map(self.maps.len());
+                self.maps.push(map);
+            }
+            Head::Map(map) => {
+                compared(1);
+                self.maps[map].insert(key, value);
+            }
+        }
+    }
+
+    /// Forget every key, for a scope of `pieces` pieces.
+    fn clear(&mut self, pieces: usize) {
+        self.heads.clear();
+        self.heads.resize(pieces, Head::default());
+        self.entries.clear();
+        self.maps.clear();
     }
 }
 
@@ -1453,6 +1537,125 @@ pub(super) fn encode_end(
     write_run(output, '_', run);
     safe::write_literal(output, character, false);
     Some((at, character.len_utf8() + run, output.len() - at))
+}
+
+#[cfg(test)]
+mod memo_tests {
+    extern crate std;
+    use super::{Memo, COMPARED, COUNTING, SHORT};
+    use alloc::string::String;
+    use core::sync::atomic::Ordering;
+
+    /// Whether the memo as v0.3.0 to v0.8.0 released it, an unseeded hash with linear probing
+    /// over `slots`, a power of two at most half full, started the search for the costs of a
+    /// paragraph's emphasis at piece `index` in the first quarter of them.
+    fn clustered(index: usize, slots: usize) -> bool {
+        let key = (index as u128) << 32;
+        let low = (key as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        let high = ((key >> 64) as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F);
+        let mixed = (low ^ high.rotate_left(29)).wrapping_mul(0x1656_67B1_9E37_79F9);
+        ((mixed >> 32) as usize & (slots - 1)) < slots / 4
+    }
+
+    /// A paragraph whose children the planner numbers in order, each a piece, whose first
+    /// emphasis and strong touch, so that the planner keeps the costs of each emphasis by its
+    /// piece in the memo. Each unit after the six pieces of the start, two pairs of emphasis and
+    /// strong, is two pieces, emphasis or a code span then a space, and emphasis is only at the
+    /// pieces that `clustered` holds for twice `keys` slots: with the start's, the memo holds
+    /// `keys`, one for each emphasis or strong, in so many slots, and they fill a quarter of the
+    /// slots twice over, which made one cluster of them.
+    fn clustering(keys: usize) -> String {
+        let mut source = String::from("*a*__b__ *c*__d__\n");
+        let mut placed = 4;
+        let mut unit = 0;
+        while placed < keys {
+            if clustered(6 + 2 * unit, 2 * keys) {
+                source.push_str("*a* ");
+                placed += 1;
+            } else {
+                source.push_str("`c` ");
+            }
+            unit += 1;
+        }
+        source
+    }
+
+    /// The stored keys that the memo compares while `run` runs, on this thread.
+    fn compared(run: impl FnOnce()) -> usize {
+        // Stops counting however `run` ends, a panic too.
+        struct Counting;
+        impl Drop for Counting {
+            fn drop(&mut self) {
+                COUNTING.fetch_sub(1, Ordering::Relaxed);
+            }
+        }
+        *COMPARED.lock().unwrap() = (Some(std::thread::current().id()), 0);
+        COUNTING.fetch_add(1, Ordering::Relaxed);
+        let counting = Counting;
+        run();
+        drop(counting);
+        let (_, compared) = core::mem::take(&mut *COMPARED.lock().unwrap());
+        compared
+    }
+
+    // Planning a paragraph of emphasis, to write it or to normalize it, compares a number of
+    // keys linear in it wherever the emphasis is among its children: 8 times as many emphasis
+    // compare about 8 times as many keys, where the memo's old hash, clustered by
+    // `clustering`, compared about 64 times as many, each search passing every emphasis before
+    // it. The count needs no clock, so this runs with every test.
+    #[test]
+    fn planning_emphasis_wherever_it_is_compares_keys_linearly() {
+        fn written(source: &str) {
+            let options = crate::ParseOptions::default();
+            let document = crate::Document::parse(String::from(source), &options).unwrap();
+            crate::to_markdown(&document).unwrap();
+        }
+        fn normalized(source: &str) {
+            crate::normalize_markdown(source).unwrap();
+        }
+        let plans = [("written", written as fn(&str)), ("normalized", normalized)];
+        for (label, plan) in plans {
+            let [small, large] = [1 << 9, 1 << 12].map(|keys| {
+                let source = clustering(keys);
+                compared(|| plan(&source))
+            });
+            assert!(small > 0, "{}", label);
+            assert!(
+                large < 16 * small,
+                "{}: 8 times the emphasis compared {} keys against {}",
+                label,
+                large,
+                small
+            );
+        }
+    }
+
+    // A piece's keys stay apart from every other piece's, in its chain and, once they outgrow
+    // it, in its map, where each keeps its value and the latest given for a key stands.
+    #[test]
+    fn a_memo_keeps_each_pieces_keys_apart() {
+        let mut memo = Memo::default();
+        memo.clear(3);
+        let keys = 2 * SHORT as u64;
+        for key in 0..keys {
+            memo.insert((0, key), key as usize);
+            memo.insert((2, key), 1000 + key as usize);
+            if key == SHORT as u64 / 2 {
+                memo.insert((0, 1), 7);
+            }
+        }
+        for key in 0..keys {
+            let expected = if key == 1 { 7 } else { key as usize };
+            assert_eq!(memo.get((0, key)), Some(expected));
+            assert_eq!(memo.get((2, key)), Some(1000 + key as usize));
+            assert_eq!(memo.get((1, key)), None);
+        }
+        assert_eq!(memo.get((0, keys)), None);
+        assert_eq!(memo.get((3, 0)), None);
+        assert_eq!(memo.maps.len(), 2);
+        memo.clear(1);
+        assert_eq!(memo.get((0, 0)), None);
+    }
 }
 
 // Run by `cargo bake test:linear-time` (design/linear-time.md).
