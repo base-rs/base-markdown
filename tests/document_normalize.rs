@@ -7673,7 +7673,7 @@ fn entry_points_refuse_a_freed_node() {
         assert!(editor
             .insert_from(paragraph, None, &stale, [freed], &insert)
             .is_err());
-        drop(editor);
+        document = editor.commit();
         assert_eq!(state(&document), before);
     }
     // The heading is still live, and the section edits still work beside the freed nodes.

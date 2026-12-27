@@ -6,7 +6,7 @@ Which definition binds each name is a resolution: a context built from the tree 
 
 - **The tree records only what the source says**: its definitions, its references and their labels, in document order. It holds no binding index (`design/derived-state.md`).
 - **Resolution is a context**. Which definition binds each label under the order rule of `design/names.md`, and so which binds a reference and whether a definition is shadowed, is answered by a context, such as `document.resolve()`, built when needed by one linear walk, that holds that table. Whatever walks the tree borrows it: HTML rendering, writing, `normalize`, and binding queries such as `destination`.
-  - **Freshness.** The context borrows the document, so the borrow checker forbids editing while it lives, and a stale resolution cannot be used.
+  - **Freshness.** The context borrows the document, so the borrow checker forbids editing while it lives, and a stale resolution cannot be used. An editing session, which owns the document, lends a resolution over the bindings it keeps through its read view, `ViewResolution`, which gives neither the document nor its Markdown, as only a committed document is written (`design/spelling.md`, open question 10).
   - **Reuse.** A caller builds one and reuses it; a fresh context for each query costs linear time each.
 - **Every tree.** A `Resolution` covers every tree in the document, detached ones included, with one table for each tree, as a detached tree's references are bound by its own definitions (contract 2.4).
 - **Every binding query goes through a `Resolution`**. A query that answers a binding without one is removed.

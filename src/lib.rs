@@ -26,7 +26,7 @@
 //!
 //! ## Edit and serialize a document
 //!
-//! Nodes use stable [`NodeId`] indices. Setting text with [`Document::set_text`] checks the new value and changes nothing else; detaching or moving a subtree retains its IDs and source metadata, and detached arena slots remain available until the document is dropped, while those of the nodes that normalizing removes are freed, and their IDs refused:
+//! Nodes use stable [`NodeId`] indices. Setting text with [`Document::set_text`] checks the new value and changes nothing else; detaching or moving a subtree retains its IDs and source metadata, and a detached subtree stays readable, while the nodes that normalizing removes are freed, as are the trees that an editing session leaves detached once it commits, and their IDs refused:
 //!
 //! ```
 //! use base_markdown::{to_markdown, Document, HeadingOptions, ParseOptions};
@@ -39,7 +39,7 @@
 //! assert!(to_markdown(&document).unwrap().starts_with("# Introduction updated"));
 //! ```
 //!
-//! [`Document::append_child`], [`Document::detach`], and [`Document::attach`] edit structure without rebuilding the tree, and [`Document::replace_heading_section`] copies replacement content from another document. [`Document::resolve`] gives a [`Resolution`], which binds each tree's references once, in time linear in the document; its queries, such as [`Resolution::render_node`], [`Resolution::text_content`] and [`to_markdown_node`], read individual subtrees in time linear in what they read. [`Document::edit`] starts an editing session, an [`Editor`], which holds the document's mutable borrow and keeps a resolution's bindings valid across the edits made through it. [`NodeSyntax`] carries optional authored formatting, such as reference style and frontmatter fences, so Markdown serialization can preserve it.
+//! [`Document::append_child`], [`Document::detach`], and [`Document::attach`] edit structure without rebuilding the tree, and [`Document::replace_heading_section`] copies replacement content from another document. [`Document::resolve`] gives a [`Resolution`], which binds each tree's references once, in time linear in the document; its queries, such as [`Resolution::render_node`], [`Resolution::text_content`] and [`to_markdown_node`], read individual subtrees in time linear in what they read. [`Document::edit`] starts an editing session, an [`Editor`], which owns the document, lends a read view of it, keeps a resolution's bindings valid across the edits made through it, and gives the document back, normalized, from [`Editor::commit`]. [`NodeSyntax`] carries optional authored formatting, such as reference style and frontmatter fences, so Markdown serialization can preserve it.
 //!
 //! The [`contract`] module states, as numbered clauses, what a document holds and what [`Document::normalize`], [`to_markdown`] and HTML rendering guarantee.
 //!
@@ -109,7 +109,7 @@ pub use document::{
     AstBuilder, BuildProgress, Children, Descendants, Document, DocumentEvents, InsertOptions,
     Inserted, Node as DocumentNode, NodeId,
 };
-pub use editor::{Editor, Refusal};
+pub use editor::{Editor, Refusal, View, ViewResolution};
 pub use event_html_renderer::{render_events, EventHtmlRenderer};
 pub use event_parser::EventParser;
 pub use headings::{HeadingEntry, HeadingOptions};

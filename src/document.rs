@@ -3507,9 +3507,40 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
+    // Open an editing session over the document, which lists each node unlinked from its parent
+    // until the session's commit, and give the arena's length, from which the nodes are the
+    // session's. A document outside a session lists nothing, but after a `normalize` that
+    // panicked, a bug, and whose panic was caught, whose list records nothing of the document.
+    pub(crate) fn open_session(&mut self) -> usize {
+        self.nodes.list_unlinked();
+        self.nodes.len()
+    }
+
+    // Commit the session opened when the arena was `opened` long: where it `changed` the
+    // document, free every tree that it left detached, of those it unlinked and those it made,
+    // then normalize the document's tree (`Editor::commit`).
+    pub(crate) fn commit_session(&mut self, opened: usize, changed: bool) {
+        let unlinked = self.nodes.take_unlinked();
+        if changed {
+            self.free_detached(unlinked, opened, &mut Vec::new());
+            self.normalize();
+        }
+    }
+
+    // Normalize the document's tree during an editing session, which lists the nodes unlinked
+    // since it opened: normalizing lists its own, so that it frees only what it removes, and the
+    // session's list is taken out before and given back after, with nothing added, as what
+    // normalizing unlinks it frees or links again (`Editor::normalize`). The pass itself holds
+    // nothing of the session's, which its code would carry through every call it makes.
+    pub(crate) fn normalize_in_session(&mut self) {
+        let session = self.nodes.take_unlinked();
+        self.normalize();
+        self.nodes.resume_unlinked(session);
+    }
+
     // Normalize the document's tree, the nodes its root reaches, in time linear in it, making each
     // reference in it that the document does not bind text, unless it reads back as itself so
-    // (`unbinds`). What normalizing removes is freed (`free_removed`); what an edit detached is
+    // (`unbinds`). What normalizing removes is freed (`free_detached`); what an edit detached is
     // left as it is, and is not normalized.
     fn normalize_pass(&mut self) {
         let mut scratch = Scratch::default();
@@ -3533,23 +3564,29 @@ impl<S: AsRef<str>> Document<S> {
         let options = crate::MarkdownOptions::default();
         let spacing = Spacing::new(&options, self, root, reached);
         self.settle_blocks(root, &spacing, &mut scratch);
-        self.free_removed(made, &mut scratch);
-    }
-
-    // Free what normalizing removed, joined, merged or unwrapped, in time linear in it plus the
-    // nodes that it unlinked and made, those from arena index `made` on. A node leaves the tree only
-    // as one unlinked from its parent, which the arena lists while normalizing, or under one, so of
-    // those unlinked and made, each left without a parent, other than the root, is the root of a
-    // subtree that normalizing detached, as it links nothing into a tree that it did not detach, and
-    // its whole subtree is freed. One that normalizing moved has a parent again, and stays. So
-    // every node that the tree held, or that normalizing made, is in the tree or freed, and what
-    // edits left detached before stays as it was.
-    fn free_removed(&mut self, made: usize, scratch: &mut Scratch) {
-        let root = self.root();
-        let made = (made..self.nodes.len()).map(NodeId::new);
         let unlinked = self.nodes.take_unlinked();
         // The blocks' scratch holds what the last list kept.
-        let pending = &mut scratch.blocks;
+        self.free_detached(unlinked, made, &mut scratch.blocks);
+    }
+
+    // Free what normalizing, or an editing session, left detached, in time linear in it plus the
+    // nodes in `unlinked`, those it unlinked, and those it made, from arena index `made` on: what
+    // normalizing removed, joined, merged or unwrapped, or every tree that a session detached or
+    // made and left detached. A node leaves a tree only as one unlinked from its parent, which the
+    // arena lists, or under one, so of those unlinked and made, each left without a parent, other
+    // than the root, is the root of a subtree that it detached, as neither links anything into a
+    // tree that it did not detach, and its whole subtree is freed. One that was moved has a parent
+    // again, and stays, and so does one freed already. So every node that the tree held, or that
+    // was made, is in the tree or freed, and what edits left detached before stays as it was.
+    // `pending` is scratch storage.
+    pub(crate) fn free_detached(
+        &mut self,
+        unlinked: Vec<NodeId>,
+        made: usize,
+        pending: &mut Vec<NodeId>,
+    ) {
+        let root = self.root();
+        let made = (made..self.nodes.len()).map(NodeId::new);
         pending.clear();
         for id in unlinked.into_iter().chain(made) {
             if id != root

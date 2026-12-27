@@ -8,15 +8,15 @@ mod support;
 
 use base_markdown::stream::{EventKind, Reference, Tag, Target, Text};
 use base_markdown::{
-    Document, Editor, InsertOptions, MarkdownOptions, NodeId, ParseOptions, ReferenceKind,
-    Resolution,
+    to_markdown, CompileOptions, Document, Editor, HeadingOptions, InsertOptions, MarkdownOptions,
+    NodeId, ParseOptions, ReferenceKind, Resolution, ViewResolution,
 };
 use std::collections::BTreeSet;
 use support::corpus::{Random, BLOCKY};
 
 // What `resolution` gives for each of `ids`: where it leads, and the events of the subtree under
 // it, which show each reference and footnote call bound or as its text.
-fn bound<S: AsRef<str>>(resolution: &Resolution<'_, S>, ids: &BTreeSet<NodeId>) -> Vec<String> {
+fn bound<S: AsRef<str>>(resolution: &ViewResolution<'_, S>, ids: &BTreeSet<NodeId>) -> Vec<String> {
     ids.iter()
         .map(|&id| {
             let events: Vec<_> = resolution.subtree_events(id).collect();
@@ -29,25 +29,25 @@ fn bound<S: AsRef<str>>(resolution: &Resolution<'_, S>, ids: &BTreeSet<NodeId>) 
 // resolution gives, where `ids` holds every such node of the arena, and `unnamed` counts the
 // slots that none names: the nodes that normalizing freed, those it added among them.
 fn assert_bindings(
-    editor: &mut Editor<'_, String>,
+    editor: &mut Editor<String>,
     ids: &BTreeSet<NodeId>,
     unnamed: usize,
     context: &str,
 ) {
-    let arena = editor.document().slots().len();
+    let arena = editor.view().slots().len();
     assert_eq!(ids.len() + unnamed, arena, "{}", context);
-    let fresh = bound(&editor.document().resolve(), ids);
+    let fresh = bound(&editor.view().resolve(), ids);
     assert_eq!(bound(&editor.resolution(), ids), fresh, "{}", context);
 }
 
-fn kind_of<'e>(editor: &'e Editor<'_, String>, id: NodeId) -> &'e EventKind<'static> {
-    &editor.document().node(id).unwrap().kind
+fn kind_of(editor: &Editor<String>, id: NodeId) -> &EventKind<'static> {
+    &editor.view().node(id).unwrap().kind
 }
 
 // Note in `ids` every node of each tree that holds one of them, the attached document's and each
 // detached tree's, and the subtrees under `added`.
-fn note(editor: &Editor<'_, String>, ids: &mut BTreeSet<NodeId>, added: &[NodeId]) {
-    let document = editor.document();
+fn note(editor: &Editor<String>, ids: &mut BTreeSet<NodeId>, added: &[NodeId]) {
+    let document = editor.view();
     let roots: Vec<_> = ids
         .iter()
         .copied()
@@ -73,7 +73,7 @@ fn the_session_keeps_its_bindings_those_of_a_fresh_resolution_across_edits() {
         let mut random = Random(seed * 2 + 1);
         let options = random.parse_options();
         let source = random.concatenate(BLOCKY, 24);
-        let mut document = Document::parse(source.clone(), &options).unwrap();
+        let document = Document::parse(source.clone(), &options).unwrap();
         let mut ids = BTreeSet::new();
         let mut editor = document.edit(MarkdownOptions::default());
         assert_eq!(
@@ -86,7 +86,7 @@ fn the_session_keeps_its_bindings_those_of_a_fresh_resolution_across_edits() {
         for step in 0..30 {
             let all: Vec<_> = ids.iter().copied().collect();
             let pick = |random: &mut Random| all[random.below(all.len())];
-            let holds = |editor: &Editor<'_, String>, id: NodeId| {
+            let holds = |editor: &Editor<String>, id: NodeId| {
                 matches!(
                     kind_of(editor, id),
                     EventKind::Start(
@@ -200,9 +200,9 @@ fn the_session_keeps_its_bindings_those_of_a_fresh_resolution_across_edits() {
                 }
                 _ if random.below(4) == 0 => {
                     editor.normalize();
-                    ids.retain(|&id| editor.document().node(id).is_some());
+                    ids.retain(|&id| editor.view().node(id).is_some());
                     note(&editor, &mut ids, &[]);
-                    unnamed = editor.document().slots().len() - ids.len();
+                    unnamed = editor.view().slots().len() - ids.len();
                 }
                 _ => {}
             }
@@ -216,4 +216,188 @@ fn the_session_keeps_its_bindings_those_of_a_fresh_resolution_across_edits() {
         }
         assert_bindings(&mut editor, &ids, unnamed, &source);
     }
+}
+
+/// A commit frees every tree that its session left detached, the old children that each operation
+/// of attention replaces and the subtrees that edits detach, and normalizes the document's tree,
+/// so a loop of sessions that leave the tree as it was leaves as many live nodes as the tree holds,
+/// and the IDs of what each freed are refused. A session that changes nothing gives the document
+/// back as it was, and what edits detached before the session stays.
+#[test]
+fn a_commit_frees_what_its_session_left_detached() {
+    let live = |document: &Document| document.slots().flatten().count();
+    let mut document = Document::parse(String::from("a b\n\nc\n"), &ParseOptions::gfm()).unwrap();
+    let paragraph = document.children(document.root()).next().unwrap();
+    let nodes = live(&document);
+    for _ in 0..8 {
+        let old: Vec<_> = document.children(paragraph).collect();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.emphasize(paragraph, 0..1).unwrap();
+        document = editor.commit();
+        assert!(old.iter().all(|&id| document.node(id).is_none()));
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.unemphasize(paragraph, 0..1).unwrap();
+        document = editor.commit();
+        assert_eq!(live(&document), nodes);
+    }
+    assert_eq!(to_markdown(&document).unwrap(), "a b\n\nc\n");
+    // A paragraph built and detached in the session, and one detached from the tree.
+    let paragraph_kind = |document: &Document, id: NodeId| {
+        matches!(
+            document.node(id).unwrap().kind,
+            EventKind::Start(Tag::Paragraph)
+        )
+    };
+    let last = document
+        .children(document.root())
+        .filter(|&id| paragraph_kind(&document, id))
+        .last()
+        .unwrap();
+    let mut editor = document.edit(MarkdownOptions::default());
+    let root = editor.view().root();
+    let built = editor
+        .append_child(root, EventKind::Start(Tag::Paragraph))
+        .unwrap();
+    let text = editor
+        .append_child(built, EventKind::Text(Text::Literal("d")))
+        .unwrap();
+    editor.detach(built).unwrap();
+    editor.detach(last).unwrap();
+    document = editor.commit();
+    for id in [built, text, last] {
+        assert!(document.node(id).is_none(), "{:?} is not freed", id);
+    }
+    assert_eq!(to_markdown(&document).unwrap(), "a b\n");
+    // Before a session, an edit of the document detaches a subtree, which the commit keeps.
+    let kept = document.children(document.root()).next().unwrap();
+    document.detach(kept).unwrap();
+    let slots = format!("{:?}", document.slots().collect::<Vec<_>>());
+    let mut editor = document.edit(MarkdownOptions::default());
+    assert!(editor.set_text(text, "e").is_err());
+    document = editor.commit();
+    let after = format!("{:?}", document.slots().collect::<Vec<_>>());
+    assert_eq!(
+        after, slots,
+        "a session that changed nothing changes nothing"
+    );
+    let mut editor = document.edit(MarkdownOptions::default());
+    let root = editor.view().root();
+    editor
+        .append_child(root, EventKind::Start(Tag::Paragraph))
+        .unwrap();
+    document = editor.commit();
+    assert!(document.node(kept).is_some());
+}
+
+/// The session's view and resolution read what the document and its resolution read, each read
+/// forwarded, so that a session reads its tree as a settled document is read.
+#[test]
+fn the_view_and_its_resolution_read_what_the_document_reads() {
+    let source = "---\nt: 1\n---\n# h\n\n[a] [^n] *b*\n\n## i\n\n[a]: /u \"t\"\n\n[^n]: f\n";
+    let options = ParseOptions {
+        frontmatter: true,
+        ..ParseOptions::gfm()
+    };
+    let document = Document::parse(String::from(source), &options).unwrap();
+    let copy = document.clone();
+    let root = copy.root();
+    let heading = copy.children(root).next().unwrap();
+    let mut editor = document.edit(MarkdownOptions::default());
+    let view = editor.view();
+    // A view is `Copy`, and cloning one gives the same view.
+    fn cloned<T: Clone>(value: &T) -> T {
+        value.clone()
+    }
+    let same = cloned(&view);
+    assert_eq!(format!("{:?}", same), "View { .. }");
+    assert_eq!(same.root(), view.root());
+    assert_eq!(view.root(), root);
+    assert_eq!(view.source(), copy.source());
+    assert_eq!(view.parse_options(), copy.parse_options());
+    assert_eq!(view.frontmatter(), copy.frontmatter());
+    assert_eq!(view.syntax(heading), copy.syntax(heading));
+    assert_eq!(view.slots().len(), copy.slots().len());
+    assert_eq!(events(view.events()), events(copy.events()));
+    assert_eq!(
+        view.heading_section_last(heading, true),
+        copy.heading_section_last(heading, true)
+    );
+    let compile = CompileOptions::default();
+    let mut expected = String::new();
+    copy.render_html(&compile, &mut expected).unwrap();
+    let mut html = String::new();
+    view.render_html(&compile, &mut html).unwrap();
+    assert_eq!(html, expected);
+    let fresh = copy.resolve();
+    reads_as(&view.resolve(), &fresh, &expected);
+    reads_as(&editor.resolution(), &fresh, &expected);
+}
+
+fn events(events: base_markdown::DocumentEvents<'_, String>) -> String {
+    format!("{:?}", events.collect::<Vec<_>>())
+}
+
+// Assert that `resolution`, a session's, reads what `fresh` reads of the same document, whose
+// HTML is `expected`.
+fn reads_as(resolution: &ViewResolution<'_>, fresh: &Resolution<'_>, expected: &str) {
+    let document = fresh.document();
+    let root = document.root();
+    assert_eq!(resolution.view().root(), root);
+    assert_eq!(resolution.definition("a"), fresh.definition("a"));
+    assert!(resolution.definition("a").is_some());
+    assert_eq!(
+        resolution.footnote_definition("N"),
+        fresh.footnote_definition("N")
+    );
+    assert!(resolution.footnote_definition("N").is_some());
+    let options = HeadingOptions::default();
+    let headings = |entries: Vec<base_markdown::HeadingEntry>| format!("{:?}", entries);
+    assert_eq!(
+        headings(resolution.headings(&options)),
+        headings(fresh.headings(&options))
+    );
+    let compile = CompileOptions::default();
+    let mut html = String::new();
+    resolution.render_html(&compile, &mut html).unwrap();
+    assert_eq!(html, expected);
+    for id in document.descendants(root) {
+        assert_eq!(resolution.destination(id), fresh.destination(id));
+        assert_eq!(
+            events(resolution.subtree_events(id)),
+            events(fresh.subtree_events(id))
+        );
+        assert_eq!(resolution.text_content(id), fresh.text_content(id));
+        let (mut kept, mut built) = (String::new(), String::new());
+        let kept_result = resolution.render_node(id, &compile, &mut kept);
+        let built_result = fresh.render_node(id, &compile, &mut built);
+        assert_eq!((kept_result.is_ok(), kept), (built_result.is_ok(), built));
+        let parsed = |fragment: Result<Document<String>, _>| {
+            format!("{:?}", fragment.map(|fragment| events(fragment.events())))
+        };
+        assert_eq!(
+            parsed(resolution.parse_children(id, "[a] x")),
+            parsed(fresh.parse_children(id, "[a] x"))
+        );
+    }
+}
+
+/// An edit that reports changing nothing, as `replace_heading_section` giving `false`, leaves the
+/// commit nothing to do, so the document comes back as it was, every ID live.
+#[test]
+fn a_commit_after_an_edit_that_changed_nothing_frees_nothing() {
+    let document = Document::parse(
+        String::from("a\\*b &amp; c\n\n# h\n"),
+        &ParseOptions::default(),
+    )
+    .unwrap();
+    let root = document.root();
+    let live = document.slots().flatten().count();
+    let mut editor = document.edit(MarkdownOptions::default());
+    let other = Document::parse("x\n", &ParseOptions::default()).unwrap();
+    assert!(!editor
+        .replace_heading_section(root, 0, &other, true, false)
+        .unwrap());
+    let document = editor.commit();
+    assert_eq!(document.slots().len(), live);
+    assert_eq!(document.slots().flatten().count(), live);
 }

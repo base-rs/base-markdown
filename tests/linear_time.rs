@@ -1785,7 +1785,7 @@ fn editing_in_one_session_is_linear() {
     let source = |count: usize| "[a] b\n\n".repeat(count) + "[a]: /u\n";
     for batch in [false, true] {
         assert_linear(("one session", batch), 1 << 8, |count| {
-            let mut document = parse(&source(count));
+            let document = parse(&source(count));
             let root = document.root();
             let paragraphs = children(&document, root, paragraph);
             let links: Vec<_> = paragraphs
@@ -1824,7 +1824,7 @@ fn editing_in_one_session_is_linear() {
 fn emphasizing_ranges_is_linear() {
     assert_linear("one block", 1 << 6, |count| {
         let source = "a [b](/u) `c` *d* e ".repeat(count) + "\n";
-        let mut document = parse(&source);
+        let document = parse(&source);
         let block = document.children(document.root()).next().unwrap();
         timed(|| {
             let mut editor = document.edit(MarkdownOptions::default());
@@ -1840,7 +1840,7 @@ fn emphasizing_ranges_is_linear() {
         for level in (0..count).rev() {
             source.push_str(if level % 2 == 0 { " a*" } else { " a**" });
         }
-        let mut document = parse(&(source + "\n"));
+        let document = parse(&(source + "\n"));
         let block = document.children(document.root()).next().unwrap();
         // From `z` to the end of the block.
         let (z, end) = (2 * count, 4 * count + 1);
@@ -1854,7 +1854,7 @@ fn emphasizing_ranges_is_linear() {
     // of its block take room for the nodes they add, not for the arena before them.
     let emphasize = |paragraphs: usize| {
         let source = String::from("x\n\n") + &"[a] b c\n\n".repeat(paragraphs) + "[a]: /u\n";
-        let mut document = parse(&source);
+        let document = parse(&source);
         let block = document.children(document.root()).next().unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         black_box(editor.resolution());
@@ -1868,7 +1868,7 @@ fn emphasizing_ranges_is_linear() {
     let source = |count: usize| "[a] b c\n\n".repeat(count) + "[a]: /u\n";
     for batch in [false, true] {
         assert_linear(("every block", batch), 1 << 8, |count| {
-            let mut document = parse(&source(count));
+            let document = parse(&source(count));
             let root = document.root();
             let paragraphs = children(&document, root, paragraph);
             let definition = document.children(root).last().unwrap();
@@ -2044,6 +2044,120 @@ fn editing_and_normalizing_again_and_again_is_linear() {
     });
 }
 
+/// Edit and commit cycles that leave the tree as it was take time linear in the number of cycles,
+/// though each session leaves its garbage in the arena, as a commit frees what its session left
+/// detached and normalizes the document's tree, never walking the arena (`design/spelling.md`,
+/// *Time*): #640's cycle of emphasis ending in whitespace, then that text emptied, each in a
+/// session of its own; and an item that ends in an HTML block added to a list and its first
+/// detached, which the commit frees, so the live nodes stay as many as the tree's, and the same,
+/// writing the document after each commit, as the writer indexes the nodes of a document whose
+/// arena is mostly freed by its tree, not by their places in the arena; and #640's cycle in one
+/// session, normalized through the editor at each step, as a loop of edits and `format` is.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn editing_and_committing_again_and_again_is_linear() {
+    // The live nodes, counted over the whole arena, so once a run.
+    let live = |document: &Document| document.slots().flatten().count();
+    assert_linear("emphasis ending in whitespace", 1 << 10, |cycles| {
+        let mut document = parse("*a*\n");
+        let paragraph = document.children(document.root()).next().unwrap();
+        timed(|| {
+            for _ in 0..cycles {
+                let mut editor = document.edit(MarkdownOptions::default());
+                let emphasis = editor.view().children(paragraph).next().unwrap();
+                let text = editor.view().children(emphasis).next().unwrap();
+                editor.set_text(text, "a ").unwrap();
+                document = editor.commit();
+                let mut editor = document.edit(MarkdownOptions::default());
+                let space = editor.view().children(paragraph).last().unwrap();
+                editor.set_text(space, "").unwrap();
+                document = editor.commit();
+                assert_eq!(document.children(paragraph).count(), 1);
+            }
+        })
+    });
+    assert_linear(
+        "emphasis ending in whitespace, in one session",
+        1 << 10,
+        |cycles| {
+            let document = parse("*a*\n");
+            let paragraph = document.children(document.root()).next().unwrap();
+            let mut editor = document.edit(MarkdownOptions::default());
+            timed(|| {
+                for _ in 0..cycles {
+                    let emphasis = editor.view().children(paragraph).next().unwrap();
+                    let text = editor.view().children(emphasis).next().unwrap();
+                    editor.set_text(text, "a ").unwrap();
+                    editor.normalize();
+                    let space = editor.view().children(paragraph).last().unwrap();
+                    editor.set_text(space, "").unwrap();
+                    editor.normalize();
+                    assert_eq!(editor.view().children(paragraph).count(), 1);
+                }
+            })
+        },
+    );
+    assert_linear("items ending in HTML", 1 << 10, |cycles| {
+        let mut document = parse("- a\n- <div>\n");
+        let list = document.children(document.root()).next().unwrap();
+        let nodes = live(&document) - 1;
+        timed(|| {
+            for _ in 0..cycles {
+                let mut editor = document.edit(MarkdownOptions::default());
+                let item = editor
+                    .append_child(
+                        list,
+                        EventKind::Start(Tag::Item {
+                            checked: None,
+                            spread: false,
+                        }),
+                    )
+                    .unwrap();
+                editor
+                    .append_child(
+                        item,
+                        EventKind::Html {
+                            value: Text::Literal("<div>"),
+                            block: true,
+                        },
+                    )
+                    .unwrap();
+                let first = editor.view().children(list).next().unwrap();
+                editor.detach(first).unwrap();
+                document = editor.commit();
+                assert_eq!(document.children(list).count(), 2);
+            }
+            // The item and its paragraph and text gone, the item and its HTML come.
+            assert_eq!(live(&document), nodes);
+        })
+    });
+    assert_linear("items ending in HTML, written", 1 << 10, |cycles| {
+        let mut document = parse("- a\n- <div>\n");
+        let list = document.children(document.root()).next().unwrap();
+        timed(|| {
+            for _ in 0..cycles {
+                let mut editor = document.edit(MarkdownOptions::default());
+                let item = editor
+                    .append_child(
+                        list,
+                        EventKind::Start(Tag::Item {
+                            checked: None,
+                            spread: false,
+                        }),
+                    )
+                    .unwrap();
+                let value = Text::Literal("<div>");
+                let html = EventKind::Html { value, block: true };
+                editor.append_child(item, html).unwrap();
+                let first = editor.view().children(list).next().unwrap();
+                editor.detach(first).unwrap();
+                document = editor.commit();
+                assert_eq!(to_markdown(&document).unwrap(), "- <div>\n- <div>\n");
+            }
+        })
+    });
+}
+
 /// Writing lists beside paragraphs that write nothing takes linear time: many lists after one long
 /// paragraph of empty text, or of empty attention nested in attention, which each list's place asks
 /// about, many lists that each start with one, one item that starts with many, and many detached
@@ -2180,7 +2294,7 @@ fn writing_blocks_that_write_nothing_is_linear() {
 fn unemphasizing_ranges_is_linear() {
     assert_linear("one span", 1 << 6, |count| {
         let source = String::from("*") + &"a [b](/u) `c` d ".repeat(count) + "e*\n";
-        let mut document = parse(&source);
+        let document = parse(&source);
         let block = document.children(document.root()).next().unwrap();
         timed(|| {
             let mut editor = document.edit(MarkdownOptions::default());
@@ -2196,7 +2310,7 @@ fn unemphasizing_ranges_is_linear() {
         for level in (0..count).rev() {
             source.push_str(if level % 2 == 0 { " a*" } else { " a**" });
         }
-        let mut document = parse(&(source + "\n"));
+        let document = parse(&(source + "\n"));
         let block = document.children(document.root()).next().unwrap();
         let (z, end) = (2 * count, 4 * count + 1);
         timed(|| {
@@ -2206,7 +2320,7 @@ fn unemphasizing_ranges_is_linear() {
     });
     let unemphasize = |paragraphs: usize| {
         let source = String::from("*x*\n\n") + &"*[a] b* c\n\n".repeat(paragraphs) + "[a]: /u\n";
-        let mut document = parse(&source);
+        let document = parse(&source);
         let block = document.children(document.root()).next().unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         black_box(editor.resolution());
@@ -2220,7 +2334,7 @@ fn unemphasizing_ranges_is_linear() {
         unemphasize(1)
     });
     assert_linear("every block", 1 << 8, |count| {
-        let mut document = parse(&("*[a] b* c\n\n".repeat(count) + "[a]: /u\n"));
+        let document = parse(&("*[a] b* c\n\n".repeat(count) + "[a]: /u\n"));
         let paragraphs = children(&document, document.root(), paragraph);
         timed(|| {
             let mut editor = document.edit(MarkdownOptions::default());
