@@ -471,7 +471,7 @@ fn check(
 
 // Each node of `tree`'s attached tree, with its links, span, kind and spelling, but its lists'
 // spacing, which normalizing can change where an operation on a normalized document leaves the
-// rest as it is: the old children that the operation detaches are not in it.
+// rest as it is: the old children that the operation frees are not in it.
 fn attached(tree: &impl Read) -> Vec<String> {
     let shape = |id: NodeId| {
         let node = tree.node(id).unwrap();

@@ -2227,6 +2227,310 @@ fn editing_and_normalizing_again_and_again_is_linear() {
     });
 }
 
+/// Add a paragraph of `texts` texts to the root and detach it, which the commit frees.
+fn detach_a_paragraph(editor: &mut Editor, texts: usize) {
+    let root = editor.view().root();
+    let paragraph = editor
+        .append_child(root, EventKind::Start(Tag::Paragraph))
+        .unwrap();
+    for _ in 0..texts {
+        editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("x")))
+            .unwrap();
+    }
+    editor.detach(paragraph).unwrap();
+}
+
+/// Sessions that read bindings, each after the commits of the ones before it, take time linear in
+/// the number of cycles, though every commit leaves its garbage in the arena, as the bindings are
+/// built over the document's tree and the trees detached in the session, never over the arena:
+/// emphasis and then none, each in a session of its own, which released versions took time
+/// quadratic in the cycles over, as each session's emphasis built its bindings over the whole
+/// arena; and a paragraph added and detached in each session, whose bindings are then read
+/// through the session's resolution and its view's, whose parse options are set, which check the
+/// document's tree and the detached one, and whose document is resolved and its events read once
+/// committed, which walk its tree, never the arena.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn reading_bindings_after_commits_again_and_again_is_linear() {
+    assert_linear("emphasis, then none, a session each", 1 << 10, |cycles| {
+        let mut document = parse("a b\n");
+        let paragraph = document.children(document.root()).next().unwrap();
+        timed(|| {
+            for _ in 0..cycles {
+                let mut editor = document.edit(MarkdownOptions::default());
+                editor.emphasize(paragraph, 0..1).unwrap();
+                document = editor.commit();
+                let mut editor = document.edit(MarkdownOptions::default());
+                editor.unemphasize(paragraph, 0..1).unwrap();
+                document = editor.commit();
+                assert_eq!(document.children(paragraph).count(), 1);
+            }
+        })
+    });
+    assert_linear(
+        "a tree detached in each session, its bindings read",
+        1 << 10,
+        |cycles| {
+            let mut document = parse("[a]\n\n[a]: /u\n");
+            timed(|| {
+                for _ in 0..cycles {
+                    let mut editor = document.edit(MarkdownOptions::default());
+                    detach_a_paragraph(&mut editor, 16);
+                    assert!(editor.resolution().definition("a").is_some());
+                    assert!(editor.view().resolve().definition("a").is_some());
+                    editor.set_parse_options(ParseOptions::default()).unwrap();
+                    document = editor.commit();
+                    assert!(document.resolve().definition("a").is_some());
+                    black_box(document.events().count());
+                }
+            })
+        },
+    );
+}
+
+/// What each cycle of `reading_bindings_in_a_session_again_and_again_is_linear` does before it
+/// reads the bindings.
+#[derive(Clone, Copy, PartialEq)]
+enum SessionCycle {
+    /// A tree detached and attached again.
+    Move,
+    /// A move, then `Editor::normalize`, which frees nothing.
+    MoveAndNormalize,
+    /// A move, after texts that the session detached and attached again were joined by
+    /// `Editor::normalize` before the cycles, which freed all but one of what the list held.
+    MoveAfterJoining,
+    /// An operation of attention refused after it planned on a copy.
+    Refusal,
+}
+
+/// A session over 64 paragraphs of `x` and a definition, with the first paragraph, which
+/// `attend_and` emphasizes and unemphasizes in turn.
+fn attention_session() -> (Editor, NodeId) {
+    let document = parse(&("x\n\n".repeat(64) + "[a]: /u\n"));
+    let paragraph = document.children(document.root()).next().unwrap();
+    (edit(document), paragraph)
+}
+
+/// `count` operations of attention on `paragraph` in one session, emphasis and then none in turn,
+/// so that the document's tree keeps its size, each followed by `read`.
+fn attend_and(count: usize, read: impl Fn(&mut Editor)) -> Duration {
+    let (mut editor, paragraph) = attention_session();
+    timed(|| {
+        for at in 0..count {
+            if at % 2 == 0 {
+                editor.emphasize(paragraph, 0..1).unwrap();
+            } else {
+                editor.unemphasize(paragraph, 0..1).unwrap();
+            }
+            read(&mut editor);
+        }
+    })
+}
+
+/// In one session, operations of attention, each followed by a read of the view's bindings, take
+/// time linear in the operations, as each frees what it leaves of its own, the old children it
+/// replaces, the copy it planned on and what its merge left over, so that the view's resolution,
+/// which builds its own bindings over every live tree, never walks them: the live content stays
+/// the same size, so each read costs the same.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn reading_the_views_bindings_after_each_operation_of_attention_is_linear() {
+    assert_linear("attention, then the view's bindings", 1 << 10, |count| {
+        attend_and(count, |editor| {
+            black_box(editor.view().resolve().definition("a"));
+        })
+    });
+}
+
+/// In one session, operations of attention, each followed by `Editor::set_parse_options`, which
+/// checks every node of every live tree, take time linear in the operations, as each frees what it
+/// leaves of its own, so that no check walks it.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn setting_parse_options_after_each_operation_of_attention_is_linear() {
+    assert_linear("attention, then set_parse_options", 1 << 10, |count| {
+        attend_and(count, |editor| {
+            editor.set_parse_options(ParseOptions::default()).unwrap();
+        })
+    });
+}
+
+/// Reading a session's bindings takes time linear in its trees wherever the nodes of the trees it
+/// detached are in the arena: the session detaches paragraphs of `x` whose text is at an index that
+/// `clustered` holds, so that, were the bindings to file the nodes of detached trees in a table
+/// hashed as the writer's was in v0.8.0, each would pass every one filed before it. They file them
+/// in the radix trie that the writer numbers its nodes in, which no index slows. A session before
+/// detaches the other paragraphs and commits, freeing them, so that the read walks little but the
+/// chosen trees.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn reading_bindings_after_detaching_chosen_paragraphs_is_linear() {
+    assert_linear(
+        "bindings after detaching chosen paragraphs",
+        1 << 10,
+        |count| {
+            let document = parse(&("x\n\n".repeat(48 * count) + "[a]: /u\n"));
+            let paragraphs: Vec<NodeId> = document
+                .children(document.root())
+                .filter(|&id| {
+                    matches!(
+                        document.node(id).unwrap().kind,
+                        EventKind::Start(Tag::Paragraph)
+                    )
+                })
+                .collect();
+            let (chosen, others): (Vec<NodeId>, Vec<NodeId>) =
+                paragraphs.into_iter().partition(|&id| {
+                    clustered(
+                        arena_index(document.children(id).next().unwrap()),
+                        4 * count,
+                    )
+                });
+            assert!(chosen.len() >= count);
+            let (chosen, extra) = chosen.split_at(count);
+            let mut editor = edit(document);
+            for &paragraph in others.iter().chain(extra) {
+                editor.detach(paragraph).unwrap();
+            }
+            let mut editor = edit(editor.commit());
+            for &paragraph in chosen {
+                editor.detach(paragraph).unwrap();
+            }
+            timed(|| {
+                black_box(editor.resolution().definition("a"));
+            })
+        },
+    );
+}
+
+/// In one session, reading the bindings after each of a run of edits takes time linear in the
+/// number of edits, while the trees that the session detached before stay detached, as reading them
+/// walks the trees that the session's list holds, which is kept within a constant of those trees,
+/// never every node the session unlinked: through the session's resolution, which rebuilds the
+/// bindings the session keeps, and through its view's, which builds its own. The session detaches a
+/// paragraph of its own, which stays detached, and emphasizes one, which frees what it replaces.
+/// The edits are moves, moves each followed by a normalize, which gives the list back with the
+/// limit it had, moves after a normalize that freed what the list held, which compacts it, and
+/// refused operations of attention, which take back what they listed.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn reading_bindings_in_a_session_again_and_again_is_linear() {
+    let cases = [
+        (
+            "moves, the session's bindings read",
+            SessionCycle::Move,
+            false,
+        ),
+        ("moves, the view's bindings read", SessionCycle::Move, true),
+        (
+            "moves and normalizing, the view's bindings read",
+            SessionCycle::MoveAndNormalize,
+            true,
+        ),
+        (
+            "moves after texts joined by normalizing, the view's bindings read",
+            SessionCycle::MoveAfterJoining,
+            true,
+        ),
+        (
+            "refusals, the session's bindings read",
+            SessionCycle::Refusal,
+            false,
+        ),
+        (
+            "refusals, the view's bindings read",
+            SessionCycle::Refusal,
+            true,
+        ),
+    ];
+    for (label, cycle, view) in cases {
+        assert_linear(label, 1 << 10, |cycles| {
+            let document = parse("a b\n\n[a]\n\nc\n\nx [*a* b] y\n\n[a]: /u\n");
+            let root = document.root();
+            let blocks: Vec<NodeId> = document
+                .children(root)
+                .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::Start(_)))
+                .collect();
+            let (first, moved, kept, refused) = (blocks[0], blocks[1], blocks[2], blocks[3]);
+            let mut editor = document.edit(MarkdownOptions::default());
+            editor.emphasize(first, 0..1).unwrap();
+            editor.detach(kept).unwrap();
+            if cycle == SessionCycle::MoveAfterJoining {
+                let texts: Vec<NodeId> = (0..cycles)
+                    .map(|_| {
+                        let text = EventKind::Text(Text::Literal("x"));
+                        editor.append_child(moved, text).unwrap()
+                    })
+                    .collect();
+                for &text in &texts {
+                    editor.detach(text).unwrap();
+                }
+                // A read, which keeps the list to the texts and the trees detached before, so
+                // that it is not compacted again until as many more are listed.
+                assert!(editor.resolution().definition("a").is_some());
+                for &text in &texts {
+                    editor.attach(moved, text, None).unwrap();
+                }
+                editor.normalize();
+            }
+            timed(|| {
+                for _ in 0..cycles {
+                    if cycle == SessionCycle::Refusal {
+                        assert!(editor.unemphasize(refused, 0..7).is_err());
+                    } else {
+                        editor.detach(moved).unwrap();
+                        editor.attach(root, moved, None).unwrap();
+                    }
+                    if cycle == SessionCycle::MoveAndNormalize {
+                        editor.normalize();
+                    }
+                    let bound = if view {
+                        editor.view().resolve().definition("a").is_some()
+                    } else {
+                        editor.resolution().definition("a").is_some()
+                    };
+                    assert!(bound);
+                }
+            })
+        });
+    }
+}
+
+/// Sessions over a deserialized document take time linear in their number, though the arena it
+/// was stored with holds the garbage of as many sessions before, and each commit adds more, as a
+/// stored document is exactly its tree, so its sessions' bindings cost that tree and what they
+/// detach, never the arena: emphasis and then none, each in a session of its own, whose bindings
+/// are read.
+#[cfg(feature = "serde")]
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn reading_bindings_of_a_deserialized_document_again_and_again_is_linear() {
+    assert_linear("sessions over a deserialized document", 1 << 10, |cycles| {
+        let mut document = parse("a b\n\n[a]\n\n[a]: /u\n");
+        let paragraph = document.children(document.root()).next().unwrap();
+        for _ in 0..cycles {
+            let mut editor = document.edit(MarkdownOptions::default());
+            detach_a_paragraph(&mut editor, 4);
+            document = editor.commit();
+        }
+        let json = serde_json::to_string(&document).unwrap();
+        timed(|| {
+            let mut document: Document = serde_json::from_str(&json).unwrap();
+            for _ in 0..cycles {
+                let mut editor = document.edit(MarkdownOptions::default());
+                editor.emphasize(paragraph, 0..1).unwrap();
+                assert!(editor.resolution().definition("a").is_some());
+                document = editor.commit();
+                let mut editor = document.edit(MarkdownOptions::default());
+                editor.unemphasize(paragraph, 0..1).unwrap();
+                document = editor.commit();
+            }
+            assert_eq!(document.children(paragraph).count(), 1);
+        })
+    });
+}
+
 /// Edit and commit cycles that leave the tree as it was take time linear in the number of cycles,
 /// though each session leaves its garbage in the arena, as a commit frees what its session left
 /// detached and normalizes the document's tree, never walking the arena (`design/spelling.md`,
