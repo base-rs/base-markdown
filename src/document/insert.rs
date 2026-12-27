@@ -8,7 +8,7 @@ use crate::NodeSyntax;
 use alloc::vec::Vec;
 use core::convert::TryFrom;
 
-/// How [`Document::insert_from`] copies content.
+/// How [`Editor::insert_from`](crate::Editor::insert_from) copies content.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct InsertOptions {
     /// Added to the level of each copied heading. A level outside 1 to 6 is rejected with
@@ -16,7 +16,7 @@ pub struct InsertOptions {
     pub heading_shift: i8,
 }
 
-/// The nodes that [`Document::insert_from`] added.
+/// The nodes that [`Editor::insert_from`](crate::Editor::insert_from) added.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Inserted {
     /// The children that the insert added to the parent, in order: the copies of the selected
@@ -41,97 +41,8 @@ fn shifted(level: u8, shift: i8) -> Result<u8, StreamError> {
 }
 
 impl<S: AsRef<str>> Document<S> {
-    /// Copy nodes of another document into this one, as children of `parent` after `after`, or
-    /// first when it is `None`, materializing their source-backed values into this document.
-    ///
-    /// The place is given by the child to insert after, not before, unlike
-    /// [`Document::attach`]'s `before`: a node links only to its next sibling, so the place
-    /// after a child is found without walking the children, and the end of a heading's section,
-    /// the common place to insert, is the node that [`Document::heading_section_last`] gives.
-    ///
-    /// `nodes` are nodes of `source`, of its attached document or a detached tree, often its
-    /// root's children, copied in order with what they hold, as pasting their text would put
-    /// them there, for names (contract 6.3):
-    ///
-    /// - A reference or footnote call keeps its name, which binds here as this document's
-    ///   definitions bind it, in the tree that holds `parent`, the first of a label in document
-    ///   order (contract 2.2); one that nothing binds here is valid, and renders as its text.
-    /// - A definition or footnote definition among the nodes is copied as it is, and binds its
-    ///   label here where it is the first of it in document order. The definitions that the
-    ///   nodes' references bind in `source` are copied only when selected.
-    /// - Into a container of phrasing, an inline document's root too, no separator goes, as
-    ///   phrasing holds none, and a separator among the nodes is rejected, as for a paragraph
-    ///   (#336).
-    /// - Into a container of blocks, the separators between the copies, and between them and
-    ///   the children beside them, are those the parser writes there: one after each block that
-    ///   something follows, but for one after a definition or footnote definition, after a
-    ///   paragraph of an item of a tight list before a block other than a paragraph, and after
-    ///   the last block of a container other than the root. So two paragraphs of an item of a
-    ///   tight list render as the parser renders them there, `<li>a\nb</li>`; but Markdown
-    ///   writes two paragraphs only with a blank line between them, which makes the list loose, as
-    ///   [`Document::normalize`] records, and the paragraphs of all its items then render in
-    ///   `<p>`, as section 3.4 of [the contract](crate::contract) states.
-    /// - [`InsertOptions::heading_shift`] is added to each copied heading's level.
-    /// - A copy placed in an ordered list is numbered for where it lands, as
-    ///   [`Document::attach`] numbers an item, and an item copied with its list keeps its number,
-    ///   without leading zeros ([`NodeSyntax::Item`](crate::NodeSyntax::Item)).
-    ///
-    /// Frontmatter is never copied. This takes time linear in the copied content.
-    ///
-    /// A stale ID of `source`, one of a node that [`Document::normalize`] removed, joined, merged
-    /// or unwrapped, is freed (section 3.6 of [the contract](crate::contract)), and is rejected
-    /// with [`StreamError::InvalidRange`], as `parent` and `after` are.
-    ///
-    /// To insert another document's content under a heading, after the heading's section:
-    ///
-    /// ```
-    /// use base_markdown::{to_markdown, Document, HeadingOptions, InsertOptions, ParseOptions};
-    ///
-    /// let options = ParseOptions::gfm();
-    /// let mut document = Document::parse(
-    ///     "# Guide\n\n## Install\n\nRun it.\n\n## Use\n\nCall it.\n".to_owned(),
-    ///     &options,
-    /// )
-    /// .unwrap();
-    /// let other = Document::parse(
-    ///     "# Upgrade\n\nRun it [again].\n\n[again]: /releases\n".to_owned(),
-    ///     &options,
-    /// )
-    /// .unwrap();
-    ///
-    /// // Find the heading, and the last node of its section and subsections.
-    /// let install = document
-    ///     .resolve()
-    ///     .headings(&HeadingOptions::default())
-    ///     .into_iter()
-    ///     .find(|heading| heading.text == "Install")
-    ///     .unwrap()
-    ///     .node;
-    /// let last = document.heading_section_last(install, true).unwrap();
-    ///
-    /// // Insert the other document there, one level deeper than its own headings were.
-    /// let options = InsertOptions { heading_shift: 2 };
-    /// document
-    ///     .insert_from(document.root(), Some(last), &other, other.children(other.root()), &options)
-    ///     .unwrap();
-    /// document.normalize();
-    /// assert_eq!(
-    ///     to_markdown(&document).unwrap(),
-    ///     "# Guide\n\n## Install\n\nRun it.\n\n### Upgrade\n\nRun it [again].\n\n\
-    ///      [again]: /releases\n\n## Use\n\nCall it.\n"
-    /// );
-    /// ```
-    ///
-    /// # Errors
-    /// Rejects an invalid parent, `after` that is not a child of `parent`, and a node that is not
-    /// in `source`'s arena or is freed with [`StreamError::InvalidRange`], and a leaf parent
-    /// with [`StreamError::Unbalanced`]. Rejects with [`StreamError::InvalidNesting`] a copy that
-    /// the parent cannot hold, as for [`Document::append_child`], such as a document root, a
-    /// block in a paragraph or phrasing in a root that holds blocks. Rejects with
-    /// [`StreamError::InvalidValue`] a shifted heading level outside 1 to 6, and, from a source
-    /// parsed under other options, a copy that this document's options do not read. Nothing is
-    /// changed when an error is returned.
-    pub fn insert_from<T: AsRef<str>>(
+    // The edit behind `Editor::insert_from`, which documents it.
+    pub(crate) fn insert_from<T: AsRef<str>>(
         &mut self,
         parent: NodeId,
         after: Option<NodeId>,
@@ -153,11 +64,12 @@ impl<S: AsRef<str>> Document<S> {
         Ok(self.apply(&plan, parent, after, next, source))
     }
 
-    /// The last node of the section of the heading `heading`: the last of its following
-    /// siblings before the next heading, or, with `subsections`, before the next heading no
-    /// deeper than it, or the heading itself when the section is empty. Inserting after it with
-    /// [`Document::insert_from`] inserts at the end of the section. `None` when `heading` is not
-    /// a heading. This takes time linear in the siblings in the section.
+    /// The last node of the section of the heading `heading`: the last of its following siblings
+    /// before the next heading, or, with `subsections`, before the next heading no deeper than it,
+    /// or the heading itself when the section is empty. Inserting after it with
+    /// [`Editor::insert_from`](crate::Editor::insert_from) inserts at the end of the section.
+    /// `None` when `heading` is not a heading. This takes time linear in the siblings in the
+    /// section.
     pub fn heading_section_last(&self, heading: NodeId, subsections: bool) -> Option<NodeId> {
         let EventKind::Start(Tag::Heading(level)) = self.node(heading)?.kind else {
             return None;

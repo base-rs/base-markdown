@@ -29,9 +29,9 @@ pub(crate) struct Arena {
     // `normalize` keeping it through its pass. It records no fact of the document, so a clone,
     // `Debug` and serialization leave it out. Were `normalize` to panic, a bug, and the panic be
     // caught, the session's list would be lost, and its commit would free only what normalizing
-    // listed and what the session did and made after; outside a session, edits would add to
-    // normalizing's list until the next `normalize` or session, which starts its own afresh, so
-    // it never frees what they detach.
+    // listed and what the session did and made after; outside a session, which only the crate's own
+    // code edits, edits would add to normalizing's list until the next `normalize` or session,
+    // which starts its own afresh, so it never frees what they detach.
     unlinked: Option<Vec<NodeId>>,
     // How many slots hold a tombstone, so that what a whole-document read costs is told from the
     // live nodes in constant time (`Arena::live_len`). A clone keeps it, and deserialization

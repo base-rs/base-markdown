@@ -48,11 +48,11 @@ impl core::fmt::Display for Refusal {
 /// it touches, not in the document each time round.
 ///
 /// **[`Editor::commit`] ends the session**, and gives the document back, settled: it frees every
-/// tree that the session left detached, and normalizes the document's tree, so that it renders as
-/// its Markdown reads back. An edit leaves whether each list is loose as the tree records it,
-/// though it can take the blank line that shows it, so until the commit the tree can render a
-/// list's paragraphs in `<p>` where its Markdown reads back without. Dropping the editor drops the
-/// document.
+/// tree that the session left detached, and, where an edit succeeded since the session opened or
+/// since it last normalized it, normalizes the document's tree, so that it renders as its Markdown
+/// reads back. An edit leaves whether each list is loose as the tree records it, though it can take
+/// the blank line that shows it, so until the commit the tree can render a list's paragraphs in
+/// `<p>` where its Markdown reads back without. Dropping the editor drops the document.
 ///
 /// ```
 /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
@@ -74,7 +74,7 @@ impl core::fmt::Display for Refusal {
 /// assert!(!html.contains("<p>"));
 /// ```
 ///
-/// It offers the tree's edits, which forward to the document's, with their checks and errors.
+/// It offers the tree's edits, the only ones a document has, each with its checks and errors.
 /// One that adds a node, or sets a kind or text, where no definition or footnote definition is
 /// among what it adds or changes, or becomes one, keeps the bindings, filing a new node in the
 /// tree that holds its parent; every other one marks them, to be rebuilt, in one pass over the
@@ -94,6 +94,10 @@ pub struct Editor<S = String> {
     opened: usize,
     // Whether an edit has changed the document, so that the commit settles it.
     changed: bool,
+    // Whether the document's tree is as `Editor::normalize` last left it, no edit having
+    // succeeded since, so that the commit need not normalize it again: the interim `normalize`
+    // alone, as settling, once it lands, is never skipped.
+    normalized: bool,
 }
 
 impl<S: AsRef<str>> Document<S> {
@@ -118,6 +122,17 @@ impl<S: AsRef<str>> Document<S> {
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "[a]\n\n[a]: /u\n\nb\n");
     /// ```
     ///
+    /// A document outside a session has no mutator:
+    ///
+    /// ```compile_fail,E0624
+    /// use base_markdown::stream::{EventKind, Tag};
+    /// use base_markdown::{Document, ParseOptions};
+    ///
+    /// let mut document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+    /// let root = document.root();
+    /// document.append_child(root, EventKind::Start(Tag::Paragraph)).unwrap();
+    /// ```
+    ///
     /// The document moves into the session, so it cannot be used past it:
     ///
     /// ```compile_fail,E0382
@@ -129,18 +144,6 @@ impl<S: AsRef<str>> Document<S> {
     /// editor.emphasize(block, 0..1).unwrap();
     /// let mut html = String::new();
     /// document.render_html(&Default::default(), &mut html).unwrap();
-    /// ```
-    ///
-    /// ```compile_fail,E0382
-    /// use base_markdown::stream::{EventKind, Tag};
-    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
-    ///
-    /// let mut document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// let root = document.root();
-    /// let block = document.children(root).next().unwrap();
-    /// let mut editor = document.edit(MarkdownOptions::default());
-    /// document.append_child(root, EventKind::Start(Tag::Paragraph)).unwrap();
-    /// editor.emphasize(block, 0..1).unwrap();
     /// ```
     ///
     /// Its view gives no `Document` to clone:
@@ -191,6 +194,7 @@ impl<S: AsRef<str>> Document<S> {
             empty: None,
             opened,
             changed: false,
+            normalized: false,
         }
     }
 }
@@ -419,19 +423,19 @@ impl<S: AsRef<str>> Editor<S> {
     }
 
     /// End the session and give the document back, settled. Every tree that the session left
-    /// detached, which an edit detached or made, as the old children that an operation of
-    /// attention replaces, is freed, so its nodes' IDs are refused by every call that takes an ID,
-    /// as those of the nodes that normalizing removes are; then the document's tree is normalized
-    /// ([`Document::normalize`]), so that it renders as its Markdown reads back. A session in
-    /// which no edit succeeded, each refused or, as `replace_heading_section` giving `false`,
-    /// reporting that it changed nothing, gives the document back as it was; one that succeeded
-    /// counts as a change, though it may leave the tree as it was. A tree that edits of the
-    /// document detached before the session is not the session's, and stays, with what the
-    /// session moved or made into it, though a subtree that the session unlinked from it is
-    /// freed. It takes time linear in the document's tree and the session's own
-    /// edits, never in the arena: a freed node keeps its slot, so the arena still grows by each
-    /// session's garbage, which a long-lived editor gets back by writing the document and parsing
-    /// it again, with new IDs.
+    /// detached, which an edit detached or made, as the old children that an operation of attention
+    /// replaces, is freed, so its nodes' IDs are refused by every call that takes an ID, as those
+    /// of the nodes that normalizing removes are; then the document's tree is normalized
+    /// ([`Editor::normalize`]), so that it renders as its Markdown reads back, unless no edit
+    /// succeeded since the session last normalized it, as normalizing a normalized tree changes
+    /// nothing (contract 3.2). A session in which nothing succeeded, no edit and no `normalize`,
+    /// each edit refused or, as `replace_heading_section` giving `false`, reporting that it changed
+    /// nothing, gives the document back as it was; one in which an edit succeeded counts as a
+    /// change, though it may leave the tree as it was. So the document given back is exactly its
+    /// tree: the root reaches every node in it. It takes time linear in the document's tree and the
+    /// session's own edits, never in the arena: a freed node keeps its slot, so the arena still
+    /// grows by each session's garbage, which a long-lived editor gets back by writing the document
+    /// and parsing it again, with new IDs.
     ///
     /// ```
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
@@ -445,7 +449,8 @@ impl<S: AsRef<str>> Editor<S> {
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "b\n");
     /// ```
     pub fn commit(mut self) -> Document<S> {
-        self.document.commit_session(self.opened, self.changed);
+        self.document
+            .commit_session(self.opened, self.changed, !self.normalized);
         self.document
     }
 
@@ -453,7 +458,7 @@ impl<S: AsRef<str>> Editor<S> {
     // is not normalized.
     #[cfg(test)]
     pub(crate) fn end(mut self) -> Document<S> {
-        self.document.commit_session(self.opened, false);
+        self.document.commit_session(self.opened, false, false);
         self.document
     }
 
@@ -468,8 +473,17 @@ impl<S: AsRef<str>> Editor<S> {
 
     // Note that `result`, of an edit, changed the document where it is `Ok`.
     fn changed<T, E>(&mut self, result: Result<T, E>) -> Result<T, E> {
-        self.changed |= result.is_ok();
+        if result.is_ok() {
+            self.edited();
+        }
         result
+    }
+
+    // Note that an edit changed the document, so that the commit settles it, normalizing it
+    // again.
+    fn edited(&mut self) {
+        self.changed = true;
+        self.normalized = false;
     }
 
     /// Emphasize the characters `range` of the visible text of `block`, a paragraph, heading or
@@ -499,7 +513,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// Emphasis is a style of characters, and the tree decides how many nodes it takes: a link
     /// holds emphasis rather than emphasis a link, so `a [b c](u) d` with `b c d` emphasized
     /// becomes `a [*b c*](u) *d*`. It merges rather than nests, by the rules that
-    /// [`Document::normalize`] has for phrasing, which run on the block, so emphasizing `b` of
+    /// [`Editor::normalize`] has for phrasing, which run on the block, so emphasizing `b` of
     /// `*a*b*c*` gives `*abc*`, and whitespace at the edges of each span is left outside it. A
     /// normalized block changes only inside the range. A block that is not normalized has its
     /// phrasing normalized too, which changes its form, not which characters outside the range
@@ -507,7 +521,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// attention of a kind merges, so `*a*_b_ x` with `x` emphasized gives `*ab* *x*`, and
     /// attention nested in attention of its kind is unwrapped; a shortcut that nothing binds
     /// directly before a link or footnote call, anywhere in the block, becomes text, which
-    /// renders the same, as [`Document::normalize`] makes it; and what no Markdown reads back as
+    /// renders the same, as [`Editor::normalize`] makes it; and what no Markdown reads back as
     /// is removed, empty nodes and breaks at the block's edges.
     /// Inline code that the range covers whole is emphasized as a unit, but for code with a
     /// language. The block that this changes is written under the session's options in its
@@ -634,7 +648,7 @@ impl<S: AsRef<str>> Editor<S> {
         let old = self
             .document
             .attend(block, range, kind, lookup, &self.options)?;
-        self.changed = true;
+        self.edited();
         let empty = if let Some(empty) = self.empty {
             empty
         } else {
@@ -679,11 +693,25 @@ impl<S: AsRef<str>> Editor<S> {
         self.changed(result)
     }
 
-    /// [`Document::append_child`], keeping the bindings unless `kind` is a definition or
-    /// footnote definition.
+    /// Append a new semantic node. Its source provenance is empty; values may still reference the source buffer.
+    ///
+    /// Appending to any parent, in any order, finds the parent's last child without scanning its children, as its first child leads to it, so it takes constant time per node. An item appended to an ordered list after another is numbered one more than it ([`NodeSyntax::Item`]), which the table of explicit spellings holds by the node's index, so the first node given one can grow the table to its index once, as `set_syntax` can: over every call, appending takes time linear in the nodes. It checks the node against its parent alone, so a footnote reference below a link, or a break below a table cell or a heading of level 3 to 6, is added, and the writer refuses it (contract 1.2).
+    ///
+    /// The session keeps its bindings unless `kind` is a definition or footnote definition.
     ///
     /// # Errors
-    /// As [`Document::append_child`]'s, each changing nothing.
+    /// Rejects a parent that is not in the arena, and invalid source ranges, with
+    /// [`StreamError::InvalidRange`], a leaf parent and end events with
+    /// [`StreamError::Unbalanced`], invalid values, including a value that the document's
+    /// [`Document::parse_options`] do not read, with [`StreamError::InvalidValue`], and a node
+    /// that the parent cannot hold, such as a document root, a block in a paragraph, an item
+    /// outside a list or phrasing in a root that holds blocks, with
+    /// [`StreamError::InvalidNesting`]. A node that a container above the parent cannot spell,
+    /// such as a footnote reference inside a link, or a soft or hard break inside a table cell or
+    /// a heading of level 3 to 6 (see [`Tag::Heading`]), is added, and the writer refuses it
+    /// (contract 1.2). A definition or footnote definition whose label or identifier another of its
+    /// kind in its tree has is added: the first in document order binds (contract 2.2). Nothing
+    /// is changed when an error is returned.
     pub fn append_child(
         &mut self,
         parent: NodeId,
@@ -694,17 +722,40 @@ impl<S: AsRef<str>> Editor<S> {
             return self.mark(result);
         }
         let id = self.document.append_child(parent, kind)?;
-        self.changed = true;
+        self.edited();
         self.keep();
         Ok(id)
     }
 
-    /// [`Document::set_kind`], keeping the bindings unless the node is a definition or footnote
-    /// definition. A node cannot change from one kind to another, so it is one after exactly when
-    /// it was one before.
+    /// Replace a node's semantic value while preserving the arena's structure and provenance.
+    ///
+    /// The new value must hold the same content as the old one, so the node's children, and its
+    /// place in its parent, stay valid without being checked: a container keeps its kind, except
+    /// that emphasis, strong and strikethrough are interchangeable, and a leaf keeps its variant,
+    /// with HTML staying a block or inline, and an inline root, whose children are phrasing,
+    /// takes no frontmatter. So a heading can change its level, a link its
+    /// destination, a code block its info and a list whether it is ordered, but a paragraph
+    /// cannot become a heading, nor text inline code. Making a list tight or loose changes how its
+    /// items' paragraphs render, which no node stores. The root keeps its syntax, such as its
+    /// frontmatter fences; any other node's syntax is reset, and an item's new kind records its
+    /// spread, and keeps its number. A list made ordered numbers none of its items: an item
+    /// that has no number shows the list's start ([`NodeSyntax::Item`]), as `1.` `1.` `1.`
+    /// renders as 1, 2, 3. Changing a node takes constant
+    /// time: a heading given a level of 3 to 6, whose headings are ATX, one line, keeps the
+    /// breaks it holds, which the writer refuses (contract 1.2).
+    ///
+    /// The session keeps its bindings unless the node is a definition or footnote definition. A
+    /// node cannot change from one kind to another, so it is one after exactly when it was one
+    /// before.
     ///
     /// # Errors
-    /// As [`Document::set_kind`]'s, each changing nothing.
+    /// Rejects invalid IDs and source ranges with [`StreamError::InvalidRange`], invalid values,
+    /// including a value that the document's [`Document::parse_options`] do not read, with
+    /// [`StreamError::InvalidValue`], a heading level whose headings cannot hold the soft or hard
+    /// break that the heading holds (see [`Tag::Heading`]), and any other change of kind, with
+    /// [`StreamError::InvalidNesting`]. A definition or footnote definition may take a label or
+    /// identifier that another of its kind has: the first in document order binds (contract
+    /// 2.2). Nothing is changed when an error is returned.
     pub fn set_kind(&mut self, id: NodeId, kind: EventKind<'static>) -> Result<(), StreamError> {
         if defines(&kind) {
             let result = self.document.set_kind(id, kind);
@@ -714,19 +765,65 @@ impl<S: AsRef<str>> Editor<S> {
         self.changed(result)
     }
 
-    /// [`Document::set_text`], which sets text or a soft break, so keeps the bindings.
+    /// Set the value of a text or soft break leaf to `value`, once it is checked as every path
+    /// that adds a value checks one. Text holds any text but NUL, which the parser stores as
+    /// U+FFFD, and a soft break holds `\n`, the line ending the parser stores for one
+    /// ([`EventKind::Text`], [`EventKind::SoftBreak`]). The value of inline code, a code block,
+    /// HTML or frontmatter must keep the form the parser stores, so give it a new value with
+    /// [`Editor::set_kind`].
+    ///
+    /// It takes time linear in `value`, to check it, and changes nothing else, as text binds
+    /// nothing. To edit a value, read it from the node's `kind` and set the new one.
+    ///
+    /// ```
+    /// use base_markdown::{
+    ///     stream::{EventKind, StreamError},
+    ///     Document, MarkdownOptions, ParseOptions,
+    /// };
+    ///
+    /// let document = Document::parse("a *b*\n".to_owned(), &ParseOptions::default()).unwrap();
+    /// let text = document
+    ///     .descendants(document.root())
+    ///     .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
+    ///     .unwrap();
+    /// let mut editor = document.edit(MarkdownOptions::default());
+    /// editor.set_text(text, "a and ").unwrap();
+    /// // A value holding NUL is rejected, and the node left as it was.
+    /// assert!(matches!(
+    ///     editor.set_text(text, "\0"),
+    ///     Err(StreamError::InvalidValue)
+    /// ));
+    /// let document = editor.commit();
+    /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "a and *b*\n");
+    /// ```
+    ///
+    /// It sets text or a soft break, so the session keeps its bindings.
     ///
     /// # Errors
-    /// As [`Document::set_text`]'s, each changing nothing.
+    /// Returns [`StreamError::InvalidRange`] for an invalid node ID or a node other than text or
+    /// a soft break, and [`StreamError::InvalidValue`] for a value that text or a soft break
+    /// cannot hold, each changing nothing.
     pub fn set_text(&mut self, id: NodeId, value: impl Into<String>) -> Result<(), StreamError> {
         let result = self.document.set_text(id, value);
         self.changed(result)
     }
 
-    /// [`Document::set_syntax`], which changes no kind, so keeps the bindings.
+    /// Override authored syntax. `None` disconnects the node from inferred source syntax.
+    ///
+    /// An item's syntax is its number, which shows only on an item of an ordered list after its
+    /// first, as the first shows its list's start: so an item takes only a number, and only there.
+    /// It keeps it until an edit numbers it again: one that places it or, once it is its list's
+    /// first, that places an item before it. An explicit number has no leading zeros, so a number
+    /// read with them is refused as it is. Its spread is in its kind, which [`Editor::set_kind`]
+    /// changes.
+    ///
+    /// It changes no kind, so the session keeps its bindings.
     ///
     /// # Errors
-    /// As [`Document::set_syntax`]'s, each changing nothing.
+    /// Rejects invalid node IDs, source ranges, metadata for an incompatible node kind, `None`
+    /// for an item, and a number for an item other than a later item of an ordered list with
+    /// [`StreamError::InvalidRange`], and a number of more than nine digits, or with leading
+    /// zeros, with [`StreamError::InvalidValue`].
     pub fn set_syntax(
         &mut self,
         id: NodeId,
@@ -736,19 +833,36 @@ impl<S: AsRef<str>> Editor<S> {
         self.changed(result)
     }
 
-    /// [`Document::detach`], marking the bindings, as the subtree becomes a tree of its own.
+    /// Detach a subtree without moving its arena slots or invalidating IDs, as a tree of its own,
+    /// which keeps the definitions, and copies of them, that it holds, and whose references they
+    /// bind. This takes constant time. It stays readable through the session's view, and can be
+    /// attached again, until the commit, which frees it if it is still detached.
+    ///
+    /// It marks the session's bindings to be rebuilt, as the subtree becomes a tree of its own.
     ///
     /// # Errors
-    /// As [`Document::detach`]'s, each changing nothing.
+    /// Rejects invalid IDs and detaching the document root.
     pub fn detach(&mut self, id: NodeId) -> Result<(), StreamError> {
         let result = self.document.detach(id);
         self.mark(result)
     }
 
-    /// [`Document::attach`], marking the bindings, as the subtree joins another tree.
+    /// Move an existing subtree into a container, optionally before one of its children. No node or text allocation is required. Ruling out a cycle walks up from the new parent and through the subtree in turns, in time linear in the smaller of the parent's depth and the subtree's size, so attaching many nodes deep in a nest does not walk the nest each time. Nothing else is walked: a moved definition binds as the first of its label in document order wherever it lands (contract 2.2), and the subtree is checked against its new parent alone (contract 1.2).
+    ///
+    /// An item attached to an ordered list is numbered for where it lands ([`NodeSyntax::Item`]): after another, one more than it, and first, it shows the list's start, and the item that was first keeps the start it showed. No other item is renumbered, and an item attached where it is stays as it is.
+    ///
+    /// It marks the session's bindings to be rebuilt, as the subtree joins another tree.
     ///
     /// # Errors
-    /// As [`Document::attach`]'s, each changing nothing.
+    /// Rejects IDs that are not in the arena and positions that are not children of `parent`
+    /// with [`StreamError::InvalidRange`], cycles, a leaf parent and root moves with
+    /// [`StreamError::Unbalanced`], and a subtree that the parent cannot
+    /// hold, as for [`Editor::append_child`], or that holds a footnote reference when the parent
+    /// is in a link, or a soft or hard break when it is in a table cell, with
+    /// [`StreamError::InvalidNesting`], before modifying the tree. Moving a subtree out of its
+    /// parent always leaves that parent valid, if not normalized. A root emptied of its children
+    /// takes phrasing, which makes it an inline document, as [`Editor::append_child`] does,
+    /// and then takes no block or separator.
     pub fn attach(
         &mut self,
         parent: NodeId,
@@ -759,20 +873,116 @@ impl<S: AsRef<str>> Editor<S> {
         self.mark(result)
     }
 
-    /// [`Document::extract_children`], marking the bindings, as each child becomes a tree of its
-    /// own.
+    /// Detach all direct children, returning their IDs in order, each a tree of its own, as
+    /// [`Editor::detach`] leaves it, which the commit frees unless it is attached again, in time
+    /// linear in the children.
+    ///
+    /// It marks the session's bindings to be rebuilt, as each child becomes a tree of its own.
     ///
     /// # Errors
-    /// As [`Document::extract_children`]'s, each changing nothing.
+    /// Rejects invalid node IDs.
     pub fn extract_children(&mut self, parent: NodeId) -> Result<Vec<NodeId>, StreamError> {
         let result = self.document.extract_children(parent);
         self.mark(result)
     }
 
-    /// [`Document::insert_from`], marking the bindings, as what it copies can hold definitions.
+    /// Copy nodes of another document into the session's, as children of `parent` after `after`,
+    /// or first when it is `None`, materializing their source-backed values into the session's
+    /// document.
+    ///
+    /// The place is given by the child to insert after, not before, unlike
+    /// [`Editor::attach`]'s `before`: a node links only to its next sibling, so the place
+    /// after a child is found without walking the children, and the end of a heading's section,
+    /// the common place to insert, is the node that [`Document::heading_section_last`] gives.
+    ///
+    /// `nodes` are nodes of `source`, which, as a document outside a session, is exactly its tree;
+    /// they are often its root's children, and are copied in order with what they hold, as
+    /// pasting their text would put them there, for names (contract 6.3):
+    ///
+    /// - A reference or footnote call keeps its name, which binds here as this document's
+    ///   definitions bind it, in the tree that holds `parent`, the first of a label in document
+    ///   order (contract 2.2); one that nothing binds here is valid, and renders as its text.
+    /// - A definition or footnote definition among the nodes is copied as it is, and binds its
+    ///   label here where it is the first of it in document order. The definitions that the
+    ///   nodes' references bind in `source` are copied only when selected.
+    /// - Into a container of phrasing, an inline document's root too, no separator goes, as
+    ///   phrasing holds none, and a separator among the nodes is rejected, as for a paragraph
+    ///   (#336).
+    /// - Into a container of blocks, the separators between the copies, and between them and
+    ///   the children beside them, are those the parser writes there: one after each block that
+    ///   something follows, but for one after a definition or footnote definition, after a
+    ///   paragraph of an item of a tight list before a block other than a paragraph, and after
+    ///   the last block of a container other than the root. So two paragraphs of an item of a
+    ///   tight list render as the parser renders them there, `<li>a\nb</li>`; but Markdown
+    ///   writes two paragraphs only with a blank line between them, which makes the list loose, as
+    ///   [`Editor::normalize`] records, and the paragraphs of all its items then render in
+    ///   `<p>`, as section 3.4 of [the contract](crate::contract) states.
+    /// - [`InsertOptions::heading_shift`] is added to each copied heading's level.
+    /// - A copy placed in an ordered list is numbered for where it lands, as
+    ///   [`Editor::attach`] numbers an item, and an item copied with its list keeps its number,
+    ///   without leading zeros ([`NodeSyntax::Item`](crate::NodeSyntax::Item)).
+    ///
+    /// Frontmatter is never copied. This takes time linear in the copied content.
+    ///
+    /// A stale ID of `source`, one of a node that normalizing removed, joined, merged or unwrapped,
+    /// or of a tree that a commit freed (section 3.6 of [the contract](crate::contract)), is
+    /// rejected with [`StreamError::InvalidRange`], as `parent` and `after` are.
+    ///
+    /// To insert another document's content under a heading, after the heading's section:
+    ///
+    /// ```
+    /// use base_markdown::{
+    ///     to_markdown, Document, HeadingOptions, InsertOptions, MarkdownOptions, ParseOptions,
+    /// };
+    ///
+    /// let options = ParseOptions::gfm();
+    /// let document = Document::parse(
+    ///     "# Guide\n\n## Install\n\nRun it.\n\n## Use\n\nCall it.\n".to_owned(),
+    ///     &options,
+    /// )
+    /// .unwrap();
+    /// let other = Document::parse(
+    ///     "# Upgrade\n\nRun it [again].\n\n[again]: /releases\n".to_owned(),
+    ///     &options,
+    /// )
+    /// .unwrap();
+    ///
+    /// // Find the heading, and the last node of its section and subsections.
+    /// let install = document
+    ///     .resolve()
+    ///     .headings(&HeadingOptions::default())
+    ///     .into_iter()
+    ///     .find(|heading| heading.text == "Install")
+    ///     .unwrap()
+    ///     .node;
+    /// let last = document.heading_section_last(install, true).unwrap();
+    ///
+    /// // Insert the other document there, one level deeper than its own headings were.
+    /// let options = InsertOptions { heading_shift: 2 };
+    /// let root = document.root();
+    /// let mut editor = document.edit(MarkdownOptions::default());
+    /// editor
+    ///     .insert_from(root, Some(last), &other, other.children(other.root()), &options)
+    ///     .unwrap();
+    /// let document = editor.commit();
+    /// assert_eq!(
+    ///     to_markdown(&document).unwrap(),
+    ///     "# Guide\n\n## Install\n\nRun it.\n\n### Upgrade\n\nRun it [again].\n\n\
+    ///      [again]: /releases\n\n## Use\n\nCall it.\n"
+    /// );
+    /// ```
+    ///
+    /// It marks the session's bindings to be rebuilt, as what it copies can hold definitions.
     ///
     /// # Errors
-    /// As [`Document::insert_from`]'s, each changing nothing.
+    /// Rejects an invalid parent, `after` that is not a child of `parent`, and a node that is not
+    /// in `source`'s arena or is freed with [`StreamError::InvalidRange`], and a leaf parent with
+    /// [`StreamError::Unbalanced`]. Rejects with [`StreamError::InvalidNesting`] a copy that the
+    /// parent cannot hold, as for [`Editor::append_child`], such as a document root, a block in a
+    /// paragraph or phrasing in a root that holds blocks. Rejects with
+    /// [`StreamError::InvalidValue`] a shifted heading level outside 1 to 6, and, from a source
+    /// parsed under other options, a copy that the options of the session's document do not read.
+    /// Nothing is changed when an error is returned.
     pub fn insert_from<T: AsRef<str>>(
         &mut self,
         parent: NodeId,
@@ -787,12 +997,24 @@ impl<S: AsRef<str>> Editor<S> {
         self.mark(result)
     }
 
-    /// [`Document::replace_heading_section`], marking the bindings, as what it removes and copies
-    /// can hold definitions, where it replaces a section: one that gives `false` changes nothing,
-    /// so the commit does not count it.
+    /// Replace a heading section with another document's root children, materializing their source-backed values into the session's document.
+    ///
+    /// `heading_index` counts direct children, including separator nodes. With `remove_subsections`, the section extends through headings deeper than the selected heading. The section's original nodes are detached, keeping their IDs: they can be read through the session's view, or attached again, until the commit frees them.
+    ///
+    /// The replacement's root children are copied as [`Editor::insert_from`] copies them, items
+    /// keeping their numbers in their lists, with the default [`InsertOptions`], as pasting its
+    /// text would put them there: its references keep their names and its definitions are copied,
+    /// which bind here as the first of their labels in document order (contract 2.2). The section's
+    /// own definitions no longer bind once it is replaced. Frontmatter is not copied.
+    ///
+    /// Where it replaces a section, it marks the session's bindings to be rebuilt, as what it
+    /// removes and copies can hold definitions; one that gives `false` changes nothing, so the
+    /// commit does not count it.
     ///
     /// # Errors
-    /// As [`Document::replace_heading_section`]'s, each changing nothing.
+    /// Rejects invalid parent IDs with [`StreamError::InvalidRange`], and an inline replacement
+    /// document, whose root holds phrasing, with [`StreamError::InvalidNesting`]. Returns `false`
+    /// when the selected child is not a heading. Nothing is changed when an error is returned.
     pub fn replace_heading_section<T: AsRef<str>>(
         &mut self,
         parent: NodeId,
@@ -814,21 +1036,139 @@ impl<S: AsRef<str>> Editor<S> {
         self.mark(result)
     }
 
-    /// [`Document::set_parse_options`], marking the bindings.
+    /// Record other options for the document to be valid under, when every node, attached or
+    /// detached, is valid under them: a node of a construct that they turn off, such as a table
+    /// without [`ParseOptions::table`](crate::ParseOptions::table), or a value that they do not read,
+    /// such as a namespaced tag without [`ParseOptions::html_tag_namespaces`](crate::ParseOptions::html_tag_namespaces),
+    /// makes them invalid. Nothing is converted, so to move content to options
+    /// that do not read it, change the nodes first. A tree the session left detached counts
+    /// until the commit frees it, so to drop content that the options do not read, detach it
+    /// and commit before setting them, in another session. This takes time linear in the nodes.
+    ///
+    /// ```
+    /// use base_markdown::{stream::StreamError, Document, MarkdownOptions, ParseOptions};
+    ///
+    /// let document = Document::parse("a ~~b~~\n".to_owned(), &ParseOptions::gfm()).unwrap();
+    /// let mut editor = document.edit(MarkdownOptions::default());
+    /// // CommonMark reads no strikethrough.
+    /// assert!(matches!(
+    ///     editor.set_parse_options(ParseOptions::commonmark()),
+    ///     Err(StreamError::InvalidValue)
+    /// ));
+    /// assert_eq!(editor.view().parse_options(), &ParseOptions::gfm());
+    /// // The defaults do.
+    /// editor.set_parse_options(ParseOptions::default()).unwrap();
+    /// assert_eq!(editor.commit().parse_options(), &ParseOptions::default());
+    /// ```
+    ///
+    /// It marks the session's bindings to be rebuilt.
     ///
     /// # Errors
-    /// As [`Document::set_parse_options`]'s, each changing nothing.
+    /// Returns [`StreamError::InvalidValue`] for a node that the options do not read. Nothing is
+    /// changed when an error is returned.
     pub fn set_parse_options(&mut self, options: crate::ParseOptions) -> Result<(), StreamError> {
         let result = self.document.set_parse_options(options);
         self.mark(result)
     }
 
-    /// [`Document::normalize`], marking the bindings, as it frees what it removes and makes
-    /// each unbound reference text. It frees only what it removes: the trees that the session's
-    /// edits left detached stay until the commit, which frees them.
+    /// Normalize every child list of the document's tree, the nodes its root reaches, in place, so that the tree is one the Markdown serializer can write correctly and stably, in time linear in the tree. A detached tree, what the session's edits left without a parent, is left as it is and costs no time, and the commit frees it.
+    ///
+    /// What this guarantees, idempotence, the round trip and which HTML changes, is stated in [the contract](crate::contract), sections 3 and 4; this says how each rule works.
+    ///
+    /// Empty text is removed, and so is emphasis, strong or strikethrough that has no children once its own children are normalized, such as emphasis of empty text or strong that holds only empty emphasis. Strikethrough inside other strikethrough, at any depth, is unwrapped: its children take its place, since strikethrough cannot be written inside strikethrough and renders the same once. Emphasis inside emphasis, and strong inside strong, at any depth, through strikethrough, links and images, are unwrapped the same way, as they render as the emphasis or strong around them, and the writer has no spelling for many such shapes, as `<em>a <em>b</em> c</em>` becomes `<em>a b c</em>`; emphasis inside strong, and strong inside emphasis, stay, as they render differently. A link inside another link's text, at any depth, is unwrapped the same way, first of all, so its text stays and is normalized with what is around it, and one without children is removed, as the parser reads no link in a link's text other than an autolink: only a link stored as an autolink, `<…>`, without a title, whose children are text that reads back as an autolink to its destination, and in a table cell holds no `|` after an odd number of backslashes, stays: there each `|` is written escaped, which the parser reads back as `|`, as cmark-gfm does (#477), and one after an odd number of backslashes has no spelling. The serializer's `resource_link` option, which writes every link as a resource, is not known here, so such a link stays even when that option would write it as a resource that does not read back. A table is given the shape the parser gives one, so that it is written as it is: its rows, in order through its heads and bodies, become a head of the first row and a body of the others, if any; a row of no cells gets one empty cell, which renders as it did, as the renderer gives such a row the cell it is written with; the first row, which then defines the columns, keeps them, and the table gets an alignment for each, its own where it has one and none for the others, and loses those after the last column, which align nothing; and its separators are replaced with those the parser gives a table. No row changes otherwise, as each holds the cells it was written with, whatever the head's width (#342). So a table's cells render as they did but where their parts change: a first row that a body held becomes a row of header cells, rows of any head after the first become body rows, so their cells change between `<th>` and `<td>`, the heads and bodies merge into one `<thead>` and one `<tbody>`, and empty ones go; and a table whose first part holds no first row, as when it is empty, or starts with a separator, declares no columns, so its rows render as written, and normalizing makes its first row define them, which pads and cuts the others. A table without a row cannot be written, so it is removed with one separator beside it; one whose rows hold no cells is kept, each row given the one cell that it renders and is written with. Adjacent text is joined into the first text, adjacent inline code is joined into the first code when the second has no language of its own, as adjacent code spans cannot be written apart, with a space between in a table cell where the join would put a `|` after an odd number of backslashes, which a cell cannot hold, so `\` and `|` become `\ |` (#494), and a soft break after a soft or hard break is joined into it, as the parser never gives one, as a line ending after a line ending ends a paragraph (#492), and a hard break holds its own line ending ([`EventKind::HardBreak`]). Adjacent emphasis, strong or strikethrough of the same kind is merged by moving the children of the second to the end of the first.
+    ///
+    /// Markdown cannot write whitespace at the edges of emphasis, strong or strikethrough, so it moves out: Unicode whitespace in text and soft breaks at either edge, and hard breaks at the end, move out through any attention nested at that edge to just before or after the outermost attention whose edge they are. Attention left empty is removed, and what moved out takes its place. A hard break at the start of attention stays, and links and images keep whitespace at their edges. The parser reads no break at the edges of a paragraph, heading or table cell, so soft breaks at either edge of its phrasing are removed, and so are hard breaks at the end of a paragraph or heading, including those that moved out of attention; a hard break at the start stays. An inline document, whose root holds phrasing, is written as a paragraph's content, so its phrasing is normalized as a paragraph's: the breaks at its edges are removed so, and inline code and HTML without a value in it (#347).
+    ///
+    /// Children that meet where a node was removed, moved, unwrapped or merged are normalized in turn, so text, code or attention on either side is joined or merged too. A separator sits between blocks, where it is skipped when looking for an adjacent child. Then each list and item records the spacing it reads back with (contract 3.1, rule 11): the writer puts a blank line where they ask for one and one can go, and where two blocks need one, so a list made loose that no blank line shows loose, as one whose only item holds one block, is made tight, and an item records spread exactly where a blank line comes between two of its blocks. Once the rules here have run, each place in a container of blocks, before, between and after its blocks, gets the separators the parser puts there, whatever an edit left: none before the first block, but for at most one that only ends the output in a document that holds only frontmatter; between two blocks, a line ending, unless the first is a link reference definition, a footnote definition, an item or a paragraph in an item of a tight list, and then none, as the parser parts a list from a link reference definition after it too (#260); and none after the last block, but for at most one, where whether the parser puts one depends on the source: a line ending after a table that ends any other container, such as a block quote, an item or a footnote definition, which a blank line after it in the container gives, and at the end of the attached document, a line ending or one that only ends the output after a block whose last leaf, through block quotes, lists and items, is a paragraph, heading, table, rule, code block or HTML block, and one that only ends the output after any other, such as a link reference definition. The first separators already in a place stay, each taking the value and kind the parser gives there if it has another, as the renderer renders both, the others are removed, and a missing one between two blocks is added as a new line ending, so a root emptied of its children holds none and takes phrasing, so two separators that detaching a block between them leaves become one (#283), one appended at the end of an item or left at the start of the document goes (#216, #231), and blocks appended one after the other get the line ending the parser puts between them (#149), each changing the line endings that the HTML has between blocks as the written output reads back. A parsed document has these already. A paragraph with no children left, such as one of breaks alone, cannot be written, so it is removed with one separator beside it, the one after it if there is one, as the blocks around it render the same without it. Inline HTML without a value writes nothing, and inline code without one could be written only as a run of backticks, which is not code, so each is removed, before anything above, and what was on either side meets: text joins, attention merges, and attention or a paragraph it leaves empty is removed, so a link reference after it starts its paragraph and is escaped as such, `[r]\: /u` rather than `[r]: /u`, which reads back as a definition. An HTML block is never empty or blank, as its value is one block construct ([`EventKind::Html`]). A list without items, not counting separators, is written as nothing, or as a lone `-` where it is the only block of an item, so it is removed with one separator beside it, like an empty paragraph, and also before anything above, so the rules below see the items they leave empty: an item of `p` and a list whose only item holds a list without items is written `- p`, where `- p\n  -` read back as a heading. The parser produces none of these. An empty item cannot interrupt a paragraph, and a `-` alone under one is a setext underline, so in an item of a tight list, where no blank line can come between them, a list directly after a paragraph or a link reference definition, which is read from the front of a paragraph, not counting separators, cannot start with an empty item, one with no blocks once its empty paragraphs are removed: such a list's leading empty items are removed, as each next one becomes the first, so items of `p` and a list of an empty item and `a` are written `- p\n  - a`, where `- p\n  -` read back as a heading. Later empty items stay. A list left with no item is removed with one separator beside it, the one after it if there is one, and a list after it then follows the paragraph in turn. Only an ordered list that starts at 1 can interrupt a paragraph, so in an item of a tight list, an ordered list directly after a paragraph or link reference definition, not counting separators, that starts at another number, including one whose leading empty items were removed, is made to start at 1: `- p\n  3. a` reads back as text, so it is written `- p\n  1. a`. Its items and text stay; only its numbering changes. Where something else in the outer list needs a blank line, as below, that list is made loose, so a blank line can come before the ordered list too, which keeps its number. Some blocks in a row in an item of a tight list can be written apart only with a blank line between them, which makes the list loose, and the serializer decides which with the same rule: two paragraphs, two block quotes or two tables, which would otherwise read back as one; a link reference definition, a heading that only a setext heading can write, as it holds a soft or hard break, or an HTML block of kind 7, after a paragraph, which none of them can interrupt, and an HTML block of kind 7 after a link reference definition, for the same reason, and a paragraph, link reference definition or such a heading after a table, whose rows it would be read as, unless the parser ends the table after its last row, as it does once its rows lack more than 16,384 cells of its columns, which is how the parser gives one there; any block after an HTML block of kind 6 or 7, which ends only at a blank line, as it would take the block as more of its lines, so `- <div>\n  a` reads back as one HTML block; and a paragraph, table, link reference definition, such a heading or an HTML block of kind 7 after a list or footnote definition that ends in a paragraph or link reference definition, through the last blocks of any containers in it, which would otherwise continue it lazily, as the parser reads an HTML block of kind 7 there as more of the paragraph (#420). Such a list is made loose, with the paragraphs of all its items, and those blocks stay as they are, as what someone wrote does not change for a list's spacing: items of `a` and `b`, and `c`, are written `- a\n\n  b\n\n- c`, and an empty task and a paragraph `a` after it `- [ ]\n\n  a`. Any other heading there is written as an ATX heading, which interrupts a paragraph and ends the containers around it, with a line ending in its text written as `&#xA;`, so it leaves the list tight, as a parsed heading there always does; the serializer's options are not known here, so a heading with a soft break makes the list loose even when unwrapping would write it as a space. A block after a list that does not end in a paragraph or definition, such as one whose last item is empty or a heading, is written on the next line, a table after a paragraph or link reference definition is written on the next line, its head row escaped where it would read as a delimiter row, and a block after a block quote that ends in a paragraph or link reference definition, through the last blocks of any containers in it, is written after a line of `>`, which is a blank line in a list or footnote definition that ends the quote but makes no list outside the quote loose, as in cmark (#421), so these stay in a tight list. A task item's checkbox is written before its first block other than separators, which the parser reads only as a paragraph, as the GFM spec does, with the spaces and tabs after it, which are the marker's syntax, not text of the paragraph: the parser keeps none of them, and the serializer writes one space, so a built text that starts with a space or tab after it is written encoded. A checkbox with nothing after it is an empty task, which the parser reads where the marker ends its paragraph, so when that paragraph is only breaks, the breaks are removed as above and the paragraph is kept, the only empty paragraph that is: an item of a checkbox alone, or of a checkbox and a hard break, is written `- [ ]`. Attention holding only whitespace and breaks has none left by then, as they move out of it. Anything else after the checkbox keeps it, whitespace text too, which the serializer encodes, so a checkbox and text ` ` is written `- [ ] &#x20;`, and only trailing breaks are removed. Once the rules above have run, a task item whose first block other than separators is not a paragraph, such as one that starts with a definition, stops being a task item. No value is rewritten but as follows, as each already has the form the parser stores, so no character of one changes ([`EventKind`]). The parser stores the last line of a closed fence with its line ending, so a code block value that is not empty and has no final line ending gets LF added: `a` becomes `a\n`. A fence the parser left unclosed runs to the end of its container, so where an edit puts a block or separator after one, as after `` ```\na ``, it is closed, as the writer writes it: the renderer ends an unclosed fence with a line ending in place of the separator a closed one has (#478). An empty value stays, as `` ```\n``` `` reads back as one. An HTML block of kinds 1–5 whose last line does not hold its end condition takes every line after it in its container, blank or not, until one does, so one that a block follows in its container, not counting separators, which only an edit gives, gets a line of its end condition added, before the rules for tight items run, a copy counting as such a block like any other (#467), so that it ends where it did: `<pre>` becomes `<pre>\n</pre>`, with the name of the tag that opens it, and a comment, processing instruction, declaration or CDATA section gets `-->`, `?>`, `>` or `]]>` (#191). So does an HTML block of kind 6 or 7 that ends in a block of kinds 1–5 that continues it under [`ParseOptions::html_block_blank_lines`](crate::ParseOptions::html_block_blank_lines) and that its last line does not close, with the end condition of that block. The last node of the document, attached, keeps a value without a final line ending, as the parser stores one for an unclosed fence or indented code that ends the source without a line ending, such as `` ```\na ``, so normalizing a parsed document leaves it as it is. A label of a link, image, definition or footnote call is written as it is, so it is given the shape that reads back wherever it is written with the default parse options: a line of it after the first that would start a block there, such as `# b`, `> b`, a fence, a list item or an HTML block, which an edit can put in the label, or whose leading tabs would start one at some columns and not at others, or that could be a table's delimiter row under whatever line is written before it, has its leading whitespace written as four spaces, which starts none. An ATX heading or table cell cannot hold a line ending, so in a label there each run of whitespace that holds one becomes one space. A link or image whose label is longer than a full reference's can be, 1,000 bytes as the parser counts them, cannot be written as a reference, so it becomes a resource, with the destination and title of the definition it is bound to, which renders the same: only a shortcut or collapsed reference's can be, as a label is no longer on one line. Other lines are left as they are, so a parsed label changes only where one of these holds, such as a line `|-|` under a head of another number of cells, which a head of the right number, written before the label, would make a table. Nothing else changes: text keeps its value, as whitespace that moves out of attention is split off whole and keeps its characters, and the serializer encodes whitespace at the edges of a block, which the parser would otherwise trim.
+    ///
+    /// A reference is a name, and leads where the first definition of its label in document order does, so being normalized is a property of the whole document, not of each node: removing or relabelling a definition anywhere can leave references elsewhere unbound. A reference that no link reference definition in the document binds reads back as text, so before anything above it becomes that text: the reference keeps its ID, as text of its opening bracket, `[`, or `![` for an image, followed by its children and then new text of `]`, `][]` or `][` with its label and `]` after, for a shortcut, collapsed or full reference, with the label's character escapes and references decoded and each run of whitespace in it that holds a line ending written as one space, as the text around it is then normalized with it. A footnote call that no footnote definition in the document binds becomes text of `[^`, its label, or its identifier without one, decoded the same way, and `]`, with its ID. So `[b][x]` without a definition of `x` becomes text `[b][x]`, which the serializer writes `\[b]\[x]`. Under [`ParseOptions::unbound_references`](crate::ParseOptions::unbound_references), which the default options turn on, a reference or call that reads back as itself unbound stays, and is written as a bound one is: a reference whose label, once normalized, fits a full reference's, but a shortcut directly before a link or footnote call, which is written collapsed, and a footnote call whose identifier holds no whitespace. A tree may hold copies of a binding, later definitions or footnote definitions of a label or identifier, which a parsed, built or loaded document may have and no edit adds; they bind nothing and render nothing, and stay where they are, with what they hold: a copy's lines can be the only spelling of what is around it, as the continuation of a definition before it or the blank line that shows a list loose, so the tree stays written as its source writes it. A footnote definition binds its identifier when it is the first to end, so of one nested in another of its identifier, the nested one binds and the other is the copy. The renderer counts no footnote call in a copy, so a copy that holds calls changes no footnote number (#225).
+    ///
+    /// A normalized tree serializes correctly and stably, or is refused (`unwritable-node`), and writing any other tree is best effort, whose output may read back as a different tree, though it never panics. The commit of a session in which an edit succeeded normalizes the document's tree ([`Editor::commit`]), so an edited document is written normalized. [`Document::parse`] does not normalize, because joining text across a backslash escape or character reference would copy it out of the source: parsed text is split there, adjacent attention of the same kind, such as `*a*_b_`, stays separate, and strikethrough inside strikethrough, such as `~a~~b~~c~`, stays nested. Serializing a parsed document without normalizing it usually gives the same output, but is best effort too: to normalize one, call this in a session and commit it, or use [`crate::normalize_markdown`], which normalizes before serializing.
+    ///
+    /// In debug builds, a dependent crate's too, `normalize` checks that what it leaves is a valid tree, one that edits could build ([the contract](crate::contract), section 1.2): each value, the content model of each parent, what the containers above each node allow and the document's record of them, which later edits check against, and panics if it is not, which would be a bug in one of its rules. Release builds do not check.
+    ///
+    /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies and separators, joined text and code, merged attention and unwrapped strikethrough, emphasis, strong and links no longer refer to nodes in the tree: each is freed, so [`Document::node`] gives `None` for it and every call that takes an ID refuses it, and no node takes its slot again. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. So are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
+    ///
+    /// It marks the session's bindings to be rebuilt, as it frees what it removes and makes each
+    /// unbound reference text. It frees only what it removes: the trees that the session's edits
+    /// left detached stay until the commit, which frees them. A commit right after it, with no
+    /// edit between, does not normalize again ([`Editor::commit`]).
     pub fn normalize(&mut self) {
         self.document.normalize_in_session();
         self.stale = true;
         self.changed = true;
+        self.normalized = true;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::stream::{EventKind, Text};
+    use crate::{Document, MarkdownOptions, ParseOptions};
+
+    // The commit normalizes again only where an edit succeeded since the session last normalized:
+    // a refused edit, or `replace_heading_section` giving `false`, changes nothing, and every
+    // other edit that succeeds, an operation of attention too, counts.
+    #[test]
+    fn the_commit_normalizes_again_only_after_an_edit() {
+        let document = Document::parse("# a\n\nb *c*\n", &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let paragraph = document.children(root).nth(2).unwrap();
+        let text = document.children(paragraph).next().unwrap();
+        let mut editor = document.edit(MarkdownOptions::default());
+        assert!(!editor.normalized);
+        editor.normalize();
+        assert!(editor.normalized && editor.changed);
+        assert!(editor.set_text(paragraph, "x").is_err());
+        let other = Document::parse("b\n", &ParseOptions::default()).unwrap();
+        assert!(matches!(
+            editor.replace_heading_section(root, 1, &other, true, false),
+            Ok(false)
+        ));
+        assert!(editor.normalized);
+        editor.set_text(text, "d ").unwrap();
+        assert!(!editor.normalized);
+        editor.normalize();
+        editor.emphasize(paragraph, 0..1).unwrap();
+        assert!(!editor.normalized);
+        editor.normalize();
+        let id = editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("e")))
+            .unwrap();
+        assert!(!editor.normalized);
+        editor.normalize();
+        editor.detach(id).unwrap();
+        assert!(!editor.normalized);
+        editor.normalize();
+        let kind = editor.view().node(root).unwrap().kind.clone();
+        editor.set_kind(root, kind).unwrap();
+        assert!(!editor.normalized);
+        // The commit right after a normalize frees what the session left detached, and does not
+        // normalize again.
+        editor.normalize();
+        let document = editor.commit();
+        assert!(document.node(id).is_none());
+        assert_eq!(crate::to_markdown(&document).unwrap(), "# a\n\n*d* *c*\n");
+    }
+
+    // The commit trusts the flag: where the session's last normalize is the last change, it does
+    // not normalize again. Parsed text is split at a backslash escape, which normalizing joins, so
+    // a commit that normalized would leave one text where this one leaves those parsed.
+    #[test]
+    fn the_commit_skips_its_normalize_after_the_sessions_normalize() {
+        for skip in [false, true] {
+            let document = Document::parse("a\\*b\n", &ParseOptions::default()).unwrap();
+            let paragraph = document.children(document.root()).next().unwrap();
+            let text = document.children(paragraph).next().unwrap();
+            let parsed = document.children(paragraph).count();
+            assert!(parsed > 1);
+            let mut editor = document.edit(MarkdownOptions::default());
+            editor.set_text(text, "a").unwrap();
+            // As `normalize` leaves it, without normalizing.
+            editor.normalized = skip;
+            let document = editor.commit();
+            let texts = document.children(paragraph).count();
+            assert_eq!(texts, if skip { parsed } else { 1 });
+        }
     }
 }

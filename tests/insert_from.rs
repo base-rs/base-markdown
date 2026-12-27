@@ -345,18 +345,6 @@ fn copies_follow_the_content_model() {
         "InvalidRange"
     );
     assert_eq!(format!("{:?}", document), before);
-    // A node of a detached tree of the source is copied as one of its attached document is. Only
-    // a loaded document holds a detached tree outside a session, whose commit frees it.
-    #[cfg(feature = "serde")]
-    {
-        let detached = detached(&other, paragraph);
-        assert_eq!(detached.node(paragraph).unwrap().parent(), None);
-        let mut from_detached = edit(original.clone());
-        from_detached
-            .insert_from(root, None, &detached, vec![paragraph], &options)
-            .unwrap();
-        check(&from_detached.commit(), "detached source");
-    }
     // Phrasing goes into a paragraph; its call is copied as a name, which nothing defines here.
     document
         .insert_from(
@@ -373,28 +361,6 @@ fn copies_follow_the_content_model() {
         "Before Some *text*[^n].[link](/u) after.\n\n- item\n"
     );
     check(&document.commit(), "phrasing");
-}
-
-// `document` with `id`, a child of its root, detached, as its JSON gives it: a loaded document
-// can hold a detached tree, which no session leaves.
-#[cfg(feature = "serde")]
-fn detached(document: &Document, id: NodeId) -> Document {
-    let mut wire = serde_json::to_value(document).unwrap();
-    let index = serde_json::to_value(id).unwrap();
-    let nodes = wire["nodes"].as_array_mut().unwrap();
-    let at = index.as_u64().unwrap() as usize - 1;
-    let next = nodes[at]["next_sibling"].clone();
-    for node in nodes.iter_mut() {
-        if node["first_child"] == index {
-            node["first_child"] = next.clone();
-        }
-        if node["next_sibling"] == index {
-            node["next_sibling"] = next.clone();
-        }
-    }
-    nodes[at]["parent"] = serde_json::Value::Null;
-    nodes[at]["next_sibling"] = serde_json::Value::Null;
-    serde_json::from_value(wire).unwrap()
 }
 
 #[test]

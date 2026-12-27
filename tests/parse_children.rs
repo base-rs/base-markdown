@@ -235,6 +235,39 @@ fn every_container_that_holds_phrasing_reads_a_paragraphs_content() {
     reads_back(normalize_and_commit(editor));
 }
 
+/// A fragment is exactly its tree, as every document outside a session is (contract 1.1): what
+/// held a phrasing fragment's content while it was read is freed, so the fragment's JSON reads
+/// back.
+#[test]
+fn a_fragment_is_exactly_its_tree() {
+    let source = "# Heading\n\n*a* [d](/d)\n\n> q\n\n| f |\n| - |\n| g |\n";
+    let containers: [fn(&EventKind<'_>) -> bool; 5] = [
+        |kind| matches!(kind, EventKind::Start(Tag::Document { .. })),
+        |kind| matches!(kind, EventKind::Start(Tag::BlockQuote)),
+        |kind| matches!(kind, EventKind::Start(Tag::Paragraph { .. })),
+        |kind| matches!(kind, EventKind::Start(Tag::Link { .. })),
+        |kind| matches!(kind, EventKind::Start(Tag::TableCell)),
+    ];
+    let document = parse(source);
+    for container in containers {
+        let parent = find(&document, container);
+        let fragment = document.resolve().parse_children(parent, "x *y*").unwrap();
+        let detached: Vec<usize> = fragment
+            .slots()
+            .enumerate()
+            .filter(|(index, slot)| *index != 0 && slot.is_some_and(|node| node.parent().is_none()))
+            .map(|(index, _)| index)
+            .collect();
+        assert_eq!(detached, Vec::<usize>::new(), "{:?}", document.node(parent));
+        #[cfg(feature = "serde")]
+        {
+            let json = serde_json::to_string(&fragment).unwrap();
+            let read: Document = serde_json::from_str(&json).unwrap();
+            assert_eq!(serde_json::to_string(&read).unwrap(), json);
+        }
+    }
+}
+
 #[test]
 fn a_container_that_holds_phrasing_rejects_block_syntax_and_is_left_unchanged() {
     for fragment in [

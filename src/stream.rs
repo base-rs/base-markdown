@@ -354,7 +354,7 @@ pub enum Tag<'a> {
     /// its items follow: they render without `<p>` when it is tight. Written, a loose list has a
     /// blank line between its items, but where an HTML block that no line closes would take it, so
     /// one of a single item reads back loose only where a blank line comes between two of that
-    /// item's blocks. [`Document::normalize`][crate::Document::normalize] records a list as it
+    /// item's blocks. [`Editor::normalize`][crate::Editor::normalize] records a list as it
     /// reads back.
     List { start: Option<u32>, tight: bool },
     /// A list item. Whether its closing tag needs a preceding line break is decided by its
@@ -367,7 +367,7 @@ pub enum Tag<'a> {
         /// separators, and a space after it, unless the paragraph starts with a soft break, as the
         /// whitespace after a task's marker is the marker's syntax, not text of the paragraph,
         /// which is empty for an empty task, `- [ ]`;
-        /// [`Document::normalize`][crate::Document::normalize] clears it on an item without one.
+        /// [`Editor::normalize`][crate::Editor::normalize] clears it on an item without one.
         checked: Option<bool>,
         /// Whether the item is spread: whether the source has a blank line between two of its
         /// blocks, or after a block that ends with one through the last blocks of the lists and
@@ -375,7 +375,7 @@ pub enum Tag<'a> {
         /// list's tightness, and edits leave it alone, whatever blocks they move into or out of
         /// the item. It asks the writer for a blank line between the item's blocks, in a loose
         /// list. It changes no HTML itself, but a loose list of one item reads back loose only
-        /// where that blank line shows it, so [`Document::normalize`][crate::Document::normalize]
+        /// where that blank line shows it, so [`Editor::normalize`][crate::Editor::normalize]
         /// makes one whose item is not spread tight, unless two of its blocks need a blank line,
         /// and its paragraphs then render without `<p>`. An item of a document serialized before
         /// version 0.7.0, which did not record it, reads as not spread.
@@ -412,7 +412,7 @@ pub enum Tag<'a> {
     /// and the parser's separators. Any other shape is valid while a tree is built, and renders by
     /// the same rule. A table whose first part holds no first row, as when that part is empty or
     /// the table or the part starts with a separator, declares no columns, so its rows render as
-    /// written, unpadded and uncut. [`Document::normalize`][crate::Document::normalize] gives a
+    /// written, unpadded and uncut. [`Editor::normalize`][crate::Editor::normalize] gives a
     /// table the parser's shape, which changes its HTML where its rows' parts change, and where it
     /// declared no columns, as it lists.
     Table {
@@ -457,7 +457,7 @@ pub enum Target<'a> {
     /// A reference to a definition by its label, with no destination of its own. This is how a
     /// document stores a reference. One whose label no definition in the document has is
     /// unbound: it is valid, but not normalized, as it reads back as text, which
-    /// [`Document::normalize`][crate::Document::normalize] makes it. A document's events give a
+    /// [`Editor::normalize`][crate::Editor::normalize] makes it. A document's events give a
     /// bound one as [`Target::Resolved`] and an unbound one as the text it reads back as, so no
     /// stream carries this form, and [`crate::render_events`] rejects it with
     /// [`StreamError::InvalidValue`], as it leads nowhere without the definitions of a document.
@@ -467,8 +467,8 @@ pub enum Target<'a> {
     /// follow its definitions: [`AstBuilder`][crate::AstBuilder] stores the reference by name
     /// when the document's definitions bind its label to that destination and title, and
     /// otherwise a [`Target::Resource`] to them, and
-    /// [`Document::set_kind`][crate::Document::set_kind] and
-    /// [`Document::append_child`][crate::Document::append_child] store it as a resource to them.
+    /// [`Editor::set_kind`][crate::Editor::set_kind] and
+    /// [`Editor::append_child`][crate::Editor::append_child] store it as a resource to them.
     Resolved(Box<Resolved<'a>>),
 }
 
@@ -562,24 +562,23 @@ impl<'s> Target<'s> {
 /// reference it is the text of the link. The Markdown serializer writes a reference as a
 /// reference.
 ///
-/// The serializer writes a label as it is, so it must be one the parser can read with some
-/// options: it holds something other than whitespace, no carriage return, no blank line, no
-/// bracket without a backslash before it, and does not end in a backslash that would escape the
-/// closing bracket. An edited label may have a line after the first that looks like the start
-/// of a block, such as `# b`. `Document::normalize` indents it so it reads back as part of the
-/// label. A full reference's label is also at most 1,000 bytes, counting a line ending as one,
-/// but not the spaces and tabs after line endings, as cmark-gfm counts it but for a lazy
-/// continuation line, whose leading spaces and tabs cmark-gfm counts and the parser does not, as
-/// a label does not record which of its lines were lazy; the parser reads a
-/// shortcut or collapsed one at any size. A label that is not is rejected with
-/// [`StreamError::InvalidValue`] wherever an event enters a document or renderer. A shortcut or
-/// collapsed reference takes its label from its text as written, so the serializer writes its text
-/// with a spelling that reads back as the text and is the label once normalized, with whitespace
-/// collapsed and case folded: its own spelling of the text where that is one, and otherwise the
-/// label as authored where it reads back as the text, as the label of a parsed reference does. One
-/// whose text an edit changed so that no spelling of it is its label, as `[b]` for the label `a`,
-/// or `[]`, which is no link, is refused with `unwritable-node`, rather than written full, which
-/// would read back as another kind of reference.
+/// The serializer writes a label as it is, so it must be one the parser can read with some options:
+/// it holds something other than whitespace, no carriage return, no blank line, no bracket without
+/// a backslash before it, and does not end in a backslash that would escape the closing bracket. An
+/// edited label may have a line after the first that looks like the start of a block, such as `#
+/// b`. [`Editor::normalize`](crate::Editor::normalize) indents it so it reads back as part of the
+/// label. A full reference's label is also at most 1,000 bytes, counting a line ending as one, but
+/// not the spaces and tabs after line endings, as cmark-gfm counts it but for a lazy continuation
+/// line, whose leading spaces and tabs cmark-gfm counts and the parser does not, as a label does
+/// not record which of its lines were lazy; the parser reads a shortcut or collapsed one at any
+/// size. A label that is not is rejected with [`StreamError::InvalidValue`] wherever an event
+/// enters a document or renderer. A shortcut or collapsed reference takes its label from its text
+/// as written, so the serializer writes its text with a spelling that reads back as the text and is
+/// the label once normalized, with whitespace collapsed and case folded: its own spelling of the
+/// text where that is one, and otherwise the label as authored where it reads back as the text, as
+/// the label of a parsed reference does. One whose text an edit changed so that no spelling of it
+/// is its label, as `[b]` for the label `a`, or `[]`, which is no link, is refused with
+/// `unwritable-node`, rather than written full, which would read back as another kind of reference.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Reference<'a> {
@@ -702,7 +701,7 @@ pub enum EventKind<'a> {
     /// ending, and no soft break after it. The renderer renders it as `<br />` and a line ending,
     /// the writer writes it as `\` and one, and its text is one. A soft break right after one,
     /// which only an edit gives, is a second line ending, which no paragraph holds, and
-    /// [`Document::normalize`](crate::Document::normalize) joins it into the hard break.
+    /// [`Editor::normalize`](crate::Editor::normalize) joins it into the hard break.
     HardBreak,
     /// A thematic break.
     Rule,

@@ -606,6 +606,33 @@ fn random_edits(seeds: usize, inside: bool) {
         assert_linked(&built, &alloc::format!("seed {seed}, built"));
         #[cfg(feature = "serde")]
         {
+            // A stored document holds no detached tree, so this one's JSON is refused where it
+            // holds one; with them freed, as a commit frees them, it reads back.
+            let roots: Vec<NodeId> = document
+                .nodes
+                .live()
+                .filter(|&(index, node)| index != 0 && node.parent.is_none())
+                .map(|(index, _)| NodeId::new(index))
+                .collect();
+            let json = serde_json::to_string(&document).unwrap();
+            assert_eq!(
+                serde_json::from_str::<Document>(&json)
+                    .err()
+                    .map(|error| alloc::string::ToString::to_string(&error)),
+                (!roots.is_empty()).then(|| String::from(
+                    "a live node that the root does not reach: a stored document holds no detached tree"
+                )),
+                "seed {seed}: a document with detached trees is refused, and one without read"
+            );
+            let mut pending = Vec::new();
+            for root in roots {
+                super::free_subtree(
+                    &mut document.nodes,
+                    &mut document.syntax,
+                    root,
+                    &mut pending,
+                );
+            }
             let json = serde_json::to_string(&document).unwrap();
             let read = serde_json::from_str::<Document>(&json)
                 .unwrap_or_else(|error| panic!("seed {}, deserialized: {}", seed, error));

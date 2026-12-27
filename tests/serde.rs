@@ -34,7 +34,7 @@ fn html(document: &Document<String>) -> String {
 }
 
 #[test]
-fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees() {
+fn document_serialization_preserves_source_edits_and_metadata() {
     let source=String::from("# Title\n\nA [link][name] and **bold**.\n\n[name]: /url \"title\"\n\n```rust extra\nx\n```\n");
     let document = Document::parse(source.clone(), &Options::gfm().parse).unwrap();
     let paragraph = document
@@ -86,9 +86,9 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
         )
         .unwrap();
     editor.set_syntax(code, None).unwrap();
-    // A session's document is not serialized, and its commit frees the detached tree, whose slots
-    // it stores as null; so the detached tree, as the session's view holds it, is put back in
-    // them, and the document read from that, which holds it, is the one serialized.
+    // The commit frees the detached tree, whose slots are stored as null and read back freed. A
+    // document that holds the tree, as the session's view does, is not one that a commit gives,
+    // so its JSON is refused.
     let index = |id| serde_json::to_value(id).unwrap().as_u64().unwrap() as usize - 1;
     let view = editor.view();
     let held: Vec<_> = [detached, detached_text]
@@ -100,31 +100,30 @@ fn document_serialization_preserves_source_edits_metadata_and_detached_subtrees(
             )
         })
         .collect();
-    let mut wire = serde_json::to_value(editor.commit()).unwrap();
+    let document = editor.commit();
+    let stored = serde_json::to_string(&document).unwrap();
+    let mut wire: Value = serde_json::from_str(&stored).unwrap();
     for (at, node) in held {
         assert_eq!(wire["nodes"][at], Value::Null);
         wire["nodes"][at] = node;
     }
-    let document: Document = serde_json::from_value(wire).unwrap();
-    assert_eq!(document.node(detached).unwrap().parent(), None);
-    let stored = serde_json::to_string(&document).unwrap();
+    assert_eq!(
+        serde_json::from_value::<Document>(wire)
+            .unwrap_err()
+            .to_string(),
+        "a live node that the root does not reach: a stored document holds no detached tree"
+    );
     let restored: Document = serde_json::from_str(&stored).unwrap();
     assert_eq!(restored.source(), source);
     assert_eq!(restored.slots().len(), document.slots().len());
+    assert!(restored.node(detached).is_none() && restored.node(detached_text).is_none());
     assert_eq!(html(&restored), html(&document));
-    assert_eq!(restored.resolve().text_content(detached), "detached");
     assert_eq!(
         support::fixture::to_markdown(&restored).unwrap(),
         support::fixture::to_markdown(&document).unwrap()
     );
     assert_eq!(serde_json::to_string(&restored).unwrap(), stored);
     assert!(restored.syntax(code).is_none());
-    let mut detached_html = String::new();
-    restored
-        .resolve()
-        .render_node(detached, &Options::default().compile, &mut detached_html)
-        .unwrap();
-    assert_eq!(detached_html, "<p>detached</p>");
     // An absent override map still permits derived source metadata.
     let mut wire: Value = serde_json::from_str(&stored).unwrap();
     wire.as_object_mut().unwrap().remove("syntax");

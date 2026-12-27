@@ -8,21 +8,23 @@ use crate::stream::StreamError;
 use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
 use core::convert::TryFrom;
 
-/// The bindings of a document's references and footnote calls, in each of its trees, the
-/// attached document and every detached one: which definition each label names, the first in
-/// document order whose label matches a reference's, as the parser matches labels, and the
-/// first footnote definition with a call's identifier to end, which is one nested in another of
-/// its identifier before the other (contract 2.2).
+/// The bindings of a document's references and footnote calls, in each of its trees: the document's
+/// own, which is all of it outside an editing session, and, in a session's
+/// ([`Editor::resolution`](crate::Editor::resolution)), every tree detached in the session too:
+/// which definition each label names, the first in document order whose label matches a
+/// reference's, as the parser matches labels, and the first footnote definition with a call's
+/// identifier to end, which is one nested in another of its identifier before the other (contract
+/// 2.2).
 ///
-/// [`Document::resolve`] builds one in one pass over the arena, which files the definitions of
-/// each tree by a hash of their keys, with an overflow ordered by key for keys whose hashes
-/// collide, so that each lookup takes constant time usually and at most time logarithmic in the
-/// number of keys, whatever they are. The document stores no binding, so a resolution built
-/// after an edit sees it. A resolution borrows the document, so the document cannot be edited
-/// while it lives: build one, make every query that needs bindings with it, and build another
-/// after editing. The queries that read the document as it binds take time linear in what they
-/// read, given one. A detached tree is a tree of its own, whose references its own definitions
-/// bind.
+/// [`Document::resolve`] builds one in one pass over the arena, which files the definitions of each
+/// tree by a hash of their keys, with an overflow ordered by key for keys whose hashes collide, so
+/// that each lookup takes constant time usually and at most time logarithmic in the number of keys,
+/// whatever they are. The document stores no binding, so a resolution built after an edit sees it.
+/// A resolution borrows the document, so the document cannot move into an editing session while it
+/// lives: build one, make every query that needs bindings with it, and build another after editing,
+/// or use the session's own ([`Editor::resolution`](crate::Editor::resolution)). The queries that
+/// read the document as it binds take time linear in what they read, given one. A detached tree,
+/// which only a session holds, is a tree of its own, whose references its own definitions bind.
 ///
 /// Rendering the whole document, writing it, [`Document::events`] and normalizing build what
 /// they need themselves.
@@ -237,12 +239,12 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
             .render_node_with(id, options, output, self.lookup(id))
     }
 
-    /// Read `markdown` as the children of `parent` would be read written there, into a fragment:
-    /// a document of its own, whose root holds them, which [`Document::insert_from`] copies into
-    /// `parent`. It is read against the document as it is, so replacing a node's children is
-    /// pasting over them: extract them first, so that the definitions they hold are gone before
-    /// `markdown` is read, then resolve and read it. To replace a node's children with what
-    /// `markdown` reads as there:
+    /// Read `markdown` as the children of `parent` would be read written there, into a fragment: a
+    /// document of its own, whose root holds them, which
+    /// [`Editor::insert_from`](crate::Editor::insert_from) copies into `parent`. It is read against
+    /// the document as it is, so replacing a node's children is pasting over them: extract them
+    /// first, so that the definitions they hold are gone before `markdown` is read, then resolve
+    /// and read it. To replace a node's children with what `markdown` reads as there:
     ///
     /// ```
     /// use base_markdown::{
@@ -291,22 +293,22 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     /// The parent decides how `markdown` is read, by its kind alone. A paragraph, heading, table
     /// cell, emphasis, strong, strikethrough, link or image holds phrasing, so `markdown` is read
     /// as the content of one paragraph, and the fragment's root holds that content, as an inline
-    /// document does: it must parse into one paragraph, or into nothing, such as an empty or
-    /// blank fragment, which gives a root that holds nothing. In a table cell it is read as the
-    /// content of a cell, which is one line and ends at a `|` that is not escaped, and in a link
-    /// as the text of a link, where literal autolinks do not form and whitespace at the edges
-    /// stays, so `a\|b` in a cell is `a|b`, and `www.a.com` and `# h` in a link are text, as they
-    /// read back. It must then parse into the content of one cell or link: a fragment such as
-    /// `a | b` or `a\nb` in a cell, or one that holds a link, such as `[b](/u)` or a reference,
-    /// or whose brackets would take the link's own, such as `[a` or `a\`, in a link, which the
-    /// parser would read as ending the cell or the link, or as a link in place of the one around
-    /// it, is rejected. Deeper in a cell or link it is read as a paragraph's phrasing, and what it
-    /// holds that a container above the parent cannot spell, such as a break in a heading of level
-    /// 3 to 6 (see [`Tag::Heading`](crate::stream::Tag::Heading)), is read, and the writer refuses
-    /// it (contract 1.2). The document root, a block quote, an item or a footnote definition
-    /// holds blocks, so `markdown` is read as a document's blocks, and the fragment is that
-    /// document; [`Document::insert_from`] gives the copies the separators the parser writes
-    /// where they go.
+    /// document does: it must parse into one paragraph, or into nothing, such as an empty or blank
+    /// fragment, which gives a root that holds nothing. In a table cell it is read as the content
+    /// of a cell, which is one line and ends at a `|` that is not escaped, and in a link as the
+    /// text of a link, where literal autolinks do not form and whitespace at the edges stays, so
+    /// `a\|b` in a cell is `a|b`, and `www.a.com` and `# h` in a link are text, as they read back.
+    /// It must then parse into the content of one cell or link: a fragment such as `a | b` or
+    /// `a\nb` in a cell, or one that holds a link, such as `[b](/u)` or a reference, or whose
+    /// brackets would take the link's own, such as `[a` or `a\`, in a link, which the parser would
+    /// read as ending the cell or the link, or as a link in place of the one around it, is
+    /// rejected. Deeper in a cell or link it is read as a paragraph's phrasing, and what it holds
+    /// that a container above the parent cannot spell, such as a break in a heading of level 3 to 6
+    /// (see [`Tag::Heading`](crate::stream::Tag::Heading)), is read, and the writer refuses it
+    /// (contract 1.2). The document root, a block quote, an item or a footnote definition holds
+    /// blocks, so `markdown` is read as a document's blocks, and the fragment is that document;
+    /// [`Editor::insert_from`](crate::Editor::insert_from) gives the copies the separators the
+    /// parser writes where they go.
     ///
     /// A reference or footnote call in `markdown` is a name, as in a parsed document, which the
     /// parser reads as one where a definition binds its label: one of the fragment's own, or one
