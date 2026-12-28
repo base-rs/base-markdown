@@ -497,7 +497,13 @@ fn an_edited_lf_body_equal_to_the_whole_block_stays_an_edit_after_rebuilding() {
     let view = document.view();
     let mut builder = base_markdown::AstBuilder::new();
     builder.consume(&mut view.events(), usize::MAX).unwrap();
-    let rebuilt = builder.finish(view.source().to_string()).unwrap();
+    let rebuilt = builder
+        .finish(
+            view.source().to_string(),
+            base_markdown::MarkdownOptions::default(),
+        )
+        .map(base_markdown::Editor::commit)
+        .unwrap();
     assert_eq!(rebuilt.frontmatter(), Some("---\na: 1\n---\n"));
     assert_eq!(
         support::fixture::to_markdown(&rebuilt).unwrap(),

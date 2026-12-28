@@ -1,16 +1,18 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
+#[path = "helpers/markdown_serializer_table.rs"]
+mod helpers;
 mod support;
+use helpers::built_table;
 use support::session::commit_unchanged;
 
 use base_markdown::{
     stream::{EventKind, Tag, Text},
-    to_html_with_options, to_markdown, AlignKind, Document, Options, ParseOptions, ReferenceKind,
+    to_html_with_options, to_markdown, Document, Options, ParseOptions, ReferenceKind,
 };
 use pretty_assertions::assert_eq;
 use support::linear::{assert_linear, timed};
-use support::unchanged_by_normalize;
 
 #[test]
 fn table_cells_escape_like_paragraphs() {
@@ -351,86 +353,6 @@ fn tables_parsed_as_text_stay_text() {
     assert!(!html.contains("<table>"), "{}", html);
 }
 
-/// A document of one table of columns aligned as `alignments`, whose head is the first of `rows`
-/// and body the others, each of cells of those texts. It is given as events, as a producer gives
-/// one, so that the writer meets the table as it is built, which edits, whose commit normalizes,
-/// would not leave.
-fn built_table(alignments: &[AlignKind], rows: &[&[&str]]) -> Document<String> {
-    use base_markdown::stream::{Event, TagKind};
-    let mut events = vec![
-        EventKind::Start(Tag::Document {
-            line_ending: None,
-            frontmatter: None,
-        }),
-        EventKind::Start(Tag::Table {
-            alignments: alignments.into(),
-        }),
-        EventKind::Start(Tag::TableHead),
-    ];
-    for (index, cells) in rows.iter().enumerate() {
-        if index == 1 {
-            events.push(EventKind::End(TagKind::TableHead));
-            events.push(EventKind::Start(Tag::TableBody));
-        }
-        events.push(EventKind::Start(Tag::TableRow));
-        for value in *cells {
-            events.push(EventKind::Start(Tag::TableCell));
-            events.push(EventKind::Text(Text::from(value.to_string())));
-            events.push(EventKind::End(TagKind::TableCell));
-        }
-        events.push(EventKind::End(TagKind::TableRow));
-    }
-    if rows.len() > 1 {
-        events.push(EventKind::End(TagKind::TableBody));
-    } else {
-        events.push(EventKind::End(TagKind::TableHead));
-        events.push(EventKind::Start(Tag::TableBody));
-        events.push(EventKind::End(TagKind::TableBody));
-    }
-    events.push(EventKind::End(TagKind::Table));
-    events.push(EventKind::End(TagKind::Document));
-    let mut builder = base_markdown::AstBuilder::new();
-    builder
-        .consume(
-            &mut events
-                .into_iter()
-                .map(|kind| Ok(Event { kind, span: 0..0 })),
-            usize::MAX,
-        )
-        .unwrap();
-    builder.finish(String::new()).unwrap()
-}
-
-#[test]
-fn rows_are_written_with_the_cells_they_have() {
-    // Each row is written with its cells, and a row of none with one empty cell, and the
-    // delimiter row has a cell for each cell of the head, which defines the columns, aligned as
-    // the table aligns its column, or not where it has no alignment for it, as normalizing gives
-    // them, so that the table reads back as the normalized one.
-    for (alignments, rows, expected) in [
-        (
-            &[AlignKind::Left, AlignKind::Right][..],
-            &[&["a"][..], &[], &["b", "c", "d"]][..],
-            "| a |\n| :--- |\n|  |\n| b | c | d |\n",
-        ),
-        (
-            &[AlignKind::Center],
-            &[&["a", "b"][..], &["c"]],
-            "| a | b |\n| :---: | --- |\n| c |\n",
-        ),
-        (&[], &[&[][..], &["c"]], "|  |\n| --- |\n| c |\n"),
-    ] {
-        let document = built_table(alignments, rows);
-        let output = to_markdown(&document).unwrap();
-        assert_eq!(output, expected);
-        let normalized = support::normalized(document.clone());
-        assert_eq!(to_markdown(&normalized).unwrap(), output);
-        let read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();
-        assert!(unchanged_by_normalize(&read));
-        assert_eq!(to_markdown(&read).unwrap(), output);
-    }
-}
-
 #[test]
 fn tables_that_the_limit_would_end_early_are_refused() {
     // The parser ends a table once the rows before a row lack more than 16,384 cells of its
@@ -441,12 +363,11 @@ fn tables_that_the_limit_would_end_early_are_refused() {
     let mut rows: Vec<&[&str]> = vec![&head];
     let narrow: &[&str] = &["r"];
     rows.extend(std::iter::repeat_n(narrow, 129));
-    let whole = built_table(&[], &rows);
-    let normalized = support::normalized(whole.clone());
+    let normalized = support::session::normalize_and_commit(built_table(&[], &rows));
     let mut output = to_markdown(&normalized).unwrap();
     assert!(output.ends_with("| r |\n| r |\n"), "{}", output);
     rows.push(narrow);
-    let cut = support::normalized(built_table(&[], &rows));
+    let cut = support::session::normalize_and_commit(built_table(&[], &rows));
     let error = to_markdown(&cut).unwrap_err();
     assert_eq!(error.rule_id, "unwritable-node");
     // A paragraph after the whole table reads back after it.

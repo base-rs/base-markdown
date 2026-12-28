@@ -30,7 +30,7 @@ When changing code on these paths, review it for work repeated per item: a resca
 
 ### Running the timing tests
 
-A test that times code is not run by `cargo test`, where tests run in parallel and the machine's other load makes the ratios it measures noisy, so a test of linear time could fail where nothing grows faster than linear. Each is marked `#[cfg_attr(not(linear_time), ignore = "timing")]`, or, among the library's own tests in `src/`, is compiled only under `#[cfg(linear_time)]`, alone or with its test module, so that the coverage task does not count its body. Run them with:
+A test that times code is not run by `cargo test`, where tests run in parallel and the machine's other load makes the ratios it measures noisy, so a test of linear time could fail where nothing grows faster than linear. Each is marked `#[cfg_attr(not(linear_time), ignore = "timing")]`, or, among the library's own tests in `src/`, is compiled only under `#[cfg(linear_time)]`, alone, with its test module, or with its file (`#![cfg(linear_time)]`), so that the coverage task does not count its body. A helper that only such tests use is marked `#[cfg_attr(not(linear_time), allow(dead_code))]`, and an import `#[cfg_attr(not(linear_time), allow(unused_imports))]`. Run them with:
 
 ```sh
 cargo bake test:linear-time

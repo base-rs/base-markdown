@@ -14,7 +14,7 @@ use base_markdown::{
 use support::fixture::canonical;
 use support::fixture::to_markdown;
 use support::linear::timed;
-use support::session::{as_built, edit, normalize_and_commit, Read};
+use support::session::{edit, normalize_and_commit, Read};
 
 fn gfm() -> ParseOptions {
     ParseOptions::gfm()
@@ -56,10 +56,10 @@ fn rendered(document: &impl Read) -> String {
     document.html_with(&CompileOptions::gfm())
 }
 
-/// The tree of `editor`'s session as `canonical` describes it, from a copy of it built as a
-/// document of its own (`support::session::as_built`), before the commit normalizes the tree.
+/// The tree of `editor`'s session as `canonical` describes it, before the commit normalizes the
+/// tree.
 fn canonical_in(editor: &Editor) -> Vec<String> {
-    canonical(&as_built(editor.view()))
+    support::fixture::canonical_of_view(editor.view())
 }
 
 /// Normalize `document`, serialize it, and assert that it reads back as the same tree and HTML

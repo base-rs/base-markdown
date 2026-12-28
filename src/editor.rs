@@ -196,8 +196,8 @@ impl<S: AsRef<str>> Document<S> {
 /// which only its commit settles, is neither cloned out of the session nor written as Markdown,
 /// which only a settled document is (`design/spelling.md`, *Reading during a session*). Each read
 /// is the document's of the same name. Its events are the tree's, which an [`AstBuilder`] can
-/// build into a document of their own, as it builds any stream's, until
-/// [`AstBuilder::finish`] gives an [`Editor`] (`design/spelling.md`, *Order*).
+/// build into a session of their own, as it builds any stream's ([`AstBuilder::finish`]), whose
+/// commit normalizes them.
 ///
 /// [`AstBuilder`]: crate::AstBuilder
 /// [`AstBuilder::finish`]: crate::AstBuilder::finish
@@ -394,6 +394,15 @@ fn defines(kind: &EventKind<'_>) -> bool {
 }
 
 impl<S: AsRef<str>> Editor<S> {
+    // A session over a document that `AstBuilder::finish` built, every node of which the builder
+    // made, so it counts as changed, and its commit settles the whole tree, as it would one whose
+    // every node an edit made.
+    pub(crate) fn built(document: Document<S>, options: MarkdownOptions) -> Self {
+        let mut editor = document.edit(options);
+        editor.changed = true;
+        editor
+    }
+
     /// The options that the session's edits are for.
     pub fn options(&self) -> &MarkdownOptions {
         &self.options
@@ -425,7 +434,9 @@ impl<S: AsRef<str>> Editor<S> {
     /// edit and no `normalize`,
     /// each edit refused or, as `replace_heading_section` giving `false`, reporting that it changed
     /// nothing, gives the document back as it was; one in which an edit succeeded counts as a
-    /// change, though it may leave the tree as it was. So the document given back is exactly its
+    /// change, though it may leave the tree as it was, and so does the session that
+    /// [`AstBuilder::finish`](crate::AstBuilder::finish) gives, as though an edit had succeeded as it opened, as the builder
+    /// made every node. So the document given back is exactly its
     /// tree: the root reaches every node in it. It takes time linear in the document's tree and the
     /// session's own edits, never in the arena: a freed node keeps its slot, so the arena still
     /// grows by each session's garbage, which a long-lived editor gets back by writing the document
@@ -447,8 +458,10 @@ impl<S: AsRef<str>> Editor<S> {
         self.document
     }
 
-    // End the session without committing it, so the random edit sweeps go on editing a tree that
-    // is not normalized. The document it gives can hold detached trees, so it is not resolved.
+    // End the session without committing it, for the crate's tests that need a document that
+    // normalizing would change (`support::unsettled::end`), as the random edit sweeps, which go on
+    // editing a tree that is not normalized. The document it gives can hold detached trees, so it
+    // is not resolved.
     #[cfg(test)]
     pub(crate) fn end(mut self) -> Document<S> {
         self.document.commit_session(false, false);

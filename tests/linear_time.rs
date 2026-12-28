@@ -6,9 +6,12 @@
 // yet is ignored with the issue that tracks it, and the change that fixes it un-ignores it. Where
 // the work or the output can be counted, the counts are compared, which needs no clock.
 
+#[path = "helpers/linear_time.rs"]
+mod helpers;
 mod support;
+use helpers::{children, paragraph, parse};
 
-use support::session::{as_built, edit, Read};
+use support::session::{edit, Read};
 use support::{normalized, unchanged_by_normalize};
 
 use base_markdown::stream::{EventKind, Tag, Text};
@@ -22,10 +25,6 @@ use base_markdown::{
 use std::hint::black_box;
 use std::time::Duration;
 use support::linear::{assert_against_control, assert_linear, timed};
-
-fn parse(source: &str) -> Document {
-    Document::parse(source.to_owned(), &ParseOptions::default()).unwrap()
-}
 
 /// Assert that rendering `unit` repeated `size` times, after `prefix`, as HTML is linear.
 fn assert_html_linear(prefix: &str, unit: &str, size: usize) {
@@ -84,18 +83,6 @@ fn mixed(count: usize) -> String {
 /// The lines of `source`, each with its line ending.
 fn lines(source: &str) -> Vec<String> {
     source.split_inclusive('\n').map(str::to_owned).collect()
-}
-
-/// The children of `id` whose kind `keep` accepts.
-fn children(document: &impl Read, id: NodeId, keep: fn(&EventKind<'_>) -> bool) -> Vec<NodeId> {
-    document
-        .children(id)
-        .filter(|&child| keep(&document.node(child).unwrap().kind))
-        .collect()
-}
-
-fn paragraph(kind: &EventKind<'_>) -> bool {
-    matches!(kind, EventKind::Start(Tag::Paragraph { .. }))
 }
 
 // Parsing.
@@ -207,7 +194,12 @@ fn building_with_a_small_budget_is_linear() {
                 let mut builder = AstBuilder::with_options(options.clone());
                 let mut events = EventParser::new(&source, &options);
                 while builder.consume(&mut events, budget).unwrap() == BuildProgress::Pending {}
-                black_box(builder.finish(source.as_str()).unwrap());
+                // The session, which the commit would normalize, as only building is timed.
+                black_box(
+                    builder
+                        .finish(source.as_str(), base_markdown::MarkdownOptions::default())
+                        .unwrap(),
+                );
             })
         });
     }
@@ -1185,9 +1177,13 @@ fn writing_a_built_document_spelled_explicitly_throughout_is_linear() {
         let mut builder = AstBuilder::with_options(options.clone());
         let mut events = EventParser::new(&source, &options);
         while builder.consume(&mut events, usize::MAX).unwrap() == BuildProgress::Pending {}
-        let document = builder.finish(source.as_str()).unwrap();
-        let ids: Vec<NodeId> = document.descendants(document.root()).collect();
-        let mut editor = document.edit(MarkdownOptions::default());
+        let mut editor = builder
+            .finish(source.as_str(), base_markdown::MarkdownOptions::default())
+            .unwrap();
+        let ids: Vec<NodeId> = {
+            let view = editor.view();
+            view.descendants(view.root()).collect()
+        };
         let spell = timed(|| {
             let mut links = Vec::new();
             for &id in &ids {
@@ -1289,52 +1285,6 @@ fn writing_with_other_options_and_normalizing_markdown_is_linear() {
     });
 }
 
-/// A backslash that ends the output before an escape or character reference is escaped after
-/// a look back over the backslashes that end it, which text written for what follows it has
-/// already escaped but for an unwrapped soft break that ends an inline document (#347), and a
-/// document not normalized, whose text is split at escapes and character references.
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn escaping_a_backslash_before_an_escape_is_linear() {
-    let unwrap = MarkdownOptions {
-        line_wrapping: LineWrapping::Unwrap,
-        ..MarkdownOptions::default()
-    };
-    assert_linear(
-        "backslashes before an unwrapped soft break",
-        1 << 9,
-        |count| {
-            let mut editor = edit(parse(""));
-            let root = editor.view().root();
-            editor
-                .append_child(
-                    root,
-                    EventKind::Text(base_markdown::stream::Text::Value(
-                        "\\".repeat(count).into(),
-                    )),
-                )
-                .unwrap();
-            editor
-                .append_child(
-                    root,
-                    EventKind::SoftBreak(base_markdown::stream::Text::Literal("\n")),
-                )
-                .unwrap();
-            // As built: the commit would remove the soft break that ends the inline document.
-            let document = as_built(editor.view());
-            timed(|| {
-                black_box(to_markdown_with_options(&document, &unwrap).unwrap());
-            })
-        },
-    );
-    assert_linear("escapes after backslashes", 1 << 9, |count| {
-        let document = parse(&"\\\\&amp;#x".repeat(count));
-        timed(|| {
-            black_box(to_markdown(&document).unwrap());
-        })
-    });
-}
-
 // Writing attention and literals, the writer's later paths: each shape is repeated in one
 // paragraph, block, list or quote, which the writer plans or searches as a whole.
 
@@ -1423,162 +1373,6 @@ fn checking_the_runs_of_attention_is_linear() {
             time
         });
     }
-}
-
-/// A run of siblings that write nothing, which only an edit leaves, is passed over once for the
-/// run as each child before it looks for the sibling written after it, not once for each child
-/// (#473): empty text in a paragraph, with and without attention to plan, in emphasis, a heading,
-/// link text and a table cell, and separators after a list that an HTML block follows, which
-/// each of its items looks past.
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn writing_runs_of_siblings_that_write_nothing_is_linear() {
-    let text = |value: &'static str| EventKind::Text(Text::Literal(value));
-    let empty = || text("");
-    // The container of the run in a document of `count` nodes that write nothing.
-    type Container = fn(&mut Editor) -> NodeId;
-    let shapes: [(&str, Container); 6] = [
-        ("paragraph", |editor| {
-            let root = editor.view().root();
-            editor
-                .append_child(root, EventKind::Start(Tag::Paragraph))
-                .unwrap()
-        }),
-        ("paragraph with attention", |editor| {
-            let root = editor.view().root();
-            let paragraph = editor
-                .append_child(root, EventKind::Start(Tag::Paragraph))
-                .unwrap();
-            let emphasis = editor
-                .append_child(paragraph, EventKind::Start(Tag::Emphasis))
-                .unwrap();
-            editor
-                .append_child(emphasis, EventKind::Text(Text::Literal("a")))
-                .unwrap();
-            paragraph
-        }),
-        ("emphasis", |editor| {
-            let root = editor.view().root();
-            let paragraph = editor
-                .append_child(root, EventKind::Start(Tag::Paragraph))
-                .unwrap();
-            editor
-                .append_child(paragraph, EventKind::Start(Tag::Emphasis))
-                .unwrap()
-        }),
-        ("heading", |editor| {
-            let root = editor.view().root();
-            editor
-                .append_child(root, EventKind::Start(Tag::Heading(2)))
-                .unwrap()
-        }),
-        ("link text", |editor| {
-            let root = editor.view().root();
-            let paragraph = editor
-                .append_child(root, EventKind::Start(Tag::Paragraph))
-                .unwrap();
-            editor
-                .append_child(
-                    paragraph,
-                    EventKind::Start(Tag::Link(base_markdown::stream::Target::Resource {
-                        destination: Text::Literal("/u"),
-                        title: None,
-                    })),
-                )
-                .unwrap()
-        }),
-        ("table cell", |editor| {
-            let root = editor.view().root();
-            let table = editor
-                .append_child(
-                    root,
-                    EventKind::Start(Tag::Table {
-                        alignments: Vec::new().into(),
-                    }),
-                )
-                .unwrap();
-            let head = editor
-                .append_child(table, EventKind::Start(Tag::TableHead))
-                .unwrap();
-            let row = editor
-                .append_child(head, EventKind::Start(Tag::TableRow))
-                .unwrap();
-            editor
-                .append_child(row, EventKind::Start(Tag::TableCell))
-                .unwrap()
-        }),
-    ];
-    for (label, container) in shapes {
-        assert_linear(label, 1 << 9, |count| {
-            let document = Document::parse(String::new(), &ParseOptions::gfm()).unwrap();
-            let mut editor = edit(document);
-            let parent = container(&mut editor);
-            editor.append_child(parent, text("*a")).unwrap();
-            for _ in 0..count {
-                editor.append_child(parent, empty()).unwrap();
-            }
-            editor.append_child(parent, text("b*")).unwrap();
-            // As built: the commit would remove the empty text.
-            let document = as_built(editor.view());
-            timed(|| {
-                black_box(to_markdown(&document).ok());
-            })
-        });
-    }
-    assert_linear("separators after a list", 1 << 9, |count| {
-        let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-        let root = document.root();
-        let mut editor = edit(document);
-        let list = editor
-            .append_child(
-                root,
-                EventKind::Start(Tag::List {
-                    start: None,
-                    tight: true,
-                }),
-            )
-            .unwrap();
-        for _ in 0..count {
-            let item = editor
-                .append_child(
-                    list,
-                    EventKind::Start(Tag::Item {
-                        checked: None,
-                        spread: false,
-                    }),
-                )
-                .unwrap();
-            let paragraph = editor
-                .append_child(item, EventKind::Start(Tag::Paragraph))
-                .unwrap();
-            editor.append_child(paragraph, text("a")).unwrap();
-        }
-        for _ in 0..count {
-            editor
-                .append_child(
-                    root,
-                    EventKind::Separator {
-                        value: Text::Literal("\n"),
-                        conditional: false,
-                    },
-                )
-                .unwrap();
-        }
-        editor
-            .append_child(
-                root,
-                EventKind::Html {
-                    value: Text::Literal("<div>"),
-                    block: true,
-                },
-            )
-            .unwrap();
-        // As built: the commit would keep one separator of the run.
-        let document = as_built(editor.view());
-        timed(|| {
-            black_box(to_markdown(&document).ok());
-        })
-    });
 }
 
 /// An item that holds many lists that end in an empty item, before an HTML block, is written in
@@ -2645,138 +2439,6 @@ fn editing_and_committing_again_and_again_is_linear() {
     });
 }
 
-/// Writing lists beside paragraphs that write nothing takes linear time: many lists after one long
-/// paragraph of empty text, or of empty attention nested in attention, which each list's place asks
-/// about, many lists that each start with one, one item that starts with many, and many detached
-/// lists, whose attention the judge of their spacing keeps by node (`State::block_writes_nothing`).
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn writing_blocks_that_write_nothing_is_linear() {
-    /// Append a paragraph of `count` nodes that write nothing to `parent`.
-    fn silent(editor: &mut Editor, parent: NodeId, count: usize, attention: bool) {
-        let paragraph = editor
-            .append_child(parent, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        for _ in 0..count {
-            if attention {
-                let outer = editor
-                    .append_child(paragraph, EventKind::Start(Tag::Emphasis))
-                    .unwrap();
-                editor
-                    .append_child(outer, EventKind::Start(Tag::Strong))
-                    .unwrap();
-            } else {
-                editor
-                    .append_child(paragraph, EventKind::Text(Text::Literal("")))
-                    .unwrap();
-            }
-        }
-    }
-    /// Append a list of one item to `parent`, and return the item.
-    fn list(editor: &mut Editor, parent: NodeId) -> NodeId {
-        let list = Tag::List {
-            start: None,
-            tight: false,
-        };
-        let item = Tag::Item {
-            checked: None,
-            spread: false,
-        };
-        let list = editor.append_child(parent, EventKind::Start(list)).unwrap();
-        editor.append_child(list, EventKind::Start(item)).unwrap()
-    }
-    for attention in [false, true] {
-        type Build = fn(&mut Editor, NodeId, usize, bool);
-        let shapes: [(&str, Build); 4] = [
-            (
-                "one paragraph before many lists",
-                |document, item, count, attention| {
-                    silent(document, item, count, attention);
-                    for _ in 0..count {
-                        list(document, item);
-                    }
-                },
-            ),
-            (
-                "many lists that start with one",
-                |document, item, count, attention| {
-                    for _ in 0..count {
-                        let inner = list(document, item);
-                        silent(document, inner, 1, attention);
-                    }
-                },
-            ),
-            ("one item of many", |document, item, count, attention| {
-                let inner = list(document, item);
-                for _ in 0..count {
-                    silent(document, inner, 1, attention);
-                }
-                list(document, item);
-            }),
-            ("first items nested", |document, item, count, attention| {
-                let mut inner = item;
-                for _ in 0..50 {
-                    inner = list(document, inner);
-                }
-                silent(document, inner, count, attention);
-            }),
-        ];
-        for (label, build) in shapes {
-            assert_linear(label, 1 << 10, |count| {
-                let mut editor = edit(parse(""));
-                let root = editor.view().root();
-                let item = list(&mut editor, root);
-                build(&mut editor, item, count, attention);
-                // As built: the commit would remove what writes nothing.
-                let document = as_built(editor.view());
-                timed(|| {
-                    black_box(to_markdown(&document).unwrap());
-                })
-            });
-        }
-    }
-    assert_linear(
-        "a task item of many after many separators",
-        1 << 10,
-        |count| {
-            let document = parse("- [ ] a\n");
-            let item = children(&document, document.root(), |_| true)[0];
-            let item = children(&document, item, |_| true)[0];
-            let task = children(&document, item, paragraph)[0];
-            let mut editor = edit(document);
-            editor.detach(task).unwrap();
-            for _ in 0..count {
-                let separator = EventKind::Separator {
-                    value: Text::Literal("\n"),
-                    conditional: false,
-                };
-                editor.append_child(item, separator).unwrap();
-            }
-            editor.attach(item, task, None).unwrap();
-            for _ in 0..count {
-                silent(&mut editor, item, 1, false);
-            }
-            // As built: the commit would remove the separators and the empty paragraphs.
-            let document = as_built(editor.view());
-            timed(|| {
-                black_box(to_markdown(&document).unwrap());
-            })
-        },
-    );
-    assert_linear("many detached lists", 1 << 10, |count| {
-        let document = parse(&"- ***a***\n  - ***b***\n\n***\n\n".repeat(count));
-        let lists = children(&document, document.root(), |kind| {
-            matches!(kind, EventKind::Start(Tag::List { .. }))
-        });
-        // Detached and normalized in one session, which keeps them until its commit.
-        let mut editor = edit(document);
-        for list in lists {
-            editor.detach(list).unwrap();
-        }
-        timed(|| editor.normalize())
-    });
-}
-
 /// Taking attention out of a range takes time linear in its block, as putting it in does: a range
 /// in the middle of one span of a long block, one from the innermost text to the end of attention
 /// nested `count` deep, each level of which keeps what it holds before the range, one block of a
@@ -3051,69 +2713,6 @@ fn detaching_and_attaching_among_many_siblings_is_linear() {
             for &id in &nodes {
                 editor.detach(id).unwrap();
             }
-        })
-    });
-}
-
-/// A paragraph of `depth` links that nothing binds, each holding emphasis that holds the next,
-/// under a heading, built through the API, as a parse gives no link in a link, and given as
-/// events, as the commit would unwrap the links and make them text.
-fn nested_unbound_links(depth: usize) -> (Document, NodeId) {
-    use base_markdown::stream::{Reference, Target, Text};
-    let document = parse("# r\n\np\n");
-    let paragraph = children(&document, document.root(), paragraph)[0];
-    let mut editor = edit(document);
-    let mut at = paragraph;
-    for _ in 0..depth {
-        let link = editor
-            .append_child(
-                at,
-                EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
-                    kind: base_markdown::ReferenceKind::Shortcut,
-                    label: Text::Literal("zz"),
-                })))),
-            )
-            .unwrap();
-        at = editor
-            .append_child(link, EventKind::Start(Tag::Emphasis))
-            .unwrap();
-    }
-    editor
-        .append_child(at, EventKind::Text(Text::Literal("x")))
-        .unwrap();
-    (as_built(editor.view()), paragraph)
-}
-
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn copying_a_nest_of_links_is_linear() {
-    // A copy is checked against its parent alone (contract 1.2), so copying a nest of links, each
-    // in emphasis in the one before, takes time linear in its depth: a check that looked at a
-    // node's ancestors, such as whether it is below a link, would walk the nest for each node.
-    assert_linear("insert_from", 1 << 9, |depth| {
-        let (source, paragraph) = nested_unbound_links(depth);
-        let mut editor = edit(parse("a\n"));
-        let root = editor.view().root();
-        timed(|| {
-            editor
-                .insert_from(
-                    root,
-                    None,
-                    &source,
-                    [paragraph],
-                    &base_markdown::InsertOptions::default(),
-                )
-                .unwrap();
-        })
-    });
-    assert_linear("replace_heading_section", 1 << 9, |depth| {
-        let (replacement, _) = nested_unbound_links(depth);
-        let mut editor = edit(parse("# a\n\nb\n"));
-        let root = editor.view().root();
-        timed(|| {
-            editor
-                .replace_heading_section(root, 0, &replacement, true, false)
-                .unwrap();
         })
     });
 }
@@ -3610,8 +3209,9 @@ fn timing_tests_are_named_for_their_suite() {
     // nowhere. A test that times code but is not marked fails in the other tests
     // (`support::linear::timing`); this checks the marked ones. Each `linear_time` in the code is
     // read in one of the forms in use, and any other fails, rather than being passed over: a test
-    // ignored without the cfg, or, among the library's own tests, a test or a test module compiled
-    // only under it, and the checks that the cfg is set (design/linear-time.md).
+    // ignored without the cfg, or, among the library's own tests, a test, a test module or a file
+    // of tests compiled only under it, a helper or an import that only those tests use, allowed to
+    // be unused without it, and the checks that the cfg is set (design/linear-time.md).
     use regex::Regex;
     fn files(directory: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(directory).unwrap() {
@@ -3705,6 +3305,8 @@ fn timing_tests_are_named_for_their_suite() {
         | (?P<compiled>\#\[\s*cfg\s*\(\s*linear_time\s*\)\s*\])
         | (?P<module>\#\[\s*cfg\s*\(\s*all\s*\(\s*(?:test\s*,\s*linear_time|linear_time\s*,\s*test)\s*\)\s*\)\s*\])
         | (?P<check>cfg!\s*\(\s*linear_time\s*\))
+        | (?P<file>\#!\[\s*cfg\s*\(\s*linear_time\s*\)\s*\])
+        | (?P<helper>\#\[\s*cfg_attr\s*\(\s*not\s*\(\s*linear_time\s*\)\s*,\s*allow\s*\(\s*(?:dead_code|unused_imports)\s*\)\s*\)\s*\])
         "#,
     )
     .unwrap();
@@ -3715,6 +3317,7 @@ fn timing_tests_are_named_for_their_suite() {
     )
     .unwrap();
     let test = Regex::new(r"\#\[\s*test\s*\]").unwrap();
+    let out_of_line = Regex::new(r"\bmod\s+\w+\s*;").unwrap();
     let mention = Regex::new(r"\blinear_time\b").unwrap();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut paths = Vec::new();
@@ -3760,6 +3363,22 @@ fn timing_tests_are_named_for_their_suite() {
                     names.push(name_after(open + found.end(), "fn").0);
                 }
                 assert!(!names.is_empty(), "{}: a module of no tests", place(open));
+            } else if form.name("file").is_some() {
+                // A file compiled only under the cfg, whose every test is a timing test. A module
+                // in a file of its own would be compiled only under it too, unread here.
+                assert!(
+                    !out_of_line.is_match(&code),
+                    "{}: a module out of line",
+                    place(whole.start())
+                );
+                for found in test.find_iter(&code) {
+                    names.push(name_after(found.end(), "fn").0);
+                }
+                assert!(
+                    !names.is_empty(),
+                    "{}: a file of no tests",
+                    place(whole.start())
+                );
             }
             for name in names {
                 timing += 1;
@@ -4092,12 +3711,15 @@ fn numbered_list(how: &str, count: usize) -> Editor {
             })
         });
         while builder.consume(&mut events, usize::MAX).unwrap() == BuildProgress::Pending {}
-        builder.finish(source.clone()).unwrap()
+        // The builder's own session, whose edits are for the default options, as `edit` opens.
+        builder
+            .finish(source.clone(), base_markdown::MarkdownOptions::default())
+            .unwrap()
     };
     match how {
         "parsed" => edit(parse(&source)),
-        "built" => edit(build(true)),
-        "built without spans" => edit(build(false)),
+        "built" => build(true),
+        "built without spans" => build(false),
         "appended" | "attached" => {
             let mut editor = edit(parse(""));
             let root = editor.view().root();

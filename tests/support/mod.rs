@@ -3,29 +3,17 @@
 
 #![allow(dead_code)]
 
+// The crate's own tests share these files, through a module of their own that gives its own
+// `unsettled` (`src/lib.rs`), so a file added here is added there too.
 pub mod corpus;
 pub mod fixture;
 pub mod linear;
+mod normalize;
 pub mod parallel;
 pub mod round_trip;
 pub mod session;
+pub mod unsettled;
 
-use base_markdown::Document;
-
-/// `document`, normalized once in an editing session, checking that the commit's own normalize
-/// then changes nothing (`session::normalize_and_commit`).
-///
-/// # Panics
-/// Where normalizing the normalized tree changes it, which contract 3.2 rules out.
-pub fn normalized<S: AsRef<str>>(document: Document<S>) -> Document<S> {
-    session::normalize_and_commit(session::edit(document))
-}
-
-/// Whether normalizing `document` changes nothing, as normalizing a normalized tree does
-/// (contract 3.2): a clone of it, normalized in a session whose view is then read, holds the same
-/// nodes, each with the same kind, span and links, and the attached tree's nodes the same syntax,
-/// so not the tree, not an ID and not a value changes.
-pub fn unchanged_by_normalize<S: AsRef<str> + Clone>(document: &Document<S>) -> bool {
-    let mut editor = session::edit(document.clone());
-    session::normalize_unchanged(&mut editor)
-}
+// Each test file uses its own of these.
+#[allow(unused_imports)]
+pub use normalize::{normalized, unchanged_by_normalize, view_unchanged_by_normalize};

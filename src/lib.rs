@@ -22,7 +22,7 @@
 //! assert_eq!(html, "<h1>Introduction</h1>\n<p>Hello, <em>world</em>!</p>");
 //! ```
 //!
-//! [`AstBuilder::consume`] accepts an event budget so callers can build the AST over several steps without collecting the complete stream. Parsing accepts a complete UTF-8 buffer and prepares block structure before yielding events; inline resolution is deferred until consumption. [`IncrementalParser`] accepts text in pieces, such as a streamed reply, and emits the events of each document-level block once later text can no longer change it.
+//! [`AstBuilder::consume`] accepts an event budget so callers can build the AST over several steps without collecting the complete stream, and [`AstBuilder::finish`] gives it in an editing session, whose [`Editor::commit`] normalizes it. Parsing accepts a complete UTF-8 buffer and prepares block structure before yielding events; inline resolution is deferred until consumption. [`IncrementalParser`] accepts text in pieces, such as a streamed reply, and emits the events of each document-level block once later text can no longer change it.
 //!
 //! ## Edit and serialize a document
 //!
@@ -47,7 +47,10 @@
 //! ## Parsing options
 //!
 //! `CommonMark` is the core syntax, and each extension is a [`ParseOptions`] field documented once there. [`Options::default`] enables the GFM extensions (tables, task list items, footnotes, `~~` strikethrough and literal autolinks), frontmatter, inline code languages ([`ParseOptions::inline_code_info`], which reads ``rust:`main()` `` as code in Rust where `CommonMark` reads `rust:` as text) and robust raw HTML ([`ParseOptions::html_block_blank_lines`], which continues HTML blocks across blank lines before more HTML, and [`ParseOptions::html_tag_namespaces`], which accepts namespace-prefixed tags such as `<svg:circle/>`), [`Options::gfm`] matches GitHub more closely, with single-tilde strikethrough ([`Strikethrough::SingleOrDouble`]), and [`Options::commonmark`] enables no extensions; the [`Options`] documentation lists what each preset enables and where it differs from its namesake. HTML output escapes raw HTML by default. MDX, JSX, and JavaScript expression parsing are not supported. Angle-bracket autolinks deliberately accept only a fixed table of link schemes and email addresses (see [`Options::commonmark`]). [`ParseOptions::frontmatter`] accepts language-agnostic frontmatter, and [`CodeFence`] describes authored code fences.
-#![no_std]
+// The library is `no_std`; its own tests, which share the integration tests' support files, link
+// the standard library, whose prelude those files and the writer's tests that moved into the crate
+// read (`markdown::tests`).
+#![cfg_attr(not(test), no_std)]
 #![deny(clippy::pedantic)]
 #![allow(clippy::doc_link_with_quotes)]
 #![allow(clippy::missing_panics_doc)]
@@ -59,6 +62,10 @@
 )]
 
 extern crate alloc;
+// The crate's own tests read the library through its name, as the integration tests do, so that
+// the support files they share, and tests moved from them, read it as they do there.
+#[cfg(test)]
+extern crate self as base_markdown;
 mod align_kind;
 mod bindings;
 mod block_parser;
@@ -92,6 +99,41 @@ mod test_parallel;
 #[cfg(test)]
 #[path = "../tests/support/sweep.rs"]
 mod test_sweep;
+// The integration tests' support, for the tests that need a document that normalizing would
+// change, which only the crate can give (`tests`, `markdown::tests`): their files, as
+// `tests/support/mod.rs` declares them, but for `parallel`, which the crate's tests have already
+// (`test_parallel`), and `unsettled`, which only the crate can give.
+#[cfg(test)]
+#[allow(clippy::pedantic, dead_code)]
+#[path = "../tests/support"]
+mod support {
+    pub mod corpus;
+    pub mod fixture;
+    pub mod linear;
+    mod normalize;
+    pub(crate) use crate::test_parallel as parallel;
+    pub mod round_trip;
+    pub mod session;
+
+    #[allow(unused_imports)]
+    pub use normalize::{normalized, unchanged_by_normalize, view_unchanged_by_normalize};
+
+    /// Ending an editing session without its commit, which gives its tree as it is, not
+    /// normalized, as only the crate can (`tests/support/unsettled.rs`).
+    pub mod unsettled {
+        use crate::{Document, Editor};
+
+        /// `editor`'s tree as it is, not normalized.
+        pub fn end<S: AsRef<str>>(editor: Editor<S>) -> Document<S> {
+            editor.end()
+        }
+    }
+}
+// The tests that need a document that normalizing would change, which only the crate can give,
+// moved from the integration tests as they are, under their lints (`markdown::tests` too).
+#[cfg(test)]
+#[allow(clippy::pedantic)]
+mod tests;
 
 pub mod message; // To do: externalize.
 

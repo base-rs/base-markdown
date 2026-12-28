@@ -269,17 +269,19 @@ impl Node {
     /// The tree as a document, under the default options, which read the inline code languages
     /// that a fixture can hold, but with references read by their definitions, as mdast, which
     /// the fixtures come from, reads them: an unbound reference reads back as text
-    /// (`ParseOptions::unbound_references`). The tree is given to an `AstBuilder` as events, so
-    /// it is not normalized. The frontmatter, which the fixture holds as a node at the top or
-    /// among the top's children, becomes the root's; a fence the builder does not give is set in
-    /// a session, whose commit is checked to change nothing else.
-    pub fn document(&self) -> Document {
+    /// (`ParseOptions::unbound_references`). The tree is given to an `AstBuilder` as events, in
+    /// the session that `AstBuilder::finish` opens over it, whose view reads it as the events give
+    /// it, not normalized. The frontmatter, which the fixture holds as a node at the top or among
+    /// the top's children, becomes the root's; a fence the builder does not give is set in that
+    /// session. Only the crate's own tests, of writing trees that are not normalized, end the
+    /// session without its commit (`src/markdown/tests.rs`).
+    pub fn editor(&self) -> Editor {
         let options = ParseOptions {
             unbound_references: false,
             ..ParseOptions::default()
         };
-        // The tree is given as events, as a producer gives one, so that the writer meets it as
-        // the fixture describes it, which edits, whose commit normalizes, would not leave.
+        // The tree is given as events, as a producer gives one, so that the session's view reads
+        // it as the fixture describes it, which edits would not leave.
         let empty = Document::parse(String::new(), &options).unwrap();
         let EventKind::Start(Tag::Document { line_ending, .. }) =
             empty.node(empty.root()).unwrap().kind.clone()
@@ -346,9 +348,11 @@ impl Node {
         builder
             .consume(&mut tree.events.into_iter().map(Ok), usize::MAX)
             .unwrap_or_else(|error| panic!("{:?} building {:?}", error, self));
-        let document = builder.finish(String::new()).unwrap();
+        let mut editor = builder
+            .finish(String::new(), base_markdown::MarkdownOptions::default())
+            .unwrap();
         let Some(n) = frontmatter else {
-            return document;
+            return editor;
         };
         let syntax = NodeSyntax::Frontmatter {
             info: value(&n.info),
@@ -359,15 +363,17 @@ impl Node {
             },
             closing_fence_length: n.closing_fence_length,
         };
-        let root = document.root();
-        if document.syntax(root) == Some(syntax.clone()) {
-            return document;
+        let root = editor.view().root();
+        // Events carry no syntax, so a fence other than the one the root shows is set.
+        if editor.view().syntax(root) != Some(syntax.clone()) {
+            editor.set_syntax(root, Some(syntax)).unwrap();
         }
-        // Events carry no syntax, so a fence other than the one the root shows is set in a
-        // session, whose commit must leave the rest of the tree as the events built it.
-        let mut editor = document.edit(MarkdownOptions::default());
-        editor.set_syntax(root, Some(syntax)).unwrap();
-        super::session::commit_unchanged(editor)
+        editor
+    }
+
+    /// The tree as a document, as the commit of its session (`Node::editor`) gives it, normalized.
+    pub fn document(&self) -> Document {
+        self.editor().commit()
     }
 }
 
@@ -697,17 +703,21 @@ impl MarkdownFixture for Node {
     ) -> Result<String, base_markdown::message::Message> {
         // A constructed tree is normalized before serializing, as the serializer requires, unless
         // it holds a reference that no definition binds: these fixtures, from mdast, write one as
-        // a reference, which reads back as text, and normalizing would make it that text first.
-        let mut document = self.document();
-        let bindings = document.resolve();
-        let unbound = document.descendants(document.root()).any(|id| {
-            matches!(&document.node(id).unwrap().kind,
+        // a reference, which reads back as text, and normalizing would make it that text first. A
+        // tree that is not normalized is written only by the crate's own tests (`unsettled`).
+        let editor = self.editor();
+        let view = editor.view();
+        let bindings = view.resolve();
+        let unbound = view.descendants(view.root()).any(|id| {
+            matches!(&view.node(id).unwrap().kind,
                 EventKind::Start(Tag::Link(target) | Tag::Image(target))
                     if target.reference().is_some() && bindings.destination(id).is_none())
         });
-        if !unbound {
-            document = super::normalized(document);
-        }
+        let document = if unbound {
+            super::unsettled::end(editor)
+        } else {
+            super::session::normalize_and_commit(editor)
+        };
         let written = base_markdown::to_markdown_with_options(&document, options);
         assert_runs_as_planned(&document, document.root(), options);
         written
@@ -768,9 +778,12 @@ pub fn parse_fixture(
 }
 impl PartialEq<Node> for ParsedDocument {
     fn eq(&self, other: &Node) -> bool {
-        let actual = fixture_canonical(&self.0);
-        let fixture = other.document();
-        let expected = fixture_canonical(&fixture);
+        let actual = fixture_canonical(&self.0, canonical_merging_soft_breaks(&self.0));
+        // The fixture's tree as it builds it, not normalized, read through its session's view.
+        let fixture = other.editor();
+        let view = fixture.view();
+        let events = canonical_with(view.source(), view.events().map(Result::unwrap), false);
+        let expected = fixture_canonical(&view, events);
         if actual != expected {
             eprintln!("actual semantics: {actual:#?}\nexpected semantics: {expected:#?}");
         }
@@ -785,7 +798,10 @@ impl PartialEq<ParsedDocument> for Node {
 
 /// Retain authored fields covered by construct fixtures without requiring syntax
 /// choices to be equal during semantic Markdown round trips.
-fn fixture_canonical<S: AsRef<str>>(document: &Document<S>) -> (Vec<String>, Vec<String>) {
+fn fixture_canonical(
+    document: &impl super::session::Read,
+    semantics: Vec<String>,
+) -> (Vec<String>, Vec<String>) {
     let mut syntax = Vec::new();
     for id in document.descendants(document.root()) {
         let node = document.node(id).unwrap();
@@ -824,7 +840,7 @@ fn fixture_canonical<S: AsRef<str>>(document: &Document<S>) -> (Vec<String>, Vec
             ));
         }
     }
-    (canonical_merging_soft_breaks(document), syntax)
+    (semantics, syntax)
 }
 
 /// Source extents and text chunking are deliberately independent of AST semantics.
@@ -847,18 +863,35 @@ fn reference_signature(
 /// around it, as the writer writes a soft break as a line ending and a line ending in text as
 /// `&#xA;`, so that each reads back as what it is (#609).
 pub fn canonical<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
-    canonical_with(document, true)
+    canonical_with(
+        document.source(),
+        document.events().map(Result::unwrap),
+        true,
+    )
+}
+
+/// [`canonical`] of the tree of `view`'s root, as a session leaves it, from the view's events,
+/// which give it as a document's do.
+pub fn canonical_of_view<S: AsRef<str>>(view: base_markdown::View<'_, S>) -> Vec<String> {
+    canonical_with(view.source(), view.events().map(Result::unwrap), true)
 }
 
 /// [`canonical`] with each soft break part of the text around it: for a tree that `Node`, which
 /// holds no soft break, builds, and for a soft break at the edge of an inline document, which reads
 /// back as text that holds it (3.3).
 pub fn canonical_merging_soft_breaks<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
-    canonical_with(document, false)
+    canonical_with(
+        document.source(),
+        document.events().map(Result::unwrap),
+        false,
+    )
 }
 
-fn canonical_with<S: AsRef<str>>(document: &Document<S>, soft_breaks: bool) -> Vec<String> {
-    let source = document.source();
+fn canonical_with<'a>(
+    source: &str,
+    events: impl Iterator<Item = Event<'a>>,
+    soft_breaks: bool,
+) -> Vec<String> {
     let mut output: Vec<String> = Vec::new();
     let text = |v: &EventText<'_>| v.resolve(source).unwrap().to_string();
     let mut pending = String::new();
@@ -866,8 +899,7 @@ fn canonical_with<S: AsRef<str>>(document: &Document<S>, soft_breaks: bool) -> V
     let mut after_task: Option<bool> = None;
     // The signature of the last node of the document so far, when it is a code block without a final line ending, with that line ending added. The serializer closes every fence, so a last block that the parser stores without one, from an unclosed fence or indented code at the end of the source, reads back with one.
     let mut last_code: Option<(usize, String)> = None;
-    for event in document.events() {
-        let event = event.unwrap();
+    for event in events {
         if !matches!(event.kind, EventKind::End(_) | EventKind::Separator { .. }) {
             last_code = None;
         }

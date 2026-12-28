@@ -5,7 +5,12 @@
 //! alone, and it leads where the first definition of that label in document order does, which
 //! is found when asked, so it follows every edit to the definitions.
 
+#[path = "helpers/document_bindings.rs"]
+mod helpers;
 mod support;
+use helpers::{
+    definition, find, html, parse, parsed_events, round_trip, round_trip_normalized, Lookup,
+};
 
 use base_markdown::{
     markdown::{to_markdown, to_markdown_node},
@@ -15,73 +20,8 @@ use base_markdown::{
 };
 use support::fixture::canonical;
 use support::linear::timed;
-use support::session::{commit_unchanged, edit, normalize_and_commit, Read};
-use support::{normalized, unchanged_by_normalize};
-
-fn parse(source: &str) -> Document {
-    Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap()
-}
-
-/// What the helpers read of a tree beyond `Read`, a document's or the one that a session's view
-/// reads, so that a session's tree is read before its commit, which frees what it detaches and
-/// normalizes it: where a label's definition is.
-trait Lookup: Read {
-    fn definition(&self, label: &str) -> Option<NodeId>;
-}
-
-impl<S: AsRef<str>> Lookup for Document<S> {
-    fn definition(&self, label: &str) -> Option<NodeId> {
-        self.resolve().definition(label)
-    }
-}
-
-impl<S: AsRef<str>> Lookup for View<'_, S> {
-    fn definition(&self, label: &str) -> Option<NodeId> {
-        self.resolve().definition(label)
-    }
-}
-
-fn html(document: &impl Read) -> String {
-    document.html_with(&base_markdown::Options::gfm().compile)
-}
-
-/// The first node of `document`'s attached tree, in document order, for which `find` holds.
-fn find(document: &impl Lookup, find: impl Fn(&EventKind<'_>) -> bool) -> NodeId {
-    document
-        .descendants(document.root())
-        .find(|&id| find(&document.node(id).unwrap().kind))
-        .unwrap()
-}
-
-/// The definition of `label`, as the parser reads its label.
-fn definition(document: &impl Lookup, label: &str) -> NodeId {
-    document.definition(label).unwrap()
-}
-
-/// Normalize the tree of `editor`'s session once and commit it, checking that the commit's own
-/// normalize then changes nothing, and write it as `reads_back` does, returning what was written.
-fn round_trip(editor: Editor<String>) -> String {
-    reads_back(normalize_and_commit(editor))
-}
-
-/// `round_trip` for a session whose tree is normalized once already, by `Editor::normalize` or
-/// `support::session::normalize_unchanged`: the commit, whose own normalize is then the second, is checked to
-/// change nothing.
-fn round_trip_normalized(editor: Editor<String>) -> String {
-    reads_back(commit_unchanged(editor))
-}
-
-/// Check that normalizing `document` changes nothing, write it, and check that it reads back as
-/// the same tree and renders the same, and return what was written.
-fn reads_back(document: Document) -> String {
-    assert!(unchanged_by_normalize(&document));
-    let written = to_markdown(&document).unwrap();
-    let reparsed = parse(&written);
-    assert_eq!(canonical(&reparsed), canonical(&document), "{:?}", written);
-    assert_eq!(html(&reparsed), html(&document), "{:?}", written);
-    assert_eq!(to_html(&written), html(&document), "{:?}", written);
-    written
-}
+use support::session::{commit_unchanged, edit, normalize_and_commit};
+use support::{normalized, unchanged_by_normalize, view_unchanged_by_normalize};
 
 const SOURCE: &str =
     "[a] [b][x] ![c][] [^n]\n\n[a]: /1\n\n[x]: /2\n\n[c]: /3\n\n[A]: /4\n\n[^n]: note\n";
@@ -395,7 +335,9 @@ fn events_resolve_and_documents_store_names() {
     builder
         .consume(&mut parsed.into_iter().map(Ok), usize::MAX)
         .unwrap();
-    let built = builder.finish(source).unwrap();
+    let built = builder
+        .finish(source, base_markdown::MarkdownOptions::default())
+        .unwrap();
     assert_eq!(html(&built), html(&document));
 
     let document = parse(source);
@@ -445,156 +387,6 @@ fn subtrees_write_references_bound_outside_as_resources() {
     assert_eq!(
         to_markdown_node(&document.resolve(), quote, &Default::default()).unwrap(),
         "> [a](/outer) [b]\n>\n> [b]: /inner\n>\n> [a]: /shadowed\n"
-    );
-}
-
-/// The edges of binding: footnote definitions with an edited identifier, labels that end with a
-/// line ending, lookups of nodes that are not references, a renderer whose output fails, an
-/// unbound shortcut whose text no longer fits its label, and a titled definition written outside
-/// the subtree that uses it.
-#[test]
-fn binding_edges() {
-    // A footnote definition can take an identifier another one has: coming first, it binds the
-    // calls of the identifier, and the other is a copy.
-    let document = parse("[^n] [^m]\n\n[^n]: note\n\n[^m]: other\n");
-    let note = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
-    });
-    let renamed = EventKind::Start(Tag::FootnoteDefinition {
-        identifier: Text::Value("M".into()),
-        label: Some(Text::Value("m".into())),
-    });
-    let other = document.resolve().footnote_definition("M").unwrap();
-    let mut editor = edit(document);
-    editor.set_kind(note, renamed).unwrap();
-    assert_eq!(editor.view().resolve().footnote_definition("M"), Some(note));
-    assert_ne!(other, note);
-    assert!(!support::session::normalize_unchanged(&mut editor));
-    let written = round_trip_normalized(editor);
-    assert!(written.starts_with("\\[^n] [^m]\n"), "{:?}", written);
-
-    // A label that ends with a line ending reads back with a space for it.
-    let document = parse("[a][b\n]\n\n[b\n]: /u\n");
-    let b = definition(&document, "b");
-    let mut editor = edit(document);
-    editor.detach(b).unwrap();
-    assert_eq!(html(&editor.view()), "<p>[a][b ]</p>\n");
-    let written = round_trip(editor);
-    assert_eq!(written, "\\[a]\\[b ]\n");
-
-    // A resource leads where it says; a node that is not a link, or not in the document, leads
-    // nowhere.
-    let document = parse("[a](/r \"t\") b\n");
-    let link = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
-    });
-    assert_eq!(
-        document.resolve().destination(link),
-        Some(("/r", Some("t")))
-    );
-    assert_eq!(
-        document.resolve().destination(link),
-        Some(("/r", Some("t")))
-    );
-    let paragraph = document.children(document.root()).next().unwrap();
-    assert_eq!(document.resolve().destination(paragraph), None);
-    let larger = parse(&"a\n\n".repeat(16));
-    let outside = larger.descendants(larger.root()).last().unwrap();
-    assert_eq!(document.resolve().destination(outside), None);
-    assert_eq!(document.resolve().destination(outside), None);
-
-    // An unbound reference's text that fails to be written fails the render.
-    struct Failing;
-    impl std::fmt::Write for Failing {
-        fn write_str(&mut self, value: &str) -> std::fmt::Result {
-            if value.contains('[') {
-                Err(std::fmt::Error)
-            } else {
-                Ok(())
-            }
-        }
-    }
-    let document = parse("[a]\n\n[a]: /u\n");
-    let a = definition(&document, "a");
-    let mut editor = edit(document);
-    editor.detach(a).unwrap();
-    assert!(editor
-        .view()
-        .render_html(&base_markdown::Options::gfm().compile, &mut Failing)
-        .is_err());
-
-    // An unbound shortcut whose text is no longer its label is written as a full reference, which
-    // reads back as the same text.
-    let source = "[foo]\n\n[foo]: /u\n";
-    let document = parse(source);
-    let foo = definition(&document, "foo");
-    let text = find(&document, |kind| matches!(kind, EventKind::Text(_)));
-    let link = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
-    });
-    let mut editor = edit(document);
-    editor.detach(foo).unwrap();
-    editor
-        .set_kind(text, EventKind::Text(Text::Literal("bar")))
-        .unwrap();
-    assert_eq!(html(&editor.view()), "<p>[bar]</p>\n");
-    // A session's tree is written only once committed, which makes the unbound reference text,
-    // so what is written is the tree the edits leave given as the parsed events with the same
-    // edits, which a builder keeps unbound: the reference to `label`, its text `bar`, and no
-    // definition.
-    let unbound = |label: Text<'static>| -> Document {
-        let events: Vec<_> = parsed_events(source, |kind| match kind {
-            EventKind::Start(Tag::Link(_)) => {
-                *kind = EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
-                    kind: ReferenceKind::Shortcut,
-                    label: label.clone(),
-                }))));
-            }
-            EventKind::Text(_) => *kind = EventKind::Text(Text::Literal("bar")),
-            _ => {}
-        })
-        .into_iter()
-        .filter(|event| !matches!(event.kind, EventKind::Definition { .. }))
-        .collect();
-        let mut builder = AstBuilder::with_options(ParseOptions::gfm());
-        builder
-            .consume(&mut events.into_iter().map(Ok), usize::MAX)
-            .unwrap();
-        builder.finish(source.to_owned()).unwrap()
-    };
-    let built = unbound(Text::Literal("foo"));
-    assert_eq!(html(&built), html(&editor.view()));
-    assert_eq!(to_markdown(&built).unwrap(), "[bar][foo]\n");
-
-    // One whose label is too long for a full reference to read back is written as one all the
-    // same, as text reads back as text. Its label is then part of that text, which the document
-    // does not render, so a document is normalized before it is written to read back as itself.
-    let label = "a".repeat(1000);
-    editor
-        .set_kind(
-            link,
-            EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
-                kind: ReferenceKind::Shortcut,
-                label: Text::Value(label.clone().into()),
-            })))),
-        )
-        .unwrap();
-    let built = unbound(Text::Value(label.clone().into()));
-    let written = to_markdown(&built).unwrap();
-    assert_eq!(written, format!("[bar][{}]\n", label));
-    assert_eq!(to_html(&written), format!("<p>[bar][{}]</p>\n", label));
-    assert_eq!(html(&editor.view()), "<p>[bar]</p>\n");
-    assert_eq!(html(&built), html(&editor.view()));
-    assert_eq!(round_trip(editor), "\\[bar]\n");
-
-    // A reference bound outside the written subtree is written as a resource with its title.
-    let document = parse("[a]: /outer \"T\"\n\n> [a]\n");
-    let quote = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
-    assert_eq!(
-        to_markdown_node(&document.resolve(), quote, &Default::default()).unwrap(),
-        "> [a](/outer \"T\")\n"
     );
 }
 
@@ -1068,24 +860,16 @@ fn whole_document_work_with_copies_far_apart_is_linear() {
     growth_of_sessions("normalize", make, |_| {}, |editor| editor.normalize());
 }
 
-/// The events of `source`, from the parser, with `edit` applied to each.
-fn parsed_events(source: &str, edit: impl Fn(&mut EventKind<'_>)) -> Vec<Event<'_>> {
-    EventParser::new(source, &ParseOptions::gfm())
-        .map(Result::unwrap)
-        .map(|mut event| {
-            edit(&mut event.kind);
-            event
-        })
-        .collect()
-}
-
 /// A document built from `events` of `source`.
 fn build<'s>(events: Vec<Event<'s>>, source: &'s str) -> Document<&'s str> {
     let mut builder = AstBuilder::new();
     builder
         .consume(&mut events.into_iter().map(Ok), usize::MAX)
         .unwrap();
-    builder.finish(source).unwrap()
+    builder
+        .finish(source, base_markdown::MarkdownOptions::default())
+        .map(base_markdown::Editor::commit)
+        .unwrap()
 }
 
 fn rewrite(destination: &mut Text<'_>) {
@@ -1691,9 +1475,11 @@ fn built_names_without_definitions_are_unbound() {
             builder
                 .consume(&mut events.clone().into_iter().map(Ok), usize::MAX)
                 .unwrap();
-            let document = builder.finish("").unwrap();
-            assert_eq!(unchanged_by_normalize(&document), unbound);
-            let document = normalized(document);
+            let editor = builder
+                .finish("", base_markdown::MarkdownOptions::default())
+                .unwrap();
+            assert_eq!(view_unchanged_by_normalize(editor.view()), unbound);
+            let document = normalize_and_commit(editor);
             assert!(unchanged_by_normalize(&document));
             let paragraph = document.children(document.root()).next().unwrap();
             assert_eq!(

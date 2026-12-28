@@ -3,22 +3,21 @@
 
 // Each path that builds or edits a tree checks the one content model (#194).
 
+#[path = "helpers/content_model.rs"]
+mod helpers;
 mod support;
+use helpers::{build_and_render, document_start, empty, first};
 
 use base_markdown::stream::Target;
 use base_markdown::{
     render_events,
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    Document, NodeId, Options, ParseOptions,
+    Document, Options, ParseOptions,
 };
 use support::fixture::{to_markdown, to_markdown_node};
 use support::round_trip::assert_refused_and_rendered;
-use support::session::{as_built, edit, Read};
+use support::session::{edit, rebuilt, Read};
 use support::unchanged_by_normalize;
-
-fn empty() -> Document {
-    Document::parse(String::new(), &ParseOptions::default()).unwrap()
-}
 
 fn link() -> EventKind<'static> {
     EventKind::Start(Tag::Link(Target::Resource {
@@ -32,10 +31,6 @@ fn note() -> EventKind<'static> {
         identifier: Text::Literal("N"),
         label: None,
     }
-}
-
-fn first(document: &Document, id: NodeId) -> NodeId {
-    document.children(id).next().unwrap()
 }
 
 #[test]
@@ -90,7 +85,7 @@ fn a_footnote_reference_inside_a_link_is_added_and_renders_as_text() {
         .unwrap();
     document.append_child(strong, note()).unwrap();
     document.attach(emphasis, strong, None).unwrap();
-    let document = as_built(document.view());
+    let document = rebuilt(document.view());
     assert_eq!(
         assert_refused_and_rendered(&document),
         "<p><a href=\"u\"><em>[^N]<strong>[^N]</strong></em></a></p>"
@@ -211,52 +206,6 @@ fn kinds_change_only_within_their_class() {
 }
 
 #[test]
-fn a_task_item_without_a_first_paragraph_has_no_checkbox() {
-    let document = empty();
-    let root = document.root();
-    let mut document = edit(document);
-    let list = document
-        .append_child(
-            root,
-            EventKind::Start(Tag::List {
-                start: None,
-                tight: true,
-            }),
-        )
-        .unwrap();
-    let task = EventKind::Start(Tag::Item {
-        checked: Some(true),
-        spread: false,
-    });
-    let item = document.append_child(list, task.clone()).unwrap();
-    document
-        .append_child(
-            item,
-            EventKind::CodeBlock {
-                value: Text::Literal("a\n"),
-                info: None,
-                fence: None,
-                unclosed: false,
-            },
-        )
-        .unwrap();
-    document.append_child(list, task).unwrap();
-    assert!(!document.view().html().contains("checkbox"));
-    let unsettled = as_built(document.view());
-    let markdown = to_markdown(&unsettled).unwrap();
-    assert!(!markdown.contains('['), "{:?}", markdown);
-    assert!(!unchanged_by_normalize(&unsettled));
-    let document = document.commit();
-    assert!(document.descendants(document.root()).all(|id| !matches!(
-        document.node(id).unwrap().kind,
-        EventKind::Start(Tag::Item {
-            checked: Some(_),
-            ..
-        })
-    )));
-}
-
-#[test]
 fn table_parts_are_written_on_their_own() {
     let document =
         Document::parse("| a | b |\n| - | - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
@@ -297,7 +246,10 @@ fn frontmatter_without_recorded_fences_is_written_with_dashes() {
             usize::MAX,
         )
         .unwrap();
-    let document = builder.finish(String::new()).unwrap();
+    let document = builder
+        .finish(String::new(), base_markdown::MarkdownOptions::default())
+        .map(base_markdown::Editor::commit)
+        .unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "---\na: 1\n---\n\nb\n");
 }
 
@@ -321,7 +273,9 @@ fn built_spans_outside_the_source_are_rejected() {
         )
         .unwrap();
     assert!(matches!(
-        builder.finish("ab".to_owned()),
+        builder
+            .finish("ab".to_owned(), base_markdown::MarkdownOptions::default())
+            .map(base_markdown::Editor::commit),
         Err(StreamError::InvalidRange)
     ));
 }
@@ -331,32 +285,6 @@ fn text_content_includes_code_blocks() {
     let document =
         Document::parse("```\ncode\n```\n".to_owned(), &ParseOptions::default()).unwrap();
     assert_eq!(document.resolve().text_content(document.root()), "code\n");
-}
-
-fn document_start(frontmatter: Option<&'static str>) -> EventKind<'static> {
-    EventKind::Start(Tag::Document {
-        line_ending: None,
-        frontmatter: frontmatter.map(Text::Literal),
-    })
-}
-
-// Build and render the events, returning what the builder and the HTML writer report.
-fn build_and_render(
-    kinds: &[EventKind<'static>],
-) -> (Result<(), StreamError>, Result<(), StreamError>) {
-    let events = || {
-        kinds
-            .iter()
-            .cloned()
-            .map(|kind| Ok(Event { kind, span: 0..0 }))
-    };
-    let mut builder = base_markdown::AstBuilder::new();
-    let built = builder
-        .consume(&mut events(), usize::MAX)
-        .and_then(|_| builder.finish(String::new()).map(drop));
-    let mut output = String::new();
-    let rendered = render_events("", events(), &Options::default().compile, &mut output);
-    (built, rendered)
 }
 
 fn nesting(result: &Result<(), StreamError>) -> bool {
@@ -541,7 +469,7 @@ fn frontmatter_values_have_the_form_the_parser_stores() {
         document
             .append_child(paragraph, EventKind::Text(Text::Literal("b")))
             .unwrap();
-        let document = as_built(document.view());
+        let document = rebuilt(document.view());
         assert!(unchanged_by_normalize(&document), "{:?}", body);
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(markdown, written);
@@ -562,90 +490,6 @@ fn frontmatter_values_have_the_form_the_parser_stores() {
         );
         assert_eq!(document.view().frontmatter(), None);
     }
-}
-
-fn header_cell() -> EventKind<'static> {
-    EventKind::Start(Tag::TableCell)
-}
-
-// A table cell is one line, so it holds no soft or hard break at any depth, which the parser never
-// reads there, on every path (#214).
-// A table cell is one line, so it has no spelling for a soft or hard break at any depth, which the
-// parser never reads there (#214). The rule looks at ancestors, so it is one of spellability
-// (contract 1.2): every path adds the break, the writer refuses it, and the renderer writes it.
-#[test]
-fn a_break_inside_a_table_cell_is_added_and_refused_when_written() {
-    for line_break in [
-        EventKind::HardBreak,
-        EventKind::SoftBreak(Text::Literal("\n")),
-    ] {
-        let document = Document::parse("| a |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
-        let table = first(&document, document.root());
-        let cell = first(&document, first(&document, first(&document, table)));
-        let root = document.root();
-        let mut document = edit(document);
-        let emphasis = document
-            .append_child(cell, EventKind::Start(Tag::Emphasis))
-            .unwrap();
-        document
-            .append_child(emphasis, EventKind::Text(Text::Literal("b")))
-            .unwrap();
-        document.append_child(emphasis, line_break.clone()).unwrap();
-        document
-            .append_child(emphasis, EventKind::Text(Text::Literal("d")))
-            .unwrap();
-        // A subtree that holds one is attached there too.
-        let paragraph = document
-            .append_child(root, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        let strong = document
-            .append_child(paragraph, EventKind::Start(Tag::Strong))
-            .unwrap();
-        document
-            .append_child(strong, EventKind::Text(Text::Literal("c")))
-            .unwrap();
-        document.append_child(strong, line_break.clone()).unwrap();
-        document
-            .append_child(strong, EventKind::Text(Text::Literal("e")))
-            .unwrap();
-        document.attach(emphasis, strong, None).unwrap();
-        assert_refused_and_rendered(&as_built(document.view()));
-        let (built, rendered) = build_and_render(&[
-            document_start(None),
-            EventKind::Start(Tag::Table {
-                alignments: Box::new([base_markdown::AlignKind::None]),
-            }),
-            EventKind::Start(Tag::TableHead),
-            EventKind::Start(Tag::TableRow),
-            header_cell(),
-            EventKind::Start(Tag::Delete),
-            line_break,
-            EventKind::End(TagKind::Delete),
-            EventKind::End(TagKind::TableCell),
-            EventKind::End(TagKind::TableRow),
-            EventKind::End(TagKind::TableHead),
-            EventKind::End(TagKind::Table),
-            EventKind::End(TagKind::Document),
-        ]);
-        assert!(built.is_ok(), "{:?}", built);
-        assert!(rendered.is_ok(), "{:?}", rendered);
-    }
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn a_serialized_break_in_a_table_cell_is_read_and_refused_when_written() {
-    let document = Document::parse("| *a* b |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
-    let mut wire = serde_json::to_value(&document).unwrap();
-    let text = wire["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .rposition(|node| node["kind"].get("Text").is_some())
-        .unwrap();
-    wire["nodes"][text]["kind"] = serde_json::json!("HardBreak");
-    let document = serde_json::from_value::<Document>(wire).unwrap();
-    assert_refused_and_rendered(&document);
 }
 
 // The parser reads no break in a table cell, under any options.

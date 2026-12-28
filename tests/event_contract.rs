@@ -302,7 +302,10 @@ fn paragraph(kind: EventKind<'static>) -> Vec<Result<Event<'static>, StreamError
 fn build(source: &str, kind: EventKind<'static>) -> Result<(), StreamError> {
     let mut builder = AstBuilder::new();
     builder.consume(&mut paragraph(kind).into_iter(), usize::MAX)?;
-    builder.finish(source).map(drop)
+    builder
+        .finish(source, base_markdown::MarkdownOptions::default())
+        .map(base_markdown::Editor::commit)
+        .map(drop)
 }
 
 /// An inline code language that would not read back as one is rejected wherever an event enters
@@ -515,7 +518,10 @@ fn builder_failures_are_permanent_and_completion_does_not_pull_again() {
         let mut builder = AstBuilder::new();
         assert!(builder.consume(&mut input.into_iter(), usize::MAX).is_err());
         assert!(builder.consume(&mut std::iter::empty(), 0).is_err());
-        assert!(builder.finish("").is_err());
+        assert!(builder
+            .finish("", base_markdown::MarkdownOptions::default())
+            .map(base_markdown::Editor::commit)
+            .is_err());
     }
     let mut builder = AstBuilder::new();
     builder
@@ -528,7 +534,15 @@ fn builder_failures_are_permanent_and_completion_does_not_pull_again() {
         builder.consume(&mut forbidden, 1).unwrap(),
         BuildProgress::Complete
     );
-    assert_eq!(builder.finish("").unwrap().slots().len(), 1);
+    assert_eq!(
+        builder
+            .finish("", base_markdown::MarkdownOptions::default())
+            .map(base_markdown::Editor::commit)
+            .unwrap()
+            .slots()
+            .len(),
+        1
+    );
 }
 
 #[test]
@@ -555,7 +569,11 @@ fn builder_links_siblings_across_nested_and_empty_containers() {
         let mut builder = AstBuilder::new();
         let mut events = input.iter().cloned().map(Ok);
         while builder.consume(&mut events, budget).unwrap() == BuildProgress::Pending {}
-        let ast = builder.finish("").unwrap();
+        // Read in the session, as the builder leaves the tree, which its commit would change.
+        let editor = builder
+            .finish("", base_markdown::MarkdownOptions::default())
+            .unwrap();
+        let ast = editor.view();
         assert_eq!(
             ast.events().map(Result::unwrap).collect::<Vec<_>>(),
             input,
@@ -593,9 +611,8 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
             .consume(&mut document(kinds).into_iter(), usize::MAX)
             .unwrap();
         let mut ast = builder
-            .finish("x")
-            .unwrap()
-            .edit(MarkdownOptions::default());
+            .finish("x", base_markdown::MarkdownOptions::default())
+            .unwrap();
         let root = ast.view().root();
         assert!(ast.view().node(root).unwrap().parent().is_none());
         assert!(ast.set_text(root, "").is_err());
@@ -1406,7 +1423,12 @@ fn definition_labels_longer_than_the_parser_reads_are_rejected() {
                         &mut document(vec![definition(Text::Source(0..label.len()))]).into_iter(),
                         usize::MAX,
                     )
-                    .and_then(|_| builder.finish(label).map(drop))
+                    .and_then(|_| {
+                        builder
+                            .finish(label, base_markdown::MarkdownOptions::default())
+                            .map(base_markdown::Editor::commit)
+                            .map(drop)
+                    })
             },
             render(label, definition(Text::Source(0..label.len()))),
         ];

@@ -79,7 +79,10 @@ fn construction_pulls_only_its_budget_and_detaches_edits() {
         assert_eq!(builder.len(), 1);
         while builder.consume(&mut events, 2).unwrap() == BuildProgress::Pending {}
     }
-    let document = builder.finish(source).unwrap();
+    let document = builder
+        .finish(source, base_markdown::MarkdownOptions::default())
+        .map(base_markdown::Editor::commit)
+        .unwrap();
     let paragraph = document
         .node(document.root())
         .unwrap()
@@ -113,9 +116,11 @@ fn one_event_budgets_preserve_empty_regions_and_block_separators() {
         while builder.consume(&mut events, 1).unwrap() == BuildProgress::Pending {}
         assert!(events.next().is_none());
         assert!(events.next().is_none());
-        let document = builder.finish(source).unwrap();
+        // The tree as the builder built it, read through its session's view, as the commit would
+        // normalize it.
+        let editor = builder.finish(source, base_markdown::MarkdownOptions::default()).unwrap();
         let mut output = String::new();
-        render_events(source, document.events(), &options.compile, &mut output).unwrap();
+        render_events(source, editor.view().events(), &options.compile, &mut output).unwrap();
         assert_eq!(output, expected, "{source:?}");
     }
 }
@@ -217,12 +222,18 @@ fn consumers_reject_broken_streams_and_propagate_writer_errors() {
         assert!(render_events("", input, &options.compile, &mut output).is_err());
     }
     let mut builder = AstBuilder::new();
-    assert!(builder.finish("").is_err());
+    assert!(builder
+        .finish("", base_markdown::MarkdownOptions::default())
+        .map(base_markdown::Editor::commit)
+        .is_err());
     builder = AstBuilder::new();
     let mut malformed = vec![event(EventKind::End(TagKind::Paragraph))].into_iter();
     assert!(builder.consume(&mut malformed, 1).is_err());
     assert!(builder.consume(&mut malformed, 1).is_err());
-    assert!(builder.finish("").is_err());
+    assert!(builder
+        .finish("", base_markdown::MarkdownOptions::default())
+        .map(base_markdown::Editor::commit)
+        .is_err());
     let mut builder = AstBuilder::new();
     let mut malformed = vec![
         event(EventKind::Start(Tag::Document {
@@ -234,7 +245,12 @@ fn consumers_reject_broken_streams_and_propagate_writer_errors() {
     ]
     .into_iter();
     builder.consume(&mut malformed, usize::MAX).unwrap();
-    assert!(matches!(builder.finish(""), Err(StreamError::InvalidRange)));
+    assert!(matches!(
+        builder
+            .finish("", base_markdown::MarkdownOptions::default())
+            .map(base_markdown::Editor::commit),
+        Err(StreamError::InvalidRange)
+    ));
     assert!(Text::Source(1..2).resolve("é").is_err());
     assert_eq!(Text::Literal("literal").resolve("").unwrap(), "literal");
     assert_eq!(
@@ -348,7 +364,9 @@ fn edits_and_consumers_validate_the_same_contract() {
         let mut other = input.iter().map(|e| Ok(e.as_ref().unwrap().clone()));
         assert!(builder
             .consume(&mut other, usize::MAX)
-            .and_then(|_| builder.finish(""))
+            .and_then(|_| builder
+                .finish("", base_markdown::MarkdownOptions::default())
+                .map(base_markdown::Editor::commit))
             .is_err());
         assert!(render_events("", input, &options.compile, &mut output).is_err());
     }
@@ -543,5 +561,8 @@ fn custom_producer_diagnostics_reach_both_consumers() {
     let mut events = core::iter::once(Err(StreamError::from(diagnostic.clone())));
     let error = builder.consume(&mut events, 1).unwrap_err();
     assert!(matches!(error, StreamError::Parse(message) if message == diagnostic));
-    assert!(builder.finish("").is_err());
+    assert!(builder
+        .finish("", base_markdown::MarkdownOptions::default())
+        .map(base_markdown::Editor::commit)
+        .is_err());
 }
