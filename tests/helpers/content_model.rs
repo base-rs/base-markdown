@@ -6,6 +6,7 @@
 
 #![allow(dead_code)]
 
+use crate::support::session::Read;
 use base_markdown::{
     render_events,
     stream::{Event, EventKind, StreamError, Tag, Text},
@@ -16,7 +17,7 @@ pub(crate) fn empty() -> Document {
     Document::parse(String::new(), &ParseOptions::default()).unwrap()
 }
 
-pub(crate) fn first(document: &Document, id: NodeId) -> NodeId {
+pub(crate) fn first(document: &impl Read, id: NodeId) -> NodeId {
     document.children(id).next().unwrap()
 }
 

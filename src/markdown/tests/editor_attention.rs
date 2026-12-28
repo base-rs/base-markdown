@@ -84,7 +84,7 @@ fn sweep(document: &Document<String>, random: &mut Random, tally: &mut Tally) {
         ..MarkdownOptions::default()
     };
     for (document, normal) in [(document, false), (&normalized, true)] {
-        for block in blocks(document) {
+        for (position, block) in blocks(document).into_iter().enumerate() {
             let length = visible(&document.resolve(), block).len();
             let mut ranges = Vec::new();
             if length <= 8 {
@@ -104,7 +104,7 @@ fn sweep(document: &Document<String>, random: &mut Random, tally: &mut Tally) {
                 } else {
                     &MarkdownOptions::default()
                 };
-                check(document, normal, options, kind, block, range, tally);
+                check(document, normal, options, kind, position, range, tally);
             }
         }
     }
@@ -148,16 +148,18 @@ const KINDS: [Kind; 6] = [
     Kind::Unstrike,
 ];
 
-// Check one operation on a clone of `document` against the oracle.
+// Check one operation on a clone of `document`, on its block at `position` among its blocks
+// (`blocks`), against the oracle.
 fn check(
     document: &Document<String>,
     normalized: bool,
     options: &MarkdownOptions,
     kind: Kind,
-    block: NodeId,
+    position: usize,
     range: std::ops::Range<usize>,
     tally: &mut Tally,
 ) {
+    let block = blocks(document)[position];
     let context = format!(
         "{:?} {:?} {:?} {:?} in {:?}",
         kind,
@@ -167,18 +169,19 @@ fn check(
         document.source()
     );
     let edited = document.clone();
-    let before_snapshot = snapshot(&edited);
-    let others: Vec<_> = blocks(&edited)
-        .into_iter()
-        .filter(|&id| id != block)
-        .collect();
     let mut editor = edited.edit(options.clone());
+    let before_snapshot = snapshot(&editor);
+    let session_block = blocks(&editor)[position];
+    let others: Vec<_> = blocks(&editor)
+        .into_iter()
+        .filter(|&id| id != session_block)
+        .collect();
     let (before, before_others) = {
         let resolution = editor.resolution();
         let others: Vec<_> = others.iter().map(|&id| events(&resolution, id)).collect();
-        (visible(&resolution, block), others)
+        (visible(&resolution, session_block), others)
     };
-    match kind.apply(&mut editor, block, range.clone()) {
+    match kind.apply(&mut editor, session_block, range.clone()) {
         Err(refusal) => {
             let mut rule = refusal.message.rule_id;
             if rule == "unwritable-node" {
@@ -192,7 +195,7 @@ fn check(
         Ok(()) => {
             tally.changed += 1;
             let resolution = editor.resolution();
-            let after = visible(&resolution, block);
+            let after = visible(&resolution, session_block);
             // The characters, not whether each is syntax: a shortcut that nothing binds, left
             // directly before a link, a footnote call or another reference, becomes text, which
             // renders the same.

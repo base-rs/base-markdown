@@ -44,16 +44,16 @@ fn references_follow_definition_edits_and_removal() {
         (2, "/ignored"),
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let mut document = edit(document);
         let definition = document
             .descendants(document.root())
             .find(|&id| {
                 matches!(
-                    document.node(id).unwrap().kind,
+                    document.node(id).unwrap().kind(),
                     EventKind::Definition { .. }
                 )
             })
             .unwrap();
-        let mut document = edit(document);
         match operation {
             0 => document
                 .set_kind(
@@ -130,8 +130,8 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
     use base_markdown::{stream::Reference, ReferenceKind};
     for target in ["/original", "/changed"] {
         let document = empty();
-        let root = document.root();
         let mut document = edit(document);
+        let root = document.root();
         let paragraph = document
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -214,8 +214,8 @@ fn labels_the_parser_cannot_read_are_rejected() {
         ReferenceKind,
     };
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     let paragraph = document
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -454,21 +454,21 @@ fn labels_the_parser_cannot_read_are_rejected() {
     let label = "ΐ".repeat(499);
     let source = format!("[^{label}]\n\n[^{label}]: x\n");
     let parsed = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
+    let mut parsed = edit(parsed);
     let call = parsed
         .descendants(parsed.root())
         .find(|&id| {
             matches!(
-                parsed.node(id).unwrap().kind,
+                parsed.node(id).unwrap().kind(),
                 EventKind::FootnoteReference { .. }
             )
         })
         .unwrap();
-    let EventKind::FootnoteReference { identifier, .. } = &parsed.node(call).unwrap().kind else {
+    let kind = parsed.node(call).unwrap().kind().clone();
+    let EventKind::FootnoteReference { identifier, .. } = &kind else {
         unreachable!("found a call");
     };
     assert!(identifier.resolve(parsed.source()).unwrap().len() > 999);
-    let kind = parsed.node(call).unwrap().kind.clone();
-    let mut parsed = edit(parsed);
     parsed.set_kind(call, kind).unwrap();
     let parsed = parsed.commit();
     assert_eq!(to_markdown(&parsed).unwrap(), source);
@@ -477,20 +477,20 @@ fn labels_the_parser_cannot_read_are_rejected() {
 #[test]
 fn detached_nodes_and_invalid_subtree_indices_are_handled() {
     let document = Document::parse("a\n\n- item\n", &ParseOptions::default()).unwrap();
+    let mut document = edit(document);
     let text = document
         .descendants(document.root())
-        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
+        .find(|&id| matches!(document.node(id).unwrap().kind(), EventKind::Text(_)))
         .unwrap();
     let item = document
         .descendants(document.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Item { .. })
             )
         })
         .unwrap();
-    let mut document = edit(document);
     document.detach(text).unwrap();
     document.detach(item).unwrap();
     // A detached subtree stays whole until the commit, which frees it.
@@ -527,8 +527,8 @@ fn structured_image_alt_and_link_text_use_their_semantic_content() {
 #[test]
 fn block_leaves_inside_a_heading_are_rejected() {
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     let heading = document
         .append_child(root, EventKind::Start(Tag::Heading(1)))
         .unwrap();
@@ -573,8 +573,8 @@ fn table_parts_hold_only_their_own_parts() {
         ],
     ] {
         let document = empty();
-        let mut container = document.root();
         let mut document = edit(document);
+        let mut container = document.root();
         for tag in chain {
             container = document
                 .append_child(container, EventKind::Start(tag.clone()))
@@ -586,8 +586,8 @@ fn table_parts_hold_only_their_own_parts() {
         ));
     }
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     let table = document
         .append_child(
             root,
@@ -613,8 +613,8 @@ fn table_parts_hold_only_their_own_parts() {
 #[test]
 fn list_children_must_be_items() {
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     let list = document
         .append_child(
             root,

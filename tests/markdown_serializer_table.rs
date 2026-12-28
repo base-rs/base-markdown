@@ -5,7 +5,7 @@
 mod helpers;
 mod support;
 use helpers::built_table;
-use support::session::commit_unchanged;
+use support::session::{commit_unchanged, Read};
 
 use base_markdown::{
     stream::{EventKind, Tag, Text},
@@ -134,25 +134,25 @@ fn table_cells_escape_pipes_in_reference_labels() {
 #[test]
 fn table_cells_escape_bare_pipes_in_edited_reference_labels() {
     let document = Document::parse("| [x][a] |\n| - |\n\n[a]: c\n", &ParseOptions::gfm()).unwrap();
-    let link = document
-        .descendants(document.root())
+    let mut editor = document.edit(Default::default());
+    let link = editor
+        .descendants(editor.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Link { .. })
             )
         })
         .unwrap();
-    let definition = document
-        .descendants(document.root())
+    let definition = editor
+        .descendants(editor.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 EventKind::Definition { .. }
             )
         })
         .unwrap();
-    let mut editor = document.edit(Default::default());
     support::fixture::set_reference(&mut editor, link, ReferenceKind::Full, Text::Literal("a|b"))
         .unwrap();
     editor
@@ -202,11 +202,12 @@ fn labels_keep_their_raw_text() {
 #[test]
 fn edited_labels_are_written_as_they_are() {
     let document = Document::parse("[a]: c\n", &ParseOptions::gfm()).unwrap();
-    let definition = document
-        .descendants(document.root())
+    let mut editor = document.edit(Default::default());
+    let definition = editor
+        .descendants(editor.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 EventKind::Definition { .. }
             )
         })
@@ -216,7 +217,6 @@ fn edited_labels_are_written_as_they_are() {
         destination: Text::Literal("c"),
         title: None,
     };
-    let mut editor = document.edit(Default::default());
     assert!(matches!(
         editor.set_kind(definition, definition_of("a[b\\")),
         Err(base_markdown::stream::StreamError::InvalidValue)
@@ -278,8 +278,8 @@ fn synthetic_delimiter_rows_in_paragraphs_stay_text() {
         ("a\n| - |", false, "a&#xA;| - |\n"),
     ] {
         let document = Document::parse("", &ParseOptions::gfm()).unwrap();
-        let root = document.root();
         let mut editor = document.edit(Default::default());
+        let root = editor.root();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -371,8 +371,8 @@ fn tables_that_the_limit_would_end_early_are_refused() {
     let error = to_markdown(&cut).unwrap_err();
     assert_eq!(error.rule_id, "unwritable-node");
     // A paragraph after the whole table reads back after it.
-    let root = normalized.root();
     let mut editor = normalized.edit(Default::default());
+    let root = editor.root();
     let paragraph = editor
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();

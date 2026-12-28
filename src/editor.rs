@@ -56,10 +56,10 @@ impl core::fmt::Display for Refusal {
 ///
 /// let source = "- [a]: /u\n\n  *<div>* x\n";
 /// let document = Document::parse(source, &ParseOptions::default()).unwrap();
-/// let list = document.children(document.root()).next().unwrap();
-/// let item = document.children(list).next().unwrap();
-/// let paragraph = document.children(item).last().unwrap();
 /// let mut editor = document.edit(MarkdownOptions::default());
+/// let list = editor.view().root().first_child().unwrap();
+/// let item = list.first_child().unwrap();
+/// let paragraph = item.children().last().unwrap().id();
 /// editor.unemphasize(paragraph, 0..1).unwrap();
 /// let mut html = String::new();
 /// editor.view().render_html(&Default::default(), &mut html).unwrap();
@@ -106,8 +106,8 @@ impl<S: AsRef<str>> Document<S> {
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("[a]\n\n[a]: /u\n", &ParseOptions::default()).unwrap();
-    /// let root = document.root();
     /// let mut editor = document.edit(MarkdownOptions::default());
+    /// let root = editor.view().root().id();
     /// let paragraph = editor.append_child(root, EventKind::Start(Tag::Paragraph)).unwrap();
     /// editor.append_child(paragraph, EventKind::Text(Text::Literal("b"))).unwrap();
     /// let definition = editor.view().root().children().nth(2).unwrap().id();
@@ -133,8 +133,8 @@ impl<S: AsRef<str>> Document<S> {
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// let block = document.children(document.root()).next().unwrap();
     /// let mut editor = document.edit(MarkdownOptions::default());
+    /// let block = editor.view().root().first_child().unwrap().id();
     /// editor.emphasize(block, 0..1).unwrap();
     /// let mut html = String::new();
     /// document.render_html(&Default::default(), &mut html).unwrap();
@@ -430,8 +430,8 @@ impl<S: AsRef<str>> Editor<S> {
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a\n\nb\n", &ParseOptions::default()).unwrap();
-    /// let first = document.children(document.root()).next().unwrap();
     /// let mut editor = document.edit(MarkdownOptions::default());
+    /// let first = editor.view().root().first_child().unwrap().id();
     /// editor.detach(first).unwrap();
     /// let document = editor.commit();
     /// assert!(document.node(first).is_none());
@@ -556,8 +556,8 @@ impl<S: AsRef<str>> Editor<S> {
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a [b c](u) d\n", &ParseOptions::default()).unwrap();
-    /// let block = document.children(document.root()).next().unwrap();
     /// let mut editor = document.edit(MarkdownOptions::default());
+    /// let block = editor.view().root().first_child().unwrap().id();
     /// editor.emphasize(block, 2..7).unwrap();
     /// let refusal = editor.emphasize(block, 0..0).unwrap_err();
     /// assert_eq!(refusal.message.rule_id, "empty-range");
@@ -617,8 +617,8 @@ impl<S: AsRef<str>> Editor<S> {
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("*a b c*\n", &ParseOptions::default()).unwrap();
-    /// let block = document.children(document.root()).next().unwrap();
     /// let mut editor = document.edit(MarkdownOptions::default());
+    /// let block = editor.view().root().first_child().unwrap().id();
     /// editor.unemphasize(block, 2..3).unwrap();
     /// let document = editor.commit();
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "*a* b *c*\n");
@@ -806,11 +806,14 @@ impl<S: AsRef<str>> Editor<S> {
     /// };
     ///
     /// let document = Document::parse("a *b*\n".to_owned(), &ParseOptions::default()).unwrap();
-    /// let text = document
-    ///     .descendants(document.root())
-    ///     .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
-    ///     .unwrap();
     /// let mut editor = document.edit(MarkdownOptions::default());
+    /// let text = editor
+    ///     .view()
+    ///     .root()
+    ///     .descendants()
+    ///     .find(|node| matches!(node.kind(), EventKind::Text(_)))
+    ///     .unwrap()
+    ///     .id();
     /// editor.set_text(text, "a and ").unwrap();
     /// // A value holding NUL is rejected, and the node left as it was.
     /// assert!(matches!(
@@ -976,20 +979,22 @@ impl<S: AsRef<str>> Editor<S> {
     /// )
     /// .unwrap();
     ///
+    /// let mut editor = document.edit(MarkdownOptions::default());
+    ///
     /// // Find the heading, and the last node of its section and subsections.
-    /// let install = document
-    ///     .resolve()
+    /// let install = editor
+    ///     .resolution()
     ///     .headings(&HeadingOptions::default())
     ///     .into_iter()
     ///     .find(|heading| heading.text == "Install")
     ///     .unwrap()
     ///     .node;
-    /// let last = document.heading_section_last(install, true).unwrap();
+    /// let view = editor.view();
+    /// let last = view.node(install).unwrap().heading_section_last(true).unwrap().id();
+    /// let root = view.root().id();
     ///
     /// // Insert the other document there, one level deeper than its own headings were.
     /// let options = InsertOptions { heading_shift: 2 };
-    /// let root = document.root();
-    /// let mut editor = document.edit(MarkdownOptions::default());
     /// editor
     ///     .insert_from(root, Some(last), &other, other.children(other.root()), &options)
     ///     .unwrap();
@@ -1149,10 +1154,12 @@ mod tests {
     #[test]
     fn the_commit_normalizes_again_only_after_an_edit() {
         let document = Document::parse("# a\n\nb *c*\n", &ParseOptions::default()).unwrap();
-        let root = document.root();
-        let paragraph = document.children(root).nth(2).unwrap();
-        let text = document.children(paragraph).next().unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
+        let view = editor.view();
+        let root = view.root().id();
+        let paragraph = view.root().children().nth(2).unwrap();
+        let text = paragraph.first_child().unwrap().id();
+        let paragraph = paragraph.id();
         assert!(!editor.normalized);
         editor.normalize();
         assert!(editor.normalized && editor.changed);
@@ -1195,11 +1202,12 @@ mod tests {
     fn the_commit_skips_its_normalize_after_the_sessions_normalize() {
         for skip in [false, true] {
             let document = Document::parse("a\\*b\n", &ParseOptions::default()).unwrap();
-            let paragraph = document.children(document.root()).next().unwrap();
-            let text = document.children(paragraph).next().unwrap();
-            let parsed = document.children(paragraph).count();
-            assert!(parsed > 1);
             let mut editor = document.edit(MarkdownOptions::default());
+            let paragraph = editor.view().root().first_child().unwrap();
+            let text = paragraph.first_child().unwrap().id();
+            let parsed = paragraph.children().count();
+            let paragraph = paragraph.id();
+            assert!(parsed > 1);
             editor.set_text(text, "a").unwrap();
             // As `normalize` leaves it, without normalizing.
             editor.normalized = skip;
@@ -1217,12 +1225,14 @@ mod tests {
     #[test]
     fn the_sessions_list_is_kept_to_its_detached_roots() {
         let document = Document::parse("a\n\nb\n\nc\n", &ParseOptions::default()).unwrap();
-        let root = document.root();
-        let blocks: alloc::vec::Vec<_> = document
-            .children(root)
-            .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::Start(_)))
-            .collect();
         let mut editor = document.edit(MarkdownOptions::default());
+        let root = editor.view().root();
+        let blocks: alloc::vec::Vec<_> = root
+            .children()
+            .filter(|node| matches!(node.kind(), EventKind::Start(_)))
+            .map(crate::NodeRef::id)
+            .collect();
+        let root = root.id();
         editor.detach(blocks[2]).unwrap();
         for _ in 0..200 {
             for &block in &blocks[..2] {
@@ -1248,18 +1258,14 @@ mod tests {
     #[test]
     fn a_refused_attention_leaves_the_sessions_list_as_it_was() {
         let document = Document::parse("[*a*]\n\n[*a*]: /u\n", &ParseOptions::default()).unwrap();
-        let root = document.root();
-        let block = document.children(root).next().unwrap();
-        let definition = document
-            .descendants(root)
-            .find(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Definition { .. }
-                )
-            })
-            .unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
+        let root = editor.view().root();
+        let block = root.first_child().unwrap().id();
+        let definition = root
+            .descendants()
+            .find(|node| matches!(node.kind(), EventKind::Definition { .. }))
+            .unwrap()
+            .id();
         editor.detach(definition).unwrap();
         assert!(editor.resolution().definition("a").is_none());
         let listed = editor.document().arena().listed().len();
@@ -1277,12 +1283,14 @@ mod tests {
     fn normalizing_keeps_the_sessions_list_short() {
         let document =
             Document::parse("a\n\nb\n\nc\n\n[a]: /u\n", &ParseOptions::default()).unwrap();
-        let root = document.root();
-        let blocks: alloc::vec::Vec<_> = document
-            .children(root)
-            .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::Start(_)))
-            .collect();
         let mut editor = document.edit(MarkdownOptions::default());
+        let root = editor.view().root();
+        let blocks: alloc::vec::Vec<_> = root
+            .children()
+            .filter(|node| matches!(node.kind(), EventKind::Start(_)))
+            .map(crate::NodeRef::id)
+            .collect();
+        let root = root.id();
         editor.detach(blocks[2]).unwrap();
         // A move and a normalize each time round, which frees nothing: the list is compacted
         // once it passes its limit, as without the normalize.

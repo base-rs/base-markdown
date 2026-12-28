@@ -15,7 +15,7 @@ use base_markdown::{
 };
 use support::fixture::to_markdown;
 use support::linear::timed;
-use support::session::{commit_unchanged, edit};
+use support::session::{commit_unchanged, edit, Read};
 
 fn heading(editor: &mut Editor, text: &str) -> NodeId {
     editor
@@ -131,8 +131,8 @@ fn headings_shift_and_a_level_out_of_range_is_rejected() {
 #[test]
 fn inserting_into_a_detached_tree_binds_in_it() {
     let document = parse("> [^n]\n>\n> [^n]: Mine.\n\n[^m]\n\n[^m]: Other.\n");
-    let quote = document.children(document.root()).next().unwrap();
     let mut document = edit(document);
+    let quote = document.children(document.root()).next().unwrap();
     document.detach(quote).unwrap();
     let other = parse("[^n] [^m]\n\n[^n]: Theirs.\n\n[^m]: Theirs too.\n");
     let last = document
@@ -209,8 +209,8 @@ fn inserting_into_a_detached_tree_binds_in_it() {
 fn replacing_a_section_copies_its_definitions() {
     let document = parse("# A\n\nOld.[^n]\n\n[^n]: Old.\n\n# B\n\n[^m]\n\n[^m]: Keep.\n");
     let replacement = parse("# A\n\nNew.[^n] [^m]\n\n[^n]: New.\n\n[^m]: Clash.\n\n[r]: /r\n");
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     assert!(document
         .replace_heading_section(root, 0, &replacement, true, false)
         .unwrap());
@@ -235,18 +235,18 @@ fn replacing_a_section_unbinds_what_its_definitions_bound() {
     // normalized, which leaves the replaced section's call as it is.
     let replaced = |source: &str, replacement: &str| {
         let document = parse(source);
+        let mut document = edit(document);
         let root = document.root();
         let heading = document
             .children(root)
             .position(|id| {
                 matches!(
-                    document.node(id).unwrap().kind,
+                    document.node(id).unwrap().kind(),
                     EventKind::Start(Tag::Heading(1))
                 )
             })
             .unwrap();
         let old = document.children(root).nth(heading + 2).unwrap();
-        let mut document = edit(document);
         assert!(document
             .replace_heading_section(root, heading, &parse(replacement), true, false)
             .unwrap());
@@ -346,9 +346,9 @@ fn copying_the_text_of_a_deep_nest_is_linear() {
     };
     let insert = |source: &Document, nodes: Vec<NodeId>| {
         let document = parse("x\n");
-        let paragraph = document.children(document.root()).next().unwrap();
         // The session opens outside the timed part, as the document is parsed there.
         let mut document = edit(document);
+        let paragraph = document.children(document.root()).next().unwrap();
         timed(|| {
             document
                 .insert_from(paragraph, None, source, nodes, &InsertOptions::default())
@@ -371,7 +371,7 @@ fn copying_the_text_of_a_deep_nest_is_linear() {
 
 #[test]
 fn invalid_targets_and_sources_are_rejected() {
-    let large = parse("# a\n\nb\n\nc\n\nd\n");
+    let large = edit(parse("# a\n\nb\n\nc\n\nd\n"));
     let far = large.descendants(large.root()).last().unwrap();
     let document = parse("x\n");
     let source = parse("y\n");
@@ -399,8 +399,8 @@ fn invalid_targets_and_sources_are_rejected() {
 fn inserting_into_an_empty_document() {
     let document = parse("");
     let source = parse("# a\n\nb[^1]\n\n[^1]: c\n");
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     document
         .insert_from(
             root,
@@ -418,12 +418,12 @@ fn inserting_into_an_empty_document() {
 #[test]
 fn a_separator_before_a_block_stays_apart_in_a_tight_item() {
     let document = parse("- # h\n  # i\n- b\n");
+    let mut document = edit(document);
     let list = document.children(document.root()).next().unwrap();
     let item = document.children(list).next().unwrap();
     let heading = document.children(item).next().unwrap();
     let source = parse("x\n\ny\n");
     let selected: Vec<NodeId> = source.children(source.root()).take(2).collect();
-    let mut document = edit(document);
     document
         .insert_from(
             item,
@@ -441,11 +441,11 @@ fn a_separator_before_a_block_stays_apart_in_a_tight_item() {
 #[test]
 fn adjacent_blocks_keep_an_item_tight_in_a_loose_list() {
     let document = parse("- a\n\n- b\n");
+    let mut document = edit(document);
     let list = document.children(document.root()).next().unwrap();
     let item = document.children(list).next().unwrap();
     let paragraph = document.children(item).next().unwrap();
     let source = parse("# h\ntext\n");
-    let mut document = edit(document);
     document
         .insert_from(
             item,
@@ -468,10 +468,10 @@ fn copied_paragraphs_stay_apart_in_a_tight_item() {
         (false, "<ul>\n<li>Para\na</li>\n<li>b</li>\n</ul>\n"),
     ] {
         let document = parse("- a\n- b\n");
+        let mut document = edit(document);
         let list = document.children(document.root()).next().unwrap();
         let item = document.children(list).next().unwrap();
         let after = first.then(|| document.children(item).next().unwrap());
-        let mut document = edit(document);
         let inserted = document
             .insert_from(
                 item,
@@ -497,9 +497,9 @@ fn replacing_a_section_of_an_item_reads_back() {
         ("- # A\n  old\n- x\n", "- # A\n  new\n- x\n"),
     ] {
         let document = parse(text);
+        let mut document = edit(document);
         let list = document.children(document.root()).next().unwrap();
         let item = document.children(list).next().unwrap();
-        let mut document = edit(document);
         assert!(document
             .replace_heading_section(item, 0, &parse("new"), false, true)
             .unwrap());
@@ -520,10 +520,10 @@ fn many_inserts_into_one_item_are_linear() {
     let other = parse("x [^n]\n\n[^n]: n\n");
     let time = |items: usize, inserts: usize| {
         let document = parse(&"- a\n\n".repeat(items));
-        let list = document.children(document.root()).next().unwrap();
-        let items: Vec<NodeId> = document.children(list).collect();
         // The session opens outside the timed part, as the document is parsed there.
         let mut document = edit(document);
+        let list = document.children(document.root()).next().unwrap();
+        let items: Vec<NodeId> = document.children(list).collect();
         timed(|| {
             for &item in &items {
                 let mut last = document
@@ -573,8 +573,8 @@ fn a_copied_item_keeps_its_spread() {
     let other = parse("- a\n\n  b\n- c\n- d\n\n  e\n");
     let list = other.children(other.root()).next().unwrap();
     let document = parse("x\n");
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     let inserted = document
         .insert_from(root, None, &other, [list], &InsertOptions::default())
         .unwrap();

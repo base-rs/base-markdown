@@ -26,9 +26,9 @@ fn section_replacement_copies_values_without_retaining_another_source_buffer() {
             &ParseOptions::default(),
         )
         .unwrap();
-        let root = document.root();
-        let replacement = Document::parse("NEW".to_owned(), &ParseOptions::default()).unwrap();
         let mut editor = edit(document);
+        let root = editor.root();
+        let replacement = Document::parse("NEW".to_owned(), &ParseOptions::default()).unwrap();
         assert!(editor
             .replace_heading_section(root, 0, &replacement, replace_heading, remove_subsections)
             .unwrap());
@@ -47,8 +47,8 @@ fn section_replacement_copies_values_without_retaining_another_source_buffer() {
             .unwrap());
     }
     let document = Document::parse("# Last", &ParseOptions::default()).unwrap();
-    let root = document.root();
     let mut editor = edit(document);
+    let root = editor.root();
     assert!(editor
         .replace_heading_section(root, 0, &empty(), false, true)
         .unwrap());
@@ -123,8 +123,8 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
             &ParseOptions::default(),
         )
         .unwrap();
-        let root = parsed.root();
         let mut editor = edit(parsed);
+        let root = editor.root();
         let empty_quote = editor
             .append_child(root, EventKind::Start(Tag::BlockQuote))
             .unwrap();
@@ -152,13 +152,13 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
     for (prefix, suffix) in [("", ""), ("# Keep\n\nprefix\n\n", "# End\n\nsuffix")] {
         let source = format!("{prefix}# Old\n\nold\n\n{suffix}");
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        let root = document.root();
-        let index = document
-            .children(root)
-            .position(|id| document.resolve().text_content(id) == "Old")
-            .unwrap();
-        let existing: Vec<_> = document.descendants(root).collect();
         let mut editor = edit(document);
+        let root = editor.root();
+        let index = editor
+            .children(root)
+            .position(|id| editor.view().resolve().text_content(id) == "Old")
+            .unwrap();
+        let existing: Vec<_> = editor.descendants(root).collect();
         editor
             .replace_heading_section(root, index, &replacement, true, true)
             .unwrap();

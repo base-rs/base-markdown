@@ -25,15 +25,15 @@ fn binding_edges() {
     // A footnote definition can take an identifier another one has: coming first, it binds the
     // calls of the identifier, and the other is a copy.
     let document = parse("[^n] [^m]\n\n[^n]: note\n\n[^m]: other\n");
-    let note = find(&document, |kind| {
+    let mut editor = edit(document);
+    let note = find(&editor, |kind| {
         matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
     });
     let renamed = EventKind::Start(Tag::FootnoteDefinition {
         identifier: Text::Value("M".into()),
         label: Some(Text::Value("m".into())),
     });
-    let other = document.resolve().footnote_definition("M").unwrap();
-    let mut editor = edit(document);
+    let other = editor.view().resolve().footnote_definition("M").unwrap();
     editor.set_kind(note, renamed).unwrap();
     assert_eq!(editor.view().resolve().footnote_definition("M"), Some(note));
     assert_ne!(other, note);
@@ -43,8 +43,8 @@ fn binding_edges() {
 
     // A label that ends with a line ending reads back with a space for it.
     let document = parse("[a][b\n]\n\n[b\n]: /u\n");
-    let b = definition(&document, "b");
     let mut editor = edit(document);
+    let b = definition(&editor, "b");
     editor.detach(b).unwrap();
     assert_eq!(html(&editor.view()), "<p>[a][b ]</p>\n");
     let written = round_trip(editor);
@@ -83,8 +83,8 @@ fn binding_edges() {
         }
     }
     let document = parse("[a]\n\n[a]: /u\n");
-    let a = definition(&document, "a");
     let mut editor = edit(document);
+    let a = definition(&editor, "a");
     editor.detach(a).unwrap();
     assert!(editor
         .view()
@@ -95,12 +95,12 @@ fn binding_edges() {
     // reads back as the same text.
     let source = "[foo]\n\n[foo]: /u\n";
     let document = parse(source);
-    let foo = definition(&document, "foo");
-    let text = find(&document, |kind| matches!(kind, EventKind::Text(_)));
-    let link = find(&document, |kind| {
+    let mut editor = edit(document);
+    let foo = definition(&editor, "foo");
+    let text = find(&editor, |kind| matches!(kind, EventKind::Text(_)));
+    let link = find(&editor, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    let mut editor = edit(document);
     editor.detach(foo).unwrap();
     editor
         .set_kind(text, EventKind::Text(Text::Literal("bar")))

@@ -32,9 +32,9 @@
 //! use base_markdown::{to_markdown, Document, HeadingOptions, MarkdownOptions, ParseOptions};
 //!
 //! let document = Document::parse(String::from("# Introduction\n\nHello"), &ParseOptions::default()).unwrap();
-//! let heading = document.resolve().headings(&HeadingOptions::default())[0].node;
-//! let text = document.children(heading).next().unwrap();
 //! let mut editor = document.edit(MarkdownOptions::default());
+//! let heading = editor.resolution().headings(&HeadingOptions::default())[0].node;
+//! let text = editor.view().node(heading).unwrap().first_child().unwrap().id();
 //! editor.set_text(text, "Introduction updated").unwrap();
 //! let document = editor.commit();
 //! assert!(to_markdown(&document).unwrap().starts_with("# Introduction updated"));

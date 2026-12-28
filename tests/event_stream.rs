@@ -83,15 +83,12 @@ fn construction_pulls_only_its_budget_and_detaches_edits() {
         .finish(source, base_markdown::MarkdownOptions::default())
         .map(base_markdown::Editor::commit)
         .unwrap();
-    let paragraph = document
-        .node(document.root())
-        .unwrap()
-        .first_child()
-        .unwrap();
-    let text = document.node(paragraph).unwrap().first_child().unwrap();
-    let value = format!("{}edited ", document.resolve().text_content(text));
     // Read in the session, as the edit leaves the tree.
     let mut document = document.edit(MarkdownOptions::default());
+    let view = document.view();
+    let paragraph = view.root().first_child().unwrap();
+    let text = paragraph.first_child().unwrap().id();
+    let value = format!("{}edited ", view.resolve().text_content(text));
     document.set_text(text, value).unwrap();
     let view = document.view();
     assert_eq!(view.source(), "one **two** three");
@@ -288,11 +285,12 @@ fn edits_and_consumers_validate_the_same_contract() {
     use base_markdown::stream::{Event, EventKind, Tag, TagKind, Text};
     let options = Options::default();
     let document = Document::parse("abc", &options.parse).unwrap();
-    let root = document.root();
-    let paragraph = document.node(root).unwrap().first_child().unwrap();
-    let text = document.node(paragraph).unwrap().first_child().unwrap();
     // Read in the session, as the edits leave the tree.
     let mut document = document.edit(MarkdownOptions::default());
+    let root = document.view().root();
+    let paragraph = root.first_child().unwrap();
+    let text = paragraph.first_child().unwrap().id();
+    let (root, paragraph) = (root.id(), paragraph.id());
     for (id, kind) in [
         (text, EventKind::Text(Text::Source(999..1000))),
         (paragraph, EventKind::Text(Text::Literal("hidden"))),

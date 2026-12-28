@@ -19,8 +19,8 @@ use support::unchanged_by_normalize;
 #[test]
 fn a_task_item_without_a_first_paragraph_has_no_checkbox() {
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     let list = document
         .append_child(
             root,
@@ -74,10 +74,10 @@ fn a_break_inside_a_table_cell_is_added_and_refused_when_written() {
         EventKind::SoftBreak(Text::Literal("\n")),
     ] {
         let document = Document::parse("| a |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
+        let mut document = edit(document);
         let table = first(&document, document.root());
         let cell = first(&document, first(&document, first(&document, table)));
         let root = document.root();
-        let mut document = edit(document);
         let emphasis = document
             .append_child(cell, EventKind::Start(Tag::Emphasis))
             .unwrap();

@@ -10,6 +10,7 @@ use support::fixture::{
     canonical, to_markdown as to, to_markdown_with_options as to_md_with_opts, Blockquote, Break,
     Delete, Emphasis, InlineCode, Link, Node, Paragraph, Root, Strong, Text,
 };
+use support::session::Read;
 
 fn text(value: &str) -> Node {
     Node::Text(Text {
@@ -778,17 +779,17 @@ fn encode_after_cleared_text() {
     // Clearing the text a reference was split off keeps the reference for the text after it.
     let document =
         Document::parse("see *old.*&#x6E;ew text\n".to_owned(), &ParseOptions::gfm()).unwrap();
-    let cleared = document
-        .descendants(document.root())
+    let mut editor = document.edit(Default::default());
+    let cleared = editor
+        .descendants(editor.root())
         .find(|&id| {
             matches!(
-                &document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 base_markdown::stream::EventKind::Text(value)
-                    if value.resolve(document.source()).ok() == Some("n")
+                    if value.resolve(editor.source()).ok() == Some("n")
             )
         })
         .unwrap();
-    let mut editor = document.edit(Default::default());
     editor.set_text(cleared, "").unwrap();
     // The commit normalizes the tree before it is written.
     let document = editor.commit();

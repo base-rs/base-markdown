@@ -19,6 +19,7 @@ use base_markdown::{
 };
 use pretty_assertions::assert_eq;
 use support::round_trip::{round_trip, Outcome};
+use support::session::Read;
 
 /// The HTML under the default options, checked against the parsed document's, which renders an
 /// unbound reference as its text as the parser does.
@@ -445,23 +446,23 @@ fn unbound_names_that_read_back_as_text_become_text() {
     let long = format!("[a{}b] x", "\t".repeat(1000));
     let document =
         Document::parse(format!("{long}\n\n[a b]: /u\n"), &Options::default().parse).unwrap();
-    let definition = document.children(document.root()).last().unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
+    let definition = editor.children(editor.root()).last().unwrap();
     editor.detach(definition).unwrap();
     let (document, unchanged) = support::session::normalize_and_compare(editor);
     assert!(!unchanged);
     assert_eq!(to_markdown(&document).unwrap(), format!("\\{long}\n"));
     let document = Document::parse("x[^n] y\n", &Options::default().parse).unwrap();
-    let call = document
-        .descendants(document.root())
+    let mut editor = document.edit(MarkdownOptions::default());
+    let call = editor
+        .descendants(editor.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 EventKind::FootnoteReference { .. }
             )
         })
         .unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
     editor
         .set_kind(
             call,
@@ -517,14 +518,14 @@ fn shortcuts_before_links_and_links_after_calls() {
         ("[a]x[^n]\n\n[^n]: y\n", "\\[a][^n]\n\n[^n]: y\n"),
     ] {
         let document = Document::parse(source, &options).unwrap();
-        let text = document
-            .descendants(document.root())
+        let mut editor = document.edit(MarkdownOptions::default());
+        let text = editor
+            .descendants(editor.root())
             .find(|&id| {
-                matches!(&document.node(id).unwrap().kind,
-                    EventKind::Text(value) if value.resolve(document.source()).unwrap() == "x")
+                matches!(editor.node(id).unwrap().kind(),
+                    EventKind::Text(value) if value.resolve(editor.source()).unwrap() == "x")
             })
             .unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
         editor.set_text(text, "").unwrap();
         let (document, unchanged) = support::session::normalize_and_compare(editor);
         assert!(!unchanged);
@@ -572,16 +573,16 @@ fn shortcuts_that_would_read_as_checkboxes() {
         ("- a[x]<b> c\n", &["a"][..], "- [x]<b> c\n"),
     ] {
         let document = Document::parse(source, &options).unwrap();
-        let emptied_nodes: Vec<_> = document
-            .descendants(document.root())
-            .filter(|&id| match &document.node(id).unwrap().kind {
+        let mut editor = document.edit(MarkdownOptions::default());
+        let emptied_nodes: Vec<_> = editor
+            .descendants(editor.root())
+            .filter(|&id| match editor.node(id).unwrap().kind() {
                 EventKind::Text(value) | EventKind::Code { value, .. } => {
-                    emptied.contains(&value.resolve(document.source()).unwrap())
+                    emptied.contains(&value.resolve(editor.source()).unwrap())
                 }
                 _ => false,
             })
             .collect();
-        let mut editor = document.edit(MarkdownOptions::default());
         for id in emptied_nodes {
             let kind = match editor.view().node(id).unwrap().kind().clone() {
                 EventKind::Code { language, .. } => EventKind::Code {
@@ -614,8 +615,8 @@ fn shortcuts_that_would_read_as_checkboxes() {
     // Before text that an edit starts with a line ending, which unwrapping writes as a space, and
     // which is otherwise written as an entity.
     let document = Document::parse("- a[x] b\n", &options).unwrap();
-    let ids: Vec<_> = document.descendants(document.root()).collect();
     let mut editor = document.edit(MarkdownOptions::default());
+    let ids: Vec<_> = editor.descendants(editor.root()).collect();
     for id in ids {
         let view = editor.view();
         if let EventKind::Text(value) = &view.node(id).unwrap().kind() {
@@ -652,8 +653,8 @@ fn shortcuts_that_would_read_as_checkboxes() {
     }
     // A shortcut whose text is no single character, as code, stays however its label reads.
     let document = Document::parse("- a[`x`] b\n", &options).unwrap();
-    let ids: Vec<_> = document.descendants(document.root()).collect();
     let mut editor = document.edit(MarkdownOptions::default());
+    let ids: Vec<_> = editor.descendants(editor.root()).collect();
     for id in ids {
         let view = editor.view();
         match view.node(id).unwrap().kind().clone() {

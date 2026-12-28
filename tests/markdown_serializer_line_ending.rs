@@ -23,6 +23,7 @@ use support::fixture::{
     canonical, AlignKind, Break, Node, Paragraph, Root, Table, TableCell, TableRow, Text,
 };
 use support::linear::{assert_linear, timed};
+use support::session::Read;
 
 fn text(value: &str) -> Node {
     Node::Text(Text {
@@ -435,8 +436,8 @@ fn carriage_returns_in_constructed_labels_are_rejected() {
     use base_markdown::{stream::StreamError, ReferenceKind};
     for label in ["l\rm", "l\r\nm", "\\\r", "\rl\r"] {
         let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-        let root = document.root();
         let mut editor = document.edit(Default::default());
+        let root = editor.root();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();

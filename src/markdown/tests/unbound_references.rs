@@ -10,6 +10,7 @@ use crate::tests::helpers::unbound_references::names;
 use base_markdown::stream::{EventKind, Tag, Target};
 use base_markdown::{to_markdown, Document, MarkdownOptions, Options, ParseOptions};
 use pretty_assertions::assert_eq;
+use support::session::Read;
 
 /// Footnote calls that an edit puts next to each other are written so, and read back as calls,
 /// which a full reference to a label that is a call's would not: with unbound references, such a
@@ -18,9 +19,9 @@ use pretty_assertions::assert_eq;
 fn calls_next_to_each_other_and_labels_that_are_calls() {
     let options = Options::default().parse;
     let document = Document::parse("x [^n] y [^m] z\n\n[^n]: n\n\n[^m]: m\n", &options).unwrap();
-    let paragraph = document.children(document.root()).next().unwrap();
-    let between = document.children(paragraph).nth(2).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
+    let paragraph = editor.children(editor.root()).next().unwrap();
+    let between = editor.children(paragraph).nth(2).unwrap();
     editor.detach(between).unwrap();
     let document = support::session::normalize_and_commit(editor);
     let written = to_markdown(&document).unwrap();
@@ -30,15 +31,16 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
     assert_eq!(names(&reparsed), ["^N", "^M"]);
     // A full reference whose label an edit made a call's.
     let document = Document::parse("[t][a]\n\n[a]: /a\n", &options).unwrap();
-    let link = document
-        .descendants(document.root())
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::Link(_))
-            )
-        })
-        .unwrap();
+    let link_in = |tree: &dyn Read| {
+        tree.descendants(tree.root())
+            .find(|&id| {
+                matches!(
+                    tree.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::Link(_))
+                )
+            })
+            .unwrap()
+    };
     let call = EventKind::Start(Tag::Link(Target::Reference(Box::new(
         base_markdown::stream::Reference {
             kind: base_markdown::ReferenceKind::Full,
@@ -60,6 +62,7 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
         })
         .collect();
     let mut editor = document.edit(MarkdownOptions::default());
+    let link = link_in(&editor);
     editor.set_kind(link, call).unwrap();
     let document = editor.commit();
     assert_eq!(
@@ -72,6 +75,7 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
         ..ParseOptions::default()
     };
     let mut editor = document.clone().edit(MarkdownOptions::default());
+    let link = link_in(&editor);
     editor.set_parse_options(definitions.clone()).unwrap();
     assert!(matches!(
         editor.view().node(link).unwrap().kind(),

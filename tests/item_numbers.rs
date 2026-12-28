@@ -108,8 +108,8 @@ fn a_parsed_item_has_the_number_its_source_writes() {
     }
     // A detached item has no list, so no number.
     let document = parse("1. a\n2. b\n");
-    let second = items(&document, first_list(&document))[1];
     let mut editor = edit(document);
+    let second = items(&editor, first_list(&editor))[1];
     editor.detach(second).unwrap();
     assert_eq!(editor.view().syntax(second), None);
 }
@@ -120,8 +120,8 @@ fn a_parsed_item_has_the_number_its_source_writes() {
 #[test]
 fn the_first_item_shows_its_lists_start() {
     let document = parse("1. a\n2. b\n3. c\n");
-    let list = first_list(&document);
     let mut editor = edit(document);
+    let list = first_list(&editor);
     editor.set_kind(list, ordered(5)).unwrap();
     assert_eq!(numbers(&editor.view(), list), plain(&[5, 2, 3]));
     let first = items(&editor.view(), list)[0];
@@ -135,6 +135,7 @@ fn the_first_item_shows_its_lists_start() {
     let list = first_list(&document);
     assert_eq!(numbers(&document, list), vec![Some((3, 2)), Some((4, 2))]);
     let mut editor = edit(document);
+    let list = first_list(&editor);
     editor.set_kind(list, ordered(4)).unwrap();
     assert_eq!(
         numbers(&editor.view(), list),
@@ -144,28 +145,28 @@ fn the_first_item_shows_its_lists_start() {
     editor.detach(first).unwrap();
     assert_eq!(numbers(&editor.view(), list), vec![Some((4, 0))]);
     let document = parse("003. a\n03. b\n");
-    let list = first_list(&document);
-    let first = items(&document, list)[0];
     let mut editor = edit(document);
+    let list = first_list(&editor);
+    let first = items(&editor, list)[0];
     editor.detach(first).unwrap();
     assert_eq!(numbers(&editor.view(), list), plain(&[3]));
     // Moved first in another list whose start its source spells.
     let document = parse("1. a\n007. b\n\n- x\n\n7. c\n8. d\n");
-    let [from, _, to] = lists(&document)[..] else {
+    let mut editor = edit(document);
+    let [from, _, to] = lists(&editor)[..] else {
         unreachable!()
     };
-    let moved = items(&document, from)[1];
-    let first = items(&document, to)[0];
-    let mut editor = edit(document);
+    let moved = items(&editor, from)[1];
+    let first = items(&editor, to)[0];
     editor.attach(to, moved, Some(first)).unwrap();
     assert_eq!(numbers(&editor.view(), to), plain(&[7, 7, 8]));
     editor.attach(from, moved, None).unwrap();
     assert_eq!(numbers(&editor.view(), from), plain(&[1, 2]));
     // Moved into a list an edit made, which has an empty span, at the start of the source.
     let document = parse("003. a\n004. b\n");
-    let root = document.root();
-    let first = items(&document, first_list(&document))[0];
     let mut editor = edit(document);
+    let root = editor.root();
+    let first = items(&editor, first_list(&editor))[0];
     let made = editor.append_child(root, ordered(3)).unwrap();
     editor.attach(made, first, None).unwrap();
     assert_eq!(numbers(&editor.view(), made), plain(&[3]));
@@ -178,8 +179,8 @@ fn the_first_item_shows_its_lists_start() {
 #[test]
 fn an_edit_numbers_the_item_it_places() {
     let document = parse("1. a\n2. b\n3. c\n");
-    let list = first_list(&document);
     let mut editor = edit(document);
+    let list = first_list(&editor);
     let new = editor.append_child(list, item()).unwrap();
     assert_eq!(numbers(&editor.view(), list), plain(&[1, 2, 3, 4]));
     let first = items(&editor.view(), list)[0];
@@ -187,8 +188,8 @@ fn an_edit_numbers_the_item_it_places() {
     assert_eq!(numbers(&editor.view(), list), plain(&[1, 1, 2, 3]));
     // The item that was first keeps the start it showed, which its source no longer spells.
     let moved = parse("1. a\n2. b\n");
-    let moved_list = first_list(&moved);
     let mut moved = edit(moved);
+    let moved_list = first_list(&moved);
     moved.set_kind(moved_list, ordered(5)).unwrap();
     let old_first = items(&moved.view(), moved_list)[0];
     let added = moved.append_child(moved_list, item()).unwrap();
@@ -208,16 +209,17 @@ fn an_edit_numbers_the_item_it_places() {
     assert_eq!(numbers(&editor.view(), list), plain(&[1, 2, 3, 4]));
     // From another list, an item is numbered for where it lands.
     let document = parse("1. a\n2. b\n\n- c\n");
-    let list = first_list(&document);
     let c = items(&document, lists(&document)[1])[0];
     assert_eq!(document.syntax(c), None);
     let mut editor = edit(document);
+    let list = first_list(&editor);
+    let c = items(&editor, lists(&editor)[1])[0];
     editor.attach(list, c, None).unwrap();
     assert_eq!(numbers(&editor.view(), list), plain(&[1, 2, 3]));
     // A built list counts from its start, up to nine digits.
     let document = parse("");
-    let root = document.root();
     let mut editor = edit(document);
+    let root = editor.root();
     for (start, expected) in [
         (7, plain(&[7, 8, 9])),
         (999_999_998, plain(&[999_999_998, 999_999_999, 999_999_999])),
@@ -236,8 +238,8 @@ fn an_edit_numbers_the_item_it_places() {
 #[test]
 fn a_list_made_ordered_shows_its_start_for_an_item_with_no_number() {
     let document = parse("- a\n- b\n- c\n");
-    let list = first_list(&document);
     let mut editor = edit(document);
+    let list = first_list(&editor);
     editor.set_kind(list, ordered(4)).unwrap();
     assert_eq!(numbers(&editor.view(), list), plain(&[4, 4, 4]));
     let second = items(&editor.view(), list)[1];
@@ -273,8 +275,8 @@ fn a_list_made_ordered_shows_its_start_for_an_item_with_no_number() {
     assert_eq!(numbers(&editor.view(), list), plain(&[1, 1, 9, 1, 2]));
     // A parsed ordered list made a bullet list and ordered again shows its source's numbers.
     let document = parse("3. a\n7. b\n");
-    let list = first_list(&document);
     let mut editor = edit(document);
+    let list = first_list(&editor);
     editor.set_kind(list, bullets.clone()).unwrap();
     editor.set_kind(list, ordered(3)).unwrap();
     assert_eq!(numbers(&editor.view(), list), plain(&[3, 7]));
@@ -285,8 +287,8 @@ fn a_list_made_ordered_shows_its_start_for_an_item_with_no_number() {
 #[test]
 fn an_items_number_lasts_past_a_commit() {
     let document = parse("");
-    let root = document.root();
     let mut editor = edit(document);
+    let root = editor.root();
     let list = editor.append_child(root, ordered(2)).unwrap();
     for _ in 0..3 {
         let item = editor.append_child(list, item()).unwrap();
@@ -322,12 +324,12 @@ fn an_items_number_lasts_past_a_commit() {
 #[test]
 fn set_syntax_gives_a_later_item_a_number() {
     let document = parse("1. a\n2. b\n\n- c\n");
-    let list = first_list(&document);
-    let [first, second] = items(&document, list)[..] else {
+    let mut editor = edit(document);
+    let list = first_list(&editor);
+    let [first, second] = items(&editor, list)[..] else {
         unreachable!()
     };
-    let bullet = items(&document, lists(&document)[1])[0];
-    let mut editor = edit(document);
+    let bullet = items(&editor, lists(&editor)[1])[0];
     editor.set_syntax(second, number(999_999_999)).unwrap();
     assert_eq!(editor.view().syntax(second), number(999_999_999));
     editor.set_syntax(second, number(0)).unwrap();
@@ -375,8 +377,8 @@ fn a_copied_item_keeps_its_number_in_its_list() {
     let other = parse("1. a\n1. b\n5. c\n");
     let source_list = first_list(&other);
     let document = parse("x\n");
-    let root = document.root();
     let mut editor = edit(document);
+    let root = editor.root();
     let inserted = editor
         .insert_from(root, None, &other, [source_list], &InsertOptions::default())
         .unwrap();
@@ -398,9 +400,9 @@ fn a_copied_item_keeps_its_number_in_its_list() {
     assert_eq!(numbers(&editor.view(), inserted.nodes[0]), plain(&[3, 4]));
     // Items copied into a list, at its front and its end.
     let document = parse("3. x\n4. y\n");
-    let list = first_list(&document);
-    let copies = items(&other, source_list);
     let mut editor = edit(document);
+    let list = first_list(&editor);
+    let copies = items(&other, source_list);
     editor
         .insert_from(
             list,
@@ -422,10 +424,10 @@ fn a_copied_item_keeps_its_number_in_its_list() {
     // Items of a bullet list copied into an ordered one.
     let bullets = parse("- p\n- q\n");
     let document = parse("3. x\n4. y\n");
-    let list = first_list(&document);
-    let last = *items(&document, list).last().unwrap();
-    let copies = items(&bullets, first_list(&bullets));
     let mut editor = edit(document);
+    let list = first_list(&editor);
+    let last = *items(&editor, list).last().unwrap();
+    let copies = items(&bullets, first_list(&bullets));
     editor
         .insert_from(
             list,
@@ -438,9 +440,9 @@ fn a_copied_item_keeps_its_number_in_its_list() {
     assert_eq!(numbers(&editor.view(), list), plain(&[3, 4, 5, 6]));
     // A section replaced with one that holds a list.
     let document = parse("# a\n\nb\n");
-    let root = document.root();
-    let replacement = parse("1. a\n7. b\n");
     let mut editor = edit(document);
+    let root = editor.root();
+    let replacement = parse("1. a\n7. b\n");
     assert!(editor
         .replace_heading_section(root, 0, &replacement, false, false)
         .unwrap());

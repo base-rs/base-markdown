@@ -11,6 +11,7 @@ use base_markdown::{
 use pretty_assertions::assert_eq;
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
 use support::fixture::{with_link_form, Link, Node, Table, TableCell, TableRow, Text};
+use support::session::Read;
 
 /// Serialize a fixture whose links were authored as autolinks in angle brackets.
 fn angle(node: &Node) -> Result<String, base_markdown::message::Message> {
@@ -683,15 +684,15 @@ fn a_link_whose_text_would_start_a_definition_has_no_spelling() {
     ];
     for (source, options, children, written) in cases {
         let document = Document::parse(source.to_owned(), &options).unwrap();
-        let x = document
-            .descendants(document.root())
+        let mut editor = document.edit(Default::default());
+        let x = editor
+            .descendants(editor.root())
             .find(|&id| {
-                matches!(&document.node(id).unwrap().kind,
-                    EventKind::Text(value) if value.resolve(document.source()).unwrap() == "x")
+                matches!(editor.node(id).unwrap().kind(),
+                    EventKind::Text(value) if value.resolve(editor.source()).unwrap() == "x")
             })
             .unwrap();
-        let link = document.node(x).unwrap().parent().unwrap();
-        let mut editor = document.edit(Default::default());
+        let link = editor.node(x).unwrap().parent().unwrap();
         for child in children {
             editor.append_child(link, child).unwrap();
         }

@@ -39,6 +39,13 @@ impl<S: AsRef<str>> Lookup for View<'_, S> {
     }
 }
 
+// A session's tree, as its view reads it.
+impl<S: AsRef<str>> Lookup for Editor<S> {
+    fn definition(&self, label: &str) -> Option<NodeId> {
+        self.view().definition(label)
+    }
+}
+
 pub(crate) fn html(document: &impl Read) -> String {
     document.html_with(&base_markdown::Options::gfm().compile)
 }

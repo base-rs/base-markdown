@@ -13,6 +13,7 @@ use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{Html, Node, Root};
+use support::session::Read;
 
 #[test]
 fn html_flow() -> Result<(), message::Message> {
@@ -1504,6 +1505,7 @@ fn namespaced_tag_names_start_html_blocks() {
     );
     // A document's HTML block and a renderer's take the names the block parser reads.
     let document = Document::parse("<div>\n", &default.parse).unwrap();
+    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     let block = document.children(document.root()).next().unwrap();
     let html = |value: &'static str| EventKind::Html {
         value: Text::Literal(value),
@@ -1527,7 +1529,6 @@ fn namespaced_tag_names_start_html_blocks() {
             &mut String::new(),
         )
     };
-    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     for value in accepted {
         document.set_kind(block, html(value)).unwrap();
         render(value).unwrap();

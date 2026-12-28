@@ -15,10 +15,11 @@ use base_markdown::{
 };
 use support::fixture::to_markdown_with_options;
 use support::linear::timed;
+use support::session::Read;
 use support::unchanged_by_normalize;
 
 /// The label a node is written with, if it has one.
-fn label_of<'a>(document: &'a Document<String>, kind: &'a EventKind<'_>) -> Option<&'a str> {
+fn label_of<'a>(document: &'a impl Read, kind: &'a EventKind<'_>) -> Option<&'a str> {
     label_in(document.source(), kind)
 }
 
@@ -37,10 +38,10 @@ fn label_in<'a>(source: &'a str, kind: &'a EventKind<'_>) -> Option<&'a str> {
 }
 
 /// The nodes of `document` with a label, in document order.
-fn labelled(document: &Document<String>) -> Vec<NodeId> {
+fn labelled(document: &impl Read) -> Vec<NodeId> {
     document
         .descendants(document.root())
-        .filter(|&id| label_of(document, &document.node(id).unwrap().kind).is_some())
+        .filter(|&id| label_of(document, document.node(id).unwrap().kind()).is_some())
         .collect()
 }
 
@@ -417,8 +418,8 @@ fn headings_with_labels_that_hold_line_endings_are_setext() {
     assert_eq!(normalized(document), expected);
     // A footnote call's label too.
     let document = parse("[^a]\n===\n\n[^a]: x\n");
-    let call = labelled(&document)[0];
     let mut editor = document.edit(MarkdownOptions::default());
+    let call = labelled(&editor)[0];
     editor
         .set_kind(
             call,
@@ -435,8 +436,8 @@ fn headings_with_labels_that_hold_line_endings_are_setext() {
     // In an item of a tight list, a setext heading after a paragraph needs a blank line, so
     // normalizing makes the list loose.
     let document = parse("- p\n\n  [x][a\n  b]\n  ===\n\n[a b]: /u\n");
-    let list = document.children(document.root()).next().unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
+    let list = editor.children(editor.root()).next().unwrap();
     editor
         .set_kind(
             list,
@@ -465,8 +466,8 @@ fn normalizing_spaces_line_endings_in_labels_written_on_one_line() {
         }))))
     };
     let document = parse("### [x][a b]\n\n[a b]: /u\n");
-    let link = labelled(&document)[0];
     let mut editor = document.edit(MarkdownOptions::default());
+    let link = labelled(&editor)[0];
     editor.set_kind(link, reference("a\n  b")).unwrap();
     let (document, unchanged) = support::session::normalize_and_compare(editor);
     assert!(!unchanged);
@@ -475,8 +476,8 @@ fn normalizing_spaces_line_endings_in_labels_written_on_one_line() {
     // where a line ending counted one and the whitespace after it none.
     // A footnote call in a table cell.
     let document = parse("| [^a] |\n| - |\n\n[^a]: x\n");
-    let call = labelled(&document)[0];
     let mut editor = document.edit(MarkdownOptions::default());
+    let call = labelled(&editor)[0];
     editor
         .set_kind(
             call,
@@ -495,8 +496,8 @@ fn normalizing_spaces_line_endings_in_labels_written_on_one_line() {
 #[test]
 fn normalizing_indents_label_lines_that_start_a_block() {
     let document = parse("[a # b]: /u\n\n[a > b]: /u\n\n[x][a > b] [^```]\n\n[^```]: x\n");
-    let ids = labelled(&document);
     let mut editor = document.edit(MarkdownOptions::default());
+    let ids = labelled(&editor);
     for (&id, kind) in [ids[0], ids[2], ids[3]].iter().zip([
         EventKind::Definition {
             label: Text::Literal("a\n# b"),
@@ -537,8 +538,8 @@ fn label_lines_that_would_be_delimiter_rows_read_back() {
     let document = parse(
         "[x][a b |-| c] [x][a b :-: c] [x][a | - | c] [^a]\n\n[a b |-| c]: /u\n\n[a b :-: c]: /u\n\n[a | - | c]: /u\n\n[d]: /u\n\n[^a]: x\n",
     );
-    let ids = labelled(&document);
     let mut editor = document.edit(MarkdownOptions::default());
+    let ids = labelled(&editor);
     for (&id, kind) in ids.iter().zip([
         reference("a\nb\n|-|\nc"),
         reference("a\nb\n:-:\nc"),

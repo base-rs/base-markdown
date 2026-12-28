@@ -17,6 +17,7 @@ use base_markdown::{
 use pretty_assertions::assert_eq;
 use support::fixture::{to_markdown, to_markdown_node};
 use support::fixture::{to_markdown as to, List, ListItem, Node, Paragraph, Text};
+use support::session::Read;
 
 fn item(value: &str) -> Node {
     Node::ListItem(ListItem {
@@ -54,8 +55,8 @@ fn a_start_of_ten_digits_is_an_invalid_value() {
         })
     };
     let document = Document::parse("1. a\n", &ParseOptions::default()).unwrap();
-    let id = document.children(document.root()).next().unwrap();
     let mut editor = document.edit(Options::default());
+    let id = editor.children(editor.root()).next().unwrap();
     for start in [1_000_000_000, u32::MAX] {
         assert!(matches!(
             editor.set_kind(id, list(start)),
@@ -115,8 +116,8 @@ fn empty_list_is_written() {
 #[test]
 fn non_item_child_is_rejected() {
     let document = ordered(1, &["a"]).document();
-    let (list, _) = built_items(&document);
     let mut editor = document.edit(Options::default());
+    let (list, _) = built_items(&editor);
     assert!(matches!(
         editor.append_child(list, EventKind::Rule),
         Err(base_markdown::stream::StreamError::InvalidNesting)
@@ -137,8 +138,8 @@ fn list_kind(start: Option<u32>) -> EventKind<'static> {
 fn a_list_made_ordered_is_written_with_its_start_on_every_item() {
     for (start, expected) in [(1, "1. a\n1. b\n1. c\n"), (5, "5. a\n5. b\n5. c\n")] {
         let document = parse("- a\n- b\n- c\n");
-        let list = document.children(document.root()).next().unwrap();
         let mut editor = document.edit(Options::default());
+        let list = editor.children(editor.root()).next().unwrap();
         editor.set_kind(list, list_kind(Some(start))).unwrap();
         let document = editor.commit();
         let written = to_markdown(&document).unwrap();
@@ -153,19 +154,20 @@ fn a_list_made_ordered_is_written_with_its_start_on_every_item() {
 #[test]
 fn an_edit_renumbers_none_of_the_other_items() {
     let document = parse("1. a\n2. b\n3. c\n");
-    let list = document.children(document.root()).next().unwrap();
-    let first = document.children(list).next().unwrap();
     let mut editor = document.edit(Options::default());
+    let list = editor.children(editor.root()).next().unwrap();
+    let first = editor.children(list).next().unwrap();
     editor.detach(first).unwrap();
     let document = editor.commit();
     assert_eq!(to_markdown(&document).unwrap(), "1. b\n3. c\n");
     let document = parse("01. a\n02. b\n03. c\n");
-    let list = document.children(document.root()).next().unwrap();
     let mut editor = document.edit(Options::default());
+    let list = editor.children(editor.root()).next().unwrap();
     editor.set_kind(list, list_kind(Some(7))).unwrap();
     let document = editor.commit();
     assert_eq!(to_markdown(&document).unwrap(), "7. a\n02. b\n03. c\n");
     let mut editor = document.edit(Options::default());
+    let list = editor.children(editor.root()).next().unwrap();
     editor.set_kind(list, list_kind(Some(1))).unwrap();
     let document = editor.commit();
     assert_eq!(to_markdown(&document).unwrap(), "01. a\n02. b\n03. c\n");
@@ -267,13 +269,13 @@ fn item_serialized_alone() {
 }
 
 /// The items of the hand-built list that is the only child of the root of `document`.
-fn built_items(document: &Document<String>) -> (NodeId, Vec<NodeId>) {
+fn built_items(document: &impl Read) -> (NodeId, Vec<NodeId>) {
     let list = document.children(document.root()).next().unwrap();
     let items = document
         .children(list)
         .filter(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Item { .. })
             )
         })
@@ -285,8 +287,8 @@ fn built_items(document: &Document<String>) -> (NodeId, Vec<NodeId>) {
 #[test]
 fn separators_are_not_list_children() {
     let document = ordered(999_999_998, &["a", "b"]).document();
-    let (list, _) = built_items(&document);
     let mut editor = document.edit(Options::default());
+    let (list, _) = built_items(&editor);
     assert!(matches!(
         editor.append_child(
             list,

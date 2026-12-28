@@ -398,28 +398,29 @@ mod tests {
     // edit takes back the entries of the copy it planned on (`tests/editor_attention.rs`).
     #[test]
     fn a_table_of_spellings_holds_one_entry_for_each_node_spelled() {
-        use crate::{Document, LinkForm, MarkdownOptions, NodeId, NodeSyntax, ParseOptions};
-        let find = |document: &Document<&str>, wanted: fn(&EventKind<'_>) -> bool| {
-            document
-                .descendants(document.root())
-                .filter(|&id| wanted(&document.node(id).unwrap().kind))
-                .collect::<Vec<NodeId>>()
-        };
+        use crate::{Document, LinkForm, MarkdownOptions, NodeId, NodeSyntax, ParseOptions, View};
+        fn find(view: View<'_, &str>, wanted: fn(&EventKind<'_>) -> bool) -> Vec<NodeId> {
+            view.root()
+                .descendants()
+                .filter(|node| wanted(node.kind()))
+                .map(crate::NodeRef::id)
+                .collect()
+        }
         let link = |kind: &EventKind<'_>| matches!(kind, EventKind::Start(Tag::Link(_)));
         let explicit = Some(NodeSyntax::Link {
             form: LinkForm::Explicit,
         });
         let document =
             Document::parse("<https://a>\n\n```\nx\n```\n", &ParseOptions::gfm()).unwrap();
-        let [link_at] = find(&document, link)[..] else {
+        let mut editor = document.edit(MarkdownOptions::default());
+        let [link_at] = find(editor.view(), link)[..] else {
             unreachable!()
         };
-        let [code] = find(&document, |kind| {
+        let [code] = find(editor.view(), |kind| {
             matches!(kind, EventKind::CodeBlock { .. })
         })[..] else {
             unreachable!()
         };
-        let mut editor = document.edit(MarkdownOptions::default());
         for _ in 0..3 {
             editor.set_syntax(link_at, explicit.clone()).unwrap();
             editor.set_syntax(code, None).unwrap();
@@ -445,8 +446,11 @@ mod tests {
             "{:?}",
             document.syntax
         );
-        let paragraph = document.node(link_at).unwrap().parent().unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
+        let [link_at] = find(editor.view(), link)[..] else {
+            unreachable!()
+        };
+        let paragraph = editor.view().node(link_at).unwrap().parent().unwrap().id();
         editor.detach(paragraph).unwrap();
         let document = editor.commit();
         assert!(document.node(link_at).is_none());
@@ -463,14 +467,14 @@ mod tests {
         // again, so that the commit keeps it and its two entries.
         let source = "[d]: /u\n*<div>* <https://e> <https://f>\n";
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        let root = document.root();
-        let [block] = find(&document, |kind| {
+        let mut editor = document.edit(MarkdownOptions::default());
+        let root = editor.view().root().id();
+        let [block] = find(editor.view(), |kind| {
             matches!(kind, EventKind::Start(Tag::Paragraph))
         })[..] else {
             unreachable!()
         };
-        let links = find(&document, link);
-        let mut editor = document.edit(MarkdownOptions::default());
+        let links = find(editor.view(), link);
         editor.detach(block).unwrap();
         editor.set_syntax(links[0], explicit.clone()).unwrap();
         editor.set_syntax(links[1], None).unwrap();

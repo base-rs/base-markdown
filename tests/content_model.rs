@@ -36,8 +36,8 @@ fn note() -> EventKind<'static> {
 #[test]
 fn a_root_that_holds_blocks_holds_no_phrasing() {
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     for _ in 0..2 {
         document
             .append_child(root, EventKind::Start(Tag::Paragraph))
@@ -45,8 +45,8 @@ fn a_root_that_holds_blocks_holds_no_phrasing() {
     }
     // Nor can an empty one hold an item.
     let other = empty();
-    let other_root = other.root();
     let mut other = edit(other);
+    let other_root = other.root();
     assert!(matches!(
         other.append_child(
             other_root,
@@ -69,8 +69,8 @@ fn a_root_that_holds_blocks_holds_no_phrasing() {
 #[test]
 fn a_footnote_reference_inside_a_link_is_added_and_renders_as_text() {
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     let paragraph = document
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -117,8 +117,8 @@ fn a_heading_section_is_not_replaced_with_phrasing() {
     let document = Document::parse("# a\n\nb".to_owned(), &ParseOptions::default()).unwrap();
     // An inline document, whose root holds phrasing.
     let inline = empty();
-    let inline_root = inline.root();
     let mut inline = edit(inline);
+    let inline_root = inline.root();
     inline
         .append_child(inline_root, EventKind::Text(Text::Literal("c")))
         .unwrap();
@@ -126,8 +126,8 @@ fn a_heading_section_is_not_replaced_with_phrasing() {
     assert!(inline
         .children(inline_root)
         .all(|id| matches!(inline.node(id).unwrap().kind, EventKind::Text(_))));
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     assert!(matches!(
         document.replace_heading_section(root, 0, &inline, true, true),
         Err(StreamError::InvalidNesting)
@@ -141,6 +141,7 @@ fn kinds_change_only_within_their_class() {
         &ParseOptions::gfm(),
     )
     .unwrap();
+    let mut document = edit(document);
     let list = first(&document, document.root());
     let item = first(&document, list);
     let paragraph = document.children(document.root()).nth(2).unwrap();
@@ -148,14 +149,13 @@ fn kinds_change_only_within_their_class() {
     let inline = document.children(paragraph).last().unwrap();
     let block = document.children(document.root()).last().unwrap();
     let block = if matches!(
-        document.node(block).unwrap().kind,
+        document.node(block).unwrap().kind(),
         EventKind::Separator { .. }
     ) {
         document.children(document.root()).nth(4).unwrap()
     } else {
         block
     };
-    let mut document = edit(document);
     document
         .set_kind(
             item,
@@ -301,8 +301,8 @@ fn an_inline_root_holds_no_block() {
     assert!(nesting(&built), "{:?}", built);
     assert!(nesting(&rendered), "{:?}", rendered);
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     document
         .append_child(root, EventKind::Text(Text::Literal("a")))
         .unwrap();
@@ -312,8 +312,8 @@ fn an_inline_root_holds_no_block() {
     ));
     // Nor can a detached block be attached to it.
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     let paragraph = document
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -338,8 +338,8 @@ fn an_inline_root_takes_no_frontmatter() {
     assert!(nesting(&rendered), "{:?}", rendered);
     // Frontmatter is not set on an inline root.
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     document
         .append_child(root, EventKind::Text(Text::Literal("a")))
         .unwrap();
@@ -350,8 +350,8 @@ fn an_inline_root_takes_no_frontmatter() {
     assert_eq!(document.view().frontmatter(), None);
     // Nor is phrasing appended to a root with frontmatter, though a block is.
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     document
         .set_kind(root, document_start(Some("x\n")))
         .unwrap();
@@ -387,8 +387,8 @@ fn no_document_starts_inside_another() {
         rendered
     );
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     assert!(matches!(
         document.append_child(root, document_start(None)),
         Err(StreamError::InvalidNesting)
@@ -406,8 +406,8 @@ fn frontmatter_values_have_the_form_the_parser_stores() {
         ("", "---\n---\n\nb\n"),
     ] {
         let document = empty();
-        let root = document.root();
         let mut document = edit(document);
+        let root = document.root();
         document.set_kind(root, document_start(Some(body))).unwrap();
         let paragraph = document
             .append_child(root, EventKind::Start(Tag::Paragraph))
@@ -424,8 +424,8 @@ fn frontmatter_values_have_the_form_the_parser_stores() {
     }
     for body in ["a", "a\rb\n", "a\r\nb\n", "a\r", "a\0\n"] {
         let document = empty();
-        let root = document.root();
         let mut document = edit(document);
+        let root = document.root();
         assert!(
             matches!(
                 document.set_kind(root, document_start(Some(body))),

@@ -13,7 +13,7 @@ use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{Frontmatter, Node, Root};
-use support::session::edit;
+use support::session::{edit, Read};
 use support::{normalized, unchanged_by_normalize};
 
 #[test]
@@ -532,16 +532,15 @@ fn an_edited_body_equal_to_the_whole_block_stays_an_edit() {
         );
         // Replacing the root's frontmatter with the parsed block, as a value, is an edit too.
         let document = parse_document(source.as_str(), &parse_options());
-        let root = document.root();
         let Some(NodeSyntax::Frontmatter {
             fence,
             closing_fence_length,
             ..
-        }) = document.syntax(root)
+        }) = document.syntax(document.root())
         else {
             panic!("{:?}", source);
         };
-        let line_ending = match &document.node(root).unwrap().kind {
+        let line_ending = match &document.node(document.root()).unwrap().kind {
             base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Document {
                 line_ending,
                 ..
@@ -549,6 +548,7 @@ fn an_edited_body_equal_to_the_whole_block_stays_an_edit() {
             _ => unreachable!("the root is a document"),
         };
         let mut document = edit(document);
+        let root = document.root();
         document
             .set_kind(
                 root,
@@ -670,8 +670,8 @@ fn serialization_escapes_text_that_would_open_frontmatter() {
     }
     // An inline document is written as a paragraph's content.
     let document = Document::parse("", &ParseOptions::default()).unwrap();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     document
         .append_child(
             root,
@@ -738,8 +738,8 @@ fn serialization_rejects_invalid_edited_frontmatter_metadata() {
         ('+', "toml", "---\n+++ \n"),
     ] {
         let document = parse_document("--- json\n---", &parse_options());
-        let id = document.root();
         let mut document = edit(document);
+        let id = document.root();
         set_frontmatter(&mut document, body).unwrap();
         let result = document.set_syntax(
             id,

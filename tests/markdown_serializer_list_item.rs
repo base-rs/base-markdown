@@ -14,6 +14,7 @@ use support::fixture::to_markdown_with_options;
 use support::fixture::{canonical, List, ListItem, Node, Paragraph, Root, Text, ThematicBreak};
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
 use support::linear::{assert_linear, timed};
+use support::session::Read;
 
 #[test]
 fn list_item() {
@@ -584,12 +585,12 @@ fn rendered<S: AsRef<str>>(document: &Document<S>, id: base_markdown::NodeId) ->
 }
 
 /// The paragraph of the first item of `document`.
-fn first_paragraph<S: AsRef<str>>(document: &Document<S>) -> base_markdown::NodeId {
+fn first_paragraph(document: &impl Read) -> base_markdown::NodeId {
     document
         .descendants(document.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Paragraph { .. })
             )
         })
@@ -644,8 +645,8 @@ fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
     // its own its line ending starts it, before inline HTML that would otherwise start a line
     // indented four spaces, as indented code.
     let document = Document::parse("- [ ] t\n", &parse).unwrap();
-    let id = first_paragraph(&document);
     let mut editor = document.edit(Options::default());
+    let id = first_paragraph(&editor);
     editor.extract_children(id).unwrap();
     editor
         .append_child(id, EventKind::SoftBreak(Value::Literal("\n")))
@@ -788,8 +789,8 @@ fn assert_join(
     expected: &str,
 ) {
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    let root = document.root();
     let mut editor = document.edit(Options::default());
+    let root = editor.root();
     let list = editor
         .append_child(root, EventKind::Start(Tag::List { start: None, tight }))
         .unwrap();
@@ -982,8 +983,8 @@ fn code_after_text_in_a_spread_item_reads_back_spread() {
     // Two code blocks after the text are two fences, a blank line apart (#157), and the item is
     // spread, which reads back the same.
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    let root = document.root();
     let mut editor = document.edit(Options::default());
+    let root = editor.root();
     let list = editor
         .append_child(
             root,
@@ -1301,9 +1302,9 @@ fn task_items_round_trip_whatever_follows_the_checkbox() {
         vec![EventKind::HardBreak, space()],
     ] {
         let document = Document::parse("- [ ] a\n", &ParseOptions::gfm()).unwrap();
-        let paragraph = first_paragraph(&document);
-        let text = document.node(paragraph).unwrap().first_child().unwrap();
         let mut editor = document.edit(Options::default());
+        let paragraph = first_paragraph(&editor);
+        let text = editor.node(paragraph).unwrap().first_child().unwrap();
         editor.detach(text).unwrap();
         for child in &children {
             editor.append_child(paragraph, child.clone()).unwrap();
@@ -1330,16 +1331,16 @@ fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_spread() {
     // blank line.
     let document =
         Document::parse("* - c\n    <div>\n  b\n  > d\n", &ParseOptions::default()).unwrap();
-    let b = document
-        .descendants(document.root())
+    let mut editor = document.edit(Options::default());
+    let b = editor
+        .descendants(editor.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Paragraph { .. })
-            ) && document.resolve().text_content(id) == "b"
+            ) && editor.view().resolve().text_content(id) == "b"
         })
         .unwrap();
-    let mut editor = document.edit(Options::default());
     editor.detach(b).unwrap();
     // The commit normalizes the tree before it is written.
     let document = editor.commit();
@@ -1352,17 +1353,17 @@ fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_spread() {
         Outcome::Pass
     ));
     let document = Document::parse("a\n\n\n- [n]\n- x\n", &ParseOptions::default()).unwrap();
-    let item = document
-        .descendants(document.root())
+    let mut editor = document.edit(Options::default());
+    let item = editor
+        .descendants(editor.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Item { .. })
             )
         })
         .unwrap();
-    let paragraph = document.children(item).next().unwrap();
-    let mut editor = document.edit(Options::default());
+    let paragraph = editor.children(item).next().unwrap();
     let definition = editor
         .append_child(
             item,
@@ -1437,14 +1438,14 @@ fn writes_a_reference_that_would_read_as_a_checkbox_collapsed() {
         ),
     ] {
         let document = Document::parse(source.to_string(), &options).unwrap();
-        let text = document
-            .descendants(document.root())
+        let mut editor = document.edit(Options::default());
+        let text = editor
+            .descendants(editor.root())
             .find(|&id| {
-                matches!(&document.node(id).unwrap().kind,
-                    EventKind::Text(value) if value.resolve(document.source()).unwrap() == "b ")
+                matches!(editor.node(id).unwrap().kind(),
+                    EventKind::Text(value) if value.resolve(editor.source()).unwrap() == "b ")
             })
             .unwrap();
-        let mut editor = document.edit(Options::default());
         editor.detach(text).unwrap();
         // The commit normalizes the tree before it is written.
         let document = editor.commit();
@@ -1484,12 +1485,13 @@ fn an_item_whose_block_ends_in_a_blank_line_an_html_block_took_in_reads_back_spr
         ),
     ] {
         let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-        let list = document.children(document.root()).next().unwrap();
-        let item = document
+        let mut editor = document.edit(Options::default());
+        let list = editor.children(editor.root()).next().unwrap();
+        let item = editor
             .children(list)
             .filter(|&id| {
                 matches!(
-                    document.node(id).unwrap().kind,
+                    editor.node(id).unwrap().kind(),
                     EventKind::Start(Tag::Item { .. })
                 )
             })
@@ -1497,13 +1499,12 @@ fn an_item_whose_block_ends_in_a_blank_line_an_html_block_took_in_reads_back_spr
             .unwrap();
         assert!(
             matches!(
-                document.node(item).unwrap().kind,
+                editor.node(item).unwrap().kind(),
                 EventKind::Start(Tag::Item { spread: true, .. })
             ),
             "{:?}",
             source
         );
-        let mut editor = document.edit(Options::default());
         editor
             .set_kind(
                 item,
@@ -1593,17 +1594,17 @@ fn an_item_whose_list_takes_its_html_starts_with_a_blank_line() {
                 let before = Document::parse(before.to_owned(), &gfm).unwrap();
                 let list = Document::parse(list.to_owned(), &gfm).unwrap();
                 let document = Document::parse(target.to_owned(), &gfm).unwrap();
-                let paragraph = document
-                    .descendants(document.root())
+                let mut editor = document.edit(Options::default());
+                let paragraph = editor
+                    .descendants(editor.root())
                     .find(|&id| {
                         matches!(
-                            document.node(id).unwrap().kind,
+                            editor.node(id).unwrap().kind(),
                             EventKind::Start(Tag::Paragraph)
                         )
                     })
                     .unwrap();
-                let item = document.node(paragraph).unwrap().parent().unwrap();
-                let mut editor = document.edit(Options::default());
+                let item = editor.node(paragraph).unwrap().parent().unwrap();
                 editor.extract_children(item).unwrap();
                 let inserted = editor
                     .insert_from(
@@ -1666,17 +1667,17 @@ fn whether_a_chain_of_items_starts_with_a_blank_line_is_linear() {
         |size| {
             let document =
                 Document::parse("- q\n\n- r\n".to_owned(), &ParseOptions::gfm()).unwrap();
-            let paragraph = document
-                .descendants(document.root())
+            let mut editor = document.edit(Options::default());
+            let paragraph = editor
+                .descendants(editor.root())
                 .find(|&id| {
                     matches!(
-                        document.node(id).unwrap().kind,
+                        editor.node(id).unwrap().kind(),
                         EventKind::Start(Tag::Paragraph)
                     )
                 })
                 .unwrap();
-            let mut parent = document.node(paragraph).unwrap().parent().unwrap();
-            let mut editor = document.edit(Options::default());
+            let mut parent = editor.node(paragraph).unwrap().parent().unwrap();
             let mut items = Vec::new();
             for _ in 0..size {
                 let list = editor

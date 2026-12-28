@@ -25,7 +25,7 @@ use base_markdown::{
 #[cfg_attr(not(linear_time), allow(unused_imports))]
 use std::time::Instant;
 use support::linear::{assert_linear, timed};
-use support::session::{commit_unchanged, edit, normalize_and_commit};
+use support::session::{commit_unchanged, edit, normalize_and_commit, Read};
 use support::unchanged_by_normalize;
 
 #[test]
@@ -182,16 +182,16 @@ fn asking_whether_shortcuts_read_as_checkboxes_is_linear() {
     // then meets as the edits left it.
     fn emptied(source: String, values: &[&str]) -> Editor<String> {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        let ids: Vec<NodeId> = document
-            .descendants(document.root())
-            .filter(|&id| match &document.node(id).unwrap().kind {
+        let mut editor = edit(document);
+        let ids: Vec<NodeId> = editor
+            .descendants(editor.root())
+            .filter(|&id| match editor.node(id).unwrap().kind() {
                 EventKind::Text(value) | EventKind::Html { value, .. } => {
-                    values.contains(&value.resolve(document.source()).unwrap())
+                    values.contains(&value.resolve(editor.source()).unwrap())
                 }
                 _ => false,
             })
             .collect();
-        let mut editor = edit(document);
         for id in ids {
             let kind = match *editor.view().node(id).unwrap().kind() {
                 EventKind::Html { block, .. } => EventKind::Html {
@@ -793,8 +793,8 @@ fn runs_are_checked_after_random_moves_and_appends() {
         // The edits are made in a session; the tree they leave is checked as `as_built`
         // rebuilds it, as the commit would normalize it.
         let document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
-        let root = document.root();
         let mut editor = document.edit(base_markdown::MarkdownOptions::default());
+        let root = editor.root();
         if let Ok(paragraph) = editor.append_child(root, EventKind::Start(Tag::Paragraph)) {
             let _ = editor.append_child(paragraph, EventKind::Text(Text::Literal("a ")));
             if let Ok(emphasis) = editor.append_child(paragraph, EventKind::Start(Tag::Emphasis)) {
@@ -1218,19 +1218,29 @@ fn what_writes_nothing_changes_no_form_of_a_link() {
             .descendants(parsed.root())
             .find(|&id| is_link(&parsed, id))
             .unwrap();
-        let parents = parsed.descendants(parsed.root()).filter(|&id| {
-            matches!(
-                parsed.node(id).unwrap().kind,
-                EventKind::Start(
-                    Tag::Paragraph | Tag::TableCell | Tag::Emphasis | Tag::Strong | Tag::Link(_)
-                )
-            )
-        });
-        for parent in parents {
-            let places = parsed.children(parent).map(Some).chain([None]);
-            for before in places {
+        let parents = |tree: &dyn Read| -> Vec<NodeId> {
+            tree.descendants(tree.root())
+                .filter(|&id| {
+                    matches!(
+                        tree.node(id).unwrap().kind(),
+                        EventKind::Start(
+                            Tag::Paragraph
+                                | Tag::TableCell
+                                | Tag::Emphasis
+                                | Tag::Strong
+                                | Tag::Link(_)
+                        )
+                    )
+                })
+                .collect()
+        };
+        for (index, parent) in parents(&parsed).into_iter().enumerate() {
+            // Each place is before a child, by its position, or at the end.
+            for place in 0..=parsed.children(parent).count() {
                 for (kind, child) in &silent {
                     let mut editor = edit(parsed.clone());
+                    let parent = parents(&editor)[index];
+                    let before = editor.children(parent).nth(place);
                     let node = editor.append_child(parent, kind.clone()).unwrap();
                     if let Some(child) = child {
                         editor.append_child(node, child.clone()).unwrap();
@@ -1272,11 +1282,11 @@ fn what_writes_nothing_after_whitespace_keeps_a_link_from_it() {
     ] {
         for silent in [false, true] {
             let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-            let paragraph = document.children(document.root()).next().unwrap();
-            let last = document.children(paragraph).last().unwrap();
             // The edits are made in a session, whose tree is written as `as_built` rebuilds it,
             // as the commit would normalize it, without the syntax the parser recorded.
             let mut editor = edit(document);
+            let paragraph = editor.children(editor.root()).next().unwrap();
+            let last = editor.children(paragraph).last().unwrap();
             if let Some(text) = text {
                 editor.set_text(last, text).unwrap();
             } else {
@@ -1302,14 +1312,14 @@ fn writing_a_link_among_what_writes_nothing_is_linear() {
     assert_linear("to_markdown of a link among empty nodes", 64, |count| {
         let source = "*x https://a.bc*rust:`v`\n";
         let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-        let paragraph = document.children(document.root()).next().unwrap();
-        let emphasis = document.children(paragraph).next().unwrap();
-        let code = document.children(paragraph).last();
-        let link = document.children(emphasis).last();
         // The edits are made in a session outside the timed part, whose tree is written as
         // `as_built` rebuilds it, as the commit would normalize it, without the syntax the
         // parser recorded.
         let mut editor = edit(document);
+        let paragraph = editor.children(editor.root()).next().unwrap();
+        let emphasis = editor.children(paragraph).next().unwrap();
+        let code = editor.children(paragraph).last();
+        let link = editor.children(emphasis).last();
         for (parent, before) in [(emphasis, link), (emphasis, None), (paragraph, code)] {
             for _ in 0..count {
                 let node = editor

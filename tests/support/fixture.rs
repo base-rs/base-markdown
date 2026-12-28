@@ -4,6 +4,7 @@
 //! Declarative test inputs, converted to the public document AST before rendering.
 //! These types describe fixtures only; there is no parser or renderer implementation here.
 #![allow(dead_code)]
+use super::session::Read;
 use base_markdown::stream::Text as EventText;
 pub use base_markdown::{AlignKind, CodeFence, ReferenceKind};
 use base_markdown::{
@@ -479,8 +480,8 @@ fn escape_label(label: &str) -> String {
 /// an invalid value.
 pub fn rejected(kind: EventKind<'static>, phrasing: bool) -> bool {
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    let mut parent = document.root();
     let mut editor = document.edit(MarkdownOptions::default());
+    let mut parent = editor.root();
     if phrasing {
         parent = editor
             .append_child(parent, EventKind::Start(Tag::Paragraph))
@@ -738,16 +739,16 @@ impl<S: AsRef<str> + Clone> MarkdownFixture for Document<S> {
 /// session, whose commit must leave the tree as the fixture describes it.
 pub fn with_link_form(node: &Node, form: base_markdown::LinkForm) -> Document {
     let document = node.document();
-    let links: Vec<_> = document
-        .descendants(document.root())
+    let mut editor = document.edit(MarkdownOptions::default());
+    let links: Vec<_> = editor
+        .descendants(editor.root())
         .filter(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Link { .. })
             )
         })
         .collect();
-    let mut editor = document.edit(MarkdownOptions::default());
     for link in links {
         editor
             .set_syntax(link, Some(NodeSyntax::Link { form }))
