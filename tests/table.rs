@@ -19,17 +19,22 @@ use support::session::{as_built, edit, normalize_and_commit, rebuilt, Read};
 use support::{normalized, unchanged_by_normalize, view_unchanged_by_normalize};
 
 // The document of `events`, built over `source` without normalizing it.
-fn build(
+fn build<R>(
     options: ParseOptions,
     source: &str,
     events: Vec<base_markdown::stream::Event<'static>>,
-) -> base_markdown::Editor {
+    session: impl FnOnce(base_markdown::Editor) -> R,
+) -> R {
     let mut builder = base_markdown::DocumentBuilder::with_options(options);
     builder
         .consume(&mut events.into_iter().map(Ok), usize::MAX)
         .unwrap();
     builder
-        .finish(source.to_owned(), base_markdown::MarkdownOptions::default())
+        .finish(
+            String::from(source),
+            base_markdown::MarkdownOptions::default(),
+            session,
+        )
         .unwrap()
 }
 
@@ -2503,10 +2508,11 @@ fn cells_after_the_last_column_call_no_footnote() {
 /// of rows of cells of those texts, in the session that builds it, and the rows' IDs. It is given
 /// as events, which build it as they give it, where edits would not leave it so, and is read in
 /// the session, before its commit normalizes it.
-fn built_table(
+fn built_table<R>(
     alignments: &[AlignKind],
     parts: &[(bool, &[&[&str]])],
-) -> (base_markdown::Editor, Vec<base_markdown::NodeId>) {
+    session: impl FnOnce(base_markdown::Editor, Vec<base_markdown::NodeId>) -> R,
+) -> R {
     use base_markdown::stream::{Event, EventKind, Tag, TagKind, Text};
     let event = |kind| Event { kind, span: 0..0 };
     let mut events = vec![
@@ -2538,17 +2544,18 @@ fn built_table(
     }
     events.push(event(EventKind::End(TagKind::Table)));
     events.push(event(EventKind::End(TagKind::Document)));
-    let document = build(ParseOptions::default(), "", events);
-    let rows = document
-        .descendants(document.root_id())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind(),
-                EventKind::Start(Tag::TableRow)
-            )
-        })
-        .collect();
-    (document, rows)
+    build(ParseOptions::default(), "", events, |document| {
+        let rows = document
+            .descendants(document.root_id())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::TableRow)
+                )
+            })
+            .collect();
+        session(document, rows)
+    })
 }
 
 /// The HTML of the node that `id` names alone, in the session's tree, as its view resolves it.
@@ -2592,48 +2599,51 @@ fn session_html(editor: &mut base_markdown::Editor, id: base_markdown::NodeId) -
 fn built_tables_render_their_rows_by_their_columns() {
     // The table's first row, its head row, defines its columns: every other row is padded and
     // cut to them, and a column takes the table's alignment for it, or none.
-    let (document, rows) = built_table(
+    let (document, before) = built_table(
         &[AlignKind::Center, AlignKind::None],
         &[
             (true, &[&["a", "b", "c"]]),
             (false, &[&[], &["d", "e", "f", "g[^n]"]]),
         ],
+        |document, rows| {
+            let root = document.root_id();
+            assert_eq!(
+            node_html(&document, root),
+            "<table>\n<thead>\n<tr>\n<th align=\"center\">a</th>\n<th>b</th>\n<th>c</th>\n</tr>\n</thead><tbody>\n<tr>\n<td align=\"center\"></td>\n<td></td>\n<td></td>\n</tr>\n<tr>\n<td align=\"center\">d</td>\n<td>e</td>\n<td>f</td>\n</tr>\n</tbody>\n</table>"
+        );
+            // A row or part rendered alone is rendered by its table's columns, and a cell alone has no
+            // column, so it is not aligned, but is a header cell in a head, and shows its content even
+            // after the last column.
+            assert_eq!(
+                node_html(&document, rows[2]),
+                "<tr>\n<td align=\"center\">d</td>\n<td>e</td>\n<td>f</td>\n</tr>"
+            );
+            assert_eq!(
+                node_html(&document, rows[0]),
+                "<tr>\n<th align=\"center\">a</th>\n<th>b</th>\n<th>c</th>\n</tr>"
+            );
+            let first = document.children(rows[0]).next().unwrap();
+            assert_eq!(node_html(&document, first), "<th>a</th>");
+            let last = document.children(rows[2]).last().unwrap();
+            assert_eq!(node_html(&document, last), "<td>g[^n]</td>");
+            let table = document.children(root).next().unwrap();
+            let body = document.children(table).last().unwrap();
+            assert_eq!(node_html(&document, body).matches("<td").count(), 6);
+            // A row outside a table has no columns, so its cells are rendered as they are, until the
+            // commit frees it.
+            as_built(document.view(), |mut alone| {
+                alone.detach(rows[2]).unwrap();
+                assert_eq!(
+                    session_html(&mut alone, rows[2]),
+                    "<tr>\n<td>d</td>\n<td>e</td>\n<td>f</td>\n<td>g[^n]</td>\n</tr>"
+                );
+            });
+            // Normalizing gives the empty row a cell and the table an alignment for each column, and
+            // keeps the HTML, as the writer writes it.
+            let before = node_html(&document, root);
+            (normalize_and_commit(document), before)
+        },
     );
-    let root = document.root_id();
-    assert_eq!(
-        node_html(&document, root),
-        "<table>\n<thead>\n<tr>\n<th align=\"center\">a</th>\n<th>b</th>\n<th>c</th>\n</tr>\n</thead><tbody>\n<tr>\n<td align=\"center\"></td>\n<td></td>\n<td></td>\n</tr>\n<tr>\n<td align=\"center\">d</td>\n<td>e</td>\n<td>f</td>\n</tr>\n</tbody>\n</table>"
-    );
-    // A row or part rendered alone is rendered by its table's columns, and a cell alone has no
-    // column, so it is not aligned, but is a header cell in a head, and shows its content even
-    // after the last column.
-    assert_eq!(
-        node_html(&document, rows[2]),
-        "<tr>\n<td align=\"center\">d</td>\n<td>e</td>\n<td>f</td>\n</tr>"
-    );
-    assert_eq!(
-        node_html(&document, rows[0]),
-        "<tr>\n<th align=\"center\">a</th>\n<th>b</th>\n<th>c</th>\n</tr>"
-    );
-    let first = document.children(rows[0]).next().unwrap();
-    assert_eq!(node_html(&document, first), "<th>a</th>");
-    let last = document.children(rows[2]).last().unwrap();
-    assert_eq!(node_html(&document, last), "<td>g[^n]</td>");
-    let table = document.children(root).next().unwrap();
-    let body = document.children(table).last().unwrap();
-    assert_eq!(node_html(&document, body).matches("<td").count(), 6);
-    // A row outside a table has no columns, so its cells are rendered as they are, until the
-    // commit frees it.
-    let mut alone = as_built(document.view());
-    alone.detach(rows[2]).unwrap();
-    assert_eq!(
-        session_html(&mut alone, rows[2]),
-        "<tr>\n<td>d</td>\n<td>e</td>\n<td>f</td>\n<td>g[^n]</td>\n</tr>"
-    );
-    // Normalizing gives the empty row a cell and the table an alignment for each column, and
-    // keeps the HTML, as the writer writes it.
-    let before = node_html(&document, root);
-    let document = normalize_and_commit(document);
     assert_eq!(row_widths(&document), [3, 1, 4]);
     let after = root_html(&document);
     assert_eq!(after.replace('\n', ""), before.replace('\n', ""));
@@ -2686,10 +2696,11 @@ fn built_tables_render_their_rows_by_their_columns() {
             None,
         ),
     ] {
-        let (document, _) = built_table(alignments, parts);
-        let root = document.root_id();
-        assert_eq!(node_html(&document, root), expected);
-        let document = normalize_and_commit(document);
+        let document = built_table(alignments, parts, |document, _| {
+            let root = document.root_id();
+            assert_eq!(node_html(&document, root), expected);
+            normalize_and_commit(document)
+        });
         let after = root_html(&document);
         assert_eq!(
             cells(&after),
@@ -2709,22 +2720,27 @@ fn built_tables_render_their_rows_by_their_columns() {
         conditional: false,
     };
     for in_part in [false, true] {
-        let (mut document, rows) = built_table(&[], &[(false, &[&["x"][..], &["y", "z"]][..])]);
-        let root = document.root_id();
-        let table = document.children(root).next().unwrap();
-        let body = document.children(table).next().unwrap();
-        let (parent, before) = if in_part {
-            (body, rows[0])
-        } else {
-            (table, body)
-        };
-        // Rendered in the session, before the commit normalizes the separator away.
-        let id = document.append_child(parent, separator()).unwrap();
-        document.attach(parent, id, Some(before)).unwrap();
-        let html = session_html(&mut document, root);
-        assert!(html.contains("<td>y</td>\n<td>z</td>"), "{}", html);
-        assert!(session_html(&mut document, rows[1]).contains("<td>z</td>"));
-        assert!(session_html(&mut document, body).contains("<td>z</td>"));
+        built_table(
+            &[],
+            &[(false, &[&["x"][..], &["y", "z"]][..])],
+            |mut document, rows| {
+                let root = document.root_id();
+                let table = document.children(root).next().unwrap();
+                let body = document.children(table).next().unwrap();
+                let (parent, before) = if in_part {
+                    (body, rows[0])
+                } else {
+                    (table, body)
+                };
+                // Rendered in the session, before the commit normalizes the separator away.
+                let id = document.append_child(parent, separator()).unwrap();
+                document.attach(parent, id, Some(before)).unwrap();
+                let html = session_html(&mut document, root);
+                assert!(html.contains("<td>y</td>\n<td>z</td>"), "{}", html);
+                assert!(session_html(&mut document, rows[1]).contains("<td>z</td>"));
+                assert!(session_html(&mut document, body).contains("<td>z</td>"));
+            },
+        );
     }
 }
 
@@ -2764,14 +2780,18 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
     }
     events.push(event(EventKind::End(TagKind::Table)));
     events.push(event(EventKind::End(TagKind::Document)));
-    let document = build(ParseOptions::default(), "", events);
-    let table = document.children(document.root_id()).next().unwrap();
-    assert_eq!(document.children(table).count(), 2, "a head and a body");
-    assert!(!view_unchanged_by_normalize(document.view()));
-    let document = normalize_and_commit(document);
+    let document = build(ParseOptions::default(), "", events, |document| {
+        let table = document.children(document.root_id()).next().unwrap();
+        assert_eq!(document.children(table).count(), 2, "a head and a body");
+        assert!(!view_unchanged_by_normalize(document.view()));
+        normalize_and_commit(document)
+    });
     assert!(unchanged_by_normalize(&document));
     // The tree a session's view gives, built again, is the document itself.
-    assert!(view_unchanged_by_normalize(edit(document.clone()).view()));
+    assert!(edit(
+        document.clone(),
+        |editor| view_unchanged_by_normalize(editor.view())
+    ));
     let html = |document: &Document| {
         let mut html = String::new();
         document
@@ -2801,27 +2821,30 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
         (Some(Tag::TableBody), true),
         (Some(Tag::TableBody), false),
     ] {
-        let mut edited = edit(document.clone());
-        let parent = part(&edited, tag);
-        if remove {
-            let separator = edited
-                .children(parent)
-                .find(|&id| matches!(edited.node(id).unwrap().kind(), EventKind::Separator { .. }))
-                .unwrap();
-            edited.detach(separator).unwrap();
-        } else {
-            edited
-                .append_child(
-                    parent,
-                    EventKind::Separator {
-                        value: Text::Literal("\n"),
-                        conditional: false,
-                    },
-                )
-                .unwrap();
-        }
-        assert!(!view_unchanged_by_normalize(edited.view()));
-        let edited = edited.commit();
+        let edited = edit(document.clone(), |mut edited| {
+            let parent = part(&edited, tag);
+            if remove {
+                let separator = edited
+                    .children(parent)
+                    .find(|&id| {
+                        matches!(edited.node(id).unwrap().kind(), EventKind::Separator { .. })
+                    })
+                    .unwrap();
+                edited.detach(separator).unwrap();
+            } else {
+                edited
+                    .append_child(
+                        parent,
+                        EventKind::Separator {
+                            value: Text::Literal("\n"),
+                            conditional: false,
+                        },
+                    )
+                    .unwrap();
+            }
+            assert!(!view_unchanged_by_normalize(edited.view()));
+            edited.commit()
+        });
         assert_eq!(html(&edited), html(&read));
     }
 }
@@ -3069,16 +3092,18 @@ fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
         language: None,
     };
     for value in ["a\\|b", "a\\\\\\|b"] {
-        let mut edited = edit(document.clone());
-        let cell = cell(&edited);
-        edited.append_child(cell, code(value)).unwrap();
-        support::round_trip::assert_refused_and_rendered(&rebuilt(edited.view()));
+        edit(document.clone(), |mut edited| {
+            let cell = cell(&edited);
+            edited.append_child(cell, code(value)).unwrap();
+            support::round_trip::assert_refused_and_rendered(&rebuilt(edited.view()));
+        });
     }
     for (value, written) in [("a|b", "`a\\|b`"), ("a\\\\|b", "`a\\\\\\|b`")] {
-        let mut edited = edit(document.clone());
-        let cell = cell(&edited);
-        edited.append_child(cell, code(value)).unwrap();
-        let markdown = to_markdown(&rebuilt(edited.view())).unwrap();
+        let markdown = edit(document.clone(), |mut edited| {
+            let cell = cell(&edited);
+            edited.append_child(cell, code(value)).unwrap();
+            to_markdown(&rebuilt(edited.view())).unwrap()
+        });
         assert_eq!(markdown, format!("| h |\n| --- |\n| a{written} |\n"));
         let read = Document::parse(markdown.clone(), &ParseOptions::gfm()).unwrap();
         assert!(
@@ -3104,30 +3129,31 @@ fn cell_shortcuts_whose_label_holds_an_escaped_pipe_are_refused() {
         &ParseOptions::gfm(),
     )
     .unwrap();
-    let mut document = edit(document);
-    let link = document
-        .descendants(document.root_id())
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind(),
-                EventKind::Start(Tag::Link(_))
+    let document = edit(document, |mut document| {
+        let link = document
+            .descendants(document.root_id())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::Link(_))
+                )
+            })
+            .unwrap();
+        let text = document.children(link).next().unwrap();
+        document
+            .set_kind(
+                link,
+                EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                    kind: base_markdown::ReferenceKind::Shortcut,
+                    label: Value::Literal("a\\|b"),
+                })))),
             )
-        })
-        .unwrap();
-    let text = document.children(link).next().unwrap();
-    document
-        .set_kind(
-            link,
-            EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
-                kind: base_markdown::ReferenceKind::Shortcut,
-                label: Value::Literal("a\\|b"),
-            })))),
-        )
-        .unwrap();
-    document
-        .set_kind(text, EventKind::Text(Value::Literal("a\\|b")))
-        .unwrap();
-    let document = document.commit();
+            .unwrap();
+        document
+            .set_kind(text, EventKind::Text(Value::Literal("a\\|b")))
+            .unwrap();
+        document.commit()
+    });
     let error = to_markdown(&document).unwrap_err();
     assert_eq!(error.rule_id, "unwritable-node");
     assert!(support::round_trip::refuses_reference_text(
@@ -3215,19 +3241,20 @@ fn a_cell_that_starts_with_a_line_tabulation_after_another_has_no_spelling() {
     // A pipe takes the line tabulation after it, and no reference spells one, so such a cell,
     // which only an edit gives, is refused (#403).
     let document = Document::parse("a|b\n-|-\n", &ParseOptions::gfm()).unwrap();
-    let mut document = edit(document);
-    let cell = document
-        .descendants(document.root_id())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind(),
-                base_markdown::stream::EventKind::Text(_)
-            )
-        })
-        .nth(1)
-        .unwrap();
-    document.set_text(cell, "\u{b}b").unwrap();
-    let error = to_markdown(&rebuilt(document.view())).unwrap_err();
+    let error = edit(document, |mut document| {
+        let cell = document
+            .descendants(document.root_id())
+            .filter(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind(),
+                    base_markdown::stream::EventKind::Text(_)
+                )
+            })
+            .nth(1)
+            .unwrap();
+        document.set_text(cell, "\u{b}b").unwrap();
+        to_markdown(&rebuilt(document.view())).unwrap_err()
+    });
     assert_eq!(error.rule_id, "unwritable-node");
 }
 

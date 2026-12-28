@@ -29,27 +29,29 @@ fn copying_a_nest_of_links_is_linear() {
             .unwrap();
         // Each level is a link and its emphasis: the copy grows with the depth.
         assert!(paragraph.descendants().count() > 2 * depth);
-        let mut editor = edit(parse("a\n"));
-        let root = editor.view().root().id();
-        timed(|| {
-            editor
-                .insert_from(
-                    root,
-                    None,
-                    [paragraph],
-                    &base_markdown::InsertOptions::default(),
-                )
-                .unwrap();
+        edit(parse("a\n"), |mut editor| {
+            let root = editor.view().root().id();
+            timed(|| {
+                editor
+                    .insert_from(
+                        root,
+                        None,
+                        [paragraph],
+                        &base_markdown::InsertOptions::default(),
+                    )
+                    .unwrap();
+            })
         })
     });
     assert_linear("replace_heading_section", 1 << 9, |depth| {
         let replacement = nested_unbound_links(depth);
-        let mut editor = edit(parse("# a\n\nb\n"));
-        let root = editor.view().root().id();
-        timed(|| {
-            editor
-                .replace_heading_section(root, 0, &replacement, true, false)
-                .unwrap();
+        edit(parse("# a\n\nb\n"), |mut editor| {
+            let root = editor.view().root().id();
+            timed(|| {
+                editor
+                    .replace_heading_section(root, 0, &replacement, true, false)
+                    .unwrap();
+            })
         })
     });
 }
@@ -60,25 +62,26 @@ fn copying_a_nest_of_links_is_linear() {
 fn nested_unbound_links(depth: usize) -> Document {
     use base_markdown::stream::{Reference, Target, Text};
     let document = parse("# r\n\np\n");
-    let mut editor = edit(document);
-    let paragraph = children(&editor, editor.root_id(), paragraph)[0];
-    let mut at = paragraph;
-    for _ in 0..depth {
-        let link = editor
-            .append_child(
-                at,
-                EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
-                    kind: base_markdown::ReferenceKind::Shortcut,
-                    label: Text::Literal("zz"),
-                })))),
-            )
+    edit(document, |mut editor| {
+        let paragraph = children(&editor, editor.root_id(), paragraph)[0];
+        let mut at = paragraph;
+        for _ in 0..depth {
+            let link = editor
+                .append_child(
+                    at,
+                    EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                        kind: base_markdown::ReferenceKind::Shortcut,
+                        label: Text::Literal("zz"),
+                    })))),
+                )
+                .unwrap();
+            at = editor
+                .append_child(link, EventKind::Start(Tag::Emphasis))
+                .unwrap();
+        }
+        editor
+            .append_child(at, EventKind::Text(Text::Literal("x")))
             .unwrap();
-        at = editor
-            .append_child(link, EventKind::Start(Tag::Emphasis))
-            .unwrap();
-    }
-    editor
-        .append_child(at, EventKind::Text(Text::Literal("x")))
-        .unwrap();
-    as_built(editor.view())
+        as_built(editor.view())
+    })
 }

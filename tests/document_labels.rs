@@ -170,11 +170,12 @@ fn reassign(editor: &mut Editor<String>, source: &str) -> usize {
 fn every_parsed_label_is_valid() {
     let mut seen = 0;
     for source in sources(2000, 0x2545_f491_4f6c_dd1d) {
-        let mut editor = parse(&source).edit(MarkdownOptions::default());
-        seen += reassign(&mut editor, &source);
-        // Normalized in the session, so that a document with no label, in which nothing is
-        // reassigned and whose commit alone gives it back as it is, is normalized too.
-        let document = support::session::normalize_and_commit(editor);
+        let document = parse(&source).edit(MarkdownOptions::default(), |mut editor| {
+            seen += reassign(&mut editor, &source);
+            // Normalized in the session, so that a document with no label, in which nothing is
+            // reassigned and whose commit alone gives it back as it is, is normalized too.
+            support::session::normalize_and_commit(editor)
+        });
         assert!(unchanged_by_normalize(&document), "{:?}", source);
         // A definition whose label starts with `^` reads back as a footnote definition where it
         // starts a block, which it does unless it continues another definition lazily.
@@ -197,7 +198,9 @@ fn every_parsed_label_is_valid() {
                 normalized
             );
         }
-        reassign(&mut document.edit(MarkdownOptions::default()), &source);
+        document.edit(MarkdownOptions::default(), |mut editor| {
+            reassign(&mut editor, &source)
+        });
     }
     assert!(seen > 1000, "{}", seen);
 }
@@ -272,20 +275,23 @@ fn labels_parsed_with_any_options_are_valid() {
             document
                 .render_html(&base_markdown::Options::default().compile, &mut html)
                 .unwrap();
-            let mut editor = document.edit(MarkdownOptions::default());
-            let seen = reassign(&mut editor, &source);
-            let document = support::session::normalize_and_commit(editor);
-            assert!(
-                unchanged_by_normalize(&document),
-                "{:?} {:?}",
-                options,
-                source
-            );
+            let (seen, document) = document.edit(MarkdownOptions::default(), |mut editor| {
+                let seen = reassign(&mut editor, &source);
+                let document = support::session::normalize_and_commit(editor);
+                assert!(
+                    unchanged_by_normalize(&document),
+                    "{:?} {:?}",
+                    options,
+                    source
+                );
+                (seen, document)
+            });
             // Reassigned after normalizing, the labels are written as the session leaves them,
             // which its commit, normalizing a normalized tree, does not change.
-            let mut editor = document.edit(MarkdownOptions::default());
-            reassign(&mut editor, &source);
-            let (document, unchanged) = support::session::normalize_and_compare(editor);
+            let (document, unchanged) = document.edit(MarkdownOptions::default(), |mut editor| {
+                reassign(&mut editor, &source);
+                support::session::normalize_and_compare(editor)
+            });
             assert!(unchanged, "{:?} {:?}", options, source);
             to_markdown(&document).unwrap_or_else(|e| panic!("{:?} {:?}", source, e));
             seen
@@ -313,9 +319,10 @@ fn labels_keep_the_columns_of_tabs_that_containers_partly_consume() {
     ] {
         let document = parse(source);
         assert_eq!(labels(&document)[0], label, "{:?}", source);
-        let mut editor = document.edit(MarkdownOptions::default());
-        reassign(&mut editor, source);
-        let (document, unchanged) = support::session::normalize_and_compare(editor);
+        let (document, unchanged) = document.edit(MarkdownOptions::default(), |mut editor| {
+            reassign(&mut editor, source);
+            support::session::normalize_and_compare(editor)
+        });
         assert!(unchanged, "{:?}", source);
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(normalized(document), markdown);
@@ -415,36 +422,38 @@ fn headings_with_labels_that_hold_line_endings_are_setext() {
     assert_eq!(normalized(document), expected);
     // A footnote call's label too.
     let document = parse("[^a]\n===\n\n[^a]: x\n");
-    let mut editor = document.edit(MarkdownOptions::default());
-    let call = labelled(&editor)[0];
-    editor
-        .set_kind(
-            call,
-            EventKind::FootnoteReference {
-                identifier: Text::Literal("A"),
-                label: Some(Text::Literal("a\n")),
-            },
-        )
-        .unwrap();
-    assert_eq!(
-        normalized(support::session::normalize_and_commit(editor)),
-        "[^a\n]\n=\n\n[^a]: x\n"
-    );
+    document.edit(MarkdownOptions::default(), |mut editor| {
+        let call = labelled(&editor)[0];
+        editor
+            .set_kind(
+                call,
+                EventKind::FootnoteReference {
+                    identifier: Text::Literal("A"),
+                    label: Some(Text::Literal("a\n")),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            normalized(support::session::normalize_and_commit(editor)),
+            "[^a\n]\n=\n\n[^a]: x\n"
+        );
+    });
     // In an item of a tight list, a setext heading after a paragraph needs a blank line, so
     // normalizing makes the list loose.
     let document = parse("- p\n\n  [x][a\n  b]\n  ===\n\n[a b]: /u\n");
-    let mut editor = document.edit(MarkdownOptions::default());
-    let list = editor.children(editor.root_id()).next().unwrap();
-    editor
-        .set_kind(
-            list,
-            EventKind::Start(Tag::List {
-                tight: true,
-                start: None,
-            }),
-        )
-        .unwrap();
-    let (document, unchanged) = support::session::normalize_and_compare(editor);
+    let (document, unchanged) = document.edit(MarkdownOptions::default(), |mut editor| {
+        let list = editor.children(editor.root_id()).next().unwrap();
+        editor
+            .set_kind(
+                list,
+                EventKind::Start(Tag::List {
+                    tight: true,
+                    start: None,
+                }),
+            )
+            .unwrap();
+        support::session::normalize_and_compare(editor)
+    });
     assert!(!unchanged);
     assert_eq!(
         normalized(document),
@@ -463,28 +472,30 @@ fn normalizing_spaces_line_endings_in_labels_written_on_one_line() {
         }))))
     };
     let document = parse("### [x][a b]\n\n[a b]: /u\n");
-    let mut editor = document.edit(MarkdownOptions::default());
-    let link = labelled(&editor)[0];
-    editor.set_kind(link, reference("a\n  b")).unwrap();
-    let (document, unchanged) = support::session::normalize_and_compare(editor);
+    let (document, unchanged) = document.edit(MarkdownOptions::default(), |mut editor| {
+        let link = labelled(&editor)[0];
+        editor.set_kind(link, reference("a\n  b")).unwrap();
+        support::session::normalize_and_compare(editor)
+    });
     assert!(!unchanged);
     assert_eq!(normalized(document), "### [x][a b]\n\n[a b]: /u\n");
     // On one line, a label is no longer than it was, as each run of whitespace becomes one space,
     // where a line ending counted one and the whitespace after it none.
     // A footnote call in a table cell.
     let document = parse("| [^a] |\n| - |\n\n[^a]: x\n");
-    let mut editor = document.edit(MarkdownOptions::default());
-    let call = labelled(&editor)[0];
-    editor
-        .set_kind(
-            call,
-            EventKind::FootnoteReference {
-                identifier: Text::Literal("A"),
-                label: Some(Text::Literal("\na\n")),
-            },
-        )
-        .unwrap();
-    let (document, unchanged) = support::session::normalize_and_compare(editor);
+    let (document, unchanged) = document.edit(MarkdownOptions::default(), |mut editor| {
+        let call = labelled(&editor)[0];
+        editor
+            .set_kind(
+                call,
+                EventKind::FootnoteReference {
+                    identifier: Text::Literal("A"),
+                    label: Some(Text::Literal("\na\n")),
+                },
+            )
+            .unwrap();
+        support::session::normalize_and_compare(editor)
+    });
     assert!(!unchanged);
     assert_eq!(normalized(document), "| [^ a ] |\n| --- |\n\n[^a]: x\n");
 }
@@ -493,26 +504,27 @@ fn normalizing_spaces_line_endings_in_labels_written_on_one_line() {
 #[test]
 fn normalizing_indents_label_lines_that_start_a_block() {
     let document = parse("[a # b]: /u\n\n[a > b]: /u\n\n[x][a > b] [^```]\n\n[^```]: x\n");
-    let mut editor = document.edit(MarkdownOptions::default());
-    let ids = labelled(&editor);
-    for (&id, kind) in [ids[0], ids[2], ids[3]].iter().zip([
-        EventKind::Definition {
-            label: Text::Literal("a\n# b"),
-            destination: Text::Literal("/u"),
-            title: None,
-        },
-        EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
-            kind: ReferenceKind::Full,
-            label: Text::Literal("a\n  > b"),
-        })))),
-        EventKind::FootnoteReference {
-            identifier: Text::Literal("```"),
-            label: Some(Text::Literal("\n ```")),
-        },
-    ]) {
-        editor.set_kind(id, kind).unwrap();
-    }
-    let (document, unchanged) = support::session::normalize_and_compare(editor);
+    let (document, unchanged) = document.edit(MarkdownOptions::default(), |mut editor| {
+        let ids = labelled(&editor);
+        for (&id, kind) in [ids[0], ids[2], ids[3]].iter().zip([
+            EventKind::Definition {
+                label: Text::Literal("a\n# b"),
+                destination: Text::Literal("/u"),
+                title: None,
+            },
+            EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                kind: ReferenceKind::Full,
+                label: Text::Literal("a\n  > b"),
+            })))),
+            EventKind::FootnoteReference {
+                identifier: Text::Literal("```"),
+                label: Some(Text::Literal("\n ```")),
+            },
+        ]) {
+            editor.set_kind(id, kind).unwrap();
+        }
+        support::session::normalize_and_compare(editor)
+    });
     assert!(!unchanged);
     assert_eq!(
         normalized(document),
@@ -535,30 +547,31 @@ fn label_lines_that_would_be_delimiter_rows_read_back() {
     let document = parse(
         "[x][a b |-| c] [x][a b :-: c] [x][a | - | c] [^a]\n\n[a b |-| c]: /u\n\n[a b :-: c]: /u\n\n[a | - | c]: /u\n\n[d]: /u\n\n[^a]: x\n",
     );
-    let mut editor = document.edit(MarkdownOptions::default());
-    let ids = labelled(&editor);
-    for (&id, kind) in ids.iter().zip([
-        reference("a\nb\n|-|\nc"),
-        reference("a\nb\n:-:\nc"),
-        reference("a\n| - |\nc"),
-        EventKind::FootnoteReference {
-            identifier: Text::Literal("A |-| C"),
-            label: Some(Text::Literal("a\n|-|\nc")),
-        },
-    ]) {
-        editor.set_kind(id, kind).unwrap();
-    }
-    editor
-        .set_kind(
-            ids[7],
-            EventKind::Definition {
-                label: Text::Literal("a\n|-|\nc"),
-                destination: Text::Literal("/u"),
-                title: None,
+    let (document, unchanged) = document.edit(MarkdownOptions::default(), |mut editor| {
+        let ids = labelled(&editor);
+        for (&id, kind) in ids.iter().zip([
+            reference("a\nb\n|-|\nc"),
+            reference("a\nb\n:-:\nc"),
+            reference("a\n| - |\nc"),
+            EventKind::FootnoteReference {
+                identifier: Text::Literal("A |-| C"),
+                label: Some(Text::Literal("a\n|-|\nc")),
             },
-        )
-        .unwrap();
-    let (document, unchanged) = support::session::normalize_and_compare(editor);
+        ]) {
+            editor.set_kind(id, kind).unwrap();
+        }
+        editor
+            .set_kind(
+                ids[7],
+                EventKind::Definition {
+                    label: Text::Literal("a\n|-|\nc"),
+                    destination: Text::Literal("/u"),
+                    title: None,
+                },
+            )
+            .unwrap();
+        support::session::normalize_and_compare(editor)
+    });
     assert!(!unchanged);
     // No footnote definition's label holds whitespace, so a footnote call whose label does is
     // unbound, and becomes the text it reads back as, with each line ending a space.

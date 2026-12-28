@@ -26,53 +26,55 @@ fn section_replacement_copies_values_without_retaining_another_source_buffer() {
             &ParseOptions::default(),
         )
         .unwrap();
-        let mut editor = edit(document);
-        let root = editor.root_id();
-        let replacement = Document::parse("NEW".to_owned(), &ParseOptions::default()).unwrap();
-        assert!(editor
-            .replace_heading_section(root, 0, &replacement, replace_heading, remove_subsections)
-            .unwrap());
-        drop(replacement);
-        assert_eq!(
-            editor.view().resolve().node(root).unwrap().text_content(),
-            expected
-        );
-        assert!(!editor
-            .replace_heading_section(root, 999, &empty(), true, true)
-            .unwrap());
-        let view = editor.view();
-        let text = view
-            .descendants(root)
-            .find(|id| matches!(view.node(*id).unwrap().kind(), EventKind::Text(_)))
-            .unwrap();
-        assert!(!editor
-            .replace_heading_section(text, 0, &empty(), true, true)
-            .unwrap());
+        edit(document, |mut editor| {
+            let root = editor.root_id();
+            let replacement = Document::parse("NEW".to_owned(), &ParseOptions::default()).unwrap();
+            assert!(editor
+                .replace_heading_section(root, 0, &replacement, replace_heading, remove_subsections)
+                .unwrap());
+            drop(replacement);
+            assert_eq!(
+                editor.view().resolve().node(root).unwrap().text_content(),
+                expected
+            );
+            assert!(!editor
+                .replace_heading_section(root, 999, &empty(), true, true)
+                .unwrap());
+            let view = editor.view();
+            let text = view
+                .descendants(root)
+                .find(|id| matches!(view.node(*id).unwrap().kind(), EventKind::Text(_)))
+                .unwrap();
+            assert!(!editor
+                .replace_heading_section(text, 0, &empty(), true, true)
+                .unwrap());
+        });
     }
     let document = Document::parse("# Last", &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    assert!(editor
-        .replace_heading_section(root, 0, &empty(), false, true)
-        .unwrap());
-    assert_eq!(
-        editor.view().resolve().node(root).unwrap().text_content(),
-        "Last"
-    );
-    // The replacement's paragraph moved to the end of its root, which is given as its events,
-    // as a commit would normalize the replacement before it is copied.
-    let replacement = Document::parse(
-        "## New\n\n[link][Ref]\n\n[Ref]: /u\n\n```rust meta\nx\n```",
-        &ParseOptions::default(),
-    )
-    .unwrap();
-    let replacement = moved_to_the_end(&replacement, |kind| {
-        matches!(kind, EventKind::Start(Tag::Paragraph { .. }))
-    });
-    editor
-        .replace_heading_section(root, 0, &replacement, true, true)
+    let document = edit(document, |mut editor| {
+        let root = editor.root_id();
+        assert!(editor
+            .replace_heading_section(root, 0, &empty(), false, true)
+            .unwrap());
+        assert_eq!(
+            editor.view().resolve().node(root).unwrap().text_content(),
+            "Last"
+        );
+        // The replacement's paragraph moved to the end of its root, which is given as its events,
+        // as a commit would normalize the replacement before it is copied.
+        let replacement = Document::parse(
+            "## New\n\n[link][Ref]\n\n[Ref]: /u\n\n```rust meta\nx\n```",
+            &ParseOptions::default(),
+        )
         .unwrap();
-    let document = editor.commit();
+        let replacement = moved_to_the_end(&replacement, |kind| {
+            matches!(kind, EventKind::Start(Tag::Paragraph { .. }))
+        });
+        editor
+            .replace_heading_section(root, 0, &replacement, true, true)
+            .unwrap();
+        editor.commit()
+    });
     let markdown = support::fixture::to_markdown(&document).unwrap();
     assert!(markdown.contains("[link][Ref]"), "{:?}", markdown);
     assert!(markdown.contains("[Ref]: /u"), "{:?}", markdown);
@@ -115,11 +117,9 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
         builder
             .consume(&mut events.into_iter().map(Ok), usize::MAX)
             .unwrap();
-        unsettled(
-            builder
-                .finish(source.to_owned(), base_markdown::MarkdownOptions::default())
-                .unwrap(),
-        )
+        builder
+            .finish(source, base_markdown::MarkdownOptions::default(), unsettled)
+            .unwrap()
     };
     let expected = replacement.html();
     // The appends, made in a session, build the same tree.
@@ -129,73 +129,77 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
             &ParseOptions::default(),
         )
         .unwrap();
-        let mut editor = edit(parsed);
-        let root = editor.root_id();
-        let empty_quote = editor
-            .append_child(root, EventKind::Start(Tag::BlockQuote))
-            .unwrap();
-        editor
-            .append_child(empty_quote, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        let tail = editor
-            .append_child(root, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        editor
-            .append_child(tail, EventKind::Text(Text::Literal("tail")))
-            .unwrap();
-        let view = editor.view();
-        assert_eq!(view.html(), expected);
-        fn kinds<B, S: AsRef<str>>(root: NodeRef<'_, B, S>) -> Vec<String> {
-            root.descendants()
-                .map(|node| format!("{:?}", node.kind()))
-                .collect()
-        }
-        assert_eq!(kinds(view.root()), kinds(replacement.root()));
+        edit(parsed, |mut editor| {
+            let root = editor.root_id();
+            let empty_quote = editor
+                .append_child(root, EventKind::Start(Tag::BlockQuote))
+                .unwrap();
+            editor
+                .append_child(empty_quote, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            let tail = editor
+                .append_child(root, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            editor
+                .append_child(tail, EventKind::Text(Text::Literal("tail")))
+                .unwrap();
+            let view = editor.view();
+            assert_eq!(view.html(), expected);
+            fn kinds<B, S: AsRef<str>>(root: NodeRef<'_, B, S>) -> Vec<String> {
+                root.descendants()
+                    .map(|node| format!("{:?}", node.kind()))
+                    .collect()
+            }
+            assert_eq!(kinds(view.root()), kinds(replacement.root()));
+        });
     }
     for (prefix, suffix) in [("", ""), ("# Keep\n\nprefix\n\n", "# End\n\nsuffix")] {
         let source = format!("{prefix}# Old\n\nold\n\n{suffix}");
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        let mut editor = edit(document);
-        let root = editor.root_id();
-        let index = editor
-            .children(root)
-            .position(|id| editor.view().resolve().node(id).unwrap().text_content() == "Old")
-            .unwrap();
-        let existing: Vec<_> = editor.descendants(root).collect();
-        editor
-            .replace_heading_section(root, index, &replacement, true, true)
-            .unwrap();
-        let document = editor.view();
-        let prefix_html = base_markdown::to_html(prefix);
-        let suffix_html = base_markdown::to_html(suffix);
-        let expected = format!("{prefix_html}{expected}\n{suffix_html}");
-        assert_eq!(document.html().trim_end(), expected.trim_end());
-        let copied: Vec<_> = document
-            .descendants(root)
-            .filter(|id| !existing.contains(id))
-            .collect();
-        // The appended blocks, which have no separator between them, get the one the parser
-        // writes there.
-        let separators = |kinds: Vec<&EventKind<'_>>| {
-            kinds
-                .into_iter()
-                .filter(|kind| matches!(kind, EventKind::Separator { .. }))
-                .count()
-        };
-        let originals: Vec<_> = replacement.root().descendants().collect();
-        assert_eq!(
-            copied.len()
-                - separators(
-                    copied
-                        .iter()
-                        .map(|&id| document.node(id).unwrap().kind())
-                        .collect()
-                ),
-            originals.len() - 1 - separators(originals.iter().map(|node| node.kind()).collect())
-        );
-        assert!(copied
-            .iter()
-            .all(|id| document.node(*id).unwrap().span().is_empty()));
+        edit(document, |mut editor| {
+            let root = editor.root_id();
+            let index = editor
+                .children(root)
+                .position(|id| editor.view().resolve().node(id).unwrap().text_content() == "Old")
+                .unwrap();
+            let existing: Vec<_> = editor.descendants(root).collect();
+            editor
+                .replace_heading_section(root, index, &replacement, true, true)
+                .unwrap();
+            let document = editor.view();
+            let prefix_html = base_markdown::to_html(prefix);
+            let suffix_html = base_markdown::to_html(suffix);
+            let expected = format!("{prefix_html}{expected}\n{suffix_html}");
+            assert_eq!(document.html().trim_end(), expected.trim_end());
+            let copied: Vec<_> = document
+                .descendants(root)
+                .filter(|id| !existing.contains(id))
+                .collect();
+            // The appended blocks, which have no separator between them, get the one the parser
+            // writes there.
+            let separators = |kinds: Vec<&EventKind<'_>>| {
+                kinds
+                    .into_iter()
+                    .filter(|kind| matches!(kind, EventKind::Separator { .. }))
+                    .count()
+            };
+            let originals: Vec<_> = replacement.root().descendants().collect();
+            assert_eq!(
+                copied.len()
+                    - separators(
+                        copied
+                            .iter()
+                            .map(|&id| document.node(id).unwrap().kind())
+                            .collect()
+                    ),
+                originals.len()
+                    - 1
+                    - separators(originals.iter().map(|node| node.kind()).collect())
+            );
+            assert!(copied
+                .iter()
+                .all(|id| document.node(*id).unwrap().span().is_empty()));
+        });
     }
 }
 
@@ -234,12 +238,11 @@ fn moved_to_the_end(
     builder
         .consume(&mut moved.into_iter().map(Ok), usize::MAX)
         .unwrap();
-    unsettled(
-        builder
-            .finish(
-                document.source().to_owned(),
-                base_markdown::MarkdownOptions::default(),
-            )
-            .unwrap(),
-    )
+    builder
+        .finish(
+            String::from(document.source()),
+            base_markdown::MarkdownOptions::default(),
+            unsettled,
+        )
+        .unwrap()
 }

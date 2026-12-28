@@ -684,21 +684,22 @@ fn a_link_whose_text_would_start_a_definition_has_no_spelling() {
     ];
     for (source, options, children, written) in cases {
         let document = Document::parse(source.to_owned(), &options).unwrap();
-        let mut editor = document.edit(Default::default());
-        let x = editor
-            .descendants(editor.root_id())
-            .find(|&id| {
-                matches!(editor.node(id).unwrap().kind(),
-                    EventKind::Text(value) if value.resolve(editor.source()).unwrap() == "x")
-            })
-            .unwrap();
-        let link = editor.node(x).unwrap().parent().unwrap().id();
-        for child in children {
-            editor.append_child(link, child).unwrap();
-        }
-        editor.detach(x).unwrap();
-        // The commit normalizes the tree before it is written.
-        let document = editor.commit();
+        let document = document.edit(Default::default(), |mut editor| {
+            let x = editor
+                .descendants(editor.root_id())
+                .find(|&id| {
+                    matches!(editor.node(id).unwrap().kind(),
+                        EventKind::Text(value) if value.resolve(editor.source()).unwrap() == "x")
+                })
+                .unwrap();
+            let link = editor.node(x).unwrap().parent().unwrap().id();
+            for child in children {
+                editor.append_child(link, child).unwrap();
+            }
+            editor.detach(x).unwrap();
+            // The commit normalizes the tree before it is written.
+            editor.commit()
+        });
         if written {
             assert!(
                 matches!(

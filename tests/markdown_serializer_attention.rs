@@ -779,20 +779,21 @@ fn encode_after_cleared_text() {
     // Clearing the text a reference was split off keeps the reference for the text after it.
     let document =
         Document::parse("see *old.*&#x6E;ew text\n".to_owned(), &ParseOptions::gfm()).unwrap();
-    let mut editor = document.edit(Default::default());
-    let cleared = editor
-        .descendants(editor.root_id())
-        .find(|&id| {
-            matches!(
-                editor.node(id).unwrap().kind(),
-                base_markdown::stream::EventKind::Text(value)
-                    if value.resolve(editor.source()).ok() == Some("n")
-            )
-        })
-        .unwrap();
-    editor.set_text(cleared, "").unwrap();
-    // The commit normalizes the tree before it is written.
-    let document = editor.commit();
+    let document = document.edit(Default::default(), |mut editor| {
+        let cleared = editor
+            .descendants(editor.root_id())
+            .find(|&id| {
+                matches!(
+                    editor.node(id).unwrap().kind(),
+                    base_markdown::stream::EventKind::Text(value)
+                        if value.resolve(editor.source()).ok() == Some("n")
+                )
+            })
+            .unwrap();
+        editor.set_text(cleared, "").unwrap();
+        // The commit normalizes the tree before it is written.
+        editor.commit()
+    });
     let markdown = to_markdown(&document, &Options::default());
     assert_eq!(markdown, "see *old.*&#x65;w text\n");
     assert_stable(&markdown, &Options::default());

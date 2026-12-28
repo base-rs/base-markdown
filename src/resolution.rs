@@ -399,29 +399,30 @@ impl<'a, 'd, B, S: AsRef<str>> ResolvedRef<'a, 'd, B, S> {
     /// let options = ParseOptions::gfm();
     /// let document = Document::parse("Old text.\n".to_owned(), &options)?;
     /// let markdown = "Visit www.google.com for more details.";
-    /// let mut editor = document.edit(MarkdownOptions::default());
-    /// let paragraph = editor.view().root().first_child().unwrap().id();
+    /// let document = document.edit(MarkdownOptions::default(), |mut editor| {
+    ///     let paragraph = editor.view().root().first_child().unwrap().id();
     ///
-    /// // Reading first refuses what reading after extracting would, as below, so a refused
-    /// // fragment changes nothing.
-    /// let resolution = editor.resolution();
-    /// resolution.node(paragraph).unwrap().parse_children(markdown)?;
-    /// editor.extract_children(paragraph)?;
-    /// let resolution = editor.resolution();
-    /// let fragment = resolution.node(paragraph).unwrap().parse_children(markdown);
-    /// let fragment = fragment.expect("a fragment read once is read again without the old children");
-    /// let children = fragment.root().children();
-    /// editor.insert_from(paragraph, None, children, &InsertOptions::default())?;
+    ///     // Reading first refuses what reading after extracting would, as below, so a refused
+    ///     // fragment changes nothing.
+    ///     let resolution = editor.resolution();
+    ///     resolution.node(paragraph).unwrap().parse_children(markdown)?;
+    ///     editor.extract_children(paragraph)?;
+    ///     let resolution = editor.resolution();
+    ///     let fragment = resolution.node(paragraph).unwrap().parse_children(markdown);
+    ///     let fragment = fragment.expect("a fragment read once is read again without the old children");
+    ///     let children = fragment.root().children();
+    ///     editor.insert_from(paragraph, None, children, &InsertOptions::default())?;
     ///
-    /// // The literal autolink is parsed into a link.
-    /// let view = editor.view();
-    /// let link = view.node(paragraph).unwrap().children().nth(1).unwrap();
-    /// assert!(matches!(
-    ///     link.kind(),
-    ///     EventKind::Start(Tag::Link(Target::Resource { destination, .. }))
-    ///         if destination.resolve(view.source()).ok() == Some("https://www.google.com")
-    /// ));
-    /// let document = editor.commit();
+    ///     // The literal autolink is parsed into a link.
+    ///     let view = editor.view();
+    ///     let link = view.node(paragraph).unwrap().children().nth(1).unwrap();
+    ///     assert!(matches!(
+    ///         link.kind(),
+    ///         EventKind::Start(Tag::Link(Target::Resource { destination, .. }))
+    ///             if destination.resolve(view.source()).ok() == Some("https://www.google.com")
+    ///     ));
+    ///     Ok::<_, StreamError>(editor.commit())
+    /// })?;
     /// assert_eq!(
     ///     to_markdown(&document).unwrap(),
     ///     "Visit www.google.com for more details.\n"

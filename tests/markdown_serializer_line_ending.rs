@@ -436,40 +436,41 @@ fn carriage_returns_in_constructed_labels_are_rejected() {
     use base_markdown::{stream::StreamError, ReferenceKind};
     for label in ["l\rm", "l\r\nm", "\\\r", "\rl\r"] {
         let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-        let mut editor = document.edit(Default::default());
-        let root = editor.root_id();
-        let paragraph = editor
-            .append_child(root, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        let link = editor
-            .append_child(
-                paragraph,
-                EventKind::Start(Tag::Link(Target::Resource {
-                    destination: Value::Literal("/u"),
-                    title: None,
-                })),
-            )
-            .unwrap();
-        assert!(matches!(
-            support::fixture::set_reference(
-                &mut editor,
-                link,
-                ReferenceKind::Full,
-                Value::Value(label.to_string().into()),
-            ),
-            Err(StreamError::InvalidValue)
-        ));
-        assert!(matches!(
-            editor.append_child(
-                root,
-                EventKind::Definition {
-                    label: Value::Value(label.to_string().into()),
-                    destination: Value::Literal("/u"),
-                    title: None,
-                },
-            ),
-            Err(StreamError::InvalidValue)
-        ));
+        document.edit(Default::default(), |mut editor| {
+            let root = editor.root_id();
+            let paragraph = editor
+                .append_child(root, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            let link = editor
+                .append_child(
+                    paragraph,
+                    EventKind::Start(Tag::Link(Target::Resource {
+                        destination: Value::Literal("/u"),
+                        title: None,
+                    })),
+                )
+                .unwrap();
+            assert!(matches!(
+                support::fixture::set_reference(
+                    &mut editor,
+                    link,
+                    ReferenceKind::Full,
+                    Value::Value(label.to_string().into()),
+                ),
+                Err(StreamError::InvalidValue)
+            ));
+            assert!(matches!(
+                editor.append_child(
+                    root,
+                    EventKind::Definition {
+                        label: Value::Value(label.to_string().into()),
+                        destination: Value::Literal("/u"),
+                        title: None,
+                    },
+                ),
+                Err(StreamError::InvalidValue)
+            ));
+        });
     }
 }
 

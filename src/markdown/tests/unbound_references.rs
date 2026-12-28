@@ -19,11 +19,12 @@ use support::session::Read;
 fn calls_next_to_each_other_and_labels_that_are_calls() {
     let options = Options::default().parse;
     let document = Document::parse("x [^n] y [^m] z\n\n[^n]: n\n\n[^m]: m\n", &options).unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
-    let paragraph = editor.children(editor.root_id()).next().unwrap();
-    let between = editor.children(paragraph).nth(2).unwrap();
-    editor.detach(between).unwrap();
-    let document = support::session::normalize_and_commit(editor);
+    let document = document.edit(MarkdownOptions::default(), |mut editor| {
+        let paragraph = editor.children(editor.root_id()).next().unwrap();
+        let between = editor.children(paragraph).nth(2).unwrap();
+        editor.detach(between).unwrap();
+        support::session::normalize_and_commit(editor)
+    });
     let written = to_markdown(&document).unwrap();
     assert_eq!(written, "x [^n][^m] z\n\n[^n]: n\n\n[^m]: m\n");
     let reparsed = support::normalized(Document::parse(written.as_str(), &options).unwrap());
@@ -56,10 +57,11 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
             Ok(event)
         })
         .collect();
-    let mut editor = document.edit(MarkdownOptions::default());
-    let link = link_in(&editor);
-    editor.set_kind(link, call).unwrap();
-    let document = editor.commit();
+    let document = document.edit(MarkdownOptions::default(), |mut editor| {
+        let link = link_in(&editor);
+        editor.set_kind(link, call).unwrap();
+        editor.commit()
+    });
     assert_eq!(
         to_markdown(&document).unwrap_err().rule_id,
         "unwritable-node"
@@ -69,26 +71,32 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
         unbound_references: false,
         ..ParseOptions::default()
     };
-    let mut editor = document.clone().edit(MarkdownOptions::default());
-    let link = link_in(&editor);
-    editor.set_parse_options(definitions.clone()).unwrap();
-    assert!(matches!(
-        editor.view().node(link).unwrap().kind(),
-        EventKind::Start(Tag::Link(_))
-    ));
-    // The commit normalizes, which makes the reference, which binds nothing by definitions,
-    // text; so the writer meets the tree that the edits leave built from events instead.
-    assert_eq!(
-        to_markdown(&editor.commit()).unwrap(),
-        "\\[t]\\[^n]\n\n[a]: /a\n"
-    );
+    document
+        .clone()
+        .edit(MarkdownOptions::default(), |mut editor| {
+            let link = link_in(&editor);
+            editor.set_parse_options(definitions.clone()).unwrap();
+            assert!(matches!(
+                editor.view().node(link).unwrap().kind(),
+                EventKind::Start(Tag::Link(_))
+            ));
+            // The commit normalizes, which makes the reference, which binds nothing by definitions,
+            // text; so the writer meets the tree that the edits leave built from events instead.
+            assert_eq!(
+                to_markdown(&editor.commit()).unwrap(),
+                "\\[t]\\[^n]\n\n[a]: /a\n"
+            );
+        });
     let mut builder = base_markdown::DocumentBuilder::with_options(definitions);
     builder
         .consume(&mut events.into_iter(), usize::MAX)
         .unwrap();
     let document = builder
-        .finish(parsed.source(), base_markdown::MarkdownOptions::default())
-        .map(unsettled)
+        .finish(
+            parsed.source(),
+            base_markdown::MarkdownOptions::default(),
+            unsettled,
+        )
         .unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "[t][^n]\n\n[a]: /a\n");
 }

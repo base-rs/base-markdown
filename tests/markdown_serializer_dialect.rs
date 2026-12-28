@@ -319,34 +319,35 @@ fn www_language_in_edited_trees() {
         (Some("x "), true, "x *www.a:`c`*\n"),
     ] {
         let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.root_id();
-        let paragraph = editor
-            .append_child(root, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        if let Some(text) = before {
-            editor
-                .append_child(paragraph, EventKind::Text(Text::from(String::from(text))))
+        let document = document.edit(MarkdownOptions::default(), |mut editor| {
+            let root = editor.root_id();
+            let paragraph = editor
+                .append_child(root, EventKind::Start(Tag::Paragraph))
                 .unwrap();
-        }
-        let parent = if emphasis {
+            if let Some(text) = before {
+                editor
+                    .append_child(paragraph, EventKind::Text(Text::from(String::from(text))))
+                    .unwrap();
+            }
+            let parent = if emphasis {
+                editor
+                    .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+                    .unwrap()
+            } else {
+                paragraph
+            };
             editor
-                .append_child(paragraph, EventKind::Start(Tag::Emphasis))
-                .unwrap()
-        } else {
-            paragraph
-        };
-        editor
-            .append_child(
-                parent,
-                EventKind::Code {
-                    value: Text::Literal("c"),
-                    language: Some(Text::Literal("www.a")),
-                },
-            )
-            .unwrap();
-        // The commit normalizes the tree before it is written.
-        let document = editor.commit();
+                .append_child(
+                    parent,
+                    EventKind::Code {
+                        value: Text::Literal("c"),
+                        language: Some(Text::Literal("www.a")),
+                    },
+                )
+                .unwrap();
+            // The commit normalizes the tree before it is written.
+            editor.commit()
+        });
         assert_eq!(to_markdown(&document).unwrap(), expected, "{:?}", before);
         assert!(
             matches!(
@@ -798,18 +799,20 @@ fn caret_definitions() {
     let document = Document::parse(String::from("[^b]: /u\n"), &options(&["!footnote"])).unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "[^b]: /u\n");
     // Footnotes make it unwritable (#281).
-    let mut editor = document.edit(MarkdownOptions::default());
-    editor.set_parse_options(ParseOptions::default()).unwrap();
-    let document = commit_unchanged(editor);
+    let document = document.edit(MarkdownOptions::default(), |mut editor| {
+        editor.set_parse_options(ParseOptions::default()).unwrap();
+        commit_unchanged(editor)
+    });
     assert_eq!(
         to_markdown(&document).unwrap_err().rule_id,
         "unwritable-node"
     );
     let document =
         Document::parse(String::from("[a]: /u\n[^b]: #\n"), &options(&["!footnote"])).unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
-    editor.set_parse_options(ParseOptions::default()).unwrap();
-    let document = commit_unchanged(editor);
+    let document = document.edit(MarkdownOptions::default(), |mut editor| {
+        editor.set_parse_options(ParseOptions::default()).unwrap();
+        commit_unchanged(editor)
+    });
     assert_eq!(to_markdown(&document).unwrap(), "[a]: /u\n    [^b]: #\n");
 }
 
@@ -918,19 +921,20 @@ fn a_caret_definition_after_a_copy_stays_written() {
         &ParseOptions::default(),
     )
     .unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
-    let quote = editor
-        .node(editor.root_id())
-        .unwrap()
-        .first_child()
-        .unwrap()
-        .id();
-    editor.detach(quote).unwrap();
-    editor.normalize();
-    // Normalizing leaves the detached tree as it is, which the commit then frees. The commit's
-    // own normalize, the second, changes nothing.
-    assert_eq!(editor.view().node(quote).unwrap().descendants().count(), 4);
-    let document = commit_unchanged(editor);
+    let document = document.edit(MarkdownOptions::default(), |mut editor| {
+        let quote = editor
+            .node(editor.root_id())
+            .unwrap()
+            .first_child()
+            .unwrap()
+            .id();
+        editor.detach(quote).unwrap();
+        editor.normalize();
+        // Normalizing leaves the detached tree as it is, which the commit then frees. The commit's
+        // own normalize, the second, changes nothing.
+        assert_eq!(editor.view().node(quote).unwrap().descendants().count(), 4);
+        commit_unchanged(editor)
+    });
     assert!(unchanged_by_normalize(&document));
 }
 
@@ -948,27 +952,29 @@ fn delimiter_rows_checked_once_escaped() {
 /// Strikethrough between a letter and punctuation needs a character reference on each side.
 #[test]
 fn strikethrough_between_letters() {
-    let mut editor = heading(
+    let document = heading(
         &ParseOptions::default(),
         vec![EventKind::Text(Text::Literal("a"))],
+        |mut editor| {
+            let view = editor.view();
+            let heading = view
+                .node(view.root().id())
+                .unwrap()
+                .first_child()
+                .unwrap()
+                .id();
+            let delete = editor
+                .append_child(heading, EventKind::Start(Tag::Delete))
+                .unwrap();
+            editor
+                .append_child(delete, EventKind::Text(Text::Literal(".b.")))
+                .unwrap();
+            editor
+                .append_child(heading, EventKind::Text(Text::Literal("c")))
+                .unwrap();
+            commit_unchanged(editor)
+        },
     );
-    let view = editor.view();
-    let heading = view
-        .node(view.root().id())
-        .unwrap()
-        .first_child()
-        .unwrap()
-        .id();
-    let delete = editor
-        .append_child(heading, EventKind::Start(Tag::Delete))
-        .unwrap();
-    editor
-        .append_child(delete, EventKind::Text(Text::Literal(".b.")))
-        .unwrap();
-    editor
-        .append_child(heading, EventKind::Text(Text::Literal("c")))
-        .unwrap();
-    let document = commit_unchanged(editor);
     assert_eq!(to_markdown(&document).unwrap(), "# &#x61;~~.b.~~&#x63;\n");
 }
 
@@ -981,15 +987,16 @@ fn closing_sequence_before_a_language() {
     for source in ["*a*rust:`v`", "**a**rust:`v`", "~~a~~rust:`v`"] {
         let document =
             Document::<String>::parse(String::from(source), &ParseOptions::default()).unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let text = editor
-            .descendants(editor.root_id())
-            .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
-            .unwrap();
-        editor
-            .set_kind(text, EventKind::Text(Text::from(String::from("a."))))
-            .unwrap();
-        let document = commit_unchanged(editor);
+        let document = document.edit(MarkdownOptions::default(), |mut editor| {
+            let text = editor
+                .descendants(editor.root_id())
+                .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
+                .unwrap();
+            editor
+                .set_kind(text, EventKind::Text(Text::from(String::from("a."))))
+                .unwrap();
+            commit_unchanged(editor)
+        });
         assert!(unwritable(&document), "{:?}", source);
     }
 }
@@ -1006,19 +1013,20 @@ fn html_block_before_an_html_block() {
             &options(&["html_block_blank_lines"]),
         )
         .unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.root_id();
-        editor
-            .append_child(
-                root,
-                EventKind::Html {
-                    value: Text::Literal(second),
-                    block: true,
-                },
-            )
-            .unwrap();
-        // The commit normalizes the tree before it is written.
-        let document = editor.commit();
+        let document = document.edit(MarkdownOptions::default(), |mut editor| {
+            let root = editor.root_id();
+            editor
+                .append_child(
+                    root,
+                    EventKind::Html {
+                        value: Text::Literal(second),
+                        block: true,
+                    },
+                )
+                .unwrap();
+            // The commit normalizes the tree before it is written.
+            editor.commit()
+        });
         match written {
             None => assert!(unwritable(&document)),
             Some(written) => assert_eq!(to_markdown(&document).unwrap(), written),
@@ -1053,12 +1061,13 @@ fn continued_html_left_unclosed_is_closed() {
     ] {
         let document =
             Document::parse(String::from(value), &options(&["html_block_blank_lines"])).unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.root_id();
-        editor.append_child(root, after).unwrap();
-        // `normalize` meets the tree as the edit built it in a copy of it.
-        assert!(!support::view_unchanged_by_normalize(editor.view()));
-        let document = editor.commit();
+        let document = document.edit(MarkdownOptions::default(), |mut editor| {
+            let root = editor.root_id();
+            editor.append_child(root, after).unwrap();
+            // `normalize` meets the tree as the edit built it in a copy of it.
+            assert!(!support::view_unchanged_by_normalize(editor.view()));
+            editor.commit()
+        });
         if written.is_empty() {
             // Closed, the block of kind 6 or 7 would continue over the blank line to the next.
             assert!(unwritable(&document));
@@ -1088,16 +1097,17 @@ fn text_an_email_would_take_before_a_language_is_refused() {
         ("*x a@b.c*k:`c`", "x ", "x:", Some("*x:a@b.c*k:`c`\n")),
     ] {
         let document = Document::parse(source, &options).unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let text = editor
-            .descendants(editor.root_id())
-            .find(|&id| {
-                matches!(editor.node(id).unwrap().kind(), EventKind::Text(text)
-                    if text.resolve(editor.source()).ok() == Some(from))
-            })
-            .unwrap();
-        editor.set_text(text, to).unwrap();
-        let document = commit_unchanged(editor);
+        let document = document.edit(MarkdownOptions::default(), |mut editor| {
+            let text = editor
+                .descendants(editor.root_id())
+                .find(|&id| {
+                    matches!(editor.node(id).unwrap().kind(), EventKind::Text(text)
+                        if text.resolve(editor.source()).ok() == Some(from))
+                })
+                .unwrap();
+            editor.set_text(text, to).unwrap();
+            commit_unchanged(editor)
+        });
         match written {
             Some(expected) => {
                 let markdown = to_markdown(&document).unwrap();

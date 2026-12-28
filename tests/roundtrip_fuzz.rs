@@ -232,11 +232,13 @@ fn soft_breaks(document: &mut Editor) {
     }
 }
 
-/// A session over the tree that `node` builds, with its soft breaks (`soft_breaks`), unnormalized.
-fn tree_session(node: &Node) -> Editor {
-    let mut document = node.editor();
-    soft_breaks(&mut document);
-    document
+/// A session over the tree that `node` builds, with its soft breaks (`soft_breaks`), unnormalized,
+/// given to `session`.
+fn tree_session<R>(node: &Node, session: impl FnOnce(Editor) -> R) -> R {
+    node.edit(|mut document| {
+        soft_breaks(&mut document);
+        session(document)
+    })
 }
 
 /// A paragraph, heading or one-cell table of random phrasing.
@@ -411,7 +413,9 @@ fn check(input: &Input, options: &MarkdownOptions) -> Outcome {
             round_trip(document, options, false)
         }
         // Normalized once in the session, which the commit checks, before the round trip.
-        Input::Tree(node) => round_trip(normalize_and_commit(tree_session(node)), options, true),
+        Input::Tree(node) => tree_session(node, |editor| {
+            round_trip(normalize_and_commit(editor), options, true)
+        }),
     }
 }
 
@@ -1058,37 +1062,38 @@ fn render_safely<S: AsRef<str>>(document: View<'_, S>, flags: usize) -> Result<(
     document
         .render_html(&options, &mut html)
         .map_err(|error| format!("render_html returned {error:?}"))?;
-    let mut probed = as_built(document);
-    let view = probed.view();
-    let ids: Vec<_> = view.root().descendants().map(|node| node.id()).collect();
-    let probe = if options.allow_dangerous_html {
-        PROBE
-    } else {
-        SAFE_PROBE
-    };
-    for id in ids {
-        if let EventKind::Html { block, .. } = *probed.view().node(id).unwrap().kind() {
-            let probe = EventKind::Html {
-                value: EventText::Literal(probe),
-                block,
-            };
-            if probed.set_kind(id, probe).is_err() {
-                probed.detach(id).unwrap();
+    as_built(document, |mut probed| {
+        let view = probed.view();
+        let ids: Vec<_> = view.root().descendants().map(|node| node.id()).collect();
+        let probe = if options.allow_dangerous_html {
+            PROBE
+        } else {
+            SAFE_PROBE
+        };
+        for id in ids {
+            if let EventKind::Html { block, .. } = *probed.view().node(id).unwrap().kind() {
+                let probe = EventKind::Html {
+                    value: EventText::Literal(probe),
+                    block,
+                };
+                if probed.set_kind(id, probe).is_err() {
+                    probed.detach(id).unwrap();
+                }
             }
         }
-    }
-    let mut html = String::new();
-    probed
-        .view()
-        .render_html(&options, &mut html)
-        .map_err(|error| format!("render_html returned {error:?}"))?;
-    match breakout(&html) {
-        Some(at) => Err(format!(
-            "breaks out at {:?} in {html:?}",
-            &at[..at.len().min(80)]
-        )),
-        None => Ok(()),
-    }
+        let mut html = String::new();
+        probed
+            .view()
+            .render_html(&options, &mut html)
+            .map_err(|error| format!("render_html returned {error:?}"))?;
+        match breakout(&html) {
+            Some(at) => Err(format!(
+                "breaks out at {:?} in {html:?}",
+                &at[..at.len().min(80)]
+            )),
+            None => Ok(()),
+        }
+    })
 }
 
 /// HTML rendering of any tree, normalized or not, renders what it holds safely and never panics
@@ -1129,9 +1134,13 @@ fn html_of_unnormalized_trees_is_safe() {
             let sweep = |random: &mut Random| match &generated {
                 Input::Source(source) | Input::Frontmatter(source, _) => {
                     let document = Document::parse(source.as_str(), &parse[input % 3]).unwrap();
-                    edited_html(document.edit(MarkdownOptions::default()), random, input)
+                    document.edit(MarkdownOptions::default(), |editor| {
+                        edited_html(editor, random, input)
+                    })
                 }
-                Input::Tree(node) => edited_html(tree_session(node), random, input),
+                Input::Tree(node) => {
+                    tree_session(node, |editor| edited_html(editor, random, input))
+                }
             };
             let failure = match catch_unwind(AssertUnwindSafe(|| sweep(&mut edits))) {
                 Ok(Ok(())) => continue,

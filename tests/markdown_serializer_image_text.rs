@@ -288,22 +288,27 @@ fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
                 usize::MAX,
             )
             .unwrap();
-        let editor = builder
-            .finish(String::new(), base_markdown::MarkdownOptions::default())
+        builder
+            .finish(
+                String::new(),
+                base_markdown::MarkdownOptions::default(),
+                |editor| {
+                    let document = if normalize {
+                        support::session::normalize_and_commit(editor)
+                    } else {
+                        support::session::commit_unchanged(editor)
+                    };
+                    let html = rendered(&document);
+                    assert_eq!(alt(&html), expected, "{children:?}");
+                    let markdown = to_markdown(&document).unwrap();
+                    assert_eq!(
+                        to_html_with_options(&markdown, &options),
+                        html,
+                        "{children:?} written {markdown:?}"
+                    );
+                },
+            )
             .unwrap();
-        let document = if normalize {
-            support::session::normalize_and_commit(editor)
-        } else {
-            support::session::commit_unchanged(editor)
-        };
-        let html = rendered(&document);
-        assert_eq!(alt(&html), expected, "{children:?}");
-        let markdown = to_markdown(&document).unwrap();
-        assert_eq!(
-            to_html_with_options(&markdown, &options),
-            html,
-            "{children:?} written {markdown:?}"
-        );
     }
 }
 

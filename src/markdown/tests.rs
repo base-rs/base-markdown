@@ -7,7 +7,7 @@
 //! view writes no Markdown. So these tests, which the integration tests held until then, are the
 //! crate's own, as are the others that need such a document (`crate::tests`), whose helpers they
 //! share: each builds its tree as they did, through the shared rebuild of a session's tree
-//! (`support::session::as_built`) or a fixture's session (`support::fixture::Node::editor`), and
+//! (`support::session::as_built`) or a fixture's session (`support::fixture::Node::edit`), and
 //! ends that session without its commit (`Editor::end`).
 
 mod content_model;

@@ -51,7 +51,7 @@ fn attention_on_a_range_refuses_or_gives_what_the_oracle_expects() {
     }
     // Built trees: footnote calls inside links, and references that nothing binds.
     for (seed, build) in [
-        (|| as_built(built_calls_in_links().view())) as fn() -> Document<String>,
+        (|| built_calls_in_links(|editor| as_built(editor.view()))) as fn() -> Document<String>,
         built_unbound_references,
     ]
     .iter()
@@ -86,60 +86,62 @@ fn sweep(document: &Document<String>, random: &mut Random, tally: &mut Tally) {
     for (document, normal) in [(document, false), (&normalized, true)] {
         // The blocks' visible text is read in a session, which `check` opens again for each
         // operation.
-        let reader = edit(document.clone());
-        for (position, block) in blocks(&reader).into_iter().enumerate() {
-            let length = visible(&reader.view().resolve(), block).len();
-            let mut ranges = Vec::new();
-            if length <= 8 {
-                for start in 0..=length {
-                    ranges.extend((start..=length + 1).map(|end| start..end));
-                }
-            } else {
-                for _ in 0..12 {
-                    let start = random.below(length);
-                    ranges.push(start..start + 1 + random.below(length - start));
-                }
-            }
-            for range in ranges {
-                let kind = KINDS[random.below(KINDS.len())];
-                let options = if random.below(2) == 0 {
-                    &unwrap
+        edit(document.clone(), |reader| {
+            for (position, block) in blocks(&reader).into_iter().enumerate() {
+                let length = visible(&reader.view().resolve(), block).len();
+                let mut ranges = Vec::new();
+                if length <= 8 {
+                    for start in 0..=length {
+                        ranges.extend((start..=length + 1).map(|end| start..end));
+                    }
                 } else {
-                    &MarkdownOptions::default()
-                };
-                check(document, normal, options, kind, position, range, tally);
+                    for _ in 0..12 {
+                        let start = random.below(length);
+                        ranges.push(start..start + 1 + random.below(length - start));
+                    }
+                }
+                for range in ranges {
+                    let kind = KINDS[random.below(KINDS.len())];
+                    let options = if random.below(2) == 0 {
+                        &unwrap
+                    } else {
+                        &MarkdownOptions::default()
+                    };
+                    check(document, normal, options, kind, position, range, tally);
+                }
             }
-        }
+        });
     }
 }
 
 // `see [a] and [b][c] and [d][]`, none of them bound, as nodes.
 fn built_unbound_references() -> Document<String> {
     let document = Document::parse(String::from("x\n"), &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let paragraph = paragraph_of(&mut editor);
-    text(&mut editor, paragraph, "see ");
-    for (index, &(kind, children, label)) in [
-        (ReferenceKind::Shortcut, "a", "a"),
-        (ReferenceKind::Full, "b", "c"),
-        (ReferenceKind::Collapsed, "d", "d"),
-    ]
-    .iter()
-    .enumerate()
-    {
-        if index > 0 {
-            text(&mut editor, paragraph, " and ");
+    edit(document, |mut editor| {
+        let paragraph = paragraph_of(&mut editor);
+        text(&mut editor, paragraph, "see ");
+        for (index, &(kind, children, label)) in [
+            (ReferenceKind::Shortcut, "a", "a"),
+            (ReferenceKind::Full, "b", "c"),
+            (ReferenceKind::Collapsed, "d", "d"),
+        ]
+        .iter()
+        .enumerate()
+        {
+            if index > 0 {
+                text(&mut editor, paragraph, " and ");
+            }
+            let reference = Target::Reference(Box::new(Reference {
+                kind,
+                label: Text::Literal(label),
+            }));
+            let link = editor
+                .append_child(paragraph, EventKind::Start(Tag::Link(reference)))
+                .unwrap();
+            text(&mut editor, link, children);
         }
-        let reference = Target::Reference(Box::new(Reference {
-            kind,
-            label: Text::Literal(label),
-        }));
-        let link = editor
-            .append_child(paragraph, EventKind::Start(Tag::Link(reference)))
-            .unwrap();
-        text(&mut editor, link, children);
-    }
-    as_built(editor.view())
+        as_built(editor.view())
+    })
 }
 
 const KINDS: [Kind; 6] = [
@@ -187,113 +189,116 @@ fn check(
         document.source()
     );
     let edited = document.clone();
-    let mut editor = edited.edit(options.clone());
-    let before_snapshot = snapshot(&editor);
-    let session_block = blocks(&editor)[position];
-    let others: Vec<_> = blocks(&editor)
-        .into_iter()
-        .filter(|&id| id != session_block)
-        .collect();
-    let (before, before_others) = {
-        let resolution = editor.resolution();
-        let others: Vec<_> = others.iter().map(|&id| events(&resolution, id)).collect();
-        (visible(&resolution, session_block), others)
-    };
-    match kind.apply(&mut editor, session_block, range.clone()) {
-        Err(refusal) => {
-            let mut rule = refusal.message.rule_id;
-            if rule == "unwritable-node" {
-                rule = known_unwritable(document, block, options)
-                    .unwrap_or_else(|| panic!("{} refused {}", context, refusal));
-            }
-            *tally.refused.entry(rule).or_default() += 1;
-            assert_eq!(snapshot(&editor.view()), before_snapshot, "{}", context);
-            assert_bindings(&mut editor, &context);
-        }
-        Ok(()) => {
-            tally.changed += 1;
+    edited.edit(options.clone(), |mut editor| {
+        let before_snapshot = snapshot(&editor);
+        let session_block = blocks(&editor)[position];
+        let others: Vec<_> = blocks(&editor)
+            .into_iter()
+            .filter(|&id| id != session_block)
+            .collect();
+        let (before, before_others) = {
             let resolution = editor.resolution();
-            let after = visible(&resolution, session_block);
-            // The characters, not whether each is syntax: a shortcut that nothing binds, left
-            // directly before a link, a footnote call or another reference, becomes text, which
-            // renders the same.
-            let text = |visible: &[Visible]| -> Vec<char> {
-                visible.iter().map(|v| v.character).collect()
-            };
-            assert_eq!(text(&after), text(&before), "visible text {}", context);
-            let (index, removes) = (kind.index(), kind.removes());
-            for (at, (old, new)) in before.iter().zip(&after).enumerate() {
-                // Merging normalizes the block's phrasing, which moves whitespace and breaks out
-                // of attention's edges, so in a block that is not normalized attention can lose
-                // them; in a normalized one it has none to lose. Taking attention out of a range
-                // leaves whitespace at the new edges of spans, next to the range or where a span
-                // ends at a link that the range cuts, which loses it too.
-                let blank = new.character.is_whitespace();
-                let inside = range.contains(&at);
-                for other in 0..3 {
-                    let lost = old.attention[other] && !new.attention[other];
-                    let edge = blank && at_edge(&after, at, other);
-                    let may_lose = if removes && other == index {
-                        inside || edge
-                    } else {
-                        edge && !normalized
-                    };
-                    assert!(!lost || may_lose, "{} at {} lost {}", context, at, other);
-                    let gained = !old.attention[other] && new.attention[other];
-                    assert!(
-                        !gained || (!removes && other == index && inside),
-                        "{} at {} gained {}",
-                        context,
-                        at,
-                        other
+            let others: Vec<_> = others.iter().map(|&id| events(&resolution, id)).collect();
+            (visible(&resolution, session_block), others)
+        };
+        match kind.apply(&mut editor, session_block, range.clone()) {
+            Err(refusal) => {
+                let mut rule = refusal.message.rule_id;
+                if rule == "unwritable-node" {
+                    rule = known_unwritable(document, block, options)
+                        .unwrap_or_else(|| panic!("{} refused {}", context, refusal));
+                }
+                *tally.refused.entry(rule).or_default() += 1;
+                assert_eq!(snapshot(&editor.view()), before_snapshot, "{}", context);
+                assert_bindings(&mut editor, &context);
+            }
+            Ok(()) => {
+                tally.changed += 1;
+                let resolution = editor.resolution();
+                let after = visible(&resolution, session_block);
+                // The characters, not whether each is syntax: a shortcut that nothing binds, left
+                // directly before a link, a footnote call or another reference, becomes text, which
+                // renders the same.
+                let text = |visible: &[Visible]| -> Vec<char> {
+                    visible.iter().map(|v| v.character).collect()
+                };
+                assert_eq!(text(&after), text(&before), "visible text {}", context);
+                let (index, removes) = (kind.index(), kind.removes());
+                for (at, (old, new)) in before.iter().zip(&after).enumerate() {
+                    // Merging normalizes the block's phrasing, which moves whitespace and breaks out
+                    // of attention's edges, so in a block that is not normalized attention can lose
+                    // them; in a normalized one it has none to lose. Taking attention out of a range
+                    // leaves whitespace at the new edges of spans, next to the range or where a span
+                    // ends at a link that the range cuts, which loses it too.
+                    let blank = new.character.is_whitespace();
+                    let inside = range.contains(&at);
+                    for other in 0..3 {
+                        let lost = old.attention[other] && !new.attention[other];
+                        let edge = blank && at_edge(&after, at, other);
+                        let may_lose = if removes && other == index {
+                            inside || edge
+                        } else {
+                            edge && !normalized
+                        };
+                        assert!(!lost || may_lose, "{} at {} lost {}", context, at, other);
+                        let gained = !old.attention[other] && new.attention[other];
+                        assert!(
+                            !gained || (!removes && other == index && inside),
+                            "{} at {} gained {}",
+                            context,
+                            at,
+                            other
+                        );
+                    }
+                    if inside && !removes && !new.syntax && !blank {
+                        assert!(new.attention[index], "{} at {} not covered", context, at);
+                    }
+                    if inside && removes {
+                        assert!(!new.attention[index], "{} at {} not taken out", context, at);
+                    }
+                }
+                if removes
+                    && range
+                        .clone()
+                        .any(|at| before.get(at).is_some_and(|v| v.attention[index]))
+                {
+                    tally.taken_out += 1;
+                }
+                let now: Vec<_> = others.iter().map(|&id| events(&resolution, id)).collect();
+                assert_eq!(now, before_others, "other blocks {}", context);
+                assert_bindings(&mut editor, &context);
+                let before_commit = attached(editor.view().root());
+                let edited = editor.commit();
+                // The committed document writes, as it did where it did before.
+                if base_markdown::to_markdown_with_options(document, options).is_ok() {
+                    let written = base_markdown::to_markdown_with_options(&edited, options);
+                    assert!(written.is_ok(), "{} unwritable {:?}", context, written);
+                }
+                if normalized {
+                    // The commit normalizes, and changes nothing of the attached tree but its lists'
+                    // spacing, as an operation on a normalized document leaves it normalized.
+                    assert_eq!(
+                        attached(edited.root()),
+                        before_commit,
+                        "{} not normalized",
+                        context
                     );
-                }
-                if inside && !removes && !new.syntax && !blank {
-                    assert!(new.attention[index], "{} at {} not covered", context, at);
-                }
-                if inside && removes {
-                    assert!(!new.attention[index], "{} at {} not taken out", context, at);
-                }
-            }
-            if removes
-                && range
-                    .clone()
-                    .any(|at| before.get(at).is_some_and(|v| v.attention[index]))
-            {
-                tally.taken_out += 1;
-            }
-            let now: Vec<_> = others.iter().map(|&id| events(&resolution, id)).collect();
-            assert_eq!(now, before_others, "other blocks {}", context);
-            assert_bindings(&mut editor, &context);
-            let before_commit = attached(editor.view().root());
-            let edited = editor.commit();
-            // The committed document writes, as it did where it did before.
-            if base_markdown::to_markdown_with_options(document, options).is_ok() {
-                let written = base_markdown::to_markdown_with_options(&edited, options);
-                assert!(written.is_ok(), "{} unwritable {:?}", context, written);
-            }
-            if normalized {
-                // The commit normalizes, and changes nothing of the attached tree but its lists'
-                // spacing, as an operation on a normalized document leaves it normalized.
-                assert_eq!(
-                    attached(edited.root()),
-                    before_commit,
-                    "{} not normalized",
-                    context
-                );
-                if matches!(round_trip(document.clone(), options, false), Outcome::Pass) {
-                    match round_trip(edited, options, false) {
-                        Outcome::Pass => {}
-                        Outcome::Fail(failure) => panic!("{} round trip {}", context, failure.kind),
-                        Outcome::Unwritable(message) => {
-                            panic!("{} round trip {}", context, message)
+                    if matches!(round_trip(document.clone(), options, false), Outcome::Pass) {
+                        match round_trip(edited, options, false) {
+                            Outcome::Pass => {}
+                            Outcome::Fail(failure) => {
+                                panic!("{} round trip {}", context, failure.kind)
+                            }
+                            Outcome::Unwritable(message) => {
+                                panic!("{} round trip {}", context, message)
+                            }
+                            Outcome::Rejected => panic!("{} round trip rejected", context),
                         }
-                        Outcome::Rejected => panic!("{} round trip rejected", context),
                     }
                 }
             }
         }
-    }
+    });
 }
 
 // Whether the whitespace at `at` of `visible` is at an edge of a span of attention of kind

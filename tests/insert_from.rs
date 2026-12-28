@@ -53,23 +53,28 @@ fn insert_under(
 /// nothing, and the calls copied with it call the one defined here.
 #[test]
 fn inserted_names_and_definitions_bind_as_pasted() {
-    let mut document = edit(parse("# A\n\nText.[^n]\n\n# B\n\nMore.\n\n[^n]: Mine.\n"));
-    let other = parse("New.[^n] [^m]\n\n[^n]: Theirs.\n\n[^m]: Also.\n");
-    let inserted = insert_under(&mut document, "A", &other, &InsertOptions::default()).unwrap();
-    // The paragraph, its separator and the two footnote definitions, which hold the blank line
-    // after them, so no separator follows them.
-    assert_eq!(inserted.nodes.len(), 4);
-    // The copy of `n` comes first in document order, so it binds; `m` is new.
-    let resolution = document.resolution();
-    let theirs = inserted.nodes[2];
-    let footnote = |identifier| {
-        resolution
-            .footnote_definition(identifier)
-            .map(|node| node.id())
-    };
-    assert_eq!(footnote("N"), Some(theirs));
-    assert_eq!(footnote("M"), Some(inserted.nodes[3]));
-    let document = document.commit();
+    let (document, other) = edit(
+        parse("# A\n\nText.[^n]\n\n# B\n\nMore.\n\n[^n]: Mine.\n"),
+        |mut document| {
+            let other = parse("New.[^n] [^m]\n\n[^n]: Theirs.\n\n[^m]: Also.\n");
+            let inserted =
+                insert_under(&mut document, "A", &other, &InsertOptions::default()).unwrap();
+            // The paragraph, its separator and the two footnote definitions, which hold the blank line
+            // after them, so no separator follows them.
+            assert_eq!(inserted.nodes.len(), 4);
+            // The copy of `n` comes first in document order, so it binds; `m` is new.
+            let resolution = document.resolution();
+            let theirs = inserted.nodes[2];
+            let footnote = |identifier| {
+                resolution
+                    .footnote_definition(identifier)
+                    .map(|node| node.id())
+            };
+            assert_eq!(footnote("N"), Some(theirs));
+            assert_eq!(footnote("M"), Some(inserted.nodes[3]));
+            (document.commit(), other)
+        },
+    );
     assert_eq!(
         to_markdown(&document).unwrap(),
         "# A\n\nText.[^n]\n\nNew.[^n] [^m]\n\n[^n]: Theirs.\n\n[^m]: Also.\n\n# B\n\nMore.\n\n\
@@ -78,15 +83,16 @@ fn inserted_names_and_definitions_bind_as_pasted() {
     check(&document, "pasted");
     // Inserted after the definition here, it is a copy, and `n` keeps calling `Mine.`.
     let document = parse("# A\n\nText.[^n]\n\n[^n]: Mine.\n\n# B\n");
-    let mut document = edit(document);
-    let mine = document.resolution().footnote_definition("N").unwrap().id();
-    insert_under(&mut document, "B", &other, &InsertOptions::default()).unwrap();
-    let bound = document
-        .resolution()
-        .footnote_definition("N")
-        .map(|node| node.id());
-    assert_eq!(bound, Some(mine));
-    check(&document.commit(), "a copy");
+    edit(document, |mut document| {
+        let mine = document.resolution().footnote_definition("N").unwrap().id();
+        insert_under(&mut document, "B", &other, &InsertOptions::default()).unwrap();
+        let bound = document
+            .resolution()
+            .footnote_definition("N")
+            .map(|node| node.id());
+        assert_eq!(bound, Some(mine));
+        check(&document.commit(), "a copy");
+    });
 }
 
 #[test]
@@ -103,29 +109,30 @@ fn headings_shift_and_a_level_out_of_range_is_rejected() {
     ] {
         let document = parse("# A\n");
         let before = format!("{:?}", document);
-        let mut document = edit(document);
-        let options = InsertOptions {
-            heading_shift: shift,
-        };
-        let inserted = insert_under(&mut document, "A", &other, &options);
-        match result {
-            Some(levels) => {
-                inserted.unwrap();
-                let found: Vec<u8> = document
-                    .resolution()
-                    .headings(&HeadingOptions::default())
-                    .into_iter()
-                    .skip(1)
-                    .map(|heading| heading.level)
-                    .collect();
-                assert_eq!(found, levels, "{}", shift);
+        edit(document, |mut document| {
+            let options = InsertOptions {
+                heading_shift: shift,
+            };
+            let inserted = insert_under(&mut document, "A", &other, &options);
+            match result {
+                Some(levels) => {
+                    inserted.unwrap();
+                    let found: Vec<u8> = document
+                        .resolution()
+                        .headings(&HeadingOptions::default())
+                        .into_iter()
+                        .skip(1)
+                        .map(|heading| heading.level)
+                        .collect();
+                    assert_eq!(found, levels, "{}", shift);
+                }
+                None => {
+                    assert_eq!(failed(inserted), "InvalidValue", "{}", shift);
+                    // A session in which no edit succeeded gives the document back as it was.
+                    assert_eq!(format!("{:?}", document.commit()), before);
+                }
             }
-            None => {
-                assert_eq!(failed(inserted), "InvalidValue", "{}", shift);
-                // A session in which no edit succeeded gives the document back as it was.
-                assert_eq!(format!("{:?}", document.commit()), before);
-            }
-        }
+        });
     }
 }
 
@@ -135,73 +142,74 @@ fn headings_shift_and_a_level_out_of_range_is_rejected() {
 #[test]
 fn inserting_into_a_detached_tree_binds_in_it() {
     let document = parse("> [^n]\n>\n> [^n]: Mine.\n\n[^m]\n\n[^m]: Other.\n");
-    let mut document = edit(document);
-    let quote = document.children(document.root_id()).next().unwrap();
-    document.detach(quote).unwrap();
-    let other = parse("[^n] [^m]\n\n[^n]: Theirs.\n\n[^m]: Theirs too.\n");
-    let last = document
-        .view()
-        .node(quote)
-        .unwrap()
-        .children()
-        .map(|node| node.id())
-        .last();
-    let inserted = document
-        .insert_from(
-            quote,
-            last,
-            other.root().children(),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    let view = document.view();
-    let calls: Vec<NodeId> = view
-        .node(quote)
-        .unwrap()
-        .descendants()
-        .filter(|node| matches!(node.kind(), EventKind::FootnoteReference { .. }))
-        .map(|node| node.id())
-        .collect();
-    // In the detached tree, `n` is bound by `Mine.`, which comes first, and `m` by the copy.
-    let resolution = document.resolution();
-    let view = resolution.view();
-    let mine = view
-        .node(quote)
-        .unwrap()
-        .descendants()
-        .find(|&node| resolution.at(node).unwrap().text_content() == "Mine.")
-        .unwrap();
-    let html = |id: NodeId| {
-        let mut output = String::new();
-        resolution
-            .node(id)
+    edit(document, |mut document| {
+        let quote = document.children(document.root_id()).next().unwrap();
+        document.detach(quote).unwrap();
+        let other = parse("[^n] [^m]\n\n[^n]: Theirs.\n\n[^m]: Theirs too.\n");
+        let last = document
+            .view()
+            .node(quote)
             .unwrap()
-            .render_node(&CompileOptions::default(), &mut output)
+            .children()
+            .map(|node| node.id())
+            .last();
+        let inserted = document
+            .insert_from(
+                quote,
+                last,
+                other.root().children(),
+                &InsertOptions::default(),
+            )
             .unwrap();
-        output
-    };
-    assert!(html(quote).contains("Mine."));
-    assert!(!html(quote).contains("Theirs.<"));
-    assert_eq!(calls.len(), 3);
-    assert!(view
-        .node(inserted.nodes[inserted.nodes.len() - 1])
-        .unwrap()
-        .descendants()
-        .any(|node| resolution.at(node).unwrap().text_content() == "Theirs too."));
-    let _ = mine;
-    // Attached before the document's `m`, its copy of `m` binds it there.
-    let root = view.root().id();
-    let first = view.root().first_child().map(|node| node.id());
-    document.attach(root, quote, first).unwrap();
-    let resolution = document.resolution();
-    let bound = resolution.footnote_definition("M").unwrap();
-    assert!(resolution
-        .view()
-        .node(quote)
-        .unwrap()
-        .descendants()
-        .any(|node| node == bound));
-    check(&document.commit(), "detached");
+        let view = document.view();
+        let calls: Vec<NodeId> = view
+            .node(quote)
+            .unwrap()
+            .descendants()
+            .filter(|node| matches!(node.kind(), EventKind::FootnoteReference { .. }))
+            .map(|node| node.id())
+            .collect();
+        // In the detached tree, `n` is bound by `Mine.`, which comes first, and `m` by the copy.
+        let resolution = document.resolution();
+        let view = resolution.view();
+        let mine = view
+            .node(quote)
+            .unwrap()
+            .descendants()
+            .find(|&node| resolution.at(node).unwrap().text_content() == "Mine.")
+            .unwrap();
+        let html = |id: NodeId| {
+            let mut output = String::new();
+            resolution
+                .node(id)
+                .unwrap()
+                .render_node(&CompileOptions::default(), &mut output)
+                .unwrap();
+            output
+        };
+        assert!(html(quote).contains("Mine."));
+        assert!(!html(quote).contains("Theirs.<"));
+        assert_eq!(calls.len(), 3);
+        assert!(view
+            .node(inserted.nodes[inserted.nodes.len() - 1])
+            .unwrap()
+            .descendants()
+            .any(|node| resolution.at(node).unwrap().text_content() == "Theirs too."));
+        let _ = mine;
+        // Attached before the document's `m`, its copy of `m` binds it there.
+        let root = view.root().id();
+        let first = view.root().first_child().map(|node| node.id());
+        document.attach(root, quote, first).unwrap();
+        let resolution = document.resolution();
+        let bound = resolution.footnote_definition("M").unwrap();
+        assert!(resolution
+            .view()
+            .node(quote)
+            .unwrap()
+            .descendants()
+            .any(|node| node == bound));
+        check(&document.commit(), "detached");
+    });
 }
 
 /// Replacing a section copies the replacement's root children as they are, its definitions
@@ -211,16 +219,17 @@ fn inserting_into_a_detached_tree_binds_in_it() {
 fn replacing_a_section_copies_its_definitions() {
     let document = parse("# A\n\nOld.[^n]\n\n[^n]: Old.\n\n# B\n\n[^m]\n\n[^m]: Keep.\n");
     let replacement = parse("# A\n\nNew.[^n] [^m]\n\n[^n]: New.\n\n[^m]: Clash.\n\n[r]: /r\n");
-    let mut document = edit(document);
-    let root = document.root_id();
-    assert!(document
-        .replace_heading_section(root, 0, &replacement, true, false)
-        .unwrap());
-    let resolution = document.resolution();
-    let clash = resolution.footnote_definition("M").unwrap();
-    assert_eq!(resolution.at(clash).unwrap().text_content(), "Clash.");
-    assert!(resolution.definition("r").is_some());
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let root = document.root_id();
+        assert!(document
+            .replace_heading_section(root, 0, &replacement, true, false)
+            .unwrap());
+        let resolution = document.resolution();
+        let clash = resolution.footnote_definition("M").unwrap();
+        assert_eq!(resolution.at(clash).unwrap().text_content(), "Clash.");
+        assert!(resolution.definition("r").is_some());
+        document.commit()
+    });
     assert_eq!(
         to_markdown(&document).unwrap(),
         "# A\n\nNew.[^n] [^m]\n\n[^n]: New.\n\n[^m]: Clash.\n\n[r]: /r\n\n# B\n\n[^m]\n\n[^m]: Keep.\n"
@@ -237,33 +246,34 @@ fn replacing_a_section_unbinds_what_its_definitions_bound() {
     // normalized, which leaves the replaced section's call as it is.
     let replaced = |source: &str, replacement: &str| {
         let document = parse(source);
-        let mut document = edit(document);
-        let root = document.root_id();
-        let heading = document
-            .children(root)
-            .position(|id| {
-                matches!(
-                    document.node(id).unwrap().kind(),
-                    EventKind::Start(Tag::Heading(1))
-                )
-            })
-            .unwrap();
-        let old = document.children(root).nth(heading + 2).unwrap();
-        assert!(document
-            .replace_heading_section(root, heading, &parse(replacement), true, false)
-            .unwrap());
-        let text = document.resolution().node(root).unwrap().text_content();
-        document.normalize();
-        // The section's call is in a detached tree of its own, without its definition, until the
-        // commit frees it.
-        let view = document.view();
-        assert!(view
-            .node(old)
-            .unwrap()
-            .descendants()
-            .any(|node| matches!(node.kind(), EventKind::FootnoteReference { .. })));
-        // The commit frees it, and its own normalize changes nothing.
-        let document = commit_unchanged(document);
+        let (document, text) = edit(document, |mut document| {
+            let root = document.root_id();
+            let heading = document
+                .children(root)
+                .position(|id| {
+                    matches!(
+                        document.node(id).unwrap().kind(),
+                        EventKind::Start(Tag::Heading(1))
+                    )
+                })
+                .unwrap();
+            let old = document.children(root).nth(heading + 2).unwrap();
+            assert!(document
+                .replace_heading_section(root, heading, &parse(replacement), true, false)
+                .unwrap());
+            let text = document.resolution().node(root).unwrap().text_content();
+            document.normalize();
+            // The section's call is in a detached tree of its own, without its definition, until the
+            // commit frees it.
+            let view = document.view();
+            assert!(view
+                .node(old)
+                .unwrap()
+                .descendants()
+                .any(|node| matches!(node.kind(), EventKind::FootnoteReference { .. })));
+            // The commit frees it, and its own normalize changes nothing.
+            (commit_unchanged(document), text)
+        });
         (text, to_markdown(&document).unwrap())
     };
     let replacement = "# A\n\nNew.[^n]\n\n[^n]: New.\n";
@@ -298,30 +308,34 @@ fn replacing_a_section_unbinds_what_its_definitions_bound() {
 fn many_inserts_are_linear() {
     let other = parse("# h\n\nText [r] [^n].\n\n[^n]: Note.\n\n[r]: /r\n");
     let time = |documents: usize, inserts: usize| {
-        // The sessions open outside the timed part, as the documents are parsed there.
-        let mut documents: Vec<Editor> = (0..documents).map(|_| edit(parse("# A\n"))).collect();
-        timed(|| {
-            for document in &mut documents {
-                let root = document.view().root().id();
-                let mut last = document
-                    .view()
-                    .root()
-                    .children()
-                    .last()
-                    .map(|node| node.id());
-                for _ in 0..inserts {
-                    let inserted = document
-                        .insert_from(
-                            root,
-                            last,
-                            other.root().children(),
-                            &InsertOptions::default(),
-                        )
-                        .unwrap();
-                    last = inserted.nodes.last().copied();
-                }
-            }
-        })
+        // Each document's session opens outside the timed part, as the document is parsed there,
+        // and the times of the sessions are added.
+        (0..documents)
+            .map(|_| {
+                edit(parse("# A\n"), |mut document| {
+                    timed(|| {
+                        let root = document.view().root().id();
+                        let mut last = document
+                            .view()
+                            .root()
+                            .children()
+                            .last()
+                            .map(|node| node.id());
+                        for _ in 0..inserts {
+                            let inserted = document
+                                .insert_from(
+                                    root,
+                                    last,
+                                    other.root().children(),
+                                    &InsertOptions::default(),
+                                )
+                                .unwrap();
+                            last = inserted.nodes.last().copied();
+                        }
+                    })
+                })
+            })
+            .sum::<std::time::Duration>()
     };
     support::linear::assert_against_control(
         "many inserts into one document",
@@ -348,12 +362,13 @@ fn copying_the_text_of_a_deep_nest_is_linear() {
     let insert = |nodes: Vec<NodeRef>| {
         let document = parse("x\n");
         // The session opens outside the timed part, as the document is parsed there.
-        let mut document = edit(document);
-        let paragraph = document.children(document.root_id()).next().unwrap();
-        timed(|| {
-            document
-                .insert_from(paragraph, None, nodes, &InsertOptions::default())
-                .unwrap();
+        edit(document, |mut document| {
+            let paragraph = document.children(document.root_id()).next().unwrap();
+            timed(|| {
+                document
+                    .insert_from(paragraph, None, nodes, &InsertOptions::default())
+                    .unwrap();
+            })
         })
     };
     support::linear::assert_linear("insert_from of every text of a nest", 1 << 11, |depth| {
@@ -376,22 +391,24 @@ fn copying_the_text_of_a_deep_nest_is_linear() {
 
 #[test]
 fn invalid_targets_and_sources_are_rejected() {
-    let large = edit(parse("# a\n\nb\n\nc\n\nd\n"));
-    let far = large.descendants(large.root_id()).last().unwrap();
+    let far = edit(parse("# a\n\nb\n\nc\n\nd\n"), |large| {
+        large.descendants(large.root_id()).last().unwrap()
+    });
     let document = parse("x\n");
     let source = parse("y\n");
     let before = to_markdown(&document).unwrap();
-    let mut document = edit(document);
-    assert_eq!(
-        failed(document.insert_from(
-            far,
-            None,
-            source.root().children(),
-            &InsertOptions::default(),
-        )),
-        "InvalidRange"
-    );
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        assert_eq!(
+            failed(document.insert_from(
+                far,
+                None,
+                source.root().children(),
+                &InsertOptions::default(),
+            )),
+            "InvalidRange"
+        );
+        document.commit()
+    });
     assert_eq!(to_markdown(&document).unwrap(), before);
     // Only a heading has a section.
     let paragraph = document.root().first_child().unwrap();
@@ -402,17 +419,18 @@ fn invalid_targets_and_sources_are_rejected() {
 fn inserting_into_an_empty_document() {
     let document = parse("");
     let source = parse("# a\n\nb[^1]\n\n[^1]: c\n");
-    let mut document = edit(document);
-    let root = document.root_id();
-    document
-        .insert_from(
-            root,
-            None,
-            source.root().children(),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let root = document.root_id();
+        document
+            .insert_from(
+                root,
+                None,
+                source.root().children(),
+                &InsertOptions::default(),
+            )
+            .unwrap();
+        document.commit()
+    });
     assert_eq!(to_markdown(&document).unwrap(), "# a\n\nb[^1]\n\n[^1]: c\n");
     check(&document, "empty");
 }
@@ -420,16 +438,17 @@ fn inserting_into_an_empty_document() {
 #[test]
 fn a_separator_before_a_block_stays_apart_in_a_tight_item() {
     let document = parse("- # h\n  # i\n- b\n");
-    let mut document = edit(document);
-    let list = document.children(document.root_id()).next().unwrap();
-    let item = document.children(list).next().unwrap();
-    let heading = document.children(item).next().unwrap();
-    let source = parse("x\n\ny\n");
-    let selected: Vec<NodeRef> = source.root().children().take(2).collect();
-    document
-        .insert_from(item, Some(heading), selected, &InsertOptions::default())
-        .unwrap();
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let list = document.children(document.root_id()).next().unwrap();
+        let item = document.children(list).next().unwrap();
+        let heading = document.children(item).next().unwrap();
+        let source = parse("x\n\ny\n");
+        let selected: Vec<NodeRef> = source.root().children().take(2).collect();
+        document
+            .insert_from(item, Some(heading), selected, &InsertOptions::default())
+            .unwrap();
+        document.commit()
+    });
     check(&document, "tight");
     assert_eq!(to_markdown(&document).unwrap(), "- # h\n  x\n  # i\n- b\n");
 }
@@ -437,20 +456,21 @@ fn a_separator_before_a_block_stays_apart_in_a_tight_item() {
 #[test]
 fn adjacent_blocks_keep_an_item_tight_in_a_loose_list() {
     let document = parse("- a\n\n- b\n");
-    let mut document = edit(document);
-    let list = document.children(document.root_id()).next().unwrap();
-    let item = document.children(list).next().unwrap();
-    let paragraph = document.children(item).next().unwrap();
-    let source = parse("# h\ntext\n");
-    document
-        .insert_from(
-            item,
-            Some(paragraph),
-            source.root().children(),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    check(&document.commit(), "loose");
+    edit(document, |mut document| {
+        let list = document.children(document.root_id()).next().unwrap();
+        let item = document.children(list).next().unwrap();
+        let paragraph = document.children(item).next().unwrap();
+        let source = parse("# h\ntext\n");
+        document
+            .insert_from(
+                item,
+                Some(paragraph),
+                source.root().children(),
+                &InsertOptions::default(),
+            )
+            .unwrap();
+        check(&document.commit(), "loose");
+    });
 }
 
 /// Into an item of a tight list, a copied paragraph beside one of the item's gets the separator
@@ -463,21 +483,22 @@ fn copied_paragraphs_stay_apart_in_a_tight_item() {
         (false, "<ul>\n<li>Para\na</li>\n<li>b</li>\n</ul>\n"),
     ] {
         let document = parse("- a\n- b\n");
-        let mut document = edit(document);
-        let list = document.children(document.root_id()).next().unwrap();
-        let item = document.children(list).next().unwrap();
-        let after = first.then(|| document.children(item).next().unwrap());
-        let inserted = document
-            .insert_from(
-                item,
-                after,
-                source.root().children(),
-                &InsertOptions::default(),
-            )
-            .unwrap();
-        assert_eq!(html(&document.view()), expected);
-        assert_eq!(inserted.nodes.len(), 2);
-        check(&document.commit(), expected);
+        edit(document, |mut document| {
+            let list = document.children(document.root_id()).next().unwrap();
+            let item = document.children(list).next().unwrap();
+            let after = first.then(|| document.children(item).next().unwrap());
+            let inserted = document
+                .insert_from(
+                    item,
+                    after,
+                    source.root().children(),
+                    &InsertOptions::default(),
+                )
+                .unwrap();
+            assert_eq!(html(&document.view()), expected);
+            assert_eq!(inserted.nodes.len(), 2);
+            check(&document.commit(), expected);
+        });
     }
 }
 
@@ -491,14 +512,15 @@ fn replacing_a_section_of_an_item_reads_back() {
         ("- # A\n  old\n- x\n", "- # A\n  new\n- x\n"),
     ] {
         let document = parse(text);
-        let mut document = edit(document);
-        let list = document.children(document.root_id()).next().unwrap();
-        let item = document.children(list).next().unwrap();
-        assert!(document
-            .replace_heading_section(item, 0, &parse("new"), false, true)
-            .unwrap());
-        let rendered = html(&document.view());
-        let document = document.commit();
+        let (document, rendered) = edit(document, |mut document| {
+            let list = document.children(document.root_id()).next().unwrap();
+            let item = document.children(list).next().unwrap();
+            assert!(document
+                .replace_heading_section(item, 0, &parse("new"), false, true)
+                .unwrap());
+            let rendered = html(&document.view());
+            (document.commit(), rendered)
+        });
         let written = to_markdown(&document).unwrap();
         assert_eq!(written, expected);
         assert_eq!(rendered, html(&parse(&written)));
@@ -515,30 +537,31 @@ fn many_inserts_into_one_item_are_linear() {
     let time = |items: usize, inserts: usize| {
         let document = parse(&"- a\n\n".repeat(items));
         // The session opens outside the timed part, as the document is parsed there.
-        let mut document = edit(document);
-        let list = document.children(document.root_id()).next().unwrap();
-        let items: Vec<NodeId> = document.children(list).collect();
-        timed(|| {
-            for &item in &items {
-                let mut last = document
-                    .view()
-                    .node(item)
-                    .unwrap()
-                    .children()
-                    .map(|node| node.id())
-                    .last();
-                for _ in 0..inserts {
-                    let inserted = document
-                        .insert_from(
-                            item,
-                            last,
-                            other.root().children(),
-                            &InsertOptions::default(),
-                        )
-                        .unwrap();
-                    last = inserted.nodes.last().copied();
+        edit(document, |mut document| {
+            let list = document.children(document.root_id()).next().unwrap();
+            let items: Vec<NodeId> = document.children(list).collect();
+            timed(|| {
+                for &item in &items {
+                    let mut last = document
+                        .view()
+                        .node(item)
+                        .unwrap()
+                        .children()
+                        .map(|node| node.id())
+                        .last();
+                    for _ in 0..inserts {
+                        let inserted = document
+                            .insert_from(
+                                item,
+                                last,
+                                other.root().children(),
+                                &InsertOptions::default(),
+                            )
+                            .unwrap();
+                        last = inserted.nodes.last().copied();
+                    }
                 }
-            }
+            })
         })
     };
     support::linear::assert_against_control(
@@ -566,16 +589,17 @@ fn a_copied_item_keeps_its_spread() {
     let other = parse("- a\n\n  b\n- c\n- d\n\n  e\n");
     let list = other.root().first_child().unwrap();
     let document = parse("x\n");
-    let mut document = edit(document);
-    let root = document.root_id();
-    let inserted = document
-        .insert_from(root, None, [list], &InsertOptions::default())
-        .unwrap();
-    let view = document.view();
-    assert_eq!(spreads(view), [true, false, true]);
-    assert!(view
-        .node(inserted.nodes[0])
-        .unwrap()
-        .descendants()
-        .all(|node| node.syntax().is_none()));
+    edit(document, |mut document| {
+        let root = document.root_id();
+        let inserted = document
+            .insert_from(root, None, [list], &InsertOptions::default())
+            .unwrap();
+        let view = document.view();
+        assert_eq!(spreads(view), [true, false, true]);
+        assert!(view
+            .node(inserted.nodes[0])
+            .unwrap()
+            .descendants()
+            .all(|node| node.syntax().is_none()));
+    });
 }

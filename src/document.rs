@@ -305,26 +305,26 @@ impl DocumentBuilder {
         Ok(())
     }
 
-    /// Attach the original source after the stream has ended, and give the document in an editing
-    /// session whose edits are for `options`, the options it will be written with, as
-    /// [`Document::edit`] opens one. The buffer is moved, not copied. Every node of the tree is one
-    /// the builder made, so the session counts as changed, and [`Editor::commit`] settles the whole
-    /// tree, normalizing it, as a producer's events need not give a normalized tree; until the
-    /// commit, the session's view reads the tree as the events gave it. A document built from the
-    /// events of [`EventParser`] or [`IncrementalParser`] keeps their meaning, but its commit may
-    /// write it otherwise than its source, which [`Document::parse`] keeps (`design/spelling.md`,
-    /// *Step 1*).
+    /// Attach the original source after the stream has ended, and give `edit` the document in an
+    /// editing session whose edits are for `options`, the options it will be written with, as
+    /// [`Document::edit`] does, returning what `edit` returns. The buffer is moved, not copied.
+    /// Every node of the tree is one the builder made, so the session counts as changed, and
+    /// [`Editor::commit`] settles the whole tree, normalizing it, as a producer's events need not
+    /// give a normalized tree; until the commit, the session's view reads the tree as the events
+    /// gave it. A document built from the events of [`EventParser`] or [`IncrementalParser`] keeps
+    /// their meaning, but its commit may write it otherwise than its source, which
+    /// [`Document::parse`] keeps (`design/spelling.md`, *Step 1*).
     ///
     /// ```
-    /// use base_markdown::{DocumentBuilder, EventParser, MarkdownOptions, ParseOptions};
+    /// use base_markdown::{DocumentBuilder, Editor, EventParser, MarkdownOptions, ParseOptions};
     ///
     /// let options = ParseOptions::default();
     /// let mut builder = DocumentBuilder::with_options(options.clone());
     /// builder
     ///     .consume(&mut EventParser::new("*a*\n", &options), usize::MAX)
     ///     .unwrap();
-    /// let editor = builder.finish("*a*\n", MarkdownOptions::default()).unwrap();
-    /// let document = editor.commit();
+    /// let finished = builder.finish("*a*\n", MarkdownOptions::default(), Editor::commit);
+    /// let document = finished.unwrap();
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "*a*\n");
     /// ```
     ///
@@ -332,13 +332,14 @@ impl DocumentBuilder {
     /// [`IncrementalParser`]: crate::IncrementalParser
     ///
     /// # Errors
-    /// Returns [`StreamError::Unbalanced`] if consumption failed or has not reached EOF, or [`StreamError::InvalidRange`] for invalid source-backed values.
-    pub fn finish<S: AsRef<str>>(
+    /// Returns [`StreamError::Unbalanced`] if consumption failed or has not reached EOF, or [`StreamError::InvalidRange`] for invalid source-backed values, without running `edit`.
+    pub fn finish<S: AsRef<str>, R>(
         self,
         source: S,
         options: crate::MarkdownOptions,
-    ) -> Result<Editor<S>, StreamError> {
-        Ok(Editor::built(self.build(source, true)?, options))
+        edit: impl FnOnce(Editor<S>) -> R,
+    ) -> Result<R, StreamError> {
+        Ok(edit(Editor::built(self.build(source, true)?, options)))
     }
 
     // Finish a document, checking each node's span and values against the source when `check` is

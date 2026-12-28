@@ -853,22 +853,23 @@ fn item_spread_ignores_lines_of_detached_blocks() {
     for source in ["- - a\n\n    b\n  # h\n", "- [^1]: a\n\n      b\n  # h\n"] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         // Read in the session, as each detach leaves the tree.
-        let mut document = document.edit(MarkdownOptions::default());
-        let outer = items_in(&document, document.root_id()).next().unwrap();
-        let nested = document.children(outer).next().unwrap();
-        let inner = items_in(&document, nested).next().unwrap_or(nested);
-        let blocks: Vec<NodeId> = document.children(inner).collect();
-        for block in blocks.into_iter().rev() {
-            document.detach(block).unwrap();
-            assert!(
-                matches!(
-                    document.view().node(outer).unwrap().kind(),
-                    EventKind::Start(Tag::Item { spread: false, .. })
-                ),
-                "{:?}",
-                source
-            );
-        }
+        document.edit(MarkdownOptions::default(), |mut document| {
+            let outer = items_in(&document, document.root_id()).next().unwrap();
+            let nested = document.children(outer).next().unwrap();
+            let inner = items_in(&document, nested).next().unwrap_or(nested);
+            let blocks: Vec<NodeId> = document.children(inner).collect();
+            for block in blocks.into_iter().rev() {
+                document.detach(block).unwrap();
+                assert!(
+                    matches!(
+                        document.view().node(outer).unwrap().kind(),
+                        EventKind::Start(Tag::Item { spread: false, .. })
+                    ),
+                    "{:?}",
+                    source
+                );
+            }
+        });
     }
 }
 

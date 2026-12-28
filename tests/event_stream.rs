@@ -80,22 +80,26 @@ fn construction_pulls_only_its_budget_and_detaches_edits() {
         while builder.consume(&mut events, 2).unwrap() == BuildProgress::Pending {}
     }
     let document = builder
-        .finish(source, base_markdown::MarkdownOptions::default())
-        .map(base_markdown::Editor::commit)
+        .finish(
+            source,
+            base_markdown::MarkdownOptions::default(),
+            base_markdown::Editor::commit,
+        )
         .unwrap();
     // Read in the session, as the edit leaves the tree.
-    let mut document = document.edit(MarkdownOptions::default());
-    let view = document.view();
-    let paragraph = view.root().first_child().unwrap();
-    let text = paragraph.first_child().unwrap();
-    let resolution = view.resolve();
-    let value = format!("{}edited ", resolution.at(text).unwrap().text_content());
-    document.set_text(text.id(), value).unwrap();
-    let view = document.view();
-    assert_eq!(view.source(), "one **two** three");
-    let mut output = String::new();
-    render_events(view.source(), view.events(), &options.compile, &mut output).unwrap();
-    assert_eq!(output, "<p>one edited <strong>two</strong> three</p>");
+    document.edit(MarkdownOptions::default(), |mut document| {
+        let view = document.view();
+        let paragraph = view.root().first_child().unwrap();
+        let text = paragraph.first_child().unwrap();
+        let resolution = view.resolve();
+        let value = format!("{}edited ", resolution.at(text).unwrap().text_content());
+        document.set_text(text.id(), value).unwrap();
+        let view = document.view();
+        assert_eq!(view.source(), "one **two** three");
+        let mut output = String::new();
+        render_events(view.source(), view.events(), &options.compile, &mut output).unwrap();
+        assert_eq!(output, "<p>one edited <strong>two</strong> three</p>");
+    });
 }
 
 #[test]
@@ -116,10 +120,11 @@ fn one_event_budgets_preserve_empty_regions_and_block_separators() {
         assert!(events.next().is_none());
         // The tree as the builder built it, read through its session's view, as the commit would
         // normalize it.
-        let editor = builder.finish(source, base_markdown::MarkdownOptions::default()).unwrap();
-        let mut output = String::new();
-        render_events(source, editor.view().events(), &options.compile, &mut output).unwrap();
-        assert_eq!(output, expected, "{source:?}");
+        builder.finish(source, base_markdown::MarkdownOptions::default(), |editor| {
+            let mut output = String::new();
+            render_events(source, editor.view().events(), &options.compile, &mut output).unwrap();
+            assert_eq!(output, expected, "{source:?}");
+        }).unwrap();
     }
 }
 
@@ -221,16 +226,22 @@ fn consumers_reject_broken_streams_and_propagate_writer_errors() {
     }
     let mut builder = DocumentBuilder::new();
     assert!(builder
-        .finish("", base_markdown::MarkdownOptions::default())
-        .map(base_markdown::Editor::commit)
+        .finish(
+            "",
+            base_markdown::MarkdownOptions::default(),
+            base_markdown::Editor::commit
+        )
         .is_err());
     builder = DocumentBuilder::new();
     let mut malformed = vec![event(EventKind::End(TagKind::Paragraph))].into_iter();
     assert!(builder.consume(&mut malformed, 1).is_err());
     assert!(builder.consume(&mut malformed, 1).is_err());
     assert!(builder
-        .finish("", base_markdown::MarkdownOptions::default())
-        .map(base_markdown::Editor::commit)
+        .finish(
+            "",
+            base_markdown::MarkdownOptions::default(),
+            base_markdown::Editor::commit
+        )
         .is_err());
     let mut builder = DocumentBuilder::new();
     let mut malformed = vec![
@@ -244,9 +255,11 @@ fn consumers_reject_broken_streams_and_propagate_writer_errors() {
     .into_iter();
     builder.consume(&mut malformed, usize::MAX).unwrap();
     assert!(matches!(
-        builder
-            .finish("", base_markdown::MarkdownOptions::default())
-            .map(base_markdown::Editor::commit),
+        builder.finish(
+            "",
+            base_markdown::MarkdownOptions::default(),
+            base_markdown::Editor::commit
+        ),
         Err(StreamError::InvalidRange)
     ));
     assert!(Text::Source(1..2).resolve("é").is_err());
@@ -287,90 +300,93 @@ fn edits_and_consumers_validate_the_same_contract() {
     let options = Options::default();
     let document = Document::parse("abc", &options.parse).unwrap();
     // Read in the session, as the edits leave the tree.
-    let mut document = document.edit(MarkdownOptions::default());
-    let root = document.view().root();
-    let paragraph = root.first_child().unwrap();
-    let text = paragraph.first_child().unwrap().id();
-    let (root, paragraph) = (root.id(), paragraph.id());
-    for (id, kind) in [
-        (text, EventKind::Text(Text::Source(999..1000))),
-        (paragraph, EventKind::Text(Text::Literal("hidden"))),
-        (root, EventKind::Start(Tag::Paragraph)),
-        (
-            text,
-            EventKind::Start(Tag::Document {
-                line_ending: None,
-                frontmatter: None,
-            }),
-        ),
-        (text, EventKind::End(TagKind::Paragraph)),
-        (paragraph, EventKind::Start(Tag::Heading(0))),
-        // A paragraph cannot become a heading, nor text inline code, in place.
-        (paragraph, EventKind::Start(Tag::Heading(2))),
-        (
-            text,
-            EventKind::Code {
-                value: Text::Literal("x"),
-                language: None,
-            },
-        ),
-    ] {
-        assert!(document.set_kind(id, kind).is_err());
-    }
-    document
-        .set_kind(paragraph, EventKind::Start(Tag::Paragraph))
-        .unwrap();
-    document
-        .set_kind(text, EventKind::Text(Text::Literal("new")))
-        .unwrap();
-    let resolution = document.resolution();
-    let value = format!("{}!", resolution.node(text).unwrap().text_content());
-    document.set_text(text, value).unwrap();
-    let view = document.view();
-    let mut output = String::new();
-    render_events(view.source(), view.events(), &options.compile, &mut output).unwrap();
-    assert_eq!(output, "<p>new!</p>");
-    for kind in [
-        EventKind::Html {
-            value: Text::Source(1..2),
-            block: true,
-        },
-        EventKind::Definition {
-            label: Text::Literal("x"),
-            destination: Text::Source(1..2),
-            title: None,
-        },
-        EventKind::Separator {
-            value: Text::Source(1..2),
-            conditional: true,
-        },
-        EventKind::Start(Tag::Heading(0)),
-    ] {
-        let input = vec![
-            Ok(Event {
-                kind: EventKind::Start(Tag::Document {
+    document.edit(MarkdownOptions::default(), |mut document| {
+        let root = document.view().root();
+        let paragraph = root.first_child().unwrap();
+        let text = paragraph.first_child().unwrap().id();
+        let (root, paragraph) = (root.id(), paragraph.id());
+        for (id, kind) in [
+            (text, EventKind::Text(Text::Source(999..1000))),
+            (paragraph, EventKind::Text(Text::Literal("hidden"))),
+            (root, EventKind::Start(Tag::Paragraph)),
+            (
+                text,
+                EventKind::Start(Tag::Document {
                     line_ending: None,
                     frontmatter: None,
                 }),
-                span: 0..0,
-            }),
-            Ok(Event { kind, span: 0..0 }),
-            Ok(Event {
-                kind: EventKind::End(TagKind::Document),
-                span: 0..0,
-            }),
-        ];
+            ),
+            (text, EventKind::End(TagKind::Paragraph)),
+            (paragraph, EventKind::Start(Tag::Heading(0))),
+            // A paragraph cannot become a heading, nor text inline code, in place.
+            (paragraph, EventKind::Start(Tag::Heading(2))),
+            (
+                text,
+                EventKind::Code {
+                    value: Text::Literal("x"),
+                    language: None,
+                },
+            ),
+        ] {
+            assert!(document.set_kind(id, kind).is_err());
+        }
+        document
+            .set_kind(paragraph, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        document
+            .set_kind(text, EventKind::Text(Text::Literal("new")))
+            .unwrap();
+        let resolution = document.resolution();
+        let value = format!("{}!", resolution.node(text).unwrap().text_content());
+        document.set_text(text, value).unwrap();
+        let view = document.view();
         let mut output = String::new();
-        let mut builder = DocumentBuilder::new();
-        let mut other = input.iter().map(|e| Ok(e.as_ref().unwrap().clone()));
-        assert!(builder
-            .consume(&mut other, usize::MAX)
-            .and_then(|_| builder
-                .finish("", base_markdown::MarkdownOptions::default())
-                .map(base_markdown::Editor::commit))
-            .is_err());
-        assert!(render_events("", input, &options.compile, &mut output).is_err());
-    }
+        render_events(view.source(), view.events(), &options.compile, &mut output).unwrap();
+        assert_eq!(output, "<p>new!</p>");
+        for kind in [
+            EventKind::Html {
+                value: Text::Source(1..2),
+                block: true,
+            },
+            EventKind::Definition {
+                label: Text::Literal("x"),
+                destination: Text::Source(1..2),
+                title: None,
+            },
+            EventKind::Separator {
+                value: Text::Source(1..2),
+                conditional: true,
+            },
+            EventKind::Start(Tag::Heading(0)),
+        ] {
+            let input = vec![
+                Ok(Event {
+                    kind: EventKind::Start(Tag::Document {
+                        line_ending: None,
+                        frontmatter: None,
+                    }),
+                    span: 0..0,
+                }),
+                Ok(Event { kind, span: 0..0 }),
+                Ok(Event {
+                    kind: EventKind::End(TagKind::Document),
+                    span: 0..0,
+                }),
+            ];
+            let mut output = String::new();
+            let mut builder = DocumentBuilder::new();
+            let mut other = input.iter().map(|e| Ok(e.as_ref().unwrap().clone()));
+            assert!(builder
+                .consume(&mut other, usize::MAX)
+                .and_then(|_| builder.finish(
+                    "",
+                    base_markdown::MarkdownOptions::default(),
+                    base_markdown::Editor::commit
+                ))
+                .is_err());
+            assert!(render_events("", input, &options.compile, &mut output).is_err());
+        }
+    });
     let mut builder = DocumentBuilder::new();
     let mut input = vec![
         Ok(Event {
@@ -563,7 +579,10 @@ fn custom_producer_diagnostics_reach_both_consumers() {
     let error = builder.consume(&mut events, 1).unwrap_err();
     assert!(matches!(error, StreamError::Parse(message) if message == diagnostic));
     assert!(builder
-        .finish("", base_markdown::MarkdownOptions::default())
-        .map(base_markdown::Editor::commit)
+        .finish(
+            "",
+            base_markdown::MarkdownOptions::default(),
+            base_markdown::Editor::commit
+        )
         .is_err());
 }

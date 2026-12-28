@@ -89,10 +89,11 @@ pub(crate) fn assert_rejected<S: AsRef<str> + core::fmt::Debug, T: core::fmt::De
     );
 }
 
-/// A paragraph of `kinds`, built rather than parsed.
-pub(crate) fn built_paragraph(
+/// A paragraph of `kinds`, built rather than parsed, in the session that `session` is given.
+pub(crate) fn built_paragraph<R>(
     kinds: Vec<EventKind<'static>>,
-) -> base_markdown::Editor<&'static str> {
+    session: impl FnOnce(base_markdown::Editor<&'static str>) -> R,
+) -> R {
     let mut events = vec![
         EventKind::Start(Tag::Document {
             line_ending: None,
@@ -115,6 +116,6 @@ pub(crate) fn built_paragraph(
         )
         .unwrap();
     builder
-        .finish("", base_markdown::MarkdownOptions::default())
+        .finish("", base_markdown::MarkdownOptions::default(), session)
         .unwrap()
 }

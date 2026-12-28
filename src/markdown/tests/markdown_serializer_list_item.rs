@@ -65,55 +65,56 @@ fn serializing_list_items_is_linear() {
 #[test]
 fn writes_the_only_item_of_a_loose_list_as_spread_as_it_records() {
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    let mut editor = document.edit(Options::default());
-    let root = editor.root_id();
-    let list = editor
-        .append_child(
-            root,
-            EventKind::Start(Tag::List {
-                start: None,
-                tight: false,
-            }),
-        )
-        .unwrap();
-    let item = editor
-        .append_child(
-            list,
-            EventKind::Start(Tag::Item {
-                checked: None,
-                spread: false,
-            }),
-        )
-        .unwrap();
-    for tag in [Tag::Paragraph, Tag::Heading(1)] {
-        let block = editor.append_child(item, EventKind::Start(tag)).unwrap();
-        editor
-            .append_child(block, EventKind::Text(Value::Literal("a")))
+    document.edit(Options::default(), |mut editor| {
+        let root = editor.root_id();
+        let list = editor
+            .append_child(
+                root,
+                EventKind::Start(Tag::List {
+                    start: None,
+                    tight: false,
+                }),
+            )
             .unwrap();
-    }
-    // A list holds only items, so no separator can follow the item.
-    assert!(editor
-        .append_child(
-            list,
-            EventKind::Separator {
-                value: Value::Literal("\n"),
-                conditional: false,
-            },
-        )
-        .is_err());
-    for (spread, written) in [(false, "- a\n  # a\n"), (true, "- a\n\n  # a\n")] {
-        let kind = Tag::Item {
-            checked: None,
-            spread,
-        };
-        editor.set_kind(item, EventKind::Start(kind)).unwrap();
-        // The writer meets the item's spread as the edit set it, which normalizing settles, in a
-        // copy of the tree.
-        assert_eq!(
-            to_markdown_with_options(&as_built(editor.view()), &Options::default()).unwrap(),
-            written
-        );
-    }
+        let item = editor
+            .append_child(
+                list,
+                EventKind::Start(Tag::Item {
+                    checked: None,
+                    spread: false,
+                }),
+            )
+            .unwrap();
+        for tag in [Tag::Paragraph, Tag::Heading(1)] {
+            let block = editor.append_child(item, EventKind::Start(tag)).unwrap();
+            editor
+                .append_child(block, EventKind::Text(Value::Literal("a")))
+                .unwrap();
+        }
+        // A list holds only items, so no separator can follow the item.
+        assert!(editor
+            .append_child(
+                list,
+                EventKind::Separator {
+                    value: Value::Literal("\n"),
+                    conditional: false,
+                },
+            )
+            .is_err());
+        for (spread, written) in [(false, "- a\n  # a\n"), (true, "- a\n\n  # a\n")] {
+            let kind = Tag::Item {
+                checked: None,
+                spread,
+            };
+            editor.set_kind(item, EventKind::Start(kind)).unwrap();
+            // The writer meets the item's spread as the edit set it, which normalizing settles, in a
+            // copy of the tree.
+            assert_eq!(
+                to_markdown_with_options(&as_built(editor.view()), &Options::default()).unwrap(),
+                written
+            );
+        }
+    });
 }
 
 /// A shortcut reference that starts an item, which would read as its checkbox, is written
@@ -134,38 +135,39 @@ fn what_writes_nothing_before_a_reference_leaves_it_no_checkbox() {
     let source = "- [x][] a\n\n[x]: /u\n";
     for kinds in &silent {
         let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-        let mut editor = document.edit(Options::default());
-        let link = editor
-            .descendants(editor.root_id())
-            .find(|&id| {
-                matches!(
-                    editor.node(id).unwrap().kind(),
-                    EventKind::Start(Tag::Link(_))
-                )
-            })
-            .unwrap();
-        let paragraph = editor.node(link).unwrap().parent().unwrap().id();
-        let shortcut = EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
-            kind: base_markdown::ReferenceKind::Shortcut,
-            label: Value::Literal("x"),
-        }))));
-        editor.set_kind(link, shortcut).unwrap();
-        let mut parent = paragraph;
-        for (depth, kind) in kinds.iter().enumerate() {
-            let node = editor.append_child(parent, kind.clone()).unwrap();
-            if depth == 0 {
-                editor.detach(node).unwrap();
-                editor.attach(paragraph, node, Some(link)).unwrap();
+        document.edit(Options::default(), |mut editor| {
+            let link = editor
+                .descendants(editor.root_id())
+                .find(|&id| {
+                    matches!(
+                        editor.node(id).unwrap().kind(),
+                        EventKind::Start(Tag::Link(_))
+                    )
+                })
+                .unwrap();
+            let paragraph = editor.node(link).unwrap().parent().unwrap().id();
+            let shortcut = EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                kind: base_markdown::ReferenceKind::Shortcut,
+                label: Value::Literal("x"),
+            }))));
+            editor.set_kind(link, shortcut).unwrap();
+            let mut parent = paragraph;
+            for (depth, kind) in kinds.iter().enumerate() {
+                let node = editor.append_child(parent, kind.clone()).unwrap();
+                if depth == 0 {
+                    editor.detach(node).unwrap();
+                    editor.attach(paragraph, node, Some(link)).unwrap();
+                }
+                parent = node;
             }
-            parent = node;
-        }
-        // The writer meets the nodes that write nothing, which normalizing removes, in a copy of
-        // the tree.
-        assert_eq!(
-            base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
-            source,
-            "{kinds:?}"
-        );
+            // The writer meets the nodes that write nothing, which normalizing removes, in a copy of
+            // the tree.
+            assert_eq!(
+                base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
+                source,
+                "{kinds:?}"
+            );
+        });
     }
 }
 
@@ -184,32 +186,33 @@ fn what_writes_nothing_before_a_break_after_a_checkbox_leaves_it() {
         Some(EventKind::Start(Tag::Emphasis)),
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-        let mut editor = document.edit(Options::default());
-        let first = editor
-            .descendants(editor.root_id())
-            .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
-            .unwrap();
-        let paragraph = editor.node(first).unwrap().parent().unwrap().id();
-        editor.detach(first).unwrap();
-        if let Some(kind) = kind.clone() {
-            let next = editor
-                .view()
-                .node(paragraph)
-                .unwrap()
-                .children()
-                .map(|node| node.id())
-                .next();
-            let node = editor.append_child(paragraph, kind).unwrap();
-            editor.detach(node).unwrap();
-            editor.attach(paragraph, node, next).unwrap();
-        }
-        // The writer meets the soft break that starts the paragraph, and what writes nothing,
-        // which normalizing removes, in a copy of the tree.
-        assert_eq!(
-            base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
-            "- [ ]\n  b\n",
-            "{kind:?}"
-        );
+        document.edit(Options::default(), |mut editor| {
+            let first = editor
+                .descendants(editor.root_id())
+                .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
+                .unwrap();
+            let paragraph = editor.node(first).unwrap().parent().unwrap().id();
+            editor.detach(first).unwrap();
+            if let Some(kind) = kind.clone() {
+                let next = editor
+                    .view()
+                    .node(paragraph)
+                    .unwrap()
+                    .children()
+                    .map(|node| node.id())
+                    .next();
+                let node = editor.append_child(paragraph, kind).unwrap();
+                editor.detach(node).unwrap();
+                editor.attach(paragraph, node, next).unwrap();
+            }
+            // The writer meets the soft break that starts the paragraph, and what writes nothing,
+            // which normalizing removes, in a copy of the tree.
+            assert_eq!(
+                base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
+                "- [ ]\n  b\n",
+                "{kind:?}"
+            );
+        });
     }
 }
 
@@ -223,51 +226,53 @@ fn what_is_written_after_another_node_is_not_first_in_an_item() {
         &ParseOptions::default(),
     )
     .unwrap();
-    let mut editor = document.edit(Options::default());
-    let link = editor
-        .descendants(editor.root_id())
-        .find(|&id| {
-            matches!(
-                editor.node(id).unwrap().kind(),
-                EventKind::Start(Tag::Link(_))
-            )
-        })
-        .unwrap();
-    let paragraph = editor.node(link).unwrap().parent().unwrap().id();
-    let empty = editor
-        .append_child(paragraph, EventKind::Text(Value::Literal("")))
-        .unwrap();
-    editor.detach(empty).unwrap();
-    editor.attach(paragraph, empty, Some(link)).unwrap();
-    // The writer meets the empty text, which normalizing removes, in a copy of the tree, here and
-    // below.
-    assert_eq!(
-        base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
-        "- a [x] b\n\n[x]: /u\n"
-    );
+    document.edit(Options::default(), |mut editor| {
+        let link = editor
+            .descendants(editor.root_id())
+            .find(|&id| {
+                matches!(
+                    editor.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::Link(_))
+                )
+            })
+            .unwrap();
+        let paragraph = editor.node(link).unwrap().parent().unwrap().id();
+        let empty = editor
+            .append_child(paragraph, EventKind::Text(Value::Literal("")))
+            .unwrap();
+        editor.detach(empty).unwrap();
+        editor.attach(paragraph, empty, Some(link)).unwrap();
+        // The writer meets the empty text, which normalizing removes, in a copy of the tree, here and
+        // below.
+        assert_eq!(
+            base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
+            "- a [x] b\n\n[x]: /u\n"
+        );
+    });
 
     let document = Document::parse("- [ ] a\n  b\n".to_owned(), &ParseOptions::default()).unwrap();
-    let mut editor = document.edit(Options::default());
-    let first = editor
-        .descendants(editor.root_id())
-        .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
-        .unwrap();
-    let paragraph = editor.node(first).unwrap().parent().unwrap().id();
-    let next = editor
-        .node(first)
-        .unwrap()
-        .next_sibling()
-        .map(|node| node.id());
-    let soft = editor
-        .append_child(paragraph, EventKind::SoftBreak(Value::Literal("\n")))
-        .unwrap();
-    editor.detach(soft).unwrap();
-    editor.attach(paragraph, soft, next).unwrap();
-    editor.detach(first).unwrap();
-    assert_eq!(
-        base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
-        "- [ ]\n  &#xA;b\n"
-    );
+    document.edit(Options::default(), |mut editor| {
+        let first = editor
+            .descendants(editor.root_id())
+            .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
+            .unwrap();
+        let paragraph = editor.node(first).unwrap().parent().unwrap().id();
+        let next = editor
+            .node(first)
+            .unwrap()
+            .next_sibling()
+            .map(|node| node.id());
+        let soft = editor
+            .append_child(paragraph, EventKind::SoftBreak(Value::Literal("\n")))
+            .unwrap();
+        editor.detach(soft).unwrap();
+        editor.attach(paragraph, soft, next).unwrap();
+        editor.detach(first).unwrap();
+        assert_eq!(
+            base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
+            "- [ ]\n  &#xA;b\n"
+        );
+    });
 }
 
 /// Nothing is written for a soft break that is all a task item's paragraph holds but nodes that
@@ -285,22 +290,23 @@ fn a_break_alone_after_a_checkbox_is_not_written() {
     ] {
         let document =
             Document::parse("1. [x] a\n   - b\n".to_owned(), &ParseOptions::default()).unwrap();
-        let mut editor = document.edit(Options::default());
-        let first = editor
-            .descendants(editor.root_id())
-            .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
-            .unwrap();
-        let paragraph = editor.node(first).unwrap().parent().unwrap().id();
-        editor.detach(first).unwrap();
-        for kind in &kinds {
-            editor.append_child(paragraph, kind.clone()).unwrap();
-        }
-        // The writer meets the soft break alone, which normalizing removes, in a copy of the tree.
-        assert_eq!(
-            base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
-            "1. [x]\n   - b\n",
-            "{kinds:?}"
-        );
+        document.edit(Options::default(), |mut editor| {
+            let first = editor
+                .descendants(editor.root_id())
+                .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
+                .unwrap();
+            let paragraph = editor.node(first).unwrap().parent().unwrap().id();
+            editor.detach(first).unwrap();
+            for kind in &kinds {
+                editor.append_child(paragraph, kind.clone()).unwrap();
+            }
+            // The writer meets the soft break alone, which normalizing removes, in a copy of the tree.
+            assert_eq!(
+                base_markdown::to_markdown(&as_built(editor.view())).unwrap(),
+                "1. [x]\n   - b\n",
+                "{kinds:?}"
+            );
+        });
     }
 }
 
@@ -368,9 +374,11 @@ fn task_item_after_definitions(size: usize) -> Document<String> {
             usize::MAX,
         )
         .unwrap();
-    unsettled(
-        builder
-            .finish(String::new(), base_markdown::MarkdownOptions::default())
-            .unwrap(),
-    )
+    builder
+        .finish(
+            String::new(),
+            base_markdown::MarkdownOptions::default(),
+            unsettled,
+        )
+        .unwrap()
 }

@@ -412,75 +412,79 @@ mod tests {
         });
         let document =
             Document::parse("<https://a>\n\n```\nx\n```\n", &ParseOptions::gfm()).unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let [link_at] = find(editor.view(), link)[..] else {
-            unreachable!()
-        };
-        let [code] = find(editor.view(), |kind| {
-            matches!(kind, EventKind::CodeBlock { .. })
-        })[..] else {
-            unreachable!()
-        };
-        for _ in 0..3 {
+        let (document, slots) = document.edit(MarkdownOptions::default(), |mut editor| {
+            let [link_at] = find(editor.view(), link)[..] else {
+                unreachable!()
+            };
+            let [code] = find(editor.view(), |kind| {
+                matches!(kind, EventKind::CodeBlock { .. })
+            })[..] else {
+                unreachable!()
+            };
+            for _ in 0..3 {
+                editor.set_syntax(link_at, explicit.clone()).unwrap();
+                editor.set_syntax(code, None).unwrap();
+                editor.set_syntax(code, explicit.clone()).unwrap_err();
+                editor.set_syntax(link_at, None).unwrap();
+            }
             editor.set_syntax(link_at, explicit.clone()).unwrap();
-            editor.set_syntax(code, None).unwrap();
-            editor.set_syntax(code, explicit.clone()).unwrap_err();
-            editor.set_syntax(link_at, None).unwrap();
-        }
-        editor.set_syntax(link_at, explicit.clone()).unwrap();
-        let document = editor.commit();
-        let mut slots = vec![0; code.index().index() + 1];
-        slots[link_at.index().index()] = 1;
-        slots[code.index().index()] = 2;
-        assert_eq!(document.syntax.slots, slots);
-        assert!(
-            matches!(
-                document.syntax.entries[..],
-                [
-                    Spelling::Explicit(NodeSyntax::Link {
-                        form: LinkForm::Explicit
-                    }),
-                    Spelling::Nothing
-                ]
-            ),
-            "{:?}",
-            document.syntax
-        );
-        let mut editor = document.edit(MarkdownOptions::default());
-        let [link_at] = find(editor.view(), link)[..] else {
-            unreachable!()
-        };
-        let paragraph = editor.view().node(link_at).unwrap().parent().unwrap().id();
-        editor.detach(paragraph).unwrap();
-        let document = editor.commit();
-        assert!(document.nodes().get(link_at.index()).is_none());
-        assert_eq!(document.syntax.slots, slots);
-        assert!(
-            matches!(
-                document.syntax.entries[..],
-                [Spelling::Nothing, Spelling::Nothing]
-            ),
-            "{:?}",
-            document.syntax
-        );
+            let document = editor.commit();
+            let mut slots = vec![0; code.index().index() + 1];
+            slots[link_at.index().index()] = 1;
+            slots[code.index().index()] = 2;
+            assert_eq!(document.syntax.slots, slots);
+            assert!(
+                matches!(
+                    document.syntax.entries[..],
+                    [
+                        Spelling::Explicit(NodeSyntax::Link {
+                            form: LinkForm::Explicit
+                        }),
+                        Spelling::Nothing
+                    ]
+                ),
+                "{:?}",
+                document.syntax
+            );
+            (document, slots)
+        });
+        document.edit(MarkdownOptions::default(), |mut editor| {
+            let [link_at] = find(editor.view(), link)[..] else {
+                unreachable!()
+            };
+            let paragraph = editor.view().node(link_at).unwrap().parent().unwrap().id();
+            editor.detach(paragraph).unwrap();
+            let document = editor.commit();
+            assert!(document.nodes().get(link_at.index()).is_none());
+            assert_eq!(document.syntax.slots, slots);
+            assert!(
+                matches!(
+                    document.syntax.entries[..],
+                    [Spelling::Nothing, Spelling::Nothing]
+                ),
+                "{:?}",
+                document.syntax
+            );
+        });
         // The block detached, spelled, refused an edit after it planned on a copy, and attached
         // again, so that the commit keeps it and its two entries.
         let source = "[d]: /u\n*<div>* <https://e> <https://f>\n";
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.view().root().id();
-        let [block] = find(editor.view(), |kind| {
-            matches!(kind, EventKind::Start(Tag::Paragraph))
-        })[..] else {
-            unreachable!()
-        };
-        let links = find(editor.view(), link);
-        editor.detach(block).unwrap();
-        editor.set_syntax(links[0], explicit.clone()).unwrap();
-        editor.set_syntax(links[1], None).unwrap();
-        assert!(editor.unemphasize(block, 0..1).is_err());
-        editor.attach(root, block, None).unwrap();
-        let document = editor.commit();
+        let document = document.edit(MarkdownOptions::default(), |mut editor| {
+            let root = editor.view().root().id();
+            let [block] = find(editor.view(), |kind| {
+                matches!(kind, EventKind::Start(Tag::Paragraph))
+            })[..] else {
+                unreachable!()
+            };
+            let links = find(editor.view(), link);
+            editor.detach(block).unwrap();
+            editor.set_syntax(links[0], explicit.clone()).unwrap();
+            editor.set_syntax(links[1], None).unwrap();
+            assert!(editor.unemphasize(block, 0..1).is_err());
+            editor.attach(root, block, None).unwrap();
+            editor.commit()
+        });
         assert_eq!(document.syntax.entries.len(), 2, "{:?}", document.syntax);
         assert!(document.syntax.slots.len() <= document.nodes.len());
     }

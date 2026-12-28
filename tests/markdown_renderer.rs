@@ -33,15 +33,16 @@ fn serializes_a_markdown_document() -> Result<(), base_markdown::message::Messag
 #[test]
 fn serializes_extracted_fragments() -> Result<(), base_markdown::message::Message> {
     let node = parse("**hello**", &ParseOptions::default())?;
-    let mut node = node.edit(MarkdownOptions::default());
-    let root = node.root_id();
-    let fragment = node.extract_children(root).expect("root has children");
-    // Extracted, the fragment is out of the tree, and a session's view writes no Markdown, while
-    // its commit frees a detached node, so the fragment is written attached again, once committed.
-    assert_eq!(node.view().node(root).unwrap().children().count(), 0);
-    assert_eq!(node.view().node(fragment[0]).unwrap().parent(), None);
-    node.attach(root, fragment[0], None).unwrap();
-    let node = node.commit();
+    let node = node.edit(MarkdownOptions::default(), |mut node| {
+        let root = node.root_id();
+        let fragment = node.extract_children(root).expect("root has children");
+        // Extracted, the fragment is out of the tree, and a session's view writes no Markdown, while
+        // its commit frees a detached node, so the fragment is written attached again, once committed.
+        assert_eq!(node.view().node(root).unwrap().children().count(), 0);
+        assert_eq!(node.view().node(fragment[0]).unwrap().parent(), None);
+        node.attach(root, fragment[0], None).unwrap();
+        node.commit()
+    });
     let paragraph = node.root().first_child().unwrap();
 
     assert_eq!(

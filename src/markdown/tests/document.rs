@@ -37,24 +37,25 @@ fn a_lone_item_is_written_as_spread_as_it_records() {
                 Ok(event)
             })
             .collect();
-        let mut editor = edit(document.clone());
-        let list = editor.children(editor.root_id()).next().unwrap();
-        let item = editor.children(list).next().unwrap();
-        editor.set_kind(item, kind).unwrap();
-        assert!(matches!(
-            *editor.view().node(item).unwrap().kind(),
-            EventKind::Start(Tag::Item { spread: recorded, .. }) if recorded == spread
-        ));
+        edit(document.clone(), |mut editor| {
+            let list = editor.children(editor.root_id()).next().unwrap();
+            let item = editor.children(list).next().unwrap();
+            editor.set_kind(item, kind).unwrap();
+            assert!(matches!(
+                *editor.view().node(item).unwrap().kind(),
+                EventKind::Start(Tag::Item { spread: recorded, .. }) if recorded == spread
+            ));
+        });
         let mut builder = DocumentBuilder::with_options(document.parse_options().clone());
         builder
             .consume(&mut events.into_iter(), usize::MAX)
             .unwrap();
         let built = builder
             .finish(
-                document.source().to_owned(),
+                document.source(),
                 base_markdown::MarkdownOptions::default(),
+                unsettled,
             )
-            .map(unsettled)
             .unwrap();
         let written = support::fixture::to_markdown(&built).unwrap();
         assert_eq!(written, expected);

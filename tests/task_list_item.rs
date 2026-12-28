@@ -745,23 +745,24 @@ fn task_markers_that_github_reads_otherwise() {
 fn empty_task_then(paragraphs: &[&str], checked: bool) -> Document<String> {
     let source = if checked { "- [x]\n" } else { "- [ ]\n" };
     let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-    let mut document = document.edit(MarkdownOptions::default());
-    let item = document
-        .descendants(document.root_id())
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind(),
-                EventKind::Start(Tag::Item { .. })
-            )
-        })
-        .unwrap();
-    for phrasing in paragraphs {
-        let paragraph = document
-            .append_child(item, EventKind::Start(Tag::Paragraph))
+    document.edit(MarkdownOptions::default(), |mut document| {
+        let item = document
+            .descendants(document.root_id())
+            .find(|&id| {
+                matches!(
+                    document.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::Item { .. })
+                )
+            })
             .unwrap();
-        document.replace_children(paragraph, phrasing).unwrap();
-    }
-    document.commit()
+        for phrasing in paragraphs {
+            let paragraph = document
+                .append_child(item, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            document.replace_children(paragraph, phrasing).unwrap();
+        }
+        document.commit()
+    })
 }
 
 /// An empty task and a paragraph after it stay two blocks, and the blank line that keeps them apart
@@ -943,23 +944,24 @@ fn normalizing_edited_tasks_never_panics() {
             .map(|_| TASK_PIECES[random.below(TASK_PIECES.len())])
             .collect();
         let document = Document::parse(source.clone(), &options[random.below(2)]).unwrap();
-        let mut document = document.edit(MarkdownOptions::default());
-        for _ in 0..random.below(7) {
-            task_edit(&mut document, &mut random);
-        }
-        // The edited tree's events, as the session's view gives them, unnormalized.
-        let edited = format!(
-            "{:?}",
-            document
-                .view()
-                .events()
-                .map(|event| event.map(|event| event.kind))
-                .collect::<Vec<_>>()
-        );
-        // Normalized once in the session, so that a session whose every edit was refused is
-        // normalized too, and committed, checking that the commit's own normalize then changes
-        // nothing.
-        let document = support::session::normalize_and_commit(document);
+        let (document, edited) = document.edit(MarkdownOptions::default(), |mut document| {
+            for _ in 0..random.below(7) {
+                task_edit(&mut document, &mut random);
+            }
+            // The edited tree's events, as the session's view gives them, unnormalized.
+            let edited = format!(
+                "{:?}",
+                document
+                    .view()
+                    .events()
+                    .map(|event| event.map(|event| event.kind))
+                    .collect::<Vec<_>>()
+            );
+            // Normalized once in the session, so that a session whose every edit was refused is
+            // normalized too, and committed, checking that the commit's own normalize then changes
+            // nothing.
+            (support::session::normalize_and_commit(document), edited)
+        });
         assert!(
             unchanged_by_normalize(&document),
             "run {}, {:?} edited to {}",

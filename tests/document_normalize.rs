@@ -8,7 +8,7 @@ use helpers::{
     append_block, assert_normalize_only_linear, attention, build, build_blocks, build_blocks_with,
     build_in, build_list, code, concat, delete, describe, emphasis, end, event, hard, heading,
     html, link, new_session, paragraph, rendered, separator, shaped_table, soft, start, strong,
-    table, text, Block, IntoSession,
+    table, text, Block,
 };
 
 use support::session::{
@@ -32,10 +32,9 @@ use support::linear::{assert_linear, timed};
 #[path = "support/sweep.rs"]
 mod sweep;
 
-/// Normalize `document` once in a session, and describe its tree as normalizing left it, read
+/// Normalize the tree of `editor`'s session once, and describe it as normalizing left it, read
 /// before the commit, whose own normalize is checked to change nothing.
-fn described_normalized(document: impl IntoSession<String>) -> String {
-    let mut editor = document.session();
+fn described_normalized(mut editor: Editor<String>) -> String {
     editor.normalize();
     let view = editor.view();
     let described = describe(&view, view.root());
@@ -47,11 +46,17 @@ fn described_normalized(document: impl IntoSession<String>) -> String {
 #[test]
 fn removes_empty_text() {
     assert_eq!(
-        described_normalized(build(vec![text(""), text(""), text("a"), text("")])),
+        build(
+            vec![text(""), text(""), text("a"), text("")],
+            described_normalized
+        ),
         r#"paragraph("a")"#
     );
     assert_eq!(
-        described_normalized(build(concat([emphasis(vec![text("")]), vec![text("")]]))),
+        build(
+            concat([emphasis(vec![text("")]), vec![text("")]]),
+            described_normalized
+        ),
         ""
     );
 }
@@ -60,48 +65,59 @@ fn removes_empty_text() {
 fn removes_empty_attention() {
     // Empty attention between text, which then joins.
     assert_eq!(
-        described_normalized(build(concat([
-            vec![text("a")],
-            emphasis(vec![]),
-            vec![text("b")],
-        ]))),
+        build(
+            concat([vec![text("a")], emphasis(vec![]), vec![text("b")],]),
+            described_normalized
+        ),
         r#"paragraph("ab")"#
     );
     // Attention that is empty once its empty text is removed.
     assert_eq!(
-        described_normalized(build(concat([
-            vec![text("a")],
-            strong(vec![text("")]),
-            delete(vec![text("")]),
-            vec![text("b")],
-        ]))),
+        build(
+            concat([
+                vec![text("a")],
+                strong(vec![text("")]),
+                delete(vec![text("")]),
+                vec![text("b")],
+            ]),
+            described_normalized
+        ),
         r#"paragraph("ab")"#
     );
     // Empty attention between attention of the same kind, which then merges.
     assert_eq!(
-        described_normalized(build(concat([
-            emphasis(vec![text("a")]),
-            strong(vec![]),
-            emphasis(vec![text("b")]),
-        ]))),
+        build(
+            concat([
+                emphasis(vec![text("a")]),
+                strong(vec![]),
+                emphasis(vec![text("b")]),
+            ]),
+            described_normalized
+        ),
         r#"paragraph(emphasis("ab"))"#
     );
     assert_eq!(
-        described_normalized(build(concat([
-            delete(vec![text("a")]),
-            emphasis(vec![text("")]),
-            vec![text("")],
-            delete(vec![text("b")]),
-        ]))),
+        build(
+            concat([
+                delete(vec![text("a")]),
+                emphasis(vec![text("")]),
+                vec![text("")],
+                delete(vec![text("b")]),
+            ]),
+            described_normalized
+        ),
         r#"paragraph(delete("ab"))"#
     );
     // Empty attention of the same kind as its neighbours.
     assert_eq!(
-        described_normalized(build(concat([
-            strong(vec![text("a")]),
-            strong(vec![]),
-            strong(vec![text("b")]),
-        ]))),
+        build(
+            concat([
+                strong(vec![text("a")]),
+                strong(vec![]),
+                strong(vec![text("b")]),
+            ]),
+            described_normalized
+        ),
         r#"paragraph(strong("ab"))"#
     );
 }
@@ -109,45 +125,54 @@ fn removes_empty_attention() {
 #[test]
 fn removes_nested_empty_attention() {
     assert_eq!(
-        described_normalized(build(concat([
-            vec![text("a")],
-            strong(concat([
-                emphasis(delete(vec![text("")])),
-                emphasis(vec![]),
-                vec![text("")],
-            ])),
-            vec![text("b")],
-        ]))),
+        build(
+            concat([
+                vec![text("a")],
+                strong(concat([
+                    emphasis(delete(vec![text("")])),
+                    emphasis(vec![]),
+                    vec![text("")],
+                ])),
+                vec![text("b")],
+            ]),
+            described_normalized
+        ),
         r#"paragraph("ab")"#
     );
     // Empty attention at the seam of merged attention, so the children on either side of it meet.
     assert_eq!(
-        described_normalized(build(concat([
-            emphasis(concat([
-                vec![text("a")],
-                strong(vec![text("b")]),
-                delete(vec![])
-            ])),
-            emphasis(concat([
-                strong(emphasis(vec![text("")])),
-                strong(vec![text("c")]),
-                vec![text("d")],
-            ])),
-        ]))),
+        build(
+            concat([
+                emphasis(concat([
+                    vec![text("a")],
+                    strong(vec![text("b")]),
+                    delete(vec![])
+                ])),
+                emphasis(concat([
+                    strong(emphasis(vec![text("")])),
+                    strong(vec![text("c")]),
+                    vec![text("d")],
+                ])),
+            ]),
+            described_normalized
+        ),
         r#"paragraph(emphasis("a" strong("bc") "d"))"#
     );
     // Attention that holds other content stays.
     assert_eq!(
-        described_normalized(build(concat([
-            emphasis(vec![event(
-                EventKind::Code {
-                    value: Text::Literal("c"),
-                    language: None,
-                },
-                0..0
-            )]),
-            strong(emphasis(vec![text("a")])),
-        ]))),
+        build(
+            concat([
+                emphasis(vec![event(
+                    EventKind::Code {
+                        value: Text::Literal("c"),
+                        language: None,
+                    },
+                    0..0
+                )]),
+                strong(emphasis(vec![text("a")])),
+            ]),
+            described_normalized
+        ),
         r#"paragraph(emphasis(code "c") strong(emphasis("a")))"#
     );
 }
@@ -155,50 +180,62 @@ fn removes_nested_empty_attention() {
 #[test]
 fn unwraps_strikethrough_in_strikethrough() {
     assert_eq!(
-        described_normalized(build(delete(concat([
-            vec![text("a")],
-            delete(vec![text("b")]),
-            vec![text("c")],
-        ])))),
+        build(
+            delete(concat([
+                vec![text("a")],
+                delete(vec![text("b")]),
+                vec![text("c")],
+            ])),
+            described_normalized
+        ),
         r#"paragraph(delete("abc"))"#
     );
     // At depth 2, through emphasis.
     assert_eq!(
-        described_normalized(build(delete(concat([
-            vec![text("a")],
-            emphasis(concat([
-                vec![text("b")],
-                delete(vec![text("c")]),
-                vec![text("d")]
+        build(
+            delete(concat([
+                vec![text("a")],
+                emphasis(concat([
+                    vec![text("b")],
+                    delete(vec![text("c")]),
+                    vec![text("d")]
+                ])),
+                vec![text("e")],
             ])),
-            vec![text("e")],
-        ])))),
+            described_normalized
+        ),
         r#"paragraph(delete("a" emphasis("bcd") "e"))"#
     );
     // Through a link, and several levels at once.
     assert_eq!(
-        described_normalized(build(delete(link(delete(delete(delete(vec![text("a")]))))))),
+        build(
+            delete(link(delete(delete(delete(vec![text("a")]))))),
+            described_normalized
+        ),
         r#"paragraph(delete(link "http://a.b"("a")))"#
     );
     // Adjacent strikethrough inside strikethrough is unwrapped rather than merged.
     assert_eq!(
-        described_normalized(build(delete(concat([
-            delete(vec![text("a")]),
-            delete(vec![text("b")]),
-        ])))),
+        build(
+            delete(concat([delete(vec![text("a")]), delete(vec![text("b")]),])),
+            described_normalized
+        ),
         r#"paragraph(delete("ab"))"#
     );
     // Strikethrough next to strikethrough with nested strikethrough is merged, and then unwrapped inside.
     assert_eq!(
-        described_normalized(build(concat([
-            delete(vec![text("a")]),
-            delete(delete(vec![text("b")])),
-        ]))),
+        build(
+            concat([delete(vec![text("a")]), delete(delete(vec![text("b")])),]),
+            described_normalized
+        ),
         r#"paragraph(delete("ab"))"#
     );
     // Strikethrough outside strikethrough stays, though emphasis in emphasis does not.
     assert_eq!(
-        described_normalized(build(emphasis(delete(emphasis(vec![text("a")]))))),
+        build(
+            emphasis(delete(emphasis(vec![text("a")]))),
+            described_normalized
+        ),
         r#"paragraph(emphasis(delete("a")))"#
     );
 }
@@ -208,63 +245,88 @@ fn unwraps_emphasis_and_strong_inside_their_own_kind() {
     // Emphasis inside emphasis renders as the emphasis around it, and so does strong inside
     // strong, at any depth, so they are unwrapped as strikethrough is, and what meets is joined.
     assert_eq!(
-        described_normalized(build(emphasis(emphasis(emphasis(vec![text("a")]))))),
+        build(
+            emphasis(emphasis(emphasis(vec![text("a")]))),
+            described_normalized
+        ),
         r#"paragraph(emphasis("a"))"#
     );
     assert_eq!(
-        described_normalized(build(emphasis(concat([
-            vec![text("a ")],
-            emphasis(vec![text("b")]),
-            vec![text(" c")],
-        ])))),
+        build(
+            emphasis(concat([
+                vec![text("a ")],
+                emphasis(vec![text("b")]),
+                vec![text(" c")],
+            ])),
+            described_normalized
+        ),
         r#"paragraph(emphasis("a b c"))"#
     );
     assert_eq!(
-        described_normalized(build(strong(concat([
-            strong(vec![text("a")]),
-            vec![text("b")],
-            strong(vec![text("")]),
-        ])))),
+        build(
+            strong(concat([
+                strong(vec![text("a")]),
+                vec![text("b")],
+                strong(vec![text("")]),
+            ])),
+            described_normalized
+        ),
         r#"paragraph(strong("ab"))"#
     );
     // Through the other kind, which stays, as emphasis and strong render differently, and
     // through strikethrough, a link and an image, which render inside the attention around them.
     assert_eq!(
-        described_normalized(build(emphasis(strong(emphasis(strong(vec![text("a")])))))),
+        build(
+            emphasis(strong(emphasis(strong(vec![text("a")])))),
+            described_normalized
+        ),
         r#"paragraph(emphasis(strong("a")))"#
     );
     assert_eq!(
-        described_normalized(build(delete(emphasis(delete(emphasis(vec![text("a")])))))),
+        build(
+            delete(emphasis(delete(emphasis(vec![text("a")])))),
+            described_normalized
+        ),
         r#"paragraph(delete(emphasis("a")))"#
     );
     assert_eq!(
-        described_normalized(build(emphasis(link(emphasis(vec![text("a")]))))),
+        build(
+            emphasis(link(emphasis(vec![text("a")]))),
+            described_normalized
+        ),
         r#"paragraph(emphasis(link "http://a.b"("a")))"#
     );
     assert_eq!(
-        described_normalized(build(strong(image(strong(vec![text("a")]))))),
+        build(strong(image(strong(vec![text("a")]))), described_normalized),
         r#"paragraph(strong(Start(Image(Resource { destination: Literal("http://a.b"), title: None }))("a")))"#
     );
     // Whitespace moves out first, through the attention nested at each edge, and attention
     // merged into attention is unwrapped inside it.
     assert_eq!(
-        described_normalized(build(emphasis(concat([
-            vec![text(" ")],
-            emphasis(vec![text("a")]),
-            vec![text(" ")],
-        ])))),
+        build(
+            emphasis(concat([
+                vec![text(" ")],
+                emphasis(vec![text("a")]),
+                vec![text(" ")],
+            ])),
+            described_normalized
+        ),
         r#"paragraph(" " emphasis("a") " ")"#
     );
     assert_eq!(
-        described_normalized(build(concat([
-            emphasis(emphasis(vec![text("a")])),
-            emphasis(vec![text("b")]),
-        ]))),
+        build(
+            concat([
+                emphasis(emphasis(vec![text("a")])),
+                emphasis(vec![text("b")]),
+            ]),
+            described_normalized
+        ),
         r#"paragraph(emphasis("ab"))"#
     );
-    assert!(!unchanged_by_normalize(&build(emphasis(strong(emphasis(
-        vec![text("a")]
-    ))))));
+    assert!(!build(
+        emphasis(strong(emphasis(vec![text("a")]))),
+        |editor| unchanged_by_normalize(&editor)
+    ));
     // Parsed, it is written once.
     for (source, expected) in [
         ("*_a_*", "*a*\n"),
@@ -274,7 +336,7 @@ fn unwraps_emphasis_and_strong_inside_their_own_kind() {
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         assert!(!unchanged_by_normalize(&document));
-        let document = normalize_and_commit(edit(document));
+        let document = edit(document, normalize_and_commit);
         assert_eq!(to_markdown(&document).unwrap(), expected, "{source:?}");
     }
 }
@@ -283,27 +345,33 @@ fn unwraps_emphasis_and_strong_inside_their_own_kind() {
 fn unwrapped_strikethrough_joins_its_neighbours() {
     // The first and last children of the unwrapped strikethrough meet the children around it.
     assert_eq!(
-        described_normalized(build(delete(concat([
-            emphasis(vec![text("a")]),
+        build(
             delete(concat([
-                emphasis(vec![text("b")]),
-                strong(vec![text("c")]),
-                vec![text("d")],
+                emphasis(vec![text("a")]),
+                delete(concat([
+                    emphasis(vec![text("b")]),
+                    strong(vec![text("c")]),
+                    vec![text("d")],
+                ])),
+                vec![text("e")],
+                strong(vec![text("f")]),
             ])),
-            vec![text("e")],
-            strong(vec![text("f")]),
-        ])))),
+            described_normalized
+        ),
         r#"paragraph(delete(emphasis("ab") strong("c") "de" strong("f")))"#
     );
     // Its first child is strikethrough too, and an empty one is removed.
     assert_eq!(
-        described_normalized(build(delete(concat([
-            vec![text("a")],
-            delete(concat([delete(vec![text("b")]), vec![text("c")]])),
-            delete(vec![text("")]),
-            emphasis(vec![text("d")]),
-            delete(emphasis(vec![text("e")])),
-        ])))),
+        build(
+            delete(concat([
+                vec![text("a")],
+                delete(concat([delete(vec![text("b")]), vec![text("c")]])),
+                delete(vec![text("")]),
+                emphasis(vec![text("d")]),
+                delete(emphasis(vec![text("e")])),
+            ])),
+            described_normalized
+        ),
         r#"paragraph(delete("abc" emphasis("de")))"#
     );
 }
@@ -312,110 +380,121 @@ fn unwrapped_strikethrough_joins_its_neighbours() {
 fn unwraps_links_in_links_that_are_not_autolinks() {
     // A link in a link's text is written as an autolink or not at all, so any other is unwrapped, at any depth, and an empty one removed.
     assert_eq!(
-        described_normalized(build(link(concat([
-            vec![text("a")],
-            link(vec![text("b")]),
-            emphasis(link(vec![text("c")])),
-            link(vec![]),
-            vec![text("d")],
-        ])))),
+        build(
+            link(concat([
+                vec![text("a")],
+                link(vec![text("b")]),
+                emphasis(link(vec![text("c")])),
+                link(vec![]),
+                vec![text("d")],
+            ])),
+            described_normalized
+        ),
         r#"paragraph(link "http://a.b"("ab" emphasis("c") "d"))"#
     );
-    assert!(!unchanged_by_normalize(&build(link(link(vec![text("x")])))));
+    assert!(!build(link(link(vec![text("x")])), |editor| {
+        unchanged_by_normalize(&editor)
+    }));
     // Moved out of a link, a node is outside it, but a link in it stays in one, so the nodes
     // in that link keep their reach.
     // The moves are made in a session, which normalizing leaves as it is, so its commit does too.
     let document = Document::parse("[*<http://a.b>*](m)", &ParseOptions::gfm()).unwrap();
-    let mut editor = edit(document);
-    let paragraph = editor.children(editor.root_id()).next().unwrap();
-    let outer = editor.children(paragraph).next().unwrap();
-    let emphasis = editor.children(outer).next().unwrap();
-    editor.detach(emphasis).unwrap();
-    editor.attach(paragraph, emphasis, None).unwrap();
-    assert!(normalize_unchanged(&mut editor));
-    let document = commit_unchanged(editor);
+    let document = edit(document, |mut editor| {
+        let paragraph = editor.children(editor.root_id()).next().unwrap();
+        let outer = editor.children(paragraph).next().unwrap();
+        let emphasis = editor.children(outer).next().unwrap();
+        editor.detach(emphasis).unwrap();
+        editor.attach(paragraph, emphasis, None).unwrap();
+        assert!(normalize_unchanged(&mut editor));
+        commit_unchanged(editor)
+    });
     assert_eq!(to_markdown(&document).unwrap(), "[](m)*<http://a.b>*\n");
     // A parsed autolink in a link stays, and reads back.
     for source in ["[<http://a.b>](m)\n", "[x <a@b.c> y](m)\n"] {
         let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
         assert!(unchanged_by_normalize(&document), "{:?}", source);
-        let document = normalize_and_commit(edit(document));
+        let document = edit(document, normalize_and_commit);
         assert_eq!(to_markdown(&document).unwrap(), source);
     }
     // Text that no longer reads back as its autolink is unwrapped, and so is a title, as an autolink cannot hold one.
     let document = Document::parse("[<http://a.b>](m)", &ParseOptions::gfm()).unwrap();
-    let mut editor = edit(document);
-    let paragraph = editor.children(editor.root_id()).next().unwrap();
-    let outer = editor.children(paragraph).next().unwrap();
-    let inner = editor.children(outer).next().unwrap();
-    let text_id = editor.children(inner).next().unwrap();
-    let value = format!(
-        "{}x",
-        editor
-            .view()
-            .resolve()
-            .node(text_id)
-            .unwrap()
-            .text_content()
-    );
-    editor.set_text(text_id, value).unwrap();
-    assert!(!normalize_unchanged(&mut editor));
-    let document = commit_unchanged(editor);
+    let document = edit(document, |mut editor| {
+        let paragraph = editor.children(editor.root_id()).next().unwrap();
+        let outer = editor.children(paragraph).next().unwrap();
+        let inner = editor.children(outer).next().unwrap();
+        let text_id = editor.children(inner).next().unwrap();
+        let value = format!(
+            "{}x",
+            editor
+                .view()
+                .resolve()
+                .node(text_id)
+                .unwrap()
+                .text_content()
+        );
+        editor.set_text(text_id, value).unwrap();
+        assert!(!normalize_unchanged(&mut editor));
+        commit_unchanged(editor)
+    });
     assert_eq!(to_markdown(&document).unwrap(), "[http://a.bx](m)\n");
     let document = Document::parse("[<http://a.b>](m)", &ParseOptions::gfm()).unwrap();
-    let mut editor = edit(document);
-    let paragraph = editor.children(editor.root_id()).next().unwrap();
-    let outer = editor.children(paragraph).next().unwrap();
-    let inner = editor.children(outer).next().unwrap();
-    editor
-        .set_kind(
-            inner,
-            EventKind::Start(Tag::Link(Target::Resource {
-                destination: Text::Literal("http://a.b"),
-                title: Some(Text::Literal("t")),
-            })),
-        )
-        .unwrap();
-    let document = normalize_and_commit(editor);
+    let document = edit(document, |mut editor| {
+        let paragraph = editor.children(editor.root_id()).next().unwrap();
+        let outer = editor.children(paragraph).next().unwrap();
+        let inner = editor.children(outer).next().unwrap();
+        editor
+            .set_kind(
+                inner,
+                EventKind::Start(Tag::Link(Target::Resource {
+                    destination: Text::Literal("http://a.b"),
+                    title: Some(Text::Literal("t")),
+                })),
+            )
+            .unwrap();
+        normalize_and_commit(editor)
+    });
     assert_eq!(to_markdown(&document).unwrap(), "[http://a.b](m)\n");
     // An inner link whose recorded form is cleared is no longer an autolink, and one recorded as
     // an autolink is kept.
     let document = Document::parse("[<http://a.b>](m)", &ParseOptions::gfm()).unwrap();
-    let mut editor = edit(document);
-    let paragraph = editor.children(editor.root_id()).next().unwrap();
-    let outer = editor.children(paragraph).next().unwrap();
-    let inner = editor.children(outer).next().unwrap();
-    editor.set_syntax(inner, None).unwrap();
-    let document = normalize_and_commit(editor);
+    let document = edit(document, |mut editor| {
+        let paragraph = editor.children(editor.root_id()).next().unwrap();
+        let outer = editor.children(paragraph).next().unwrap();
+        let inner = editor.children(outer).next().unwrap();
+        editor.set_syntax(inner, None).unwrap();
+        normalize_and_commit(editor)
+    });
     assert_eq!(to_markdown(&document).unwrap(), "[http://a.b](m)\n");
-    let document = build(link(link(vec![text("http://a.b")])));
-    let paragraph = document.children(document.root_id()).next().unwrap();
-    let outer = document.children(paragraph).next().unwrap();
-    let inner = document.children(outer).next().unwrap();
-    let mut editor = document.session();
-    editor
-        .set_syntax(
-            inner,
-            Some(NodeSyntax::Link {
-                form: base_markdown::LinkForm::Angle,
-            }),
-        )
-        .unwrap();
-    assert!(normalize_unchanged(&mut editor));
-    let document = commit_unchanged(editor);
+    let document = build(link(link(vec![text("http://a.b")])), |mut editor| {
+        let paragraph = editor.children(editor.root_id()).next().unwrap();
+        let outer = editor.children(paragraph).next().unwrap();
+        let inner = editor.children(outer).next().unwrap();
+        editor
+            .set_syntax(
+                inner,
+                Some(NodeSyntax::Link {
+                    form: base_markdown::LinkForm::Angle,
+                }),
+            )
+            .unwrap();
+        assert!(normalize_unchanged(&mut editor));
+        commit_unchanged(editor)
+    });
     assert_eq!(
         to_markdown(&document).unwrap(),
         "[<http://a.b>](http://a.b)\n"
     );
     // In a table cell, an autolink with a pipe is written as a resource, so it is unwrapped too.
-    let document = normalize_and_commit(edit(
+    let document = edit(
         Document::parse("|[<http://a.b/\\|>](m)|\n|-|\n", &ParseOptions::gfm()).unwrap(),
-    ));
+        normalize_and_commit,
+    );
     assert!(unchanged_by_normalize(&document));
     let markdown = to_markdown(&document).unwrap();
-    let reparsed = normalize_and_commit(edit(
+    let reparsed = edit(
         Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap(),
-    ));
+        normalize_and_commit,
+    );
     assert_eq!(canonical(&reparsed), canonical(&document), "{markdown:?}");
 }
 
@@ -431,13 +510,14 @@ fn nested_strikethrough_from_markdown_reads_back() {
     ] {
         let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
         assert!(!unchanged_by_normalize(&document));
-        let document = normalize_and_commit(edit(document));
+        let document = edit(document, normalize_and_commit);
         assert_eq!(describe(&document, document.root()), tree, "{source:?}");
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(markdown, expected, "{source:?}");
-        let reparsed = normalize_and_commit(edit(
+        let reparsed = edit(
             Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap(),
-        ));
+            normalize_and_commit,
+        );
         // The serialized Markdown ends with a line ending, which is a separator after the paragraph.
         assert_eq!(
             describe(&reparsed, reparsed.root()),
@@ -451,7 +531,10 @@ fn nested_strikethrough_from_markdown_reads_back() {
 #[test]
 fn joins_adjacent_text() {
     assert_eq!(
-        described_normalized(build(vec![text("a"), text(""), text("b"), text("c")])),
+        build(
+            vec![text("a"), text(""), text("b"), text("c")],
+            described_normalized
+        ),
         r#"paragraph("abc")"#
     );
 }
@@ -465,8 +548,8 @@ fn joins_contiguous_source_text_without_copying() {
             event(EventKind::Text(Text::Source(0..1)), 0..1),
             event(EventKind::Text(Text::Source(1..3)), 1..3),
         ],
+        normalize_and_commit,
     );
-    let document = normalize_and_commit(document.session());
     let paragraph = document.root().first_child().unwrap();
     let joined = paragraph.first_child().unwrap();
     assert!(matches!(joined.kind(), EventKind::Text(Text::Source(range)) if *range == (0..3)));
@@ -490,7 +573,7 @@ fn joins_text_split_by_parsing() {
     // An escape splits parsed text, because its value is not one slice of the source.
     let document = Document::parse("a\\*b&amp;c", &ParseOptions::default()).unwrap();
     assert!(!unchanged_by_normalize(&document));
-    let document = normalize_and_commit(edit(document));
+    let document = edit(document, normalize_and_commit);
     assert!(unchanged_by_normalize(&document));
     assert_eq!(
         describe(&document, document.root()),
@@ -515,8 +598,8 @@ fn joined_span_keeps_the_nonempty_span() {
                 event(EventKind::Text(Text::Literal("x")), left),
                 event(EventKind::Text(Text::Literal("y")), right),
             ],
+            normalize_and_commit,
         );
-        let document = normalize_and_commit(document.session());
         let paragraph = document.root().first_child().unwrap();
         let joined = paragraph.first_child().unwrap();
         let resolution = document.resolve();
@@ -531,36 +614,44 @@ fn joined_span_keeps_the_nonempty_span() {
 #[test]
 fn merges_adjacent_attention_of_the_same_kind() {
     assert_eq!(
-        described_normalized(build(concat([
-            emphasis(vec![text("a")]),
-            emphasis(vec![text("b")]),
-            emphasis(vec![text("c")]),
-        ]))),
+        build(
+            concat([
+                emphasis(vec![text("a")]),
+                emphasis(vec![text("b")]),
+                emphasis(vec![text("c")]),
+            ]),
+            described_normalized
+        ),
         r#"paragraph(emphasis("abc"))"#
     );
     assert_eq!(
-        described_normalized(build(concat([
-            strong(vec![text("a")]),
-            vec![text("")],
-            strong(vec![text("b")]),
-        ]))),
+        build(
+            concat([
+                strong(vec![text("a")]),
+                vec![text("")],
+                strong(vec![text("b")]),
+            ]),
+            described_normalized
+        ),
         r#"paragraph(strong("ab"))"#
     );
     assert_eq!(
-        described_normalized(build(concat([
-            delete(vec![]),
-            delete(vec![text("b")]),
-            delete(vec![])
-        ]))),
+        build(
+            concat([delete(vec![]), delete(vec![text("b")]), delete(vec![])]),
+            described_normalized
+        ),
         r#"paragraph(delete("b"))"#
     );
     // Different kinds stay apart.
     assert_eq!(
-        described_normalized(build(concat([
-            emphasis(vec![text("a")]),
-            strong(vec![text("b")]),
-            emphasis(vec![text("c")]),
-        ]))),
+        build(
+            concat([
+                emphasis(vec![text("a")]),
+                strong(vec![text("b")]),
+                emphasis(vec![text("c")]),
+            ]),
+            described_normalized
+        ),
         r#"paragraph(emphasis("a") strong("b") emphasis("c"))"#
     );
 }
@@ -568,14 +659,17 @@ fn merges_adjacent_attention_of_the_same_kind() {
 #[test]
 fn merging_applies_the_rules_again_at_the_join() {
     assert_eq!(
-        described_normalized(build(concat([
-            strong(concat([
-                vec![text("a")],
-                emphasis(vec![text("b")]),
-                vec![text("")]
-            ])),
-            strong(concat([emphasis(vec![text("c")]), vec![text("d")]])),
-        ]))),
+        build(
+            concat([
+                strong(concat([
+                    vec![text("a")],
+                    emphasis(vec![text("b")]),
+                    vec![text("")]
+                ])),
+                strong(concat([emphasis(vec![text("c")]), vec![text("d")]])),
+            ]),
+            described_normalized
+        ),
         r#"paragraph(strong("a" emphasis("bc") "d"))"#
     );
 }
@@ -596,22 +690,22 @@ fn rejects_separators_in_phrasing() {
         builder.consume(&mut events.into_iter(), usize::MAX),
         Err(StreamError::InvalidNesting)
     ));
-    let document = build(concat([emphasis(vec![text("a")])]));
-    let paragraph = document.children(document.root_id()).next().unwrap();
-    let emphasis = document.children(paragraph).next().unwrap();
-    let mut editor = document.session();
-    for parent in [paragraph, emphasis] {
-        assert!(matches!(
-            editor.append_child(
-                parent,
-                EventKind::Separator {
-                    value: Text::Literal("\n"),
-                    conditional: false,
-                },
-            ),
-            Err(StreamError::InvalidNesting)
-        ));
-    }
+    build(concat([emphasis(vec![text("a")])]), |mut editor| {
+        let paragraph = editor.children(editor.root_id()).next().unwrap();
+        let emphasis = editor.children(paragraph).next().unwrap();
+        for parent in [paragraph, emphasis] {
+            assert!(matches!(
+                editor.append_child(
+                    parent,
+                    EventKind::Separator {
+                        value: Text::Literal("\n"),
+                        conditional: false,
+                    },
+                ),
+                Err(StreamError::InvalidNesting)
+            ));
+        }
+    });
 }
 
 #[test]
@@ -634,19 +728,19 @@ b
     };
     let before = events(&document);
     assert!(before.iter().any(|event| event.contains("Separator")));
-    let document = normalize_and_commit(edit(document));
+    let document = edit(document, normalize_and_commit);
     assert_eq!(events(&document), before);
     // Text cannot sit beside a separator directly in a quote.
-    let document = build(vec![]);
-    let root = document.root_id();
-    let mut editor = document.session();
-    let quote = editor
-        .append_child(root, EventKind::Start(Tag::BlockQuote))
-        .unwrap();
-    assert!(matches!(
-        editor.append_child(quote, EventKind::Text(Text::Literal("a"))),
-        Err(StreamError::InvalidNesting)
-    ));
+    build(vec![], |mut editor| {
+        let root = editor.root_id();
+        let quote = editor
+            .append_child(root, EventKind::Start(Tag::BlockQuote))
+            .unwrap();
+        assert!(matches!(
+            editor.append_child(quote, EventKind::Text(Text::Literal("a"))),
+            Err(StreamError::InvalidNesting)
+        ));
+    });
 }
 
 #[test]
@@ -655,77 +749,83 @@ fn leaves_detached_trees_as_they_are() {
     // is, and so are the roots that the tree's normalizing detaches.
     // The trees are detached and normalized in a session, whose view shows them until the commit
     // frees them.
-    let document = build(concat([
-        vec![text("a"), text("b")],
-        emphasis(vec![text(""), text("")]),
-        delete(concat([vec![text("c")], delete(vec![text("d")])])),
-        emphasis(concat([
-            vec![text(" e")],
-            strong(vec![text(" f ")]),
-            vec![text(" ")],
-        ])),
-    ]));
-    let root = document.root_id();
-    let paragraph = document.children(root).next().unwrap();
-    let children: Vec<NodeId> = document.children(paragraph).collect();
-    let mut editor = document.session();
-    for &child in &children[2..] {
-        editor.detach(child).unwrap();
-    }
-    let view = editor.view();
-    let detached: Vec<String> = children[2..]
-        .iter()
-        .map(|&id| describe(&view, view.node(id).unwrap()))
-        .collect();
-    assert_eq!(
-        detached,
-        [
-            r#"emphasis("" "")"#,
-            r#"delete("c" delete("d"))"#,
-            r#"emphasis(" e" strong(" f ") " ")"#,
-        ]
+    build(
+        concat([
+            vec![text("a"), text("b")],
+            emphasis(vec![text(""), text("")]),
+            delete(concat([vec![text("c")], delete(vec![text("d")])])),
+            emphasis(concat([
+                vec![text(" e")],
+                strong(vec![text(" f ")]),
+                vec![text(" ")],
+            ])),
+        ]),
+        |mut editor| {
+            let root = editor.root_id();
+            let paragraph = editor.children(root).next().unwrap();
+            let children: Vec<NodeId> = editor.children(paragraph).collect();
+            for &child in &children[2..] {
+                editor.detach(child).unwrap();
+            }
+            let view = editor.view();
+            let detached: Vec<String> = children[2..]
+                .iter()
+                .map(|&id| describe(&view, view.node(id).unwrap()))
+                .collect();
+            assert_eq!(
+                detached,
+                [
+                    r#"emphasis("" "")"#,
+                    r#"delete("c" delete("d"))"#,
+                    r#"emphasis(" e" strong(" f ") " ")"#,
+                ]
+            );
+            editor.detach(paragraph).unwrap();
+            let view = editor.view();
+            let before = describe(&view, view.node(paragraph).unwrap());
+            editor.normalize();
+            assert!(normalize_unchanged(&mut editor));
+            let view = editor.view();
+            assert_eq!(describe(&view, view.node(paragraph).unwrap()), before);
+            assert_eq!(
+                children[2..]
+                    .iter()
+                    .map(|&id| describe(&view, view.node(id).unwrap()))
+                    .collect::<Vec<_>>(),
+                detached
+            );
+            // Attached, the same paragraph is normalized.
+            editor.attach(root, paragraph, None).unwrap();
+            editor.normalize();
+            let view = editor.view();
+            assert_eq!(
+                describe(&view, view.node(paragraph).unwrap()),
+                r#"paragraph("ab")"#
+            );
+            commit_unchanged(editor);
+        },
     );
-    editor.detach(paragraph).unwrap();
-    let view = editor.view();
-    let before = describe(&view, view.node(paragraph).unwrap());
-    editor.normalize();
-    assert!(normalize_unchanged(&mut editor));
-    let view = editor.view();
-    assert_eq!(describe(&view, view.node(paragraph).unwrap()), before);
-    assert_eq!(
-        children[2..]
-            .iter()
-            .map(|&id| describe(&view, view.node(id).unwrap()))
-            .collect::<Vec<_>>(),
-        detached
-    );
-    // Attached, the same paragraph is normalized.
-    editor.attach(root, paragraph, None).unwrap();
-    editor.normalize();
-    let view = editor.view();
-    assert_eq!(
-        describe(&view, view.node(paragraph).unwrap()),
-        r#"paragraph("ab")"#
-    );
-    commit_unchanged(editor);
     // What normalizing removes from the tree is freed, and normalizing again changes no slot of
     // the arena.
-    let document = build(concat([
-        vec![text("a")],
-        strong(concat([vec![text("")], emphasis(vec![text("")])])),
-    ]));
-    let paragraph = document.children(document.root_id()).next().unwrap();
-    let removed = document.children(paragraph).nth(1).unwrap();
-    let mut editor = document.session();
-    editor.normalize();
-    let view = editor.view();
-    assert!(view.node(removed).is_none());
-    assert_eq!(view.syntax(removed), None);
-    let once = format!("{:?}", view.slots().collect::<Vec<_>>());
-    editor.normalize();
-    assert_eq!(
-        format!("{:?}", editor.view().slots().collect::<Vec<_>>()),
-        once
+    build(
+        concat([
+            vec![text("a")],
+            strong(concat([vec![text("")], emphasis(vec![text("")])])),
+        ]),
+        |mut editor| {
+            let paragraph = editor.children(editor.root_id()).next().unwrap();
+            let removed = editor.children(paragraph).nth(1).unwrap();
+            editor.normalize();
+            let view = editor.view();
+            assert!(view.node(removed).is_none());
+            assert_eq!(view.syntax(removed), None);
+            let once = format!("{:?}", view.slots().collect::<Vec<_>>());
+            editor.normalize();
+            assert_eq!(
+                format!("{:?}", editor.view().slots().collect::<Vec<_>>()),
+                once
+            );
+        },
     );
 }
 
@@ -757,25 +857,30 @@ fn refreshes_the_item_it_changes() {
     builder
         .consume(&mut events.into_iter(), usize::MAX)
         .unwrap();
-    let document = builder
-        .finish(String::new(), base_markdown::MarkdownOptions::default())
+    let (document, expected) = builder
+        .finish(
+            String::new(),
+            base_markdown::MarkdownOptions::default(),
+            |document| {
+                let list = document.children(document.root_id()).next().unwrap();
+                let item = document.children(list).next().unwrap();
+                // The item ends in its empty tight paragraph, which renders nothing, as it does once
+                // normalizing removes it and the item ends in the paragraph before it.
+                let expected = "<ul>\n<li>a</li>\n</ul>";
+                assert_eq!(rendered(&document), expected);
+                let mut item_html = String::new();
+                document
+                    .view()
+                    .resolve()
+                    .node(item)
+                    .unwrap()
+                    .render_node(&CompileOptions::default(), &mut item_html)
+                    .unwrap();
+                assert_eq!(item_html, "<li>a</li>");
+                (normalize_and_commit(document), expected)
+            },
+        )
         .unwrap();
-    let list = document.children(document.root_id()).next().unwrap();
-    let item = document.children(list).next().unwrap();
-    // The item ends in its empty tight paragraph, which renders nothing, as it does once
-    // normalizing removes it and the item ends in the paragraph before it.
-    let expected = "<ul>\n<li>a</li>\n</ul>";
-    assert_eq!(rendered(&document), expected);
-    let mut item_html = String::new();
-    document
-        .view()
-        .resolve()
-        .node(item)
-        .unwrap()
-        .render_node(&CompileOptions::default(), &mut item_html)
-        .unwrap();
-    assert_eq!(item_html, "<li>a</li>");
-    let document = normalize_and_commit(document.session());
     let item = document
         .root()
         .first_child()
@@ -788,35 +893,41 @@ fn refreshes_the_item_it_changes() {
 
 #[test]
 fn normalize_changes_each_shape() {
-    assert!(unchanged_by_normalize(&build(vec![text("a")])));
-    assert!(unchanged_by_normalize(&build(concat([
-        emphasis(vec![text("a")]),
-        strong(vec![text("b")])
-    ]))));
-    assert!(!unchanged_by_normalize(&build(vec![text("")])));
-    assert!(!unchanged_by_normalize(&build(vec![text("a"), text("b")])));
-    assert!(!unchanged_by_normalize(&build(concat([
-        delete(vec![text("a")]),
-        delete(vec![text("b")])
-    ]))));
-    assert!(!unchanged_by_normalize(&build(emphasis(vec![
-        text("a"),
-        text("")
-    ]))));
-    assert!(!unchanged_by_normalize(&build(concat([
-        vec![text("a")],
-        strong(vec![])
-    ]))));
-    assert!(!unchanged_by_normalize(&build(delete(emphasis(delete(
-        vec![text("a")]
-    ))))));
-    assert!(unchanged_by_normalize(&build(delete(emphasis(vec![
-        text("a")
-    ])))));
-    assert!(unchanged_by_normalize(&build(concat([
-        delete(vec![text("a")]),
-        emphasis(delete(vec![text("b")]))
-    ]))));
+    assert!(build(vec![text("a")], |editor| unchanged_by_normalize(
+        &editor
+    )));
+    assert!(build(
+        concat([emphasis(vec![text("a")]), strong(vec![text("b")])]),
+        |editor| unchanged_by_normalize(&editor)
+    ));
+    assert!(!build(vec![text("")], |editor| unchanged_by_normalize(
+        &editor
+    )));
+    assert!(!build(vec![text("a"), text("b")], |editor| {
+        unchanged_by_normalize(&editor)
+    }));
+    assert!(!build(
+        concat([delete(vec![text("a")]), delete(vec![text("b")])]),
+        |editor| unchanged_by_normalize(&editor)
+    ));
+    assert!(!build(emphasis(vec![text("a"), text("")]), |editor| {
+        unchanged_by_normalize(&editor)
+    }));
+    assert!(!build(
+        concat([vec![text("a")], strong(vec![])]),
+        |editor| unchanged_by_normalize(&editor)
+    ));
+    assert!(!build(
+        delete(emphasis(delete(vec![text("a")]))),
+        |editor| unchanged_by_normalize(&editor)
+    ));
+    assert!(build(delete(emphasis(vec![text("a")])), |editor| {
+        unchanged_by_normalize(&editor)
+    }));
+    assert!(build(
+        concat([delete(vec![text("a")]), emphasis(delete(vec![text("b")]))]),
+        |editor| unchanged_by_normalize(&editor)
+    ));
 }
 
 #[test]
@@ -832,7 +943,7 @@ fn normalizing_a_normalized_document_changes_nothing() {
             .collect::<Vec<_>>()
     };
     let before = events(&document);
-    let document = normalize_and_commit(edit(document));
+    let document = edit(document, normalize_and_commit);
     assert_eq!(events(&document), before);
 }
 
@@ -854,15 +965,19 @@ fn merging_nested_attention_is_linear() {
         events
     };
     assert_linear("nested attention", 1 << 11, |size| {
-        let mut editor = build(concat([nested(size / 4), nested(size / 4)]));
-        let started = Instant::now();
-        editor.normalize();
-        let elapsed = started.elapsed();
-        let document = commit_unchanged(editor);
-        assert!(unchanged_by_normalize(&document));
-        // The emphasis in emphasis and strong in strong are unwrapped, and the text joined.
-        assert_eq!(document.root().descendants().count(), 5);
-        elapsed
+        build(
+            concat([nested(size / 4), nested(size / 4)]),
+            |mut editor| {
+                let started = Instant::now();
+                editor.normalize();
+                let elapsed = started.elapsed();
+                let document = commit_unchanged(editor);
+                assert!(unchanged_by_normalize(&document));
+                // The emphasis in emphasis and strong in strong are unwrapped, and the text joined.
+                assert_eq!(document.root().descendants().count(), 5);
+                elapsed
+            },
+        )
     });
 }
 
@@ -876,14 +991,15 @@ fn removing_nested_empty_attention_is_linear() {
         events.push(text(""));
         events.extend((0..size).map(|_| end(TagKind::Emphasis)));
         events.push(text("b"));
-        let mut editor = build(events).session();
-        let started = Instant::now();
-        editor.normalize();
-        let elapsed = started.elapsed();
-        let document = commit_unchanged(editor);
-        assert!(unchanged_by_normalize(&document));
-        assert_eq!(document.root().descendants().count(), 3);
-        elapsed
+        build(events, |mut editor| {
+            let started = Instant::now();
+            editor.normalize();
+            let elapsed = started.elapsed();
+            let document = commit_unchanged(editor);
+            assert!(unchanged_by_normalize(&document));
+            assert_eq!(document.root().descendants().count(), 3);
+            elapsed
+        })
     });
 }
 
@@ -908,14 +1024,15 @@ fn unwrapping_nested_strikethrough_is_linear() {
                 events.push(end(TagKind::Strong));
                 events.push(end(TagKind::Delete));
             }
-            let mut editor = build(events).session();
-            let started = Instant::now();
-            editor.normalize();
-            let elapsed = started.elapsed();
-            let document = commit_unchanged(editor);
-            assert!(unchanged_by_normalize(&document));
-            assert_eq!(document.root().descendants().count(), 6);
-            elapsed
+            build(events, |mut editor| {
+                let started = Instant::now();
+                editor.normalize();
+                let elapsed = started.elapsed();
+                let document = commit_unchanged(editor);
+                assert!(unchanged_by_normalize(&document));
+                assert_eq!(document.root().descendants().count(), 6);
+                elapsed
+            })
         },
     );
 }
@@ -927,21 +1044,22 @@ fn appending_to_an_item_is_linear() {
     assert_linear("appending to an item", 1 << 11, |size| {
         // The session is opened before the timed part, as parsing is.
         let document = Document::parse("- a\n", &ParseOptions::default()).unwrap();
-        let mut editor = edit(document);
-        let list = editor.children(editor.root_id()).next().unwrap();
-        let item = editor.children(list).next().unwrap();
-        let started = Instant::now();
-        for _ in 0..size {
-            let paragraph = editor
-                .append_child(item, EventKind::Start(Tag::Paragraph))
-                .unwrap();
-            editor
-                .append_child(paragraph, EventKind::Text(Text::Literal("b")))
-                .unwrap();
-        }
-        let elapsed = started.elapsed();
-        assert_eq!(editor.view().children(item).count(), size + 1);
-        elapsed
+        edit(document, |mut editor| {
+            let list = editor.children(editor.root_id()).next().unwrap();
+            let item = editor.children(list).next().unwrap();
+            let started = Instant::now();
+            for _ in 0..size {
+                let paragraph = editor
+                    .append_child(item, EventKind::Start(Tag::Paragraph))
+                    .unwrap();
+                editor
+                    .append_child(paragraph, EventKind::Text(Text::Literal("b")))
+                    .unwrap();
+            }
+            let elapsed = started.elapsed();
+            assert_eq!(editor.view().children(item).count(), size + 1);
+            elapsed
+        })
     });
 }
 
@@ -952,37 +1070,38 @@ fn an_item_ends_as_its_last_block_does() {
     // The edits are made in a session, whose view renders the tree as they leave it.
     let html = |editor: &Editor<&str>| editor.view().html();
     let document = Document::parse("- a\n", &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let list = editor.children(editor.root_id()).next().unwrap();
-    let item = editor.children(list).next().unwrap();
-    assert_eq!(html(&editor), "<ul>\n<li>a</li>\n</ul>\n");
-    let rule = editor.append_child(item, EventKind::Rule).unwrap();
-    assert_eq!(html(&editor), "<ul>\n<li>a\n<hr />\n</li>\n</ul>\n");
-    // A definition writes nothing after the item's last line, so the item still ends as before.
-    editor
-        .append_child(
-            item,
-            EventKind::Definition {
-                label: Text::Literal("x"),
-                destination: Text::Literal("y"),
-                title: None,
-            },
-        )
-        .unwrap();
-    assert_eq!(html(&editor), "<ul>\n<li>a\n<hr />\n</li>\n</ul>\n");
-    let paragraph = editor
-        .append_child(item, EventKind::Start(Tag::Paragraph))
-        .unwrap();
-    editor
-        .append_child(paragraph, EventKind::Text(Text::Literal("b")))
-        .unwrap();
-    // The paragraph after the rule starts a line, as it would after the parser's separator.
-    assert_eq!(html(&editor), "<ul>\n<li>a\n<hr />\nb</li>\n</ul>\n");
-    // Moving the rule after the paragraph makes it the item's last block again.
-    editor.attach(item, rule, None).unwrap();
-    assert_eq!(html(&editor), "<ul>\n<li>ab\n<hr />\n</li>\n</ul>\n");
-    editor.detach(rule).unwrap();
-    assert_eq!(html(&editor), "<ul>\n<li>ab</li>\n</ul>\n");
+    edit(document, |mut editor| {
+        let list = editor.children(editor.root_id()).next().unwrap();
+        let item = editor.children(list).next().unwrap();
+        assert_eq!(html(&editor), "<ul>\n<li>a</li>\n</ul>\n");
+        let rule = editor.append_child(item, EventKind::Rule).unwrap();
+        assert_eq!(html(&editor), "<ul>\n<li>a\n<hr />\n</li>\n</ul>\n");
+        // A definition writes nothing after the item's last line, so the item still ends as before.
+        editor
+            .append_child(
+                item,
+                EventKind::Definition {
+                    label: Text::Literal("x"),
+                    destination: Text::Literal("y"),
+                    title: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(html(&editor), "<ul>\n<li>a\n<hr />\n</li>\n</ul>\n");
+        let paragraph = editor
+            .append_child(item, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("b")))
+            .unwrap();
+        // The paragraph after the rule starts a line, as it would after the parser's separator.
+        assert_eq!(html(&editor), "<ul>\n<li>a\n<hr />\nb</li>\n</ul>\n");
+        // Moving the rule after the paragraph makes it the item's last block again.
+        editor.attach(item, rule, None).unwrap();
+        assert_eq!(html(&editor), "<ul>\n<li>ab\n<hr />\n</li>\n</ul>\n");
+        editor.detach(rule).unwrap();
+        assert_eq!(html(&editor), "<ul>\n<li>ab</li>\n</ul>\n");
+    });
 }
 
 // A tight paragraph after a leaf block and a definition in an item renders on a line of its own,
@@ -1012,41 +1131,42 @@ fn a_tight_paragraph_after_a_block_and_a_definition_starts_a_line() {
     ] {
         let document = Document::parse(format!("{block}\n\n- q\n- z\n"), &options).unwrap();
         // The edits are made in a session, whose view renders the tree as they leave it.
-        let mut editor = edit(document);
-        let (moved, separator, list) = {
-            let mut children = editor.children(editor.root_id());
-            (
-                children.next().unwrap(),
-                children.next().unwrap(),
-                children.next().unwrap(),
-            )
-        };
-        let item = editor.children(list).next().unwrap();
-        let paragraph = editor.children(item).next().unwrap();
-        editor.detach(separator).unwrap();
-        editor.attach(item, moved, Some(paragraph)).unwrap();
-        let definition = editor
-            .append_child(
-                item,
-                EventKind::Definition {
-                    label: Text::Literal("d"),
-                    destination: Text::Literal("/d"),
-                    title: None,
-                },
-            )
-            .unwrap();
-        editor.attach(item, definition, Some(paragraph)).unwrap();
-        let expected = format!("<ul>\n<li>\n{rendered}\nq</li>\n<li>z</li>\n</ul>\n");
-        assert_eq!(editor.view().html(), expected, "{block:?}");
-        // A table cannot be followed by a definition in a tight item, which would read as its
-        // row, so only the other blocks are parsed there.
-        if !block.starts_with('|') {
-            let indented = block.replace('\n', "\n  ");
-            let parsed =
-                Document::parse(format!("- {indented}\n  [d]: /d\n  q\n- z\n"), &options).unwrap();
-            assert_eq!(html(&parsed), expected, "{block:?}");
-        }
-        let document = normalize_and_commit(editor);
+        let document = edit(document, |mut editor| {
+            let (moved, separator, list) = {
+                let mut children = editor.children(editor.root_id());
+                (
+                    children.next().unwrap(),
+                    children.next().unwrap(),
+                    children.next().unwrap(),
+                )
+            };
+            let item = editor.children(list).next().unwrap();
+            let paragraph = editor.children(item).next().unwrap();
+            editor.detach(separator).unwrap();
+            editor.attach(item, moved, Some(paragraph)).unwrap();
+            let definition = editor
+                .append_child(
+                    item,
+                    EventKind::Definition {
+                        label: Text::Literal("d"),
+                        destination: Text::Literal("/d"),
+                        title: None,
+                    },
+                )
+                .unwrap();
+            editor.attach(item, definition, Some(paragraph)).unwrap();
+            let expected = format!("<ul>\n<li>\n{rendered}\nq</li>\n<li>z</li>\n</ul>\n");
+            assert_eq!(editor.view().html(), expected, "{block:?}");
+            // A table cannot be followed by a definition in a tight item, which would read as its
+            // row, so only the other blocks are parsed there.
+            if !block.starts_with('|') {
+                let indented = block.replace('\n', "\n  ");
+                let parsed =
+                    Document::parse(format!("- {indented}\n  [d]: /d\n  q\n- z\n"), &options).unwrap();
+                assert_eq!(html(&parsed), expected, "{block:?}");
+            }
+            normalize_and_commit(editor)
+        });
         let written = to_markdown(&document).unwrap();
         let read = Document::parse(written.clone(), &options).unwrap();
         assert_eq!(html(&read), html(&document), "{block:?} {written:?}");
@@ -1055,39 +1175,39 @@ fn a_tight_paragraph_after_a_block_and_a_definition_starts_a_line() {
 
 #[test]
 fn appending_after_an_edit_elsewhere_finds_the_last_child() {
-    let document = build(vec![]);
-    let root = document.root_id();
-    let paragraph = document.children(root).next().unwrap();
     // The edits are made in a session, whose view shows the tree as they leave it, which the
     // commit would normalize.
-    let mut editor = document.session();
-    let first = editor
-        .append_child(paragraph, EventKind::Start(Tag::Emphasis))
-        .unwrap();
-    editor
-        .append_child(first, EventKind::Text(Text::Literal("a")))
-        .unwrap();
-    // The last appended node is in another parent, so the paragraph's last child is found by walking.
-    editor
-        .append_child(paragraph, EventKind::Text(Text::Literal("b")))
-        .unwrap();
-    // The last appended node is no longer last once a node is attached after it.
-    let moved = editor
-        .append_child(first, EventKind::Text(Text::Literal("d")))
-        .unwrap();
-    let last = editor
-        .append_child(paragraph, EventKind::Text(Text::Literal("c")))
-        .unwrap();
-    editor.attach(paragraph, moved, None).unwrap();
-    assert!(editor.view().node(last).unwrap().next_sibling().is_some());
-    editor
-        .append_child(paragraph, EventKind::Text(Text::Literal("e")))
-        .unwrap();
-    let view = editor.view();
-    assert_eq!(
-        describe(&view, view.root()),
-        r#"paragraph(emphasis("a") "b" "c" "d" "e")"#
-    );
+    build(vec![], |mut editor| {
+        let root = editor.root_id();
+        let paragraph = editor.children(root).next().unwrap();
+        let first = editor
+            .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+            .unwrap();
+        editor
+            .append_child(first, EventKind::Text(Text::Literal("a")))
+            .unwrap();
+        // The last appended node is in another parent, so the paragraph's last child is found by walking.
+        editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("b")))
+            .unwrap();
+        // The last appended node is no longer last once a node is attached after it.
+        let moved = editor
+            .append_child(first, EventKind::Text(Text::Literal("d")))
+            .unwrap();
+        let last = editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("c")))
+            .unwrap();
+        editor.attach(paragraph, moved, None).unwrap();
+        assert!(editor.view().node(last).unwrap().next_sibling().is_some());
+        editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("e")))
+            .unwrap();
+        let view = editor.view();
+        assert_eq!(
+            describe(&view, view.root()),
+            r#"paragraph(emphasis("a") "b" "c" "d" "e")"#
+        );
+    });
 }
 
 fn image(
@@ -1145,12 +1265,14 @@ fn normalizing_replaces_serializer_coping() {
         ),
     ];
     for (unnormalized, normal) in cases {
-        let document = build(unnormalized);
-        let normal = build(normal);
-        assert!(!unchanged_by_normalize(&document));
-        assert!(unchanged_by_normalize(&normal));
-        let normal = commit_unchanged(normal);
-        let document = normalize_and_commit(document.session());
+        let (document, normal) = build(unnormalized, |document| {
+            let normal = build(normal, |normal| {
+                assert!(!unchanged_by_normalize(&document));
+                assert!(unchanged_by_normalize(&normal));
+                commit_unchanged(normal)
+            });
+            (normalize_and_commit(document), normal)
+        });
         assert_eq!(
             describe(&document, document.root()),
             describe(&normal, normal.root())
@@ -1158,9 +1280,10 @@ fn normalizing_replaces_serializer_coping() {
         let markdown = to_markdown(&normal).unwrap();
         assert_eq!(to_markdown(&document).unwrap(), markdown);
         // The normal tree reads back from its Markdown.
-        let reparsed = normalize_and_commit(edit(
+        let reparsed = edit(
             Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap(),
-        ));
+            normalize_and_commit,
+        );
         let paragraph = reparsed.root().first_child().unwrap();
         let expected = normal.root().first_child().unwrap();
         assert_eq!(
@@ -1171,46 +1294,41 @@ fn normalizing_replaces_serializer_coping() {
     }
 }
 
-/// Normalize `document`, which normalizing changes, check that normalizing the result again
-/// changes nothing, and describe it. It normalizes once in a session, and describes the tree
-/// before the commit, whose own normalize is checked to change nothing.
-fn normalizes_to(document: impl IntoSession<String> + Normalizes) -> String {
-    assert!(!unchanged_by_normalize(&document));
-    let mut editor = document.session();
-    editor.normalize();
-    let view = editor.view();
-    let once = describe(&view, view.root());
-    let document = commit_unchanged(editor);
-    assert!(unchanged_by_normalize(&document));
-    let mut editor = edit(document);
-    editor.normalize();
-    let view = editor.view();
-    assert_eq!(describe(&view, view.root()), once);
-    once
+/// Normalize the tree of `editor`'s session, which normalizing changes, and describe it
+/// (`described_normalized`).
+fn normalizes_to(editor: Editor<String>) -> String {
+    assert!(!unchanged_by_normalize(&editor));
+    described_normalized(editor)
 }
 
 #[test]
 fn joins_adjacent_code() {
     assert_eq!(
-        normalizes_to(build(vec![
-            code("a", None),
-            code("b", None),
-            code("c", Some("rust")),
-            text("z"),
-            code("d", Some("rust")),
-            code("e", None),
-        ])),
+        build(
+            vec![
+                code("a", None),
+                code("b", None),
+                code("c", Some("rust")),
+                text("z"),
+                code("d", Some("rust")),
+                code("e", None),
+            ],
+            normalizes_to
+        ),
         r#"paragraph(code "ab" code "c" "rust" "z" code "de" "rust")"#
     );
     // Code joins across what is removed between it, and once a merge brings it together.
     assert_eq!(
-        normalizes_to(build(concat([
-            vec![code("a", None), text("")],
-            emphasis(vec![]),
-            vec![code("b", None)],
-            emphasis(vec![code("c", None)]),
-            emphasis(vec![code("d", None)]),
-        ]))),
+        build(
+            concat([
+                vec![code("a", None), text("")],
+                emphasis(vec![]),
+                vec![code("b", None)],
+                emphasis(vec![code("c", None)]),
+                emphasis(vec![code("d", None)]),
+            ]),
+            normalizes_to
+        ),
         r#"paragraph(code "ab" emphasis(code "cd"))"#
     );
 }
@@ -1218,59 +1336,73 @@ fn joins_adjacent_code() {
 #[test]
 fn moves_whitespace_out_of_attention() {
     assert_eq!(
-        normalizes_to(build(concat([
-            vec![text("a")],
-            emphasis(vec![text(" b ")]),
-            vec![text("c")],
-        ]))),
+        build(
+            concat([
+                vec![text("a")],
+                emphasis(vec![text(" b ")]),
+                vec![text("c")],
+            ]),
+            normalizes_to
+        ),
         r#"paragraph("a " emphasis("b") " c")"#
     );
     // Through nested attention, joining what moved to the text beside it.
     assert_eq!(
-        normalizes_to(build(concat([
-            vec![text("a")],
-            strong(concat([
-                emphasis(vec![text("\u{a0}\u{3000}b")]),
-                vec![text("c")],
-                delete(vec![text("d\t"), soft()]),
-            ])),
-            vec![text("e")],
-        ]))),
+        build(
+            concat([
+                vec![text("a")],
+                strong(concat([
+                    emphasis(vec![text("\u{a0}\u{3000}b")]),
+                    vec![text("c")],
+                    delete(vec![text("d\t"), soft()]),
+                ])),
+                vec![text("e")],
+            ]),
+            normalizes_to
+        ),
         r#"paragraph("a\u{a0}\u{3000}" strong(emphasis("b") "c" delete("d")) "\t" soft "e")"#
     );
     // Attention of whitespace alone is removed, and the whitespace takes its place.
     assert_eq!(
-        normalizes_to(build(concat([
-            vec![text("a")],
-            emphasis(strong(vec![text(" "), soft()])),
-            vec![text("b")],
-        ]))),
+        build(
+            concat([
+                vec![text("a")],
+                emphasis(strong(vec![text(" "), soft()])),
+                vec![text("b")],
+            ]),
+            normalizes_to
+        ),
         r#"paragraph("a " soft "b")"#
     );
     // A hard break at the start stays; one at the end moves out.
     assert_eq!(
-        normalizes_to(build(concat([
-            vec![text("a")],
-            emphasis(vec![hard(), text("b"), hard()]),
-            vec![text("c")],
-        ]))),
+        build(
+            concat([
+                vec![text("a")],
+                emphasis(vec![hard(), text("b"), hard()]),
+                vec![text("c")],
+            ]),
+            normalizes_to
+        ),
         r#"paragraph("a" emphasis(break "b") break "c")"#
     );
     // Links and images keep whitespace at their edges.
     assert_eq!(
-        described_normalized(build(concat([
-            vec![text("a")],
-            link(vec![text(" b ")]),
-            vec![text("c")],
-        ]))),
+        build(
+            concat([vec![text("a")], link(vec![text(" b ")]), vec![text("c")],]),
+            described_normalized
+        ),
         r#"paragraph("a" link "http://a.b"(" b ") "c")"#
     );
     // Whitespace inside a link at the edge of attention stays in the link.
     assert_eq!(
-        normalizes_to(build(concat([
-            vec![text("a")],
-            emphasis(concat([link(vec![text(" b")]), vec![text(" ")]])),
-        ]))),
+        build(
+            concat([
+                vec![text("a")],
+                emphasis(concat([link(vec![text(" b")]), vec![text(" ")]])),
+            ]),
+            normalizes_to
+        ),
         r#"paragraph("a" emphasis(link "http://a.b"(" b")) " ")"#
     );
 }
@@ -1279,20 +1411,26 @@ fn moves_whitespace_out_of_attention() {
 fn whitespace_moved_out_merges_what_it_separated() {
     // Once the whitespace moves out, the strong it left empty is removed and the emphasis on either side meets.
     assert_eq!(
-        normalizes_to(build(concat([
-            emphasis(vec![text("a")]),
-            strong(vec![text(" ")]),
-            emphasis(vec![text("b")]),
-        ]))),
+        build(
+            concat([
+                emphasis(vec![text("a")]),
+                strong(vec![text(" ")]),
+                emphasis(vec![text("b")]),
+            ]),
+            normalizes_to
+        ),
         r#"paragraph(emphasis("a") " " emphasis("b"))"#
     );
     // Attention that meets once empty attention is removed merges first, so whitespace between the two stays inside.
     assert_eq!(
-        normalizes_to(build(concat([
-            emphasis(vec![text("a")]),
-            strong(vec![text("")]),
-            emphasis(vec![text(" b")]),
-        ]))),
+        build(
+            concat([
+                emphasis(vec![text("a")]),
+                strong(vec![text("")]),
+                emphasis(vec![text(" b")]),
+            ]),
+            normalizes_to
+        ),
         r#"paragraph(emphasis("a b"))"#
     );
 }
@@ -1301,35 +1439,40 @@ fn whitespace_moved_out_merges_what_it_separated() {
 fn keeps_whitespace_at_the_edges_of_blocks() {
     // Whitespace is text, which normalizing never changes, so it stays at the edges of a paragraph, heading or table cell, where the serializer encodes it. Only soft breaks at either edge are removed.
     assert_eq!(
-        normalizes_to(build(vec![soft(), text(" \t\na b\n "), soft()])),
+        build(vec![soft(), text(" \t\na b\n "), soft()], normalizes_to),
         r#"paragraph(" \t\na b\n ")"#
     );
-    for document in [
-        build(vec![text("\r a\r\n")]),
-        build(vec![text(" "), html("<b>"), text(" ")]),
-        build(vec![hard(), text(" a")]),
-        build_blocks(heading(vec![text(" \u{a0}a\u{a0} ")])),
-        build_blocks(table(vec![text("\ta ")])),
+    for blocks in [
+        paragraph(vec![text("\r a\r\n")]),
+        paragraph(vec![text(" "), html("<b>"), text(" ")]),
+        paragraph(vec![hard(), text(" a")]),
+        heading(vec![text(" \u{a0}a\u{a0} ")]),
+        table(vec![text("\ta ")]),
     ] {
-        assert!(
-            unchanged_by_normalize(&document),
-            "{}",
-            describe(&document, document.root_node())
-        );
+        build_blocks(blocks, |document| {
+            assert!(
+                unchanged_by_normalize(&document),
+                "{}",
+                describe(&document, document.root_node())
+            );
+        });
     }
     // Whitespace that moved out of attention stays too.
     assert_eq!(
-        normalizes_to(build_blocks(table(concat([
-            emphasis(vec![text(" a")]),
-            strong(vec![text("b ")]),
-        ])))),
+        build_blocks(
+            table(concat([
+                emphasis(vec![text(" a")]),
+                strong(vec![text("b ")]),
+            ])),
+            normalizes_to
+        ),
         r#"Start(Table { alignments: [None] })(Start(TableHead)(Start(TableRow)(cell(" " emphasis("a") strong("b") " ")) separator))"#
     );
     assert_eq!(
-        normalizes_to(build(concat([
-            emphasis(vec![text(" ")]),
-            vec![html("<b>")]
-        ]))),
+        build(
+            concat([emphasis(vec![text(" ")]), vec![html("<b>")]]),
+            normalizes_to
+        ),
         r#"paragraph(" " Html { value: Literal("<b>"), block: false }())"#
     );
     // The serializer writes the whitespace so that it reads back, including before inline HTML, which would otherwise start a line, where it can start an HTML block.
@@ -1345,15 +1488,17 @@ fn keeps_whitespace_at_the_edges_of_blocks() {
         ("- <b>&#x20;", "- <b>&#x20;\n"),
         ("&#xA;<div>", "&#xA;<div>\n"),
     ] {
-        let document = normalize_and_commit(edit(
+        let document = edit(
             Document::parse(source.to_owned(), &ParseOptions::default()).unwrap(),
-        ));
+            normalize_and_commit,
+        );
         assert!(unchanged_by_normalize(&document), "{}", source);
         let output = to_markdown(&document).unwrap();
         assert_eq!(output, expected, "{source}");
-        let reparsed = normalize_and_commit(edit(
+        let reparsed = edit(
             Document::parse(output.clone(), &ParseOptions::default()).unwrap(),
-        ));
+            normalize_and_commit,
+        );
         assert!(unchanged_by_normalize(&reparsed), "{}", source);
         let html = |document: &Document<String>| {
             let mut html = String::new();
@@ -1371,26 +1516,30 @@ fn keeps_whitespace_at_the_edges_of_blocks() {
 #[test]
 fn removes_hard_breaks_at_the_end_of_a_block() {
     assert_eq!(
-        normalizes_to(build(concat([
-            vec![text("a"), hard(), text(" "), hard()],
-            emphasis(vec![text("b"), hard(), soft()]),
-            vec![hard()],
-        ]))),
+        build(
+            concat([
+                vec![text("a"), hard(), text(" "), hard()],
+                emphasis(vec![text("b"), hard(), soft()]),
+                vec![hard()],
+            ]),
+            normalizes_to
+        ),
         r#"paragraph("a" break " " break emphasis("b"))"#
     );
     // A line ending in text is not a break, so the breaks before it stay.
-    assert!(unchanged_by_normalize(&build(vec![
-        text("a"),
-        hard(),
-        text("\n")
-    ])));
+    assert!(build(vec![text("a"), hard(), text("\n")], |editor| {
+        unchanged_by_normalize(&editor)
+    }));
     // Breaks alone are trimmed away, and the paragraph left empty with them.
     assert_eq!(
-        normalizes_to(build_blocks(concat([
-            paragraph(vec![text("a")]),
-            vec![separator()],
-            paragraph(concat([vec![hard()], emphasis(vec![hard()]), vec![hard()]])),
-        ]))),
+        build_blocks(
+            concat([
+                paragraph(vec![text("a")]),
+                vec![separator()],
+                paragraph(concat([vec![hard()], emphasis(vec![hard()]), vec![hard()]])),
+            ]),
+            normalizes_to
+        ),
         r#"paragraph("a")"#
     );
 }
@@ -1415,11 +1564,13 @@ fn table_cells_hold_no_breaks() {
         builder
             .consume(&mut events.into_iter(), usize::MAX)
             .unwrap();
-        let document = normalize_and_commit(
-            builder
-                .finish(String::new(), base_markdown::MarkdownOptions::default())
-                .unwrap(),
-        );
+        let document = builder
+            .finish(
+                String::new(),
+                base_markdown::MarkdownOptions::default(),
+                normalize_and_commit,
+            )
+            .unwrap();
         let error = base_markdown::to_markdown(&document).unwrap_err();
         assert_eq!(error.rule_id, "unwritable-node");
     }
@@ -1429,29 +1580,35 @@ fn table_cells_hold_no_breaks() {
 fn removes_empty_paragraphs_with_one_separator() {
     let blank = || paragraph(vec![soft(), hard()]);
     assert_eq!(
-        normalizes_to(build_blocks(concat([
-            blank(),
-            vec![separator()],
-            paragraph(vec![text("a")]),
-            vec![separator()],
-            blank(),
-            vec![separator()],
-            paragraph(vec![]),
-            vec![separator()],
-            paragraph(vec![text("b")]),
-            vec![separator()],
-            blank(),
-        ]))),
+        build_blocks(
+            concat([
+                blank(),
+                vec![separator()],
+                paragraph(vec![text("a")]),
+                vec![separator()],
+                blank(),
+                vec![separator()],
+                paragraph(vec![]),
+                vec![separator()],
+                paragraph(vec![text("b")]),
+                vec![separator()],
+                blank(),
+            ]),
+            normalizes_to
+        ),
         r#"paragraph("a") separator paragraph("b")"#
     );
     // Adjacent separators lose only one each.
     assert_eq!(
-        normalizes_to(build_blocks(concat([
-            paragraph(vec![text("a")]),
-            vec![separator(), separator()],
-            blank(),
-            blank(),
-        ]))),
+        build_blocks(
+            concat([
+                paragraph(vec![text("a")]),
+                vec![separator(), separator()],
+                blank(),
+                blank(),
+            ]),
+            normalizes_to
+        ),
         r#"paragraph("a")"#
     );
 }
@@ -1485,28 +1642,34 @@ fn keeps_task_markers_with_nothing_written_after_them() {
     };
     // Breaks after text are trimmed, as after any paragraph's phrasing.
     assert_eq!(
-        normalizes_to(build_blocks(item(vec![text("a"), hard(), soft()]))),
+        build_blocks(item(vec![text("a"), hard(), soft()]), normalizes_to),
         task(r#""a""#)
     );
     // So is a hard break that moves out of attention at the end.
     assert_eq!(
-        normalizes_to(build_blocks(item(concat([
-            vec![text("a")],
-            emphasis(vec![text("b"), hard()]),
-        ])))),
+        build_blocks(
+            item(concat(
+                [vec![text("a")], emphasis(vec![text("b"), hard()]),]
+            )),
+            normalizes_to
+        ),
         task(r#""a" emphasis("b")"#)
     );
     // A marker followed by nothing is an empty task, which the parser reads where the marker
     // ends the paragraph (#199), so it stays, and the breaks after it are removed, as at the edges
     // of any paragraph, which leaves an empty task.
-    let empty = build_blocks(item(vec![]));
-    assert!(unchanged_by_normalize(&empty));
-    assert_eq!(normal(empty), task(""));
+    build_blocks(item(vec![]), |empty| {
+        assert!(unchanged_by_normalize(&empty));
+        assert_eq!(normal(empty), task(""));
+    });
     for after in [vec![soft()], vec![hard(), soft()]] {
-        assert_eq!(normalizes_to(build_blocks(item(after))), task(""));
+        assert_eq!(build_blocks(item(after), normalizes_to), task(""));
     }
     assert_eq!(
-        normalizes_to(build_blocks(item(concat([vec![], emphasis(vec![hard()])])))),
+        build_blocks(
+            item(concat([vec![], emphasis(vec![hard()])])),
+            normalizes_to
+        ),
         task("")
     );
     // Anything else after the marker is content, which is written after it, so the marker stays,
@@ -1537,7 +1700,7 @@ fn keeps_task_markers_with_nothing_written_after_them() {
             r#""  ""#,
         ),
     ] {
-        assert_eq!(normal(build_blocks(item(after))), task(expected));
+        assert_eq!(build_blocks(item(after), normal), task(expected));
     }
     // A marker followed by anything else stays, such as code or a link.
     for after in [
@@ -1546,26 +1709,29 @@ fn keeps_task_markers_with_nothing_written_after_them() {
     ] {
         let mut children = vec![];
         children.extend(after);
-        assert!(unchanged_by_normalize(&build_blocks(item(children))));
+        assert!(build_blocks(item(children), |editor| {
+            unchanged_by_normalize(&editor)
+        }));
     }
     // Attention in it still moves its whitespace out.
     assert_eq!(
-        normalizes_to(build_blocks(item(concat([
-            vec![text(" ")],
-            emphasis(vec![text("a ")]),
-        ])))),
+        build_blocks(
+            item(concat([vec![text(" ")], emphasis(vec![text("a ")]),])),
+            normalizes_to
+        ),
         task(r#"" " emphasis("a") " ""#)
     );
 }
 
-/// Normalize `document`, serialize it, and check the output is `expected` and serializes the same once read back.
-fn serializes_stably(document: impl IntoSession<String>, expected: &str) {
-    let document = normalize_and_commit(document.session());
+/// Normalize the tree of `editor`'s session, serialize it, and check the output is `expected` and serializes the same once read back.
+fn serializes_stably(editor: Editor<String>, expected: &str) {
+    let document = normalize_and_commit(editor);
     let output = to_markdown(&document).unwrap();
     assert_eq!(output, expected);
-    let reparsed = normalize_and_commit(edit(
+    let reparsed = edit(
         Document::parse(output.clone(), &ParseOptions::default()).unwrap(),
-    ));
+        normalize_and_commit,
+    );
     let html = |document: &Document<String>| {
         let mut html = String::new();
         document
@@ -1601,13 +1767,12 @@ fn trimmed_shapes_serialize_stably() {
             ),
         )
     };
-    serializes_stably(build_blocks(item(vec![text("a"), hard()])), "- [ ] a\n");
-    serializes_stably(
-        build_blocks(item(concat([
-            vec![text("a")],
-            emphasis(vec![text("b"), hard()]),
-        ]))),
-        "- [ ] a*b*\n",
+    build_blocks(item(vec![text("a"), hard()]), |editor| {
+        serializes_stably(editor, "- [ ] a\n")
+    });
+    build_blocks(
+        item(concat([vec![text("a")], emphasis(vec![text("b"), hard()])])),
+        |editor| serializes_stably(editor, "- [ ] a*b*\n"),
     );
     // A marker with nothing after it but breaks is an empty task, written as the marker alone
     // (#199). Whitespace text after it is content, which is encoded, as the whitespace that is
@@ -1620,7 +1785,7 @@ fn trimmed_shapes_serialize_stably() {
         (vec![text(" "), hard()], "- [ ] &#x20;\n"),
         (vec![text("\t"), hard()], "- [ ] &#x9;\n"),
     ] {
-        serializes_stably(build_blocks(item(after)), expected);
+        build_blocks(item(after), |editor| serializes_stably(editor, expected));
     }
     // Anything else after the marker keeps it, and is written whole after the space that is the
     // marker's syntax, encoded where it would be trimmed or read as that space.
@@ -1637,14 +1802,11 @@ fn trimmed_shapes_serialize_stably() {
         (vec![text("\t ")], "- [ ] &#x9;&#x20;\n"),
         (vec![text("\ta")], "- [ ] &#x9;a\n"),
     ] {
-        serializes_stably(build_blocks(item(after)), expected);
+        build_blocks(item(after), |editor| serializes_stably(editor, expected));
     }
-    serializes_stably(
-        build(concat([
-            vec![text("a"), soft()],
-            emphasis(vec![soft(), text(" b")]),
-        ])),
-        "a\n&#x20;*b*\n",
+    build(
+        concat([vec![text("a"), soft()], emphasis(vec![soft(), text(" b")])]),
+        |editor| serializes_stably(editor, "a\n&#x20;*b*\n"),
     );
 }
 
@@ -1666,103 +1828,111 @@ fn splitting_text_keeps_the_node_and_its_span() {
                 emphasis(vec![event(EventKind::Text(Text::Literal("b")), 0..3)]),
                 vec![text("y")],
             ]),
+            |mut editor| {
+                let root = editor.root_id();
+                let paragraph = editor.children(root).next().unwrap();
+                let attention = editor.children(paragraph).nth(1).unwrap();
+                let inner = editor.children(attention).next().unwrap();
+                // Building copies borrowed values, so set the value in place, in a session, which
+                // normalizing then meets as the edit left it, to keep it as it is.
+                editor.set_kind(inner, EventKind::Text(value)).unwrap();
+                editor.normalize();
+                let view = editor.view();
+                assert_eq!(
+                    describe(&view, view.root()),
+                    r#"paragraph("x " emphasis("a") " y")"#
+                );
+                // The text keeps its ID and span, and the whitespace split off joined the text beside it.
+                assert_eq!(view.children(attention).next(), Some(inner));
+                assert_eq!(view.node(inner).unwrap().span(), 0..3);
+                commit_unchanged(editor)
+            },
         );
-        let root = document.root_id();
-        let paragraph = document.children(root).next().unwrap();
-        let attention = document.children(paragraph).nth(1).unwrap();
-        let inner = document.children(attention).next().unwrap();
-        // Building copies borrowed values, so set the value in place, in a session, which
-        // normalizing then meets as the edit left it, to keep it as it is.
-        let mut editor = document.session();
-        editor.set_kind(inner, EventKind::Text(value)).unwrap();
-        editor.normalize();
-        let view = editor.view();
-        assert_eq!(
-            describe(&view, view.root()),
-            r#"paragraph("x " emphasis("a") " y")"#
-        );
-        // The text keeps its ID and span, and the whitespace split off joined the text beside it.
-        assert_eq!(view.children(attention).next(), Some(inner));
-        assert_eq!(view.node(inner).unwrap().span(), 0..3);
-        let document = commit_unchanged(editor);
         assert!(unchanged_by_normalize(&document));
     }
 }
 
 #[test]
 fn moved_whole_nodes_keep_their_ids() {
-    let document = build(concat([
-        vec![text("a")],
-        emphasis(vec![text("b"), soft()]),
-        vec![text("c")],
-    ]));
-    let paragraph = document.children(document.root_id()).next().unwrap();
-    let attention = document.children(paragraph).nth(1).unwrap();
-    let soft = document.children(attention).nth(1).unwrap();
-    // The IDs are a session's, so normalizing is read in the session, before its commit.
-    let mut editor = document.session();
-    editor.normalize();
-    let view = editor.view();
-    assert_eq!(
-        describe(&view, view.node(paragraph).unwrap()),
-        r#"paragraph("a" emphasis("b") soft "c")"#
+    build(
+        concat([
+            vec![text("a")],
+            emphasis(vec![text("b"), soft()]),
+            vec![text("c")],
+        ]),
+        |mut editor| {
+            let paragraph = editor.children(editor.root_id()).next().unwrap();
+            let attention = editor.children(paragraph).nth(1).unwrap();
+            let soft = editor.children(attention).nth(1).unwrap();
+            // The IDs are a session's, so normalizing is read in the session, before its commit.
+            editor.normalize();
+            let view = editor.view();
+            assert_eq!(
+                describe(&view, view.node(paragraph).unwrap()),
+                r#"paragraph("a" emphasis("b") soft "c")"#
+            );
+            // The soft break moved whole.
+            assert_eq!(view.children(paragraph).nth(2), Some(soft));
+            commit_unchanged(editor);
+        },
     );
-    // The soft break moved whole.
-    assert_eq!(view.children(paragraph).nth(2), Some(soft));
-    commit_unchanged(editor);
 }
 
 #[test]
 fn normalize_changes_each_edge_shape() {
     let shapes = [
-        build(vec![code("a", None), code("b", None)]),
-        build(emphasis(vec![text(" a")])),
-        build(concat([vec![text("a")], emphasis(vec![text("b\u{a0}")])])),
-        build(concat([vec![text("a")], emphasis(vec![soft(), text("b")])])),
-        build(concat([
+        paragraph(vec![code("a", None), code("b", None)]),
+        paragraph(emphasis(vec![text(" a")])),
+        paragraph(concat([vec![text("a")], emphasis(vec![text("b\u{a0}")])])),
+        paragraph(concat([vec![text("a")], emphasis(vec![soft(), text("b")])])),
+        paragraph(concat([
             vec![text("a")],
             strong(vec![text("b"), hard()]),
             vec![text("c")],
         ])),
-        build(vec![soft(), text("a")]),
-        build(vec![text("a"), soft()]),
-        build(vec![text("a"), hard()]),
-        build_blocks(heading(vec![soft(), text("a")])),
-        build_blocks(paragraph(vec![])),
+        paragraph(vec![soft(), text("a")]),
+        paragraph(vec![text("a"), soft()]),
+        paragraph(vec![text("a"), hard()]),
+        heading(vec![soft(), text("a")]),
+        paragraph(vec![]),
     ];
-    for document in shapes {
-        assert!(
-            !unchanged_by_normalize(&document),
-            "{}",
-            describe(&document, document.root_node())
-        );
+    for blocks in shapes {
+        build_blocks(blocks, |document| {
+            assert!(
+                !unchanged_by_normalize(&document),
+                "{}",
+                describe(&document, document.root_node())
+            );
+        });
     }
     let normal = [
-        build(vec![code("a", None), code("b", Some("rust"))]),
-        build(concat([
+        paragraph(vec![code("a", None), code("b", Some("rust"))]),
+        paragraph(concat([
             vec![text("a ")],
             emphasis(vec![hard(), text("b")]),
             vec![text(" c")],
         ])),
-        build(vec![text("\u{a0}a\u{a0}")]),
-        build(vec![text(" a ")]),
-        build(vec![hard(), text("a")]),
-        build_blocks(heading(vec![text("\ta")])),
-        build_blocks(table(vec![text("a\n")])),
-        build(concat([
+        paragraph(vec![text("\u{a0}a\u{a0}")]),
+        paragraph(vec![text(" a ")]),
+        paragraph(vec![hard(), text("a")]),
+        heading(vec![text("\ta")]),
+        table(vec![text("a\n")]),
+        paragraph(concat([
             vec![text("a")],
             link(vec![text(" b ")]),
             vec![text("c")],
         ])),
-        build_blocks(heading(vec![])),
-        build_blocks(table(vec![])),
+        heading(vec![]),
+        table(vec![]),
     ];
-    for document in normal {
-        assert!(
-            unchanged_by_normalize(&document),
-            "{}",
-            describe(&document, document.root_node())
-        );
+    for blocks in normal {
+        build_blocks(blocks, |document| {
+            assert!(
+                unchanged_by_normalize(&document),
+                "{}",
+                describe(&document, document.root_node())
+            );
+        });
     }
 }
 
@@ -1801,8 +1971,8 @@ fn moving_whitespace_out_of_deep_attention_is_linear() {
     assert_normalize_only_linear(
         "whitespace at the edges of each level",
         1 << 9,
-        |size| {
-            build(concat([
+        |size, session| {
+            let events = concat([
                 vec![text("x")],
                 nested_edges(
                     size / 4,
@@ -1811,7 +1981,8 @@ fn moving_whitespace_out_of_deep_attention_is_linear() {
                     || vec![text(" ")],
                 ),
                 vec![text("y")],
-            ]))
+            ]);
+            build(events, session)
         },
         |document, size| {
             // Before the levels, the text that moved out stays apart between the soft breaks, the first joining "x"; after them, it all joins "y". The levels are unwrapped to one emphasis and one strong.
@@ -1822,8 +1993,8 @@ fn moving_whitespace_out_of_deep_attention_is_linear() {
     assert_normalize_only_linear(
         "whitespace alone inside",
         1 << 9,
-        |size| {
-            build(concat([
+        |size, session| {
+            let events = concat([
                 vec![text("x")],
                 nested_edges(
                     size / 4,
@@ -1832,7 +2003,8 @@ fn moving_whitespace_out_of_deep_attention_is_linear() {
                     || vec![text("\t")],
                 ),
                 vec![text("y")],
-            ]))
+            ]);
+            build(events, session)
         },
         |document, _| {
             let paragraph = document.root().first_child().unwrap();
@@ -1845,7 +2017,7 @@ fn moving_whitespace_out_of_deep_attention_is_linear() {
         assert_normalize_only_linear(
             label,
             1 << 9,
-            |size| build(concat((0..size).map(|_| unit()))),
+            |size, session| build(concat((0..size).map(|_| unit())), session),
             |document, size| {
                 let paragraph = document.root().first_child().unwrap();
                 assert_eq!(paragraph.children().count(), 2 * size);
@@ -1885,17 +2057,21 @@ fn line_endings_in_code_are_rejected() {
         );
     }
     // Flow code keeps its line endings.
-    let document = build_blocks(vec![event(
-        EventKind::CodeBlock {
-            value: Text::Literal("a\nb\n"),
-            info: None,
-            fence: None,
-            unclosed: false,
+    let document = build_blocks(
+        vec![event(
+            EventKind::CodeBlock {
+                value: Text::Literal("a\nb\n"),
+                info: None,
+                fence: None,
+                unclosed: false,
+            },
+            0..0,
+        )],
+        |document| {
+            assert!(unchanged_by_normalize(&document));
+            normalize_and_commit(document)
         },
-        0..0,
-    )]);
-    assert!(unchanged_by_normalize(&document));
-    let document = normalize_and_commit(document.session());
+    );
     assert_eq!(to_markdown(&document).unwrap(), "```\na\nb\n```\n");
 }
 
@@ -1903,10 +2079,13 @@ fn line_endings_in_code_are_rejected() {
 fn empty_code_is_removed() {
     // A run of backticks with nothing between them is not code, so empty code cannot be written: it is valid, not normalized, and normalizing removes it, as it does inline HTML without a value, and what was on either side meets.
     assert_eq!(
-        normalizes_to(build(vec![text("a"), code("", Some("rust")), text("b")])),
+        build(
+            vec![text("a"), code("", Some("rust")), text("b")],
+            normalizes_to
+        ),
         r#"paragraph("ab")"#
     );
-    assert_eq!(normalizes_to(build(vec![code("", None)])), "");
+    assert_eq!(build(vec![code("", None)], normalizes_to), "");
 }
 
 #[test]
@@ -1920,30 +2099,32 @@ fn code_reads_back_and_is_stable() {
     let mut trees = Vec::new();
     for value in values {
         for (prefix, literal) in [("x ", code(value, None)), ("x | y ", code(value, None))] {
-            trees.push(build_blocks(paragraph(vec![text(prefix), literal])));
+            trees.push(paragraph(vec![text(prefix), literal]));
         }
-        trees.push(build_blocks(heading(vec![code(value, None)])));
-        trees.push(build_blocks(heading(vec![text("x "), code(value, None)])));
-        trees.push(build_blocks(table(vec![text("x "), code(value, None)])));
+        trees.push(heading(vec![code(value, None)]));
+        trees.push(heading(vec![text("x "), code(value, None)]));
+        trees.push(table(vec![text("x "), code(value, None)]));
     }
-    for tree in trees {
-        // The tree as built, which normalizing leaves as it is, written before it is normalized.
-        let unnormalized = to_markdown(&rebuilt(tree.view())).unwrap();
-        let normal = normalize_and_commit(tree.session());
-        assert!(unchanged_by_normalize(&normal));
-        let markdown = to_markdown(&normal).unwrap();
-        assert_eq!(unnormalized, markdown);
-        let reparsed = Document::parse(markdown.as_str(), &ParseOptions::default()).unwrap();
-        assert_eq!(to_markdown(&reparsed).unwrap(), markdown);
-        let reparsed = normalize_and_commit(edit(reparsed));
-        let reparsed_block = reparsed.root().first_child().unwrap();
-        let normal_block = normal.root().first_child().unwrap();
-        assert_eq!(
-            describe(&reparsed, reparsed_block),
-            describe(&normal, normal_block),
-            "{markdown:?}"
-        );
-        assert_eq!(to_markdown(&reparsed).unwrap(), markdown);
+    for events in trees {
+        build_blocks(events, |tree| {
+            // The tree as built, which normalizing leaves as it is, written before it is normalized.
+            let unnormalized = to_markdown(&rebuilt(tree.view())).unwrap();
+            let normal = normalize_and_commit(tree);
+            assert!(unchanged_by_normalize(&normal));
+            let markdown = to_markdown(&normal).unwrap();
+            assert_eq!(unnormalized, markdown);
+            let reparsed = Document::parse(markdown.as_str(), &ParseOptions::default()).unwrap();
+            assert_eq!(to_markdown(&reparsed).unwrap(), markdown);
+            let reparsed = edit(reparsed, normalize_and_commit);
+            let reparsed_block = reparsed.root().first_child().unwrap();
+            let normal_block = normal.root().first_child().unwrap();
+            assert_eq!(
+                describe(&reparsed, reparsed_block),
+                describe(&normal, normal_block),
+                "{markdown:?}"
+            );
+            assert_eq!(to_markdown(&reparsed).unwrap(), markdown);
+        });
     }
 }
 
@@ -1977,7 +2158,7 @@ fn unchanged_by_normalize(tree: &impl Normalizes) -> bool {
 impl<S: AsRef<str> + Clone> Normalizes for Document<S> {
     type Text = S;
     fn normalized_copy(&self) -> Document<S> {
-        normalize_and_commit(edit(self.clone()))
+        edit(self.clone(), normalize_and_commit)
     }
     fn canonical(&self) -> Vec<String> {
         canonical(self)
@@ -1990,7 +2171,7 @@ impl<S: AsRef<str> + Clone> Normalizes for Document<S> {
 impl<S: AsRef<str>> Normalizes for Editor<S> {
     type Text = String;
     fn normalized_copy(&self) -> Document<String> {
-        normalize_and_commit(as_built(self.view()))
+        as_built(self.view(), normalize_and_commit)
     }
     fn canonical(&self) -> Vec<String> {
         support::fixture::canonical_of_view(self.view())
@@ -2030,14 +2211,15 @@ fn normalized_but_separators_and_spread(document: &impl Normalizes) -> (bool, bo
     )
 }
 
-/// Normalize `document`, serialize it, and assert that it reads back as the same tree and HTML and is written the same again. Returns the Markdown. A session is normalized in, so that normalizing meets its tree as its edits left it.
-fn reads_back<S: AsRef<str> + Clone>(document: impl IntoSession<S>) -> String {
-    let document = normalize_and_commit(document.session());
+/// Normalize the tree of `editor`'s session, serialize it, and assert that it reads back as the same tree and HTML and is written the same again. Returns the Markdown. The session is normalized in, so that normalizing meets its tree as its edits left it.
+fn reads_back<S: AsRef<str> + Clone>(editor: Editor<S>) -> String {
+    let document = normalize_and_commit(editor);
     assert!(unchanged_by_normalize(&document));
     let markdown = support::fixture::to_markdown(&document).unwrap();
-    let reparsed = normalize_and_commit(edit(
+    let reparsed = edit(
         Document::parse(markdown.as_str(), &ParseOptions::default()).unwrap(),
-    ));
+        normalize_and_commit,
+    );
     assert!(unchanged_by_normalize(&reparsed));
     assert_eq!(rendered(&reparsed), rendered(&document), "{markdown:?}");
     assert_eq!(canonical(&reparsed), canonical(&document), "{markdown:?}");
@@ -2072,10 +2254,11 @@ fn a_loose_list_records_how_it_reads_back_after_empty_paragraphs_are_removed() {
         for empty in empties() {
             let expected = "- b\n";
             // The only item of a loose list, left with one paragraph, cannot be written loose: no blank line can separate items or blocks, so normalizing makes the list tight (#128).
-            let document = build_list(&lone(vec![empty, p("b")]));
-            assert!(!unchanged_by_normalize(&document));
-            assert_eq!(reads_back(as_built(document.view())), expected);
-            let document = normalize_and_commit(document.session());
+            let document = build_list(&lone(vec![empty, p("b")]), |document| {
+                assert!(!unchanged_by_normalize(&document));
+                assert_eq!(as_built(document.view(), reads_back), expected);
+                normalize_and_commit(document)
+            });
             assert!(tight_of_first_list(&document));
         }
         for (blocks, expected) in [
@@ -2093,14 +2276,17 @@ fn a_loose_list_records_how_it_reads_back_after_empty_paragraphs_are_removed() {
             (vec![], "-\n"),
             (vec![Code], "- ```\n  x\n  ```\n"),
         ] {
-            assert_eq!(reads_back(build_list(&lone(blocks))), expected);
+            assert_eq!(build_list(&lone(blocks), reads_back), expected);
         }
         assert_eq!(
-            reads_back(build_list(&List(
-                Some(3),
-                false,
-                vec![(spread, vec![Paragraph(vec![]), p("b")])]
-            ))),
+            build_list(
+                &List(
+                    Some(3),
+                    false,
+                    vec![(spread, vec![Paragraph(vec![]), p("b")])]
+                ),
+                reads_back
+            ),
             "3. b\n"
         );
         // An item left with two blocks or more is written with a blank line between them where it records spread or they need one, as two paragraphs do, and the list stays loose; otherwise it reads back tight.
@@ -2137,14 +2323,15 @@ fn a_loose_list_records_how_it_reads_back_after_empty_paragraphs_are_removed() {
             ),
             (vec![p("a"), nested()], false, "- a\n\n  - c\n"),
         ] {
-            let document = build_list(&lone(blocks));
-            let loose = spread || needed;
-            let expected = match loose {
-                true => expected.to_owned(),
-                false => expected.replace("\n\n", "\n"),
-            };
-            assert_eq!(reads_back(as_built(document.view())), expected);
-            let document = normalize_and_commit(document.session());
+            let (document, loose) = build_list(&lone(blocks), |document| {
+                let loose = spread || needed;
+                let expected = match loose {
+                    true => expected.to_owned(),
+                    false => expected.replace("\n\n", "\n"),
+                };
+                assert_eq!(as_built(document.view(), reads_back), expected);
+                (normalize_and_commit(document), loose)
+            });
             assert_eq!(tight_of_first_list(&document), !loose);
         }
         // With other items, the blank lines between items keep the list loose, wherever the emptied item is.
@@ -2183,9 +2370,10 @@ fn a_loose_list_records_how_it_reads_back_after_empty_paragraphs_are_removed() {
                 "-\n\n-\n",
             ),
         ] {
-            let document = build_list(&List(None, false, items));
-            assert_eq!(reads_back(as_built(document.view())), expected);
-            let document = normalize_and_commit(document.session());
+            let document = build_list(&List(None, false, items), |document| {
+                assert_eq!(as_built(document.view(), reads_back), expected);
+                normalize_and_commit(document)
+            });
             assert!(!tight_of_first_list(&document));
         }
         let ordered = List(
@@ -2197,7 +2385,7 @@ fn a_loose_list_records_how_it_reads_back_after_empty_paragraphs_are_removed() {
                 (false, vec![p("c")]),
             ],
         );
-        assert_eq!(reads_back(build_list(&ordered)), "1. a\n\n2. b\n\n3. c\n");
+        assert_eq!(build_list(&ordered, reads_back), "1. a\n\n2. b\n\n3. c\n");
         // A nested list is made tight on its own, and a loose list around it stays loose while it has other items.
         let inner = || List(None, false, vec![(spread, vec![Paragraph(vec![]), p("b")])]);
         for (list, expected) in [
@@ -2215,15 +2403,14 @@ fn a_loose_list_records_how_it_reads_back_after_empty_paragraphs_are_removed() {
             ),
             (lone(vec![Paragraph(vec![]), inner()]), "- - b\n"),
         ] {
-            assert_eq!(reads_back(build_list(&list)), expected);
+            assert_eq!(build_list(&list, reads_back), expected);
         }
         // A tight list is left as it is.
         assert_eq!(
-            reads_back(build_list(&List(
-                None,
-                true,
-                vec![(spread, vec![Paragraph(vec![]), p("b")])]
-            ))),
+            build_list(
+                &List(None, true, vec![(spread, vec![Paragraph(vec![]), p("b")])]),
+                reads_back
+            ),
             "- b\n"
         );
     }
@@ -2234,56 +2421,59 @@ fn normalize_changes_a_loose_list_that_reads_back_tight() {
     use Block::{Code, List, Paragraph};
     let p = || Paragraph(vec![EventKind::Text(Text::from("a".to_owned()))]);
     let lone = |blocks: Vec<Block>| List(None, false, vec![(true, blocks)]);
-    assert!(!unchanged_by_normalize(&build_list(&lone(vec![p()]))));
-    assert!(!unchanged_by_normalize(&build_list(&lone(vec![]))));
-    assert!(!unchanged_by_normalize(&build_list(&lone(vec![Code]))));
-    assert!(normalized_but_separators(&build_list(&lone(vec![
-        p(),
-        Code
-    ]))));
-    assert!(unchanged_by_normalize(&build_list(&List(
-        None,
-        false,
-        vec![(false, vec![p()]), (false, vec![p()])]
-    ))));
-    assert!(unchanged_by_normalize(&build_list(&List(
-        None,
-        true,
-        vec![(false, vec![p()])]
-    ))));
+    assert!(!build_list(&lone(vec![p()]), |editor| {
+        unchanged_by_normalize(&editor)
+    }));
+    assert!(!build_list(&lone(vec![]), |editor| unchanged_by_normalize(
+        &editor
+    )));
+    assert!(!build_list(&lone(vec![Code]), |editor| {
+        unchanged_by_normalize(&editor)
+    }));
+    assert!(build_list(&lone(vec![p(), Code]), |editor| {
+        normalized_but_separators(&editor)
+    }));
+    assert!(build_list(
+        &List(None, false, vec![(false, vec![p()]), (false, vec![p()])]),
+        |editor| unchanged_by_normalize(&editor)
+    ));
+    assert!(build_list(
+        &List(None, true, vec![(false, vec![p()])]),
+        |editor| unchanged_by_normalize(&editor)
+    ));
     // A list holds only items, and separators sit between blocks, never between items.
-    let document = build_list(&List(None, false, vec![]));
-    let list = document.children(document.root_id()).next().unwrap();
-    let mut editor = document.session();
-    for kind in [
-        EventKind::Start(Tag::Paragraph),
-        EventKind::Separator {
-            value: Text::Literal("\n"),
-            conditional: false,
-        },
-    ] {
-        assert!(matches!(
-            editor.append_child(list, kind),
-            Err(StreamError::InvalidNesting)
-        ));
-    }
-    // Separators between the blocks of an item are not counted. The separator is appended in a
-    // session, in which normalizing meets it.
-    let document = build_list(&lone(vec![p()]));
-    let list = document.children(document.root_id()).next().unwrap();
-    let item = document.children(list).next().unwrap();
-    let mut editor = document.session();
-    editor
-        .append_child(
-            item,
+    build_list(&List(None, false, vec![]), |mut editor| {
+        let list = editor.children(editor.root_id()).next().unwrap();
+        for kind in [
+            EventKind::Start(Tag::Paragraph),
             EventKind::Separator {
                 value: Text::Literal("\n"),
                 conditional: false,
             },
-        )
-        .unwrap();
-    assert!(!normalize_unchanged(&mut editor));
-    let document = commit_unchanged(editor);
+        ] {
+            assert!(matches!(
+                editor.append_child(list, kind),
+                Err(StreamError::InvalidNesting)
+            ));
+        }
+    });
+    // Separators between the blocks of an item are not counted. The separator is appended in a
+    // session, in which normalizing meets it.
+    let document = build_list(&lone(vec![p()]), |mut editor| {
+        let list = editor.children(editor.root_id()).next().unwrap();
+        let item = editor.children(list).next().unwrap();
+        editor
+            .append_child(
+                item,
+                EventKind::Separator {
+                    value: Text::Literal("\n"),
+                    conditional: false,
+                },
+            )
+            .unwrap();
+        assert!(!normalize_unchanged(&mut editor));
+        commit_unchanged(editor)
+    });
     assert!(unchanged_by_normalize(&document));
     assert!(tight_of_first_list(&document));
 }
@@ -2300,7 +2490,7 @@ fn parsed_lone_loose_items_keep_their_output() {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         assert!(unchanged_by_normalize(&document));
         assert!(!tight_of_first_list(&document));
-        assert_eq!(reads_back(document), expected);
+        assert_eq!(edit(document, reads_back), expected);
     }
 }
 
@@ -2402,9 +2592,10 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
             "- > - p\n  >   - a\n",
         ),
     ] {
-        let document = build_list(&block);
-        assert!(!unchanged_by_normalize(&document), "{:?}", expected);
-        assert_eq!(reads_back(document), expected);
+        build_list(&block, |document| {
+            assert!(!unchanged_by_normalize(&document), "{:?}", expected);
+            assert_eq!(reads_back(document), expected);
+        });
     }
     // Shapes that can be written are left as they are: an empty item after another item, an item whose only block is a list, an item of a task marker and its separator, which keeps the separator as text, a loose list, where a blank line comes before the nested list, and an empty item after a paragraph outside an item.
     for (block, expected) in [
@@ -2438,9 +2629,10 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
         ),
         (Quote(vec![p("p"), tight(vec![vec![]])]), "> p\n>\n> -\n"),
     ] {
-        let document = build_list(&block);
-        assert!(normalized_but_separators(&document), "{:?}", expected);
-        assert_eq!(reads_back(document), expected);
+        build_list(&block, |document| {
+            assert!(normalized_but_separators(&document), "{:?}", expected);
+            assert_eq!(reads_back(document), expected);
+        });
     }
     // An empty task, its paragraph left empty once its breaks are removed, is written as its
     // checkbox alone, which reads as a task, so its item is not empty (#126, #199).
@@ -2461,7 +2653,7 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
             "- p\n  - [ ]\n  - a\n",
         ),
     ] {
-        assert_eq!(reads_back(build_list(&block)), expected);
+        assert_eq!(build_list(&block, reads_back), expected);
     }
     // Whitespace after the marker is text, which a task writes, as the whitespace that is the
     // marker's syntax is not part of it.
@@ -2470,19 +2662,21 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
         ("\t", "- p\n  - [ ] &#x9;\n"),
     ] {
         let block = after_p(tight(vec![vec![Task(vec![text(phrasing)])]]));
-        assert_eq!(reads_back(build_list(&block)), expected);
+        assert_eq!(build_list(&block, reads_back), expected);
     }
-    let mut editor = new_session();
-    let root = editor.view().root().id();
-    append_block(&mut editor, root, &p("p"));
-    append_block(&mut editor, root, &tight(vec![vec![]]));
-    let document = as_built(editor.view());
-    assert!(normalized_but_separators(&document));
-    assert_eq!(reads_back(document), "p\n\n-\n");
+    new_session(|mut editor| {
+        let root = editor.view().root().id();
+        append_block(&mut editor, root, &p("p"));
+        append_block(&mut editor, root, &tight(vec![vec![]]));
+        as_built(editor.view(), |document| {
+            assert!(normalized_but_separators(&document));
+            assert_eq!(reads_back(document), "p\n\n-\n");
+        })
+    });
     // An ordered list after a paragraph in a tight list cannot start at any number but 1 either, so once its leading empty items are removed, it starts at 1 (#152).
-    let document = normalize_and_commit(
-        build_list(&after_p(ordered(3, vec![vec![], vec![p("a")]]))).session(),
-    );
+    let document = build_list(&after_p(ordered(3, vec![vec![], vec![p("a")]])), |editor| {
+        normalize_and_commit(editor)
+    });
     assert!(unchanged_by_normalize(&document));
     let outer = document.root().first_child().unwrap();
     let item = outer.first_child().unwrap();
@@ -2590,12 +2784,13 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
             "- > - p\n  >   1. a\n",
         ),
     ] {
-        let document = build_list(&block);
-        assert!(!unchanged_by_normalize(&document), "{:?}", expected);
-        let once = normalize_and_commit(as_built(document.view()));
-        let twice = normalize_and_commit(edit(once.clone()));
-        assert_eq!(canonical(&twice), canonical(&once), "{:?}", expected);
-        assert_eq!(reads_back(document), expected);
+        build_list(&block, |document| {
+            assert!(!unchanged_by_normalize(&document), "{:?}", expected);
+            let once = as_built(document.view(), normalize_and_commit);
+            let twice = edit(once.clone(), normalize_and_commit);
+            assert_eq!(canonical(&twice), canonical(&once), "{:?}", expected);
+            assert_eq!(reads_back(document), expected);
+        });
     }
     // Shapes that can be written are left as they are: an ordered list that starts at 1, a bullet list, an ordered list after a block other than a paragraph or as an item's first block, and an ordered list after a paragraph in a loose list or outside an item, where a blank line comes between them.
     for (block, expected) in [
@@ -2645,18 +2840,21 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
             "> p\n>\n> 3. a\n",
         ),
     ] {
-        let document = build_list(&block);
-        assert!(normalized_but_separators(&document), "{:?}", expected);
-        assert_eq!(reads_back(document), expected);
+        build_list(&block, |document| {
+            assert!(normalized_but_separators(&document), "{:?}", expected);
+            assert_eq!(reads_back(document), expected);
+        });
     }
     // Outside a list, a blank line is written between a paragraph and an ordered list.
-    let mut editor = new_session();
-    let root = editor.view().root().id();
-    append_block(&mut editor, root, &p("p"));
-    append_block(&mut editor, root, &ordered(3, vec![vec![p("a")]]));
-    let document = as_built(editor.view());
-    assert!(normalized_but_separators(&document));
-    assert_eq!(reads_back(document), "p\n\n3. a\n");
+    new_session(|mut editor| {
+        let root = editor.view().root().id();
+        append_block(&mut editor, root, &p("p"));
+        append_block(&mut editor, root, &ordered(3, vec![vec![p("a")]]));
+        as_built(editor.view(), |document| {
+            assert!(normalized_but_separators(&document));
+            assert_eq!(reads_back(document), "p\n\n3. a\n");
+        })
+    });
     // Parsed ordered lists after a paragraph in a tight item start at 1, also when written `01.` or `1)`, and are left as they are; other numbers are read as text.
     for source in [
         "- p\n  1. a\n",
@@ -2672,7 +2870,7 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
     let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
     assert!(unchanged_by_normalize(&document));
     let before = canonical(&document);
-    let document = normalize_and_commit(edit(document));
+    let document = edit(document, normalize_and_commit);
     assert_eq!(canonical(&document), before);
     assert_eq!(to_markdown(&document).unwrap(), source);
 }
@@ -2714,7 +2912,7 @@ fn a_footnote_definition_in_a_list_item_keeps_the_blank_line_before_a_paragraph(
         for source in [source, expected] {
             let document = Document::parse(source, &ParseOptions::default()).unwrap();
             assert!(!tight_of_first_list(&document), "{:?}", source);
-            assert_eq!(reads_back(document), expected, "{:?}", source);
+            assert_eq!(edit(document, reads_back), expected, "{:?}", source);
         }
     }
 }
@@ -2744,7 +2942,7 @@ fn a_footnote_definition_in_a_list_item_is_written_unchanged_otherwise() {
         if source.starts_with('-') {
             assert_eq!(tight_of_first_list(&document), tight, "{:?}", source);
         }
-        assert_eq!(reads_back(document), source);
+        assert_eq!(edit(document, reads_back), source);
     }
 }
 
@@ -2774,13 +2972,13 @@ fn a_built_footnote_definition_in_a_list_item_keeps_a_paragraph_after_it() {
                 "- [^1]: - a\n\n  b\n\n- c\n",
             ),
         ] {
-            assert_eq!(reads_back(build_list(&list(blocks))), expected);
+            assert_eq!(build_list(&list(blocks), reads_back), expected);
         }
         // Where the definition ends in a block quote that ends in one, a line of `>` alone ends
         // it instead, unless the item asks for a blank line (#474).
         let blocks = vec![Footnote(vec![Quote(vec![p("a")])]), p("b")];
         assert_eq!(
-            reads_back(build_list(&list(blocks))),
+            build_list(&list(blocks), reads_back),
             if spread {
                 "- [^1]: > a\n\n  b\n\n- c\n"
             } else {
@@ -2797,7 +2995,7 @@ fn a_built_footnote_definition_in_a_list_item_keeps_a_paragraph_after_it() {
         (vec![Footnote(vec![]), p("b")], "- [^1]:\n  b\n\n- c\n"),
     ] {
         let list = List(None, false, vec![(false, blocks), (false, vec![p("c")])]);
-        assert_eq!(reads_back(build_list(&list)), expected);
+        assert_eq!(build_list(&list, reads_back), expected);
     }
 }
 
@@ -2838,7 +3036,7 @@ fn a_footnote_definition_in_the_only_item_of_a_loose_list_keeps_the_item_spread(
             ),
         ] {
             assert_eq!(
-                reads_back(build_list(&List(None, false, vec![(spread, blocks)]))),
+                build_list(&List(None, false, vec![(spread, blocks)]), reads_back),
                 expected
             );
         }
@@ -2851,21 +3049,21 @@ fn a_footnote_definition_in_the_only_item_of_a_loose_list_keeps_the_item_spread(
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         assert!(!tight_of_first_list(&document), "{:?}", source);
-        assert_eq!(reads_back(document), source);
+        assert_eq!(edit(document, reads_back), source);
     }
     // A table whose header row lazily continues the item is written after a blank line, so it does not join the paragraph before it.
     let source = "- [^x]: q\n\n  a\n| - |\n  | - |\n";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
     assert_eq!(
-        reads_back(document),
+        edit(document, reads_back),
         "- [^x]: q\n\n  a\n\n  | \\- |\n  | --- |\n"
     );
 }
 
 /// Clear the recorded spread of each item of the first list, as a hand-built tree may leave it.
-/// The kinds are set in the session, which is given before its commit, as its commit would
-/// normalize it.
-fn unset_spread(mut editor: Editor<String>) -> Editor<String> {
+/// The kinds are set in the session, whose tree `session` is given as events build it
+/// (`as_built`), before a commit, as a commit would normalize it.
+fn unset_spread<R>(mut editor: Editor<String>, session: impl FnOnce(Editor<String>) -> R) -> R {
     let list = editor.children(editor.root_id()).next().unwrap();
     let items: Vec<NodeId> = editor.children(list).collect();
     for item in items {
@@ -2883,7 +3081,7 @@ fn unset_spread(mut editor: Editor<String>) -> Editor<String> {
                 .unwrap();
         }
     }
-    as_built(editor.view())
+    as_built(editor.view(), session)
 }
 
 #[test]
@@ -3018,11 +3216,14 @@ fn a_list_that_cannot_interrupt_a_paragraph_in_a_loose_item_is_written_after_a_b
                 },
             ),
         ] {
-            let mut document = build_list(&block);
-            if spread.is_none() && matches!(block, Block::List(..)) {
-                document = unset_spread(document);
-            }
-            assert_eq!(reads_back(document), expected, "{:?}", spread);
+            let written = build_list(&block, |document| {
+                if spread.is_none() && matches!(block, Block::List(..)) {
+                    unset_spread(document, reads_back)
+                } else {
+                    reads_back(document)
+                }
+            });
+            assert_eq!(written, expected, "{:?}", spread);
         }
         // So does the only item of a loose list, also with a block after the list, which any loose list has a blank line before.
         for (blocks, expected) in [
@@ -3036,11 +3237,15 @@ fn a_list_that_cannot_interrupt_a_paragraph_in_a_loose_item_is_written_after_a_b
                 "- p\n\n  3. a\n\n  b\n",
             ),
         ] {
-            let mut document = build_list(&List(None, false, vec![(spread == Some(true), blocks)]));
-            if spread.is_none() {
-                document = unset_spread(document);
-            }
-            assert_eq!(reads_back(document), expected, "{:?}", spread);
+            let list = List(None, false, vec![(spread == Some(true), blocks)]);
+            let written = build_list(&list, |document| {
+                if spread.is_none() {
+                    unset_spread(document, reads_back)
+                } else {
+                    reads_back(document)
+                }
+            });
+            assert_eq!(written, expected, "{:?}", spread);
         }
     }
     // Parsed, an item with a blank line before such a list records spread, and is written as it was. One where the list can interrupt the paragraph stays as it was too.
@@ -3059,7 +3264,7 @@ fn a_list_that_cannot_interrupt_a_paragraph_in_a_loose_item_is_written_after_a_b
         if !source.starts_with('>') {
             assert!(!tight_of_first_list(&document), "{:?}", source);
         }
-        assert_eq!(reads_back(document), expected, "{:?}", source);
+        assert_eq!(edit(document, reads_back), expected, "{:?}", source);
     }
 }
 
@@ -3083,7 +3288,7 @@ fn a_tight_list_after_a_paragraph_in_a_tight_item_stays_tight() {
             true,
             vec![(false, vec![p("p"), nested]), (false, vec![p("q")])],
         );
-        let document = reads_back(build_list(&list));
+        let document = build_list(&list, reads_back);
         assert_eq!(document, expected);
         assert!(tight_of_first_list(
             &Document::parse(document.as_str(), &ParseOptions::default()).unwrap()
@@ -3113,9 +3318,10 @@ fn a_spread_item_fences_code_after_a_nested_list() {
             tight_definitions,
             ..base_markdown::MarkdownOptions::default()
         };
-        let document = normalize_and_commit(edit(
+        let document = edit(
             Document::parse(source, &ParseOptions::default()).unwrap(),
-        ));
+            normalize_and_commit,
+        );
         let markdown = support::fixture::to_markdown_with_options(&document, &options).unwrap();
         assert_eq!(markdown, expected, "{:?}", source);
         let reparsed = Document::parse(markdown.as_str(), &ParseOptions::default()).unwrap();
@@ -3163,7 +3369,11 @@ fn a_spread_item_keeps_tight_definitions() {
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         assert_eq!(
-            reads_back_with(document, &ParseOptions::default(), &options),
+            edit(document, |editor| reads_back_with(
+                editor,
+                &ParseOptions::default(),
+                &options
+            )),
             expected,
             "{:?}",
             source
@@ -3187,7 +3397,11 @@ fn tight_definitions_joins_other_blocks_as_without_it() {
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         assert_eq!(
-            reads_back_with(document, &ParseOptions::default(), &tight),
+            edit(document, |editor| reads_back_with(
+                editor,
+                &ParseOptions::default(),
+                &tight
+            )),
             source
         );
     }
@@ -3210,7 +3424,11 @@ fn tight_definitions_joins_other_blocks_as_without_it() {
     ] {
         let list = List(None, false, vec![(false, blocks), (false, vec![p("q")])]);
         assert_eq!(
-            reads_back_with(build_list(&list), &ParseOptions::default(), &tight),
+            build_list(&list, |editor| reads_back_with(
+                editor,
+                &ParseOptions::default(),
+                &tight
+            )),
             expected
         );
     }
@@ -3226,14 +3444,17 @@ fn tight_definitions_joins_other_blocks_as_without_it() {
 
 /// As `reads_back`, but serialized with `options` and read back with `parse`.
 fn reads_back_with<S: AsRef<str> + Clone>(
-    document: impl IntoSession<S>,
+    editor: Editor<S>,
     parse: &ParseOptions,
     options: &base_markdown::MarkdownOptions,
 ) -> String {
-    let document = normalize_and_commit(document.session());
+    let document = normalize_and_commit(editor);
     assert!(unchanged_by_normalize(&document));
     let markdown = support::fixture::to_markdown_with_options(&document, options).unwrap();
-    let reparsed = normalize_and_commit(edit(Document::parse(markdown.as_str(), parse).unwrap()));
+    let reparsed = edit(
+        Document::parse(markdown.as_str(), parse).unwrap(),
+        normalize_and_commit,
+    );
     assert!(unchanged_by_normalize(&reparsed));
     assert_eq!(rendered(&reparsed), rendered(&document), "{markdown:?}");
     assert_eq!(canonical(&reparsed), canonical(&document), "{markdown:?}");
@@ -3292,7 +3513,11 @@ fn code_that_starts_a_footnote_definition_is_fenced_on_its_line() {
         ] {
             let document = Document::parse(source, &parse).unwrap();
             assert_eq!(
-                reads_back_with(document, &parse, &base_markdown::MarkdownOptions::default()),
+                edit(document, |editor| reads_back_with(
+                    editor,
+                    &parse,
+                    &base_markdown::MarkdownOptions::default()
+                )),
                 expected,
                 "{source:?}"
             );
@@ -3306,7 +3531,10 @@ fn two_code_blocks_that_start_a_footnote_definition_are_kept_apart() {
     let parse = ParseOptions::default();
     let source = "[^1]:\n        x\n\n    ```\n    y\n    ```\n";
     let expected = "[^1]: ```\n    x\n    ```\n\n    ```\n    y\n    ```\n";
-    let document = normalize_and_commit(edit(Document::parse(source, &parse).unwrap()));
+    let document = edit(
+        Document::parse(source, &parse).unwrap(),
+        normalize_and_commit,
+    );
     let markdown = support::fixture::to_markdown_with_options(
         &document,
         &base_markdown::MarkdownOptions::default(),
@@ -3339,7 +3567,11 @@ fn code_after_a_footnote_definition_reads_back() {
     ] {
         let document = Document::parse(source, &parse).unwrap();
         assert_eq!(
-            reads_back_with(document, &parse, &base_markdown::MarkdownOptions::default()),
+            edit(document, |editor| reads_back_with(
+                editor,
+                &parse,
+                &base_markdown::MarkdownOptions::default()
+            )),
             expected,
             "{source:?}"
         );
@@ -3376,11 +3608,11 @@ fn built_code_in_or_after_a_footnote_definition_reads_back() {
         ),
     ] {
         assert_eq!(
-            reads_back_with(
-                build_list(&block),
+            build_list(&block, |editor| reads_back_with(
+                editor,
                 &parse,
                 &base_markdown::MarkdownOptions::default()
-            ),
+            )),
             expected
         );
     }
@@ -3398,11 +3630,11 @@ fn built_code_in_or_after_a_footnote_definition_reads_back() {
         (Quote(vec![p("a"), Code]), "> a\n>\n> ```\n> x\n> ```\n"),
     ] {
         assert_eq!(
-            reads_back_with(
-                build_list(&block),
+            build_list(&block, |editor| reads_back_with(
+                editor,
                 &parse,
                 &base_markdown::MarkdownOptions::default()
-            ),
+            )),
             expected
         );
     }
@@ -3474,36 +3706,37 @@ fn paragraphs_in_a_row_in_a_tight_item_make_the_list_loose() {
             "- x\n  - a\n\n    b\n- y\n",
         ),
     ] {
-        let mut editor = build_list(&block);
-        let kept: Vec<_> = editor
-            .descendants(editor.root_id())
-            .filter(|&id| {
-                matches!(
-                    editor.node(id).unwrap().kind(),
-                    EventKind::Start(Tag::Paragraph)
-                ) && editor
-                    .children(id)
-                    .any(|id| !matches!(editor.node(id).unwrap().kind(), EventKind::SoftBreak(_)))
-            })
-            .map(|id| (id, editor.children(id).collect::<Vec<_>>()))
-            .collect();
-        // The IDs are the session's, so the paragraphs are read in it once normalized, before
-        // the commit.
-        editor.normalize();
-        let paragraphs: Vec<_> = editor
-            .descendants(editor.root_id())
-            .filter(|&id| {
-                matches!(
-                    editor.node(id).unwrap().kind(),
-                    EventKind::Start(Tag::Paragraph)
-                )
-            })
-            .map(|id| (id, editor.children(id).collect::<Vec<_>>()))
-            .collect();
-        assert_eq!(paragraphs, kept, "{:?}", expected);
-        let document = commit_unchanged(editor);
+        let document = build_list(&block, |mut editor| {
+            let kept: Vec<_> = editor
+                .descendants(editor.root_id())
+                .filter(|&id| {
+                    matches!(
+                        editor.node(id).unwrap().kind(),
+                        EventKind::Start(Tag::Paragraph)
+                    ) && editor.children(id).any(|id| {
+                        !matches!(editor.node(id).unwrap().kind(), EventKind::SoftBreak(_))
+                    })
+                })
+                .map(|id| (id, editor.children(id).collect::<Vec<_>>()))
+                .collect();
+            // The IDs are the session's, so the paragraphs are read in it once normalized, before
+            // the commit.
+            editor.normalize();
+            let paragraphs: Vec<_> = editor
+                .descendants(editor.root_id())
+                .filter(|&id| {
+                    matches!(
+                        editor.node(id).unwrap().kind(),
+                        EventKind::Start(Tag::Paragraph)
+                    )
+                })
+                .map(|id| (id, editor.children(id).collect::<Vec<_>>()))
+                .collect();
+            assert_eq!(paragraphs, kept, "{:?}", expected);
+            commit_unchanged(editor)
+        });
         assert!(unchanged_by_normalize(&document), "{:?}", expected);
-        assert_eq!(reads_back(document), expected);
+        assert_eq!(edit(document, reads_back), expected);
     }
     // In a loose list, a block quote and the document, paragraphs in a row need nothing changed but the spread that a loose list's item reads back with.
     for (block, expected) in [
@@ -3517,22 +3750,25 @@ fn paragraphs_in_a_row_in_a_tight_item_make_the_list_loose() {
         ),
         (Quote(vec![p("a"), p("b")]), "> a\n>\n> b\n"),
     ] {
-        let document = build_list(&block);
-        let (but_spread, spread) = normalized_but_separators_and_spread(&document);
-        assert!(
-            but_spread && (spread || matches!(block, Quote(_))),
-            "{:?}",
-            expected
-        );
-        assert_eq!(reads_back(document), expected);
+        build_list(&block, |document| {
+            let (but_spread, spread) = normalized_but_separators_and_spread(&document);
+            assert!(
+                but_spread && (spread || matches!(block, Quote(_))),
+                "{:?}",
+                expected
+            );
+            assert_eq!(reads_back(document), expected);
+        });
     }
-    let mut editor = new_session();
-    let root = editor.view().root().id();
-    append_block(&mut editor, root, &p("a"));
-    append_block(&mut editor, root, &p("b"));
-    let document = as_built(editor.view());
-    assert!(normalized_but_separators(&document));
-    assert_eq!(reads_back(document), "a\n\nb\n");
+    new_session(|mut editor| {
+        let root = editor.view().root().id();
+        append_block(&mut editor, root, &p("a"));
+        append_block(&mut editor, root, &p("b"));
+        as_built(editor.view(), |document| {
+            assert!(normalized_but_separators(&document));
+            assert_eq!(reads_back(document), "a\n\nb\n");
+        })
+    });
 }
 
 /// An ordered list after a paragraph or definition in an item of a tight list is made to start at
@@ -3574,19 +3810,20 @@ fn an_ordered_list_keeps_its_number_where_the_list_around_it_ends_loose() {
     ] {
         // The kinds are set in a session, in which normalizing meets them.
         let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-        let mut editor = edit(document);
-        let ids = editor.descendants(editor.root_id()).collect::<Vec<_>>();
-        for id in ids {
-            if let EventKind::Start(Tag::List { start, .. }) =
-                *editor.view().node(id).unwrap().kind()
-            {
-                let list = Tag::List { start, tight: true };
-                editor.set_kind(id, EventKind::Start(list)).unwrap();
+        let document = edit(document, |mut editor| {
+            let ids = editor.descendants(editor.root_id()).collect::<Vec<_>>();
+            for id in ids {
+                if let EventKind::Start(Tag::List { start, .. }) =
+                    *editor.view().node(id).unwrap().kind()
+                {
+                    let list = Tag::List { start, tight: true };
+                    editor.set_kind(id, EventKind::Start(list)).unwrap();
+                }
             }
-        }
-        let document = normalize_and_commit(editor);
+            normalize_and_commit(editor)
+        });
         assert!(unchanged_by_normalize(&document), "{:?}", source);
-        assert_eq!(reads_back(document), expected, "{source:?}");
+        assert_eq!(edit(document, reads_back), expected, "{source:?}");
     }
 }
 
@@ -3631,13 +3868,14 @@ fn a_paragraph_after_a_quote_that_ends_in_a_list_keeps_a_tight_list_tight() {
             "- > - a\n  >\n  p\n- q\n",
         ),
     ] {
-        let document = build_list(&block);
-        assert!(unchanged_by_normalize(&document), "{:?}", expected);
-        let written = reads_back(document);
+        let written = build_list(&block, |document| {
+            assert!(unchanged_by_normalize(&document), "{:?}", expected);
+            reads_back(document)
+        });
         assert_eq!(written, expected);
         let read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
         assert!(unchanged_by_normalize(&read), "{:?}", expected);
-        assert_eq!(reads_back(read), expected);
+        assert_eq!(edit(read, reads_back), expected);
     }
 }
 
@@ -3708,19 +3946,19 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
             "> - > a\n>\n>   > b\n",
         ),
     ] {
-        let document = build_list(&block);
-        assert!(!unchanged_by_normalize(&document), "{:?}", expected);
-        let once = normalize_and_commit(as_built(document.view()));
-        let twice = normalize_and_commit(edit(once.clone()));
-        assert_eq!(canonical(&twice), canonical(&once), "{:?}", expected);
-        assert_eq!(reads_back(document), expected);
+        build_list(&block, |document| {
+            assert!(!unchanged_by_normalize(&document), "{:?}", expected);
+            let once = as_built(document.view(), normalize_and_commit);
+            let twice = edit(once.clone(), normalize_and_commit);
+            assert_eq!(canonical(&twice), canonical(&once), "{:?}", expected);
+            assert_eq!(reads_back(document), expected);
+        });
     }
     // The list and every paragraph of its items are made loose.
-    let document = build_list(&tight(vec![
-        vec![quote("a"), Separator, quote("b")],
-        vec![p("q")],
-    ]));
-    let document = normalize_and_commit(document.session());
+    let document = build_list(
+        &tight(vec![vec![quote("a"), Separator, quote("b")], vec![p("q")]]),
+        normalize_and_commit,
+    );
     let list = document.root().first_child().unwrap();
     assert!(matches!(
         list.kind(),
@@ -3778,15 +4016,16 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
             "- p\n  > a\n  >\n  q\n",
         ),
     ] {
-        let document = build_list(&block);
-        assert!(normalized_but_separators(&document), "{:?}", expected);
-        assert_eq!(reads_back(document), expected);
+        build_list(&block, |document| {
+            assert!(normalized_but_separators(&document), "{:?}", expected);
+            assert_eq!(reads_back(document), expected);
+        });
     }
     for source in ["* *\n  p\n", "- 1.\n  p\n", "- - a\n  -\n  p\n"] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert!(tight_of_first_list(&document), "{:?}", source);
-        reads_back(document);
+        edit(document, reads_back);
     }
     // In a loose list, these have a blank line between them too, whatever their item records, so it reads back spread, as normalizing records.
     for (block, expected) in [
@@ -3833,14 +4072,15 @@ fn blocks_that_need_a_blank_line_in_a_tight_item_make_the_list_loose() {
             "- -\n\n  p\n\n- q\n",
         ),
     ] {
-        let document = build_list(&block);
-        assert_eq!(
-            normalized_but_separators_and_spread(&document),
-            (true, true),
-            "{:?}",
-            expected
-        );
-        assert_eq!(reads_back(document), expected);
+        build_list(&block, |document| {
+            assert_eq!(
+                normalized_but_separators_and_spread(&document),
+                (true, true),
+                "{:?}",
+                expected
+            );
+            assert_eq!(reads_back(document), expected);
+        });
     }
 }
 
@@ -3864,7 +4104,7 @@ fn a_paragraph_after_a_block_quote_in_an_item_is_written_after_a_line_of_quote_m
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         assert!(unchanged_by_normalize(&document), "{:?}", source);
-        assert_eq!(reads_back(document), source);
+        assert_eq!(edit(document, reads_back), source);
     }
     // A spread item and the only item of a loose list are written with a blank line instead.
     for source in [
@@ -3874,12 +4114,12 @@ fn a_paragraph_after_a_block_quote_in_an_item_is_written_after_a_line_of_quote_m
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         assert!(unchanged_by_normalize(&document), "{:?}", source);
-        assert_eq!(reads_back(document), source);
+        assert_eq!(edit(document, reads_back), source);
     }
     // A heading of one line is written ATX, which is not continued, so nothing is written between them.
     let source = "- > a\n  >\n  b\n  -\n";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
-    assert_eq!(reads_back(document), "- > a\n  ## b\n");
+    assert_eq!(edit(document, reads_back), "- > a\n  ## b\n");
     // The line is indented as the item's other lines are.
     for (indent, expected) in [
         (base_markdown::IndentOptions::Tab, "-   > a\n    >\n    p\n"),
@@ -3891,7 +4131,11 @@ fn a_paragraph_after_a_block_quote_in_an_item_is_written_after_a_line_of_quote_m
         };
         let document = Document::parse("- > a\n  >\n  p\n", &ParseOptions::default()).unwrap();
         assert_eq!(
-            reads_back_with(document, &ParseOptions::default(), &options),
+            edit(document, |editor| reads_back_with(
+                editor,
+                &ParseOptions::default(),
+                &options
+            )),
             expected
         );
     }
@@ -3902,7 +4146,11 @@ fn a_paragraph_after_a_block_quote_in_an_item_is_written_after_a_line_of_quote_m
     };
     let document = Document::parse("- > a\n\n  p\n", &ParseOptions::default()).unwrap();
     assert_eq!(
-        reads_back_with(document, &ParseOptions::default(), &options),
+        edit(document, |editor| reads_back_with(
+            editor,
+            &ParseOptions::default(),
+            &options
+        )),
         "- > a\n\n  p\n"
     );
 }
@@ -3933,17 +4181,17 @@ fn a_block_after_a_list_that_ends_in_a_block_quote_keeps_a_tight_list_tight() {
         "- [^1]: > a\n      >\n  b\n\n- q\n",
     ] {
         let parsed = Document::parse(source, &ParseOptions::default()).unwrap();
-        let document = normalize_and_commit(edit(parsed.clone()));
+        let document = edit(parsed.clone(), normalize_and_commit);
         assert_eq!(rendered(&document), rendered(&parsed), "{:?}", source);
         assert!(unchanged_by_normalize(&parsed), "{:?}", source);
-        assert_eq!(reads_back(parsed), source);
+        assert_eq!(edit(parsed, reads_back), source);
     }
     // In a loose list, a blank line comes after the nested list, as after any there, so the item
     // reads back spread, which normalizing records.
     let source = "- - > a\n    >\n  b\n\n- q\n";
     let parsed = Document::parse(source, &ParseOptions::default()).unwrap();
     assert!(!unchanged_by_normalize(&parsed));
-    assert_eq!(reads_back(parsed), "- - > a\n\n  b\n\n- q\n");
+    assert_eq!(edit(parsed, reads_back), "- - > a\n\n  b\n\n- q\n");
     // A heading of one line is written ATX, which is not continued, so nothing is written between
     // them, as is one with a line ending in text, written `&#xA;` (#609), and one with a soft break
     // setext after the line of `>`.
@@ -3955,11 +4203,12 @@ fn a_block_after_a_list_that_ends_in_a_block_quote_keeps_a_tight_list_tight() {
             "- - > a\n    >\n  x\n  y\n  =\n- q\n",
         ),
     ] {
-        let document = normalize_and_commit(edit(
+        let document = edit(
             Document::parse(source, &ParseOptions::default()).unwrap(),
-        ));
+            normalize_and_commit,
+        );
         assert!(tight_of_first_list(&document), "{:?}", source);
-        assert_eq!(reads_back(document), expected);
+        assert_eq!(edit(document, reads_back), expected);
     }
     // The same for a tree an edit gives.
     let p = |value: &str| Paragraph(vec![EventKind::Text(Text::from(value.to_owned()))]);
@@ -3980,9 +4229,10 @@ fn a_block_after_a_list_that_ends_in_a_block_quote_keeps_a_tight_list_tight() {
             "- a\n  - > x\n    >",
         ),
     ] {
-        let document = build_list(&tight_before_q(vec![left, Separator, p("b")]));
-        assert!(normalized_but_separators(&document), "{}", before);
-        assert_eq!(reads_back(document), format!("- {before}\n  b\n- q\n"));
+        build_list(&tight_before_q(vec![left, Separator, p("b")]), |document| {
+            assert!(normalized_but_separators(&document), "{}", before);
+            assert_eq!(reads_back(document), format!("- {before}\n  b\n- q\n"));
+        });
     }
 }
 
@@ -4030,12 +4280,12 @@ fn a_link_reference_definition_ending_a_block_in_a_tight_item_is_continued_like_
             "- > [d]: u\n  >\n  \"t\"\n",
         ),
     ] {
-        assert_eq!(reads_back(build_list(&block)), expected);
+        assert_eq!(build_list(&block, reads_back), expected);
     }
     for source in ["- > [d]: u\n  >\n  p\n", "- - [d]: u\n\n  p\n"] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         assert!(unchanged_by_normalize(&document), "{:?}", source);
-        assert_eq!(reads_back(document), source);
+        assert_eq!(edit(document, reads_back), source);
     }
 }
 
@@ -4120,15 +4370,19 @@ fn tables_definitions_and_setext_headings_that_need_a_blank_line_in_a_tight_item
                 tight_before_q(vec![Leaf(EventKind::Rule), left, Separator, right])
             };
             assert!(
-                !unchanged_by_normalize(&build_list(&block())),
+                !build_list(&block(), |editor| unchanged_by_normalize(&editor)),
                 "{} {}",
                 before,
                 after
             );
-            let document = normalize_and_commit(build_list(&block()).session());
+            let document = build_list(&block(), normalize_and_commit);
             assert!(!tight_of_first_list(&document));
             assert_eq!(
-                reads_back_with(document, &gfm, &base_markdown::MarkdownOptions::default()),
+                edit(document, |editor| reads_back_with(
+                    editor,
+                    &gfm,
+                    &base_markdown::MarkdownOptions::default()
+                )),
                 format!("- ***\n\n  {}\n\n  {}\n\n- q\n", before, after)
             );
         }
@@ -4165,35 +4419,40 @@ fn tables_definitions_and_setext_headings_that_need_a_blank_line_in_a_tight_item
             "- [d]: u\n  x\n  y\n  =\n- q\n",
         ),
     ] {
-        let document = build_list(&tight_before_q(blocks));
-        assert!(normalized_but_separators(&document), "{:?}", expected);
-        assert!(tight_of_first_list(&document));
-        assert_eq!(
-            reads_back_with(document, &gfm, &base_markdown::MarkdownOptions::default()),
-            expected
-        );
+        build_list(&tight_before_q(blocks), |document| {
+            assert!(normalized_but_separators(&document), "{:?}", expected);
+            assert!(tight_of_first_list(&document));
+            assert_eq!(
+                reads_back_with(document, &gfm, &base_markdown::MarkdownOptions::default()),
+                expected
+            );
+        });
     }
     // After a block quote that ends in a list or footnote definition, they are written after a
     // line of `>` too (#421).
     for (left, (_, before)) in quotes_ending_in_paragraphs().into_iter().enumerate() {
         for (right, (_, after)) in afters().into_iter().enumerate() {
-            let document = build_list(&tight_before_q(vec![
-                quotes_ending_in_paragraphs().swap_remove(left).0,
-                Separator,
-                afters().swap_remove(right).0,
-            ]));
-            assert!(unchanged_by_normalize(&document), "{} {}", before, after);
-            assert!(tight_of_first_list(&document));
-            assert_eq!(
-                reads_back_with(document, &gfm, &base_markdown::MarkdownOptions::default()),
-                format!("- {}\n  >\n  {}\n- q\n", before, after)
+            build_list(
+                &tight_before_q(vec![
+                    quotes_ending_in_paragraphs().swap_remove(left).0,
+                    Separator,
+                    afters().swap_remove(right).0,
+                ]),
+                |document| {
+                    assert!(unchanged_by_normalize(&document), "{} {}", before, after);
+                    assert!(tight_of_first_list(&document));
+                    assert_eq!(
+                        reads_back_with(document, &gfm, &base_markdown::MarkdownOptions::default()),
+                        format!("- {}\n  >\n  {}\n- q\n", before, after)
+                    );
+                },
             );
         }
     }
     let source = "- a\n  - # h\n  b\n- c\n";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
     assert!(unchanged_by_normalize(&document));
-    assert_eq!(reads_back(document), source);
+    assert_eq!(edit(document, reads_back), source);
 }
 
 /// An HTML block of kind 7 cannot interrupt a paragraph, so after a nested list or footnote
@@ -4216,11 +4475,15 @@ fn complete_html_that_would_continue_a_paragraph_lazily_makes_a_tight_list_loose
             let left = blocks_before().swap_remove(left).0;
             tight_before_q(vec![Leaf(EventKind::Rule), left, Separator, html()])
         };
-        assert!(!unchanged_by_normalize(&build_list(&block())), "{}", before);
-        let document = normalize_and_commit(build_list(&block()).session());
+        assert!(
+            !build_list(&block(), |editor| unchanged_by_normalize(&editor)),
+            "{}",
+            before
+        );
+        let document = build_list(&block(), normalize_and_commit);
         assert!(!tight_of_first_list(&document), "{}", before);
         assert_eq!(
-            reads_back(document),
+            edit(document, reads_back),
             format!("- ***\n\n  {}\n\n  <x>\n\n- q\n", before)
         );
     }
@@ -4235,9 +4498,10 @@ fn complete_html_that_would_continue_a_paragraph_lazily_makes_a_tight_list_loose
             "- - # h\n  <x>\n- q\n",
         ),
     ] {
-        let document = build_list(&tight_before_q(blocks));
-        assert!(unchanged_by_normalize(&document), "{:?}", expected);
-        assert_eq!(reads_back(document), expected);
+        build_list(&tight_before_q(blocks), |document| {
+            assert!(unchanged_by_normalize(&document), "{:?}", expected);
+            assert_eq!(reads_back(document), expected);
+        });
     }
 }
 
@@ -4265,47 +4529,60 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
                 Heading(vec![x()]),
             ])
         };
-        let document = build_list(&block());
-        assert!(normalized_but_separators(&document), "{}", before);
-        assert_eq!(
-            reads_back_with(
-                document,
-                &ParseOptions::gfm(),
-                &base_markdown::MarkdownOptions::default()
-            ),
-            format!("- {}\n  # x&#xA;y\n- q\n", before)
-        );
+        build_list(&block(), |document| {
+            assert!(normalized_but_separators(&document), "{}", before);
+            assert_eq!(
+                reads_back_with(
+                    document,
+                    &ParseOptions::gfm(),
+                    &base_markdown::MarkdownOptions::default()
+                ),
+                format!("- {}\n  # x&#xA;y\n- q\n", before)
+            );
+        });
     }
-    let document = build_list(&tight_before_q(vec![
-        Quote(vec![Paragraph(vec![EventKind::Text(Text::from(
-            "a".to_owned(),
-        ))])]),
-        Heading(soft()),
-    ]));
-    assert_eq!(reads_back(document), "- > a\n  >\n  x\n  y\n  =\n- q\n");
+    build_list(
+        &tight_before_q(vec![
+            Quote(vec![Paragraph(vec![EventKind::Text(Text::from(
+                "a".to_owned(),
+            ))])]),
+            Heading(soft()),
+        ]),
+        |document| {
+            assert_eq!(reads_back(document), "- > a\n  >\n  x\n  y\n  =\n- q\n");
+        },
+    );
     // So does one after a block quote that ends in a list or footnote definition (#421).
     for (quote, before) in quotes_ending_in_paragraphs() {
-        let document = build_list(&tight_before_q(vec![quote, Separator, Heading(soft())]));
-        assert!(unchanged_by_normalize(&document), "{}", before);
-        assert_eq!(
-            reads_back(document),
-            format!("- {}\n  >\n  x\n  y\n  =\n- q\n", before)
+        build_list(
+            &tight_before_q(vec![quote, Separator, Heading(soft())]),
+            |document| {
+                assert!(unchanged_by_normalize(&document), "{}", before);
+                assert_eq!(
+                    reads_back(document),
+                    format!("- {}\n  >\n  x\n  y\n  =\n- q\n", before)
+                );
+            },
         );
     }
     // A line ending in inline HTML cannot be written as `&#xA;`, so such a heading stays setext, and normalizing makes the list loose.
-    let document = build_list(&tight_before_q(vec![
-        Paragraph(vec![EventKind::Text(Text::from("a".to_owned()))]),
-        Heading(vec![
-            x(),
-            EventKind::Html {
-                value: Text::from("<a\nb>".to_owned()),
-                block: false,
-            },
+    build_list(
+        &tight_before_q(vec![
+            Paragraph(vec![EventKind::Text(Text::from("a".to_owned()))]),
+            Heading(vec![
+                x(),
+                EventKind::Html {
+                    value: Text::from("<a\nb>".to_owned()),
+                    block: false,
+                },
+            ]),
         ]),
-    ]));
-    assert_eq!(
-        reads_back(document),
-        "- a\n\n  x&#xA;y<a\n  b>\n  ==\n\n- q\n"
+        |document| {
+            assert_eq!(
+                reads_back(document),
+                "- a\n\n  x&#xA;y<a\n  b>\n  ==\n\n- q\n"
+            );
+        },
     );
     // A parsed ATX heading holds a line ending only from a character reference, which is written as `&#xA;` (#609), so it is not made setext, and the list stays tight. It was written setext after a blank line, which read back loose and was written differently the next time.
     for (source, expected) in [
@@ -4316,11 +4593,12 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
             "- a\n  # ![x&#xA;y](u)\n- q\n",
         ),
     ] {
-        let document = normalize_and_commit(edit(
+        let document = edit(
             Document::parse(source, &ParseOptions::default()).unwrap(),
-        ));
+            normalize_and_commit,
+        );
         assert!(tight_of_first_list(&document), "{:?}", source);
-        assert_eq!(reads_back(document), expected);
+        assert_eq!(edit(document, reads_back), expected);
     }
     // After a block quote, a line of `>` alone ends what a setext heading would continue, so it is
     // written there, and the list stays tight, also where the quote ends in a list (#421).
@@ -4335,14 +4613,15 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
         ),
         ("- > a\n  # x&#10;y\n- q\n", "- > a\n  # x&#xA;y\n- q\n"),
     ] {
-        let document = normalize_and_commit(edit(
+        let document = edit(
             Document::parse(source, &ParseOptions::default()).unwrap(),
-        ));
+            normalize_and_commit,
+        );
         assert!(tight_of_first_list(&document), "{:?}", source);
-        assert_eq!(reads_back(document), expected);
+        assert_eq!(edit(document, reads_back), expected);
     }
     let document = Document::parse("# x&#10;y\n", &ParseOptions::default()).unwrap();
-    assert_eq!(reads_back(document), "# x&#xA;y\n");
+    assert_eq!(edit(document, reads_back), "# x&#xA;y\n");
 }
 
 fn code_block(value: &str) -> EventKind<'static> {
@@ -4370,20 +4649,22 @@ fn canonical_ignores_a_missing_final_line_ending_only_on_the_last_node() {
     // The tree is built by edits in a session, and rebuilt by `as_built`, as the commit would
     // normalize it.
     let build = |value: &str, after: bool| {
-        let mut editor = Document::parse(String::new(), &parse)
-            .unwrap()
-            .edit(MarkdownOptions::default());
-        let root = editor.view().root().id();
-        editor.append_child(root, code_block(value)).unwrap();
-        if after {
-            let paragraph = editor
-                .append_child(root, EventKind::Start(Tag::Paragraph))
-                .unwrap();
-            editor
-                .append_child(paragraph, EventKind::Text(Text::Literal("x")))
-                .unwrap();
-        }
-        support::fixture::canonical_of_view(editor.view())
+        Document::parse(String::new(), &parse).unwrap().edit(
+            MarkdownOptions::default(),
+            |mut editor| {
+                let root = editor.view().root().id();
+                editor.append_child(root, code_block(value)).unwrap();
+                if after {
+                    let paragraph = editor
+                        .append_child(root, EventKind::Start(Tag::Paragraph))
+                        .unwrap();
+                    editor
+                        .append_child(paragraph, EventKind::Text(Text::Literal("x")))
+                        .unwrap();
+                }
+                support::fixture::canonical_of_view(editor.view())
+            },
+        )
     };
     assert_eq!(build("a", false), build("a\n", false));
     assert_ne!(build("a", true), build("a\n", true));
@@ -4406,53 +4687,55 @@ fn code_block_values_get_the_line_endings_the_parser_stores() {
         ("a\n", "a\n", "a\n"),
     ];
     for (value, before, last) in values {
-        {
-            // The trees are built by edits in a session, and rebuilt by `as_built`, as the
-            // commit would normalize them. The code block is the first block of each.
-            let mut editor = Document::parse(String::new(), &parse)
-                .unwrap()
-                .edit(MarkdownOptions::default());
+        // The trees are built by edits in a session, and rebuilt by `as_built`, as the commit
+        // would normalize them. The code block is the first block of each.
+        let document = Document::parse(String::new(), &parse).unwrap();
+        document.edit(MarkdownOptions::default(), |mut editor| {
             let root = editor.view().root().id();
             editor.append_child(root, code_block(value)).unwrap();
             editor
                 .append_child(root, EventKind::Start(Tag::Paragraph))
                 .unwrap();
-            let at_end = as_built(editor.view());
+            // The paragraph is empty, so normalizing removes it, and the block is then the last
+            // node.
+            let at_end = as_built(editor.view(), normalize_and_commit);
             let paragraph = editor.view().children(root).nth(1).unwrap();
             editor
                 .append_child(paragraph, EventKind::Text(Text::Literal("x")))
                 .unwrap();
-            let document = as_built(editor.view());
-            assert_eq!(
-                normalized_but_separators(&document),
-                value == before,
-                "{value:?}"
-            );
-            reads_back_with(as_built(document.view()), &parse, &options);
-            let document = normalize_and_commit(document.session());
-            let code = document.root().first_child().unwrap();
-            assert_eq!(code_block_value(&document, code), before, "{value:?}");
-
-            // The paragraph is empty, so normalizing removes it, and the block is then the last node.
-            let document = normalize_and_commit(at_end.session());
-            let code = document.root().first_child().unwrap();
-            assert_eq!(code_block_value(&document, code), last, "{value:?} last");
-            assert!(unchanged_by_normalize(&document));
-        }
+            as_built(editor.view(), |document| {
+                assert_eq!(
+                    normalized_but_separators(&document),
+                    value == before,
+                    "{value:?}"
+                );
+                as_built(document.view(), |copy| {
+                    reads_back_with(copy, &parse, &options)
+                });
+                let document = normalize_and_commit(document);
+                let code = document.root().first_child().unwrap();
+                assert_eq!(code_block_value(&document, code), before, "{value:?}");
+            });
+            let code = at_end.root().first_child().unwrap();
+            assert_eq!(code_block_value(&at_end, code), last, "{value:?} last");
+            assert!(unchanged_by_normalize(&at_end));
+        });
     }
     // The parser stores every line ending as LF, and NUL as U+FFFD, so a value with a CR or NUL is rejected rather than rewritten (#257).
     for value in ["\r", "\r\n", "a\rb\n", "a\0\n"] {
-        let mut editor = Document::parse(String::new(), &parse)
-            .unwrap()
-            .edit(MarkdownOptions::default());
-        let root = editor.view().root().id();
-        assert!(
-            matches!(
-                editor.append_child(root, code_block(value)),
-                Err(StreamError::InvalidValue)
-            ),
-            "{:?}",
-            value
+        Document::parse(String::new(), &parse).unwrap().edit(
+            MarkdownOptions::default(),
+            |mut editor| {
+                let root = editor.view().root().id();
+                assert!(
+                    matches!(
+                        editor.append_child(root, code_block(value)),
+                        Err(StreamError::InvalidValue)
+                    ),
+                    "{:?}",
+                    value
+                );
+            },
         );
     }
 }
@@ -4473,7 +4756,7 @@ fn code_blocks_that_end_a_parsed_document_keep_their_values() {
         "```",
     ] {
         let document = Document::parse(source, &parse).unwrap();
-        let normalized = normalize_and_commit(edit(document.clone()));
+        let normalized = edit(document.clone(), normalize_and_commit);
         assert!(unchanged_by_normalize(&normalized));
         // The values of the code blocks, in document order.
         let values = |document: &Document<&str>| {
@@ -4493,14 +4776,15 @@ fn code_blocks_that_end_a_parsed_document_keep_their_values() {
         code_block_value(document, list.descendants().last().unwrap())
     };
     let document = Document::parse("- ```\n  a", &ParseOptions::default()).unwrap();
-    let document = normalize_and_commit(edit(document));
+    let document = edit(document, normalize_and_commit);
     assert_eq!(value(&document), "a");
     // The block is appended in a session, in which normalizing meets it.
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    editor.append_child(root, code_block("c")).unwrap();
-    assert!(!normalize_unchanged(&mut editor));
-    let document = commit_unchanged(editor);
+    let document = edit(document, |mut editor| {
+        let root = editor.root_id();
+        editor.append_child(root, code_block("c")).unwrap();
+        assert!(!normalize_unchanged(&mut editor));
+        commit_unchanged(editor)
+    });
     assert_eq!(value(&document), "a\n");
 }
 
@@ -4542,40 +4826,42 @@ fn an_unclosed_fence_with_a_block_after_it_is_closed() {
         assert!(unclosed(code), "{:?}", source);
         // The block is appended in a session, in which normalizing meets it; `reads_back`
         // normalizes the normalized tree again.
-        let mut editor = edit(document);
-        let (parent, code) = container_and_code(editor.view().root(), depth);
-        let (parent, code) = (parent.id(), code.id());
-        let paragraph = editor
-            .append_child(parent, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        editor
-            .append_child(paragraph, EventKind::Text(Text::Literal("z")))
-            .unwrap();
-        assert!(!normalize_unchanged(&mut editor), "{:?}", source);
-        let normalized = editor.view();
-        assert!(!unclosed(normalized.node(code).unwrap()), "{:?}", source);
-        assert!(
-            !rendered(&normalized).contains("</pre>\n\n"),
-            "{:?}",
-            source
-        );
-        reads_back(commit_unchanged(editor));
+        edit(document, |mut editor| {
+            let (parent, code) = container_and_code(editor.view().root(), depth);
+            let (parent, code) = (parent.id(), code.id());
+            let paragraph = editor
+                .append_child(parent, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            editor
+                .append_child(paragraph, EventKind::Text(Text::Literal("z")))
+                .unwrap();
+            assert!(!normalize_unchanged(&mut editor), "{:?}", source);
+            let normalized = editor.view();
+            assert!(!unclosed(normalized.node(code).unwrap()), "{:?}", source);
+            assert!(
+                !rendered(&normalized).contains("</pre>\n\n"),
+                "{:?}",
+                source
+            );
+            edit(commit_unchanged(editor), reads_back);
+        });
     }
     // A separator after it is as foreign to the parser: here the fence is moved out of its item
     // before the separator after the list, and the block after that is detached.
     let document = Document::parse("- ```\n  x\n\nb\n", &parse).unwrap();
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    let children: Vec<NodeId> = editor.children(root).collect();
-    let code = editor.descendants(children[0]).last().unwrap();
-    editor.attach(root, code, Some(children[1])).unwrap();
-    editor.detach(children[2]).unwrap();
-    // The code's ID is the session's, so it is read once normalized, before the commit.
-    editor.normalize();
-    assert!(!unclosed(editor.view().node(code).unwrap()));
-    let document = commit_unchanged(editor);
+    let document = edit(document, |mut editor| {
+        let root = editor.root_id();
+        let children: Vec<NodeId> = editor.children(root).collect();
+        let code = editor.descendants(children[0]).last().unwrap();
+        editor.attach(root, code, Some(children[1])).unwrap();
+        editor.detach(children[2]).unwrap();
+        // The code's ID is the session's, so it is read once normalized, before the commit.
+        editor.normalize();
+        assert!(!unclosed(editor.view().node(code).unwrap()));
+        commit_unchanged(editor)
+    });
     assert!(unchanged_by_normalize(&document));
-    assert_eq!(reads_back(document), "-\n\n```\nx\n\n```\n");
+    assert_eq!(edit(document, reads_back), "-\n\n```\nx\n\n```\n");
     // Where the parser leaves one unclosed, nothing follows it in its container, and it stays so.
     for source in [
         "```\nx",
@@ -4586,7 +4872,7 @@ fn an_unclosed_fence_with_a_block_after_it_is_closed() {
         let document = Document::parse(source, &parse).unwrap();
         assert!(unchanged_by_normalize(&document), "{:?}", source);
         assert!(document.root().descendants().any(unclosed), "{:?}", source);
-        let normalized = normalize_and_commit(edit(document.clone()));
+        let normalized = edit(document.clone(), normalize_and_commit);
         // Each source holds one code block, which is found again in the normalized document.
         let code = normalized
             .root()
@@ -4611,32 +4897,35 @@ fn html_block(value: &'static str) -> Result<Event<'static>, StreamError> {
 fn removes_html_that_cannot_be_written() {
     // Inline HTML without a value writes nothing, so it is removed and what was on either side meets: text joins, attention merges, and attention or a paragraph left empty is removed.
     assert_eq!(
-        normalizes_to(build(vec![
-            html(""),
-            text("a"),
-            html(""),
-            text("b"),
-            html("")
-        ])),
+        build(
+            vec![html(""), text("a"), html(""), text("b"), html("")],
+            normalizes_to
+        ),
         r#"paragraph("ab")"#
     );
     assert_eq!(
-        normalizes_to(build(concat([
-            emphasis(vec![text("a")]),
-            vec![html("")],
-            emphasis(vec![text("b")]),
-            strong(vec![html("")]),
-        ]))),
+        build(
+            concat([
+                emphasis(vec![text("a")]),
+                vec![html("")],
+                emphasis(vec![text("b")]),
+                strong(vec![html("")]),
+            ]),
+            normalizes_to
+        ),
         r#"paragraph(emphasis("ab"))"#
     );
     assert_eq!(
-        normalizes_to(build_blocks(concat([
-            paragraph(vec![text("a")]),
-            vec![separator()],
-            paragraph(vec![html("")]),
-            vec![separator()],
-            heading(vec![html("")]),
-        ]))),
+        build_blocks(
+            concat([
+                paragraph(vec![text("a")]),
+                vec![separator()],
+                paragraph(vec![html("")]),
+                vec![separator()],
+                heading(vec![html("")]),
+            ]),
+            normalizes_to
+        ),
         r#"paragraph("a") separator heading()"#
     );
     // A reference after inline HTML without a value is the first thing written in its paragraph, so it is escaped as one, and does not read back as a definition (#146).
@@ -4644,27 +4933,28 @@ fn removes_html_that_cannot_be_written() {
     // the normalized tree again.
     let document =
         Document::parse("[r]\n\n[r]: /u\n".to_owned(), &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let first = editor.children(editor.root_id()).next().unwrap();
-    let reference = editor.children(first).next();
-    let empty = editor
-        .append_child(
-            first,
-            EventKind::Html {
-                value: Text::Literal(""),
-                block: false,
-            },
-        )
-        .unwrap();
-    editor.attach(first, empty, reference).unwrap();
-    editor
-        .append_child(first, EventKind::Text(Text::Literal(": /u")))
-        .unwrap();
-    assert!(!normalize_unchanged(&mut editor));
-    assert_eq!(
-        reads_back(commit_unchanged(editor)),
-        "[r]\\: /u\n\n[r]: /u\n"
-    );
+    edit(document, |mut editor| {
+        let first = editor.children(editor.root_id()).next().unwrap();
+        let reference = editor.children(first).next();
+        let empty = editor
+            .append_child(
+                first,
+                EventKind::Html {
+                    value: Text::Literal(""),
+                    block: false,
+                },
+            )
+            .unwrap();
+        editor.attach(first, empty, reference).unwrap();
+        editor
+            .append_child(first, EventKind::Text(Text::Literal(": /u")))
+            .unwrap();
+        assert!(!normalize_unchanged(&mut editor));
+        assert_eq!(
+            edit(commit_unchanged(editor), reads_back),
+            "[r]\\: /u\n\n[r]: /u\n"
+        );
+    });
     // An HTML block is one HTML block construct, so one of only spaces, tabs and line endings, which would be written as blank lines, is rejected rather than removed (#257).
     for value in ["", "\n", " ", "\t", "\r\n", " \n\t\n", "x"] {
         let mut builder = DocumentBuilder::new();
@@ -4692,35 +4982,38 @@ fn removes_html_that_cannot_be_written() {
             vec![separator(), html_block("<!-- x -->")],
         ])
     };
-    let blocks = || build_blocks(events());
+    // Under `html_block_blank_lines`, as by default, a block of kind 6 or 7 continues over the
+    // blank line before an HTML block of kind 6 or 7, so the parser never reads ` <b>` apart
+    // from `<div>` before it: the tree is normalized, as normalizing converts nothing, but has no
+    // spelling.
+    build_blocks(events(), |document| {
+        assert!(unchanged_by_normalize(&document));
+        assert_eq!(
+            to_markdown(&rebuilt(document.view())).unwrap_err().rule_id,
+            "unwritable-node"
+        );
+    });
     // Built with the options, which the builder records, as setting them would.
     let options = ParseOptions {
         html_block_blank_lines: false,
         ..ParseOptions::default()
     };
-    let commonmark_blocks = build_blocks_with(events(), options);
-    // Under `html_block_blank_lines`, as by default, a block of kind 6 or 7 continues over the
-    // blank line before an HTML block of kind 6 or 7, so the parser never reads ` <b>` apart
-    // from `<div>` before it: the tree is normalized, as normalizing converts nothing, but has no
-    // spelling.
-    let document = blocks();
-    assert!(unchanged_by_normalize(&document));
-    assert_eq!(
-        to_markdown(&rebuilt(document.view())).unwrap_err().rule_id,
-        "unwritable-node"
-    );
-    for document in [
-        commonmark_blocks,
-        build(vec![
+    build_blocks_with(events(), options, |document| {
+        assert!(unchanged_by_normalize(&document));
+    });
+    for blocks in [
+        paragraph(vec![
             text("a"),
             html("<b>"),
             text("b"),
             html("<c\nd>"),
             text("c"),
         ]),
-        build(vec![text("a"), html("<b>")]),
+        paragraph(vec![text("a"), html("<b>")]),
     ] {
-        assert!(unchanged_by_normalize(&document));
+        build_blocks(blocks, |document| {
+            assert!(unchanged_by_normalize(&document));
+        });
     }
 }
 
@@ -4782,33 +5075,34 @@ fn removes_lists_without_items() {
             "- a\n",
         ),
     ] {
-        let document = build_list(&block);
-        assert!(!unchanged_by_normalize(&document), "{:?}", expected);
-        assert_eq!(reads_back(document), expected);
+        build_list(&block, |document| {
+            assert!(!unchanged_by_normalize(&document), "{:?}", expected);
+            assert_eq!(reads_back(document), expected);
+        });
     }
     // A detached list without items is left as it is, not removed: it is detached and normalized
     // in a session, whose view shows it until the commit frees it.
-    let document = build_list(&tight(vec![vec![p("p")]]));
-    let root = document.root_id();
-    let mut editor = document.session();
-    let detached = editor
-        .append_child(
-            root,
-            EventKind::Start(Tag::List {
-                start: None,
-                tight: true,
-            }),
-        )
-        .unwrap();
-    editor.detach(detached).unwrap();
-    editor.normalize();
-    assert!(normalize_unchanged(&mut editor));
-    assert!(editor
-        .view()
-        .node(detached)
-        .unwrap()
-        .first_child()
-        .is_none());
+    build_list(&tight(vec![vec![p("p")]]), |mut editor| {
+        let root = editor.root_id();
+        let detached = editor
+            .append_child(
+                root,
+                EventKind::Start(Tag::List {
+                    start: None,
+                    tight: true,
+                }),
+            )
+            .unwrap();
+        editor.detach(detached).unwrap();
+        editor.normalize();
+        assert!(normalize_unchanged(&mut editor));
+        assert!(editor
+            .view()
+            .node(detached)
+            .unwrap()
+            .first_child()
+            .is_none());
+    });
 }
 
 #[test]
@@ -4830,17 +5124,18 @@ fn removing_unwritable_html_and_lists_is_linear() {
             events.extend(paragraph(vec![html(""), text("a"), html("")]));
         }
         // The session is opened and committed outside the timed parts, as the tree is built.
-        let mut editor = build_blocks(events).session();
-        let normalizing = timed(|| editor.normalize());
-        let document = commit_unchanged(editor);
-        let elapsed = normalizing
-            + timed(|| {
-                assert!(unchanged_by_normalize(&document));
-                to_markdown(&document).unwrap();
-            });
-        // The paragraphs left, with a separator between each two.
-        assert_eq!(document.root().children().count(), size / 2 - 1);
-        elapsed
+        build_blocks(events, |mut editor| {
+            let normalizing = timed(|| editor.normalize());
+            let document = commit_unchanged(editor);
+            let elapsed = normalizing
+                + timed(|| {
+                    assert!(unchanged_by_normalize(&document));
+                    to_markdown(&document).unwrap();
+                });
+            // The paragraphs left, with a separator between each two.
+            assert_eq!(document.root().children().count(), size / 2 - 1);
+            elapsed
+        })
     });
 }
 
@@ -4930,9 +5225,10 @@ fn shapes_tables_as_the_parser_does() {
             "|  |\n| --- |\n|  |\n|  |\n",
         ),
     ] {
-        let document = shaped_table(alignments, table);
-        assert!(!unchanged_by_normalize(&document), "{:?}", expected);
-        assert_eq!(reads_back(document), expected);
+        shaped_table(alignments, table, |document| {
+            assert!(!unchanged_by_normalize(&document), "{:?}", expected);
+            assert_eq!(reads_back(document), expected);
+        });
     }
 }
 
@@ -4946,21 +5242,26 @@ fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
     // normalizes the normalized tree again.
     let loosened = |source: &str, parse: &ParseOptions| {
         let document = Document::parse(source.to_owned(), parse).unwrap();
-        let mut editor = edit(document);
-        let list = editor.children(editor.root_id()).next().unwrap();
-        let &EventKind::Start(Tag::List { start, .. }) = editor.node(list).unwrap().kind() else {
-            unreachable!("the first block is a list")
-        };
-        editor
-            .set_kind(
-                list,
-                EventKind::Start(Tag::List {
-                    start,
-                    tight: false,
-                }),
-            )
-            .unwrap();
-        editor
+        edit(document, |mut editor| {
+            let list = editor.children(editor.root_id()).next().unwrap();
+            let &EventKind::Start(Tag::List { start, .. }) = editor.node(list).unwrap().kind()
+            else {
+                unreachable!("the first block is a list")
+            };
+            editor
+                .set_kind(
+                    list,
+                    EventKind::Start(Tag::List {
+                        start,
+                        tight: false,
+                    }),
+                )
+                .unwrap();
+            // Whether normalizing changed the tree, and whether its list is then tight.
+            let unchanged = normalize_unchanged(&mut editor);
+            let tight = tight_of_first_list(&editor.view());
+            (unchanged, tight, commit_unchanged(editor))
+        })
     };
     for (source, tight, written) in [
         (
@@ -4984,11 +5285,15 @@ fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
             "- [a]: /u\n      [^b]: #\n\n  p\n",
         ),
     ] {
-        let mut editor = loosened(source, &ParseOptions::default());
-        assert_eq!(normalize_unchanged(&mut editor), !tight, "{:?}", source);
-        assert_eq!(tight_of_first_list(&editor.view()), tight, "{:?}", source);
+        let (unchanged, loosened_tight, document) = loosened(source, &ParseOptions::default());
+        assert_eq!(unchanged, !tight, "{:?}", source);
+        assert_eq!(loosened_tight, tight, "{:?}", source);
         assert_eq!(
-            reads_back_with(commit_unchanged(editor), &ParseOptions::default(), &options),
+            edit(document, |editor| reads_back_with(
+                editor,
+                &ParseOptions::default(),
+                &options
+            )),
             written
         );
     }
@@ -4997,10 +5302,10 @@ fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
         footnote: false,
         ..ParseOptions::default()
     };
-    let mut editor = loosened("- [a]: /u\n  [^b]: #\n", &parse);
-    assert!(!normalize_unchanged(&mut editor));
+    let (unchanged, _, document) = loosened("- [a]: /u\n  [^b]: #\n", &parse);
+    assert!(!unchanged);
     assert_eq!(
-        reads_back_with(commit_unchanged(editor), &parse, &options),
+        edit(document, |editor| reads_back_with(editor, &parse, &options)),
         "- [a]: /u\n  [^b]: #\n"
     );
 }
@@ -5045,16 +5350,17 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
     // which normalizing meets it.
     // #283: two separators after a detach become one.
     let document = Document::parse("- x\n\nb\n\nc\n".to_owned(), &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    let b = editor.children(root).nth(2).unwrap();
-    editor.detach(b).unwrap();
-    assert_eq!(
-        child_names(editor.view().root()),
-        ["List", "Sep", "Sep", "Paragraph", "Sep"]
-    );
-    assert!(!normalize_unchanged(&mut editor));
-    let document = commit_unchanged(editor);
+    let document = edit(document, |mut editor| {
+        let root = editor.root_id();
+        let b = editor.children(root).nth(2).unwrap();
+        editor.detach(b).unwrap();
+        assert_eq!(
+            child_names(editor.view().root()),
+            ["List", "Sep", "Sep", "Paragraph", "Sep"]
+        );
+        assert!(!normalize_unchanged(&mut editor));
+        commit_unchanged(editor)
+    });
     assert_eq!(
         child_names(document.root()),
         ["List", "Sep", "Paragraph", "Sep"]
@@ -5066,25 +5372,26 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
     // stays as it was.
     let document =
         Document::parse("- ```\n  x\n  ```\n".to_owned(), &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let item = editor.descendants(editor.root_id()).nth(2).unwrap();
-    let paragraph = editor
-        .append_child(item, EventKind::Start(Tag::Paragraph))
-        .unwrap();
-    editor
-        .append_child(paragraph, EventKind::Text(Text::Literal("b")))
-        .unwrap();
-    assert_eq!(
-        rendered(&editor.view()),
-        "<ul>\n<li>\n<pre><code>x\n</code></pre>\nb</li>\n</ul>"
-    );
-    assert!(!normalize_unchanged(&mut editor));
-    // The item's ID is the session's, so its children are read before the commit.
-    assert_eq!(
-        child_names(editor.view().node(item).unwrap()),
-        ["CodeBlock", "Sep", "Paragraph"]
-    );
-    let document = commit_unchanged(editor);
+    let document = edit(document, |mut editor| {
+        let item = editor.descendants(editor.root_id()).nth(2).unwrap();
+        let paragraph = editor
+            .append_child(item, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("b")))
+            .unwrap();
+        assert_eq!(
+            rendered(&editor.view()),
+            "<ul>\n<li>\n<pre><code>x\n</code></pre>\nb</li>\n</ul>"
+        );
+        assert!(!normalize_unchanged(&mut editor));
+        // The item's ID is the session's, so its children are read before the commit.
+        assert_eq!(
+            child_names(editor.view().node(item).unwrap()),
+            ["CodeBlock", "Sep", "Paragraph"]
+        );
+        commit_unchanged(editor)
+    });
     assert_eq!(
         rendered(&document),
         "<ul>\n<li>\n<pre><code>x\n</code></pre>\nb</li>\n</ul>"
@@ -5092,34 +5399,36 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
     assert_eq!(reads_back_as(&document), "- ```\n  x\n  ```\n  b\n");
     // #216: a separator appended at the end of an item goes.
     let document = Document::parse("- a\n- b\n".to_owned(), &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let item = editor.descendants(editor.root_id()).nth(2).unwrap();
-    editor.append_child(item, line()).unwrap();
-    assert_eq!(
-        rendered(&editor.view()),
-        "<ul>\n<li>a\n</li>\n<li>b</li>\n</ul>"
-    );
-    editor.normalize();
-    assert_eq!(
-        child_names(editor.view().node(item).unwrap()),
-        ["Paragraph"]
-    );
-    let document = commit_unchanged(editor);
+    let document = edit(document, |mut editor| {
+        let item = editor.descendants(editor.root_id()).nth(2).unwrap();
+        editor.append_child(item, line()).unwrap();
+        assert_eq!(
+            rendered(&editor.view()),
+            "<ul>\n<li>a\n</li>\n<li>b</li>\n</ul>"
+        );
+        editor.normalize();
+        assert_eq!(
+            child_names(editor.view().node(item).unwrap()),
+            ["Paragraph"]
+        );
+        commit_unchanged(editor)
+    });
     assert_eq!(reads_back_as(&document), "- a\n- b\n");
     // #231: a separator left first in the root goes.
     let document =
         Document::parse("```\nc\n```\n\nd\n".to_owned(), &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    let code = editor.children(root).next().unwrap();
-    editor.detach(code).unwrap();
-    editor.attach(root, code, None).unwrap();
-    assert_eq!(
-        child_names(editor.view().root()),
-        ["Sep", "Paragraph", "Sep", "CodeBlock"]
-    );
-    assert!(rendered(&editor.view()).starts_with('\n'));
-    let document = normalize_and_commit(editor);
+    let document = edit(document, |mut editor| {
+        let root = editor.root_id();
+        let code = editor.children(root).next().unwrap();
+        editor.detach(code).unwrap();
+        editor.attach(root, code, None).unwrap();
+        assert_eq!(
+            child_names(editor.view().root()),
+            ["Sep", "Paragraph", "Sep", "CodeBlock"]
+        );
+        assert!(rendered(&editor.view()).starts_with('\n'));
+        normalize_and_commit(editor)
+    });
     assert_eq!(
         child_names(document.root()),
         ["Paragraph", "Sep", "CodeBlock"]
@@ -5133,84 +5442,87 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
         &ParseOptions::default(),
     )
     .unwrap();
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    let quote = editor.children(root).nth(1).unwrap();
-    let after_quote = editor.children(root).nth(2).unwrap();
-    let list = editor.children(root).nth(3).unwrap();
-    let item = editor.children(list).next().unwrap();
-    let in_item = editor.children(item).nth(1);
-    // The separator after the quote, moved before it.
-    editor.attach(root, after_quote, Some(quote)).unwrap();
-    editor.append_child(quote, line()).unwrap();
-    let extra = editor.append_child(root, line()).unwrap();
-    editor.detach(extra).unwrap();
-    editor.attach(item, extra, in_item).unwrap();
-    assert_eq!(
-        child_names(editor.view().node(item).unwrap()),
-        ["Paragraph", "Sep", "BlockQuote"]
-    );
-    editor.append_child(root, line()).unwrap();
-    assert_eq!(
-        child_names(editor.view().root()),
-        ["Definition", "Sep", "BlockQuote", "List", "Sep", "Sep"]
-    );
-    // The quote's and the item's IDs are the session's, so they are read before the commit.
-    editor.normalize();
-    let view = editor.view();
-    assert_eq!(
-        child_names(view.root()),
-        ["Definition", "BlockQuote", "Sep", "List", "Sep"]
-    );
-    assert_eq!(child_names(view.node(quote).unwrap()), ["Paragraph"]);
-    assert_eq!(
-        child_names(view.node(item).unwrap()),
-        ["Paragraph", "BlockQuote"]
-    );
-    let document = commit_unchanged(editor);
+    let document = edit(document, |mut editor| {
+        let root = editor.root_id();
+        let quote = editor.children(root).nth(1).unwrap();
+        let after_quote = editor.children(root).nth(2).unwrap();
+        let list = editor.children(root).nth(3).unwrap();
+        let item = editor.children(list).next().unwrap();
+        let in_item = editor.children(item).nth(1);
+        // The separator after the quote, moved before it.
+        editor.attach(root, after_quote, Some(quote)).unwrap();
+        editor.append_child(quote, line()).unwrap();
+        let extra = editor.append_child(root, line()).unwrap();
+        editor.detach(extra).unwrap();
+        editor.attach(item, extra, in_item).unwrap();
+        assert_eq!(
+            child_names(editor.view().node(item).unwrap()),
+            ["Paragraph", "Sep", "BlockQuote"]
+        );
+        editor.append_child(root, line()).unwrap();
+        assert_eq!(
+            child_names(editor.view().root()),
+            ["Definition", "Sep", "BlockQuote", "List", "Sep", "Sep"]
+        );
+        // The quote's and the item's IDs are the session's, so they are read before the commit.
+        editor.normalize();
+        let view = editor.view();
+        assert_eq!(
+            child_names(view.root()),
+            ["Definition", "BlockQuote", "Sep", "List", "Sep"]
+        );
+        assert_eq!(child_names(view.node(quote).unwrap()), ["Paragraph"]);
+        assert_eq!(
+            child_names(view.node(item).unwrap()),
+            ["Paragraph", "BlockQuote"]
+        );
+        commit_unchanged(editor)
+    });
     reads_back_as(&document);
     // A separator of another value or kind than the parser gives in its place takes the
     // parser's: a line ending between blocks, which renders one, and an empty conditional one
     // after a final definition, which a line ending there would add before the footnotes.
     let document = Document::parse("a\n\nb\n".to_owned(), &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    let between = editor.children(root).nth(1).unwrap();
-    editor
-        .set_kind(
-            between,
-            EventKind::Separator {
-                value: Text::Literal("\n\n\n"),
-                conditional: false,
-            },
-        )
-        .unwrap();
-    assert_eq!(rendered(&editor.view()), "<p>a</p>\n\n\n<p>b</p>");
-    assert!(!normalize_unchanged(&mut editor));
-    assert_eq!(*editor.view().node(between).unwrap().kind(), line());
-    let document = commit_unchanged(editor);
+    let document = edit(document, |mut editor| {
+        let root = editor.root_id();
+        let between = editor.children(root).nth(1).unwrap();
+        editor
+            .set_kind(
+                between,
+                EventKind::Separator {
+                    value: Text::Literal("\n\n\n"),
+                    conditional: false,
+                },
+            )
+            .unwrap();
+        assert_eq!(rendered(&editor.view()), "<p>a</p>\n\n\n<p>b</p>");
+        assert!(!normalize_unchanged(&mut editor));
+        assert_eq!(*editor.view().node(between).unwrap().kind(), line());
+        commit_unchanged(editor)
+    });
     assert_eq!(reads_back_as(&document), "a\n\nb\n");
     let source = "a [^A]\n\n[^A]: x\n\n[r]: /r\n";
     let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    let ends: Vec<NodeId> = editor
-        .children(root)
-        .filter(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Separator { .. }))
-        .collect();
-    for id in ends.into_iter().skip(1) {
-        editor.detach(id).unwrap();
-    }
-    let last = editor.view().children(root).last().unwrap();
-    if matches!(
-        editor.view().node(last).unwrap().kind(),
-        EventKind::Separator { .. }
-    ) {
-        editor.detach(last).unwrap();
-    }
-    editor.append_child(root, line()).unwrap();
-    assert!(!normalize_unchanged(&mut editor));
-    let document = commit_unchanged(editor);
+    let document = edit(document, |mut editor| {
+        let root = editor.root_id();
+        let ends: Vec<NodeId> = editor
+            .children(root)
+            .filter(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Separator { .. }))
+            .collect();
+        for id in ends.into_iter().skip(1) {
+            editor.detach(id).unwrap();
+        }
+        let last = editor.view().children(root).last().unwrap();
+        if matches!(
+            editor.view().node(last).unwrap().kind(),
+            EventKind::Separator { .. }
+        ) {
+            editor.detach(last).unwrap();
+        }
+        editor.append_child(root, line()).unwrap();
+        assert!(!normalize_unchanged(&mut editor));
+        commit_unchanged(editor)
+    });
     let last = document.root().children().last().unwrap();
     assert_eq!(
         *last.kind(),
@@ -5223,15 +5535,16 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
     // A root emptied of its children keeps no separator, as the parser gives none for a document
     // of no blocks, so it takes phrasing; only frontmatter alone keeps a conditional one.
     let document = Document::parse("a\n".to_owned(), &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    let paragraph = editor.children(root).next().unwrap();
-    editor.detach(paragraph).unwrap();
-    editor.normalize();
-    assert_eq!(editor.view().children(root).count(), 0);
-    editor
-        .append_child(root, EventKind::Text(Text::Literal("t")))
-        .unwrap();
+    edit(document, |mut editor| {
+        let root = editor.root_id();
+        let paragraph = editor.children(root).next().unwrap();
+        editor.detach(paragraph).unwrap();
+        editor.normalize();
+        assert_eq!(editor.view().children(root).count(), 0);
+        editor
+            .append_child(root, EventKind::Text(Text::Literal("t")))
+            .unwrap();
+    });
     // A parsed document keeps its separators, also where the parser's choice depends on the
     // source, at the end of the document and after a table in an item.
     for source in [
@@ -5243,7 +5556,7 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
         "- | a |\n  | - |\n\n  b\n",
     ] {
         let parsed = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-        let normalized = normalize_and_commit(edit(parsed.clone()));
+        let normalized = edit(parsed.clone(), normalize_and_commit);
         assert_eq!(rendered(&normalized), rendered(&parsed), "{source:?}");
         assert_eq!(
             child_names(normalized.root()),
@@ -5280,14 +5593,15 @@ fn an_inline_document_is_normalized_as_a_paragraph_is() {
         (vec![soft(), EventKind::HardBreak], ""),
     ] {
         // The phrasing is appended in a session, in which normalizing meets it.
-        let mut editor = new_session();
-        let root = editor.view().root().id();
-        for kind in &children {
-            editor.append_child(root, kind.clone()).unwrap();
-        }
-        let kept = children.first() == Some(&EventKind::HardBreak);
-        assert_eq!(normalize_unchanged(&mut editor), kept, "{children:?}");
-        let document = commit_unchanged(editor);
+        let document = new_session(|mut editor| {
+            let root = editor.view().root().id();
+            for kind in &children {
+                editor.append_child(root, kind.clone()).unwrap();
+            }
+            let kept = children.first() == Some(&EventKind::HardBreak);
+            assert_eq!(normalize_unchanged(&mut editor), kept, "{children:?}");
+            commit_unchanged(editor)
+        });
         assert!(unchanged_by_normalize(&document), "{:?}", children);
         let output = to_markdown(&document).unwrap();
         assert_eq!(output, written, "{children:?}");
@@ -5306,23 +5620,23 @@ fn an_inline_document_is_normalized_as_a_paragraph_is() {
     }
 }
 
-/// Normalize `document` once, and assert that the result is normalized, that normalizing it
-/// again changes nothing, and that it reads back. Returns the Markdown. A session is normalized
-/// in, so that normalizing meets its tree as its edits left it.
-fn normalizes_once<S: AsRef<str> + Clone>(document: impl IntoSession<S>) -> String {
-    let document = normalize_and_commit(document.session());
+/// Normalize the tree of `editor`'s session once, and assert that the result is normalized, that
+/// normalizing it again changes nothing, and that it reads back. Returns the Markdown. The session
+/// is normalized in, so that normalizing meets its tree as its edits left it.
+fn normalizes_once<S: AsRef<str> + Clone>(editor: Editor<S>) -> String {
+    let document = normalize_and_commit(editor);
     assert!(
         unchanged_by_normalize(&document),
         "{:?}",
         support::fixture::to_markdown(&document)
     );
-    let again = normalize_and_commit(edit(document.clone()));
+    let again = edit(document.clone(), normalize_and_commit);
     assert_eq!(canonical(&again), canonical(&document));
     assert_eq!(
         support::fixture::to_markdown(&again).unwrap(),
         support::fixture::to_markdown(&document).unwrap()
     );
-    reads_back(document)
+    edit(document, reads_back)
 }
 
 // The children of `id` but separators.
@@ -5346,24 +5660,25 @@ fn an_html_block_before_a_copy_is_closed_whether_the_copy_stays() {
     let parse = |source: &str| Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
     let document = parse("[x]: /0\n\n- p\n\n  [x]: /2\n\n- <pre>\n");
     // The edits are made in a session, in which normalizing meets them.
-    let mut editor = edit(document);
-    let list = flow_of(&editor, editor.root_id())[1];
-    let item = flow_of(&editor, list)[0];
-    let paragraph = flow_of(&editor, item)[0];
-    let html = parse("<pre>\n\n-\n");
-    editor
-        .insert_from(
-            item,
-            None,
-            html.root().children(),
-            &base_markdown::InsertOptions::default(),
-        )
-        .unwrap();
-    editor.detach(paragraph).unwrap();
-    assert_eq!(
-        normalizes_once(editor),
-        "[x]: /0\n\n- <pre>\n\n  -\n  </pre>\n\n  [x]: /2\n\n- <pre>\n"
-    );
+    edit(document, |mut editor| {
+        let list = flow_of(&editor, editor.root_id())[1];
+        let item = flow_of(&editor, list)[0];
+        let paragraph = flow_of(&editor, item)[0];
+        let html = parse("<pre>\n\n-\n");
+        editor
+            .insert_from(
+                item,
+                None,
+                html.root().children(),
+                &base_markdown::InsertOptions::default(),
+            )
+            .unwrap();
+        editor.detach(paragraph).unwrap();
+        assert_eq!(
+            normalizes_once(editor),
+            "[x]: /0\n\n- <pre>\n\n  -\n  </pre>\n\n  [x]: /2\n\n- <pre>\n"
+        );
+    });
 }
 
 /// A table that ends an item or footnote definition gets the separator the parser puts after it
@@ -5405,18 +5720,19 @@ fn a_table_that_ends_an_item_gets_its_separator_when_its_list_changes() {
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
         // Detached in a session, in which normalizing meets the tree as the detach left it.
-        let mut editor = edit(document);
-        let x = editor
-            .descendants(editor.root_id())
-            .find(|&id| {
-                matches!(
-                    editor.node(id).unwrap().kind(),
-                    EventKind::Start(Tag::Item { .. })
-                ) && editor.view().resolve().node(id).unwrap().text_content() == "x"
-            })
-            .unwrap();
-        editor.detach(x).unwrap();
-        assert_eq!(normalizes_once(editor), written, "{:?}", source);
+        edit(document, |mut editor| {
+            let x = editor
+                .descendants(editor.root_id())
+                .find(|&id| {
+                    matches!(
+                        editor.node(id).unwrap().kind(),
+                        EventKind::Start(Tag::Item { .. })
+                    ) && editor.view().resolve().node(id).unwrap().text_content() == "x"
+                })
+                .unwrap();
+            editor.detach(x).unwrap();
+            assert_eq!(normalizes_once(editor), written, "{:?}", source);
+        });
     }
 }
 
@@ -5437,34 +5753,37 @@ fn a_table_that_ends_an_item_has_the_separator_it_reads_back_with() {
         let document = normalize_and_commit(editor);
         assert_eq!(tight_of_first_list(&document), tight);
         assert_eq!(separated(&document), expected);
-        let written = reads_back(document);
-        let read = normalize_and_commit(edit(
+        let written = edit(document, reads_back);
+        let read = edit(
             Document::parse(written, &ParseOptions::default()).unwrap(),
-        ));
+            normalize_and_commit,
+        );
         assert_eq!(separated(&read), expected);
     };
     // Detaching the second item leaves a loose list that nothing shows loose.
     let source = "- | a |\n  | - |\n\n- x\n".to_owned();
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let list = editor.children(editor.root_id()).next().unwrap();
-    let last = editor.children(list).last().unwrap();
-    editor.detach(last).unwrap();
-    check(editor, true, &[false]);
+    edit(document, |mut editor| {
+        let list = editor.children(editor.root_id()).next().unwrap();
+        let last = editor.children(list).last().unwrap();
+        editor.detach(last).unwrap();
+        check(editor, true, &[false]);
+    });
     // An HTML block that ends in a blank line makes a tight list loose.
     let source = "- | a |\n  | - |\n- <!--\n- b\n".to_owned();
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let html = editor
-        .descendants(editor.root_id())
-        .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Html { .. }))
-        .unwrap();
-    let kind = EventKind::Html {
-        value: Text::Literal("<!--\n"),
-        block: true,
-    };
-    editor.set_kind(html, kind).unwrap();
-    check(editor, false, &[true]);
+    edit(document, |mut editor| {
+        let html = editor
+            .descendants(editor.root_id())
+            .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Html { .. }))
+            .unwrap();
+        let kind = EventKind::Html {
+            value: Text::Literal("<!--\n"),
+            block: true,
+        };
+        editor.set_kind(html, kind).unwrap();
+        check(editor, false, &[true]);
+    });
 }
 
 /// Whether each list of a document is tight, and each item of it spread, in document order.
@@ -5482,19 +5801,25 @@ fn spacing_of(document: &Document<String>) -> Vec<(char, bool)> {
 
 /// `source`, parsed, with every list `tight` and every item `spread`, set in a session, in which
 /// normalizing then meets them.
-fn with_spacing(source: &str, tight: bool, spread: bool) -> Editor<String> {
+fn with_spacing<R>(
+    source: &str,
+    tight: bool,
+    spread: bool,
+    session: impl FnOnce(Editor<String>) -> R,
+) -> R {
     let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-    let mut editor = edit(document);
-    let ids = editor.descendants(editor.root_id()).collect::<Vec<_>>();
-    for id in ids {
-        let kind = match *editor.view().node(id).unwrap().kind() {
-            EventKind::Start(Tag::List { start, .. }) => Tag::List { start, tight },
-            EventKind::Start(Tag::Item { checked, .. }) => Tag::Item { checked, spread },
-            _ => continue,
-        };
-        editor.set_kind(id, EventKind::Start(kind)).unwrap();
-    }
-    editor
+    edit(document, |mut editor| {
+        let ids = editor.descendants(editor.root_id()).collect::<Vec<_>>();
+        for id in ids {
+            let kind = match *editor.view().node(id).unwrap().kind() {
+                EventKind::Start(Tag::List { start, .. }) => Tag::List { start, tight },
+                EventKind::Start(Tag::Item { checked, .. }) => Tag::Item { checked, spread },
+                _ => continue,
+            };
+            editor.set_kind(id, EventKind::Start(kind)).unwrap();
+        }
+        session(editor)
+    })
 }
 
 /// A list that cannot interrupt a definition, which is read from a paragraph's text, comes after a
@@ -5502,7 +5827,7 @@ fn with_spacing(source: &str, tight: bool, spread: bool) -> Editor<String> {
 #[test]
 fn a_list_that_cannot_interrupt_a_definition_comes_after_a_blank_line() {
     for source in ["- [a]: /u\n\n  3. b\n", "- [a]: /u\n\n  -\n"] {
-        assert_eq!(reads_back(with_spacing(source, false, false)), source);
+        assert_eq!(with_spacing(source, false, false, reads_back), source);
     }
 }
 
@@ -5513,7 +5838,7 @@ fn a_list_that_cannot_interrupt_a_definition_comes_after_a_blank_line() {
 fn items_are_judged_by_the_tightness_that_their_list_ends_with() {
     let source = "- <!--\n\n- -\n  x\n";
     for spread in [false, true] {
-        let document = normalize_and_commit(with_spacing(source, true, spread));
+        let document = with_spacing(source, true, spread, normalize_and_commit);
         assert!(unchanged_by_normalize(&document), "{:?}", spread);
         assert_eq!(
             spacing_of(&document),
@@ -5527,7 +5852,7 @@ fn items_are_judged_by_the_tightness_that_their_list_ends_with() {
             "{:?}",
             spread
         );
-        reads_back(document);
+        edit(document, reads_back);
     }
 }
 
@@ -5536,9 +5861,14 @@ fn items_are_judged_by_the_tightness_that_their_list_ends_with() {
 /// other blocks reads back not spread, and its list tight (#281).
 #[test]
 fn a_definition_that_continues_another_shows_no_item_spread() {
-    let document = normalize_and_commit(with_spacing("- [a]: u\n      [^a]: x\n", false, true));
+    let document = with_spacing(
+        "- [a]: u\n      [^a]: x\n",
+        false,
+        true,
+        normalize_and_commit,
+    );
     assert_eq!(spacing_of(&document), [('t', true), ('s', false)]);
-    assert_eq!(reads_back(document), "- [a]: u\n      [^a]: x\n");
+    assert_eq!(edit(document, reads_back), "- [a]: u\n      [^a]: x\n");
 }
 
 /// Inline code in a table cell holds no `|` after an odd number of backslashes (contract 1.2), so
@@ -5565,35 +5895,37 @@ fn adjacent_code_in_a_table_cell_is_joined_into_a_value_the_cell_holds() {
         let document =
             Document::parse("| h |\n| - |\n| `x` |\n".to_owned(), &ParseOptions::gfm()).unwrap();
         // The edits are made in a session, in which normalizing meets them.
-        let mut editor = edit(document);
+        edit(document, |mut editor| {
+            let code = editor
+                .descendants(editor.root_id())
+                .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Code { .. }))
+                .unwrap();
+            let cell = editor.node(code).unwrap().parent().unwrap().id();
+            let value = |value: &str| EventKind::Code {
+                value: Text::Value(value.to_owned().into()),
+                language: None,
+            };
+            editor.set_kind(code, value(first)).unwrap();
+            editor.append_child(cell, value(second)).unwrap();
+            assert_eq!(normalizes_once(editor), written, "{:?}", (first, second));
+        });
+    }
+    // In a paragraph, the join gives `\|` as it is.
+    let document = Document::parse("`x`\n".to_owned(), &ParseOptions::gfm()).unwrap();
+    edit(document, |mut editor| {
         let code = editor
             .descendants(editor.root_id())
             .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Code { .. }))
             .unwrap();
-        let cell = editor.node(code).unwrap().parent().unwrap().id();
-        let value = |value: &str| EventKind::Code {
-            value: Text::Value(value.to_owned().into()),
+        let paragraph = editor.node(code).unwrap().parent().unwrap().id();
+        let value = |value: &'static str| EventKind::Code {
+            value: Text::Literal(value),
             language: None,
         };
-        editor.set_kind(code, value(first)).unwrap();
-        editor.append_child(cell, value(second)).unwrap();
-        assert_eq!(normalizes_once(editor), written, "{:?}", (first, second));
-    }
-    // In a paragraph, the join gives `\|` as it is.
-    let document = Document::parse("`x`\n".to_owned(), &ParseOptions::gfm()).unwrap();
-    let mut editor = edit(document);
-    let code = editor
-        .descendants(editor.root_id())
-        .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Code { .. }))
-        .unwrap();
-    let paragraph = editor.node(code).unwrap().parent().unwrap().id();
-    let value = |value: &'static str| EventKind::Code {
-        value: Text::Literal(value),
-        language: None,
-    };
-    editor.set_kind(code, value("\\")).unwrap();
-    editor.append_child(paragraph, value("|")).unwrap();
-    assert_eq!(normalizes_once(editor), "`\\|`\n");
+        editor.set_kind(code, value("\\")).unwrap();
+        editor.append_child(paragraph, value("|")).unwrap();
+        assert_eq!(normalizes_once(editor), "`\\|`\n");
+    });
 }
 
 /// The parser never gives a soft break right after another, as a line ending after a line ending
@@ -5620,41 +5952,42 @@ fn a_soft_break_after_a_soft_break_joins_it() {
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
         // The breaks are appended in a session, in which normalizing meets them.
-        let mut editor = edit(document);
-        let parent = editor
-            .descendants(editor.root_id())
-            .find(|&id| {
-                matches!(
-                    (container, editor.node(id).unwrap().kind()),
-                    ("image", EventKind::Start(Tag::Image(_)))
-                        | ("paragraph", EventKind::Start(Tag::Paragraph))
-                        | ("emphasis", EventKind::Start(Tag::Emphasis))
-                        | ("link", EventKind::Start(Tag::Link(_)))
-                        | ("heading", EventKind::Start(Tag::Heading(_)))
-                )
-            })
-            .unwrap();
-        let joins = breaks
-            .windows(2)
-            .any(|pair| matches!(pair, [EventKind::SoftBreak(_), EventKind::SoftBreak(_)]));
-        for kind in breaks {
-            editor.append_child(parent, kind).unwrap();
-        }
-        editor
-            .append_child(parent, EventKind::Text(Text::Literal("b")))
-            .unwrap();
-        assert_eq!(
-            normalize_unchanged(&mut editor),
-            !joins,
-            "{:?}",
-            (source, container)
-        );
-        assert_eq!(
-            normalizes_once(commit_unchanged(editor)),
-            written,
-            "{:?}",
-            (source, container)
-        );
+        edit(document, |mut editor| {
+            let parent = editor
+                .descendants(editor.root_id())
+                .find(|&id| {
+                    matches!(
+                        (container, editor.node(id).unwrap().kind()),
+                        ("image", EventKind::Start(Tag::Image(_)))
+                            | ("paragraph", EventKind::Start(Tag::Paragraph))
+                            | ("emphasis", EventKind::Start(Tag::Emphasis))
+                            | ("link", EventKind::Start(Tag::Link(_)))
+                            | ("heading", EventKind::Start(Tag::Heading(_)))
+                    )
+                })
+                .unwrap();
+            let joins = breaks
+                .windows(2)
+                .any(|pair| matches!(pair, [EventKind::SoftBreak(_), EventKind::SoftBreak(_)]));
+            for kind in breaks {
+                editor.append_child(parent, kind).unwrap();
+            }
+            editor
+                .append_child(parent, EventKind::Text(Text::Literal("b")))
+                .unwrap();
+            assert_eq!(
+                normalize_unchanged(&mut editor),
+                !joins,
+                "{:?}",
+                (source, container)
+            );
+            assert_eq!(
+                edit(commit_unchanged(editor), normalizes_once),
+                written,
+                "{:?}",
+                (source, container)
+            );
+        });
     }
 }
 
@@ -5663,33 +5996,34 @@ fn a_soft_break_after_a_soft_break_joins_it() {
 #[test]
 fn an_empty_task_after_a_removed_list_is_normalized() {
     // Built by edits in a session, in which normalizing meets the tree as they left it.
-    let mut editor = new_session();
-    let list = |tight| EventKind::Start(Tag::List { start: None, tight });
-    let separator = || EventKind::Separator {
-        value: Text::Literal("\n"),
-        conditional: false,
-    };
-    let root = editor.view().root().id();
-    let tasks = editor.append_child(root, list(false)).unwrap();
-    let item = EventKind::Start(Tag::Item {
-        checked: Some(false),
-        spread: true,
+    let document = new_session(|mut editor| {
+        let list = |tight| EventKind::Start(Tag::List { start: None, tight });
+        let separator = || EventKind::Separator {
+            value: Text::Literal("\n"),
+            conditional: false,
+        };
+        let root = editor.view().root().id();
+        let tasks = editor.append_child(root, list(false)).unwrap();
+        let item = EventKind::Start(Tag::Item {
+            checked: Some(false),
+            spread: true,
+        });
+        let item = editor.append_child(tasks, item).unwrap();
+        for kind in [
+            separator(),
+            list(true),
+            separator(),
+            separator(),
+            EventKind::Start(Tag::Paragraph),
+        ] {
+            editor.append_child(item, kind).unwrap();
+        }
+        let paragraph = EventKind::Start(Tag::Paragraph);
+        let paragraph = editor.append_child(item, paragraph).unwrap();
+        let text = EventKind::Text(Text::Literal("a"));
+        editor.append_child(paragraph, text).unwrap();
+        normalize_and_commit(editor)
     });
-    let item = editor.append_child(tasks, item).unwrap();
-    for kind in [
-        separator(),
-        list(true),
-        separator(),
-        separator(),
-        EventKind::Start(Tag::Paragraph),
-    ] {
-        editor.append_child(item, kind).unwrap();
-    }
-    let paragraph = EventKind::Start(Tag::Paragraph);
-    let paragraph = editor.append_child(item, paragraph).unwrap();
-    let text = EventKind::Text(Text::Literal("a"));
-    editor.append_child(paragraph, text).unwrap();
-    let document = normalize_and_commit(editor);
     assert_eq!(to_markdown(&document).unwrap(), "- [ ]\n\n  a\n");
     assert!(unchanged_by_normalize(&document));
 }
@@ -5711,7 +6045,7 @@ fn html_after_empty_items_that_do_not_take_it_adds_no_blank_line() {
         let html = rendered(&document);
         for _ in 0..2 {
             assert_eq!(to_markdown(&document).unwrap(), source);
-            document = normalize_and_commit(edit(document));
+            document = edit(document, normalize_and_commit);
             assert_eq!(rendered(&document), html, "{source:?}");
         }
     }
@@ -5725,7 +6059,7 @@ fn html_after_an_item_with_content_that_follows_an_empty_one_adds_no_blank_line(
     let source = "- a\n  - -\n    -   # h\n       <div>\n";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
     let html = rendered(&document);
-    let document = normalize_and_commit(edit(document));
+    let document = edit(document, normalize_and_commit);
     assert_eq!(rendered(&document), html);
     let written = to_markdown(&document).unwrap();
     let read = Document::parse(written.clone(), &ParseOptions::default()).unwrap();
@@ -5757,13 +6091,13 @@ fn normalizing_keeps_nested_empty_items_before_html_as_parsed() {
                         let document =
                             Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
                         let html = rendered(&document);
-                        let document = normalize_and_commit(edit(document));
+                        let document = edit(document, normalize_and_commit);
                         assert_eq!(rendered(&document), html, "{source:?}");
                         let written = to_markdown(&document).unwrap();
                         let read =
                             Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
                         assert_eq!(rendered(&read), html, "{source:?}");
-                        let read = normalize_and_commit(edit(read));
+                        let read = edit(read, normalize_and_commit);
                         assert_eq!(to_markdown(&read).unwrap(), written, "{source:?}");
                     }
                 }
@@ -5793,29 +6127,31 @@ fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
     )
     .unwrap();
     assert!(!unchanged_by_normalize(&parsed));
-    let document = normalize_and_commit(edit(parsed.clone()));
+    let document = edit(parsed.clone(), normalize_and_commit);
     assert_ne!(spreads(document.root()), spreads(parsed.root()));
     let written = support::fixture::to_markdown(&document).unwrap();
-    let reread = normalize_and_commit(edit(
+    let reread = edit(
         Document::parse(written, &ParseOptions::gfm()).unwrap(),
-    ));
+        normalize_and_commit,
+    );
     assert_eq!(spreads(reread.root()), spreads(document.root()));
     assert_eq!(canonical(&reread), canonical(&document));
     // Detaching `b` leaves the first item one block, which no blank line can be between.
     // Detached in a session, in which normalizing meets the tree as the detach left it.
     let document = Document::parse("- a\n\n  b\n- c".to_owned(), &ParseOptions::gfm()).unwrap();
-    let mut editor = edit(document);
-    let list = editor.children(editor.root_id()).next().unwrap();
-    let item = editor.children(list).next().unwrap();
-    let b = editor
-        .children(item)
-        .filter(|&id| editor.view().resolve().node(id).unwrap().text_content() == "b")
-        .last()
-        .unwrap();
-    editor.detach(b).unwrap();
-    assert!(spreads(editor.view().root())[0]);
-    assert!(!normalize_unchanged(&mut editor));
-    let document = commit_unchanged(editor);
+    let document = edit(document, |mut editor| {
+        let list = editor.children(editor.root_id()).next().unwrap();
+        let item = editor.children(list).next().unwrap();
+        let b = editor
+            .children(item)
+            .filter(|&id| editor.view().resolve().node(id).unwrap().text_content() == "b")
+            .last()
+            .unwrap();
+        editor.detach(b).unwrap();
+        assert!(spreads(editor.view().root())[0]);
+        assert!(!normalize_unchanged(&mut editor));
+        commit_unchanged(editor)
+    });
     assert!(unchanged_by_normalize(&document));
     assert_eq!(spreads(document.root()), [false, false]);
     assert_eq!(
@@ -5832,90 +6168,94 @@ fn entry_points_refuse_a_freed_node() {
     let options = ParseOptions::default();
     let document = Document::parse("a\n\n# h\n".to_owned(), &options).unwrap();
     // The nodes are appended in a session, in which normalizing removes and frees them.
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    let paragraph = editor.children(root).next().unwrap();
-    // Emphasis without children, and empty text, which normalizing removes.
-    let container = editor
-        .append_child(paragraph, EventKind::Start(Tag::Emphasis))
-        .unwrap();
-    let leaf = editor
-        .append_child(paragraph, EventKind::Text(Text::Literal("")))
-        .unwrap();
-    // A table without a row, which is removed with its head and body.
-    let table = editor
-        .append_child(
-            root,
-            EventKind::Start(Tag::Table {
-                alignments: Box::new([]),
-            }),
-        )
-        .unwrap();
-    let parts = [
-        editor
-            .append_child(table, EventKind::Start(Tag::TableHead))
-            .unwrap(),
-        editor
-            .append_child(table, EventKind::Start(Tag::TableBody))
-            .unwrap(),
-    ];
-    editor.normalize();
-    let view = editor.view();
-    for freed in [container, leaf, table, parts[0], parts[1]] {
-        assert!(view.node(freed).is_none());
-    }
-    let mut document = commit_unchanged(editor);
+    let (mut document, freed) = edit(document, |mut editor| {
+        let root = editor.root_id();
+        let paragraph = editor.children(root).next().unwrap();
+        // Emphasis without children, and empty text, which normalizing removes.
+        let container = editor
+            .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+            .unwrap();
+        let leaf = editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("")))
+            .unwrap();
+        // A table without a row, which is removed with its head and body.
+        let table = editor
+            .append_child(
+                root,
+                EventKind::Start(Tag::Table {
+                    alignments: Box::new([]),
+                }),
+            )
+            .unwrap();
+        let parts = [
+            editor
+                .append_child(table, EventKind::Start(Tag::TableHead))
+                .unwrap(),
+            editor
+                .append_child(table, EventKind::Start(Tag::TableBody))
+                .unwrap(),
+        ];
+        editor.normalize();
+        let view = editor.view();
+        for freed in [container, leaf, table, parts[0], parts[1]] {
+            assert!(view.node(freed).is_none());
+        }
+        // Childless nodes, and a table and its head, which had children when they were removed.
+        (commit_unchanged(editor), [container, leaf, table, parts[0]])
+    });
     // A live tree of its own, to attach: a session's, as a commit frees the trees its session
     // left detached, so each session makes its own, in the same place.
-    let with_loose = |document: Document| {
-        let mut editor = edit(document);
+    let with_loose = |editor: &mut Editor| {
         let paragraph = editor.children(editor.root_id()).next().unwrap();
         let loose = editor
             .append_child(paragraph, EventKind::Text(Text::Literal("c")))
             .unwrap();
         editor.detach(loose).unwrap();
-        (editor, paragraph, loose)
+        (paragraph, loose)
     };
     let other = Document::parse("b\n".to_owned(), &options).unwrap();
     let copied = other.root().children();
     let text = || EventKind::Text(Text::Literal("b"));
     let state = |document: &Document| format!("{:?}", document);
     let insert = InsertOptions::default();
-
-    // Childless nodes, and a table and its head, which had children when they were removed.
-    for freed in [container, leaf, table, parts[0]] {
+    for freed in freed {
         // The session, its loose tree made, refuses each edit and changes nothing, in the session
         // and once committed, as against the same session without them, whose commit frees the
         // loose tree as well and so leaves its slot empty.
-        let before = state(&with_loose(document.clone()).0.commit());
-        let (mut editor, paragraph, loose) = with_loose(document);
-        let in_session = support::session::arena_state(editor.view());
-        assert!(editor.emphasize(freed, 0..1).is_err());
-        assert!(editor.strong(freed, 0..1).is_err());
-        assert!(editor.strike(freed, 0..1).is_err());
-        assert!(editor.unemphasize(freed, 0..1).is_err());
-        assert!(editor.unstrong(freed, 0..1).is_err());
-        assert!(editor.unstrike(freed, 0..1).is_err());
-        assert!(editor.set_kind(freed, text()).is_err());
-        assert!(editor.set_text(freed, "b").is_err());
-        assert!(editor.set_syntax(freed, None).is_err());
-        assert!(editor.append_child(freed, text()).is_err());
-        assert!(editor.detach(freed).is_err());
-        assert!(editor.attach(paragraph, freed, None).is_err());
-        assert!(editor.attach(freed, loose, None).is_err());
-        assert!(editor.attach(paragraph, loose, Some(freed)).is_err());
-        assert!(editor.extract_children(freed).is_err());
-        assert!(editor
-            .replace_heading_section(freed, 0, &other, true, true)
-            .is_err());
-        assert!(editor
-            .insert_from(freed, None, copied.clone(), &insert)
-            .is_err());
-        assert!(editor
-            .insert_from(paragraph, Some(freed), copied.clone(), &insert)
-            .is_err());
-        assert_eq!(support::session::arena_state(editor.view()), in_session);
-        document = editor.commit();
+        let before = state(&edit(document.clone(), |mut editor| {
+            with_loose(&mut editor);
+            editor.commit()
+        }));
+        document = edit(document, |mut editor| {
+            let (paragraph, loose) = with_loose(&mut editor);
+            let in_session = support::session::arena_state(editor.view());
+            assert!(editor.emphasize(freed, 0..1).is_err());
+            assert!(editor.strong(freed, 0..1).is_err());
+            assert!(editor.strike(freed, 0..1).is_err());
+            assert!(editor.unemphasize(freed, 0..1).is_err());
+            assert!(editor.unstrong(freed, 0..1).is_err());
+            assert!(editor.unstrike(freed, 0..1).is_err());
+            assert!(editor.set_kind(freed, text()).is_err());
+            assert!(editor.set_text(freed, "b").is_err());
+            assert!(editor.set_syntax(freed, None).is_err());
+            assert!(editor.append_child(freed, text()).is_err());
+            assert!(editor.detach(freed).is_err());
+            assert!(editor.attach(paragraph, freed, None).is_err());
+            assert!(editor.attach(freed, loose, None).is_err());
+            assert!(editor.attach(paragraph, loose, Some(freed)).is_err());
+            assert!(editor.extract_children(freed).is_err());
+            assert!(editor
+                .replace_heading_section(freed, 0, &other, true, true)
+                .is_err());
+            assert!(editor
+                .insert_from(freed, None, copied.clone(), &insert)
+                .is_err());
+            assert!(editor
+                .insert_from(paragraph, Some(freed), copied.clone(), &insert)
+                .is_err());
+            assert_eq!(support::session::arena_state(editor.view()), in_session);
+            editor.commit()
+        });
         assert_eq!(state(&document), before);
     }
     // The heading is still live, and the section edits still work beside the freed nodes.

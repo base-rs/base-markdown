@@ -4,12 +4,12 @@
 
 Edits in Markdown's terms, the fourth layer of `design/layers.md`, each give a tree that has a spelling, or refuse and change nothing, so that their callers never meet the writer's refusals.
 
-- **An editing session.** `document.edit(options)` takes the document by value and returns an `Editor`, which owns it, the `MarkdownOptions` that its guarantee is for, and the bindings of a `Resolution`, which it keeps valid; `editor.commit()` gives the document back, settled (`design/spelling.md`). Every operation is a method of the editor, which plans against those bindings, checks that the block it changes has a spelling under those options, and only then changes the document, so a refused operation changes nothing, as contract 6.1 asks of every edit, and needs no undo. The first operation is:
+- **An editing session.** `document.edit(options, |editor| …)` takes the document by value and gives its closure an `Editor`, which owns it, the `MarkdownOptions` that its guarantee is for, and the bindings of a `Resolution`, which it keeps valid; `editor.commit()` gives the document back, settled, and `edit` returns what the closure returns (`design/spelling.md`). Every operation is a method of the editor, which plans against those bindings, checks that the block it changes has a spelling under those options, and only then changes the document, so a refused operation changes nothing, as contract 6.1 asks of every edit, and needs no undo. The first operation is:
 
   ```rust
   impl<S: AsRef<str>> Document<S> {
-      /// Start an editing session, whose edits each give a tree that `options` write.
-      pub fn edit(self, options: MarkdownOptions) -> Editor<S>;
+      /// Run an editing session in `edit`, whose edits each give a tree that `options` write.
+      pub fn edit<R>(self, options: MarkdownOptions, edit: impl FnOnce(Editor<S>) -> R) -> R;
   }
   impl<S: AsRef<str>> Editor<S> {
       /// Emphasize the characters `range` of the visible text of `block`.

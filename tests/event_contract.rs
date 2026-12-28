@@ -241,19 +241,20 @@ fn all_invalid_metadata_is_rejected_before_rendering_or_editing() {
     let ast = Document::parse("x", &options.parse).unwrap();
     let leaf = ast.events().count();
     assert!(leaf > 0);
-    let mut editor = ast.edit(MarkdownOptions::default());
-    let paragraph = editor.view().root().first_child().unwrap();
-    let text = paragraph.first_child().unwrap().id();
-    for kind in kinds {
-        assert!(editor.set_kind(text, kind.clone()).is_err());
-        assert!(render_events(
-            "x",
-            document(vec![kind]),
-            &options.compile,
-            &mut String::new()
-        )
-        .is_err());
-    }
+    ast.edit(MarkdownOptions::default(), |mut editor| {
+        let paragraph = editor.view().root().first_child().unwrap();
+        let text = paragraph.first_child().unwrap().id();
+        for kind in kinds {
+            assert!(editor.set_kind(text, kind.clone()).is_err());
+            assert!(render_events(
+                "x",
+                document(vec![kind]),
+                &options.compile,
+                &mut String::new()
+            )
+            .is_err());
+        }
+    });
     for span in [2..2, std::ops::Range { start: 1, end: 0 }] {
         let input = vec![Ok(Event {
             kind: EventKind::Start(Tag::Document {
@@ -303,8 +304,11 @@ fn build(source: &str, kind: EventKind<'static>) -> Result<(), StreamError> {
     let mut builder = DocumentBuilder::new();
     builder.consume(&mut paragraph(kind).into_iter(), usize::MAX)?;
     builder
-        .finish(source, base_markdown::MarkdownOptions::default())
-        .map(base_markdown::Editor::commit)
+        .finish(
+            source,
+            base_markdown::MarkdownOptions::default(),
+            base_markdown::Editor::commit,
+        )
         .map(drop)
 }
 
@@ -315,89 +319,91 @@ fn inline_code_languages_outside_the_prefix_grammar_are_rejected() {
     let options = Options::default();
     // Options without inline code languages read none, valid or not.
     let ast = Document::parse("`x`", &ParseOptions::gfm()).unwrap();
-    let mut editor = ast.edit(MarkdownOptions::default());
-    let paragraph_id = editor.view().root().first_child().unwrap().id();
-    let text = editor
-        .view()
-        .node(paragraph_id)
-        .unwrap()
-        .first_child()
-        .unwrap()
-        .id();
-    assert!(matches!(
-        editor.set_kind(text, code("rust")),
-        Err(StreamError::InvalidValue)
-    ));
+    ast.edit(MarkdownOptions::default(), |mut editor| {
+        let paragraph_id = editor.view().root().first_child().unwrap().id();
+        let text = editor
+            .view()
+            .node(paragraph_id)
+            .unwrap()
+            .first_child()
+            .unwrap()
+            .id();
+        assert!(matches!(
+            editor.set_kind(text, code("rust")),
+            Err(StreamError::InvalidValue)
+        ));
+    });
     let ast = Document::parse("`x`", &ParseOptions::default()).unwrap();
-    let mut editor = ast.edit(MarkdownOptions::default());
-    let paragraph_id = editor.view().root().first_child().unwrap().id();
-    let text = editor
-        .view()
-        .node(paragraph_id)
-        .unwrap()
-        .first_child()
-        .unwrap()
-        .id();
-    let invalid = |result: Result<(), StreamError>| {
-        assert!(
-            matches!(result, Err(StreamError::InvalidValue)),
-            "{:?}",
-            result
-        );
-    };
-    for language in INVALID_LANGUAGES {
-        let owned = EventKind::Code {
-            value: Text::Literal("v"),
-            language: Some(Text::from(String::from(language))),
+    ast.edit(MarkdownOptions::default(), |mut editor| {
+        let paragraph_id = editor.view().root().first_child().unwrap().id();
+        let text = editor
+            .view()
+            .node(paragraph_id)
+            .unwrap()
+            .first_child()
+            .unwrap()
+            .id();
+        let invalid = |result: Result<(), StreamError>| {
+            assert!(
+                matches!(result, Err(StreamError::InvalidValue)),
+                "{:?}",
+                result
+            );
         };
-        for kind in [code(language), owned] {
-            invalid(editor.set_kind(text, kind.clone()));
-            invalid(editor.append_child(paragraph_id, kind.clone()).map(drop));
+        for language in INVALID_LANGUAGES {
+            let owned = EventKind::Code {
+                value: Text::Literal("v"),
+                language: Some(Text::from(String::from(language))),
+            };
+            for kind in [code(language), owned] {
+                invalid(editor.set_kind(text, kind.clone()));
+                invalid(editor.append_child(paragraph_id, kind.clone()).map(drop));
+                invalid(render_events(
+                    "x",
+                    paragraph(kind.clone()),
+                    &options.compile,
+                    &mut String::new(),
+                ));
+                // A literal or owned language is checked as it is consumed.
+                let mut builder = DocumentBuilder::new();
+                invalid(
+                    builder
+                        .consume(&mut paragraph(kind).into_iter(), usize::MAX)
+                        .map(drop),
+                );
+            }
+            // A source-backed one is checked once the source is known.
+            let source = format!("{language}:`v`");
+            let kind = EventKind::Code {
+                value: Text::Literal("v"),
+                language: Some(Text::Source(0..language.len())),
+            };
+            invalid(build(&source, kind.clone()));
             invalid(render_events(
-                "x",
-                paragraph(kind.clone()),
+                &source,
+                paragraph(kind),
                 &options.compile,
                 &mut String::new(),
             ));
-            // A literal or owned language is checked as it is consumed.
-            let mut builder = DocumentBuilder::new();
-            invalid(
-                builder
-                    .consume(&mut paragraph(kind).into_iter(), usize::MAX)
-                    .map(drop),
-            );
         }
-        // A source-backed one is checked once the source is known.
-        let source = format!("{language}:`v`");
-        let kind = EventKind::Code {
-            value: Text::Literal("v"),
-            language: Some(Text::Source(0..language.len())),
-        };
-        invalid(build(&source, kind.clone()));
-        invalid(render_events(
-            &source,
-            paragraph(kind),
-            &options.compile,
-            &mut String::new(),
-        ));
-    }
-    assert_eq!(StreamError::InvalidValue.to_string(), "invalid event value");
-    for language in VALID_LANGUAGES {
-        editor.set_kind(text, code(language)).unwrap();
-        editor.append_child(paragraph_id, code(language)).unwrap();
-        let mut html = String::new();
-        render_events("x", paragraph(code(language)), &options.compile, &mut html).unwrap();
-        assert_eq!(
-            html,
-            format!("<p><code class=\"language-{language}\">v</code></p>")
-        );
-        let source = format!("{language}:`v`");
-        let kind = EventKind::Code {
-            value: Text::Literal("v"),
-            language: Some(Text::Source(0..language.len())),
-        };
-        build(&source, kind).unwrap();
-    }
+        assert_eq!(StreamError::InvalidValue.to_string(), "invalid event value");
+        for language in VALID_LANGUAGES {
+            editor.set_kind(text, code(language)).unwrap();
+            editor.append_child(paragraph_id, code(language)).unwrap();
+            let mut html = String::new();
+            render_events("x", paragraph(code(language)), &options.compile, &mut html).unwrap();
+            assert_eq!(
+                html,
+                format!("<p><code class=\"language-{language}\">v</code></p>")
+            );
+            let source = format!("{language}:`v`");
+            let kind = EventKind::Code {
+                value: Text::Literal("v"),
+                language: Some(Text::Source(0..language.len())),
+            };
+            build(&source, kind).unwrap();
+        }
+    });
 }
 
 fn block(info: Option<Text<'static>>) -> EventKind<'static> {
@@ -418,68 +424,69 @@ fn code_block_info_strings_that_cannot_be_written_are_rejected() {
     let options = Options::default();
     let source = "x\n\n```\n```\n";
     let ast = Document::parse(source, &options.parse).unwrap();
-    let mut editor = ast.edit(MarkdownOptions::default());
-    let root = editor.view().root();
-    let code = root
-        .descendants()
-        .find(|node| matches!(node.kind(), EventKind::CodeBlock { .. }))
-        .unwrap()
-        .id();
-    let root = root.id();
-    let check = |editor: &mut Editor<&str>, kind: EventKind<'static>, valid: bool| {
-        let results = [
-            editor.set_kind(code, kind.clone()),
-            editor.append_child(root, kind.clone()).map(drop),
-            render_events(
-                source,
-                document(vec![kind.clone()]),
-                &options.compile,
-                &mut String::new(),
-            ),
-            DocumentBuilder::new()
-                .consume(&mut document(vec![kind.clone()]).into_iter(), usize::MAX)
-                .map(drop),
-        ];
-        for result in results {
-            if valid {
-                assert!(result.is_ok(), "{:?}: {:?}", kind, result);
-            } else {
-                assert!(
-                    matches!(result, Err(StreamError::InvalidValue)),
-                    "{:?}: {:?}",
-                    kind,
-                    result
-                );
+    ast.edit(MarkdownOptions::default(), |mut editor| {
+        let root = editor.view().root();
+        let code = root
+            .descendants()
+            .find(|node| matches!(node.kind(), EventKind::CodeBlock { .. }))
+            .unwrap()
+            .id();
+        let root = root.id();
+        let check = |editor: &mut Editor<&str>, kind: EventKind<'static>, valid: bool| {
+            let results = [
+                editor.set_kind(code, kind.clone()),
+                editor.append_child(root, kind.clone()).map(drop),
+                render_events(
+                    source,
+                    document(vec![kind.clone()]),
+                    &options.compile,
+                    &mut String::new(),
+                ),
+                DocumentBuilder::new()
+                    .consume(&mut document(vec![kind.clone()]).into_iter(), usize::MAX)
+                    .map(drop),
+            ];
+            for result in results {
+                if valid {
+                    assert!(result.is_ok(), "{:?}: {:?}", kind, result);
+                } else {
+                    assert!(
+                        matches!(result, Err(StreamError::InvalidValue)),
+                        "{:?}: {:?}",
+                        kind,
+                        result
+                    );
+                }
             }
+        };
+        for empty in [
+            Text::Literal(""),
+            Text::from(String::new()),
+            Text::Source(1..1),
+        ] {
+            check(&mut editor, block(Some(empty)), false);
         }
-    };
-    for empty in [
-        Text::Literal(""),
-        Text::from(String::new()),
-        Text::Source(1..1),
-    ] {
-        check(&mut editor, block(Some(empty)), false);
-    }
-    for info in [
-        "x", "~x", "`x", "a b", " x\t", "a\nb", "\r", "&amp;", "\\", "math", " ",
-    ] {
-        check(&mut editor, block(Some(Text::Literal(info))), true);
-    }
-    check(&mut editor, block(Some(Text::Source(0..1))), true);
-    // Out-of-range text is reported as such, in the info string or the value.
-    let out_of_range = EventKind::CodeBlock {
-        value: Text::Source(0..99),
-        info: Some(Text::Literal("x")),
-        fence: None,
-        unclosed: false,
-    };
-    for kind in [block(Some(Text::Source(0..99))), out_of_range] {
-        assert!(matches!(
-            editor.set_kind(code, kind),
-            Err(StreamError::InvalidRange)
-        ));
-    }
-    check(&mut editor, block(None), true);
+        for info in [
+            "x", "~x", "`x", "a b", " x\t", "a\nb", "\r", "&amp;", "\\", "math", " ",
+        ] {
+            check(&mut editor, block(Some(Text::Literal(info))), true);
+        }
+        check(&mut editor, block(Some(Text::Source(0..1))), true);
+        // Out-of-range text is reported as such, in the info string or the value.
+        let out_of_range = EventKind::CodeBlock {
+            value: Text::Source(0..99),
+            info: Some(Text::Literal("x")),
+            fence: None,
+            unclosed: false,
+        };
+        for kind in [block(Some(Text::Source(0..99))), out_of_range] {
+            assert!(matches!(
+                editor.set_kind(code, kind),
+                Err(StreamError::InvalidRange)
+            ));
+        }
+        check(&mut editor, block(None), true);
+    });
 }
 
 #[test]
@@ -533,8 +540,11 @@ fn builder_failures_are_permanent_and_completion_does_not_pull_again() {
         assert!(builder.consume(&mut input.into_iter(), usize::MAX).is_err());
         assert!(builder.consume(&mut std::iter::empty(), 0).is_err());
         assert!(builder
-            .finish("", base_markdown::MarkdownOptions::default())
-            .map(base_markdown::Editor::commit)
+            .finish(
+                "",
+                base_markdown::MarkdownOptions::default(),
+                base_markdown::Editor::commit
+            )
             .is_err());
     }
     let mut builder = DocumentBuilder::new();
@@ -550,8 +560,11 @@ fn builder_failures_are_permanent_and_completion_does_not_pull_again() {
     );
     assert_eq!(
         builder
-            .finish("", base_markdown::MarkdownOptions::default())
-            .map(base_markdown::Editor::commit)
+            .finish(
+                "",
+                base_markdown::MarkdownOptions::default(),
+                base_markdown::Editor::commit
+            )
             .unwrap()
             .slots()
             .len(),
@@ -584,28 +597,29 @@ fn builder_links_siblings_across_nested_and_empty_containers() {
         let mut events = input.iter().cloned().map(Ok);
         while builder.consume(&mut events, budget).unwrap() == BuildProgress::Pending {}
         // Read in the session, as the builder leaves the tree, which its commit would change.
-        let editor = builder
-            .finish("", base_markdown::MarkdownOptions::default())
+        builder
+            .finish("", base_markdown::MarkdownOptions::default(), |editor| {
+                let ast = editor.view();
+                assert_eq!(
+                    ast.events().map(Result::unwrap).collect::<Vec<_>>(),
+                    input,
+                    "budget {budget}"
+                );
+                // Every child in each sibling chain keeps its own parent, including after closing nested and empty containers.
+                let mut parents = vec![ast.root()];
+                let mut visited = 0;
+                while let Some(parent) = parents.pop() {
+                    visited += 1;
+                    let mut child = parent.first_child();
+                    while let Some(node) = child {
+                        assert_eq!(node.parent(), Some(parent));
+                        parents.push(node);
+                        child = node.next_sibling();
+                    }
+                }
+                assert_eq!(visited, ast.slots().len());
+            })
             .unwrap();
-        let ast = editor.view();
-        assert_eq!(
-            ast.events().map(Result::unwrap).collect::<Vec<_>>(),
-            input,
-            "budget {budget}"
-        );
-        // Every child in each sibling chain keeps its own parent, including after closing nested and empty containers.
-        let mut parents = vec![ast.root()];
-        let mut visited = 0;
-        while let Some(parent) = parents.pop() {
-            visited += 1;
-            let mut child = parent.first_child();
-            while let Some(node) = child {
-                assert_eq!(node.parent(), Some(parent));
-                parents.push(node);
-                child = node.next_sibling();
-            }
-        }
-        assert_eq!(visited, ast.slots().len());
     }
 }
 
@@ -623,73 +637,77 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
         builder
             .consume(&mut document(kinds).into_iter(), usize::MAX)
             .unwrap();
-        let mut ast = builder
-            .finish("x", base_markdown::MarkdownOptions::default())
+        builder
+            .finish("x", base_markdown::MarkdownOptions::default(), |mut ast| {
+                let root = ast.view().root();
+                assert!(root.parent().is_none());
+                let root = root.id();
+                assert!(ast.set_text(root, "").is_err());
+                let mut id = ast.view().root().first_child().map(|node| node.id());
+                while let Some(current) = id {
+                    let node = ast.view().node(current).unwrap();
+                    assert_eq!(node.parent().map(|parent| parent.id()), Some(root));
+                    id = node.next_sibling().map(|next| next.id());
+                    if matches!(node.kind(), EventKind::Text(_)) {
+                        let resolution = ast.resolution();
+                        let value =
+                            format!("{}!", resolution.node(current).unwrap().text_content());
+                        ast.set_text(current, value).unwrap();
+                    } else {
+                        ast.set_text(current, "\n").unwrap();
+                    }
+                }
+                let view = ast.view();
+                for event in view.events() {
+                    match event.unwrap().kind {
+                        EventKind::Text(value) => {
+                            assert!(value.resolve(view.source()).unwrap().ends_with('!'))
+                        }
+                        EventKind::SoftBreak(value) => {
+                            assert_eq!(value.resolve(view.source()).unwrap(), "\n")
+                        }
+                        _ => {}
+                    }
+                }
+            })
             .unwrap();
-        let root = ast.view().root();
-        assert!(root.parent().is_none());
-        let root = root.id();
-        assert!(ast.set_text(root, "").is_err());
-        let mut id = ast.view().root().first_child().map(|node| node.id());
-        while let Some(current) = id {
-            let node = ast.view().node(current).unwrap();
-            assert_eq!(node.parent().map(|parent| parent.id()), Some(root));
-            id = node.next_sibling().map(|next| next.id());
-            if matches!(node.kind(), EventKind::Text(_)) {
-                let resolution = ast.resolution();
-                let value = format!("{}!", resolution.node(current).unwrap().text_content());
-                ast.set_text(current, value).unwrap();
-            } else {
-                ast.set_text(current, "\n").unwrap();
-            }
-        }
-        let view = ast.view();
-        for event in view.events() {
-            match event.unwrap().kind {
-                EventKind::Text(value) => {
-                    assert!(value.resolve(view.source()).unwrap().ends_with('!'))
-                }
-                EventKind::SoftBreak(value) => {
-                    assert_eq!(value.resolve(view.source()).unwrap(), "\n")
-                }
-                _ => {}
-            }
-        }
     }
     // Other values keep the form the parser stores, so they are set through `set_kind`.
     let ast = Document::parse("`x`\n\n```\nx\n```\n\n<div>\n", &Options::default().parse).unwrap();
-    let mut ast = ast.edit(MarkdownOptions::default());
-    let ids = ast
-        .view()
-        .root()
-        .descendants()
-        .map(|node| node.id())
-        .collect::<Vec<_>>();
-    for id in ids {
-        if matches!(
-            ast.view().node(id).unwrap().kind(),
-            EventKind::Code { .. } | EventKind::CodeBlock { .. } | EventKind::Html { .. }
-        ) {
-            assert!(matches!(
-                ast.set_text(id, "x"),
-                Err(StreamError::InvalidRange)
-            ));
+    ast.edit(MarkdownOptions::default(), |mut ast| {
+        let ids = ast
+            .view()
+            .root()
+            .descendants()
+            .map(|node| node.id())
+            .collect::<Vec<_>>();
+        for id in ids {
+            if matches!(
+                ast.view().node(id).unwrap().kind(),
+                EventKind::Code { .. } | EventKind::CodeBlock { .. } | EventKind::Html { .. }
+            ) {
+                assert!(matches!(
+                    ast.set_text(id, "x"),
+                    Err(StreamError::InvalidRange)
+                ));
+            }
         }
-    }
+    });
     // IDs from another arena, found in a session of it, are checked before indexing.
-    let other = Document::parse("a *b* c", &Options::default().parse)
-        .unwrap()
-        .edit(MarkdownOptions::default());
-    let mut node = other.view().root().first_child().unwrap();
-    node = node.first_child().unwrap();
-    while let Some(next) = node.next_sibling() {
-        node = next;
-    }
-    let id = node.id();
+    let other = Document::parse("a *b* c", &Options::default().parse).unwrap();
+    let id = other.edit(MarkdownOptions::default(), |other| {
+        let mut node = other.view().root().first_child().unwrap();
+        node = node.first_child().unwrap();
+        while let Some(next) = node.next_sibling() {
+            node = next;
+        }
+        node.id()
+    });
     let tiny = Document::parse("", &Options::default().parse).unwrap();
-    let mut tiny = tiny.edit(MarkdownOptions::default());
-    assert!(tiny.set_text(id, "x").is_err());
-    assert!(tiny.set_kind(id, EventKind::Rule).is_err());
+    tiny.edit(MarkdownOptions::default(), |mut tiny| {
+        assert!(tiny.set_text(id, "x").is_err());
+        assert!(tiny.set_kind(id, EventKind::Rule).is_err());
+    });
 }
 
 #[test]
@@ -941,42 +959,44 @@ fn capture_nesting_is_checked_during_construction_rendering_and_edits() {
         }
     }
     let ast = Document::parse("> # h", &options.parse).unwrap();
-    let mut editor = ast.edit(MarkdownOptions::default());
-    let quote = editor.view().root().first_child().unwrap().id();
-    assert!(editor
-        .set_kind(quote, EventKind::Start(Tag::Heading(1)))
-        .is_err());
-    let heading = editor
-        .view()
-        .node(quote)
-        .unwrap()
-        .first_child()
-        .unwrap()
-        .id();
-    let text = editor
-        .view()
-        .node(heading)
-        .unwrap()
-        .first_child()
-        .unwrap()
-        .id();
-    assert!(editor
-        .set_kind(text, EventKind::Start(Tag::Heading(2)))
-        .is_err());
+    ast.edit(MarkdownOptions::default(), |mut editor| {
+        let quote = editor.view().root().first_child().unwrap().id();
+        assert!(editor
+            .set_kind(quote, EventKind::Start(Tag::Heading(1)))
+            .is_err());
+        let heading = editor
+            .view()
+            .node(quote)
+            .unwrap()
+            .first_child()
+            .unwrap()
+            .id();
+        let text = editor
+            .view()
+            .node(heading)
+            .unwrap()
+            .first_child()
+            .unwrap()
+            .id();
+        assert!(editor
+            .set_kind(text, EventKind::Start(Tag::Heading(2)))
+            .is_err());
+    });
     // A block cannot become phrasing, which its place and its children could not hold.
     let ast = Document::parse("> a\n\n# h", &options.parse).unwrap();
-    let mut editor = ast.edit(MarkdownOptions::default());
-    let quote = editor.view().root().first_child().unwrap().id();
-    assert!(matches!(
-        editor.set_kind(
-            quote,
-            EventKind::Start(Tag::Image(Target::Resource {
-                destination: Text::Literal("x"),
-                title: None
-            })),
-        ),
-        Err(StreamError::InvalidNesting)
-    ));
+    ast.edit(MarkdownOptions::default(), |mut editor| {
+        let quote = editor.view().root().first_child().unwrap().id();
+        assert!(matches!(
+            editor.set_kind(
+                quote,
+                EventKind::Start(Tag::Image(Target::Resource {
+                    destination: Text::Literal("x"),
+                    title: None
+                })),
+            ),
+            Err(StreamError::InvalidNesting)
+        ));
+    });
 }
 
 #[test]
@@ -1239,15 +1259,16 @@ fn set_text_reads_nothing_of_a_buffer_with_interior_mutability() {
     }
     let changed = Rc::new(Cell::new(false));
     let ast = Document::parse(Source(changed.clone()), &Options::default().parse).unwrap();
-    let mut ast = ast.edit(MarkdownOptions::default());
-    let paragraph = ast.view().root().first_child().unwrap();
-    let text = paragraph.first_child().unwrap().id();
-    changed.set(true);
-    ast.set_text(text, "x").unwrap();
-    assert!(matches!(
-        &ast.view().node(text).unwrap().kind(),
-        EventKind::Text(value) if value.resolve("").unwrap() == "x"
-    ));
+    ast.edit(MarkdownOptions::default(), |mut ast| {
+        let paragraph = ast.view().root().first_child().unwrap();
+        let text = paragraph.first_child().unwrap().id();
+        changed.set(true);
+        ast.set_text(text, "x").unwrap();
+        assert!(matches!(
+            &ast.view().node(text).unwrap().kind(),
+            EventKind::Text(value) if value.resolve("").unwrap() == "x"
+        ));
+    });
 }
 
 #[test]
@@ -1403,83 +1424,89 @@ fn definition(label: Text<'static>) -> EventKind<'static> {
 fn definition_labels_longer_than_the_parser_reads_are_rejected() {
     let options = Options::default();
     let ast = Document::parse("[r]: /u", &options.parse).unwrap();
-    let mut ast = ast.edit(MarkdownOptions::default());
-    let id = ast.view().root().first_child().unwrap().id();
-    let a = |count: usize| "a".repeat(count);
-    let render = |source: &str, kind: EventKind<'static>| {
-        render_events(
-            source,
-            document(vec![kind]),
-            &options.compile,
-            &mut String::new(),
-        )
-    };
-    // At most 1,000 bytes, as cmark-gfm reads them, a line ending one and the spaces and tabs
-    // after it none.
-    let fits = [
-        a(1000),
-        format!("{}\n   \t{}", a(500), a(499)),
-        format!("{}\t{}", a(500), a(499)),
-        format!("{}\\]", a(998)),
-        format!("{}\\\\", a(998)),
-    ];
-    let long = [
-        a(1001),
-        format!("{}\\]", a(999)),
-        format!("{}]", a(997)),
-        format!("{}\\", a(997)),
-        format!("{}\n{}", a(500), a(500)),
-        format!("{}\t{}", a(500), a(500)),
-    ];
-    let mut check = |label: &String, valid: bool| {
-        let kind = definition(Text::from(label.clone()));
-        let results = [
-            ast.set_kind(id, kind.clone()),
-            // A fresh document, as an edit adds no second definition of a label.
-            {
-                let fresh = Document::parse("", &options.parse).unwrap();
-                let mut fresh = fresh.edit(MarkdownOptions::default());
-                let root = fresh.view().root().id();
-                fresh.append_child(root, kind.clone()).map(drop)
-            },
-            render("", kind.clone()),
-            DocumentBuilder::new()
-                .consume(&mut document(vec![kind]).into_iter(), usize::MAX)
-                .map(drop),
-            // A source-backed label is checked once the source is known.
-            {
-                let mut builder = DocumentBuilder::new();
-                builder
-                    .consume(
-                        &mut document(vec![definition(Text::Source(0..label.len()))]).into_iter(),
-                        usize::MAX,
-                    )
-                    .and_then(|_| {
-                        builder
-                            .finish(label, base_markdown::MarkdownOptions::default())
-                            .map(base_markdown::Editor::commit)
-                            .map(drop)
-                    })
-            },
-            render(label, definition(Text::Source(0..label.len()))),
+    ast.edit(MarkdownOptions::default(), |mut ast| {
+        let id = ast.view().root().first_child().unwrap().id();
+        let a = |count: usize| "a".repeat(count);
+        let render = |source: &str, kind: EventKind<'static>| {
+            render_events(
+                source,
+                document(vec![kind]),
+                &options.compile,
+                &mut String::new(),
+            )
+        };
+        // At most 1,000 bytes, as cmark-gfm reads them, a line ending one and the spaces and tabs
+        // after it none.
+        let fits = [
+            a(1000),
+            format!("{}\n   \t{}", a(500), a(499)),
+            format!("{}\t{}", a(500), a(499)),
+            format!("{}\\]", a(998)),
+            format!("{}\\\\", a(998)),
         ];
-        for result in results {
-            if valid {
-                assert!(result.is_ok(), "{:?}: {:?}", label, result);
-            } else {
-                assert!(
-                    matches!(result, Err(StreamError::InvalidValue)),
-                    "{:?}: {:?}",
-                    label,
-                    result
-                );
+        let long = [
+            a(1001),
+            format!("{}\\]", a(999)),
+            format!("{}]", a(997)),
+            format!("{}\\", a(997)),
+            format!("{}\n{}", a(500), a(500)),
+            format!("{}\t{}", a(500), a(500)),
+        ];
+        let mut check = |label: &String, valid: bool| {
+            let kind = definition(Text::from(label.clone()));
+            let results = [
+                ast.set_kind(id, kind.clone()),
+                // A fresh document, as an edit adds no second definition of a label.
+                {
+                    let fresh = Document::parse("", &options.parse).unwrap();
+                    fresh.edit(MarkdownOptions::default(), |mut fresh| {
+                        let root = fresh.view().root().id();
+                        fresh.append_child(root, kind.clone()).map(drop)
+                    })
+                },
+                render("", kind.clone()),
+                DocumentBuilder::new()
+                    .consume(&mut document(vec![kind]).into_iter(), usize::MAX)
+                    .map(drop),
+                // A source-backed label is checked once the source is known.
+                {
+                    let mut builder = DocumentBuilder::new();
+                    builder
+                        .consume(
+                            &mut document(vec![definition(Text::Source(0..label.len()))])
+                                .into_iter(),
+                            usize::MAX,
+                        )
+                        .and_then(|_| {
+                            builder
+                                .finish(
+                                    label,
+                                    base_markdown::MarkdownOptions::default(),
+                                    base_markdown::Editor::commit,
+                                )
+                                .map(drop)
+                        })
+                },
+                render(label, definition(Text::Source(0..label.len()))),
+            ];
+            for result in results {
+                if valid {
+                    assert!(result.is_ok(), "{:?}: {:?}", label, result);
+                } else {
+                    assert!(
+                        matches!(result, Err(StreamError::InvalidValue)),
+                        "{:?}: {:?}",
+                        label,
+                        result
+                    );
+                }
             }
+        };
+        for label in &fits {
+            check(label, true);
         }
-    };
-    for label in &fits {
-        check(label, true);
-    }
-    for label in &long {
-        check(label, false);
-    }
+        for label in &long {
+            check(label, false);
+        }
+    });
 }

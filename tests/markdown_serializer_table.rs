@@ -134,38 +134,44 @@ fn table_cells_escape_pipes_in_reference_labels() {
 #[test]
 fn table_cells_escape_bare_pipes_in_edited_reference_labels() {
     let document = Document::parse("| [x][a] |\n| - |\n\n[a]: c\n", &ParseOptions::gfm()).unwrap();
-    let mut editor = document.edit(Default::default());
-    let link = editor
-        .descendants(editor.root_id())
-        .find(|&id| {
-            matches!(
-                editor.node(id).unwrap().kind(),
-                EventKind::Start(Tag::Link { .. })
-            )
-        })
-        .unwrap();
-    let definition = editor
-        .descendants(editor.root_id())
-        .find(|&id| {
-            matches!(
-                editor.node(id).unwrap().kind(),
-                EventKind::Definition { .. }
-            )
-        })
-        .unwrap();
-    support::fixture::set_reference(&mut editor, link, ReferenceKind::Full, Text::Literal("a|b"))
-        .unwrap();
-    editor
-        .set_kind(
-            definition,
-            EventKind::Definition {
-                label: Text::Literal("a|b"),
-                destination: Text::Literal("c"),
-                title: None,
-            },
+    let document = document.edit(Default::default(), |mut editor| {
+        let link = editor
+            .descendants(editor.root_id())
+            .find(|&id| {
+                matches!(
+                    editor.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::Link { .. })
+                )
+            })
+            .unwrap();
+        let definition = editor
+            .descendants(editor.root_id())
+            .find(|&id| {
+                matches!(
+                    editor.node(id).unwrap().kind(),
+                    EventKind::Definition { .. }
+                )
+            })
+            .unwrap();
+        support::fixture::set_reference(
+            &mut editor,
+            link,
+            ReferenceKind::Full,
+            Text::Literal("a|b"),
         )
         .unwrap();
-    let document = commit_unchanged(editor);
+        editor
+            .set_kind(
+                definition,
+                EventKind::Definition {
+                    label: Text::Literal("a|b"),
+                    destination: Text::Literal("c"),
+                    title: None,
+                },
+            )
+            .unwrap();
+        commit_unchanged(editor)
+    });
     let decodes = to_html_with_options("| [x][a\\|b] |\n| - |\n\n[a|b]: c\n", &Options::gfm())
         .contains("<a href");
     match to_markdown(&document) {
@@ -202,29 +208,30 @@ fn labels_keep_their_raw_text() {
 #[test]
 fn edited_labels_are_written_as_they_are() {
     let document = Document::parse("[a]: c\n", &ParseOptions::gfm()).unwrap();
-    let mut editor = document.edit(Default::default());
-    let definition = editor
-        .descendants(editor.root_id())
-        .find(|&id| {
-            matches!(
-                editor.node(id).unwrap().kind(),
-                EventKind::Definition { .. }
-            )
-        })
-        .unwrap();
-    let definition_of = |label| EventKind::Definition {
-        label: Text::Literal(label),
-        destination: Text::Literal("c"),
-        title: None,
-    };
-    assert!(matches!(
-        editor.set_kind(definition, definition_of("a[b\\")),
-        Err(base_markdown::stream::StreamError::InvalidValue)
-    ));
-    editor
-        .set_kind(definition, definition_of("a\\[b\\\\"))
-        .unwrap();
-    let document = commit_unchanged(editor);
+    let document = document.edit(Default::default(), |mut editor| {
+        let definition = editor
+            .descendants(editor.root_id())
+            .find(|&id| {
+                matches!(
+                    editor.node(id).unwrap().kind(),
+                    EventKind::Definition { .. }
+                )
+            })
+            .unwrap();
+        let definition_of = |label| EventKind::Definition {
+            label: Text::Literal(label),
+            destination: Text::Literal("c"),
+            title: None,
+        };
+        assert!(matches!(
+            editor.set_kind(definition, definition_of("a[b\\")),
+            Err(base_markdown::stream::StreamError::InvalidValue)
+        ));
+        editor
+            .set_kind(definition, definition_of("a\\[b\\\\"))
+            .unwrap();
+        commit_unchanged(editor)
+    });
     let markdown = to_markdown(&document).unwrap();
     assert_eq!(markdown, "[a\\[b\\\\]: c\n");
     let reparsed = Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap();
@@ -278,27 +285,28 @@ fn synthetic_delimiter_rows_in_paragraphs_stay_text() {
         ("a\n| - |", false, "a&#xA;| - |\n"),
     ] {
         let document = Document::parse("", &ParseOptions::gfm()).unwrap();
-        let mut editor = document.edit(Default::default());
-        let root = editor.root_id();
-        let paragraph = editor
-            .append_child(root, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        let lines: Vec<_> = if soft {
-            value.split('\n').collect()
-        } else {
-            vec![value]
-        };
-        for (index, line) in lines.into_iter().enumerate() {
-            if index > 0 {
+        let document = document.edit(Default::default(), |mut editor| {
+            let root = editor.root_id();
+            let paragraph = editor
+                .append_child(root, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            let lines: Vec<_> = if soft {
+                value.split('\n').collect()
+            } else {
+                vec![value]
+            };
+            for (index, line) in lines.into_iter().enumerate() {
+                if index > 0 {
+                    editor
+                        .append_child(paragraph, EventKind::SoftBreak(Text::Literal("\n")))
+                        .unwrap();
+                }
                 editor
-                    .append_child(paragraph, EventKind::SoftBreak(Text::Literal("\n")))
+                    .append_child(paragraph, EventKind::Text(Text::from(line.to_string())))
                     .unwrap();
             }
-            editor
-                .append_child(paragraph, EventKind::Text(Text::from(line.to_string())))
-                .unwrap();
-        }
-        let document = commit_unchanged(editor);
+            commit_unchanged(editor)
+        });
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(markdown, expected, "{value:?}");
         let reparsed = Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap();
@@ -363,24 +371,25 @@ fn tables_that_the_limit_would_end_early_are_refused() {
     let mut rows: Vec<&[&str]> = vec![&head];
     let narrow: &[&str] = &["r"];
     rows.extend(std::iter::repeat_n(narrow, 129));
-    let normalized = support::session::normalize_and_commit(built_table(&[], &rows));
+    let normalized = built_table(&[], &rows, support::session::normalize_and_commit);
     let mut output = to_markdown(&normalized).unwrap();
     assert!(output.ends_with("| r |\n| r |\n"), "{}", output);
     rows.push(narrow);
-    let cut = support::session::normalize_and_commit(built_table(&[], &rows));
+    let cut = built_table(&[], &rows, support::session::normalize_and_commit);
     let error = to_markdown(&cut).unwrap_err();
     assert_eq!(error.rule_id, "unwritable-node");
     // A paragraph after the whole table reads back after it.
-    let mut editor = normalized.edit(Default::default());
-    let root = editor.root_id();
-    let paragraph = editor
-        .append_child(root, EventKind::Start(Tag::Paragraph))
-        .unwrap();
-    editor
-        .append_child(paragraph, EventKind::Text(Text::Literal("z")))
-        .unwrap();
-    // The commit normalizes the tree before it is written.
-    let normalized = editor.commit();
+    let normalized = normalized.edit(Default::default(), |mut editor| {
+        let root = editor.root_id();
+        let paragraph = editor
+            .append_child(root, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("z")))
+            .unwrap();
+        // The commit normalizes the tree before it is written.
+        editor.commit()
+    });
     output = to_markdown(&normalized).unwrap();
     assert!(output.ends_with("| r |\n\nz\n"), "{}", output);
     let read = Document::parse(output.as_str(), &ParseOptions::default()).unwrap();

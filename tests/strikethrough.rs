@@ -519,15 +519,17 @@ fn strikethrough_is_valid_unless_it_is_off() {
     // The writer writes `~~`, which both tilde settings read.
     let document = Document::parse("~a~\n", &ParseOptions::gfm()).unwrap();
     // The commit normalizes the edited tree.
-    let mut document = document.edit(base_markdown::MarkdownOptions::default());
-    document.set_parse_options(ParseOptions::default()).unwrap();
-    let document = document.commit();
+    let document = document.edit(base_markdown::MarkdownOptions::default(), |mut document| {
+        document.set_parse_options(ParseOptions::default()).unwrap();
+        document.commit()
+    });
     assert_eq!(to_markdown(&document).unwrap(), "~~a~~\n");
-    let mut document = document.edit(base_markdown::MarkdownOptions::default());
-    assert!(matches!(
-        document.set_parse_options(ParseOptions::commonmark()),
-        Err(StreamError::InvalidValue)
-    ));
-    assert_eq!(document.view().parse_options(), &ParseOptions::default());
-    assert_eq!(document.commit().parse_options(), &ParseOptions::default());
+    document.edit(base_markdown::MarkdownOptions::default(), |mut document| {
+        assert!(matches!(
+            document.set_parse_options(ParseOptions::commonmark()),
+            Err(StreamError::InvalidValue)
+        ));
+        assert_eq!(document.view().parse_options(), &ParseOptions::default());
+        assert_eq!(document.commit().parse_options(), &ParseOptions::default());
+    });
 }

@@ -275,9 +275,10 @@ impl Node {
     /// the session that `DocumentBuilder::finish` opens over it, whose view reads it as the events
     /// give it, not normalized. The frontmatter, which the fixture holds as a node at the top or
     /// among the top's children, becomes the root's; a fence the builder does not give is set in
-    /// that session. Only the crate's own tests, of writing trees that are not normalized, end the
-    /// session without its commit (`src/markdown/tests.rs`).
-    pub fn editor(&self) -> Editor {
+    /// that session, which `edit` is given, and what it returns. Only the crate's own tests, of
+    /// writing trees that are not normalized, end the session without its commit
+    /// (`src/markdown/tests.rs`).
+    pub fn edit<R>(&self, edit: impl FnOnce(Editor) -> R) -> R {
         let options = ParseOptions {
             unbound_references: false,
             ..ParseOptions::default()
@@ -349,33 +350,34 @@ impl Node {
         builder
             .consume(&mut tree.events.into_iter().map(Ok), usize::MAX)
             .unwrap_or_else(|error| panic!("{:?} building {:?}", error, self));
-        let mut editor = builder
-            .finish(String::new(), base_markdown::MarkdownOptions::default())
-            .unwrap();
-        let Some(n) = frontmatter else {
-            return editor;
+        let fenced = |mut editor: Editor| {
+            let Some(n) = frontmatter else {
+                return edit(editor);
+            };
+            let syntax = NodeSyntax::Frontmatter {
+                info: value(&n.info),
+                fence: CodeFence {
+                    character: n.fence,
+                    length: n.fence_length,
+                    indent: 0,
+                },
+                closing_fence_length: n.closing_fence_length,
+            };
+            let root = editor.view().root();
+            // Events carry no syntax, so a fence other than the one the root shows is set.
+            if root.syntax() != Some(syntax.clone()) {
+                let root = root.id();
+                editor.set_syntax(root, Some(syntax)).unwrap();
+            }
+            edit(editor)
         };
-        let syntax = NodeSyntax::Frontmatter {
-            info: value(&n.info),
-            fence: CodeFence {
-                character: n.fence,
-                length: n.fence_length,
-                indent: 0,
-            },
-            closing_fence_length: n.closing_fence_length,
-        };
-        let root = editor.view().root();
-        // Events carry no syntax, so a fence other than the one the root shows is set.
-        if root.syntax() != Some(syntax.clone()) {
-            let root = root.id();
-            editor.set_syntax(root, Some(syntax)).unwrap();
-        }
-        editor
+        let options = base_markdown::MarkdownOptions::default();
+        builder.finish(String::new(), options, fenced).unwrap()
     }
 
-    /// The tree as a document, as the commit of its session (`Node::editor`) gives it, normalized.
+    /// The tree as a document, as the commit of its session (`Node::edit`) gives it, normalized.
     pub fn document(&self) -> Document {
-        self.editor().commit()
+        self.edit(Editor::commit)
     }
 }
 
@@ -481,17 +483,18 @@ fn escape_label(label: &str) -> String {
 /// an invalid value.
 pub fn rejected(kind: EventKind<'static>, phrasing: bool) -> bool {
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
-    let mut parent = editor.root_id();
-    if phrasing {
-        parent = editor
-            .append_child(parent, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-    }
-    matches!(
-        editor.append_child(parent, kind),
-        Err(base_markdown::stream::StreamError::InvalidValue)
-    )
+    document.edit(MarkdownOptions::default(), |mut editor| {
+        let mut parent = editor.root_id();
+        if phrasing {
+            parent = editor
+                .append_child(parent, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+        }
+        matches!(
+            editor.append_child(parent, kind),
+            Err(base_markdown::stream::StreamError::InvalidValue)
+        )
+    })
 }
 fn list_spread(list: &List) -> bool {
     list.spread
@@ -710,20 +713,21 @@ impl MarkdownFixture for Node {
         // it holds a reference that no definition binds: these fixtures, from mdast, write one as
         // a reference, which reads back as text, and normalizing would make it that text first. A
         // tree that is not normalized is written only by the crate's own tests (`unsettled`).
-        let editor = self.editor();
-        let view = editor.view();
-        let bindings = view.resolve();
-        let unbound = view.root().descendants().any(|node| {
-            matches!(node.kind(),
-                EventKind::Start(Tag::Link(target) | Tag::Image(target))
-                    if target.reference().is_some()
-                        && bindings.at(node).unwrap().destination().is_none())
+        let document = self.edit(|editor| {
+            let view = editor.view();
+            let bindings = view.resolve();
+            let unbound = view.root().descendants().any(|node| {
+                matches!(node.kind(),
+                    EventKind::Start(Tag::Link(target) | Tag::Image(target))
+                        if target.reference().is_some()
+                            && bindings.at(node).unwrap().destination().is_none())
+            });
+            if unbound {
+                super::unsettled::end(editor)
+            } else {
+                super::session::normalize_and_commit(editor)
+            }
         });
-        let document = if unbound {
-            super::unsettled::end(editor)
-        } else {
-            super::session::normalize_and_commit(editor)
-        };
         let written = base_markdown::to_markdown_with_options(&document, options);
         assert_runs_as_planned(&document, document.root(), options);
         written
@@ -743,22 +747,23 @@ impl<S: AsRef<str> + Clone> MarkdownFixture for Document<S> {
 /// session, whose commit must leave the tree as the fixture describes it.
 pub fn with_link_form(node: &Node, form: base_markdown::LinkForm) -> Document {
     let document = node.document();
-    let mut editor = document.edit(MarkdownOptions::default());
-    let links: Vec<_> = editor
-        .descendants(editor.root_id())
-        .filter(|&id| {
-            matches!(
-                editor.node(id).unwrap().kind(),
-                EventKind::Start(Tag::Link { .. })
-            )
-        })
-        .collect();
-    for link in links {
-        editor
-            .set_syntax(link, Some(NodeSyntax::Link { form }))
-            .unwrap();
-    }
-    super::session::commit_unchanged(editor)
+    document.edit(MarkdownOptions::default(), |mut editor| {
+        let links: Vec<_> = editor
+            .descendants(editor.root_id())
+            .filter(|&id| {
+                matches!(
+                    editor.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::Link { .. })
+                )
+            })
+            .collect();
+        for link in links {
+            editor
+                .set_syntax(link, Some(NodeSyntax::Link { form }))
+                .unwrap();
+        }
+        super::session::commit_unchanged(editor)
+    })
 }
 pub fn to_markdown(node: &impl MarkdownFixture) -> Result<String, base_markdown::message::Message> {
     node.markdown(&Default::default())
@@ -788,10 +793,11 @@ impl PartialEq<Node> for ParsedDocument {
         let semantics = canonical_merging_soft_breaks(document);
         let actual = fixture_canonical(document.root(), document.source(), semantics);
         // The fixture's tree as it builds it, not normalized, read through its session's view.
-        let fixture = other.editor();
-        let view = fixture.view();
-        let events = canonical_with(view.source(), view.events().map(Result::unwrap), false);
-        let expected = fixture_canonical(view.root(), view.source(), events);
+        let expected = other.edit(|fixture| {
+            let view = fixture.view();
+            let events = canonical_with(view.source(), view.events().map(Result::unwrap), false);
+            fixture_canonical(view.root(), view.source(), events)
+        });
         if actual != expected {
             eprintln!("actual semantics: {actual:#?}\nexpected semantics: {expected:#?}");
         }

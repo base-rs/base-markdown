@@ -30,56 +30,63 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
             .insert_from(root.id(), None, source.root().children(), &options)
             .map(|_| ())
     };
-    let mut document = edit(Document::parse("a\n", &commonmark).unwrap());
-    let source = Document::parse("~~a~~ [^1]\n\n[^1]: b\n", &gfm).unwrap();
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        insert(document, &source, 0)
-    });
-    // A call is copied as it is, bound or not, which these options do not read. Its source is
-    // built without the definition, as detaching it left the source, which a session's commit
-    // would normalize, making the call text.
-    let source = Document::parse("a [^1]\n\n[^1]: b\n", &gfm).unwrap();
-    let definition =
-        source.find(|kind| matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. })));
-    let source = built_without(&source, definition);
-    assert!(
-        source
-            .all(|kind| matches!(kind, EventKind::FootnoteReference { .. }))
-            .len()
-            == 1
+    edit(
+        Document::parse("a\n", &commonmark).unwrap(),
+        |mut document| {
+            let source = Document::parse("~~a~~ [^1]\n\n[^1]: b\n", &gfm).unwrap();
+            assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+                insert(document, &source, 0)
+            });
+            // A call is copied as it is, bound or not, which these options do not read. Its source is
+            // built without the definition, as detaching it left the source, which a session's commit
+            // would normalize, making the call text.
+            let source = Document::parse("a [^1]\n\n[^1]: b\n", &gfm).unwrap();
+            let definition = source
+                .find(|kind| matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. })));
+            let source = built_without(&source, definition);
+            assert!(
+                source
+                    .all(|kind| matches!(kind, EventKind::FootnoteReference { .. }))
+                    .len()
+                    == 1
+            );
+            assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+                insert(document, &source, 0)
+            });
+        },
     );
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        insert(document, &source, 0)
-    });
     // A reference is copied as a name, which every preset reads.
     let source = Document::parse("[a]\n\n[a]: /u\n", &gfm).unwrap();
-    let mut other = edit(Document::parse("a\n", &commonmark).unwrap());
-    // So is one that nothing binds, which the source is built without its definition to hold.
-    let definition = source.find(|kind| matches!(kind, EventKind::Definition { .. }));
-    let unbound = built_without(&source, definition);
-    assert!(matches!(
-        unbound
-            .find(|kind| matches!(kind, EventKind::Start(Tag::Link(_))))
-            .kind(),
-        EventKind::Start(Tag::Link(Target::Reference(_)))
-    ));
-    insert(&mut other, &unbound, 0).unwrap();
-    insert(&mut other, &source, 0).unwrap();
-    let source = Document::parse("![a]\n\n[a]: /u\n", &gfm).unwrap();
-    insert(&mut other, &source, 0).unwrap();
-    // A shifted heading holds a break that it can spell only at levels 1 and 2: shifted further,
-    // the copy is made, and the writer refuses its break (1.2).
-    let source = Document::parse("# a\n", &gfm).unwrap();
-    insert(&mut other, &source, 1).unwrap();
-    insert(&mut other, &source, 2).unwrap();
-    let mut same = edit(Document::parse("a\n", &gfm).unwrap());
-    let source = Document::parse("a\nb\n-\n", &gfm).unwrap();
-    insert(&mut same, &source, 0).unwrap();
-    let same = commit_unchanged(same);
+    edit(Document::parse("a\n", &commonmark).unwrap(), |mut other| {
+        // So is one that nothing binds, which the source is built without its definition to hold.
+        let definition = source.find(|kind| matches!(kind, EventKind::Definition { .. }));
+        let unbound = built_without(&source, definition);
+        assert!(matches!(
+            unbound
+                .find(|kind| matches!(kind, EventKind::Start(Tag::Link(_))))
+                .kind(),
+            EventKind::Start(Tag::Link(Target::Reference(_)))
+        ));
+        insert(&mut other, &unbound, 0).unwrap();
+        insert(&mut other, &source, 0).unwrap();
+        let source = Document::parse("![a]\n\n[a]: /u\n", &gfm).unwrap();
+        insert(&mut other, &source, 0).unwrap();
+        // A shifted heading holds a break that it can spell only at levels 1 and 2: shifted further,
+        // the copy is made, and the writer refuses its break (1.2).
+        let source = Document::parse("# a\n", &gfm).unwrap();
+        insert(&mut other, &source, 1).unwrap();
+        insert(&mut other, &source, 2).unwrap();
+    });
+    let (same, source) = edit(Document::parse("a\n", &gfm).unwrap(), |mut same| {
+        let source = Document::parse("a\nb\n-\n", &gfm).unwrap();
+        insert(&mut same, &source, 0).unwrap();
+        (commit_unchanged(same), source)
+    });
     assert!(to_markdown(&same).is_ok());
-    let mut same = edit(same);
-    insert(&mut same, &source, 1).unwrap();
-    round_trip::assert_refused_and_rendered(&commit_unchanged(same));
+    edit(same, |mut same| {
+        insert(&mut same, &source, 1).unwrap();
+        round_trip::assert_refused_and_rendered(&commit_unchanged(same));
+    });
 }
 
 /// The name that the writer's reason gives `node`, `NodeId(n)` (contract 5.3), which the node's
@@ -127,11 +134,13 @@ fn built_without<'s>(
             usize::MAX,
         )
         .unwrap();
-    unsettled(
-        builder
-            .finish(document.source(), base_markdown::MarkdownOptions::default())
-            .unwrap(),
-    )
+    builder
+        .finish(
+            document.source(),
+            base_markdown::MarkdownOptions::default(),
+            unsettled,
+        )
+        .unwrap()
 }
 
 /// `event` with a reference given by its name, as a document stores it, rather than bound.
