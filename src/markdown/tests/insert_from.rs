@@ -23,9 +23,9 @@ fn a_copied_reference_binds_as_this_document_binds_it() {
     let document = parse("# A\n\n[x]: /mine\n");
     let other = parse("[x] [y][] [z]\n\n[x]: /theirs \"t\"\n\n[y]: /y\n");
     let paragraph = other.children(other.root()).next().unwrap();
+    let mut document = edit(document);
     let last = document.children(document.root()).last();
     let root = document.root();
-    let mut document = edit(document);
     let inserted = document
         .insert_from(root, last, &other, [paragraph], &InsertOptions::default())
         .unwrap();
@@ -61,19 +61,16 @@ fn copies_follow_the_content_model() {
         matches!(kind, EventKind::Start(Tag::Paragraph { .. }))
     });
     let original = parse("Before [link](/u) after.\n\n- item\n");
-    let target = find(&original, |kind| {
+    let mut document = edit(original.clone());
+    let target = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Paragraph { .. }))
     });
-    let link = find(&original, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
-    });
-    let list = find(&original, |kind| {
+    let list = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::List { .. }))
     });
-    let text = original.children(target).next().unwrap();
-    let root = original.root();
+    let text = document.children(target).next().unwrap();
+    let root = document.root();
     let options = InsertOptions::default();
-    let mut document = edit(original.clone());
     // The session as it is, which a refused insert leaves as it was.
     let before = format!("{:?}", document);
     for (parent, nodes, error) in [
@@ -101,6 +98,9 @@ fn copies_follow_the_content_model() {
     // A footnote call in a link breaks a rule that looks at ancestors, which is spellability: the
     // copy is made, and the writer refuses it (contract 1.2).
     let mut edited = edit(original.clone());
+    let link = find(&edited, |kind| {
+        matches!(kind, EventKind::Start(Tag::Link(_)))
+    });
     edited
         .insert_from(
             link,
@@ -141,11 +141,11 @@ fn copies_into_containers_keep_separators_and_spread() {
     // Into an item of a loose list that records no spread: only the blocks that need a blank line
     // between them get one until normalizing records that it reads back spread.
     let document = parse("- a\n\n- b\n");
+    let mut document = edit(document);
     let item = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Item { .. }))
     });
     let first = document.children(item).next();
-    let mut document = edit(document);
     document
         .insert_from(
             item,
@@ -178,12 +178,12 @@ fn copies_into_containers_keep_separators_and_spread() {
     );
     // Into an item of a tight list, a paragraph takes a separator only before another.
     let document = parse("- a\n- b\n");
+    let mut document = edit(document);
     let item = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Item { .. }))
     });
     let first = document.children(item).next();
     let other = parse("> q\n\n> r\n");
-    let mut document = edit(document);
     document
         .insert_from(
             item,
@@ -196,11 +196,11 @@ fn copies_into_containers_keep_separators_and_spread() {
     check(&document.commit(), "tight item");
     // Into a block quote, at its start.
     let document = parse("> a\n");
+    let mut document = edit(document);
     let quote = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::BlockQuote))
     });
     let other = parse("# h\n\nb[^n]\n\n[^n]: c\n");
-    let mut document = edit(document);
     document
         .insert_from(
             quote,
@@ -271,13 +271,17 @@ fn random_inserts_copy_their_sources() {
             let start = next(children.len());
             let end = start + 1 + next(children.len() - start);
             let selected = &children[start..end];
-            let parents = containers(&document);
+            let before = format!("{:?}", document);
+            // Each insert is a session of its own, whose commit is checked: the next insert
+            // edits the document that it gives back, normalized.
+            let mut editor = edit(document);
+            let parents = containers(&editor);
             let parent = if next(2) == 0 {
-                document.root()
+                editor.root()
             } else {
                 parents[next(parents.len())]
             };
-            let siblings: Vec<NodeId> = document.children(parent).collect();
+            let siblings: Vec<NodeId> = editor.children(parent).collect();
             let after = match next(siblings.len() + 1) {
                 0 => None,
                 index => Some(siblings[index - 1]),
@@ -285,10 +289,6 @@ fn random_inserts_copy_their_sources() {
             let options = InsertOptions {
                 heading_shift: [0, 0, 0, 1, -1][next(5)],
             };
-            let before = format!("{:?}", document);
-            // Each insert is a session of its own, whose commit is checked: the next insert
-            // edits the document that it gives back, normalized.
-            let mut editor = edit(document);
             let result =
                 editor.insert_from(parent, after, source, selected.iter().copied(), &options);
             match result {
@@ -324,18 +324,18 @@ fn without_definitions(source: &str) -> Document<String> {
     detached_where(source, |_, _| true)
 }
 
-fn find(document: &Document, accept: impl Fn(&EventKind<'_>) -> bool) -> NodeId {
+fn find(document: &impl Read, accept: impl Fn(&EventKind<'_>) -> bool) -> NodeId {
     document
         .descendants(document.root())
-        .find(|&id| accept(&document.node(id).unwrap().kind))
+        .find(|&id| accept(document.node(id).unwrap().kind()))
         .unwrap()
 }
 
 // The containers of `document`'s attached tree.
-fn containers(document: &Document) -> Vec<NodeId> {
+fn containers(document: &impl Read) -> Vec<NodeId> {
     document
         .descendants(document.root())
-        .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::Start(_)))
+        .filter(|&id| matches!(document.node(id).unwrap().kind(), EventKind::Start(_)))
         .collect()
 }
 

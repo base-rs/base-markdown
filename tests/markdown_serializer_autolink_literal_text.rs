@@ -10,27 +10,28 @@ use pretty_assertions::assert_eq;
 mod support;
 use support::fixture::canonical;
 use support::linear::{assert_linear, timed};
+use support::session::Read;
 
 fn parse(source: &str) -> Document<String> {
     Document::parse(source.to_owned(), &ParseOptions::default()).unwrap()
 }
 
 /// The text nodes of `document`, in order.
-fn texts(document: &Document<String>) -> Vec<NodeId> {
+fn texts(document: &impl Read) -> Vec<NodeId> {
     document
         .descendants(document.root())
-        .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
+        .filter(|&id| matches!(document.node(id).unwrap().kind(), EventKind::Text(_)))
         .collect()
 }
 
 /// Parse `source`, set the text that reads `placeholder` to `value` and normalize.
 fn with_text(source: &str, placeholder: &str, value: &str) -> Document<String> {
     let document = parse(source);
-    let id = texts(&document)
-        .into_iter()
-        .find(|&id| matches!(&document.node(id).unwrap().kind, EventKind::Text(text) if text.resolve(document.source()).ok() == Some(placeholder)))
-        .unwrap_or_else(|| panic!("{:?} has the text {:?}", source, placeholder));
     let mut editor = document.edit(Default::default());
+    let id = texts(&editor)
+        .into_iter()
+        .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(text) if text.resolve(editor.source()).ok() == Some(placeholder)))
+        .unwrap_or_else(|| panic!("{:?} has the text {:?}", source, placeholder));
     editor.set_text(id, value).unwrap();
     // The commit normalizes.
     editor.commit()

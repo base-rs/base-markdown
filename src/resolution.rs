@@ -333,9 +333,9 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     /// # fn main() -> Result<(), StreamError> {
     /// let options = ParseOptions::gfm();
     /// let document = Document::parse("Old text.\n".to_owned(), &options)?;
-    /// let paragraph = document.children(document.root()).next().unwrap();
     /// let markdown = "Visit www.google.com for more details.";
     /// let mut editor = document.edit(MarkdownOptions::default());
+    /// let paragraph = editor.view().root().first_child().unwrap().id();
     ///
     /// // Reading first refuses what reading after extracting would, as below, so a refused
     /// // fragment changes nothing.

@@ -13,6 +13,7 @@ use base_markdown::{
 };
 use std::collections::BTreeSet;
 use support::corpus::{Random, BLOCKY};
+use support::session::Read;
 
 // What `resolution` gives for each of `ids`: where it leads, and the events of the subtree under
 // it, which show each reference and footnote call bound or as its text.
@@ -238,28 +239,30 @@ fn a_commit_frees_what_its_session_left_detached() {
     for _ in 0..8 {
         let old: Vec<_> = document.children(paragraph).collect();
         let mut editor = document.edit(MarkdownOptions::default());
+        let paragraph = editor.children(editor.root()).next().unwrap();
         editor.emphasize(paragraph, 0..1).unwrap();
         document = editor.commit();
         assert!(old.iter().all(|&id| document.node(id).is_none()));
         let mut editor = document.edit(MarkdownOptions::default());
+        let paragraph = editor.children(editor.root()).next().unwrap();
         editor.unemphasize(paragraph, 0..1).unwrap();
         document = editor.commit();
         assert_eq!(live(&document), nodes);
     }
     assert_eq!(to_markdown(&document).unwrap(), "a b\n\nc\n");
     // A paragraph built and detached in the session, and one detached from the tree.
-    let paragraph_kind = |document: &Document, id: NodeId| {
+    let paragraph_kind = |document: &dyn Read, id: NodeId| {
         matches!(
-            document.node(id).unwrap().kind,
+            document.node(id).unwrap().kind(),
             EventKind::Start(Tag::Paragraph)
         )
     };
-    let last = document
-        .children(document.root())
-        .filter(|&id| paragraph_kind(&document, id))
+    let mut editor = document.edit(MarkdownOptions::default());
+    let last = editor
+        .children(editor.root())
+        .filter(|&id| paragraph_kind(&editor, id))
         .last()
         .unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
     let root = editor.view().root();
     let built = editor
         .append_child(root.id(), EventKind::Start(Tag::Paragraph))
@@ -300,6 +303,8 @@ fn the_view_and_its_resolution_read_what_the_document_reads() {
     let heading = copy.children(root).next().unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
     let view = editor.view();
+    // The heading, found in the view as in the copy.
+    let view_heading = view.root().children().next().unwrap().id();
     // A view is `Copy`, and cloning one gives the same view.
     fn cloned<T: Clone>(value: &T) -> T {
         value.clone()
@@ -311,11 +316,14 @@ fn the_view_and_its_resolution_read_what_the_document_reads() {
     assert_eq!(view.source(), copy.source());
     assert_eq!(view.parse_options(), copy.parse_options());
     assert_eq!(view.frontmatter(), copy.frontmatter());
-    assert_eq!(view.node(heading).unwrap().syntax(), copy.syntax(heading));
+    assert_eq!(
+        view.node(view_heading).unwrap().syntax(),
+        copy.syntax(heading)
+    );
     assert_eq!(view.slots().len(), copy.slots().len());
     assert_eq!(events(view.events()), events(copy.events()));
     assert_eq!(
-        view.node(heading)
+        view.node(view_heading)
             .unwrap()
             .heading_section_last(true)
             .map(|node| node.id()),
@@ -404,23 +412,32 @@ fn reads_as(resolution: &ViewResolution<'_>, fresh: &Resolution<'_>, expected: &
     let mut html = String::new();
     resolution.render_html(&compile, &mut html).unwrap();
     assert_eq!(html, expected);
-    for id in document.descendants(root) {
-        assert_eq!(resolution.destination(id), fresh.destination(id));
+    // Each node, as the session's view and the document give it in document order.
+    let ids: Vec<NodeId> = resolution
+        .view()
+        .root()
+        .descendants()
+        .map(|node| node.id())
+        .collect();
+    let fresh_ids: Vec<NodeId> = document.descendants(root).collect();
+    assert_eq!(ids.len(), fresh_ids.len());
+    for (id, fresh_id) in ids.into_iter().zip(fresh_ids) {
+        assert_eq!(resolution.destination(id), fresh.destination(fresh_id));
         assert_eq!(
             events(resolution.subtree_events(id)),
-            events(fresh.subtree_events(id))
+            events(fresh.subtree_events(fresh_id))
         );
-        assert_eq!(resolution.text_content(id), fresh.text_content(id));
+        assert_eq!(resolution.text_content(id), fresh.text_content(fresh_id));
         let (mut kept, mut built) = (String::new(), String::new());
         let kept_result = resolution.render_node(id, &compile, &mut kept);
-        let built_result = fresh.render_node(id, &compile, &mut built);
+        let built_result = fresh.render_node(fresh_id, &compile, &mut built);
         assert_eq!((kept_result.is_ok(), kept), (built_result.is_ok(), built));
         let parsed = |fragment: Result<Document<String>, _>| {
             format!("{:?}", fragment.map(|fragment| events(fragment.events())))
         };
         assert_eq!(
             parsed(resolution.parse_children(id, "[a] x")),
-            parsed(fresh.parse_children(id, "[a] x"))
+            parsed(fresh.parse_children(fresh_id, "[a] x"))
         );
     }
 }
@@ -434,9 +451,9 @@ fn a_commit_after_an_edit_that_changed_nothing_frees_nothing() {
         &ParseOptions::default(),
     )
     .unwrap();
-    let root = document.root();
     let live = document.slots().flatten().count();
     let mut editor = document.edit(MarkdownOptions::default());
+    let root = editor.root();
     let other = Document::parse("x\n", &ParseOptions::default()).unwrap();
     assert!(!editor
         .replace_heading_section(root, 0, &other, true, false)

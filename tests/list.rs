@@ -18,6 +18,7 @@ use support::fixture::{
 };
 use support::linear::{assert_linear, timed};
 use support::normalized;
+use support::session::Read;
 
 #[test]
 fn list() -> Result<(), message::Message> {
@@ -718,6 +719,17 @@ fn items<S: AsRef<str>>(document: &Document<S>, root: NodeId) -> impl Iterator<I
     })
 }
 
+/// The items under `root` of any tree that `Read` reads, a session's among them. `items` stays on
+/// `Document` so that the timing test times what it did.
+fn items_in(tree: &impl Read, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    tree.descendants(root).filter(move |&id| {
+        matches!(
+            tree.node(id).unwrap().kind(),
+            EventKind::Start(Tag::Item { .. })
+        )
+    })
+}
+
 fn spread<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
     matches!(
         document.node(item).unwrap().kind,
@@ -849,12 +861,12 @@ fn item_spread_ignores_lines_of_detached_blocks() {
     // Once the last block of a nested item or footnote definition is detached, the lines it took up are still in the container's span, but they are not blank.
     for source in ["- - a\n\n    b\n  # h\n", "- [^1]: a\n\n      b\n  # h\n"] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        let outer = items(&document, document.root()).next().unwrap();
-        let nested = document.children(outer).next().unwrap();
-        let inner = items(&document, nested).next().unwrap_or(nested);
-        let blocks: Vec<NodeId> = document.children(inner).collect();
         // Read in the session, as each detach leaves the tree.
         let mut document = document.edit(MarkdownOptions::default());
+        let outer = items_in(&document, document.root()).next().unwrap();
+        let nested = document.children(outer).next().unwrap();
+        let inner = items_in(&document, nested).next().unwrap_or(nested);
+        let blocks: Vec<NodeId> = document.children(inner).collect();
         for block in blocks.into_iter().rev() {
             document.detach(block).unwrap();
             assert!(

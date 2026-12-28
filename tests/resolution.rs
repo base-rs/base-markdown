@@ -73,6 +73,18 @@ fn queries_bind_in_the_tree_that_holds_each_node() {
     // Detached, the block quote binds its own `a`, and calls no footnote definition. The
     // detached tree is read in the session, as its commit frees it.
     let mut editor = document.edit(MarkdownOptions::default());
+    let quote = editor
+        .view()
+        .root()
+        .descendants()
+        .find(|node| is_quote(node.kind()))
+        .unwrap();
+    let link = quote
+        .descendants()
+        .find(|node| is_link(node.kind()))
+        .unwrap()
+        .id();
+    let quote = quote.id();
     editor.detach(quote).unwrap();
     let view = editor.view();
     let resolution = view.resolve();
@@ -149,12 +161,32 @@ fn whole_document_queries_match_the_documents_and_invalid_ids_are_rejected() {
 #[test]
 fn parse_children_reads_against_the_tree_of_the_parent() {
     let document = parse("p\n\n> q\n>\n> [d]: /detached\n\n[a]: /attached\n");
-    let root = document.root();
-    let paragraph = document.children(root).next().unwrap();
-    let quote = find(&document, root, is_quote);
-    let inner = document.children(quote).next().unwrap();
     // The detached tree is read in the session, as its commit frees it.
     let mut editor = document.edit(MarkdownOptions::default());
+    let root = editor.view().root().id();
+    let paragraph = editor
+        .view()
+        .node(root)
+        .unwrap()
+        .children()
+        .next()
+        .unwrap()
+        .id();
+    let quote = editor
+        .view()
+        .root()
+        .descendants()
+        .find(|node| is_quote(node.kind()))
+        .unwrap()
+        .id();
+    let inner = editor
+        .view()
+        .node(quote)
+        .unwrap()
+        .children()
+        .next()
+        .unwrap()
+        .id();
     editor.detach(quote).unwrap();
     let view = editor.view();
     let resolution = view.resolve();
@@ -226,6 +258,19 @@ fn a_footnote_definition_root_binds_by_the_order_rule() {
     assert!(attached.contains("inner"), "{}", attached);
     // The detached tree is read in the session, as its commit frees it.
     let mut editor = document.edit(MarkdownOptions::default());
+    let outer = editor
+        .view()
+        .root()
+        .descendants()
+        .find(|node| {
+            matches!(
+                node.kind(),
+                EventKind::Start(Tag::FootnoteDefinition { .. })
+            )
+        })
+        .unwrap();
+    let paragraph = outer.children().next().unwrap().id();
+    let outer = outer.id();
     editor.detach(outer).unwrap();
     assert_eq!(
         rendered_in_session(&editor.view().resolve(), paragraph),

@@ -11,7 +11,7 @@ use pretty_assertions::assert_eq;
 use support::fixture::{canonical, Code, Node};
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
 use support::fixture::{to_markdown, to_markdown_with_options};
-use support::session::commit_unchanged;
+use support::session::{commit_unchanged, Read};
 
 #[test]
 fn text() {
@@ -483,8 +483,8 @@ fn assert_written<S: AsRef<str> + Clone>(
 fn hand_built(info: &str) -> Document<String> {
     use base_markdown::stream::Text;
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    let root = document.root();
     let mut editor = document.edit(Options::default());
+    let root = editor.root();
     editor
         .append_child(
             root,
@@ -535,8 +535,8 @@ fn code_info_edges_round_trip() {
     }
     // The parser stores NUL as U+FFFD, so an info string with NUL is rejected (#257).
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    let root = document.root();
     let mut editor = document.edit(Options::default());
+    let root = editor.root();
     assert!(matches!(
         editor.append_child(
             root,
@@ -594,8 +594,8 @@ fn code_language_is_the_first_word_of_the_info_string() {
     // Code whose info string has no language keeps its info string, which reads back.
     let options = Options::default();
     let document = hand_built(" x");
-    let code = document.children(document.root()).next().unwrap();
     let mut editor = document.edit(Options::default());
+    let code = editor.children(editor.root()).next().unwrap();
     editor
         .set_kind(
             code,
@@ -618,12 +618,12 @@ fn code_language_is_the_first_word_of_the_info_string() {
         ),
     ] {
         let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
-        let code = document
-            .children(document.root())
-            .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::CodeBlock { .. }))
+        let mut editor = document.edit(Options::default());
+        let code = editor
+            .children(editor.root())
+            .filter(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::CodeBlock { .. }))
             .last()
             .unwrap();
-        let mut editor = document.edit(Options::default());
         editor
             .set_kind(
                 code,
@@ -695,8 +695,8 @@ fn parsed_code_blocks_are_valid_and_read_back() {
             // Each info string is appended in a session, whose edits check it, and which is
             // dropped, as nothing reads the copy.
             let copy = Document::parse(String::new(), parse).unwrap();
-            let root = copy.root();
             let mut copy = copy.edit(Options::default());
+            let root = copy.root();
             for id in document.descendants(document.root()) {
                 let EventKind::CodeBlock { info, .. } = &document.node(id).unwrap().kind else {
                     continue;

@@ -14,6 +14,7 @@ use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{Link, Node, Paragraph, Root, Text};
 use support::linear::{assert_linear, timed};
+use support::session::Read;
 
 #[test]
 fn autolink_literal() -> Result<(), message::Message> {
@@ -3191,18 +3192,18 @@ fn www_does_not_start_after_a_bracket() {
     // A literal that an edit puts after `]` is not written bare, which would read back as text.
     let document =
         base_markdown::Document::parse("[r]x www.a.com\n\n[r]: /r\n", &options.parse).unwrap();
+    // The commit normalizes the edited tree.
+    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     let text = document
         .descendants(document.root())
         .find(|&id| {
             matches!(
-                &document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 base_markdown::stream::EventKind::Text(text)
                     if text.resolve(document.source()).ok() == Some("x ")
             )
         })
         .unwrap();
-    // The commit normalizes the edited tree.
-    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     document.detach(text).unwrap();
     let document = document.commit();
     let markdown = to_markdown(&document).unwrap();
@@ -3264,18 +3265,18 @@ fn literals_run_on_through_brackets() {
     // A literal that an edit puts before a reference is written so that it does not take it.
     let document =
         base_markdown::Document::parse("www.a.com x[r]\n\n[r]: /r\n", &options.parse).unwrap();
+    // The commit normalizes the edited tree.
+    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     let text = document
         .descendants(document.root())
         .find(|&id| {
             matches!(
-                &document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 base_markdown::stream::EventKind::Text(text)
                     if text.resolve(document.source()).ok() == Some(" x")
             )
         })
         .unwrap();
-    // The commit normalizes the edited tree.
-    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     document.detach(text).unwrap();
     let document = document.commit();
     let markdown = to_markdown(&document).unwrap();

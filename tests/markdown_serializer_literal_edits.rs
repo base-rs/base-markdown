@@ -10,15 +10,15 @@ use pretty_assertions::assert_eq;
 mod helpers;
 mod support;
 use helpers::{assert_serializes, bare, links, paragraphs, parse};
-use support::session::commit_unchanged;
+use support::session::{commit_unchanged, Read};
 
 #[test]
 fn moved_literal_autolinks_keep_their_form_but_fall_back_next_to_each_other() {
     let document = parse("www.a.b www.c.d\n");
-    let paragraph = paragraphs(&document)[0];
-    let first = document.children(paragraph).next().unwrap();
-    let second = links(&document)[1];
     let mut editor = document.edit(MarkdownOptions::default());
+    let paragraph = paragraphs(&editor)[0];
+    let first = editor.children(paragraph).next().unwrap();
+    let second = links(&editor)[1];
     editor.attach(paragraph, second, Some(first)).unwrap();
     let document = commit_unchanged(editor);
     for link in links(&document) {
@@ -54,13 +54,10 @@ fn literal_autolinks_moved_between_paragraphs_fall_back_next_to_text() {
         ),
     ] {
         let document = parse(source);
-        let paragraphs = paragraphs(&document);
-        let link = links(&document)[0];
-        assert_eq!(
-            document.node(link).unwrap().parent(),
-            Some(paragraphs[from])
-        );
         let mut editor = document.edit(MarkdownOptions::default());
+        let paragraphs = paragraphs(&editor);
+        let link = links(&editor)[0];
+        assert_eq!(editor.node(link).unwrap().parent(), Some(paragraphs[from]));
         editor.attach(paragraphs[to], link, None).unwrap();
         let document = commit_unchanged(editor);
         assert_eq!(document.syntax(link), bare());
@@ -71,13 +68,13 @@ fn literal_autolinks_moved_between_paragraphs_fall_back_next_to_text() {
 #[test]
 fn literal_autolinks_after_edited_neighbours_fall_back() {
     let document = parse("\\*a\\*www.a.b\n");
-    let paragraph = paragraphs(&document)[0];
-    let link = links(&document)[0];
-    let texts: Vec<_> = document
+    let mut editor = document.edit(MarkdownOptions::default());
+    let paragraph = paragraphs(&editor)[0];
+    let link = links(&editor)[0];
+    let texts: Vec<_> = editor
         .children(paragraph)
         .filter(|&child| child != link)
         .collect();
-    let mut editor = document.edit(MarkdownOptions::default());
     for text in texts {
         editor.detach(text).unwrap();
     }
@@ -96,8 +93,8 @@ fn literal_autolinks_after_edited_neighbours_fall_back() {
 fn copied_links_keep_their_form() {
     let replacement = parse("www.a.b <https://c.d> [e](f)\n");
     let document = parse("# x\n\ny\n");
-    let root = document.root();
     let mut editor = document.edit(MarkdownOptions::default());
+    let root = editor.root();
     assert!(editor
         .replace_heading_section(root, 0, &replacement, false, false)
         .unwrap());
@@ -117,11 +114,10 @@ fn copied_links_keep_their_form() {
 #[test]
 fn bare_and_angle_forms_fall_back_when_they_cannot_hold_the_link() {
     let document = parse("www.a.b\n");
-    let link = links(&document)[0];
-    let child = document.children(link).next().unwrap();
     // A title, or text that is not a single text node, needs the explicit form. Each form is set
     // in a session of its own, as each is written.
     let mut editor = document.edit(MarkdownOptions::default());
+    let link = links(&editor)[0];
     editor
         .set_kind(
             link,
@@ -134,6 +130,7 @@ fn bare_and_angle_forms_fall_back_when_they_cannot_hold_the_link() {
     let mut document = commit_unchanged(editor);
     for form in [LinkForm::Bare, LinkForm::Angle] {
         let mut editor = document.edit(MarkdownOptions::default());
+        let link = links(&editor)[0];
         editor
             .set_syntax(link, Some(NodeSyntax::Link { form }))
             .unwrap();
@@ -141,6 +138,8 @@ fn bare_and_angle_forms_fall_back_when_they_cannot_hold_the_link() {
         assert_serializes(&document, "[www.a.b](http://www.a.b \"t\")\n");
     }
     let mut editor = document.edit(MarkdownOptions::default());
+    let link = links(&editor)[0];
+    let child = editor.children(link).next().unwrap();
     editor.detach(child).unwrap();
     editor
         .set_kind(
@@ -154,6 +153,7 @@ fn bare_and_angle_forms_fall_back_when_they_cannot_hold_the_link() {
     let mut document = commit_unchanged(editor);
     for form in [LinkForm::Bare, LinkForm::Angle] {
         let mut editor = document.edit(MarkdownOptions::default());
+        let link = links(&editor)[0];
         editor
             .set_syntax(link, Some(NodeSyntax::Link { form }))
             .unwrap();
@@ -162,6 +162,7 @@ fn bare_and_angle_forms_fall_back_when_they_cannot_hold_the_link() {
     }
     // Text that is the destination can be written in either form.
     let mut editor = document.edit(MarkdownOptions::default());
+    let link = links(&editor)[0];
     editor
         .append_child(
             link,
@@ -175,6 +176,7 @@ fn bare_and_angle_forms_fall_back_when_they_cannot_hold_the_link() {
         (LinkForm::Explicit, "[http://www.a.b](http://www.a.b)\n"),
     ] {
         let mut editor = document.edit(MarkdownOptions::default());
+        let link = links(&editor)[0];
         editor
             .set_syntax(link, Some(NodeSyntax::Link { form }))
             .unwrap();
@@ -187,9 +189,9 @@ fn bare_and_angle_forms_fall_back_when_they_cannot_hold_the_link() {
 fn bare_and_angle_forms_need_a_single_text_child() {
     for source in ["[*a*](http://a.b)\n", "[a*b*](http://a.b)\n"] {
         let mut document = parse(source);
-        let link = links(&document)[0];
         for form in [LinkForm::Bare, LinkForm::Angle] {
             let mut editor = document.edit(MarkdownOptions::default());
+            let link = links(&editor)[0];
             editor
                 .set_syntax(link, Some(NodeSyntax::Link { form }))
                 .unwrap();
@@ -209,8 +211,8 @@ fn constructed(
     after: &str,
 ) -> Document<String> {
     let document = parse("x\n");
-    let root = document.root();
     let mut editor = document.edit(MarkdownOptions::default());
+    let root = editor.root();
     // The paragraph and the separator after it are detached, as a separator that no block
     // precedes is not normalized, and the link has a syntax of its own, which no events carry,
     // so the tree is one that the commit's normalize leaves as it is.
@@ -393,10 +395,10 @@ fn a_tilde_written_at_the_edges_of_strikethrough_is_escaped() {
         ("5 min\\~", "~~5 min\\\\\\~~~\n"),
     ] {
         let document = parse("~~x~~\n");
-        let paragraph = paragraphs(&document)[0];
-        let strikethrough = document.children(paragraph).next().unwrap();
-        let text = document.children(strikethrough).next().unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
+        let paragraph = paragraphs(&editor)[0];
+        let strikethrough = editor.children(paragraph).next().unwrap();
+        let text = editor.children(strikethrough).next().unwrap();
         editor.set_text(text, value).unwrap();
         let document = commit_unchanged(editor);
         assert_serializes(&document, expected);
@@ -406,15 +408,16 @@ fn a_tilde_written_at_the_edges_of_strikethrough_is_escaped() {
 #[test]
 fn bare_links_with_edited_text_fall_back() {
     let document = parse("see www.a.b now\n");
-    let link = links(&document)[0];
-    let text = document.children(link).next().unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
+    let link = links(&editor)[0];
+    let text = editor.children(link).next().unwrap();
     editor.set_text(text, "click here").unwrap();
     let document = commit_unchanged(editor);
     assert_eq!(document.syntax(link), bare());
     assert_serializes(&document, "see [click here](https://www.a.b) now\n");
     // Text that is a literal to another destination is not written bare either.
     let mut editor = document.edit(MarkdownOptions::default());
+    let text = editor.children(links(&editor)[0]).next().unwrap();
     editor.set_text(text, "https://evil.example").unwrap();
     let document = commit_unchanged(editor);
     assert_serializes(

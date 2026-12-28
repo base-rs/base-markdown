@@ -325,10 +325,10 @@ fn unwraps_links_in_links_that_are_not_autolinks() {
     // in that link keep their reach.
     // The moves are made in a session, which normalizing leaves as it is, so its commit does too.
     let document = Document::parse("[*<http://a.b>*](m)", &ParseOptions::gfm()).unwrap();
-    let paragraph = document.children(document.root()).next().unwrap();
-    let outer = document.children(paragraph).next().unwrap();
-    let emphasis = document.children(outer).next().unwrap();
     let mut editor = edit(document);
+    let paragraph = editor.children(editor.root()).next().unwrap();
+    let outer = editor.children(paragraph).next().unwrap();
+    let emphasis = editor.children(outer).next().unwrap();
     editor.detach(emphasis).unwrap();
     editor.attach(paragraph, emphasis, None).unwrap();
     assert!(normalize_unchanged(&mut editor));
@@ -343,21 +343,21 @@ fn unwraps_links_in_links_that_are_not_autolinks() {
     }
     // Text that no longer reads back as its autolink is unwrapped, and so is a title, as an autolink cannot hold one.
     let document = Document::parse("[<http://a.b>](m)", &ParseOptions::gfm()).unwrap();
-    let paragraph = document.children(document.root()).next().unwrap();
-    let outer = document.children(paragraph).next().unwrap();
-    let inner = document.children(outer).next().unwrap();
-    let text_id = document.children(inner).next().unwrap();
-    let value = format!("{}x", document.resolve().text_content(text_id));
     let mut editor = edit(document);
+    let paragraph = editor.children(editor.root()).next().unwrap();
+    let outer = editor.children(paragraph).next().unwrap();
+    let inner = editor.children(outer).next().unwrap();
+    let text_id = editor.children(inner).next().unwrap();
+    let value = format!("{}x", editor.view().resolve().text_content(text_id));
     editor.set_text(text_id, value).unwrap();
     assert!(!normalize_unchanged(&mut editor));
     let document = commit_unchanged(editor);
     assert_eq!(to_markdown(&document).unwrap(), "[http://a.bx](m)\n");
     let document = Document::parse("[<http://a.b>](m)", &ParseOptions::gfm()).unwrap();
-    let paragraph = document.children(document.root()).next().unwrap();
-    let outer = document.children(paragraph).next().unwrap();
-    let inner = document.children(outer).next().unwrap();
     let mut editor = edit(document);
+    let paragraph = editor.children(editor.root()).next().unwrap();
+    let outer = editor.children(paragraph).next().unwrap();
+    let inner = editor.children(outer).next().unwrap();
     editor
         .set_kind(
             inner,
@@ -372,10 +372,10 @@ fn unwraps_links_in_links_that_are_not_autolinks() {
     // An inner link whose recorded form is cleared is no longer an autolink, and one recorded as
     // an autolink is kept.
     let document = Document::parse("[<http://a.b>](m)", &ParseOptions::gfm()).unwrap();
-    let paragraph = document.children(document.root()).next().unwrap();
-    let outer = document.children(paragraph).next().unwrap();
-    let inner = document.children(outer).next().unwrap();
     let mut editor = edit(document);
+    let paragraph = editor.children(editor.root()).next().unwrap();
+    let outer = editor.children(paragraph).next().unwrap();
+    let inner = editor.children(outer).next().unwrap();
     editor.set_syntax(inner, None).unwrap();
     let document = normalize_and_commit(editor);
     assert_eq!(to_markdown(&document).unwrap(), "[http://a.b](m)\n");
@@ -902,9 +902,9 @@ fn appending_to_an_item_is_linear() {
     assert_linear("appending to an item", 1 << 11, |size| {
         // The session is opened before the timed part, as parsing is.
         let document = Document::parse("- a\n", &ParseOptions::default()).unwrap();
-        let list = document.children(document.root()).next().unwrap();
-        let item = document.children(list).next().unwrap();
         let mut editor = edit(document);
+        let list = editor.children(editor.root()).next().unwrap();
+        let item = editor.children(list).next().unwrap();
         let started = Instant::now();
         for _ in 0..size {
             let paragraph = editor
@@ -927,9 +927,9 @@ fn an_item_ends_as_its_last_block_does() {
     // The edits are made in a session, whose view renders the tree as they leave it.
     let html = |editor: &Editor<&str>| editor.view().html();
     let document = Document::parse("- a\n", &ParseOptions::default()).unwrap();
-    let list = document.children(document.root()).next().unwrap();
-    let item = document.children(list).next().unwrap();
     let mut editor = edit(document);
+    let list = editor.children(editor.root()).next().unwrap();
+    let item = editor.children(list).next().unwrap();
     assert_eq!(html(&editor), "<ul>\n<li>a</li>\n</ul>\n");
     let rule = editor.append_child(item, EventKind::Rule).unwrap();
     assert_eq!(html(&editor), "<ul>\n<li>a\n<hr />\n</li>\n</ul>\n");
@@ -986,16 +986,18 @@ fn a_tight_paragraph_after_a_block_and_a_definition_starts_a_line() {
         ),
     ] {
         let document = Document::parse(format!("{block}\n\n- q\n- z\n"), &options).unwrap();
-        let mut children = document.children(document.root());
-        let (moved, separator, list) = (
-            children.next().unwrap(),
-            children.next().unwrap(),
-            children.next().unwrap(),
-        );
-        let item = document.children(list).next().unwrap();
-        let paragraph = document.children(item).next().unwrap();
         // The edits are made in a session, whose view renders the tree as they leave it.
         let mut editor = edit(document);
+        let (moved, separator, list) = {
+            let mut children = editor.children(editor.root());
+            (
+                children.next().unwrap(),
+                children.next().unwrap(),
+                children.next().unwrap(),
+            )
+        };
+        let item = editor.children(list).next().unwrap();
+        let paragraph = editor.children(item).next().unwrap();
         editor.detach(separator).unwrap();
         editor.attach(item, moved, Some(paragraph)).unwrap();
         let definition = editor
@@ -3541,8 +3543,8 @@ fn an_ordered_list_keeps_its_number_where_the_list_around_it_ends_loose() {
     ] {
         // The kinds are set in a session, in which normalizing meets them.
         let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-        let ids = document.descendants(document.root()).collect::<Vec<_>>();
         let mut editor = edit(document);
+        let ids = editor.descendants(editor.root()).collect::<Vec<_>>();
         for id in ids {
             if let EventKind::Start(Tag::List { start, .. }) =
                 *editor.view().node(id).unwrap().kind()
@@ -4457,6 +4459,7 @@ fn code_blocks_that_end_a_parsed_document_keep_their_values() {
     assert_eq!(code_block_value(&document, code), "a");
     // The block is appended in a session, in which normalizing meets it.
     let mut editor = edit(document);
+    let root = editor.root();
     editor.append_child(root, code_block("c")).unwrap();
     assert!(!normalize_unchanged(&mut editor));
     let document = commit_unchanged(editor);
@@ -4488,15 +4491,20 @@ fn an_unclosed_fence_with_a_block_after_it_is_closed() {
         ("[^1]: ```\n    x", 1),
     ] {
         let document = Document::parse(source, &parse).unwrap();
-        let mut parent = document.root();
-        for _ in 0..depth {
-            parent = document.children(parent).next().unwrap();
-        }
-        let code = document.children(parent).next().unwrap();
+        // The container of the code, `depth` first children down, and the code, its first child.
+        let container_and_code = |tree: &dyn Read| {
+            let mut parent = tree.root();
+            for _ in 0..depth {
+                parent = tree.children(parent).next().unwrap();
+            }
+            (parent, tree.children(parent).next().unwrap())
+        };
+        let (_, code) = container_and_code(&document);
         assert!(unclosed(&document, code), "{:?}", source);
         // The block is appended in a session, in which normalizing meets it; `reads_back`
         // normalizes the normalized tree again.
         let mut editor = edit(document);
+        let (parent, code) = container_and_code(&editor);
         let paragraph = editor
             .append_child(parent, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -4516,10 +4524,10 @@ fn an_unclosed_fence_with_a_block_after_it_is_closed() {
     // A separator after it is as foreign to the parser: here the fence is moved out of its item
     // before the separator after the list, and the block after that is detached.
     let document = Document::parse("- ```\n  x\n\nb\n", &parse).unwrap();
-    let root = document.root();
-    let children: Vec<NodeId> = document.children(root).collect();
-    let code = document.descendants(children[0]).last().unwrap();
     let mut editor = edit(document);
+    let root = editor.root();
+    let children: Vec<NodeId> = editor.children(root).collect();
+    let code = editor.descendants(children[0]).last().unwrap();
     editor.attach(root, code, Some(children[1])).unwrap();
     editor.detach(children[2]).unwrap();
     let document = normalize_and_commit(editor);
@@ -4591,9 +4599,9 @@ fn removes_html_that_cannot_be_written() {
     // the normalized tree again.
     let document =
         Document::parse("[r]\n\n[r]: /u\n".to_owned(), &ParseOptions::default()).unwrap();
-    let first = document.children(document.root()).next().unwrap();
-    let reference = document.children(first).next();
     let mut editor = edit(document);
+    let first = editor.children(editor.root()).next().unwrap();
+    let reference = editor.children(first).next();
     let empty = editor
         .append_child(
             first,
@@ -4893,11 +4901,11 @@ fn a_caret_definition_continuing_another_counts_as_part_of_it_for_tightness() {
     // normalizes the normalized tree again.
     let loosened = |source: &str, parse: &ParseOptions| {
         let document = Document::parse(source.to_owned(), parse).unwrap();
-        let list = document.children(document.root()).next().unwrap();
-        let EventKind::Start(Tag::List { start, .. }) = document.node(list).unwrap().kind else {
+        let mut editor = edit(document);
+        let list = editor.children(editor.root()).next().unwrap();
+        let &EventKind::Start(Tag::List { start, .. }) = editor.node(list).unwrap().kind() else {
             unreachable!("the first block is a list")
         };
-        let mut editor = edit(document);
         editor
             .set_kind(
                 list,
@@ -4992,9 +5000,9 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
     // which normalizing meets it.
     // #283: two separators after a detach become one.
     let document = Document::parse("- x\n\nb\n\nc\n".to_owned(), &ParseOptions::default()).unwrap();
-    let root = document.root();
-    let b = document.children(root).nth(2).unwrap();
     let mut editor = edit(document);
+    let root = editor.root();
+    let b = editor.children(root).nth(2).unwrap();
     editor.detach(b).unwrap();
     assert_eq!(
         child_names(&editor.view(), root),
@@ -5013,8 +5021,8 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
     // stays as it was.
     let document =
         Document::parse("- ```\n  x\n  ```\n".to_owned(), &ParseOptions::default()).unwrap();
-    let item = document.descendants(document.root()).nth(2).unwrap();
     let mut editor = edit(document);
+    let item = editor.descendants(editor.root()).nth(2).unwrap();
     let paragraph = editor
         .append_child(item, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -5038,8 +5046,8 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
     assert_eq!(reads_back_as(&document), "- ```\n  x\n  ```\n  b\n");
     // #216: a separator appended at the end of an item goes.
     let document = Document::parse("- a\n- b\n".to_owned(), &ParseOptions::default()).unwrap();
-    let item = document.descendants(document.root()).nth(2).unwrap();
     let mut editor = edit(document);
+    let item = editor.descendants(editor.root()).nth(2).unwrap();
     editor.append_child(item, line()).unwrap();
     assert_eq!(
         rendered(&editor.view()),
@@ -5051,9 +5059,9 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
     // #231: a separator left first in the root goes.
     let document =
         Document::parse("```\nc\n```\n\nd\n".to_owned(), &ParseOptions::default()).unwrap();
-    let root = document.root();
-    let code = document.children(root).next().unwrap();
     let mut editor = edit(document);
+    let root = editor.root();
+    let code = editor.children(root).next().unwrap();
     editor.detach(code).unwrap();
     editor.attach(root, code, None).unwrap();
     assert_eq!(
@@ -5075,13 +5083,13 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
         &ParseOptions::default(),
     )
     .unwrap();
-    let root = document.root();
-    let quote = document.children(root).nth(1).unwrap();
-    let after_quote = document.children(root).nth(2).unwrap();
-    let list = document.children(root).nth(3).unwrap();
-    let item = document.children(list).next().unwrap();
-    let in_item = document.children(item).nth(1);
     let mut editor = edit(document);
+    let root = editor.root();
+    let quote = editor.children(root).nth(1).unwrap();
+    let after_quote = editor.children(root).nth(2).unwrap();
+    let list = editor.children(root).nth(3).unwrap();
+    let item = editor.children(list).next().unwrap();
+    let in_item = editor.children(item).nth(1);
     // The separator after the quote, moved before it.
     editor.attach(root, after_quote, Some(quote)).unwrap();
     editor.append_child(quote, line()).unwrap();
@@ -5109,9 +5117,9 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
     // parser's: a line ending between blocks, which renders one, and an empty conditional one
     // after a final definition, which a line ending there would add before the footnotes.
     let document = Document::parse("a\n\nb\n".to_owned(), &ParseOptions::default()).unwrap();
-    let root = document.root();
-    let between = document.children(root).nth(1).unwrap();
     let mut editor = edit(document);
+    let root = editor.root();
+    let between = editor.children(root).nth(1).unwrap();
     editor
         .set_kind(
             between,
@@ -5128,12 +5136,12 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
     assert_eq!(reads_back_as(&document), "a\n\nb\n");
     let source = "a [^A]\n\n[^A]: x\n\n[r]: /r\n";
     let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-    let root = document.root();
-    let ends: Vec<NodeId> = document
-        .children(root)
-        .filter(|&id| matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
-        .collect();
     let mut editor = edit(document);
+    let root = editor.root();
+    let ends: Vec<NodeId> = editor
+        .children(root)
+        .filter(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Separator { .. }))
+        .collect();
     for id in ends.into_iter().skip(1) {
         editor.detach(id).unwrap();
     }
@@ -5159,9 +5167,9 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
     // A root emptied of its children keeps no separator, as the parser gives none for a document
     // of no blocks, so it takes phrasing; only frontmatter alone keeps a conditional one.
     let document = Document::parse("a\n".to_owned(), &ParseOptions::default()).unwrap();
-    let root = document.root();
-    let paragraph = document.children(root).next().unwrap();
     let mut editor = edit(document);
+    let root = editor.root();
+    let paragraph = editor.children(root).next().unwrap();
     editor.detach(paragraph).unwrap();
     editor.normalize();
     assert_eq!(editor.view().children(root).count(), 0);
@@ -5281,12 +5289,12 @@ fn flow_of<T: Read + ?Sized>(document: &T, id: NodeId) -> Vec<NodeId> {
 fn an_html_block_before_a_copy_is_closed_whether_the_copy_stays() {
     let parse = |source: &str| Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
     let document = parse("[x]: /0\n\n- p\n\n  [x]: /2\n\n- <pre>\n");
-    let list = flow_of(&document, document.root())[1];
-    let item = flow_of(&document, list)[0];
-    let paragraph = flow_of(&document, item)[0];
-    let html = parse("<pre>\n\n-\n");
     // The edits are made in a session, in which normalizing meets them.
     let mut editor = edit(document);
+    let list = flow_of(&editor, editor.root())[1];
+    let item = flow_of(&editor, list)[0];
+    let paragraph = flow_of(&editor, item)[0];
+    let html = parse("<pre>\n\n-\n");
     editor
         .insert_from(
             item,
@@ -5341,17 +5349,17 @@ fn a_table_that_ends_an_item_gets_its_separator_when_its_list_changes() {
         ),
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-        let x = document
-            .descendants(document.root())
-            .find(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Start(Tag::Item { .. })
-                ) && document.resolve().text_content(id) == "x"
-            })
-            .unwrap();
         // Detached in a session, in which normalizing meets the tree as the detach left it.
         let mut editor = edit(document);
+        let x = editor
+            .descendants(editor.root())
+            .find(|&id| {
+                matches!(
+                    editor.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::Item { .. })
+                ) && editor.view().resolve().text_content(id) == "x"
+            })
+            .unwrap();
         editor.detach(x).unwrap();
         assert_eq!(normalizes_once(editor), written, "{:?}", source);
     }
@@ -5387,23 +5395,23 @@ fn a_table_that_ends_an_item_has_the_separator_it_reads_back_with() {
     // Detaching the second item leaves a loose list that nothing shows loose.
     let source = "- | a |\n  | - |\n\n- x\n".to_owned();
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
-    let list = document.children(document.root()).next().unwrap();
-    let last = document.children(list).last().unwrap();
     let mut editor = edit(document);
+    let list = editor.children(editor.root()).next().unwrap();
+    let last = editor.children(list).last().unwrap();
     editor.detach(last).unwrap();
     check(editor, true, &[false]);
     // An HTML block that ends in a blank line makes a tight list loose.
     let source = "- | a |\n  | - |\n- <!--\n- b\n".to_owned();
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
-    let html = document
-        .descendants(document.root())
-        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
+    let mut editor = edit(document);
+    let html = editor
+        .descendants(editor.root())
+        .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Html { .. }))
         .unwrap();
     let kind = EventKind::Html {
         value: Text::Literal("<!--\n"),
         block: true,
     };
-    let mut editor = edit(document);
     editor.set_kind(html, kind).unwrap();
     check(editor, false, &[true]);
 }
@@ -5424,8 +5432,8 @@ fn spacing_of(document: &Document<String>) -> Vec<(char, bool)> {
 /// normalizing then meets them.
 fn with_spacing(source: &str, tight: bool, spread: bool) -> Editor<String> {
     let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
-    let ids = document.descendants(document.root()).collect::<Vec<_>>();
     let mut editor = edit(document);
+    let ids = editor.descendants(editor.root()).collect::<Vec<_>>();
     for id in ids {
         let kind = match *editor.view().node(id).unwrap().kind() {
             EventKind::Start(Tag::List { start, .. }) => Tag::List { start, tight },
@@ -5504,33 +5512,33 @@ fn adjacent_code_in_a_table_cell_is_joined_into_a_value_the_cell_holds() {
     ] {
         let document =
             Document::parse("| h |\n| - |\n| `x` |\n".to_owned(), &ParseOptions::gfm()).unwrap();
-        let code = document
-            .descendants(document.root())
-            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Code { .. }))
+        // The edits are made in a session, in which normalizing meets them.
+        let mut editor = edit(document);
+        let code = editor
+            .descendants(editor.root())
+            .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Code { .. }))
             .unwrap();
-        let cell = document.node(code).unwrap().parent().unwrap();
+        let cell = editor.node(code).unwrap().parent().unwrap();
         let value = |value: &str| EventKind::Code {
             value: Text::Value(value.to_owned().into()),
             language: None,
         };
-        // The edits are made in a session, in which normalizing meets them.
-        let mut editor = edit(document);
         editor.set_kind(code, value(first)).unwrap();
         editor.append_child(cell, value(second)).unwrap();
         assert_eq!(normalizes_once(editor), written, "{:?}", (first, second));
     }
     // In a paragraph, the join gives `\|` as it is.
     let document = Document::parse("`x`\n".to_owned(), &ParseOptions::gfm()).unwrap();
-    let code = document
-        .descendants(document.root())
-        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Code { .. }))
+    let mut editor = edit(document);
+    let code = editor
+        .descendants(editor.root())
+        .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Code { .. }))
         .unwrap();
-    let paragraph = document.node(code).unwrap().parent().unwrap();
+    let paragraph = editor.node(code).unwrap().parent().unwrap();
     let value = |value: &'static str| EventKind::Code {
         value: Text::Literal(value),
         language: None,
     };
-    let mut editor = edit(document);
     editor.set_kind(code, value("\\")).unwrap();
     editor.append_child(paragraph, value("|")).unwrap();
     assert_eq!(normalizes_once(editor), "`\\|`\n");
@@ -5559,11 +5567,13 @@ fn a_soft_break_after_a_soft_break_joins_it() {
         ),
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-        let parent = document
-            .descendants(document.root())
+        // The breaks are appended in a session, in which normalizing meets them.
+        let mut editor = edit(document);
+        let parent = editor
+            .descendants(editor.root())
             .find(|&id| {
                 matches!(
-                    (container, &document.node(id).unwrap().kind),
+                    (container, editor.node(id).unwrap().kind()),
                     ("image", EventKind::Start(Tag::Image(_)))
                         | ("paragraph", EventKind::Start(Tag::Paragraph))
                         | ("emphasis", EventKind::Start(Tag::Emphasis))
@@ -5575,8 +5585,6 @@ fn a_soft_break_after_a_soft_break_joins_it() {
         let joins = breaks
             .windows(2)
             .any(|pair| matches!(pair, [EventKind::SoftBreak(_), EventKind::SoftBreak(_)]));
-        // The breaks are appended in a session, in which normalizing meets them.
-        let mut editor = edit(document);
         for kind in breaks {
             editor.append_child(parent, kind).unwrap();
         }
@@ -5744,14 +5752,14 @@ fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
     // Detaching `b` leaves the first item one block, which no blank line can be between.
     // Detached in a session, in which normalizing meets the tree as the detach left it.
     let document = Document::parse("- a\n\n  b\n- c".to_owned(), &ParseOptions::gfm()).unwrap();
-    let list = document.children(document.root()).next().unwrap();
-    let item = document.children(list).next().unwrap();
-    let b = document
+    let mut editor = edit(document);
+    let list = editor.children(editor.root()).next().unwrap();
+    let item = editor.children(list).next().unwrap();
+    let b = editor
         .children(item)
-        .filter(|&id| document.resolve().text_content(id) == "b")
+        .filter(|&id| editor.view().resolve().text_content(id) == "b")
         .last()
         .unwrap();
-    let mut editor = edit(document);
     editor.detach(b).unwrap();
     assert!(spreads(&editor.view())[0]);
     assert!(!normalize_unchanged(&mut editor));
@@ -5771,19 +5779,19 @@ fn entry_points_refuse_a_freed_node() {
     use base_markdown::{to_markdown_node, InsertOptions, MarkdownOptions};
     let options = ParseOptions::default();
     let document = Document::parse("a\n\n# h\n".to_owned(), &options).unwrap();
-    let root = document.root();
-    let paragraph = document.children(root).next().unwrap();
-    let heading = document
+    // The nodes are appended in a session, in which normalizing removes and frees them.
+    let mut editor = edit(document);
+    let root = editor.root();
+    let paragraph = editor.children(root).next().unwrap();
+    let heading = editor
         .descendants(root)
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Heading(_))
             )
         })
         .unwrap();
-    // The nodes are appended in a session, in which normalizing removes and frees them.
-    let mut editor = edit(document);
     // Emphasis without children, and empty text, which normalizing removes.
     let container = editor
         .append_child(paragraph, EventKind::Start(Tag::Emphasis))
@@ -5822,11 +5830,12 @@ fn entry_points_refuse_a_freed_node() {
     // left detached, so each session makes its own, in the same place.
     let with_loose = |document: Document| {
         let mut editor = edit(document);
+        let paragraph = editor.children(editor.root()).next().unwrap();
         let loose = editor
             .append_child(paragraph, EventKind::Text(Text::Literal("c")))
             .unwrap();
         editor.detach(loose).unwrap();
-        (editor, loose)
+        (editor, paragraph, loose)
     };
     let other = Document::parse("b\n".to_owned(), &options).unwrap();
     let copied: Vec<NodeId> = other.children(other.root()).collect();
@@ -5863,7 +5872,7 @@ fn entry_points_refuse_a_freed_node() {
         // and once committed, as against the same session without them, whose commit frees the
         // loose tree as well and so leaves its slot empty.
         let before = state(&with_loose(document.clone()).0.commit());
-        let (mut editor, loose) = with_loose(document);
+        let (mut editor, paragraph, loose) = with_loose(document);
         let in_session = support::session::arena_state(&editor.view());
         assert!(editor.emphasize(freed, 0..1).is_err());
         assert!(editor.strong(freed, 0..1).is_err());

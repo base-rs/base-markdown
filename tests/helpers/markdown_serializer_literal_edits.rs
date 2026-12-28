@@ -9,6 +9,7 @@
 
 use crate::support;
 use crate::support::fixture::canonical;
+use crate::support::session::Read;
 use base_markdown::stream::{EventKind, Tag};
 use base_markdown::{Document, LinkForm, NodeId, NodeSyntax, ParseOptions};
 use pretty_assertions::assert_eq;
@@ -17,24 +18,24 @@ pub(crate) fn parse(source: &str) -> Document<String> {
     Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap()
 }
 
-pub(crate) fn links(document: &Document<String>) -> Vec<NodeId> {
+pub(crate) fn links(document: &impl Read) -> Vec<NodeId> {
     document
         .descendants(document.root())
         .filter(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Link { .. })
             )
         })
         .collect()
 }
 
-pub(crate) fn paragraphs(document: &Document<String>) -> Vec<NodeId> {
+pub(crate) fn paragraphs(document: &impl Read) -> Vec<NodeId> {
     document
         .children(document.root())
         .filter(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Paragraph { .. })
             )
         })

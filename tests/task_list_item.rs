@@ -19,6 +19,7 @@ use support::fixture::Position;
 use support::fixture::ReplaceChildren;
 use support::fixture::{Emphasis, List, ListItem, Node, Paragraph, Root, Text};
 use support::linear::{assert_linear, timed};
+use support::session::Read;
 use support::{normalized, unchanged_by_normalize};
 
 #[test]
@@ -744,16 +745,16 @@ fn task_markers_that_github_reads_otherwise() {
 fn empty_task_then(paragraphs: &[&str], checked: bool) -> Document<String> {
     let source = if checked { "- [x]\n" } else { "- [ ]\n" };
     let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+    let mut document = document.edit(MarkdownOptions::default());
     let item = document
         .descendants(document.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Item { .. })
             )
         })
         .unwrap();
-    let mut document = document.edit(MarkdownOptions::default());
     for phrasing in paragraphs {
         let paragraph = document
             .append_child(item, EventKind::Start(Tag::Paragraph))

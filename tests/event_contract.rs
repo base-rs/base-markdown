@@ -241,9 +241,9 @@ fn all_invalid_metadata_is_rejected_before_rendering_or_editing() {
     let ast = Document::parse("x", &options.parse).unwrap();
     let leaf = ast.events().count();
     assert!(leaf > 0);
-    let paragraph = ast.node(ast.root()).unwrap().first_child().unwrap();
-    let text = ast.node(paragraph).unwrap().first_child().unwrap();
     let mut editor = ast.edit(MarkdownOptions::default());
+    let paragraph = editor.view().root().first_child().unwrap();
+    let text = paragraph.first_child().unwrap().id();
     for kind in kinds {
         assert!(editor.set_kind(text, kind.clone()).is_err());
         assert!(render_events(
@@ -315,17 +315,29 @@ fn inline_code_languages_outside_the_prefix_grammar_are_rejected() {
     let options = Options::default();
     // Options without inline code languages read none, valid or not.
     let ast = Document::parse("`x`", &ParseOptions::gfm()).unwrap();
-    let paragraph_id = ast.node(ast.root()).unwrap().first_child().unwrap();
-    let text = ast.node(paragraph_id).unwrap().first_child().unwrap();
     let mut editor = ast.edit(MarkdownOptions::default());
+    let paragraph_id = editor.view().root().first_child().unwrap().id();
+    let text = editor
+        .view()
+        .node(paragraph_id)
+        .unwrap()
+        .first_child()
+        .unwrap()
+        .id();
     assert!(matches!(
         editor.set_kind(text, code("rust")),
         Err(StreamError::InvalidValue)
     ));
     let ast = Document::parse("`x`", &ParseOptions::default()).unwrap();
-    let paragraph_id = ast.node(ast.root()).unwrap().first_child().unwrap();
-    let text = ast.node(paragraph_id).unwrap().first_child().unwrap();
     let mut editor = ast.edit(MarkdownOptions::default());
+    let paragraph_id = editor.view().root().first_child().unwrap().id();
+    let text = editor
+        .view()
+        .node(paragraph_id)
+        .unwrap()
+        .first_child()
+        .unwrap()
+        .id();
     let invalid = |result: Result<(), StreamError>| {
         assert!(
             matches!(result, Err(StreamError::InvalidValue)),
@@ -406,12 +418,14 @@ fn code_block_info_strings_that_cannot_be_written_are_rejected() {
     let options = Options::default();
     let source = "x\n\n```\n```\n";
     let ast = Document::parse(source, &options.parse).unwrap();
-    let root = ast.root();
-    let code = ast
-        .descendants(root)
-        .find(|&id| matches!(ast.node(id).unwrap().kind, EventKind::CodeBlock { .. }))
-        .unwrap();
     let mut editor = ast.edit(MarkdownOptions::default());
+    let root = editor.view().root();
+    let code = root
+        .descendants()
+        .find(|node| matches!(node.kind(), EventKind::CodeBlock { .. }))
+        .unwrap()
+        .id();
+    let root = root.id();
     let check = |editor: &mut Editor<&str>, kind: EventKind<'static>, valid: bool| {
         let results = [
             editor.set_kind(code, kind.clone()),
@@ -643,8 +657,13 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
     }
     // Other values keep the form the parser stores, so they are set through `set_kind`.
     let ast = Document::parse("`x`\n\n```\nx\n```\n\n<div>\n", &Options::default().parse).unwrap();
-    let ids = ast.descendants(ast.root()).collect::<Vec<_>>();
     let mut ast = ast.edit(MarkdownOptions::default());
+    let ids = ast
+        .view()
+        .root()
+        .descendants()
+        .map(|node| node.id())
+        .collect::<Vec<_>>();
     for id in ids {
         if matches!(
             ast.view().node(id).unwrap().kind(),
@@ -656,13 +675,16 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
             ));
         }
     }
-    // IDs from another arena are checked before indexing.
-    let other = Document::parse("a *b* c", &Options::default().parse).unwrap();
-    let mut id = other.node(other.root()).unwrap().first_child().unwrap();
-    id = other.node(id).unwrap().first_child().unwrap();
-    while let Some(next) = other.node(id).unwrap().next_sibling() {
-        id = next;
+    // IDs from another arena, found in a session of it, are checked before indexing.
+    let other = Document::parse("a *b* c", &Options::default().parse)
+        .unwrap()
+        .edit(MarkdownOptions::default());
+    let mut node = other.view().root().first_child().unwrap();
+    node = node.first_child().unwrap();
+    while let Some(next) = node.next_sibling() {
+        node = next;
     }
+    let id = node.id();
     let tiny = Document::parse("", &Options::default().parse).unwrap();
     assert!(tiny.node(id).is_none());
     let mut tiny = tiny.edit(MarkdownOptions::default());
@@ -922,8 +944,8 @@ fn capture_nesting_is_checked_during_construction_rendering_and_edits() {
         }
     }
     let ast = Document::parse("> # h", &options.parse).unwrap();
-    let quote = ast.node(ast.root()).unwrap().first_child().unwrap();
     let mut editor = ast.edit(MarkdownOptions::default());
+    let quote = editor.view().root().first_child().unwrap().id();
     assert!(editor
         .set_kind(quote, EventKind::Start(Tag::Heading(1)))
         .is_err());
@@ -946,8 +968,8 @@ fn capture_nesting_is_checked_during_construction_rendering_and_edits() {
         .is_err());
     // A block cannot become phrasing, which its place and its children could not hold.
     let ast = Document::parse("> a\n\n# h", &options.parse).unwrap();
-    let quote = ast.node(ast.root()).unwrap().first_child().unwrap();
     let mut editor = ast.edit(MarkdownOptions::default());
+    let quote = editor.view().root().first_child().unwrap().id();
     assert!(matches!(
         editor.set_kind(
             quote,
@@ -1220,9 +1242,9 @@ fn set_text_reads_nothing_of_a_buffer_with_interior_mutability() {
     }
     let changed = Rc::new(Cell::new(false));
     let ast = Document::parse(Source(changed.clone()), &Options::default().parse).unwrap();
-    let paragraph = ast.node(ast.root()).unwrap().first_child().unwrap();
-    let text = ast.node(paragraph).unwrap().first_child().unwrap();
     let mut ast = ast.edit(MarkdownOptions::default());
+    let paragraph = ast.view().root().first_child().unwrap();
+    let text = paragraph.first_child().unwrap().id();
     changed.set(true);
     ast.set_text(text, "x").unwrap();
     assert!(matches!(
@@ -1384,8 +1406,8 @@ fn definition(label: Text<'static>) -> EventKind<'static> {
 fn definition_labels_longer_than_the_parser_reads_are_rejected() {
     let options = Options::default();
     let ast = Document::parse("[r]: /u", &options.parse).unwrap();
-    let id = ast.node(ast.root()).unwrap().first_child().unwrap();
     let mut ast = ast.edit(MarkdownOptions::default());
+    let id = ast.view().root().first_child().unwrap().id();
     let a = |count: usize| "a".repeat(count);
     let render = |source: &str, kind: EventKind<'static>| {
         render_events(
@@ -1419,8 +1441,8 @@ fn definition_labels_longer_than_the_parser_reads_are_rejected() {
             // A fresh document, as an edit adds no second definition of a label.
             {
                 let fresh = Document::parse("", &options.parse).unwrap();
-                let root = fresh.root();
                 let mut fresh = fresh.edit(MarkdownOptions::default());
+                let root = fresh.view().root().id();
                 fresh.append_child(root, kind.clone()).map(drop)
             },
             render("", kind.clone()),

@@ -213,6 +213,8 @@ Putting a normalized block before the parsed ones added no failure, so the gap i
 
 On normalization, the user agreed this "might move normalization into the edit aspect, as in principle all ASTs from a parsed source should be reproducible, but perhaps not canonical". Repairs make a tree reproducible, and rewrites make it canonical.
 
+A committed node has no address that outlives a borrow of its document, decided by the maintainer on 2026-12-28. An address that an `Editor::id_at` would turn into the session's ID was rejected. It would be sound when the session opens, which renumbers nothing, but nothing would check it once carried across a commit, which numbers its document afresh (*Stale IDs*), and checking it would bring back a stamp in each ID on that one path, which the brand that *Order* plans for each session's IDs avoids everywhere else. So a session finds its nodes through its view, and a caller that copies a subtree out with `insert_from` and then deletes it finds the subtree again inside the deleting session.
+
 On item numbers, a later item's number shows on paper but not in the HTML, while `start` shows in `<ol start>`. This revises #595's earlier plan, which put the number in the kind as `Tag::Item { number }`. That would duplicate `start` for the first item, and make inserting an item change its siblings' meaning.
 
 ## Scope
@@ -227,6 +229,8 @@ On item numbers, a later item's number shows on paper but not in the HTML, while
 - the rustdoc of `IncrementalParser` and `Resolution::parse_children`.
 
 HTML rendering renders what the tree holds, as now. Spelling is not meaning, but repairs at the commit change the tree, and so its HTML, which a strict commit prevents and a report names.
+
+Part 1 has no address for a committed node, decided by the maintainer on 2026-12-28. A session finds its nodes through its view, which reads as the committed document does (*The read view widens*). A checked address can come later, if a caller needs one.
 
 **Decisions step 1 changes**, each updated in the part that lands it. Each also renames `normalize` to `format` and `normalize_markdown` to `format_markdown` where it names them as the formatter:
 - `design/semantic-api.md`:
@@ -269,7 +273,7 @@ HTML rendering renders what the tree holds, as now. Spelling is not meaning, but
   - contract 6's edits are the editor's.
 - `context/writer.md` (`:3`, `:21`, `:29`, `:37`, `:38`, the preserving write), `context/document.md` and `context/markdown-architecture.md` follow (`markdown-architecture.md:37`: `DocumentBuilder` over a stream no longer builds the same document as `Document::parse`).
 - Code documentation: `CodeFence`'s and `MarkdownOptions::fence`'s "Code is always written fenced" (#623); the documentation that asks for `normalize` before writing or rendering, which #617's `Breaking:` note gave, including `src/editor.rs`'s; `Document::normalize`'s, which says it normalizes every tree, attached and detached, as `format`'s will not; `commit`'s, which says that it frees what the session discarded, that the arena still grows by it, and that a long-lived editor gets the memory back by writing the document and parsing it again, with new IDs; and `IncrementalParser`'s.
-- `Breaking:` notes: every mutator moves onto the `Editor`; `edit` and `DocumentBuilder::finish` change; the editor lends a view, not `&Document`; the commit frees detached trees and removed nodes, and writing, rendering, attaching or copying a freed node is refused; `normalize` and `normalize_markdown` become `format` and `format_markdown`, with no alias, and normalize no detached tree; and, for streaming consumers, `EventKind::CodeBlock` loses `fence`, and other kinds lose their spelling fields as their constructs move.
+- `Breaking:` notes: every mutator moves onto the `Editor`; `edit` and `DocumentBuilder::finish` change; the editor lends a view, not `&Document`; the commit frees detached trees and removed nodes, and writing, rendering, attaching or copying a freed node is refused; `normalize` and `normalize_markdown` become `format` and `format_markdown`, with no alias, and normalize no detached tree; a caller that found a node on the committed document before `edit` finds it inside the session, through its view, as a committed document's nodes give no ID; and, for streaming consumers, `EventKind::CodeBlock` loses `fence`, and other kinds lose their spelling fields as their constructs move.
 
 **Step 1.5** changes the read view, `Resolution` and `Resolution::parse_children`, and with them `design/resolution.md` (`:14`, which says a fragment is read by the parent's kind alone), `design/semantic-api.md`, `design/html-rendering.md` (`:13`; `:17`, whose fuzz test renders the view) and `design/footnote-calls-in-links.md` (`:7`).
 

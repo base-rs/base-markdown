@@ -13,6 +13,7 @@ use base_markdown::{
     Document, ParseOptions,
 };
 use pretty_assertions::assert_eq;
+use support::session::Read;
 
 #[test]
 fn whitespace_after_an_encoded_soft_break_is_written_as_it_is() {
@@ -219,10 +220,10 @@ fn in_block(children: &[Option<&str>], containers: &[Tag<'static>]) -> Document<
 /// The phrasing of the paragraph of `document` moved into the one cell of a table that replaces
 /// it, in a session, whose commit normalizes the document.
 fn in_cell(document: Document<String>) -> Document<String> {
-    let root = document.root();
-    let paragraph = document.children(root).next().unwrap();
-    let children: Vec<_> = document.children(paragraph).collect();
     let mut editor = document.edit(Default::default());
+    let root = editor.root();
+    let paragraph = editor.children(root).next().unwrap();
+    let children: Vec<_> = editor.children(paragraph).collect();
     let table = editor
         .append_child(
             root,

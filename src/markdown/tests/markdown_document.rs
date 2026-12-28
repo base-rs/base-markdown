@@ -12,7 +12,7 @@ use base_markdown::{
     Document, DocumentBuilder, ParseOptions,
 };
 use support::fixture::{to_markdown, to_markdown_node};
-use support::session::edit;
+use support::session::{edit, Read};
 
 #[test]
 fn serialized_fragments_support_table_sections_and_nonrendered_metadata() {
@@ -72,8 +72,8 @@ fn serialized_fragments_support_table_sections_and_nonrendered_metadata() {
 fn table_separator_metadata_does_not_add_empty_rows_or_cells() {
     use base_markdown::AlignKind;
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     let table = document
         .append_child(
             root,
@@ -118,8 +118,8 @@ fn table_separator_metadata_does_not_add_empty_rows_or_cells() {
 #[test]
 fn empty_item_paragraphs_and_code_without_info_serialize() {
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     let list = document
         .append_child(
             root,
@@ -143,8 +143,8 @@ fn empty_item_paragraphs_and_code_without_info_serialize() {
         .unwrap();
     assert_eq!(to_markdown(&as_built(document.view())).unwrap(), "-\n");
     let document = empty();
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     document
         .append_child(
             root,

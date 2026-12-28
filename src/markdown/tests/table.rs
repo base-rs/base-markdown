@@ -9,7 +9,7 @@ use crate::support;
 use base_markdown::{to_markdown, Document, MarkdownOptions, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::round_trip::{round_trip, Outcome};
-use support::session::{edit, normalize_and_commit};
+use support::session::{edit, normalize_and_commit, Read};
 
 #[test]
 fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
@@ -18,12 +18,12 @@ fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
     // part that holds a `|` and an address would read back as an email were its `<` not escaped.
     // A local part that starts with a letter has its `<` escaped anyway, as it could start HTML,
     // but one that starts with other characters has it escaped only before an email (#477).
-    let cell_of = |document: &Document<String>| {
+    let cell_of = |document: &dyn Read| {
         document
             .descendants(document.root())
             .filter(|&id| {
                 matches!(
-                    document.node(id).unwrap().kind,
+                    document.node(id).unwrap().kind(),
                     EventKind::Start(Tag::TableCell)
                 )
             })
@@ -40,9 +40,9 @@ fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
         for link in [false, true] {
             let document =
                 Document::parse("| h |\n| - |\n| x |\n".to_owned(), &ParseOptions::gfm()).unwrap();
+            let mut document = edit(document);
             let cell = cell_of(&document);
             let old = document.children(cell).next().unwrap();
-            let mut document = edit(document);
             document.detach(old).unwrap();
             let parent = if link {
                 document
@@ -118,17 +118,17 @@ fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
         ),
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+        let mut document = edit(document);
         let parent = document
             .descendants(document.root())
             .filter(|&id| {
                 matches!(
-                    document.node(id).unwrap().kind,
+                    document.node(id).unwrap().kind(),
                     EventKind::Start(Tag::TableCell | Tag::Paragraph)
                 )
             })
             .last()
             .unwrap();
-        let mut document = edit(document);
         document
             .append_child(
                 parent,

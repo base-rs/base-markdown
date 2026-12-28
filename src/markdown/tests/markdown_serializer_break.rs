@@ -14,7 +14,7 @@ use base_markdown::{Document, MarkdownOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
 use support::fixture::{Break, Node, Paragraph, Text};
-use support::session::commit_unchanged;
+use support::session::{commit_unchanged, Read};
 
 #[test]
 fn r#break() {
@@ -51,8 +51,8 @@ fn r#break() {
     // A heading of level 3 to 6 is ATX, one line, so a break in one has no spelling: it can be
     // built, and the writer refuses it (contract 1.2).
     let document = Document::parse(String::new(), &Default::default()).unwrap();
-    let root = document.root();
     let mut editor = document.edit(MarkdownOptions::default());
+    let root = editor.root();
     let heading = editor
         .append_child(root, EventKind::Start(Tag::Heading(3)))
         .unwrap();

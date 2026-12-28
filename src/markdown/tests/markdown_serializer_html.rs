@@ -11,6 +11,7 @@ use base_markdown::{Document, MarkdownOptions, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::to_markdown;
 use support::round_trip::{round_trip, Outcome};
+use support::session::Read;
 
 /// A loose list that no blank line shows loose, which only an edit gives, is written all the same,
 /// and reads back tight, as normalizing makes it: one of a definition and a paragraph that starts
@@ -55,6 +56,7 @@ fn a_loose_list_that_nothing_shows_loose_reads_back_tight() {
         });
         assert_eq!(to_markdown(&copy).unwrap(), written, "{:?}", source);
         let mut editor = document.edit(MarkdownOptions::default());
+        let list = editor.children(editor.root()).next().unwrap();
         editor.set_kind(list, loose.clone()).unwrap();
         let document = editor.commit();
         let expected = if tight { &kind } else { &loose };

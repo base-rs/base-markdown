@@ -14,7 +14,7 @@ use base_markdown::{
 use pretty_assertions::assert_eq;
 use support::fixture::to_markdown;
 use support::round_trip::{round_trip, Outcome};
-use support::session::commit_unchanged;
+use support::session::{commit_unchanged, Read};
 use support::unchanged_by_normalize;
 
 /// A heading ending in a hard break has no spelling until normalized (#271).
@@ -48,16 +48,16 @@ fn unclosed_html_blocks() {
         ("<![CDATA[\n", "<![CDATA[\n]]>\n\na\n"),
     ] {
         let document = Document::parse(String::from(source), &ParseOptions::default()).unwrap();
-        let html = document
-            .descendants(document.root())
-            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
+        let mut editor = document.edit(MarkdownOptions::default());
+        let html = editor
+            .descendants(editor.root())
+            .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Html { .. }))
             .unwrap();
-        let parent = document.node(html).unwrap().parent().unwrap();
+        let parent = editor.node(html).unwrap().parent().unwrap();
         let item = matches!(
-            document.node(parent).unwrap().kind,
+            editor.node(parent).unwrap().kind(),
             EventKind::Start(Tag::Item { .. })
         );
-        let mut editor = document.edit(MarkdownOptions::default());
         // The line ending a tight item renders between its blocks is a separator's.
         if item {
             editor
@@ -111,8 +111,8 @@ fn a_caret_definition_is_written_only_after_a_definition() {
     };
     // Appended after a definition, through separators, it is written as its continuation line.
     let document = Document::parse("p\n".to_owned(), &ParseOptions::default()).unwrap();
-    let root = document.root();
     let mut editor = document.edit(MarkdownOptions::default());
+    let root = editor.root();
     let before = editor.append_child(root, definition("a")).unwrap();
     for _ in 0..2 {
         let separator = EventKind::Separator {
@@ -148,11 +148,16 @@ fn a_caret_definition_is_written_only_after_a_definition() {
         .unwrap();
     // First in a container, it is refused.
     let item = Document::parse("- [c]: /v\n".to_owned(), &ParseOptions::default()).unwrap();
-    let first = item
-        .descendants(item.root())
-        .find(|&id| matches!(item.node(id).unwrap().kind, EventKind::Definition { .. }))
-        .unwrap();
     let mut editor = item.edit(MarkdownOptions::default());
+    let first = editor
+        .descendants(editor.root())
+        .find(|&id| {
+            matches!(
+                editor.node(id).unwrap().kind(),
+                EventKind::Definition { .. }
+            )
+        })
+        .unwrap();
     editor.set_kind(first, definition("^b")).unwrap();
     let item = commit_unchanged(editor);
     assert!(unwritable(&item));

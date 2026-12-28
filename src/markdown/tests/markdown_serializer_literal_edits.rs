@@ -5,6 +5,7 @@
 
 #[allow(unused_imports)]
 use super::{as_built, built, unsettled};
+use crate::support::session::Read;
 use crate::tests::helpers::markdown_serializer_literal_edits::{
     assert_serializes, bare, links, paragraphs, parse,
 };
@@ -32,8 +33,8 @@ fn constructed_links_are_explicit() {
         ),
     ] {
         let document = parse("www.a.b\n");
-        let root = document.root();
         let mut editor = document.edit(MarkdownOptions::default());
+        let root = editor.root();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -60,20 +61,20 @@ fn constructed_links_are_explicit() {
 #[test]
 fn bare_links_in_table_cells_with_a_pipe_stay_bare() {
     let document = parse("www.a.b/x|y\n\n| a |\n| - |\n| b |\n");
-    let link = links(&document)[0];
-    let cell = document
-        .descendants(document.root())
+    let mut editor = document.edit(MarkdownOptions::default());
+    let link = links(&editor)[0];
+    let cell = editor
+        .descendants(editor.root())
         .filter(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 EventKind::Start(Tag::TableCell)
             )
         })
         .last()
         .unwrap();
-    let text = document.children(cell).next().unwrap();
-    let paragraph = paragraphs(&document)[0];
-    let mut editor = document.edit(MarkdownOptions::default());
+    let text = editor.children(cell).next().unwrap();
+    let paragraph = paragraphs(&editor)[0];
     editor.detach(text).unwrap();
     editor.attach(cell, link, None).unwrap();
     editor.detach(paragraph).unwrap();
@@ -92,9 +93,9 @@ fn bare_links_in_table_cells_with_a_pipe_stay_bare() {
 #[test]
 fn empty_text_after_a_bare_link_writes_nothing_beside_it() {
     let document = parse("www.a.b\n");
-    let paragraph = paragraphs(&document)[0];
-    let link = links(&document)[0];
     let mut editor = document.edit(MarkdownOptions::default());
+    let paragraph = paragraphs(&editor)[0];
+    let link = links(&editor)[0];
     let empty = editor
         .append_child(paragraph, EventKind::Text(Text::from(String::new())))
         .unwrap();
@@ -115,9 +116,9 @@ fn empty_text_after_a_bare_link_writes_nothing_beside_it() {
 #[test]
 fn text_moved_after_strong_around_a_bare_link_makes_it_fall_back() {
     let document = parse("**bold www.x.y**\n\n-x\n");
-    let paragraphs = paragraphs(&document);
-    let moved = document.children(paragraphs[1]).next().unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
+    let paragraphs = paragraphs(&editor);
+    let moved = editor.children(paragraphs[1]).next().unwrap();
     editor.detach(moved).unwrap();
     editor.attach(paragraphs[0], moved, None).unwrap();
     editor.detach(paragraphs[1]).unwrap();
@@ -134,18 +135,18 @@ fn literal_autolinks_moved_into_image_text_are_written_explicitly() {
     // No literal forms while a link or image opener is pending, so a bare link moved into image
     // text keeps its form but is written explicitly, which reads back as the same link.
     let document = parse("![x ](i)\n\nwww.a.b\n");
-    let image = document
-        .descendants(document.root())
+    let mut editor = document.edit(MarkdownOptions::default());
+    let image = editor
+        .descendants(editor.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Image { .. })
             )
         })
         .unwrap();
-    let link = links(&document)[0];
-    let paragraph = paragraphs(&document)[1];
-    let mut editor = document.edit(MarkdownOptions::default());
+    let link = links(&editor)[0];
+    let paragraph = paragraphs(&editor)[1];
     editor.attach(image, link, None).unwrap();
     editor.detach(paragraph).unwrap();
     assert_eq!(editor.view().node(link).unwrap().syntax(), bare());

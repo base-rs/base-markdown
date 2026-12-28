@@ -20,7 +20,7 @@ use base_markdown::{
 };
 use support::fixture::canonical;
 use support::linear::timed;
-use support::session::{commit_unchanged, edit, normalize_and_commit};
+use support::session::{commit_unchanged, edit, normalize_and_commit, Read};
 use support::{normalized, unchanged_by_normalize, view_unchanged_by_normalize};
 
 const SOURCE: &str =
@@ -38,8 +38,8 @@ fn references_follow_edits_to_definitions() {
 
     // Removing a definition unbinds its references.
     let document = parse(SOURCE);
-    let x = definition(&document, "x");
     let mut editor = edit(document);
+    let x = definition(&editor, "x");
     editor.detach(x).unwrap();
     assert!(!support::session::normalize_unchanged(&mut editor));
     let written = round_trip_normalized(editor);
@@ -51,8 +51,8 @@ fn references_follow_edits_to_definitions() {
 
     // Removing the first definition of a label binds the next one.
     let document = parse(SOURCE);
-    let a = definition(&document, "a");
     let mut editor = edit(document);
+    let a = definition(&editor, "a");
     editor.detach(a).unwrap();
     assert!(html(&editor.view()).contains("<a href=\"/4\">a</a>"));
     assert!(support::session::normalize_unchanged(&mut editor));
@@ -67,17 +67,17 @@ fn references_follow_edits_to_definitions() {
         title: None,
     };
     let document = parse(SOURCE);
-    let id = definition(&document, "c");
-    let x = definition(&document, "x");
     let mut editor = edit(document);
+    let id = definition(&editor, "c");
+    let x = definition(&editor, "x");
     editor.set_kind(id, relabelled("X")).unwrap();
     assert_eq!(editor.view().resolve().definition("X"), Some(x));
     assert!(html(&editor.view()).contains("<a href=\"/2\">b</a>"));
     let written = round_trip(editor);
     assert!(written.contains("\n\n[X]: /5\n"), "{:?}", written);
     let document = parse(SOURCE);
-    let id = definition(&document, "c");
     let mut editor = edit(document);
+    let id = definition(&editor, "c");
     editor.set_kind(id, relabelled("q")).unwrap();
     assert_eq!(editor.view().resolve().definition("Q"), Some(id));
     assert!(html(&editor.view()).contains("<a href=\"/2\">b</a>"));
@@ -92,7 +92,6 @@ fn references_follow_edits_to_definitions() {
     // Moving a definition of a label defined more than once before the one that binds it makes it
     // the binding, and the other a copy, and the one left of a label moves with its binding.
     let document = parse(SOURCE);
-    let first = document.children(document.root()).next().unwrap();
     fn last(document: &impl Lookup) -> NodeId {
         document
             .descendants(document.root())
@@ -107,14 +106,18 @@ fn references_follow_edits_to_definitions() {
             })
             .unwrap()
     }
-    let copy = last(&document);
     let mut moved = edit(document.clone());
-    let root = document.root();
+    let root = moved.root();
+    let copy = last(&moved);
+    let first = moved.children(root).next().unwrap();
     moved.attach(root, copy, Some(first)).unwrap();
     assert_eq!(moved.view().resolve().definition("a"), Some(copy));
     assert!(html(&moved.view()).contains("<a href=\"/4\">a</a>"));
     round_trip(moved);
     let mut editor = edit(document);
+    let root = editor.root();
+    let copy = last(&editor);
+    let first = editor.children(root).next().unwrap();
     editor.detach(copy).unwrap();
     let upper = last(&editor.view());
     editor.attach(root, upper, Some(first)).unwrap();
@@ -129,23 +132,25 @@ fn references_follow_edits_to_definitions() {
     // Adding a definition binds a reference by name that was unbound, and one of a label already
     // bound after the binding is a copy, which changes nothing it binds.
     let document = parse(SOURCE);
-    let root = document.root();
+    let mut copied = edit(document.clone());
+    let root = copied.root();
     let added = EventKind::Definition {
         label: Text::Literal("C"),
         destination: Text::Literal("/6"),
         title: None,
     };
-    let mut copied = edit(document.clone());
     copied.append_child(root, added.clone()).unwrap();
     assert!(html(&copied.view()).contains("<img src=\"/3\" alt=\"c\" />"));
     round_trip(copied);
-    let c = definition(&document, "c");
     // Normalizing would make the unbound image text before the definition is added, so the
     // removal alone is checked in a session of its own.
     let mut removed = edit(document.clone());
+    let c = definition(&removed, "c");
     removed.detach(c).unwrap();
     assert!(!support::session::normalize_unchanged(&mut removed));
     let mut editor = edit(document);
+    let root = editor.root();
+    let c = definition(&editor, "c");
     editor.detach(c).unwrap();
     editor.append_child(root, added).unwrap();
     assert!(html(&editor.view()).contains("<img src=\"/6\" alt=\"c\" />"));
@@ -154,10 +159,10 @@ fn references_follow_edits_to_definitions() {
 
     // Removing a footnote definition unbinds its calls.
     let document = parse(SOURCE);
-    let note = find(&document, |kind| {
+    let mut editor = edit(document);
+    let note = find(&editor, |kind| {
         matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
     });
-    let mut editor = edit(document);
     editor.detach(note).unwrap();
     assert!(!support::session::normalize_unchanged(&mut editor));
     let written = round_trip_normalized(editor);
@@ -175,8 +180,8 @@ fn references_follow_edits_to_definitions() {
 fn bracketed_text_reads_back_as_itself_whatever_the_definitions() {
     // A definition added: the text stays text, as its brackets are escaped.
     let document = parse("*[foo*]\n");
-    let root = document.root();
     let mut editor = edit(document);
+    let root = editor.root();
     editor
         .append_child(
             root,
@@ -193,8 +198,8 @@ fn bracketed_text_reads_back_as_itself_whatever_the_definitions() {
     // The only definition removed: the link becomes its text.
     let document = parse("*[foo*]\n\n[foo*]: /url\n");
     assert!(html(&document).contains("<a href=\"/url\">foo*</a>"));
-    let id = definition(&document, "foo*");
     let mut editor = edit(document);
+    let id = definition(&editor, "foo*");
     editor.detach(id).unwrap();
     assert_eq!(html(&editor.view()), "<p>*[foo*]</p>\n");
     assert!(!support::session::normalize_unchanged(&mut editor));
@@ -215,8 +220,9 @@ fn unbound_references_render_as_their_text() {
         ),
     ] {
         let document = parse("*b*\n");
-        let paragraph = document.children(document.root()).next().unwrap();
-        let emphasis = document.children(paragraph).next().unwrap();
+        let mut editor = edit(document);
+        let paragraph = editor.children(editor.root()).next().unwrap();
+        let emphasis = editor.children(paragraph).next().unwrap();
         let target = Target::Reference(Box::new(Reference {
             kind,
             label: Text::Literal(label),
@@ -226,7 +232,6 @@ fn unbound_references_render_as_their_text() {
         } else {
             Tag::Link(target)
         };
-        let mut editor = edit(document);
         let link = editor
             .append_child(paragraph, EventKind::Start(tag))
             .unwrap();
@@ -270,12 +275,15 @@ fn lookups_find_the_first_definition_of_a_label() {
 
     // A detached subtree is not part of the document, so it binds only its own references.
     let document = parse("> [a]\n>\n> [a]: /inner\n\n[a]: /outer\n");
-    let quote = document.children(document.root()).next().unwrap();
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
     assert_eq!(document.resolve().destination(link), Some(("/inner", None)));
     let mut editor = edit(document);
+    let quote = editor.children(editor.root()).next().unwrap();
+    let link = find(&editor, |kind| {
+        matches!(kind, EventKind::Start(Tag::Link(_)))
+    });
     editor.detach(quote).unwrap();
     let view = editor.view();
     assert_eq!(view.resolve().destination(link), Some(("/inner", None)));
@@ -341,10 +349,11 @@ fn events_resolve_and_documents_store_names() {
     assert_eq!(html(&built), html(&document));
 
     let document = parse(source);
-    let link = find(&document, |kind| {
+    let mut editor = edit(document);
+    let link = find(&editor, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    let paragraph = document.node(link).unwrap().parent().unwrap();
+    let paragraph = editor.node(link).unwrap().parent().unwrap();
     let resolved = EventKind::Start(Tag::Link(Target::Resolved(Box::new(Resolved {
         reference: Reference {
             kind: ReferenceKind::Full,
@@ -353,13 +362,12 @@ fn events_resolve_and_documents_store_names() {
         destination: Text::Literal("/v"),
         title: None,
     }))));
-    // A resolved reference is stored as a resource to where it leads, whatever the document's
+    // A resolved reference is stored as a resource to where it leads, whatever the session's
     // definitions of its label.
     let resource = EventKind::Start(Tag::Link(Target::Resource {
         destination: Text::Literal("/v"),
         title: None,
     }));
-    let mut editor = edit(document);
     editor.set_kind(link, resolved.clone()).unwrap();
     assert_eq!(editor.view().node(link).unwrap().kind(), &resource);
     let appended = editor.append_child(paragraph, resolved).unwrap();
@@ -733,8 +741,8 @@ fn per_node_work_on_deep_nesting_is_linear() {
     // names are bound.
     let edited = |count: usize, control: bool| {
         let document = nested(true)(count, control);
-        let paragraph = document.children(document.root()).next().unwrap();
         let mut editor = edit(document);
+        let paragraph = editor.children(editor.root()).next().unwrap();
         editor
             .append_child(paragraph, EventKind::Text(Text::from(String::from("c"))))
             .unwrap();
@@ -1011,12 +1019,12 @@ fn built_references_keep_their_targets() {
 #[test]
 fn detached_references_are_bound_in_their_own_tree() {
     let document = parse("> [a]\n>\n> [a]: /inner\n\n[a]: /outer\n");
-    let quote = document.children(document.root()).next().unwrap();
     let link = find(&document, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
     assert_eq!(document.resolve().destination(link), Some(("/inner", None)));
     let mut editor = edit(document);
+    let quote = editor.children(editor.root()).next().unwrap();
     editor.detach(quote).unwrap();
     let mut rendered = String::new();
     editor
@@ -1032,12 +1040,12 @@ fn detached_references_are_bound_in_their_own_tree() {
 #[test]
 fn unbound_references_are_text_everywhere() {
     let document = parse("# [b] and ![c][b] x[^n]\n\n[b]: /u\n\n[^n]: note\n");
-    let b = definition(&document, "b");
-    let footnote = find(&document, |kind| {
+    let mut editor = edit(document);
+    let b = definition(&editor, "b");
+    let footnote = find(&editor, |kind| {
         matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
     });
-    let heading = document.children(document.root()).next().unwrap();
-    let mut editor = edit(document);
+    let heading = editor.children(editor.root()).next().unwrap();
     editor.detach(b).unwrap();
     editor.detach(footnote).unwrap();
     let expected = "[b] and ![c][b] x[^n]";
@@ -1064,10 +1072,10 @@ fn unbound_references_are_text_everywhere() {
 #[test]
 fn unbound_footnote_calls_render_as_text() {
     let document = parse("x [^n]\n\n[^n]: x\n");
-    let footnote = find(&document, |kind| {
+    let mut editor = edit(document);
+    let footnote = find(&editor, |kind| {
         matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
     });
-    let mut editor = edit(document);
     editor.detach(footnote).unwrap();
     let view = editor.view();
     assert_eq!(html(&view), "<p>x [^n]</p>\n");
@@ -1087,10 +1095,10 @@ fn unbound_footnote_calls_render_as_text() {
 fn normalizing_detached_references() {
     let document = parse("x [a]\n\n[a]: /u\n");
     assert!(unchanged_by_normalize(&document));
-    let link = find(&document, |kind| {
+    let mut editor = edit(document);
+    let link = find(&editor, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    let mut editor = edit(document);
     editor.detach(link).unwrap();
     assert!(support::session::normalize_unchanged(&mut editor));
     editor.normalize();
@@ -1101,11 +1109,11 @@ fn normalizing_detached_references() {
     ));
 
     let document = parse("x [a]\n\n[a]: /u\n");
-    let link = find(&document, |kind| {
+    let mut editor = edit(document);
+    let link = find(&editor, |kind| {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
-    let a = definition(&document, "a");
-    let mut editor = edit(document);
+    let a = definition(&editor, "a");
     editor
         .set_syntax(
             link,
@@ -1329,8 +1337,8 @@ fn lookups_follow_every_edit() {
 fn unbound_reference_text_starts_where_it_does() {
     let source = "a [b][x] c\n\n[x]: /u\n";
     let document = parse(source);
-    let x = definition(&document, "x");
     let mut editor = edit(document);
+    let x = definition(&editor, "x");
     editor.detach(x).unwrap();
     let view = editor.view();
     let link = find(&view, |kind| matches!(kind, EventKind::Start(Tag::Link(_))));
@@ -1359,8 +1367,8 @@ fn lookups_order_nested_and_detached_definitions() {
     // A definition can be nested in one of its own identifier, in either order, and the inner
     // one, which ends first, binds it (2.2).
     let document = parse("[^n]\n\n[^n]: x\n");
-    let outer = document.resolve().footnote_definition("N").unwrap();
     let mut editor = edit(document);
+    let outer = editor.view().resolve().footnote_definition("N").unwrap();
     let note = |editor: &Editor<String>, identifier| {
         editor.view().resolve().footnote_definition(identifier)
     };
@@ -1376,9 +1384,9 @@ fn lookups_order_nested_and_detached_definitions() {
     assert_eq!(note(&editor, "Z"), None);
 
     let document = parse("> # a\n>\n> [x]: /1\n\n[r][x]\n");
-    let root = document.root();
-    let quote = document.children(root).next().unwrap();
     let mut editor = edit(document);
+    let root = editor.root();
+    let quote = editor.children(root).next().unwrap();
     editor.detach(quote).unwrap();
     let replacement = parse("[^x]\n\n[^x]: 2\n");
     assert!(editor
@@ -1400,8 +1408,8 @@ fn edits_after_normalizing_unbind() {
     };
     // A reference appended without a definition.
     let document = parse("a\n");
-    let paragraph = document.children(document.root()).next().unwrap();
     let mut editor = edit(document);
+    let paragraph = editor.children(editor.root()).next().unwrap();
     editor.normalize();
     let link = editor
         .append_child(
@@ -1421,8 +1429,8 @@ fn edits_after_normalizing_unbind() {
     assert!(support::session::normalize_unchanged(&mut editor));
     // A definition moved into a detached tree.
     let document = parse("> q\n\n[x][y]\n\n[y]: /u\n");
-    let quote = document.children(document.root()).next().unwrap();
     let mut editor = edit(document);
+    let quote = editor.children(editor.root()).next().unwrap();
     editor.detach(quote).unwrap();
     editor.normalize();
     let view = editor.view();
@@ -1685,9 +1693,9 @@ fn edits_that_add_a_copy_bind_by_document_order() {
     }
     // The only definition of a label, detached, can be attached again.
     let document = parse("[a] [^n]\n\n[a]: /1\n\n[^n]: note\n");
-    let root = document.root();
-    let note = document.resolve().footnote_definition("N").unwrap();
     let mut editor = edit(document);
+    let root = editor.root();
+    let note = editor.view().resolve().footnote_definition("N").unwrap();
     editor.detach(note).unwrap();
     assert!(html(&editor.view()).contains("[^n]"));
     editor.attach(root, note, None).unwrap();
@@ -1739,12 +1747,12 @@ fn removing_a_binding_binds_its_next_copy() {
 
     // Replacing the section that holds the binding binds the copy after it.
     let document = parse("[x]\n\n# s\n\n[x]: /1\n\n# t\n\n[x]: /2\n");
-    let root = document.root();
-    let index = document
-        .children(root)
-        .position(|id| document.resolve().text_content(id) == "s")
-        .unwrap();
     let mut editor = edit(document);
+    let root = editor.root();
+    let index = editor
+        .children(root)
+        .position(|id| editor.view().resolve().text_content(id) == "s")
+        .unwrap();
     assert!(editor
         .replace_heading_section(root, index, &parse("# s\n"), true, false)
         .unwrap());
@@ -1760,25 +1768,25 @@ fn detaching_a_definition_keeps_the_others_bound() {
         labels[0], labels[1]
     );
     let document = parse(&source);
-    let links: Vec<NodeId> = document
-        .descendants(document.root())
+    let mut editor = edit(document);
+    let links: Vec<NodeId> = editor
+        .descendants(editor.root())
         .filter(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Link(_))
             )
         })
         .collect();
-    let first = document
-        .descendants(document.root())
+    let first = editor
+        .descendants(editor.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                editor.node(id).unwrap().kind(),
                 EventKind::Definition { .. }
             )
         })
         .unwrap();
-    let mut editor = edit(document);
     editor.detach(first).unwrap();
     let view = editor.view();
     let destination = |link| {
@@ -1868,17 +1876,19 @@ fn normalizes_soundly(mut editor: Editor<String>, context: &str) -> Document {
     let again = normalized(document.clone());
     assert_eq!(state(&again), once, "{}", context);
     lookups_match_a_walk(&mut edit(document.clone()), context);
-    let definitions: Vec<NodeId> = document
-        .descendants(document.root())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Definition { .. } | EventKind::Start(Tag::FootnoteDefinition { .. })
-            )
-        })
-        .collect();
-    for id in definitions {
+    let definitions = |tree: &dyn Read| -> Vec<NodeId> {
+        tree.descendants(tree.root())
+            .filter(|&id| {
+                matches!(
+                    tree.node(id).unwrap().kind(),
+                    EventKind::Definition { .. } | EventKind::Start(Tag::FootnoteDefinition { .. })
+                )
+            })
+            .collect()
+    };
+    for index in 0..definitions(&document).len() {
         let mut detached = edit(document.clone());
+        let id = definitions(&detached)[index];
         detached.detach(id).unwrap();
         lookups_match_a_walk(&mut detached, context);
         detached.normalize();
@@ -1944,9 +1954,9 @@ fn normalizing_random_nested_copies() {
         blocks(&mut next, 0, &mut source);
         let document = parse(&source);
         let context = format!("seed {}: {:?}", seed, source);
-        let ids: Vec<NodeId> = document.descendants(document.root()).skip(1).collect();
-        let root = document.root();
         let mut editor = edit(document);
+        let ids: Vec<NodeId> = editor.descendants(editor.root()).skip(1).collect();
+        let root = editor.root();
         lookups_match_a_walk(&mut editor, &context);
         for _ in 0..next(3) {
             let _ = editor.detach(ids[next(ids.len())]);
@@ -2111,8 +2121,8 @@ fn render_node_renders_the_footnote_definitions_a_subtree_calls() {
     }
     // Detached, the quote's tree defines nothing, so its call is text.
     let document = parse("> x [^n]\n\n[^n]: note\n");
-    let quote = document.children(document.root()).next().unwrap();
     let mut editor = edit(document);
+    let quote = editor.children(editor.root()).next().unwrap();
     editor.detach(quote).unwrap();
     let mut output = String::new();
     editor

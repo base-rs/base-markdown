@@ -5,6 +5,7 @@ mod support;
 use base_markdown::stream::EventKind;
 use base_markdown::{CodeFence, Document, MarkdownOptions, NodeId, NodeSyntax, ParseOptions, View};
 use pretty_assertions::assert_eq;
+use support::session::Read;
 
 fn code(source: &str, options: &ParseOptions) -> EventKind<'static> {
     let document = Document::parse(source, options).unwrap();
@@ -148,8 +149,8 @@ fn frontmatter_exposes_its_existing_opening_fence() {
 fn detached_and_edited_nodes_keep_fence_metadata() {
     let source = "  ~~~~ruby\n  puts 'wow'\n  ~~~~";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
-    let root = document.root();
     let mut document = document.edit(MarkdownOptions::default());
+    let root = document.root();
     let children = document.extract_children(root).unwrap();
     let node = children[0];
     let expected = Some(CodeFence {

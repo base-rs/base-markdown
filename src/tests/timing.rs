@@ -13,7 +13,7 @@ use crate::tests::helpers::timing::{children, paragraph, parse};
 use base_markdown::stream::{EventKind, Tag};
 use base_markdown::{Document, NodeId};
 use support::linear::{assert_linear, timed};
-use support::session::edit;
+use support::session::{edit, Read};
 
 #[test]
 fn copying_a_nest_of_links_is_linear() {
@@ -54,8 +54,8 @@ fn copying_a_nest_of_links_is_linear() {
 fn nested_unbound_links(depth: usize) -> (Document, NodeId) {
     use base_markdown::stream::{Reference, Target, Text};
     let document = parse("# r\n\np\n");
-    let paragraph = children(&document, document.root(), paragraph)[0];
     let mut editor = edit(document);
+    let paragraph = children(&editor, editor.root(), paragraph)[0];
     let mut at = paragraph;
     for _ in 0..depth {
         let link = editor

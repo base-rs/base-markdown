@@ -9,7 +9,7 @@
 mod helpers;
 mod support;
 use helpers::{heading, options, unwritable};
-use support::session::commit_unchanged;
+use support::session::{commit_unchanged, Read};
 
 use support::unchanged_by_normalize;
 
@@ -319,8 +319,8 @@ fn www_language_in_edited_trees() {
         (Some("x "), true, "x *www.a:`c`*\n"),
     ] {
         let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-        let root = document.root();
         let mut editor = document.edit(MarkdownOptions::default());
+        let root = editor.root();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -922,12 +922,8 @@ fn a_caret_definition_after_a_copy_stays_written() {
         &ParseOptions::default(),
     )
     .unwrap();
-    let quote = document
-        .node(document.root())
-        .unwrap()
-        .first_child()
-        .unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
+    let quote = editor.node(editor.root()).unwrap().first_child().unwrap();
     editor.detach(quote).unwrap();
     editor.normalize();
     // Normalizing leaves the detached tree as it is, which the commit then frees. The commit's
@@ -985,11 +981,11 @@ fn closing_sequence_before_a_language() {
     for source in ["*a*rust:`v`", "**a**rust:`v`", "~~a~~rust:`v`"] {
         let document =
             Document::<String>::parse(String::from(source), &ParseOptions::default()).unwrap();
-        let text = document
-            .descendants(document.root())
-            .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Text(_)))
-            .unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
+        let text = editor
+            .descendants(editor.root())
+            .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
+            .unwrap();
         editor
             .set_kind(text, EventKind::Text(Text::from(String::from("a."))))
             .unwrap();
@@ -1010,8 +1006,8 @@ fn html_block_before_an_html_block() {
             &options(&["html_block_blank_lines"]),
         )
         .unwrap();
-        let root = document.root();
         let mut editor = document.edit(MarkdownOptions::default());
+        let root = editor.root();
         editor
             .append_child(
                 root,
@@ -1057,8 +1053,8 @@ fn continued_html_left_unclosed_is_closed() {
     ] {
         let document =
             Document::parse(String::from(value), &options(&["html_block_blank_lines"])).unwrap();
-        let root = document.root();
         let mut editor = document.edit(MarkdownOptions::default());
+        let root = editor.root();
         editor.append_child(root, after).unwrap();
         // `normalize` meets the tree as the edit built it in a copy of it.
         assert!(!support::view_unchanged_by_normalize(editor.view()));
@@ -1092,14 +1088,14 @@ fn text_an_email_would_take_before_a_language_is_refused() {
         ("*x a@b.c*k:`c`", "x ", "x:", Some("*x:a@b.c*k:`c`\n")),
     ] {
         let document = Document::parse(source, &options).unwrap();
-        let text = document
-            .descendants(document.root())
+        let mut editor = document.edit(MarkdownOptions::default());
+        let text = editor
+            .descendants(editor.root())
             .find(|&id| {
-                matches!(&document.node(id).unwrap().kind, EventKind::Text(text)
-                    if text.resolve(document.source()).ok() == Some(from))
+                matches!(editor.node(id).unwrap().kind(), EventKind::Text(text)
+                    if text.resolve(editor.source()).ok() == Some(from))
             })
             .unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
         editor.set_text(text, to).unwrap();
         let document = commit_unchanged(editor);
         match written {

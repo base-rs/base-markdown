@@ -11,6 +11,7 @@ use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{Html, Node, Paragraph, Root, Text};
+use support::session::Read;
 
 #[test]
 fn html_text() -> Result<(), message::Message> {
@@ -557,9 +558,10 @@ fn namespaced_inline_tag_names() {
     }
     // A document's inline HTML and a renderer's take the names the inline parser reads.
     let document = Document::parse("a <b>\n", &default.parse).unwrap();
+    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     let html = document
         .descendants(document.root())
-        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
+        .find(|&id| matches!(document.node(id).unwrap().kind(), EventKind::Html { .. }))
         .unwrap();
     let inline = |value: &'static str| EventKind::Html {
         value: Text::Literal(value),
@@ -585,7 +587,6 @@ fn namespaced_inline_tag_names() {
             &mut String::new(),
         )
     };
-    let mut document = document.edit(base_markdown::MarkdownOptions::default());
     for value in ["<svg:circle/>", "</m:math>", "<a-b:c-d1>"] {
         document.set_kind(html, inline(value)).unwrap();
         render(value).unwrap();

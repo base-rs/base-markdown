@@ -17,7 +17,7 @@ use base_markdown::{
 };
 use std::hint::black_box;
 use support::linear::{assert_linear, timed};
-use support::session::edit;
+use support::session::{edit, Read};
 
 /// A backslash that ends the output before an escape or character reference is escaped after
 /// a look back over the backslashes that end it, which text written for what follows it has
@@ -165,8 +165,8 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
     }
     assert_linear("separators after a list", 1 << 9, |count| {
         let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-        let root = document.root();
         let mut editor = edit(document);
+        let root = editor.root();
         let list = editor
             .append_child(
                 root,
@@ -313,10 +313,10 @@ fn writing_blocks_that_write_nothing_is_linear() {
         1 << 10,
         |count| {
             let document = parse("- [ ] a\n");
-            let item = children(&document, document.root(), |_| true)[0];
-            let item = children(&document, item, |_| true)[0];
-            let task = children(&document, item, paragraph)[0];
             let mut editor = edit(document);
+            let item = children(&editor, editor.root(), |_| true)[0];
+            let item = children(&editor, item, |_| true)[0];
+            let task = children(&editor, item, paragraph)[0];
             editor.detach(task).unwrap();
             for _ in 0..count {
                 let separator = EventKind::Separator {
@@ -338,11 +338,11 @@ fn writing_blocks_that_write_nothing_is_linear() {
     );
     assert_linear("many detached lists", 1 << 10, |count| {
         let document = parse(&"- ***a***\n  - ***b***\n\n***\n\n".repeat(count));
-        let lists = children(&document, document.root(), |kind| {
-            matches!(kind, EventKind::Start(Tag::List { .. }))
-        });
         // Detached and normalized in one session, which keeps them until its commit.
         let mut editor = edit(document);
+        let lists = children(&editor, editor.root(), |kind| {
+            matches!(kind, EventKind::Start(Tag::List { .. }))
+        });
         for list in lists {
             editor.detach(list).unwrap();
         }

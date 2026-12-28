@@ -6,6 +6,7 @@ use base_markdown::{Document, MarkdownOptions, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::Node;
 use support::fixture::{to_markdown as markdown, to_markdown_with_options};
+use support::session::Read;
 
 fn parse(
     source: &str,
@@ -32,8 +33,8 @@ fn serializes_a_markdown_document() -> Result<(), base_markdown::message::Messag
 #[test]
 fn serializes_extracted_fragments() -> Result<(), base_markdown::message::Message> {
     let node = parse("**hello**", &ParseOptions::default())?;
-    let root = node.root();
     let mut node = node.edit(MarkdownOptions::default());
+    let root = node.root();
     let fragment = node.extract_children(root).expect("root has children");
     // Extracted, the fragment is out of the tree, and a session's view writes no Markdown, while
     // its commit frees a detached node, so the fragment is written attached again, once committed.

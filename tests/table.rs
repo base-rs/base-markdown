@@ -2773,11 +2773,8 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
     events.push(event(EventKind::End(TagKind::Table)));
     events.push(event(EventKind::End(TagKind::Document)));
     let document = build(ParseOptions::default(), "", events);
-    let root = document.root();
-    let table = document.children(root).next().unwrap();
-    let [head, body] = document.children(table).collect::<Vec<_>>()[..] else {
-        unreachable!("a head and a body")
-    };
+    let table = document.children(document.root()).next().unwrap();
+    assert_eq!(document.children(table).count(), 2, "a head and a body");
     assert!(!view_unchanged_by_normalize(document.view()));
     let document = normalize_and_commit(document);
     assert!(unchanged_by_normalize(&document));
@@ -2795,13 +2792,29 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
     let read = Document::parse(output.clone(), &ParseOptions::default()).unwrap();
     assert_eq!(html(&document), html(&read));
     assert!(html(&document).contains("</thead>\n<tbody>"));
-    // Each missing or extra separator is reshaped too.
-    for (parent, remove) in [(head, true), (table, true), (body, true), (body, false)] {
+    // Each missing or extra separator is reshaped too, in the head, the table or the body: the
+    // table's part that starts with `tag`, or the table itself without one.
+    let part = |tree: &dyn Read, tag: Option<Tag<'static>>| {
+        let table = tree.children(tree.root()).next().unwrap();
+        let Some(tag) = tag else {
+            return table;
+        };
+        tree.children(table)
+            .find(|&id| *tree.node(id).unwrap().kind() == EventKind::Start(tag.clone()))
+            .unwrap()
+    };
+    for (tag, remove) in [
+        (Some(Tag::TableHead), true),
+        (None, true),
+        (Some(Tag::TableBody), true),
+        (Some(Tag::TableBody), false),
+    ] {
         let mut edited = edit(document.clone());
+        let parent = part(&edited, tag);
         if remove {
-            let separator = document
+            let separator = edited
                 .children(parent)
-                .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
+                .find(|&id| matches!(edited.node(id).unwrap().kind(), EventKind::Separator { .. }))
                 .unwrap();
             edited.detach(separator).unwrap();
         } else {
@@ -3048,27 +3061,30 @@ fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
     // edit is made, and the writer refuses it (contract 1.2).
     let source = "| h |\n| - |\n| a |\n";
     let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-    let cell = document
-        .descendants(document.root())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::TableCell)
-            )
-        })
-        .last()
-        .unwrap();
+    let cell = |tree: &dyn Read| {
+        tree.descendants(tree.root())
+            .filter(|&id| {
+                matches!(
+                    tree.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::TableCell)
+                )
+            })
+            .last()
+            .unwrap()
+    };
     let code = |value: &'static str| EventKind::Code {
         value: Value::Literal(value),
         language: None,
     };
     for value in ["a\\|b", "a\\\\\\|b"] {
         let mut edited = edit(document.clone());
+        let cell = cell(&edited);
         edited.append_child(cell, code(value)).unwrap();
         support::round_trip::assert_refused_and_rendered(&rebuilt(edited.view()));
     }
     for (value, written) in [("a|b", "`a\\|b`"), ("a\\\\|b", "`a\\\\\\|b`")] {
         let mut edited = edit(document.clone());
+        let cell = cell(&edited);
         edited.append_child(cell, code(value)).unwrap();
         let markdown = to_markdown(&rebuilt(edited.view())).unwrap();
         assert_eq!(markdown, format!("| h |\n| --- |\n| a{written} |\n"));
@@ -3096,17 +3112,17 @@ fn cell_shortcuts_whose_label_holds_an_escaped_pipe_are_refused() {
         &ParseOptions::gfm(),
     )
     .unwrap();
+    let mut document = edit(document);
     let link = document
         .descendants(document.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Link(_))
             )
         })
         .unwrap();
     let text = document.children(link).next().unwrap();
-    let mut document = edit(document);
     document
         .set_kind(
             link,
@@ -3207,17 +3223,17 @@ fn a_cell_that_starts_with_a_line_tabulation_after_another_has_no_spelling() {
     // A pipe takes the line tabulation after it, and no reference spells one, so such a cell,
     // which only an edit gives, is refused (#403).
     let document = Document::parse("a|b\n-|-\n", &ParseOptions::gfm()).unwrap();
+    let mut document = edit(document);
     let cell = document
         .descendants(document.root())
         .filter(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 base_markdown::stream::EventKind::Text(_)
             )
         })
         .nth(1)
         .unwrap();
-    let mut document = edit(document);
     document.set_text(cell, "\u{b}b").unwrap();
     let error = to_markdown(&rebuilt(document.view())).unwrap_err();
     assert_eq!(error.rule_id, "unwritable-node");

@@ -14,7 +14,7 @@ use support::fixture::{
     Blockquote, Delete, Emphasis, List, ListItem, Node, Paragraph, Root, Strong, Text,
 };
 use support::linear::{assert_linear, timed};
-use support::session::commit_unchanged;
+use support::session::{commit_unchanged, Read};
 
 #[test]
 fn text() {
@@ -906,13 +906,9 @@ fn starts_no_line_after_a_carriage_return_written_as_a_reference() {
         ("a\r\n- b", "a&#xD;&#xA;- b\n"),
     ] {
         let document = Document::parse("x\n", &ParseOptions::default()).unwrap();
-        let paragraph = document
-            .node(document.root())
-            .unwrap()
-            .first_child()
-            .unwrap();
-        let text = document.node(paragraph).unwrap().first_child().unwrap();
         let mut editor = document.edit(Default::default());
+        let paragraph = editor.node(editor.root()).unwrap().first_child().unwrap();
+        let text = editor.node(paragraph).unwrap().first_child().unwrap();
         editor.set_text(text, value).unwrap();
         let document = commit_unchanged(editor);
         let output = support::fixture::to_markdown(&document).unwrap();

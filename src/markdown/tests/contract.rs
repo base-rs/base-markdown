@@ -19,7 +19,7 @@ use base_markdown::{
 use support::fixture::{canonical, canonical_merging_soft_breaks};
 use support::fixture::{to_markdown_node, to_markdown_with_options};
 use support::round_trip::{self, round_trip, Outcome};
-use support::session::{commit_unchanged, edit};
+use support::session::{commit_unchanged, edit, Read};
 use support::unchanged_by_normalize;
 
 /// A hard break holds its line ending, so a soft break right after a built one, which the parser gave before 0.6, is a second line ending, which normalizing joins into it, as it joins a soft break after a soft break (#492): each shape is then written as one break, and renders and reads as what it reads back as, a hard break with the soft break or without. A text that starts with a line ending after a hard break is no soft break, is encoded and stays.
@@ -167,9 +167,9 @@ fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
         assert_eq!(read_back(&document, true), written);
         // Text that ends a paragraph in a line ending.
         let document = parse(source);
+        let mut document = edit(document);
         let paragraph = first(&document, document.root());
         let text = document.children(paragraph).nth(1).unwrap();
-        let mut document = edit(document);
         document
             .set_kind(text, EventKind::Text(Text::Literal("\n")))
             .unwrap();
@@ -193,17 +193,17 @@ fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
         ("### www.a.b c\n", "### [www.a.b](https://www.a.b)&#xA;b\n"),
     ] {
         let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
+        let mut document = edit(document);
         let link = document
             .descendants(document.root())
             .find(|&id| {
                 matches!(
-                    document.node(id).unwrap().kind,
+                    document.node(id).unwrap().kind(),
                     EventKind::Start(Tag::Link(_))
                 )
             })
             .unwrap();
         let text = document.node(link).unwrap().next_sibling().unwrap();
-        let mut document = edit(document);
         document
             .set_kind(text, EventKind::Text(Text::Literal("\nb")))
             .unwrap();
@@ -383,6 +383,7 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
             } else {
                 let mut inline = edit(document.clone());
                 let root = inline.view().root().id();
+                let id = find(&inline, |node| kind_of(node) == kind);
                 inline.extract_children(root).unwrap();
                 inline.attach(root, id, None).unwrap();
                 commit_unchanged(inline)
@@ -445,7 +446,6 @@ fn clause_3_3_empty_attention_written_alone_has_no_spelling() {
             to_markdown_node(&document, attention, &MarkdownOptions::default()).unwrap(),
             source[2..source.len() - 3]
         );
-        let child = first(&document, attention);
         // The paragraph, its attention holding `children`.
         let built = |children: Vec<EventKind<'static>>| {
             let mut body = vec![paragraph(), text("a "), EventKind::Start(tag.clone())];
@@ -465,6 +465,8 @@ fn clause_3_3_empty_attention_written_alone_has_no_spelling() {
             to_markdown_node(&empty, built_attention, &MarkdownOptions::default()).unwrap_err();
         assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
         let mut document = edit(document);
+        let attention = find(&document, |kind| *kind == EventKind::Start(tag.clone()));
+        let child = first(&document, attention);
         document.detach(attention).unwrap();
         document.set_kind(child, text("")).unwrap();
         document.normalize();
@@ -494,9 +496,9 @@ fn clause_3_3_empty_attention_written_alone_has_no_spelling() {
 fn clause_5_2_unnormalized_trees_are_written_as_they_are() {
     let document = parse("- a\n- b\n");
     let source = parse("Para\n");
+    let mut document = edit(document);
     let item = find(&document, is_item);
     let paragraph_id = first(&document, item);
-    let mut document = edit(document);
     document
         .insert_from(
             item,
@@ -533,31 +535,38 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
     let options = ParseOptions::gfm();
     let source = "| h |\n| - |\n| a <b> c |\n";
     let document = Document::parse(source.to_owned(), &options).unwrap();
-    let cells: Vec<NodeId> = document
-        .descendants(document.root())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::TableCell)
-            )
-        })
-        .collect();
-    let cell = cells[1];
-    let existing = document
-        .children(cell)
-        .find(|&id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. }))
-        .unwrap();
+    // The second cell of `tree`, the body's.
+    let cell = |tree: &dyn Read| {
+        let cells: Vec<NodeId> = tree
+            .descendants(tree.root())
+            .filter(|&id| {
+                matches!(
+                    tree.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::TableCell)
+                )
+            })
+            .collect();
+        cells[1]
+    };
+    // The inline HTML that the body's cell of `tree` holds.
+    let existing = |tree: &dyn Read| {
+        tree.children(cell(tree))
+            .find(|&id| matches!(tree.node(id).unwrap().kind(), EventKind::Html { .. }))
+            .unwrap()
+    };
     for value in ["<a b=\"\\|\">", "<a\nb>", "<a b=\"\\\\\\|\">"] {
         let mut edited = edit(document.clone());
-        edited.append_child(cell, html(value)).unwrap();
+        let body = cell(&edited);
+        edited.append_child(body, html(value)).unwrap();
         round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
         let mut edited = edit(document.clone());
-        edited.set_kind(existing, html(value)).unwrap();
+        let html_id = existing(&edited);
+        edited.set_kind(html_id, html(value)).unwrap();
         round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
         // Outside a cell it is valid.
         let paragraph = Document::parse("p\n".to_owned(), &options).unwrap();
-        let p = paragraph.children(paragraph.root()).next().unwrap();
         let mut paragraph = edit(paragraph);
+        let p = paragraph.children(paragraph.root()).next().unwrap();
         paragraph.append_child(p, html(value)).unwrap();
     }
     // Any other `|` stays, and reads back as the HTML it is in.
@@ -569,7 +578,8 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
         ),
     ] {
         let mut edited = edit(document.clone());
-        edited.set_kind(existing, html(value)).unwrap();
+        let html_id = existing(&edited);
+        edited.set_kind(html_id, html(value)).unwrap();
         let written = support::fixture::to_markdown(&commit_unchanged(edited)).unwrap();
         assert_eq!(written, expected);
         let read = Document::parse(written.clone(), &options).unwrap();

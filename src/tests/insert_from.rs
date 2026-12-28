@@ -11,7 +11,7 @@ use base_markdown::{
     stream::{Event, EventKind, Tag, TagKind, Text},
     Document, DocumentBuilder, InsertOptions, NodeId, ParseOptions, View,
 };
-use support::session::edit;
+use support::session::{edit, Read};
 use support::unchanged_by_normalize;
 
 #[test]
@@ -38,8 +38,8 @@ fn an_unbound_call_is_copied_as_written() {
         EventKind::FootnoteReference { .. }
     ));
     let document = parse("b\n");
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     document
         .insert_from(
             root,
@@ -71,9 +71,9 @@ fn an_unbound_reference_is_copied_whole() {
             selected.extend(selected.clone());
         }
         let document = parse("T\n");
+        let mut document = edit(document);
         let target = document.children(document.root()).next().unwrap();
         let last = document.children(target).last();
-        let mut document = edit(document);
         let inserted = document
             .insert_from(target, last, &source, selected, &InsertOptions::default())
             .unwrap();
@@ -101,8 +101,8 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
     let paragraph = source.children(source.root()).next().unwrap();
     for after in [false, true] {
         let document = parse("");
-        let root = document.root();
         let mut document = edit(document);
+        let root = document.root();
         let a = document
             .append_child(root, EventKind::Text(Text::Literal("a")))
             .unwrap();
@@ -142,8 +142,8 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
     }
     // A separator copied there is rejected, as the root holds phrasing, wherever it would go.
     let document = parse("");
-    let root = document.root();
     let mut document = edit(document);
+    let root = document.root();
     let x = document
         .append_child(root, EventKind::Text(Text::Literal("x")))
         .unwrap();
@@ -175,16 +175,17 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
         EventKind::End(TagKind::Strong),
         EventKind::End(TagKind::Document),
     ]);
+    let clone = document.clone();
+    let copied = clone.children(clone.root()).next().unwrap();
+    let mut document = edit(document);
     let root = document.root();
     let strong = document.children(root).next().unwrap();
-    let clone = document.clone();
-    let mut document = edit(document);
     document
         .insert_from(
             root,
             Some(strong),
             &clone,
-            [strong],
+            [copied],
             &InsertOptions::default(),
         )
         .unwrap();
@@ -197,10 +198,10 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
     // Into an empty inline document too, where the first copy decides that the root holds
     // phrasing.
     let document = parse("");
+    let mut document = edit(document);
     let root = document.root();
     let source = parse("b *c*\n");
     let paragraph = source.children(source.root()).next().unwrap();
-    let mut document = edit(document);
     document
         .insert_from(
             root,
