@@ -23,38 +23,39 @@ fn a_copied_reference_binds_as_this_document_binds_it() {
     let document = parse("# A\n\n[x]: /mine\n");
     let other = parse("[x] [y][] [z]\n\n[x]: /theirs \"t\"\n\n[y]: /y\n");
     let paragraph = other.root().first_child().unwrap();
-    let mut document = edit(document);
-    let last = document.children(document.root_id()).last();
-    let root = document.root_id();
-    let inserted = document
-        .insert_from(root, last, [paragraph], &InsertOptions::default())
-        .unwrap();
-    assert_eq!(inserted.nodes.len(), 1);
-    let copy = inserted.nodes[0];
-    let view = document.view();
-    let links: Vec<NodeId> = view
-        .descendants(copy)
-        .filter(|&id| {
-            matches!(
-                view.node(id).unwrap().kind(),
-                EventKind::Start(Tag::Link(_))
-            )
-        })
-        .collect();
-    let resolution = document.resolution();
-    // `[z]`, which nothing binds in the source, is text there, and so here.
-    assert_eq!(links.len(), 2);
-    assert_eq!(
-        resolution.node(links[0]).unwrap().destination(),
-        Some(("/mine", None))
-    );
-    assert_eq!(resolution.node(links[1]).unwrap().destination(), None);
-    // Written as the insert leaves it, before the commit makes text of `[y][]`.
-    assert_eq!(
-        to_markdown(&as_built(document.view())).unwrap(),
-        "# A\n\n[x]: /mine\n\n[x] [y][] \\[z]\n"
-    );
-    check(&document.commit(), "names");
+    edit(document, |mut document| {
+        let last = document.children(document.root_id()).last();
+        let root = document.root_id();
+        let inserted = document
+            .insert_from(root, last, [paragraph], &InsertOptions::default())
+            .unwrap();
+        assert_eq!(inserted.nodes.len(), 1);
+        let copy = inserted.nodes[0];
+        let view = document.view();
+        let links: Vec<NodeId> = view
+            .descendants(copy)
+            .filter(|&id| {
+                matches!(
+                    view.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::Link(_))
+                )
+            })
+            .collect();
+        let resolution = document.resolution();
+        // `[z]`, which nothing binds in the source, is text there, and so here.
+        assert_eq!(links.len(), 2);
+        assert_eq!(
+            resolution.node(links[0]).unwrap().destination(),
+            Some(("/mine", None))
+        );
+        assert_eq!(resolution.node(links[1]).unwrap().destination(), None);
+        // Written as the insert leaves it, before the commit makes text of `[y][]`.
+        assert_eq!(
+            to_markdown(&as_built(document.view())).unwrap(),
+            "# A\n\n[x]: /mine\n\n[x] [y][] \\[z]\n"
+        );
+        check(&document.commit(), "names");
+    });
 }
 
 #[test]
@@ -62,71 +63,73 @@ fn copies_follow_the_content_model() {
     let other = parse("# h\n\nSome *text*[^n].\n\n[^n]: Note.\n");
     let paragraph = other.find(|kind| matches!(kind, EventKind::Start(Tag::Paragraph { .. })));
     let original = parse("Before [link](/u) after.\n\n- item\n");
-    let mut document = edit(original.clone());
-    let target = document
-        .find(|kind| matches!(kind, EventKind::Start(Tag::Paragraph { .. })))
-        .id();
-    let list = document
-        .find(|kind| matches!(kind, EventKind::Start(Tag::List { .. })))
-        .id();
-    let text = document.children(target).next().unwrap();
-    let root = document.root_id();
-    let options = InsertOptions::default();
-    // The session as it is, which a refused insert leaves as it was.
-    let before = format!("{:?}", document);
-    for (parent, nodes, error) in [
-        // A block in a paragraph.
-        (target, vec![paragraph], StreamError::InvalidNesting),
-        // A paragraph in a list.
-        (list, vec![paragraph], StreamError::InvalidNesting),
-        // The root.
-        (root, vec![other.root()], StreamError::InvalidNesting),
-        // Phrasing in the root.
-        (
-            root,
-            paragraph.children().collect(),
-            StreamError::InvalidNesting,
-        ),
-        // A leaf parent.
-        (text, vec![paragraph], StreamError::Unbalanced),
-    ] {
+    edit(original.clone(), |mut document| {
+        let target = document
+            .find(|kind| matches!(kind, EventKind::Start(Tag::Paragraph { .. })))
+            .id();
+        let list = document
+            .find(|kind| matches!(kind, EventKind::Start(Tag::List { .. })))
+            .id();
+        let text = document.children(target).next().unwrap();
+        let root = document.root_id();
+        let options = InsertOptions::default();
+        // The session as it is, which a refused insert leaves as it was.
+        let before = format!("{:?}", document);
+        for (parent, nodes, error) in [
+            // A block in a paragraph.
+            (target, vec![paragraph], StreamError::InvalidNesting),
+            // A paragraph in a list.
+            (list, vec![paragraph], StreamError::InvalidNesting),
+            // The root.
+            (root, vec![other.root()], StreamError::InvalidNesting),
+            // Phrasing in the root.
+            (
+                root,
+                paragraph.children().collect(),
+                StreamError::InvalidNesting,
+            ),
+            // A leaf parent.
+            (text, vec![paragraph], StreamError::Unbalanced),
+        ] {
+            assert_eq!(
+                failed(document.insert_from(parent, None, nodes, &options)),
+                format!("{:?}", error)
+            );
+            assert_eq!(format!("{:?}", document), before);
+        }
+        // A footnote call in a link breaks a rule that looks at ancestors, which is spellability: the
+        // copy is made, and the writer refuses it (contract 1.2).
+        edit(original.clone(), |mut edited| {
+            let link = edited
+                .find(|kind| matches!(kind, EventKind::Start(Tag::Link(_))))
+                .id();
+            edited
+                .insert_from(
+                    link,
+                    None,
+                    paragraph.children().collect::<Vec<_>>(),
+                    &options,
+                )
+                .unwrap();
+            support::round_trip::assert_refused_and_rendered(&as_built(edited.view()));
+        });
+        // `after` must be a child of the parent.
         assert_eq!(
-            failed(document.insert_from(parent, None, nodes, &options)),
-            format!("{:?}", error)
+            failed(document.insert_from(target, Some(list), Vec::<NodeRef>::new(), &options)),
+            "InvalidRange"
         );
         assert_eq!(format!("{:?}", document), before);
-    }
-    // A footnote call in a link breaks a rule that looks at ancestors, which is spellability: the
-    // copy is made, and the writer refuses it (contract 1.2).
-    let mut edited = edit(original.clone());
-    let link = edited
-        .find(|kind| matches!(kind, EventKind::Start(Tag::Link(_))))
-        .id();
-    edited
-        .insert_from(
-            link,
-            None,
-            paragraph.children().collect::<Vec<_>>(),
-            &options,
-        )
-        .unwrap();
-    support::round_trip::assert_refused_and_rendered(&as_built(edited.view()));
-    // `after` must be a child of the parent.
-    assert_eq!(
-        failed(document.insert_from(target, Some(list), Vec::<NodeRef>::new(), &options)),
-        "InvalidRange"
-    );
-    assert_eq!(format!("{:?}", document), before);
-    // Phrasing goes into a paragraph; its call is copied as a name, which nothing defines here.
-    document
-        .insert_from(target, Some(text), paragraph.children(), &options)
-        .unwrap();
-    // Written as the insert leaves it, before the commit makes text of the call.
-    assert_eq!(
-        to_markdown(&as_built(document.view())).unwrap(),
-        "Before Some *text*[^n].[link](/u) after.\n\n- item\n"
-    );
-    check(&document.commit(), "phrasing");
+        // Phrasing goes into a paragraph; its call is copied as a name, which nothing defines here.
+        document
+            .insert_from(target, Some(text), paragraph.children(), &options)
+            .unwrap();
+        // Written as the insert leaves it, before the commit makes text of the call.
+        assert_eq!(
+            to_markdown(&as_built(document.view())).unwrap(),
+            "Before Some *text*[^n].[link](/u) after.\n\n- item\n"
+        );
+        check(&document.commit(), "phrasing");
+    });
 }
 
 #[test]
@@ -135,35 +138,36 @@ fn copies_into_containers_keep_separators_and_spread() {
     // Into an item of a loose list that records no spread: only the blocks that need a blank line
     // between them get one until normalizing records that it reads back spread.
     let document = parse("- a\n\n- b\n");
-    let mut document = edit(document);
-    let item = document
-        .find(|kind| matches!(kind, EventKind::Start(Tag::Item { .. })))
-        .id();
-    let first = document.children(item).next();
-    document
-        .insert_from(
-            item,
-            first,
-            other.root().children(),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    // The definitions are copied, holding the blank line after them, so no separator follows
-    // them; those after the last block are dropped, as the parser writes none at the end of an
-    // item, and one goes between the item's paragraph and the first copy, as the parser writes
-    // one there.
-    let view = document.view();
-    let kinds: Vec<bool> = view
-        .children(item)
-        .map(|id| matches!(view.node(id).unwrap().kind(), EventKind::Separator { .. }))
-        .collect();
-    assert_eq!(kinds, [false, true, false, true, false, false, true, false]);
-    // Written as the insert leaves it, before normalizing.
-    assert_eq!(
-        to_markdown(&as_built(document.view())).unwrap(),
-        "- a\n\n  One.\n\n  [x]: /x\n  Two.\n  [^n]: n\n\n- b\n"
-    );
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let item = document
+            .find(|kind| matches!(kind, EventKind::Start(Tag::Item { .. })))
+            .id();
+        let first = document.children(item).next();
+        document
+            .insert_from(
+                item,
+                first,
+                other.root().children(),
+                &InsertOptions::default(),
+            )
+            .unwrap();
+        // The definitions are copied, holding the blank line after them, so no separator follows
+        // them; those after the last block are dropped, as the parser writes none at the end of an
+        // item, and one goes between the item's paragraph and the first copy, as the parser writes
+        // one there.
+        let view = document.view();
+        let kinds: Vec<bool> = view
+            .children(item)
+            .map(|id| matches!(view.node(id).unwrap().kind(), EventKind::Separator { .. }))
+            .collect();
+        assert_eq!(kinds, [false, true, false, true, false, false, true, false]);
+        // Written as the insert leaves it, before normalizing.
+        assert_eq!(
+            to_markdown(&as_built(document.view())).unwrap(),
+            "- a\n\n  One.\n\n  [x]: /x\n  Two.\n  [^n]: n\n\n- b\n"
+        );
+        document.commit()
+    });
     check(&document, "loose item");
     assert_eq!(
         to_markdown(&document).unwrap(),
@@ -171,37 +175,39 @@ fn copies_into_containers_keep_separators_and_spread() {
     );
     // Into an item of a tight list, a paragraph takes a separator only before another.
     let document = parse("- a\n- b\n");
-    let mut document = edit(document);
-    let item = document
-        .find(|kind| matches!(kind, EventKind::Start(Tag::Item { .. })))
-        .id();
-    let first = document.children(item).next();
-    let other = parse("> q\n\n> r\n");
-    document
-        .insert_from(
-            item,
-            first,
-            other.root().children(),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    check(&document.commit(), "tight item");
+    edit(document, |mut document| {
+        let item = document
+            .find(|kind| matches!(kind, EventKind::Start(Tag::Item { .. })))
+            .id();
+        let first = document.children(item).next();
+        let other = parse("> q\n\n> r\n");
+        document
+            .insert_from(
+                item,
+                first,
+                other.root().children(),
+                &InsertOptions::default(),
+            )
+            .unwrap();
+        check(&document.commit(), "tight item");
+    });
     // Into a block quote, at its start.
     let document = parse("> a\n");
-    let mut document = edit(document);
-    let quote = document
-        .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
-        .id();
-    let other = parse("# h\n\nb[^n]\n\n[^n]: c\n");
-    document
-        .insert_from(
-            quote,
-            None,
-            other.root().children(),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let quote = document
+            .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+            .id();
+        let other = parse("# h\n\nb[^n]\n\n[^n]: c\n");
+        document
+            .insert_from(
+                quote,
+                None,
+                other.root().children(),
+                &InsertOptions::default(),
+            )
+            .unwrap();
+        document.commit()
+    });
     assert_eq!(
         to_markdown(&document).unwrap(),
         "> # h\n>\n> b[^n]\n>\n> [^n]: c\n>\n> a\n"
@@ -265,44 +271,48 @@ fn random_inserts_copy_their_sources() {
             let before = format!("{:?}", document);
             // Each insert is a session of its own, whose commit is checked: the next insert
             // edits the document that it gives back, normalized.
-            let mut editor = edit(document);
-            let parents: Vec<NodeId> = containers(&editor).into_iter().map(NodeRef::id).collect();
-            let parent = if next(2) == 0 {
-                editor.root_id()
-            } else {
-                parents[next(parents.len())]
-            };
-            let siblings: Vec<NodeId> = editor.children(parent).collect();
-            let after = match next(siblings.len() + 1) {
-                0 => None,
-                index => Some(siblings[index - 1]),
-            };
-            let options = InsertOptions {
-                heading_shift: [0, 0, 0, 1, -1][next(5)],
-            };
-            let result = editor.insert_from(parent, after, selected.iter().copied(), &options);
-            match result {
-                Err(_) => {
-                    document = editor.commit();
-                    assert_eq!(format!("{:?}", document), before, "{}", context);
-                }
-                Ok(inserted) => {
-                    // The shapes and renders of the insert, before the commit normalizes it.
-                    let unsettled = format!("{}: from {:?}", context, to_markdown(source));
-                    if options.heading_shift == 0 {
-                        copies_and_parent(editor.view(), source, selected, &inserted, parent)
-                            .unwrap_or_else(|error| panic!("{}: {}", unsettled, error));
+            document = edit(document, |mut editor| {
+                let parents: Vec<NodeId> =
+                    containers(&editor).into_iter().map(NodeRef::id).collect();
+                let parent = if next(2) == 0 {
+                    editor.root_id()
+                } else {
+                    parents[next(parents.len())]
+                };
+                let siblings: Vec<NodeId> = editor.children(parent).collect();
+                let after = match next(siblings.len() + 1) {
+                    0 => None,
+                    index => Some(siblings[index - 1]),
+                };
+                let options = InsertOptions {
+                    heading_shift: [0, 0, 0, 1, -1][next(5)],
+                };
+                let result = editor.insert_from(parent, after, selected.iter().copied(), &options);
+                match result {
+                    Err(_) => {
+                        let document = editor.commit();
+                        assert_eq!(format!("{:?}", document), before, "{}", context);
+                        document
                     }
-                    document = editor.commit();
-                    let context = format!(
-                        "{}: {:?} from {:?}",
-                        context,
-                        to_markdown(&document),
-                        to_markdown(source)
-                    );
-                    check(&document, &context);
+                    Ok(inserted) => {
+                        // The shapes and renders of the insert, before the commit normalizes it.
+                        let unsettled = format!("{}: from {:?}", context, to_markdown(source));
+                        if options.heading_shift == 0 {
+                            copies_and_parent(editor.view(), source, selected, &inserted, parent)
+                                .unwrap_or_else(|error| panic!("{}: {}", unsettled, error));
+                        }
+                        let document = editor.commit();
+                        let context = format!(
+                            "{}: {:?} from {:?}",
+                            context,
+                            to_markdown(&document),
+                            to_markdown(source)
+                        );
+                        check(&document, &context);
+                        document
+                    }
                 }
-            }
+            });
         }
     }
 }

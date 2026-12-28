@@ -30,7 +30,7 @@ fn rows_are_written_with_the_cells_they_have() {
         ),
         (&[], &[&[][..], &["c"]], "|  |\n| --- |\n| c |\n"),
     ] {
-        let document = unsettled(built_table(alignments, rows));
+        let document = built_table(alignments, rows, unsettled);
         let output = to_markdown(&document).unwrap();
         assert_eq!(output, expected);
         let normalized = support::normalized(document.clone());

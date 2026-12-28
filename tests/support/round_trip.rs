@@ -200,93 +200,99 @@ pub fn round_trip<S: AsRef<str> + Clone>(
 pub fn unwrapped<S: AsRef<str> + Clone>(document: &Document<S>) -> Document<S> {
     let line_endings = Regex::new(r"[ \t]*\n[ \t\n]*").unwrap();
     let source = document.source();
-    let mut unwrapped = document.clone().edit(MarkdownOptions::default());
-    // A line ending in a text value is an encoded one, which a label holds as its reference, so
-    // the text unwrapped no longer normalizes to the label; a soft break is a line ending there.
-    // Each shortcut or collapsed reference whose text holds one is found, with what its label
-    // matches as, before the text is unwrapped.
-    let references: Vec<(NodeId, String)> = unwrapped
-        .view()
-        .root()
-        .descendants()
-        .filter_map(|node| {
-            let (EventKind::Start(Tag::Link(target)) | EventKind::Start(Tag::Image(target))) =
-                node.kind()
-            else {
-                return None;
-            };
-            let reference = target.reference()?;
-            (reference.kind != ReferenceKind::Full
-                && node.descendants().any(|node| {
-                    matches!(node.kind(),
-                        EventKind::Text(value) if value.resolve(source).unwrap().contains('\n'))
-                }))
-            .then(|| {
-                (
-                    node.id(),
-                    label_key(reference.label.resolve(source).unwrap()),
-                )
-            })
-        })
-        .collect();
-    let ids: Vec<NodeId> = unwrapped
-        .view()
-        .root()
-        .descendants()
-        .map(|node| node.id())
-        .collect();
-    for id in ids {
-        let node = unwrapped.view().node(id).unwrap();
-        match node.kind() {
-            EventKind::SoftBreak(_) => {
-                let parent = node.parent().unwrap().id();
-                let space = unwrapped
-                    .append_child(parent, EventKind::Text(Text::Literal(" ")))
-                    .unwrap();
-                unwrapped.attach(parent, space, Some(id)).unwrap();
-                unwrapped.detach(id).unwrap();
-            }
-            EventKind::Text(value) => {
-                let value = value.resolve(source).unwrap();
-                if value.contains('\n') {
-                    let value = line_endings.replace_all(value, " ").into_owned();
-                    unwrapped.set_text(id, value).unwrap();
+    document
+        .clone()
+        .edit(MarkdownOptions::default(), |mut unwrapped| {
+            // A line ending in a text value is an encoded one, which a label holds as its reference, so
+            // the text unwrapped no longer normalizes to the label; a soft break is a line ending there.
+            // Each shortcut or collapsed reference whose text holds one is found, with what its label
+            // matches as, before the text is unwrapped.
+            let references: Vec<(NodeId, String)> = unwrapped
+                .view()
+                .root()
+                .descendants()
+                .filter_map(|node| {
+                    let (EventKind::Start(Tag::Link(target))
+                    | EventKind::Start(Tag::Image(target))) = node.kind()
+                    else {
+                        return None;
+                    };
+                    let reference = target.reference()?;
+                    (reference.kind != ReferenceKind::Full
+                        && node.descendants().any(|node| {
+                            matches!(node.kind(),
+                            EventKind::Text(value) if value.resolve(source).unwrap().contains('\n'))
+                        }))
+                    .then(|| {
+                        (
+                            node.id(),
+                            label_key(reference.label.resolve(source).unwrap()),
+                        )
+                    })
+                })
+                .collect();
+            let ids: Vec<NodeId> = unwrapped
+                .view()
+                .root()
+                .descendants()
+                .map(|node| node.id())
+                .collect();
+            for id in ids {
+                let node = unwrapped.view().node(id).unwrap();
+                match node.kind() {
+                    EventKind::SoftBreak(_) => {
+                        let parent = node.parent().unwrap().id();
+                        let space = unwrapped
+                            .append_child(parent, EventKind::Text(Text::Literal(" ")))
+                            .unwrap();
+                        unwrapped.attach(parent, space, Some(id)).unwrap();
+                        unwrapped.detach(id).unwrap();
+                    }
+                    EventKind::Text(value) => {
+                        let value = value.resolve(source).unwrap();
+                        if value.contains('\n') {
+                            let value = line_endings.replace_all(value, " ").into_owned();
+                            unwrapped.set_text(id, value).unwrap();
+                        }
+                    }
+                    _ => {}
                 }
             }
-            _ => {}
-        }
-    }
-    let full: Vec<NodeId> = references
-        .into_iter()
-        .filter(|(id, label)| {
-            label_key(&unwrapped.resolution().node(*id).unwrap().text_content()) != *label
+            let full: Vec<NodeId> = references
+                .into_iter()
+                .filter(|(id, label)| {
+                    label_key(&unwrapped.resolution().node(*id).unwrap().text_content()) != *label
+                })
+                .map(|(id, _)| id)
+                .collect();
+            for id in full {
+                let owned = |value: &Text<'_>| {
+                    Text::Value(value.resolve(source).unwrap().to_owned().into())
+                };
+                let full = |reference: &Reference<'_>| Reference {
+                    kind: ReferenceKind::Full,
+                    label: owned(&reference.label),
+                };
+                let target = |target: &Target<'_>| match target {
+                    Target::Reference(reference) => Target::Reference(Box::new(full(reference))),
+                    Target::Resolved(resolved) => Target::Resolved(Box::new(Resolved {
+                        reference: full(&resolved.reference),
+                        destination: owned(&resolved.destination),
+                        title: resolved.title.as_ref().map(owned),
+                    })),
+                    Target::Resource { .. } => unreachable!("a reference"),
+                };
+                let kind = match unwrapped.view().node(id).unwrap().kind() {
+                    EventKind::Start(Tag::Link(link)) => EventKind::Start(Tag::Link(target(link))),
+                    EventKind::Start(Tag::Image(image)) => {
+                        EventKind::Start(Tag::Image(target(image)))
+                    }
+                    _ => unreachable!("a link or image"),
+                };
+                unwrapped.set_kind(id, kind).unwrap();
+            }
+            super::session::commit_normalizing_once(unwrapped)
         })
-        .map(|(id, _)| id)
-        .collect();
-    for id in full {
-        let owned =
-            |value: &Text<'_>| Text::Value(value.resolve(source).unwrap().to_owned().into());
-        let full = |reference: &Reference<'_>| Reference {
-            kind: ReferenceKind::Full,
-            label: owned(&reference.label),
-        };
-        let target = |target: &Target<'_>| match target {
-            Target::Reference(reference) => Target::Reference(Box::new(full(reference))),
-            Target::Resolved(resolved) => Target::Resolved(Box::new(Resolved {
-                reference: full(&resolved.reference),
-                destination: owned(&resolved.destination),
-                title: resolved.title.as_ref().map(owned),
-            })),
-            Target::Resource { .. } => unreachable!("a reference"),
-        };
-        let kind = match unwrapped.view().node(id).unwrap().kind() {
-            EventKind::Start(Tag::Link(link)) => EventKind::Start(Tag::Link(target(link))),
-            EventKind::Start(Tag::Image(image)) => EventKind::Start(Tag::Image(target(image))),
-            _ => unreachable!("a link or image"),
-        };
-        unwrapped.set_kind(id, kind).unwrap();
-    }
-    super::session::commit_normalizing_once(unwrapped)
 }
 
 /// What a label matches as: its whitespace collapsed and its case folded, as `fixture`'s

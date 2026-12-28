@@ -26,17 +26,18 @@
 //!
 //! ## Edit and serialize a document
 //!
-//! A document is edited in a session: [`Document::edit`] gives an [`Editor`], which owns the document until [`Editor::commit`] gives it back. Nodes use stable [`NodeId`] indices. Setting text with [`Editor::set_text`] checks the new value and changes nothing else; detaching or moving a subtree retains its IDs and source metadata, and a detached subtree stays readable through the session's view, while the nodes that normalizing removes are freed, as are the trees that the session leaves detached once it commits, and their IDs refused, so a document outside a session is exactly its tree:
+//! A document is edited in a session: [`Document::edit`] gives its closure an [`Editor`], which owns the document until [`Editor::commit`] gives it back. Nodes use stable [`NodeId`] indices. Setting text with [`Editor::set_text`] checks the new value and changes nothing else; detaching or moving a subtree retains its IDs and source metadata, and a detached subtree stays readable through the session's view, while the nodes that normalizing removes are freed, as are the trees that the session leaves detached once it commits, and their IDs refused, so a document outside a session is exactly its tree:
 //!
 //! ```
 //! use base_markdown::{to_markdown, Document, HeadingOptions, MarkdownOptions, ParseOptions};
 //!
 //! let document = Document::parse(String::from("# Introduction\n\nHello"), &ParseOptions::default()).unwrap();
-//! let mut editor = document.edit(MarkdownOptions::default());
-//! let heading = editor.resolution().headings(&HeadingOptions::default())[0].node;
-//! let text = heading.first_child().unwrap().id();
-//! editor.set_text(text, "Introduction updated").unwrap();
-//! let document = editor.commit();
+//! let document = document.edit(MarkdownOptions::default(), |mut editor| {
+//!     let heading = editor.resolution().headings(&HeadingOptions::default())[0].node;
+//!     let text = heading.first_child().unwrap().id();
+//!     editor.set_text(text, "Introduction updated").unwrap();
+//!     editor.commit()
+//! });
 //! assert!(to_markdown(&document).unwrap().starts_with("# Introduction updated"));
 //! ```
 //!
@@ -157,7 +158,7 @@ pub use document::{
 // and measurements: a caller reads a node through its `NodeRef`.
 #[doc(hidden)]
 pub use document::Node as DocumentNode;
-pub use editor::{Editor, Refusal, View, ViewResolution};
+pub use editor::{EditFailure, Editor, Refusal, View, ViewResolution};
 pub use event_html_renderer::{render_events, EventHtmlRenderer};
 pub use event_parser::EventParser;
 pub use headings::{HeadingEntry, HeadingOptions};

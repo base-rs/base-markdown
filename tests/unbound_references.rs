@@ -449,33 +449,35 @@ fn unbound_names_that_read_back_as_text_become_text() {
     let long = format!("[a{}b] x", "\t".repeat(1000));
     let document =
         Document::parse(format!("{long}\n\n[a b]: /u\n"), &Options::default().parse).unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
-    let definition = editor.children(editor.root_id()).last().unwrap();
-    editor.detach(definition).unwrap();
-    let (document, unchanged) = support::session::normalize_and_compare(editor);
+    let (document, unchanged) = document.edit(MarkdownOptions::default(), |mut editor| {
+        let definition = editor.children(editor.root_id()).last().unwrap();
+        editor.detach(definition).unwrap();
+        support::session::normalize_and_compare(editor)
+    });
     assert!(!unchanged);
     assert_eq!(to_markdown(&document).unwrap(), format!("\\{long}\n"));
     let document = Document::parse("x[^n] y\n", &Options::default().parse).unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
-    let call = editor
-        .descendants(editor.root_id())
-        .find(|&id| {
-            matches!(
-                editor.node(id).unwrap().kind(),
-                EventKind::FootnoteReference { .. }
+    let (document, unchanged) = document.edit(MarkdownOptions::default(), |mut editor| {
+        let call = editor
+            .descendants(editor.root_id())
+            .find(|&id| {
+                matches!(
+                    editor.node(id).unwrap().kind(),
+                    EventKind::FootnoteReference { .. }
+                )
+            })
+            .unwrap();
+        editor
+            .set_kind(
+                call,
+                EventKind::FootnoteReference {
+                    identifier: Text::Literal("N M"),
+                    label: Some(Text::Literal("n m")),
+                },
             )
-        })
-        .unwrap();
-    editor
-        .set_kind(
-            call,
-            EventKind::FootnoteReference {
-                identifier: Text::Literal("N M"),
-                label: Some(Text::Literal("n m")),
-            },
-        )
-        .unwrap();
-    let (document, unchanged) = support::session::normalize_and_compare(editor);
+            .unwrap();
+        support::session::normalize_and_compare(editor)
+    });
     assert!(!unchanged);
     assert_eq!(to_markdown(&document).unwrap(), "x\\[^n m] y\n");
 }
@@ -521,16 +523,17 @@ fn shortcuts_before_links_and_links_after_calls() {
         ("[a]x[^n]\n\n[^n]: y\n", "\\[a][^n]\n\n[^n]: y\n"),
     ] {
         let document = Document::parse(source, &options).unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let text = editor
-            .descendants(editor.root_id())
-            .find(|&id| {
-                matches!(editor.node(id).unwrap().kind(),
-                    EventKind::Text(value) if value.resolve(editor.source()).unwrap() == "x")
-            })
-            .unwrap();
-        editor.set_text(text, "").unwrap();
-        let (document, unchanged) = support::session::normalize_and_compare(editor);
+        let (document, unchanged) = document.edit(MarkdownOptions::default(), |mut editor| {
+            let text = editor
+                .descendants(editor.root_id())
+                .find(|&id| {
+                    matches!(editor.node(id).unwrap().kind(),
+                        EventKind::Text(value) if value.resolve(editor.source()).unwrap() == "x")
+                })
+                .unwrap();
+            editor.set_text(text, "").unwrap();
+            support::session::normalize_and_compare(editor)
+        });
         assert!(!unchanged);
         assert!(unchanged_by_normalize(&document));
         assert_eq!(to_markdown(&document).unwrap(), expected);
@@ -576,27 +579,28 @@ fn shortcuts_that_would_read_as_checkboxes() {
         ("- a[x]<b> c\n", &["a"][..], "- [x]<b> c\n"),
     ] {
         let document = Document::parse(source, &options).unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let emptied_nodes: Vec<_> = editor
-            .descendants(editor.root_id())
-            .filter(|&id| match editor.node(id).unwrap().kind() {
-                EventKind::Text(value) | EventKind::Code { value, .. } => {
-                    emptied.contains(&value.resolve(editor.source()).unwrap())
-                }
-                _ => false,
-            })
-            .collect();
-        for id in emptied_nodes {
-            let kind = match editor.view().node(id).unwrap().kind().clone() {
-                EventKind::Code { language, .. } => EventKind::Code {
-                    value: Text::Literal(""),
-                    language,
-                },
-                _ => EventKind::Text(Text::Literal("")),
-            };
-            editor.set_kind(id, kind).unwrap();
-        }
-        let document = support::session::normalize_and_commit(editor);
+        let document = document.edit(MarkdownOptions::default(), |mut editor| {
+            let emptied_nodes: Vec<_> = editor
+                .descendants(editor.root_id())
+                .filter(|&id| match editor.node(id).unwrap().kind() {
+                    EventKind::Text(value) | EventKind::Code { value, .. } => {
+                        emptied.contains(&value.resolve(editor.source()).unwrap())
+                    }
+                    _ => false,
+                })
+                .collect();
+            for id in emptied_nodes {
+                let kind = match editor.view().node(id).unwrap().kind().clone() {
+                    EventKind::Code { language, .. } => EventKind::Code {
+                        value: Text::Literal(""),
+                        language,
+                    },
+                    _ => EventKind::Text(Text::Literal("")),
+                };
+                editor.set_kind(id, kind).unwrap();
+            }
+            support::session::normalize_and_commit(editor)
+        });
         assert!(unchanged_by_normalize(&document), "{:?}", source);
         let written = to_markdown(&document).unwrap();
         assert_eq!(written, expected, "{:?}", source);
@@ -618,22 +622,23 @@ fn shortcuts_that_would_read_as_checkboxes() {
     // Before text that an edit starts with a line ending, which unwrapping writes as a space, and
     // which is otherwise written as an entity.
     let document = Document::parse("- a[x] b\n", &options).unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
-    let ids: Vec<_> = editor.descendants(editor.root_id()).collect();
-    for id in ids {
-        let view = editor.view();
-        if let EventKind::Text(value) = &view.node(id).unwrap().kind() {
-            let value = match value.resolve(view.source()).unwrap() {
-                "a" => "",
-                " b" => "\nb",
-                _ => continue,
-            };
-            editor
-                .set_kind(id, EventKind::Text(Text::Literal(value)))
-                .unwrap();
+    let document = document.edit(MarkdownOptions::default(), |mut editor| {
+        let ids: Vec<_> = editor.descendants(editor.root_id()).collect();
+        for id in ids {
+            let view = editor.view();
+            if let EventKind::Text(value) = &view.node(id).unwrap().kind() {
+                let value = match value.resolve(view.source()).unwrap() {
+                    "a" => "",
+                    " b" => "\nb",
+                    _ => continue,
+                };
+                editor
+                    .set_kind(id, EventKind::Text(Text::Literal(value)))
+                    .unwrap();
+            }
         }
-    }
-    let document = support::session::normalize_and_commit(editor);
+        support::session::normalize_and_commit(editor)
+    });
     assert!(unchanged_by_normalize(&document));
     for (line_wrapping, expected) in [
         (LineWrapping::Preserve, "- \\[x]&#xA;b\n"),
@@ -656,29 +661,30 @@ fn shortcuts_that_would_read_as_checkboxes() {
     }
     // A shortcut whose text is no single character, as code, stays however its label reads.
     let document = Document::parse("- a[`x`] b\n", &options).unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
-    let ids: Vec<_> = editor.descendants(editor.root_id()).collect();
-    for id in ids {
-        let view = editor.view();
-        match view.node(id).unwrap().kind().clone() {
-            EventKind::Text(value) if value.resolve(view.source()).unwrap() == "a" => {
-                editor
-                    .set_kind(id, EventKind::Text(Text::Literal("")))
-                    .unwrap();
+    let document = document.edit(MarkdownOptions::default(), |mut editor| {
+        let ids: Vec<_> = editor.descendants(editor.root_id()).collect();
+        for id in ids {
+            let view = editor.view();
+            match view.node(id).unwrap().kind().clone() {
+                EventKind::Text(value) if value.resolve(view.source()).unwrap() == "a" => {
+                    editor
+                        .set_kind(id, EventKind::Text(Text::Literal("")))
+                        .unwrap();
+                }
+                EventKind::Start(Tag::Link(Target::Reference(reference))) => {
+                    let kind = EventKind::Start(Tag::Link(Target::Reference(Box::new(
+                        base_markdown::stream::Reference {
+                            label: Text::Literal("x"),
+                            ..*reference
+                        },
+                    ))));
+                    editor.set_kind(id, kind).unwrap();
+                }
+                _ => {}
             }
-            EventKind::Start(Tag::Link(Target::Reference(reference))) => {
-                let kind = EventKind::Start(Tag::Link(Target::Reference(Box::new(
-                    base_markdown::stream::Reference {
-                        label: Text::Literal("x"),
-                        ..*reference
-                    },
-                ))));
-                editor.set_kind(id, kind).unwrap();
-            }
-            _ => {}
         }
-    }
-    let document = support::session::normalize_and_commit(editor);
+        support::session::normalize_and_commit(editor)
+    });
     assert!(document
         .root()
         .descendants()

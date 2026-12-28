@@ -55,25 +55,31 @@ fn escaped_text_runs_retain_source_offsets_and_support_bounded_ast_edits() {
         let mut events = EventParser::new(source, &options.parse);
         while builder.consume(&mut events, 1).unwrap() == BuildProgress::Pending {}
         assert_eq!(builder.len(), 6); // Document, paragraph, and four source-backed text nodes.
-        let mut document = builder
-            .finish(source.to_owned(), base_markdown::MarkdownOptions::default())
+        builder
+            .finish(
+                source,
+                base_markdown::MarkdownOptions::default(),
+                |mut document| {
+                    let view = document.view();
+                    let paragraph = view
+                        .node(view.root().id())
+                        .unwrap()
+                        .first_child()
+                        .unwrap()
+                        .id();
+                    let text = view.node(paragraph).unwrap().first_child().unwrap().id();
+                    // Read in the session, as the edit leaves the tree.
+                    document.set_text(text, "changed").unwrap();
+                    let view = document.view();
+                    assert_eq!(view.source(), source);
+                    assert_eq!(view.node(text).unwrap().span(), 1..7);
+                    let mut output = String::new();
+                    render_events(view.source(), view.events(), &options.compile, &mut output)
+                        .unwrap();
+                    assert_eq!(output, "<p>changed* and _世界_</p>");
+                },
+            )
             .unwrap();
-        let view = document.view();
-        let paragraph = view
-            .node(view.root().id())
-            .unwrap()
-            .first_child()
-            .unwrap()
-            .id();
-        let text = view.node(paragraph).unwrap().first_child().unwrap().id();
-        // Read in the session, as the edit leaves the tree.
-        document.set_text(text, "changed").unwrap();
-        let view = document.view();
-        assert_eq!(view.source(), source);
-        assert_eq!(view.node(text).unwrap().span(), 1..7);
-        let mut output = String::new();
-        render_events(view.source(), view.events(), &options.compile, &mut output).unwrap();
-        assert_eq!(output, "<p>changed* and _世界_</p>");
     }
 }
 

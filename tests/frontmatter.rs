@@ -445,22 +445,23 @@ fn frontmatter_belongs_to_the_root() {
         support::fixture::to_markdown(&document).unwrap(),
         "--- json title=x\n{}\n---\n"
     );
-    let mut document = edit(document);
-    set_frontmatter(&mut document, "a: 1\n").unwrap();
-    assert_eq!(document.view().frontmatter(), Some("a: 1\n"));
-    // A body is its lines, each with its line ending, as the parser stores them, so one without a
-    // final line ending, or with a carriage return, is rejected.
-    for body in ["a: 1", "a: 1\r\n", "a\rb\n", "a\0\n"] {
-        assert!(
-            matches!(
-                set_frontmatter(&mut document, body),
-                Err(base_markdown::stream::StreamError::InvalidValue)
-            ),
-            "{:?}",
-            body
-        );
-    }
-    assert_eq!(document.view().frontmatter(), Some("a: 1\n"));
+    edit(document, |mut document| {
+        set_frontmatter(&mut document, "a: 1\n").unwrap();
+        assert_eq!(document.view().frontmatter(), Some("a: 1\n"));
+        // A body is its lines, each with its line ending, as the parser stores them, so one without a
+        // final line ending, or with a carriage return, is rejected.
+        for body in ["a: 1", "a: 1\r\n", "a\rb\n", "a\0\n"] {
+            assert!(
+                matches!(
+                    set_frontmatter(&mut document, body),
+                    Err(base_markdown::stream::StreamError::InvalidValue)
+                ),
+                "{:?}",
+                body
+            );
+        }
+        assert_eq!(document.view().frontmatter(), Some("a: 1\n"));
+    });
 }
 
 // Give the root of the session's `document` the frontmatter body `body`, keeping its line ending.
@@ -492,18 +493,19 @@ fn an_edited_lf_body_equal_to_the_whole_block_stays_an_edit_after_rebuilding() {
     let source = "---\na: 1\n---\n\n# x\n";
     let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
     // Rebuilt from the session's events, as the edit leaves the tree.
-    let mut document = edit(document);
-    set_frontmatter(&mut document, "---\na: 1\n---\n").unwrap();
-    let view = document.view();
-    let mut builder = base_markdown::DocumentBuilder::new();
-    builder.consume(&mut view.events(), usize::MAX).unwrap();
-    let rebuilt = builder
-        .finish(
-            view.source().to_string(),
-            base_markdown::MarkdownOptions::default(),
-        )
-        .map(base_markdown::Editor::commit)
-        .unwrap();
+    let rebuilt = edit(document, |mut document| {
+        set_frontmatter(&mut document, "---\na: 1\n---\n").unwrap();
+        let view = document.view();
+        let mut builder = base_markdown::DocumentBuilder::new();
+        builder.consume(&mut view.events(), usize::MAX).unwrap();
+        builder
+            .finish(
+                String::from(view.source()),
+                base_markdown::MarkdownOptions::default(),
+                base_markdown::Editor::commit,
+            )
+            .unwrap()
+    });
     assert_eq!(rebuilt.frontmatter(), Some("---\na: 1\n---\n"));
     assert_eq!(
         support::fixture::to_markdown(&rebuilt).unwrap(),
@@ -517,14 +519,15 @@ fn an_edited_body_equal_to_the_whole_block_stays_an_edit() {
         let source = "---\na\n---\n\nx\n".replace('\n', ending);
         let document = parse_document(source.as_str(), &parse_options());
         assert_eq!(document.frontmatter(), Some("a\n"), "{source:?}");
-        let mut document = edit(document);
-        set_frontmatter(&mut document, "---\na\n---\n").unwrap();
-        assert_eq!(
-            document.view().frontmatter(),
-            Some("---\na\n---\n"),
-            "{source:?}"
-        );
-        let document = document.commit();
+        let document = edit(document, |mut document| {
+            set_frontmatter(&mut document, "---\na\n---\n").unwrap();
+            assert_eq!(
+                document.view().frontmatter(),
+                Some("---\na\n---\n"),
+                "{source:?}"
+            );
+            document.commit()
+        });
         assert_eq!(
             support::fixture::to_markdown(&document).unwrap(),
             "+++ yaml\n---\na\n---\n+++\n\nx\n",
@@ -547,35 +550,36 @@ fn an_edited_body_equal_to_the_whole_block_stays_an_edit() {
             }) => line_ending.clone(),
             _ => unreachable!("the root is a document"),
         };
-        let mut document = edit(document);
-        let root = document.root_id();
-        document
-            .set_kind(
-                root,
-                base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Document {
-                    line_ending,
-                    frontmatter: Some(base_markdown::stream::Text::Value(
-                        "---\na\n---\n".to_string().into(),
-                    )),
-                }),
-            )
-            .unwrap();
-        document
-            .set_syntax(
-                root,
-                Some(NodeSyntax::Frontmatter {
-                    info: base_markdown::stream::Text::Literal(""),
-                    fence,
-                    closing_fence_length,
-                }),
-            )
-            .unwrap();
-        assert_eq!(
-            document.view().frontmatter(),
-            Some("---\na\n---\n"),
-            "{source:?}"
-        );
-        let document = document.commit();
+        let document = edit(document, |mut document| {
+            let root = document.root_id();
+            document
+                .set_kind(
+                    root,
+                    base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Document {
+                        line_ending,
+                        frontmatter: Some(base_markdown::stream::Text::Value(
+                            "---\na\n---\n".to_string().into(),
+                        )),
+                    }),
+                )
+                .unwrap();
+            document
+                .set_syntax(
+                    root,
+                    Some(NodeSyntax::Frontmatter {
+                        info: base_markdown::stream::Text::Literal(""),
+                        fence,
+                        closing_fence_length,
+                    }),
+                )
+                .unwrap();
+            assert_eq!(
+                document.view().frontmatter(),
+                Some("---\na\n---\n"),
+                "{source:?}"
+            );
+            document.commit()
+        });
         assert_eq!(
             support::fixture::to_markdown(&document).unwrap(),
             "+++ yaml\n---\na\n---\n+++\n\nx\n",
@@ -670,17 +674,18 @@ fn serialization_escapes_text_that_would_open_frontmatter() {
     }
     // An inline document is written as a paragraph's content.
     let document = Document::parse("", &ParseOptions::default()).unwrap();
-    let mut document = edit(document);
-    let root = document.root_id();
-    document
-        .append_child(
-            root,
-            base_markdown::stream::EventKind::Text(base_markdown::stream::Text::Literal(
-                "+++\n+++",
-            )),
-        )
-        .unwrap();
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let root = document.root_id();
+        document
+            .append_child(
+                root,
+                base_markdown::stream::EventKind::Text(base_markdown::stream::Text::Literal(
+                    "+++\n+++",
+                )),
+            )
+            .unwrap();
+        document.commit()
+    });
     assert_eq!(
         support::fixture::to_markdown(&document).unwrap(),
         "+++&#xA;+++\n"
@@ -738,32 +743,33 @@ fn serialization_rejects_invalid_edited_frontmatter_metadata() {
         ('+', "toml", "---\n+++ \n"),
     ] {
         let document = parse_document("--- json\n---", &parse_options());
-        let mut document = edit(document);
-        let id = document.root_id();
-        set_frontmatter(&mut document, body).unwrap();
-        let result = document.set_syntax(
-            id,
-            Some(NodeSyntax::Frontmatter {
-                info: info.to_string().into(),
-                fence: base_markdown::CodeFence {
-                    character: fence,
-                    length: 3,
-                    indent: 0,
-                },
-                closing_fence_length: 3,
-            }),
-        );
-        if fence == '!' {
-            assert!(result.is_err());
-        } else {
-            result.unwrap();
-            assert_eq!(
-                support::fixture::to_markdown(&document.commit())
-                    .unwrap_err()
-                    .rule_id,
-                "invalid-frontmatter"
+        edit(document, |mut document| {
+            let id = document.root_id();
+            set_frontmatter(&mut document, body).unwrap();
+            let result = document.set_syntax(
+                id,
+                Some(NodeSyntax::Frontmatter {
+                    info: info.to_string().into(),
+                    fence: base_markdown::CodeFence {
+                        character: fence,
+                        length: 3,
+                        indent: 0,
+                    },
+                    closing_fence_length: 3,
+                }),
             );
-        }
+            if fence == '!' {
+                assert!(result.is_err());
+            } else {
+                result.unwrap();
+                assert_eq!(
+                    support::fixture::to_markdown(&document.commit())
+                        .unwrap_err()
+                        .rule_id,
+                    "invalid-frontmatter"
+                );
+            }
+        });
     }
 }
 

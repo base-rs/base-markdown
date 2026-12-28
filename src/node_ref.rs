@@ -20,10 +20,11 @@
 //! use base_markdown::{Document, MarkdownOptions, ParseOptions};
 //!
 //! let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-//! let mut editor = document.edit(MarkdownOptions::default());
-//! let root = editor.view().root();
-//! editor.append_child(root.id(), EventKind::Start(Tag::Paragraph)).unwrap();
-//! root.kind();
+//! document.edit(MarkdownOptions::default(), |mut editor| {
+//!     let root = editor.view().root();
+//!     editor.append_child(root.id(), EventKind::Start(Tag::Paragraph)).unwrap();
+//!     root.kind();
+//! });
 //! ```
 //!
 //! nor does a committed document's node give an ID:
@@ -68,17 +69,18 @@ pub enum Session {}
 /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
 ///
 /// let document = Document::parse("# Title\n\nSome text.\n", &ParseOptions::default()).unwrap();
-/// let mut editor = document.edit(MarkdownOptions::default());
-/// let paragraph = editor
-///     .view()
-///     .root()
-///     .children()
-///     .find(|node| matches!(node.kind(), EventKind::Start(Tag::Paragraph)))
-///     .unwrap();
-/// // The view borrows the editor, so an edit takes the node's ID, which borrows nothing.
-/// let id = paragraph.id();
-/// editor.emphasize(id, 0..4).unwrap();
-/// let document = editor.commit();
+/// let document = document.edit(MarkdownOptions::default(), |mut editor| {
+///     let paragraph = editor
+///         .view()
+///         .root()
+///         .children()
+///         .find(|node| matches!(node.kind(), EventKind::Start(Tag::Paragraph)))
+///         .unwrap();
+///     // The view borrows the editor, so an edit takes the node's ID, which borrows nothing.
+///     let id = paragraph.id();
+///     editor.emphasize(id, 0..4).unwrap();
+///     editor.commit()
+/// });
 /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "# Title\n\n*Some* text.\n");
 /// ```
 pub struct NodeRef<'a, B = Committed, S = String> {

@@ -191,8 +191,11 @@ fn a_next_node_that_is_too_deep_to_peek_is_an_error() {
         .consume(&mut events.into_iter(), usize::MAX)
         .unwrap();
     let document = builder
-        .finish(String::new(), base_markdown::MarkdownOptions::default())
-        .map(unsettled)
+        .finish(
+            String::new(),
+            base_markdown::MarkdownOptions::default(),
+            unsettled,
+        )
         .unwrap();
     assert_too_deep(to_markdown(&document), "a hard break after deep text");
 }
@@ -353,8 +356,11 @@ fn build_events(tags: &[Tag<'static>], text: bool, tails: bool) -> Document<Stri
         .consume(&mut events.into_iter(), usize::MAX)
         .unwrap();
     builder
-        .finish(String::new(), base_markdown::MarkdownOptions::default())
-        .map(unsettled)
+        .finish(
+            String::new(),
+            base_markdown::MarkdownOptions::default(),
+            unsettled,
+        )
         .unwrap()
 }
 

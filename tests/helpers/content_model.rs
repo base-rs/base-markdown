@@ -41,9 +41,11 @@ pub(crate) fn build_and_render(
     let mut builder = base_markdown::DocumentBuilder::new();
     // Only whether the builder accepts the events is asked, so its session is dropped.
     let built = builder.consume(&mut events(), usize::MAX).and_then(|_| {
-        builder
-            .finish(String::new(), base_markdown::MarkdownOptions::default())
-            .map(drop)
+        builder.finish(
+            String::new(),
+            base_markdown::MarkdownOptions::default(),
+            drop,
+        )
     });
     let mut output = String::new();
     let rendered = render_events("", events(), &Options::default().compile, &mut output);

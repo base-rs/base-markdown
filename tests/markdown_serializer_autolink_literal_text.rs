@@ -27,14 +27,15 @@ fn texts(document: &impl Read) -> Vec<NodeId> {
 /// Parse `source`, set the text that reads `placeholder` to `value` and normalize.
 fn with_text(source: &str, placeholder: &str, value: &str) -> Document<String> {
     let document = parse(source);
-    let mut editor = document.edit(Default::default());
-    let id = texts(&editor)
-        .into_iter()
-        .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(text) if text.resolve(editor.source()).ok() == Some(placeholder)))
-        .unwrap_or_else(|| panic!("{:?} has the text {:?}", source, placeholder));
-    editor.set_text(id, value).unwrap();
-    // The commit normalizes.
-    editor.commit()
+    document.edit(Default::default(), |mut editor| {
+        let id = texts(&editor)
+            .into_iter()
+            .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(text) if text.resolve(editor.source()).ok() == Some(placeholder)))
+            .unwrap_or_else(|| panic!("{:?} has the text {:?}", source, placeholder));
+        editor.set_text(id, value).unwrap();
+        // The commit normalizes.
+        editor.commit()
+    })
 }
 
 /// `document` serializes to `expected`, which reads back as the same tree and serializes back to

@@ -210,38 +210,42 @@ fn in_block(children: &[Option<&str>], containers: &[Tag<'static>]) -> Document<
         )
         .unwrap();
     builder
-        .finish(String::new(), base_markdown::MarkdownOptions::default())
-        .map(unsettled)
+        .finish(
+            String::new(),
+            base_markdown::MarkdownOptions::default(),
+            unsettled,
+        )
         .unwrap()
 }
 
 /// The phrasing of the paragraph of `document` moved into the one cell of a table that replaces
 /// it, in a session, whose commit normalizes the document.
 fn in_cell(document: Document<String>) -> Document<String> {
-    let mut editor = document.edit(Default::default());
-    let root = editor.root_id();
-    let paragraph = editor.children(root).next().unwrap();
-    let children: Vec<_> = editor.children(paragraph).collect();
-    let table = editor
-        .append_child(
-            root,
-            EventKind::Start(Tag::Table {
-                alignments: Box::new([base_markdown::AlignKind::None]),
-            }),
-        )
-        .unwrap();
-    let head = editor
-        .append_child(table, EventKind::Start(Tag::TableHead))
-        .unwrap();
-    let row = editor
-        .append_child(head, EventKind::Start(Tag::TableRow))
-        .unwrap();
-    let cell = editor
-        .append_child(row, EventKind::Start(Tag::TableCell))
-        .unwrap();
-    for child in children {
-        editor.attach(cell, child, None).unwrap();
-    }
-    editor.detach(paragraph).unwrap();
-    editor.commit()
+    document.edit(Default::default(), |mut editor| {
+        let root = editor.root_id();
+        let paragraph = editor.children(root).next().unwrap();
+        let children: Vec<_> = editor.children(paragraph).collect();
+        let table = editor
+            .append_child(
+                root,
+                EventKind::Start(Tag::Table {
+                    alignments: Box::new([base_markdown::AlignKind::None]),
+                }),
+            )
+            .unwrap();
+        let head = editor
+            .append_child(table, EventKind::Start(Tag::TableHead))
+            .unwrap();
+        let row = editor
+            .append_child(head, EventKind::Start(Tag::TableRow))
+            .unwrap();
+        let cell = editor
+            .append_child(row, EventKind::Start(Tag::TableCell))
+            .unwrap();
+        for child in children {
+            editor.attach(cell, child, None).unwrap();
+        }
+        editor.detach(paragraph).unwrap();
+        editor.commit()
+    })
 }

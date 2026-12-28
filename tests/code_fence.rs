@@ -147,36 +147,37 @@ fn frontmatter_exposes_its_existing_opening_fence() {
 fn detached_and_edited_nodes_keep_fence_metadata() {
     let source = "  ~~~~ruby\n  puts 'wow'\n  ~~~~";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
-    let mut document = document.edit(MarkdownOptions::default());
-    let root = document.root_id();
-    let children = document.extract_children(root).unwrap();
-    let node = children[0];
-    let expected = Some(CodeFence {
-        character: '~',
-        length: 4,
-        indent: 2,
+    let (document, expected) = document.edit(MarkdownOptions::default(), |mut document| {
+        let root = document.root_id();
+        let children = document.extract_children(root).unwrap();
+        let node = children[0];
+        let expected = Some(CodeFence {
+            character: '~',
+            length: 4,
+            indent: 2,
+        });
+        assert_eq!(view_fence(document.view(), node), expected);
+        let EventKind::CodeBlock { fence, .. } = *document.view().node(node).unwrap().kind() else {
+            panic!("code block");
+        };
+        document
+            .set_kind(
+                node,
+                EventKind::CodeBlock {
+                    value: "edited\n".to_string().into(),
+                    info: Some("python".to_string().into()),
+                    fence,
+                    unclosed: false,
+                },
+            )
+            .unwrap();
+        document.set_syntax(node, None).unwrap();
+        assert_eq!(view_fence(document.view(), node), expected);
+        // A session's view writes no Markdown, and its commit frees a detached node, so the node is
+        // written attached again, once committed.
+        document.attach(root, node, None).unwrap();
+        (document.commit(), expected)
     });
-    assert_eq!(view_fence(document.view(), node), expected);
-    let EventKind::CodeBlock { fence, .. } = *document.view().node(node).unwrap().kind() else {
-        panic!("code block");
-    };
-    document
-        .set_kind(
-            node,
-            EventKind::CodeBlock {
-                value: "edited\n".to_string().into(),
-                info: Some("python".to_string().into()),
-                fence,
-                unclosed: false,
-            },
-        )
-        .unwrap();
-    document.set_syntax(node, None).unwrap();
-    assert_eq!(view_fence(document.view(), node), expected);
-    // A session's view writes no Markdown, and its commit frees a detached node, so the node is
-    // written attached again, once committed.
-    document.attach(root, node, None).unwrap();
-    let document = document.commit();
     let node = document.root().first_child().unwrap();
     assert_eq!(node_fence(node), expected);
     assert_eq!(

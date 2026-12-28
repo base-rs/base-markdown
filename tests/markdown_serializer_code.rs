@@ -484,20 +484,21 @@ fn assert_written<S: AsRef<str> + Clone>(
 fn hand_built(info: &str) -> Document<String> {
     use base_markdown::stream::Text;
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    let mut editor = document.edit(Options::default());
-    let root = editor.root_id();
-    editor
-        .append_child(
-            root,
-            EventKind::CodeBlock {
-                value: Text::Literal(""),
-                info: Some(Text::from(info.to_string())),
-                fence: None,
-                unclosed: false,
-            },
-        )
-        .unwrap();
-    commit_unchanged(editor)
+    document.edit(Options::default(), |mut editor| {
+        let root = editor.root_id();
+        editor
+            .append_child(
+                root,
+                EventKind::CodeBlock {
+                    value: Text::Literal(""),
+                    info: Some(Text::from(info.to_string())),
+                    fence: None,
+                    unclosed: false,
+                },
+            )
+            .unwrap();
+        commit_unchanged(editor)
+    })
 }
 
 /// The spaces and tabs at the edges of an info string are encoded so they read back, and those
@@ -536,20 +537,21 @@ fn code_info_edges_round_trip() {
     }
     // The parser stores NUL as U+FFFD, so an info string with NUL is rejected (#257).
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    let mut editor = document.edit(Options::default());
-    let root = editor.root_id();
-    assert!(matches!(
-        editor.append_child(
-            root,
-            EventKind::CodeBlock {
-                value: base_markdown::stream::Text::Literal(""),
-                info: Some(base_markdown::stream::Text::Literal("a\0 b")),
-                fence: None,
-                unclosed: false,
-            },
-        ),
-        Err(base_markdown::stream::StreamError::InvalidValue)
-    ));
+    document.edit(Options::default(), |mut editor| {
+        let root = editor.root_id();
+        assert!(matches!(
+            editor.append_child(
+                root,
+                EventKind::CodeBlock {
+                    value: base_markdown::stream::Text::Literal(""),
+                    info: Some(base_markdown::stream::Text::Literal("a\0 b")),
+                    fence: None,
+                    unclosed: false,
+                },
+            ),
+            Err(base_markdown::stream::StreamError::InvalidValue)
+        ));
+    });
 }
 
 /// The language is the first word of the decoded info string, up to a space, tab or line ending,
@@ -595,36 +597,8 @@ fn code_language_is_the_first_word_of_the_info_string() {
     // Code whose info string has no language keeps its info string, which reads back.
     let options = Options::default();
     let document = hand_built(" x");
-    let mut editor = document.edit(Options::default());
-    let code = editor.children(editor.root_id()).next().unwrap();
-    editor
-        .set_kind(
-            code,
-            EventKind::CodeBlock {
-                value: base_markdown::stream::Text::Literal("v\n"),
-                info: Some(base_markdown::stream::Text::Literal(" x")),
-                fence: None,
-                unclosed: false,
-            },
-        )
-        .unwrap();
-    let document = commit_unchanged(editor);
-    assert_written(&document, &options, "```&#x20;x\nv\n```\n");
-    // So it does after a list or indented code, with no `<!---->` before it.
-    for (source, expected) in [
-        ("- a\n\n```x\nv\n```\n", "- a\n\n```&#x20;x\nv\n```\n"),
-        (
-            "    i\n\n```x\nv\n```\n",
-            "```\ni\n```\n\n```&#x20;x\nv\n```\n",
-        ),
-    ] {
-        let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
-        let mut editor = document.edit(Options::default());
-        let code = editor
-            .children(editor.root_id())
-            .filter(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::CodeBlock { .. }))
-            .last()
-            .unwrap();
+    let document = document.edit(Options::default(), |mut editor| {
+        let code = editor.children(editor.root_id()).next().unwrap();
         editor
             .set_kind(
                 code,
@@ -636,7 +610,39 @@ fn code_language_is_the_first_word_of_the_info_string() {
                 },
             )
             .unwrap();
-        let document = commit_unchanged(editor);
+        commit_unchanged(editor)
+    });
+    assert_written(&document, &options, "```&#x20;x\nv\n```\n");
+    // So it does after a list or indented code, with no `<!---->` before it.
+    for (source, expected) in [
+        ("- a\n\n```x\nv\n```\n", "- a\n\n```&#x20;x\nv\n```\n"),
+        (
+            "    i\n\n```x\nv\n```\n",
+            "```\ni\n```\n\n```&#x20;x\nv\n```\n",
+        ),
+    ] {
+        let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
+        let document = document.edit(Options::default(), |mut editor| {
+            let code = editor
+                .children(editor.root_id())
+                .filter(|&id| {
+                    matches!(editor.node(id).unwrap().kind(), EventKind::CodeBlock { .. })
+                })
+                .last()
+                .unwrap();
+            editor
+                .set_kind(
+                    code,
+                    EventKind::CodeBlock {
+                        value: base_markdown::stream::Text::Literal("v\n"),
+                        info: Some(base_markdown::stream::Text::Literal(" x")),
+                        fence: None,
+                        unclosed: false,
+                    },
+                )
+                .unwrap();
+            commit_unchanged(editor)
+        });
         assert_written(&document, &options, expected);
     }
 }
@@ -696,27 +702,28 @@ fn parsed_code_blocks_are_valid_and_read_back() {
             // Each info string is appended in a session, whose edits check it, and which is
             // dropped, as nothing reads the copy.
             let copy = Document::parse(String::new(), parse).unwrap();
-            let mut copy = copy.edit(Options::default());
-            let root = copy.root_id();
-            for node in document.root().descendants() {
-                let EventKind::CodeBlock { info, .. } = node.kind() else {
-                    continue;
-                };
-                blocks += 1;
-                let own = |text: &Text<'_>| {
-                    Text::from(text.resolve(document.source()).unwrap().to_string())
-                };
-                copy.append_child(
-                    root,
-                    EventKind::CodeBlock {
-                        value: Text::Literal(""),
-                        info: info.as_ref().map(own),
-                        fence: None,
-                        unclosed: false,
-                    },
-                )
-                .unwrap_or_else(|error| panic!("{:?}: {:?}", source, error));
-            }
+            copy.edit(Options::default(), |mut copy| {
+                let root = copy.root_id();
+                for node in document.root().descendants() {
+                    let EventKind::CodeBlock { info, .. } = node.kind() else {
+                        continue;
+                    };
+                    blocks += 1;
+                    let own = |text: &Text<'_>| {
+                        Text::from(text.resolve(document.source()).unwrap().to_string())
+                    };
+                    copy.append_child(
+                        root,
+                        EventKind::CodeBlock {
+                            value: Text::Literal(""),
+                            info: info.as_ref().map(own),
+                            fence: None,
+                            unclosed: false,
+                        },
+                    )
+                    .unwrap_or_else(|error| panic!("{:?}: {:?}", source, error));
+                }
+            });
             // Text such as a `~` after a fence that did not open is not what
             // this checks.
             if document

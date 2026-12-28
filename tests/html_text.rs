@@ -558,56 +558,57 @@ fn namespaced_inline_tag_names() {
     }
     // A document's inline HTML and a renderer's take the names the inline parser reads.
     let document = Document::parse("a <b>\n", &default.parse).unwrap();
-    let mut document = document.edit(base_markdown::MarkdownOptions::default());
-    let html = document
-        .descendants(document.root_id())
-        .find(|&id| matches!(document.node(id).unwrap().kind(), EventKind::Html { .. }))
-        .unwrap();
-    let inline = |value: &'static str| EventKind::Html {
-        value: Text::Literal(value),
-        block: false,
-    };
-    let render = |value: &'static str| {
-        let events = vec![
-            EventKind::Start(Tag::Document {
-                line_ending: None,
-                frontmatter: None,
-            }),
-            EventKind::Start(Tag::Paragraph),
-            inline(value),
-            EventKind::End(TagKind::Paragraph),
-            EventKind::End(TagKind::Document),
-        ];
-        render_events(
-            "",
-            events
-                .into_iter()
-                .map(|kind| Ok(Event { kind, span: 0..0 })),
-            &CompileOptions::default(),
-            &mut String::new(),
-        )
-    };
-    for value in ["<svg:circle/>", "</m:math>", "<a-b:c-d1>"] {
-        document.set_kind(html, inline(value)).unwrap();
-        render(value).unwrap();
-    }
-    for value in rejected.iter().chain(&["<tel:1>", "<mailto:a@b.c>"]) {
-        let value = *value;
-        assert!(
-            matches!(
-                document.set_kind(html, inline(value)),
-                Err(base_markdown::stream::StreamError::InvalidValue)
-            ),
-            "{:?}",
-            value
-        );
-        assert!(
-            matches!(
-                render(value),
-                Err(base_markdown::stream::StreamError::InvalidValue)
-            ),
-            "{:?}",
-            value
-        );
-    }
+    document.edit(base_markdown::MarkdownOptions::default(), |mut document| {
+        let html = document
+            .descendants(document.root_id())
+            .find(|&id| matches!(document.node(id).unwrap().kind(), EventKind::Html { .. }))
+            .unwrap();
+        let inline = |value: &'static str| EventKind::Html {
+            value: Text::Literal(value),
+            block: false,
+        };
+        let render = |value: &'static str| {
+            let events = vec![
+                EventKind::Start(Tag::Document {
+                    line_ending: None,
+                    frontmatter: None,
+                }),
+                EventKind::Start(Tag::Paragraph),
+                inline(value),
+                EventKind::End(TagKind::Paragraph),
+                EventKind::End(TagKind::Document),
+            ];
+            render_events(
+                "",
+                events
+                    .into_iter()
+                    .map(|kind| Ok(Event { kind, span: 0..0 })),
+                &CompileOptions::default(),
+                &mut String::new(),
+            )
+        };
+        for value in ["<svg:circle/>", "</m:math>", "<a-b:c-d1>"] {
+            document.set_kind(html, inline(value)).unwrap();
+            render(value).unwrap();
+        }
+        for value in rejected.iter().chain(&["<tel:1>", "<mailto:a@b.c>"]) {
+            let value = *value;
+            assert!(
+                matches!(
+                    document.set_kind(html, inline(value)),
+                    Err(base_markdown::stream::StreamError::InvalidValue)
+                ),
+                "{:?}",
+                value
+            );
+            assert!(
+                matches!(
+                    render(value),
+                    Err(base_markdown::stream::StreamError::InvalidValue)
+                ),
+                "{:?}",
+                value
+            );
+        }
+    });
 }

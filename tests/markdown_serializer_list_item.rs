@@ -638,24 +638,25 @@ fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
     // its own its line ending starts it, before inline HTML that would otherwise start a line
     // indented four spaces, as indented code.
     let document = Document::parse("- [ ] t\n", &parse).unwrap();
-    let mut editor = document.edit(Options::default());
-    let id = first_paragraph(&editor).id();
-    editor.extract_children(id).unwrap();
-    editor
-        .append_child(id, EventKind::SoftBreak(Value::Literal("\n")))
-        .unwrap();
-    editor
-        .append_child(
-            id,
-            EventKind::Html {
-                value: Value::Literal("<!-- c -->"),
-                block: false,
-            },
-        )
-        .unwrap();
-    // Normalizing keeps the soft break that starts the paragraph, after the checkbox, so the
-    // writer and the renderer meet it in the committed document.
-    let document = support::session::commit_unchanged(editor);
+    let document = document.edit(Options::default(), |mut editor| {
+        let id = first_paragraph(&editor).id();
+        editor.extract_children(id).unwrap();
+        editor
+            .append_child(id, EventKind::SoftBreak(Value::Literal("\n")))
+            .unwrap();
+        editor
+            .append_child(
+                id,
+                EventKind::Html {
+                    value: Value::Literal("<!-- c -->"),
+                    block: false,
+                },
+            )
+            .unwrap();
+        // Normalizing keeps the soft break that starts the paragraph, after the checkbox, so the
+        // writer and the renderer meet it in the committed document.
+        support::session::commit_unchanged(editor)
+    });
     let block = first_paragraph(&document);
     let output = support::fixture::to_markdown_node(&document, block, &options).unwrap();
     let read = Document::parse(output.as_str(), &parse).unwrap();
@@ -776,80 +777,81 @@ fn assert_join(
     expected: &str,
 ) {
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    let mut editor = document.edit(Options::default());
-    let root = editor.root_id();
-    let list = editor
-        .append_child(root, EventKind::Start(Tag::List { start: None, tight }))
-        .unwrap();
-    let item = editor
-        .append_child(
-            list,
-            EventKind::Start(Tag::Item {
-                checked: None,
-                spread: !tight,
-            }),
-        )
-        .unwrap();
-    let definition = |destination| EventKind::Definition {
-        label: Value::Literal("c"),
-        destination: Value::Literal(destination),
-        title: None,
-    };
-    match before {
-        Before::Definition(destination) => {
-            editor.append_child(item, definition(destination)).unwrap();
-        }
-        Before::Paragraph => {
-            let paragraph = editor
-                .append_child(item, EventKind::Start(Tag::Paragraph))
-                .unwrap();
-            editor
-                .append_child(paragraph, EventKind::Text(Value::Literal("a")))
-                .unwrap();
-        }
-        Before::Quote | Before::List => {
-            let (tag, inner) = match before {
-                Before::Quote => (Tag::BlockQuote, None),
-                _ => (
-                    Tag::List {
-                        start: None,
-                        tight: true,
-                    },
-                    Some(Tag::Item {
-                        checked: None,
-                        spread: false,
-                    }),
-                ),
-            };
-            let mut container = editor.append_child(item, EventKind::Start(tag)).unwrap();
-            if let Some(inner) = inner {
-                container = editor
-                    .append_child(container, EventKind::Start(inner))
-                    .unwrap();
-            }
-            editor.append_child(container, definition("/u")).unwrap();
-        }
-    }
-    next(&mut editor, item);
-    if tight {
+    let document = document.edit(Options::default(), |mut editor| {
+        let root = editor.root_id();
+        let list = editor
+            .append_child(root, EventKind::Start(Tag::List { start: None, tight }))
+            .unwrap();
         let item = editor
             .append_child(
                 list,
                 EventKind::Start(Tag::Item {
                     checked: None,
-                    spread: false,
+                    spread: !tight,
                 }),
             )
             .unwrap();
-        let paragraph = editor
-            .append_child(item, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        editor
-            .append_child(paragraph, EventKind::Text(Value::Literal("q")))
-            .unwrap();
-    }
-    // The commit normalizes the tree before it is written.
-    let document = editor.commit();
+        let definition = |destination| EventKind::Definition {
+            label: Value::Literal("c"),
+            destination: Value::Literal(destination),
+            title: None,
+        };
+        match before {
+            Before::Definition(destination) => {
+                editor.append_child(item, definition(destination)).unwrap();
+            }
+            Before::Paragraph => {
+                let paragraph = editor
+                    .append_child(item, EventKind::Start(Tag::Paragraph))
+                    .unwrap();
+                editor
+                    .append_child(paragraph, EventKind::Text(Value::Literal("a")))
+                    .unwrap();
+            }
+            Before::Quote | Before::List => {
+                let (tag, inner) = match before {
+                    Before::Quote => (Tag::BlockQuote, None),
+                    _ => (
+                        Tag::List {
+                            start: None,
+                            tight: true,
+                        },
+                        Some(Tag::Item {
+                            checked: None,
+                            spread: false,
+                        }),
+                    ),
+                };
+                let mut container = editor.append_child(item, EventKind::Start(tag)).unwrap();
+                if let Some(inner) = inner {
+                    container = editor
+                        .append_child(container, EventKind::Start(inner))
+                        .unwrap();
+                }
+                editor.append_child(container, definition("/u")).unwrap();
+            }
+        }
+        next(&mut editor, item);
+        if tight {
+            let item = editor
+                .append_child(
+                    list,
+                    EventKind::Start(Tag::Item {
+                        checked: None,
+                        spread: false,
+                    }),
+                )
+                .unwrap();
+            let paragraph = editor
+                .append_child(item, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            editor
+                .append_child(paragraph, EventKind::Text(Value::Literal("q")))
+                .unwrap();
+        }
+        // The commit normalizes the tree before it is written.
+        editor.commit()
+    });
     let markdown = to_markdown_with_options(&document, options).unwrap();
     assert_eq!(markdown, expected);
     let reparsed =
@@ -970,36 +972,37 @@ fn code_after_text_in_a_spread_item_reads_back_spread() {
     // Two code blocks after the text are two fences, a blank line apart (#157), and the item is
     // spread, which reads back the same.
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-    let mut editor = document.edit(Options::default());
-    let root = editor.root_id();
-    let list = editor
-        .append_child(
-            root,
-            EventKind::Start(Tag::List {
-                start: None,
-                tight: false,
-            }),
-        )
-        .unwrap();
-    let item = editor
-        .append_child(
-            list,
-            EventKind::Start(Tag::Item {
-                checked: None,
-                spread: true,
-            }),
-        )
-        .unwrap();
-    let paragraph = editor
-        .append_child(item, EventKind::Start(Tag::Paragraph))
-        .unwrap();
-    editor
-        .append_child(paragraph, EventKind::Text(Value::Literal("a")))
-        .unwrap();
-    code("x")(&mut editor, item);
-    code("y")(&mut editor, item);
-    // The commit normalizes the tree before it is written.
-    let document = editor.commit();
+    let document = document.edit(Options::default(), |mut editor| {
+        let root = editor.root_id();
+        let list = editor
+            .append_child(
+                root,
+                EventKind::Start(Tag::List {
+                    start: None,
+                    tight: false,
+                }),
+            )
+            .unwrap();
+        let item = editor
+            .append_child(
+                list,
+                EventKind::Start(Tag::Item {
+                    checked: None,
+                    spread: true,
+                }),
+            )
+            .unwrap();
+        let paragraph = editor
+            .append_child(item, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        editor
+            .append_child(paragraph, EventKind::Text(Value::Literal("a")))
+            .unwrap();
+        code("x")(&mut editor, item);
+        code("y")(&mut editor, item);
+        // The commit normalizes the tree before it is written.
+        editor.commit()
+    });
     let markdown = to_markdown_with_options(&document, &options).unwrap();
     assert_eq!(markdown, "- a\n\n  ```\n  x\n  ```\n\n  ```\n  y\n  ```\n");
     let reparsed =
@@ -1289,15 +1292,16 @@ fn task_items_round_trip_whatever_follows_the_checkbox() {
         vec![EventKind::HardBreak, space()],
     ] {
         let document = Document::parse("- [ ] a\n", &ParseOptions::gfm()).unwrap();
-        let mut editor = document.edit(Options::default());
-        let paragraph = first_paragraph(&editor).id();
-        let text = editor.node(paragraph).unwrap().first_child().unwrap().id();
-        editor.detach(text).unwrap();
-        for child in &children {
-            editor.append_child(paragraph, child.clone()).unwrap();
-        }
-        // The round trip normalizes first, as the commit does.
-        let document = editor.commit();
+        let document = document.edit(Options::default(), |mut editor| {
+            let paragraph = first_paragraph(&editor).id();
+            let text = editor.node(paragraph).unwrap().first_child().unwrap().id();
+            editor.detach(text).unwrap();
+            for child in &children {
+                editor.append_child(paragraph, child.clone()).unwrap();
+            }
+            // The round trip normalizes first, as the commit does.
+            editor.commit()
+        });
         for options in &writer_options {
             assert!(
                 pass(round_trip(document.clone(), options, true)),
@@ -1318,19 +1322,20 @@ fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_spread() {
     // blank line.
     let document =
         Document::parse("* - c\n    <div>\n  b\n  > d\n", &ParseOptions::default()).unwrap();
-    let mut editor = document.edit(Options::default());
-    let b = editor
-        .descendants(editor.root_id())
-        .find(|&id| {
-            matches!(
-                editor.node(id).unwrap().kind(),
-                EventKind::Start(Tag::Paragraph { .. })
-            ) && editor.view().resolve().node(id).unwrap().text_content() == "b"
-        })
-        .unwrap();
-    editor.detach(b).unwrap();
-    // The commit normalizes the tree before it is written.
-    let document = editor.commit();
+    let document = document.edit(Options::default(), |mut editor| {
+        let b = editor
+            .descendants(editor.root_id())
+            .find(|&id| {
+                matches!(
+                    editor.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::Paragraph { .. })
+                ) && editor.view().resolve().node(id).unwrap().text_content() == "b"
+            })
+            .unwrap();
+        editor.detach(b).unwrap();
+        // The commit normalizes the tree before it is written.
+        editor.commit()
+    });
     assert_eq!(
         support::fixture::to_markdown(&document).unwrap(),
         "- - c\n    <div>\n  > d\n"
@@ -1340,31 +1345,32 @@ fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_spread() {
         Outcome::Pass
     ));
     let document = Document::parse("a\n\n\n- [n]\n- x\n", &ParseOptions::default()).unwrap();
-    let mut editor = document.edit(Options::default());
-    let item = editor
-        .descendants(editor.root_id())
-        .find(|&id| {
-            matches!(
-                editor.node(id).unwrap().kind(),
-                EventKind::Start(Tag::Item { .. })
+    let document = document.edit(Options::default(), |mut editor| {
+        let item = editor
+            .descendants(editor.root_id())
+            .find(|&id| {
+                matches!(
+                    editor.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::Item { .. })
+                )
+            })
+            .unwrap();
+        let paragraph = editor.children(item).next().unwrap();
+        let definition = editor
+            .append_child(
+                item,
+                EventKind::Definition {
+                    label: Value::Literal("b"),
+                    destination: Value::Literal("/m"),
+                    title: Some(Value::Literal("t")),
+                },
             )
-        })
-        .unwrap();
-    let paragraph = editor.children(item).next().unwrap();
-    let definition = editor
-        .append_child(
-            item,
-            EventKind::Definition {
-                label: Value::Literal("b"),
-                destination: Value::Literal("/m"),
-                title: Some(Value::Literal("t")),
-            },
-        )
-        .unwrap();
-    editor.detach(definition).unwrap();
-    editor.attach(item, definition, Some(paragraph)).unwrap();
-    // The commit normalizes the tree before it is written.
-    let document = editor.commit();
+            .unwrap();
+        editor.detach(definition).unwrap();
+        editor.attach(item, definition, Some(paragraph)).unwrap();
+        // The commit normalizes the tree before it is written.
+        editor.commit()
+    });
     assert_eq!(
         support::fixture::to_markdown(&document).unwrap(),
         "a\n\n- [b]: /m \"t\"\n  [n]\n- x\n"
@@ -1425,17 +1431,18 @@ fn writes_a_reference_that_would_read_as_a_checkbox_collapsed() {
         ),
     ] {
         let document = Document::parse(source.to_string(), &options).unwrap();
-        let mut editor = document.edit(Options::default());
-        let text = editor
-            .descendants(editor.root_id())
-            .find(|&id| {
-                matches!(editor.node(id).unwrap().kind(),
-                    EventKind::Text(value) if value.resolve(editor.source()).unwrap() == "b ")
-            })
-            .unwrap();
-        editor.detach(text).unwrap();
-        // The commit normalizes the tree before it is written.
-        let document = editor.commit();
+        let document = document.edit(Options::default(), |mut editor| {
+            let text = editor
+                .descendants(editor.root_id())
+                .find(|&id| {
+                    matches!(editor.node(id).unwrap().kind(),
+                        EventKind::Text(value) if value.resolve(editor.source()).unwrap() == "b ")
+                })
+                .unwrap();
+            editor.detach(text).unwrap();
+            // The commit normalizes the tree before it is written.
+            editor.commit()
+        });
         assert_eq!(
             to_markdown_with_options(&document, &Options::default()).unwrap(),
             written,
@@ -1472,37 +1479,38 @@ fn an_item_whose_block_ends_in_a_blank_line_an_html_block_took_in_reads_back_spr
         ),
     ] {
         let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-        let mut editor = document.edit(Options::default());
-        let list = editor.children(editor.root_id()).next().unwrap();
-        let item = editor
-            .children(list)
-            .filter(|&id| {
+        let document = document.edit(Options::default(), |mut editor| {
+            let list = editor.children(editor.root_id()).next().unwrap();
+            let item = editor
+                .children(list)
+                .filter(|&id| {
+                    matches!(
+                        editor.node(id).unwrap().kind(),
+                        EventKind::Start(Tag::Item { .. })
+                    )
+                })
+                .nth(1)
+                .unwrap();
+            assert!(
                 matches!(
-                    editor.node(id).unwrap().kind(),
-                    EventKind::Start(Tag::Item { .. })
+                    editor.node(item).unwrap().kind(),
+                    EventKind::Start(Tag::Item { spread: true, .. })
+                ),
+                "{:?}",
+                source
+            );
+            editor
+                .set_kind(
+                    item,
+                    EventKind::Start(Tag::Item {
+                        checked: None,
+                        spread: false,
+                    }),
                 )
-            })
-            .nth(1)
-            .unwrap();
-        assert!(
-            matches!(
-                editor.node(item).unwrap().kind(),
-                EventKind::Start(Tag::Item { spread: true, .. })
-            ),
-            "{:?}",
-            source
-        );
-        editor
-            .set_kind(
-                item,
-                EventKind::Start(Tag::Item {
-                    checked: None,
-                    spread: false,
-                }),
-            )
-            .unwrap();
-        // The commit normalizes, which records the item spread again.
-        let document = editor.commit();
+                .unwrap();
+            // The commit normalizes, which records the item spread again.
+            editor.commit()
+        });
         assert_eq!(
             support::fixture::to_markdown(&document).unwrap(),
             expected,
@@ -1577,31 +1585,32 @@ fn an_item_whose_list_takes_its_html_starts_with_a_blank_line() {
                 let before = Document::parse(before.to_owned(), &gfm).unwrap();
                 let list = Document::parse(list.to_owned(), &gfm).unwrap();
                 let document = Document::parse(target.to_owned(), &gfm).unwrap();
-                let mut editor = document.edit(Options::default());
-                let paragraph = editor
-                    .descendants(editor.root_id())
-                    .find(|&id| {
-                        matches!(
-                            editor.node(id).unwrap().kind(),
-                            EventKind::Start(Tag::Paragraph)
+                let document = document.edit(Options::default(), |mut editor| {
+                    let paragraph = editor
+                        .descendants(editor.root_id())
+                        .find(|&id| {
+                            matches!(
+                                editor.node(id).unwrap().kind(),
+                                EventKind::Start(Tag::Paragraph)
+                            )
+                        })
+                        .unwrap();
+                    let item = editor.node(paragraph).unwrap().parent().unwrap().id();
+                    editor.extract_children(item).unwrap();
+                    let inserted = editor
+                        .insert_from(item, None, [first(&before)], &InsertOptions::default())
+                        .unwrap();
+                    editor
+                        .insert_from(
+                            item,
+                            inserted.nodes.last().copied(),
+                            [first(&list)],
+                            &InsertOptions::default(),
                         )
-                    })
-                    .unwrap();
-                let item = editor.node(paragraph).unwrap().parent().unwrap().id();
-                editor.extract_children(item).unwrap();
-                let inserted = editor
-                    .insert_from(item, None, [first(&before)], &InsertOptions::default())
-                    .unwrap();
-                editor
-                    .insert_from(
-                        item,
-                        inserted.nodes.last().copied(),
-                        [first(&list)],
-                        &InsertOptions::default(),
-                    )
-                    .unwrap();
-                // The commit normalizes, which records the item spread.
-                let document = editor.commit();
+                        .unwrap();
+                    // The commit normalizes, which records the item spread.
+                    editor.commit()
+                });
                 // The item, found in the committed document as it was in the session.
                 let item = first_paragraph(&document).parent().unwrap();
                 assert!(
@@ -1645,54 +1654,55 @@ fn whether_a_chain_of_items_starts_with_a_blank_line_is_linear() {
         |size| {
             let document =
                 Document::parse("- q\n\n- r\n".to_owned(), &ParseOptions::gfm()).unwrap();
-            let mut editor = document.edit(Options::default());
-            let paragraph = editor
-                .descendants(editor.root_id())
-                .find(|&id| {
-                    matches!(
-                        editor.node(id).unwrap().kind(),
-                        EventKind::Start(Tag::Paragraph)
-                    )
+            document.edit(Options::default(), |mut editor| {
+                let paragraph = editor
+                    .descendants(editor.root_id())
+                    .find(|&id| {
+                        matches!(
+                            editor.node(id).unwrap().kind(),
+                            EventKind::Start(Tag::Paragraph)
+                        )
+                    })
+                    .unwrap();
+                let mut parent = editor.node(paragraph).unwrap().parent().unwrap().id();
+                let mut items = Vec::new();
+                for _ in 0..size {
+                    let list = editor
+                        .append_child(
+                            parent,
+                            EventKind::Start(Tag::List {
+                                start: None,
+                                tight: true,
+                            }),
+                        )
+                        .unwrap();
+                    parent = editor
+                        .append_child(
+                            list,
+                            EventKind::Start(Tag::Item {
+                                checked: None,
+                                spread: false,
+                            }),
+                        )
+                        .unwrap();
+                    items.push(parent);
+                }
+                for &item in items.iter().rev().skip(1) {
+                    editor
+                        .append_child(
+                            item,
+                            EventKind::Html {
+                                value: Value::Literal("  <b>"),
+                                block: true,
+                            },
+                        )
+                        .unwrap();
+                }
+                // The commit normalizes, which is the normalizing timed, as it frees nothing here.
+                timed(|| {
+                    let document = editor.commit();
+                    let _ = base_markdown::to_markdown(&document);
                 })
-                .unwrap();
-            let mut parent = editor.node(paragraph).unwrap().parent().unwrap().id();
-            let mut items = Vec::new();
-            for _ in 0..size {
-                let list = editor
-                    .append_child(
-                        parent,
-                        EventKind::Start(Tag::List {
-                            start: None,
-                            tight: true,
-                        }),
-                    )
-                    .unwrap();
-                parent = editor
-                    .append_child(
-                        list,
-                        EventKind::Start(Tag::Item {
-                            checked: None,
-                            spread: false,
-                        }),
-                    )
-                    .unwrap();
-                items.push(parent);
-            }
-            for &item in items.iter().rev().skip(1) {
-                editor
-                    .append_child(
-                        item,
-                        EventKind::Html {
-                            value: Value::Literal("  <b>"),
-                            block: true,
-                        },
-                    )
-                    .unwrap();
-            }
-            // The commit normalizes, which is the normalizing timed, as it frees nothing here.
-            timed(|| {
-                let document = editor.commit();
-                let _ = base_markdown::to_markdown(&document);
             })
         },
     );

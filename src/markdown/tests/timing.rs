@@ -33,24 +33,25 @@ fn escaping_a_backslash_before_an_escape_is_linear() {
         "backslashes before an unwrapped soft break",
         1 << 9,
         |count| {
-            let mut editor = edit(parse(""));
-            let root = editor.view().root().id();
-            editor
-                .append_child(
-                    root,
-                    EventKind::Text(base_markdown::stream::Text::Value(
-                        "\\".repeat(count).into(),
-                    )),
-                )
-                .unwrap();
-            editor
-                .append_child(
-                    root,
-                    EventKind::SoftBreak(base_markdown::stream::Text::Literal("\n")),
-                )
-                .unwrap();
-            // As built: the commit would remove the soft break that ends the inline document.
-            let document = as_built(editor.view());
+            let document = edit(parse(""), |mut editor| {
+                let root = editor.view().root().id();
+                editor
+                    .append_child(
+                        root,
+                        EventKind::Text(base_markdown::stream::Text::Value(
+                            "\\".repeat(count).into(),
+                        )),
+                    )
+                    .unwrap();
+                editor
+                    .append_child(
+                        root,
+                        EventKind::SoftBreak(base_markdown::stream::Text::Literal("\n")),
+                    )
+                    .unwrap();
+                // As built: the commit would remove the soft break that ends the inline document.
+                as_built(editor.view())
+            });
             timed(|| {
                 black_box(to_markdown_with_options(&document, &unwrap).unwrap());
             })
@@ -149,15 +150,16 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
     for (label, container) in shapes {
         assert_linear(label, 1 << 9, |count| {
             let document = Document::parse(String::new(), &ParseOptions::gfm()).unwrap();
-            let mut editor = edit(document);
-            let parent = container(&mut editor);
-            editor.append_child(parent, text("*a")).unwrap();
-            for _ in 0..count {
-                editor.append_child(parent, empty()).unwrap();
-            }
-            editor.append_child(parent, text("b*")).unwrap();
-            // As built: the commit would remove the empty text.
-            let document = as_built(editor.view());
+            let document = edit(document, |mut editor| {
+                let parent = container(&mut editor);
+                editor.append_child(parent, text("*a")).unwrap();
+                for _ in 0..count {
+                    editor.append_child(parent, empty()).unwrap();
+                }
+                editor.append_child(parent, text("b*")).unwrap();
+                // As built: the commit would remove the empty text.
+                as_built(editor.view())
+            });
             timed(|| {
                 black_box(to_markdown(&document).ok());
             })
@@ -165,54 +167,55 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
     }
     assert_linear("separators after a list", 1 << 9, |count| {
         let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
-        let mut editor = edit(document);
-        let root = editor.root_id();
-        let list = editor
-            .append_child(
-                root,
-                EventKind::Start(Tag::List {
-                    start: None,
-                    tight: true,
-                }),
-            )
-            .unwrap();
-        for _ in 0..count {
-            let item = editor
+        let document = edit(document, |mut editor| {
+            let root = editor.root_id();
+            let list = editor
                 .append_child(
-                    list,
-                    EventKind::Start(Tag::Item {
-                        checked: None,
-                        spread: false,
+                    root,
+                    EventKind::Start(Tag::List {
+                        start: None,
+                        tight: true,
                     }),
                 )
                 .unwrap();
-            let paragraph = editor
-                .append_child(item, EventKind::Start(Tag::Paragraph))
-                .unwrap();
-            editor.append_child(paragraph, text("a")).unwrap();
-        }
-        for _ in 0..count {
+            for _ in 0..count {
+                let item = editor
+                    .append_child(
+                        list,
+                        EventKind::Start(Tag::Item {
+                            checked: None,
+                            spread: false,
+                        }),
+                    )
+                    .unwrap();
+                let paragraph = editor
+                    .append_child(item, EventKind::Start(Tag::Paragraph))
+                    .unwrap();
+                editor.append_child(paragraph, text("a")).unwrap();
+            }
+            for _ in 0..count {
+                editor
+                    .append_child(
+                        root,
+                        EventKind::Separator {
+                            value: Text::Literal("\n"),
+                            conditional: false,
+                        },
+                    )
+                    .unwrap();
+            }
             editor
                 .append_child(
                     root,
-                    EventKind::Separator {
-                        value: Text::Literal("\n"),
-                        conditional: false,
+                    EventKind::Html {
+                        value: Text::Literal("<div>"),
+                        block: true,
                     },
                 )
                 .unwrap();
-        }
-        editor
-            .append_child(
-                root,
-                EventKind::Html {
-                    value: Text::Literal("<div>"),
-                    block: true,
-                },
-            )
-            .unwrap();
-        // As built: the commit would keep one separator of the run.
-        let document = as_built(editor.view());
+            // As built: the commit would keep one separator of the run.
+            as_built(editor.view())
+        });
         timed(|| {
             black_box(to_markdown(&document).ok());
         })
@@ -296,12 +299,13 @@ fn writing_blocks_that_write_nothing_is_linear() {
         ];
         for (label, build) in shapes {
             assert_linear(label, 1 << 10, |count| {
-                let mut editor = edit(parse(""));
-                let root = editor.view().root().id();
-                let item = list(&mut editor, root);
-                build(&mut editor, item, count, attention);
-                // As built: the commit would remove what writes nothing.
-                let document = as_built(editor.view());
+                let document = edit(parse(""), |mut editor| {
+                    let root = editor.view().root().id();
+                    let item = list(&mut editor, root);
+                    build(&mut editor, item, count, attention);
+                    // As built: the commit would remove what writes nothing.
+                    as_built(editor.view())
+                });
                 timed(|| {
                     black_box(to_markdown(&document).unwrap());
                 })
@@ -313,24 +317,25 @@ fn writing_blocks_that_write_nothing_is_linear() {
         1 << 10,
         |count| {
             let document = parse("- [ ] a\n");
-            let mut editor = edit(document);
-            let item = children(&editor, editor.root_id(), |_| true)[0];
-            let item = children(&editor, item, |_| true)[0];
-            let task = children(&editor, item, paragraph)[0];
-            editor.detach(task).unwrap();
-            for _ in 0..count {
-                let separator = EventKind::Separator {
-                    value: Text::Literal("\n"),
-                    conditional: false,
-                };
-                editor.append_child(item, separator).unwrap();
-            }
-            editor.attach(item, task, None).unwrap();
-            for _ in 0..count {
-                silent(&mut editor, item, 1, false);
-            }
-            // As built: the commit would remove the separators and the empty paragraphs.
-            let document = as_built(editor.view());
+            let document = edit(document, |mut editor| {
+                let item = children(&editor, editor.root_id(), |_| true)[0];
+                let item = children(&editor, item, |_| true)[0];
+                let task = children(&editor, item, paragraph)[0];
+                editor.detach(task).unwrap();
+                for _ in 0..count {
+                    let separator = EventKind::Separator {
+                        value: Text::Literal("\n"),
+                        conditional: false,
+                    };
+                    editor.append_child(item, separator).unwrap();
+                }
+                editor.attach(item, task, None).unwrap();
+                for _ in 0..count {
+                    silent(&mut editor, item, 1, false);
+                }
+                // As built: the commit would remove the separators and the empty paragraphs.
+                as_built(editor.view())
+            });
             timed(|| {
                 black_box(to_markdown(&document).unwrap());
             })
@@ -339,13 +344,14 @@ fn writing_blocks_that_write_nothing_is_linear() {
     assert_linear("many detached lists", 1 << 10, |count| {
         let document = parse(&"- ***a***\n  - ***b***\n\n***\n\n".repeat(count));
         // Detached and normalized in one session, which keeps them until its commit.
-        let mut editor = edit(document);
-        let lists = children(&editor, editor.root_id(), |kind| {
-            matches!(kind, EventKind::Start(Tag::List { .. }))
-        });
-        for list in lists {
-            editor.detach(list).unwrap();
-        }
-        timed(|| editor.normalize())
+        edit(document, |mut editor| {
+            let lists = children(&editor, editor.root_id(), |kind| {
+                matches!(kind, EventKind::Start(Tag::List { .. }))
+            });
+            for list in lists {
+                editor.detach(list).unwrap();
+            }
+            timed(|| editor.normalize())
+        })
     });
 }

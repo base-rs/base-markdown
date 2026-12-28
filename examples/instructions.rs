@@ -17,8 +17,9 @@
 //!
 //! The gate counts each stage with `--toggle-collect=*::stage_NAME`, which toggles callgrind's
 //! counting at each entry to a function the pattern names and at its exit, nested ones too. So a
-//! stage's function must be neither generic nor recursive, and hold no closure named after it, so
-//! that the pattern names it once and nothing inside it.
+//! stage's function must be neither generic nor recursive, and hold nothing whose path ends in
+//! its name, such as a nested `fn` of that name (a closure's path ends in `{{closure}}`), so that
+//! the pattern names it once and nothing inside it.
 
 use base_markdown::{Document, EventParser, MarkdownOptions, Options};
 use std::hint::black_box;
@@ -44,9 +45,10 @@ fn stage_html(source: &str, options: &Options) -> String {
 /// (`design/spelling.md`, *Scope*).
 #[inline(never)]
 fn stage_normalize(document: Document<&str>) -> Document<&str> {
-    let mut editor = document.edit(MarkdownOptions::default());
-    editor.normalize();
-    editor.commit()
+    document.edit(MarkdownOptions::default(), |mut editor| {
+        editor.normalize();
+        editor.commit()
+    })
 }
 
 /// The canonical write, of a normalized document (`design/layers.md`).

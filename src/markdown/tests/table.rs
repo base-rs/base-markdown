@@ -40,51 +40,52 @@ fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
         for link in [false, true] {
             let document =
                 Document::parse("| h |\n| - |\n| x |\n".to_owned(), &ParseOptions::gfm()).unwrap();
-            let mut document = edit(document);
-            let cell = cell_of(&document);
-            let old = document.children(cell).next().unwrap();
-            document.detach(old).unwrap();
-            let parent = if link {
+            edit(document, |mut document| {
+                let cell = cell_of(&document);
+                let old = document.children(cell).next().unwrap();
+                document.detach(old).unwrap();
+                let parent = if link {
+                    document
+                        .append_child(
+                            cell,
+                            EventKind::Start(Tag::Link(Target::Resource {
+                                destination: Value::Literal("m"),
+                                title: None,
+                            })),
+                        )
+                        .unwrap()
+                } else {
+                    cell
+                };
                 document
-                    .append_child(
-                        cell,
-                        EventKind::Start(Tag::Link(Target::Resource {
-                            destination: Value::Literal("m"),
-                            title: None,
-                        })),
-                    )
-                    .unwrap()
-            } else {
-                cell
-            };
-            document
-                .append_child(parent, EventKind::Text(Value::from(value.to_owned())))
-                .unwrap();
-            let expected = if link {
-                format!("| h |\n| --- |\n| [{written}](m) |\n")
-            } else {
-                format!("| h |\n| --- |\n| {written} |\n")
-            };
-            // Written as the edits leave it, and normalized once in the session before the round
-            // trip.
-            assert_eq!(
-                to_markdown(&as_built(document.view())).unwrap(),
-                expected,
-                "{:?}",
-                value
-            );
-            assert!(
-                matches!(
-                    round_trip(
-                        normalize_and_commit(document),
-                        &MarkdownOptions::default(),
-                        true
+                    .append_child(parent, EventKind::Text(Value::from(value.to_owned())))
+                    .unwrap();
+                let expected = if link {
+                    format!("| h |\n| --- |\n| [{written}](m) |\n")
+                } else {
+                    format!("| h |\n| --- |\n| {written} |\n")
+                };
+                // Written as the edits leave it, and normalized once in the session before the round
+                // trip.
+                assert_eq!(
+                    to_markdown(&as_built(document.view())).unwrap(),
+                    expected,
+                    "{:?}",
+                    value
+                );
+                assert!(
+                    matches!(
+                        round_trip(
+                            normalize_and_commit(document),
+                            &MarkdownOptions::default(),
+                            true
+                        ),
+                        Outcome::Pass
                     ),
-                    Outcome::Pass
-                ),
-                "{:?}",
-                value
-            );
+                    "{:?}",
+                    value
+                );
+            });
         }
     }
     // Such text parsed from escapes and character references is written so too.
@@ -118,46 +119,47 @@ fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
         ),
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-        let mut document = edit(document);
-        let parent = document
-            .descendants(document.root_id())
-            .filter(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind(),
-                    EventKind::Start(Tag::TableCell | Tag::Paragraph)
+        edit(document, |mut document| {
+            let parent = document
+                .descendants(document.root_id())
+                .filter(|&id| {
+                    matches!(
+                        document.node(id).unwrap().kind(),
+                        EventKind::Start(Tag::TableCell | Tag::Paragraph)
+                    )
+                })
+                .last()
+                .unwrap();
+            document
+                .append_child(
+                    parent,
+                    EventKind::Code {
+                        value: Value::Literal(">"),
+                        language: None,
+                    },
                 )
-            })
-            .last()
-            .unwrap();
-        document
-            .append_child(
-                parent,
-                EventKind::Code {
-                    value: Value::Literal(">"),
-                    language: None,
-                },
-            )
-            .unwrap();
-        // Written as the edit leaves it, and normalized once in the session before the round
-        // trip.
-        let markdown = to_markdown(&as_built(document.view())).unwrap();
-        assert!(
-            markdown.lines().any(|line| line == written),
-            "{:?}",
-            markdown
-        );
-        assert!(
-            matches!(
-                round_trip(
-                    normalize_and_commit(document),
-                    &MarkdownOptions::default(),
-                    true
+                .unwrap();
+            // Written as the edit leaves it, and normalized once in the session before the round
+            // trip.
+            let markdown = to_markdown(&as_built(document.view())).unwrap();
+            assert!(
+                markdown.lines().any(|line| line == written),
+                "{:?}",
+                markdown
+            );
+            assert!(
+                matches!(
+                    round_trip(
+                        normalize_and_commit(document),
+                        &MarkdownOptions::default(),
+                        true
+                    ),
+                    Outcome::Pass
                 ),
-                Outcome::Pass
-            ),
-            "{:?}",
-            markdown
-        );
+                "{:?}",
+                markdown
+            );
+        });
     }
     // A parsed document whose source is that spelling is written so too.
     let document = Document::parse(

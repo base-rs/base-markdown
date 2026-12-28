@@ -12,7 +12,10 @@ use helpers::{
 };
 
 use support::fixture::ReplaceChildren;
-use support::session::{commit_unchanged, edit, normalize_and_commit, Read, Tree};
+use support::session::{
+    commit_unchanged, edit, normalize_and_commit, normalize_and_compare, normalize_unchanged, Read,
+    Tree,
+};
 use support::unchanged_by_normalize;
 // The sweep sizes, compiled only into the tests that size sweeps, which `cargo bake test:fuzz` finds
 // by it and runs at their full size.
@@ -105,24 +108,6 @@ fn by_definitions() -> ParseOptions {
     }
 }
 
-/// Whether normalizing the tree of a session changes nothing, as `unchanged_by_normalize` tells of
-/// a document: `replay` is the same session again, made by the same edits, so with the same IDs,
-/// which is normalized and compared with `view` as that compares a clone.
-fn unchanged_by_normalize_in<S: AsRef<str>>(view: View<'_, S>, mut replay: Editor<S>) -> bool {
-    replay.normalize();
-    let normalized = replay.view();
-    // Each slot is compared whole, its links, span and kind, as its `Debug` form shows them.
-    normalized.slots().len() == view.slots().len()
-        && normalized
-            .slots()
-            .zip(view.slots())
-            .all(|(after, before)| format!("{after:?}") == format!("{before:?}"))
-        && view
-            .root()
-            .descendants()
-            .all(|node| normalized.syntax(node.id()) == node.syntax())
-}
-
 /// Everything about a document, its IDs and values, for comparing before and after.
 fn snapshot<S: AsRef<str> + core::fmt::Debug>(document: &Document<S>) -> String {
     format!("{:?}", document)
@@ -156,23 +141,24 @@ fn without_attention(html: &str) -> String {
 fn clause_1_1_detached_trees_render_write_and_attach_again() {
     let document = parse("a\n\n*b*\n\nc\n");
     let before = to_markdown(&document).unwrap();
-    let mut editor = edit(document);
-    let second = all(&editor, is_paragraph)[1];
-    editor.detach(second).unwrap();
-    assert!(editor.view().node(second).unwrap().parent().is_none());
-    let mut fragment = String::new();
-    editor
-        .resolution()
-        .node(second)
-        .unwrap()
-        .render_node(&CompileOptions::default(), &mut fragment)
-        .unwrap();
-    assert_eq!(fragment, "<p><em>b</em></p>");
-    let third = all(&editor.view(), is_paragraph)[1];
-    let root = editor.view().root();
-    editor.attach(root.id(), second, Some(third)).unwrap();
-    assert_eq!(all(&editor.view(), is_paragraph)[1], second, "the ID stays");
-    let document = editor.commit();
+    let document = edit(document, |mut editor| {
+        let second = all(&editor, is_paragraph)[1];
+        editor.detach(second).unwrap();
+        assert!(editor.view().node(second).unwrap().parent().is_none());
+        let mut fragment = String::new();
+        editor
+            .resolution()
+            .node(second)
+            .unwrap()
+            .render_node(&CompileOptions::default(), &mut fragment)
+            .unwrap();
+        assert_eq!(fragment, "<p><em>b</em></p>");
+        let third = all(&editor.view(), is_paragraph)[1];
+        let root = editor.view().root();
+        editor.attach(root.id(), second, Some(third)).unwrap();
+        assert_eq!(all(&editor.view(), is_paragraph)[1], second, "the ID stays");
+        editor.commit()
+    });
     assert_eq!(to_markdown(&document).unwrap(), before);
     // A session's view writes no Markdown, and its commit frees what it left detached, so the
     // tree is written once attached again, where it is the second paragraph.
@@ -197,22 +183,23 @@ fn clause_1_1_detached_trees_bind_their_own_definitions() {
             .0,
         "/inner"
     );
-    let mut editor = edit(document);
-    let quote = first(&editor, editor.root_id());
-    let link = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
+    edit(document, |mut editor| {
+        let quote = first(&editor, editor.root_id());
+        let link = find(&editor, |kind| {
+            matches!(kind, EventKind::Start(Tag::Link(_)))
+        });
+        editor.detach(quote).unwrap();
+        assert_eq!(
+            editor
+                .resolution()
+                .node(link)
+                .unwrap()
+                .destination()
+                .unwrap()
+                .0,
+            "/inner"
+        );
     });
-    editor.detach(quote).unwrap();
-    assert_eq!(
-        editor
-            .resolution()
-            .node(link)
-            .unwrap()
-            .destination()
-            .unwrap()
-            .0,
-        "/inner"
-    );
     let outer = parse("[a]\n\n[a]: /outer\n");
     let link = outer.find(|kind| matches!(kind, EventKind::Start(Tag::Link(_))));
     assert_eq!(
@@ -224,58 +211,61 @@ fn clause_1_1_detached_trees_bind_their_own_definitions() {
 #[test]
 fn clause_1_2_content_model_rejects_invalid_trees() {
     let document = parse("a\n\n| x |\n| - |\n| y |\n\n[l](u)\n");
-    let mut rejecting = edit(document.clone());
-    let root = rejecting.root_id();
-    let paragraph_id = first(&rejecting, root);
-    // A block in phrasing, phrasing in a root of blocks.
-    assert_rejected(&mut rejecting, StreamError::InvalidNesting, |document| {
-        document.append_child(paragraph_id, EventKind::Start(Tag::BlockQuote))
-    });
-    assert_rejected(&mut rejecting, StreamError::InvalidNesting, |document| {
-        document.append_child(root, text("x"))
-    });
-    // An item outside a list.
-    assert_rejected(&mut rejecting, StreamError::InvalidNesting, |document| {
-        document.append_child(
-            root,
-            EventKind::Start(Tag::Item {
-                checked: None,
-                spread: false,
-            }),
-        )
-    });
-    // The rules that look at ancestors are spellability: a break in a table cell and a footnote
-    // call in a link are added, which the writer refuses and the renderer writes (1.2, 5.4).
-    let mut edited = edit(document.clone());
-    let cell = find(&edited, |kind| {
-        matches!(kind, EventKind::Start(Tag::TableCell))
-    });
-    edited.append_child(cell, EventKind::HardBreak).unwrap();
-    edited.append_child(cell, text("z")).unwrap();
-    round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
-    let mut edited = edit(document);
-    let link = find(&edited, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
-    });
-    edited
-        .append_child(
-            link,
-            EventKind::FootnoteReference {
-                identifier: Text::Literal("N"),
-                label: None,
-            },
-        )
-        .unwrap();
-    assert!(
-        round_trip::assert_refused_and_rendered(&commit_unchanged(edited))
-            .contains("<a href=\"u\">l[^N]</a>")
-    );
-    // Values: a heading level and a label the parser cannot read.
-    assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
-        document.append_child(root, EventKind::Start(Tag::Heading(7)))
-    });
-    assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
-        document.append_child(root, definition("", "/u"))
+    edit(document.clone(), |mut rejecting| {
+        let root = rejecting.root_id();
+        let paragraph_id = first(&rejecting, root);
+        // A block in phrasing, phrasing in a root of blocks.
+        assert_rejected(&mut rejecting, StreamError::InvalidNesting, |document| {
+            document.append_child(paragraph_id, EventKind::Start(Tag::BlockQuote))
+        });
+        assert_rejected(&mut rejecting, StreamError::InvalidNesting, |document| {
+            document.append_child(root, text("x"))
+        });
+        // An item outside a list.
+        assert_rejected(&mut rejecting, StreamError::InvalidNesting, |document| {
+            document.append_child(
+                root,
+                EventKind::Start(Tag::Item {
+                    checked: None,
+                    spread: false,
+                }),
+            )
+        });
+        // The rules that look at ancestors are spellability: a break in a table cell and a footnote
+        // call in a link are added, which the writer refuses and the renderer writes (1.2, 5.4).
+        edit(document.clone(), |mut edited| {
+            let cell = find(&edited, |kind| {
+                matches!(kind, EventKind::Start(Tag::TableCell))
+            });
+            edited.append_child(cell, EventKind::HardBreak).unwrap();
+            edited.append_child(cell, text("z")).unwrap();
+            round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
+        });
+        edit(document, |mut edited| {
+            let link = find(&edited, |kind| {
+                matches!(kind, EventKind::Start(Tag::Link(_)))
+            });
+            edited
+                .append_child(
+                    link,
+                    EventKind::FootnoteReference {
+                        identifier: Text::Literal("N"),
+                        label: None,
+                    },
+                )
+                .unwrap();
+            assert!(
+                round_trip::assert_refused_and_rendered(&commit_unchanged(edited))
+                    .contains("<a href=\"u\">l[^N]</a>")
+            );
+        });
+        // Values: a heading level and a label the parser cannot read.
+        assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
+            document.append_child(root, EventKind::Start(Tag::Heading(7)))
+        });
+        assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
+            document.append_child(root, definition("", "/u"))
+        });
     });
 }
 
@@ -362,109 +352,117 @@ fn clause_1_2_inline_html_is_one_construct() {
             matches!(kind, EventKind::Html { block: false, .. })
         })
     };
-    let mut rejecting = edit(document.clone());
-    let root = rejecting.root_id();
-    let paragraph_id = first(&rejecting, root);
-    let tag = tag_in(&rejecting);
-    for value in valid {
-        let mut edited = edit(document.clone());
-        let tag = tag_in(&edited);
-        let paragraph_id = first(&edited, edited.root_id());
-        edited.set_kind(tag, inline_html(value)).unwrap();
-        edited
-            .append_child(paragraph_id, inline_html(value))
-            .unwrap();
-        let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
-        builder
-            .consume(
-                &mut paragraph_of(inline_html(value)).into_iter().map(Ok),
-                usize::MAX,
-            )
-            .unwrap();
-        builder
-            .finish("", base_markdown::MarkdownOptions::default())
-            .map(base_markdown::Editor::commit)
-            .unwrap();
-        let mut output = String::new();
-        render_events(
-            "",
-            paragraph_of(inline_html(value)).into_iter().map(Ok),
-            &CompileOptions::default(),
-            &mut output,
-        )
-        .unwrap();
-    }
-    for value in invalid {
-        assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
-            document.set_kind(tag, inline_html(value))
-        });
-        assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
-            document.append_child(paragraph_id, inline_html(value))
-        });
-        let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
-        assert!(matches!(
+    edit(document.clone(), |mut rejecting| {
+        let root = rejecting.root_id();
+        let paragraph_id = first(&rejecting, root);
+        let tag = tag_in(&rejecting);
+        for value in valid {
+            edit(document.clone(), |mut edited| {
+                let tag = tag_in(&edited);
+                let paragraph_id = first(&edited, edited.root_id());
+                edited.set_kind(tag, inline_html(value)).unwrap();
+                edited
+                    .append_child(paragraph_id, inline_html(value))
+                    .unwrap();
+            });
+            let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
             builder
                 .consume(
                     &mut paragraph_of(inline_html(value)).into_iter().map(Ok),
-                    usize::MAX
+                    usize::MAX,
                 )
-                .and_then(|_| builder
-                    .finish("", base_markdown::MarkdownOptions::default())
-                    .map(base_markdown::Editor::commit)
-                    .map(|_| ())),
-            Err(StreamError::InvalidValue)
-        ));
-        let mut output = String::new();
-        assert!(matches!(
+                .unwrap();
+            builder
+                .finish(
+                    "",
+                    base_markdown::MarkdownOptions::default(),
+                    base_markdown::Editor::commit,
+                )
+                .unwrap();
+            let mut output = String::new();
             render_events(
                 "",
                 paragraph_of(inline_html(value)).into_iter().map(Ok),
                 &CompileOptions::default(),
                 &mut output,
+            )
+            .unwrap();
+        }
+        for value in invalid {
+            assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
+                document.set_kind(tag, inline_html(value))
+            });
+            assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
+                document.append_child(paragraph_id, inline_html(value))
+            });
+            let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
+            assert!(matches!(
+                builder
+                    .consume(
+                        &mut paragraph_of(inline_html(value)).into_iter().map(Ok),
+                        usize::MAX
+                    )
+                    .and_then(|_| builder
+                        .finish(
+                            "",
+                            base_markdown::MarkdownOptions::default(),
+                            base_markdown::Editor::commit
+                        )
+                        .map(|_| ())),
+                Err(StreamError::InvalidValue)
+            ));
+            let mut output = String::new();
+            assert!(matches!(
+                render_events(
+                    "",
+                    paragraph_of(inline_html(value)).into_iter().map(Ok),
+                    &CompileOptions::default(),
+                    &mut output,
+                ),
+                Err(StreamError::InvalidValue)
+            ));
+        }
+        // A source-backed value is checked against the source: here `r] ` is not HTML.
+        let mut builder = base_markdown::DocumentBuilder::new();
+        let source_backed = EventKind::Html {
+            value: Text::Source(1..4),
+            block: false,
+        };
+        builder
+            .consume(
+                &mut paragraph_of(source_backed).into_iter().map(Ok),
+                usize::MAX,
+            )
+            .unwrap();
+        assert!(matches!(
+            builder.finish(
+                document.source(),
+                base_markdown::MarkdownOptions::default(),
+                base_markdown::Editor::commit
             ),
             Err(StreamError::InvalidValue)
         ));
-    }
-    // A source-backed value is checked against the source: here `r] ` is not HTML.
-    let mut builder = base_markdown::DocumentBuilder::new();
-    let source_backed = EventKind::Html {
-        value: Text::Source(1..4),
-        block: false,
-    };
-    builder
-        .consume(
-            &mut paragraph_of(source_backed).into_iter().map(Ok),
-            usize::MAX,
-        )
-        .unwrap();
-    assert!(matches!(
-        builder
-            .finish(document.source(), base_markdown::MarkdownOptions::default())
-            .map(base_markdown::Editor::commit),
-        Err(StreamError::InvalidValue)
-    ));
-    // `set_text` sets only the values of text and soft breaks, so no HTML.
-    assert_rejected(&mut rejecting, StreamError::InvalidRange, |document| {
-        document.set_text(tag, "x")
+        // `set_text` sets only the values of text and soft breaks, so no HTML.
+        assert_rejected(&mut rejecting, StreamError::InvalidRange, |document| {
+            document.set_text(tag, "x")
+        });
     });
-    let mut block = edit(parse("<div>\n"));
-    let block_id = first(&block, block.root_id());
-    assert_rejected(&mut block, StreamError::InvalidRange, |document| {
-        document.set_text(block_id, "x")
+    edit(parse("<div>\n"), |mut block| {
+        let block_id = first(&block, block.root_id());
+        assert_rejected(&mut block, StreamError::InvalidRange, |document| {
+            document.set_text(block_id, "x")
+        });
     });
     // The empty value is valid, not normalized: normalizing removes it.
-    let emptied = || {
-        let mut empty = edit(document.clone());
+    edit(document, |mut empty| {
         let tag = tag_in(&empty);
         empty.set_kind(tag, inline_html("")).unwrap();
-        empty
-    };
-    let empty = emptied();
-    assert!(!unchanged_by_normalize_in(empty.view(), emptied()));
-    let empty = empty.commit();
-    assert!(empty
-        .all(|kind| matches!(kind, EventKind::Html { .. }))
-        .is_empty());
+        assert!(!support::view_unchanged_by_normalize(empty.view()));
+        let empty = empty.commit();
+        assert!(empty
+            .all(|kind| matches!(kind, EventKind::Html { .. }))
+            .is_empty());
+    });
 }
 
 fn html_block(value: &'static str) -> EventKind<'static> {
@@ -543,25 +541,26 @@ fn clause_3_3_a_block_after_a_list_ending_in_an_unclosed_html_block_round_trips(
     ] {
         let document = parse(source);
         // The comment is the block after the list, in the root or in the outer item.
-        let mut editor = edit(document);
-        let mut parent = editor.root_id();
-        let comment = loop {
-            let mut blocks = editor.children(parent).filter(|&id| {
-                !matches!(editor.node(id).unwrap().kind(), EventKind::Separator { .. })
-            });
-            let first = blocks.next().unwrap();
-            match blocks.find(|&id| {
-                matches!(
-                    editor.node(id).unwrap().kind(),
-                    EventKind::Html { block: true, .. }
-                )
-            }) {
-                Some(comment) => break comment,
-                None => parent = editor.children(first).next().unwrap(),
-            }
-        };
-        editor.detach(comment).unwrap();
-        let document = editor.commit();
+        let document = edit(document, |mut editor| {
+            let mut parent = editor.root_id();
+            let comment = loop {
+                let mut blocks = editor.children(parent).filter(|&id| {
+                    !matches!(editor.node(id).unwrap().kind(), EventKind::Separator { .. })
+                });
+                let first = blocks.next().unwrap();
+                match blocks.find(|&id| {
+                    matches!(
+                        editor.node(id).unwrap().kind(),
+                        EventKind::Html { block: true, .. }
+                    )
+                }) {
+                    Some(comment) => break comment,
+                    None => parent = editor.children(first).next().unwrap(),
+                }
+            };
+            editor.detach(comment).unwrap();
+            editor.commit()
+        });
         assert_eq!(
             to_markdown_with_options(&document, &options).unwrap(),
             expected,
@@ -778,78 +777,86 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
         ..ParseOptions::default()
     };
     let document = Document::parse("<div>\n", &options).unwrap();
-    let mut rejecting = edit(document.clone());
-    let root = rejecting.root_id();
-    let block = first(&rejecting, root);
-    for value in valid {
-        let mut edited = edit(document.clone());
-        let root = edited.root_id();
-        let block = first(&edited, root);
-        edited.set_kind(block, html_block(value)).unwrap();
-        edited.append_child(root, html_block(value)).unwrap();
-        let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
-        builder
-            .consume(
-                &mut document_of(vec![html_block(value)]).into_iter().map(Ok),
-                usize::MAX,
-            )
-            .and_then(|_| {
-                builder
-                    .finish("", base_markdown::MarkdownOptions::default())
-                    .map(base_markdown::Editor::commit)
-                    .map(|_| ())
-            })
-            .unwrap_or_else(|error| panic!("{:?}: {:?}", value, error));
-    }
-    for value in invalid {
-        assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
-            document.set_kind(block, html_block(value))
-        });
-        assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
-            document.append_child(root, html_block(value))
-        });
-        let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
-        assert!(
-            matches!(
-                builder
-                    .consume(
-                        &mut document_of(vec![html_block(value)]).into_iter().map(Ok),
-                        usize::MAX
-                    )
-                    .and_then(|_| builder
-                        .finish("", base_markdown::MarkdownOptions::default())
-                        .map(base_markdown::Editor::commit)
-                        .map(|_| ())),
+    edit(document.clone(), |mut rejecting| {
+        let root = rejecting.root_id();
+        let block = first(&rejecting, root);
+        for value in valid {
+            edit(document.clone(), |mut edited| {
+                let root = edited.root_id();
+                let block = first(&edited, root);
+                edited.set_kind(block, html_block(value)).unwrap();
+                edited.append_child(root, html_block(value)).unwrap();
+            });
+            let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
+            builder
+                .consume(
+                    &mut document_of(vec![html_block(value)]).into_iter().map(Ok),
+                    usize::MAX,
+                )
+                .and_then(|_| {
+                    builder
+                        .finish(
+                            "",
+                            base_markdown::MarkdownOptions::default(),
+                            base_markdown::Editor::commit,
+                        )
+                        .map(|_| ())
+                })
+                .unwrap_or_else(|error| panic!("{:?}: {:?}", value, error));
+        }
+        for value in invalid {
+            assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
+                document.set_kind(block, html_block(value))
+            });
+            assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
+                document.append_child(root, html_block(value))
+            });
+            let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
+            assert!(
+                matches!(
+                    builder
+                        .consume(
+                            &mut document_of(vec![html_block(value)]).into_iter().map(Ok),
+                            usize::MAX
+                        )
+                        .and_then(|_| builder
+                            .finish(
+                                "",
+                                base_markdown::MarkdownOptions::default(),
+                                base_markdown::Editor::commit
+                            )
+                            .map(|_| ())),
+                    Err(StreamError::InvalidValue)
+                ),
+                "{:?}",
+                value
+            );
+            let mut output = String::new();
+            assert!(matches!(
+                render_events(
+                    "",
+                    document_of(vec![html_block(value)]).into_iter().map(Ok),
+                    &CompileOptions::default(),
+                    &mut output,
+                ),
                 Err(StreamError::InvalidValue)
-            ),
-            "{:?}",
-            value
-        );
-        let mut output = String::new();
-        assert!(matches!(
-            render_events(
-                "",
-                document_of(vec![html_block(value)]).into_iter().map(Ok),
-                &CompileOptions::default(),
-                &mut output,
-            ),
-            Err(StreamError::InvalidValue)
-        ));
-    }
-    for value in indented {
-        assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
-            document.set_kind(block, html_block(value))
-        });
-        assert!(matches!(
-            render_events(
-                "",
-                document_of(vec![html_block(value)]).into_iter().map(Ok),
-                &CompileOptions::default(),
-                &mut String::new()
-            ),
-            Err(StreamError::InvalidValue)
-        ));
-    }
+            ));
+        }
+        for value in indented {
+            assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
+                document.set_kind(block, html_block(value))
+            });
+            assert!(matches!(
+                render_events(
+                    "",
+                    document_of(vec![html_block(value)]).into_iter().map(Ok),
+                    &CompileOptions::default(),
+                    &mut String::new()
+                ),
+                Err(StreamError::InvalidValue)
+            ));
+        }
+    });
 }
 
 #[test]
@@ -867,52 +874,54 @@ fn clause_1_2_values_have_the_form_the_parser_stores() {
         language: None,
     };
     let document = parse("a\n\n```\nb\n```\n");
-    let mut document = edit(document);
-    let root = document.root_id();
-    let paragraph_id = first(&document, root);
-    let text_id = first(&document, paragraph_id);
-    let block = all(&document, |kind| {
-        matches!(kind, EventKind::CodeBlock { .. })
-    })[0];
-    for (id, kind) in [
-        (text_id, text("a\0")),
-        (text_id, code("a\r")),
-        (text_id, code("a\nb")),
-        (text_id, code("\0")),
-        (block, code_block("a\r\n", None)),
-        (block, code_block("a\0\n", None)),
-        (block, code_block("a\n", Some("x\0"))),
-        (block, definition("a\0", "/u")),
-        (block, definition("a", "/u\0")),
-    ] {
-        assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-            document.set_kind(id, kind)
-        });
-    }
+    edit(document, |mut document| {
+        let root = document.root_id();
+        let paragraph_id = first(&document, root);
+        let text_id = first(&document, paragraph_id);
+        let block = all(&document, |kind| {
+            matches!(kind, EventKind::CodeBlock { .. })
+        })[0];
+        for (id, kind) in [
+            (text_id, text("a\0")),
+            (text_id, code("a\r")),
+            (text_id, code("a\nb")),
+            (text_id, code("\0")),
+            (block, code_block("a\r\n", None)),
+            (block, code_block("a\0\n", None)),
+            (block, code_block("a\n", Some("x\0"))),
+            (block, definition("a\0", "/u")),
+            (block, definition("a", "/u\0")),
+        ] {
+            assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+                document.set_kind(id, kind)
+            });
+        }
+    });
     // A decoded value, which the writer encodes, holds CR, which reads back from `&#xD;`.
     let document = parse("a\n\n```x\nb\n```\n\n[l](/u \"t\")\n");
-    let mut document = edit(document);
-    let text_id = first(&document, first(&document, document.root_id()));
-    document.set_kind(text_id, text("a\rb")).unwrap();
-    let block = all(&document.view(), |kind| {
-        matches!(kind, EventKind::CodeBlock { .. })
-    })[0];
-    document
-        .set_kind(block, code_block("b\n", Some("x\ry")))
-        .unwrap();
-    let link = find(&document.view(), |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
+    let document = edit(document, |mut document| {
+        let text_id = first(&document, first(&document, document.root_id()));
+        document.set_kind(text_id, text("a\rb")).unwrap();
+        let block = all(&document.view(), |kind| {
+            matches!(kind, EventKind::CodeBlock { .. })
+        })[0];
+        document
+            .set_kind(block, code_block("b\n", Some("x\ry")))
+            .unwrap();
+        let link = find(&document.view(), |kind| {
+            matches!(kind, EventKind::Start(Tag::Link(_)))
+        });
+        document
+            .set_kind(
+                link,
+                EventKind::Start(Tag::Link(Target::Resource {
+                    destination: Text::Literal("/u\r"),
+                    title: Some(Text::Literal("t\r")),
+                })),
+            )
+            .unwrap();
+        document.commit()
     });
-    document
-        .set_kind(
-            link,
-            EventKind::Start(Tag::Link(Target::Resource {
-                destination: Text::Literal("/u\r"),
-                title: Some(Text::Literal("t\r")),
-            })),
-        )
-        .unwrap();
-    let document = document.commit();
     let output = to_markdown(&document).unwrap();
     assert_eq!(
         output,
@@ -945,31 +954,32 @@ fn clause_3_3_titles_and_destinations_round_trip() {
         ("<a>", None),
         ("<a", Some("t")),
     ] {
-        let mut edited = edit(document.clone());
-        let link = find(&edited, |kind| {
-            matches!(kind, EventKind::Start(Tag::Link(Target::Resource { .. })))
+        let edited = edit(document.clone(), |mut edited| {
+            let link = find(&edited, |kind| {
+                matches!(kind, EventKind::Start(Tag::Link(Target::Resource { .. })))
+            });
+            let definition_id = find(&edited, is_definition);
+            edited
+                .set_kind(
+                    link,
+                    EventKind::Start(Tag::Link(Target::Resource {
+                        destination: Text::Literal(destination),
+                        title: title.map(Text::Literal),
+                    })),
+                )
+                .unwrap();
+            edited
+                .set_kind(
+                    definition_id,
+                    EventKind::Definition {
+                        label: Text::Literal("d"),
+                        destination: Text::Literal(destination),
+                        title: title.map(Text::Literal),
+                    },
+                )
+                .unwrap();
+            edited.commit()
         });
-        let definition_id = find(&edited, is_definition);
-        edited
-            .set_kind(
-                link,
-                EventKind::Start(Tag::Link(Target::Resource {
-                    destination: Text::Literal(destination),
-                    title: title.map(Text::Literal),
-                })),
-            )
-            .unwrap();
-        edited
-            .set_kind(
-                definition_id,
-                EventKind::Definition {
-                    label: Text::Literal("d"),
-                    destination: Text::Literal(destination),
-                    title: title.map(Text::Literal),
-                },
-            )
-            .unwrap();
-        let edited = edited.commit();
         let output = to_markdown(&edited).unwrap();
         assert!(
             matches!(
@@ -1070,8 +1080,8 @@ fn clause_1_2_parsed_values_are_valid() {
                                 .finish(
                                     document.source(),
                                     base_markdown::MarkdownOptions::default(),
+                                    base_markdown::Editor::commit,
                                 )
-                                .map(base_markdown::Editor::commit)
                                 .map(|_| ())
                         })
                         .unwrap_or_else(|error| panic!("{} {:?}: {}", name, source, error));
@@ -1083,9 +1093,8 @@ fn clause_1_2_parsed_values_are_valid() {
 
 #[test]
 fn clause_1_3_valid_shapes_need_not_be_normalized() {
-    let edited = || {
-        let document = parse("a\n");
-        let mut document = edit(document);
+    let document = parse("a\n");
+    edit(document, |mut document| {
         let root = document.root_id();
         let paragraph_id = first(&document, root);
         // Adjacent text, empty text, an empty paragraph and a link in a link are valid.
@@ -1111,36 +1120,35 @@ fn clause_1_3_valid_shapes_need_not_be_normalized() {
             .unwrap();
         document.append_child(inner, text("in")).unwrap();
         document.append_child(root, paragraph()).unwrap();
-        document
-    };
-    let document = edited();
-    assert!(!unchanged_by_normalize_in(document.view(), edited()));
-    assert_eq!(
-        document.view().html(),
-        "<p>ab<a href=\"/o\"><a href=\"/i\">in</a></a></p>\n<p></p>"
-    );
-    let document = document.commit();
-    assert!(unchanged_by_normalize(&document));
-    assert_eq!(html(&document), "<p>ab<a href=\"/o\">in</a></p>");
+        assert_eq!(
+            document.view().html(),
+            "<p>ab<a href=\"/o\"><a href=\"/i\">in</a></a></p>\n<p></p>"
+        );
+        assert!(!support::view_unchanged_by_normalize(document.view()));
+        let document = document.commit();
+        assert!(unchanged_by_normalize(&document));
+        assert_eq!(html(&document), "<p>ab<a href=\"/o\">in</a></p>");
+    });
 }
 
 #[test]
 fn clause_1_4_values_are_source_ranges_with_lf_line_endings() {
     let source = "```\r\na\r\n```\r\n\r\nb\r\nc\r\n";
     let document = parse(source);
-    let mut document = edit(document);
-    let text_id = find(&document, |kind| matches!(kind, EventKind::Text(_)));
-    let value = format!(
-        "{}!",
-        document.resolution().node(text_id).unwrap().text_content()
-    );
-    document.set_text(text_id, value).unwrap();
-    assert_eq!(
-        document.view().source(),
-        source,
-        "the source stays immutable"
-    );
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let text_id = find(&document, |kind| matches!(kind, EventKind::Text(_)));
+        let value = format!(
+            "{}!",
+            document.resolution().node(text_id).unwrap().text_content()
+        );
+        document.set_text(text_id, value).unwrap();
+        assert_eq!(
+            document.view().source(),
+            source,
+            "the source stays immutable"
+        );
+        document.commit()
+    });
     assert_eq!(document.source(), source, "the source stays immutable");
     let output = to_markdown(&document).unwrap();
     assert!(!output.contains('\r'));
@@ -1183,22 +1191,27 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         }),
     ];
     for (source, options, change) in rejected {
-        let mut document = edit(Document::parse(*source, options).unwrap());
-        let mut other = options.clone();
-        change(&mut other);
-        assert_ne!(&other, options, "{:?}", source);
-        assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-            document.set_parse_options(other.clone())
-        });
-        assert_eq!(document.view().parse_options(), options);
-        // Detached nodes are valid under the options too.
-        let first = first(&document.view(), document.view().root().id());
-        document.detach(first).unwrap();
-        assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-            document.set_parse_options(other.clone())
-        });
+        let other = edit(
+            Document::parse(*source, options).unwrap(),
+            |mut document| {
+                let mut other = options.clone();
+                change(&mut other);
+                assert_ne!(&other, options, "{:?}", source);
+                assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+                    document.set_parse_options(other.clone())
+                });
+                assert_eq!(document.view().parse_options(), options);
+                // Detached nodes are valid under the options too.
+                let first = first(&document.view(), document.view().root().id());
+                document.detach(first).unwrap();
+                assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+                    document.set_parse_options(other.clone())
+                });
+                other
+            },
+        );
         // A document built under them rejects the same.
-        let mut builder = base_markdown::DocumentBuilder::with_options(other.clone());
+        let mut builder = base_markdown::DocumentBuilder::with_options(other);
         let built = builder
             .consume(
                 &mut Document::parse(*source, options).unwrap().events(),
@@ -1206,8 +1219,11 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
             )
             .and_then(|_| {
                 builder
-                    .finish(*source, base_markdown::MarkdownOptions::default())
-                    .map(base_markdown::Editor::commit)
+                    .finish(
+                        *source,
+                        base_markdown::MarkdownOptions::default(),
+                        base_markdown::Editor::commit,
+                    )
                     .map(|_| ())
             });
         assert!(
@@ -1220,37 +1236,43 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
     // A footnote call is checked alone: a call without a definition, which a session built from
     // events holds before its commit, rejects options without footnotes, attached and detached in
     // its paragraph, as detached nodes are checked too.
-    let mut document = built_paragraph(vec![
-        EventKind::Text(Text::Literal("a")),
-        EventKind::FootnoteReference {
-            identifier: Text::Literal("1"),
-            label: None,
+    let other = built_paragraph(
+        vec![
+            EventKind::Text(Text::Literal("a")),
+            EventKind::FootnoteReference {
+                identifier: Text::Literal("1"),
+                label: None,
+            },
+        ],
+        |mut document| {
+            assert!(!document
+                .slots()
+                .into_iter()
+                .flatten()
+                .any(|node| matches!(node.kind, EventKind::Start(Tag::FootnoteDefinition { .. }))));
+            let call = find(&document, |kind| {
+                matches!(kind, EventKind::FootnoteReference { .. })
+            });
+            let other = ParseOptions {
+                footnote: false,
+                ..ParseOptions::default()
+            };
+            assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+                document.set_parse_options(other.clone())
+            });
+            let paragraph = document.view().node(call).unwrap().parent().unwrap();
+            document.detach(paragraph.id()).unwrap();
+            assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+                document.set_parse_options(other.clone())
+            });
+            other
         },
-    ]);
-    assert!(!document
-        .slots()
-        .into_iter()
-        .flatten()
-        .any(|node| matches!(node.kind, EventKind::Start(Tag::FootnoteDefinition { .. }))));
-    let call = find(&document, |kind| {
-        matches!(kind, EventKind::FootnoteReference { .. })
-    });
-    let other = ParseOptions {
-        footnote: false,
-        ..ParseOptions::default()
-    };
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.set_parse_options(other.clone())
-    });
-    let paragraph = document.view().node(call).unwrap().parent().unwrap();
-    document.detach(paragraph.id()).unwrap();
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.set_parse_options(other.clone())
-    });
+    );
     // Without the call, they are accepted.
-    let mut document = built_paragraph(vec![EventKind::Text(Text::Literal("a"))]);
-    document.set_parse_options(other.clone()).unwrap();
-    assert_eq!(document.commit().parse_options(), &other);
+    built_paragraph(vec![EventKind::Text(Text::Literal("a"))], |mut document| {
+        document.set_parse_options(other.clone()).unwrap();
+        assert_eq!(document.commit().parse_options(), &other);
+    });
     // A bare link can always be written explicitly or in angle brackets.
     let accepted: &[(&str, Change)] = &[
         ("www.a.com\n", |o| o.autolink_literal = false),
@@ -1258,35 +1280,40 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         ("[a](/b)\n", |o| o.footnote = false),
     ];
     for (source, change) in accepted {
-        let mut document = edit(Document::parse(*source, &permissive()).unwrap());
-        let mut other = permissive();
-        change(&mut other);
-        document
-            .set_parse_options(other.clone())
-            .unwrap_or_else(|error| panic!("{:?}: {:?}", source, error));
-        assert_eq!(document.view().parse_options(), &other);
-        assert_eq!(document.commit().parse_options(), &other);
+        edit(
+            Document::parse(*source, &permissive()).unwrap(),
+            |mut document| {
+                let mut other = permissive();
+                change(&mut other);
+                document
+                    .set_parse_options(other.clone())
+                    .unwrap_or_else(|error| panic!("{:?}: {:?}", source, error));
+                assert_eq!(document.view().parse_options(), &other);
+                assert_eq!(document.commit().parse_options(), &other);
+            },
+        );
     }
     // Every edit checks against the options: those without `html_tag_namespaces`, such as the
     // `gfm()` ones, read no namespaced tag, and the default ones read one. No options read an
     // angle autolink as inline HTML.
     for options in [ParseOptions::gfm(), ParseOptions::default()] {
         let document = Document::parse("a <b>\n", &options).unwrap();
-        let mut document = edit(document);
-        let paragraph = first(&document, document.root_id());
-        let html = find(&document, |kind| matches!(kind, EventKind::Html { .. }));
-        if options.html_tag_namespaces {
-            document.set_kind(html, inline_html("<a:b>")).unwrap();
-        } else {
-            assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-                document.set_kind(html, inline_html("<a:b>"))
-            });
-        }
-        for autolink in ["<tel:123>", "<a@b.c>", "<http://a>", "<mailto:a@b.c>"] {
-            assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-                document.append_child(paragraph, inline_html(autolink))
-            });
-        }
+        edit(document, |mut document| {
+            let paragraph = first(&document, document.root_id());
+            let html = find(&document, |kind| matches!(kind, EventKind::Html { .. }));
+            if options.html_tag_namespaces {
+                document.set_kind(html, inline_html("<a:b>")).unwrap();
+            } else {
+                assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+                    document.set_kind(html, inline_html("<a:b>"))
+                });
+            }
+            for autolink in ["<tel:123>", "<a@b.c>", "<http://a>", "<mailto:a@b.c>"] {
+                assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+                    document.append_child(paragraph, inline_html(autolink))
+                });
+            }
+        });
     }
     // A renderer accepts namespaced tags, but an angle autolink is never inline HTML.
     let render = |value| {
@@ -1331,11 +1358,12 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
     const SETEXT: usize = 2;
     for kind in &breaks {
         for which in [HEADING, EMPHASIS] {
-            let mut edited = edit(document.clone());
-            let parent = headings(&edited)[which];
-            edited.append_child(parent, kind.clone()).unwrap();
-            edited.append_child(parent, text("x")).unwrap();
-            round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
+            edit(document.clone(), |mut edited| {
+                let parent = headings(&edited)[which];
+                edited.append_child(parent, kind.clone()).unwrap();
+                edited.append_child(parent, text("x")).unwrap();
+                round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
+            });
         }
         let events = document_of(vec![
             EventKind::Start(Tag::Heading(3)),
@@ -1350,8 +1378,11 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
             .unwrap();
         round_trip::assert_refused_and_rendered(
             &builder
-                .finish("", base_markdown::MarkdownOptions::default())
-                .map(base_markdown::Editor::commit)
+                .finish(
+                    "",
+                    base_markdown::MarkdownOptions::default(),
+                    base_markdown::Editor::commit,
+                )
                 .unwrap(),
         );
         let mut output = String::new();
@@ -1365,31 +1396,34 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
     }
     // A setext heading holds its break at level 2, and at level 3 it has no spelling.
     let leveled = |levels: &[u8]| {
-        let mut edited = edit(document.clone());
-        let setext = headings(&edited)[SETEXT];
-        for &level in levels {
-            edited
-                .set_kind(setext, EventKind::Start(Tag::Heading(level)))
-                .unwrap();
-        }
-        commit_unchanged(edited)
+        edit(document.clone(), |mut edited| {
+            let setext = headings(&edited)[SETEXT];
+            for &level in levels {
+                edited
+                    .set_kind(setext, EventKind::Start(Tag::Heading(level)))
+                    .unwrap();
+            }
+            commit_unchanged(edited)
+        })
     };
     assert!(to_markdown(&leveled(&[2])).is_ok());
     round_trip::assert_refused_and_rendered(&leveled(&[2, 3]));
     // A fragment is read into the heading as a paragraph's phrasing, its breaks with it.
     for (which, fragment) in [(HEADING, "a\nb"), (EMPHASIS, "a\\\nb")] {
-        let mut edited = edit(document.clone());
-        let parent = headings(&edited)[which];
-        edited.replace_children(parent, fragment).unwrap();
-        round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
+        edit(document.clone(), |mut edited| {
+            let parent = headings(&edited)[which];
+            edited.replace_children(parent, fragment).unwrap();
+            round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
+        });
     }
-    let mut document = edit(document);
-    let [heading, _, setext] = headings(&document);
-    document.replace_children(setext, "a\\\nb").unwrap();
-    document.replace_children(heading, "a *b*").unwrap();
-    document
-        .set_parse_options(ParseOptions::commonmark())
-        .unwrap();
+    edit(document, |mut document| {
+        let [heading, _, setext] = headings(&document);
+        document.replace_children(setext, "a\\\nb").unwrap();
+        document.replace_children(heading, "a *b*").unwrap();
+        document
+            .set_parse_options(ParseOptions::commonmark())
+            .unwrap();
+    });
 }
 
 // 2. Names and bindings.
@@ -1397,31 +1431,32 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
 #[test]
 fn clause_2_1_references_store_names_and_follow_edits() {
     let document = parse("[a]\n\n[a]: /1\n");
-    let mut document = edit(document);
-    let link = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
-    });
-    let EventKind::Start(Tag::Link(Target::Reference(reference))) =
-        document.node(link).unwrap().kind()
-    else {
-        panic!("a reference stores its kind and label");
-    };
-    assert_eq!(reference.kind, ReferenceKind::Shortcut);
-    let definition_id = find(&document, is_definition);
-    document
-        .set_kind(definition_id, definition("a", "/2"))
-        .unwrap();
-    assert_eq!(
+    edit(document, |mut document| {
+        let link = find(&document, |kind| {
+            matches!(kind, EventKind::Start(Tag::Link(_)))
+        });
+        let EventKind::Start(Tag::Link(Target::Reference(reference))) =
+            document.node(link).unwrap().kind()
+        else {
+            panic!("a reference stores its kind and label");
+        };
+        assert_eq!(reference.kind, ReferenceKind::Shortcut);
+        let definition_id = find(&document, is_definition);
         document
-            .resolution()
-            .node(link)
-            .unwrap()
-            .destination()
-            .unwrap()
-            .0,
-        "/2"
-    );
-    assert_eq!(document.view().html(), "<p><a href=\"/2\">a</a></p>\n");
+            .set_kind(definition_id, definition("a", "/2"))
+            .unwrap();
+        assert_eq!(
+            document
+                .resolution()
+                .node(link)
+                .unwrap()
+                .destination()
+                .unwrap()
+                .0,
+            "/2"
+        );
+        assert_eq!(document.view().html(), "<p><a href=\"/2\">a</a></p>\n");
+    });
 }
 
 #[test]
@@ -1464,8 +1499,8 @@ fn clause_2_3_copies_are_accepted_and_render_nothing() {
         .finish(
             with_copy.source(),
             base_markdown::MarkdownOptions::default(),
+            base_markdown::Editor::commit,
         )
-        .map(base_markdown::Editor::commit)
         .unwrap();
     assert_eq!(built.all(is_definition).len(), 4);
     assert_eq!(html(&built), html(&without));
@@ -1478,11 +1513,12 @@ fn note(identifier: &'static str, label: &'static str) -> EventKind<'static> {
     })
 }
 
-/// The definitions and footnote definitions that normalizing the tree of a session would remove
-/// as copies: `replay` is the same session again, made by the same edits, which is normalized.
-fn copies<S: AsRef<str>>(view: View<'_, S>, mut replay: Editor<S>) -> usize {
-    replay.normalize();
-    all(&view, is_definition).len() - all(&replay.view(), is_definition).len()
+/// The definitions and footnote definitions that normalizing the tree of `editor`'s session
+/// removes as copies.
+fn copies<S: AsRef<str>>(editor: &mut Editor<S>) -> usize {
+    let before = all(&editor.view(), is_definition).len();
+    editor.normalize();
+    before - all(&editor.view(), is_definition).len()
 }
 
 // The destination that the first link of the session's tree under `root` leads to.
@@ -1505,9 +1541,8 @@ fn first_link_destination(editor: &mut Editor<&str>, root: NodeId) -> Option<Str
 #[test]
 fn clause_2_4_edits_add_definitions_freely() {
     for detached in [false, true] {
-        let edited = || {
-            let document = parse("> [a]: /1\n>\n> [^n]: one\n>\n> x [a] [^n]\n>\n> > q\n");
-            let mut document = edit(document);
+        let document = parse("> [a]: /1\n>\n> [^n]: one\n>\n> x [a] [^n]\n>\n> > q\n");
+        edit(document, |mut document| {
             let root = document.root_id();
             let tree = first(&document, root);
             if detached {
@@ -1542,81 +1577,81 @@ fn clause_2_4_edits_add_definitions_freely() {
                     &InsertOptions::default(),
                 )
                 .unwrap();
-            (document, tree)
-        };
-        let (mut document, tree) = edited();
-        // The first in document order still binds, and the copies render nothing.
-        assert_eq!(
-            first_link_destination(&mut document, tree).as_deref(),
-            Some("/1")
-        );
-        let mut html = String::new();
-        document
-            .resolution()
-            .node(tree)
-            .unwrap()
-            .render_node(&CompileOptions::default(), &mut html)
-            .unwrap();
-        assert!(html.contains("one") && !html.contains("other"), "{}", html);
-        assert!(
-            copies(document.view(), edited().0) == 0,
-            "normalizing keeps every copy (2.3)"
-        );
+            // The first in document order still binds, and the copies render nothing.
+            assert_eq!(
+                first_link_destination(&mut document, tree).as_deref(),
+                Some("/1")
+            );
+            let mut html = String::new();
+            document
+                .resolution()
+                .node(tree)
+                .unwrap()
+                .render_node(&CompileOptions::default(), &mut html)
+                .unwrap();
+            assert!(html.contains("one") && !html.contains("other"), "{}", html);
+            assert!(
+                copies(&mut document) == 0,
+                "normalizing keeps every copy (2.3)"
+            );
+        });
     }
 }
 
 #[test]
 fn clause_2_4_a_moved_definition_binds_where_it_lands() {
     let document = parse("[a]: /1\n\n> q\n\n[a]: /2\n\n[a]\n");
-    let mut document = edit(document);
-    let root = document.root_id();
-    let quote = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
+    edit(document, |mut document| {
+        let root = document.root_id();
+        let quote = find(&document, |kind| {
+            matches!(kind, EventKind::Start(Tag::BlockQuote))
+        });
+        let definitions = all(&document, is_definition);
+        // Moved into the block quote after it, the binding still comes first.
+        document.attach(quote, definitions[0], None).unwrap();
+        assert_eq!(
+            first_link_destination(&mut document, root).as_deref(),
+            Some("/1")
+        );
+        // Moved before it, the copy binds.
+        let first_child = document.view().children(root).next();
+        document.attach(root, definitions[1], first_child).unwrap();
+        assert_eq!(
+            first_link_destination(&mut document, root).as_deref(),
+            Some("/2")
+        );
+        // Detached, a definition binds in its own tree, and attached again, where it lands.
+        document.detach(definitions[1]).unwrap();
+        assert_eq!(
+            first_link_destination(&mut document, root).as_deref(),
+            Some("/1")
+        );
+        document.attach(root, definitions[1], None).unwrap();
+        assert_eq!(
+            first_link_destination(&mut document, root).as_deref(),
+            Some("/1")
+        );
     });
-    let definitions = all(&document, is_definition);
-    // Moved into the block quote after it, the binding still comes first.
-    document.attach(quote, definitions[0], None).unwrap();
-    assert_eq!(
-        first_link_destination(&mut document, root).as_deref(),
-        Some("/1")
-    );
-    // Moved before it, the copy binds.
-    let first_child = document.view().children(root).next();
-    document.attach(root, definitions[1], first_child).unwrap();
-    assert_eq!(
-        first_link_destination(&mut document, root).as_deref(),
-        Some("/2")
-    );
-    // Detached, a definition binds in its own tree, and attached again, where it lands.
-    document.detach(definitions[1]).unwrap();
-    assert_eq!(
-        first_link_destination(&mut document, root).as_deref(),
-        Some("/1")
-    );
-    document.attach(root, definitions[1], None).unwrap();
-    assert_eq!(
-        first_link_destination(&mut document, root).as_deref(),
-        Some("/1")
-    );
 }
 
 #[test]
 fn clause_2_5_unbound_references_render_as_text_until_normalized() {
     let source = "x [a] y\n\n[a]: /u\n";
-    let detached = |options: &ParseOptions| {
+    // Committed, whether normalizing the session changed it.
+    let detached = |options: &ParseOptions, unchanged: bool| {
         let document = Document::parse(source, options).unwrap();
-        let mut document = edit(document);
-        let definition_id = find(&document, is_definition);
-        document.detach(definition_id).unwrap();
-        document
+        edit(document, |mut document| {
+            let definition_id = find(&document, is_definition);
+            document.detach(definition_id).unwrap();
+            assert_eq!(document.view().html(), "<p>x [a] y</p>\n");
+            assert_eq!(
+                support::view_unchanged_by_normalize(document.view()),
+                unchanged
+            );
+            document.commit()
+        })
     };
-    let document = detached(&by_definitions());
-    assert_eq!(document.view().html(), "<p>x [a] y</p>\n");
-    assert!(!unchanged_by_normalize_in(
-        document.view(),
-        detached(&by_definitions())
-    ));
-    let document = document.commit();
+    let document = detached(&by_definitions(), false);
     assert!(unchanged_by_normalize(&document));
     assert_eq!(html(&document), "<p>x [a] y</p>\n");
     let paragraph = document.root().first_child().unwrap();
@@ -1624,13 +1659,7 @@ fn clause_2_5_unbound_references_render_as_text_until_normalized() {
     assert_eq!(paragraph.children().count(), 1, "one text");
     assert_eq!(to_markdown(&document).unwrap(), "x \\[a] y\n");
     // With unbound references, it reads back as a reference, which normalizing keeps.
-    let document = detached(&ParseOptions::default());
-    assert_eq!(document.view().html(), "<p>x [a] y</p>\n");
-    assert!(unchanged_by_normalize_in(
-        document.view(),
-        detached(&ParseOptions::default())
-    ));
-    let document = document.commit();
+    let document = detached(&ParseOptions::default(), true);
     let paragraph = document.root().first_child().unwrap();
     assert!(is_paragraph(paragraph.kind()));
     assert_eq!(paragraph.children().count(), 3, "text, reference, text");
@@ -1641,32 +1670,24 @@ fn clause_2_5_unbound_references_render_as_text_until_normalized() {
 
 #[test]
 fn clause_3_1_normalize_leaves_detached_trees_as_they_are() {
-    // The session at each stage, made again for each comparison with its normalized self.
-    let stage = |normalized: bool| {
-        let document = parse("a\n\nb\n");
-        let mut document = edit(document);
+    let document = parse("a\n\nb\n");
+    let document = edit(document, |mut document| {
         let second = all(&document, is_paragraph)[1];
         document.detach(second).unwrap();
         document.append_child(second, text("c")).unwrap();
         document
             .append_child(second, EventKind::Start(Tag::Emphasis))
             .unwrap();
-        if normalized {
-            document.normalize();
-        }
-        (document, second)
-    };
-    let (document, _) = stage(false);
-    // The separators that detaching left in the document's tree are not yet normalized.
-    assert!(!unchanged_by_normalize_in(document.view(), stage(false).0));
-    let (mut document, second) = stage(true);
-    assert!(unchanged_by_normalize_in(document.view(), stage(true).0));
-    // The detached paragraph keeps its text, its new text and its empty emphasis.
-    assert_eq!(document.view().children(second).count(), 3);
-    // Attached, the paragraph is normalized, and written.
-    let root = document.view().root();
-    document.attach(root.id(), second, None).unwrap();
-    let document = document.commit();
+        // The separators that detaching left in the document's tree are not yet normalized.
+        assert!(!normalize_unchanged(&mut document));
+        assert!(normalize_unchanged(&mut document));
+        // The detached paragraph keeps its text, its new text and its empty emphasis.
+        assert_eq!(document.view().children(second).count(), 3);
+        // Attached, the paragraph is normalized, and written.
+        let root = document.view().root();
+        document.attach(root.id(), second, None).unwrap();
+        document.commit()
+    });
     assert!(unchanged_by_normalize(&document));
     let second = document.all(is_paragraph)[1];
     assert_eq!(second.children().count(), 1);
@@ -1676,10 +1697,11 @@ fn clause_3_1_normalize_leaves_detached_trees_as_they_are() {
 #[test]
 fn clause_3_1_unbound_references_become_text_before_joining() {
     let document = Document::parse("[a]: /u\n\nx [a][b] *y*\n", &by_definitions()).unwrap();
-    let mut document = edit(document);
-    let definition_id = find(&document, is_definition);
-    document.detach(definition_id).unwrap();
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let definition_id = find(&document, is_definition);
+        document.detach(definition_id).unwrap();
+        document.commit()
+    });
     let paragraph = document.root().first_child().unwrap();
     let kinds: Vec<_> = paragraph
         .children()
@@ -1695,8 +1717,10 @@ fn clause_3_1_normalize_is_linear() {
     assert_linear("normalize", 400, |size| {
         let source = "a\\*b *c* _d_ [e][f] [^g]\n\n- h\n\n  [f]: /i\n".repeat(size);
         // The session opens outside the timed part, as parsing does.
-        let mut editor = edit(Document::parse(source, &ParseOptions::default()).unwrap());
-        timed(|| editor.normalize())
+        edit(
+            Document::parse(source, &ParseOptions::default()).unwrap(),
+            |mut editor| timed(|| editor.normalize()),
+        )
     });
 }
 
@@ -1757,32 +1781,21 @@ fn clause_3_2_normalize_is_idempotent_after_edits() {
     each_input_map(|name, source, index| {
         let (corpus, place) = (index / samples, index % samples);
         let seed = (corpus as u64) << 32 | place as u64;
-        // The session, normalized, made again for the comparison with its normalized self: the
-        // generator starts from its seed each time, so it makes the same edits.
-        let edited = || {
-            let mut random = Random((0x5EED_5EED ^ seed).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
-            let mut document = edit(parse(source));
+        let mut random = Random((0x5EED_5EED ^ seed).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let document = edit(parse(source), |mut document| {
             for _ in 0..4 {
                 random_edit(&mut document, &mut random);
             }
             document.normalize();
-            document
-        };
-        let mut document = edited();
-        assert!(
-            unchanged_by_normalize_in(document.view(), edited()),
-            "{} {:?}",
-            name,
-            source
-        );
-        // The session's state, its document with its detached trees and its bindings, which
-        // the first normalize marked to be rebuilt.
-        let once = format!("{:?}", document);
-        document.normalize();
-        assert_eq!(format!("{:?}", document), once, "{} {:?}", name, source);
-        // Committed, it is normalized: the commit's own normalize changes nothing, and
-        // normalizing it again changes nothing either.
-        let document = commit_unchanged(document);
+            // The session's state, its document with its detached trees and its bindings, which
+            // the first normalize marked to be rebuilt.
+            let once = format!("{:?}", document);
+            document.normalize();
+            assert_eq!(format!("{:?}", document), once, "{} {:?}", name, source);
+            // Committed, it is normalized: the commit's own normalize changes nothing, and
+            // normalizing it again changes nothing either.
+            commit_unchanged(document)
+        });
         assert!(unchanged_by_normalize(&document), "{} {:?}", name, source);
         let once = snapshot(&document);
         let document = support::normalized(document);
@@ -1986,16 +1999,17 @@ fn clause_3_3_unwrap_writes_a_soft_break_after_a_link_ending_in_a_hard_break_as_
         ("![a\\\n](/u)\nc\n", true, "![a\\\n](/u) c\n"),
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-        let mut document = edit(document);
-        let paragraph = document.children(document.root_id()).next().unwrap();
-        let link = document.children(paragraph).next().unwrap();
-        if soft_break {
-            // A soft break after the hard break in the link's text, as a built tree may have.
-            document
-                .append_child(link, EventKind::SoftBreak(Text::Literal("\n")))
-                .unwrap();
-        }
-        let document = normalize_and_commit(document);
+        let document = edit(document, |mut document| {
+            let paragraph = document.children(document.root_id()).next().unwrap();
+            let link = document.children(paragraph).next().unwrap();
+            if soft_break {
+                // A soft break after the hard break in the link's text, as a built tree may have.
+                document
+                    .append_child(link, EventKind::SoftBreak(Text::Literal("\n")))
+                    .unwrap();
+            }
+            normalize_and_commit(document)
+        });
         assert_eq!(
             to_markdown_with_options(&document, &options).unwrap(),
             written,
@@ -2086,20 +2100,21 @@ fn clause_3_3_inline_html_that_could_start_a_block_is_indented() {
 fn clause_5_1_a_tag_before_encoded_whitespace_is_not_alone_on_its_line() {
     for after in ["  \nx", " \nx", "\t\nx"] {
         let document = parse("[b]: n\n\nx\n");
-        let mut document = edit(document);
-        let paragraph = find(&document, is_paragraph);
-        document.extract_children(paragraph).unwrap();
-        document
-            .append_child(
-                paragraph,
-                EventKind::Html {
-                    value: Text::Literal("<b>"),
-                    block: false,
-                },
-            )
-            .unwrap();
-        document.append_child(paragraph, text(after)).unwrap();
-        let document = document.commit();
+        let document = edit(document, |mut document| {
+            let paragraph = find(&document, is_paragraph);
+            document.extract_children(paragraph).unwrap();
+            document
+                .append_child(
+                    paragraph,
+                    EventKind::Html {
+                        value: Text::Literal("<b>"),
+                        block: false,
+                    },
+                )
+                .unwrap();
+            document.append_child(paragraph, text(after)).unwrap();
+            document.commit()
+        });
         let output = to_markdown(&document).unwrap();
         assert!(
             output.starts_with("[b]: n\n\n<b>"),
@@ -2119,15 +2134,16 @@ fn clause_5_1_a_tag_before_encoded_whitespace_is_not_alone_on_its_line() {
 #[test]
 fn clause_3_3_an_inline_document_is_written_as_a_paragraphs_content() {
     let document = parse("x\n");
-    let mut document = edit(document);
-    let root = document.root_id();
-    document.extract_children(root).unwrap();
-    document.append_child(root, text("a ")).unwrap();
-    let emphasis = document
-        .append_child(root, EventKind::Start(Tag::Emphasis))
-        .unwrap();
-    document.append_child(emphasis, text("b")).unwrap();
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let root = document.root_id();
+        document.extract_children(root).unwrap();
+        document.append_child(root, text("a ")).unwrap();
+        let emphasis = document
+            .append_child(root, EventKind::Start(Tag::Emphasis))
+            .unwrap();
+        document.append_child(emphasis, text("b")).unwrap();
+        document.commit()
+    });
     let output = to_markdown(&document).unwrap();
     assert_eq!(output, "a *b*\n");
     let read = normalized(&output);
@@ -2198,9 +2214,8 @@ fn clause_3_3_an_inline_document_escapes_its_text_as_a_paragraphs() {
         ParseOptions::commonmark(),
     ] {
         for (children, expected) in &cases {
-            let appended = || {
-                let document = Document::parse("", &options).unwrap();
-                let mut document = edit(document);
+            let document = Document::parse("", &options).unwrap();
+            let document = edit(document, |mut document| {
                 let root = document.root_id();
                 for (kind, child) in children {
                     let id = document.append_child(root, kind.clone()).unwrap();
@@ -2208,28 +2223,24 @@ fn clause_3_3_an_inline_document_escapes_its_text_as_a_paragraphs() {
                         document.append_child(id, child.clone()).unwrap();
                     }
                 }
+                let (document, unchanged) = normalize_and_compare(document);
+                assert!(unchanged, "{:?}", expected);
                 document
-            };
-            let document = appended();
-            assert!(
-                unchanged_by_normalize_in(document.view(), appended()),
-                "{:?}",
-                expected
-            );
-            let document = commit_unchanged(document);
+            });
             let output = to_markdown(&document).unwrap();
             assert_eq!(output, *expected, "{options:?}");
             // The same children in a paragraph are written the same.
-            let mut paragraph = edit(document.clone());
-            let root = paragraph.root_id();
-            let moved = paragraph.extract_children(root).unwrap();
-            let parent = paragraph
-                .append_child(root, EventKind::Start(Tag::Paragraph))
-                .unwrap();
-            for id in moved {
-                paragraph.attach(parent, id, None).unwrap();
-            }
-            let paragraph = commit_unchanged(paragraph);
+            let paragraph = edit(document.clone(), |mut paragraph| {
+                let root = paragraph.root_id();
+                let moved = paragraph.extract_children(root).unwrap();
+                let parent = paragraph
+                    .append_child(root, EventKind::Start(Tag::Paragraph))
+                    .unwrap();
+                for id in moved {
+                    paragraph.attach(parent, id, None).unwrap();
+                }
+                commit_unchanged(paragraph)
+            });
             assert_eq!(to_markdown(&paragraph).unwrap(), output, "{options:?}");
             // It reads back as a paragraph holding the root's content.
             let read = support::normalized(Document::parse(output.as_str(), &options).unwrap());
@@ -2536,13 +2547,14 @@ fn clause_3_3_a_paragraph_that_starts_an_html_block_has_no_spelling_but_after_a_
     // which detaching the definition that it continued gives (#193).
     let document = parse("[b]: n\n    <div>\n");
     assert_eq!(to_markdown(&document).unwrap(), "[b]: n\n    <div>\n");
-    let mut document = edit(document);
-    let definition = find(&document, is_definition);
-    document.detach(definition).unwrap();
-    assert!(matches!(
-        round_trip(document.commit(), &MarkdownOptions::default(), false),
-        Outcome::Unwritable(_)
-    ));
+    edit(document, |mut document| {
+        let definition = find(&document, is_definition);
+        document.detach(definition).unwrap();
+        assert!(matches!(
+            round_trip(document.commit(), &MarkdownOptions::default(), false),
+            Outcome::Unwritable(_)
+        ));
+    });
 }
 
 #[test]
@@ -2559,28 +2571,29 @@ fn clause_3_3_a_table_that_the_limit_would_cut_has_no_spelling() {
             .find(|&id| kind(document.node(id).unwrap().kind()))
             .unwrap()
     };
-    let mut document = edit(document);
-    let root = document.root_id();
-    let table = child(&document, root, |kind| {
-        matches!(kind, EventKind::Start(Tag::Table { .. }))
+    let document = edit(document, |mut document| {
+        let root = document.root_id();
+        let table = child(&document, root, |kind| {
+            matches!(kind, EventKind::Start(Tag::Table { .. }))
+        });
+        let paragraph = child(&document, root, |kind| {
+            matches!(kind, EventKind::Start(Tag::Paragraph { .. }))
+        });
+        let body = child(&document, table, |kind| {
+            matches!(kind, EventKind::Start(Tag::TableBody))
+        });
+        // The paragraph's text moves into a row after the table's last one.
+        let text = document.children(paragraph).next().unwrap();
+        let row = document
+            .append_child(body, EventKind::Start(Tag::TableRow))
+            .unwrap();
+        let cell = document
+            .append_child(row, EventKind::Start(Tag::TableCell))
+            .unwrap();
+        document.attach(cell, text, None).unwrap();
+        document.detach(paragraph).unwrap();
+        document.commit()
     });
-    let paragraph = child(&document, root, |kind| {
-        matches!(kind, EventKind::Start(Tag::Paragraph { .. }))
-    });
-    let body = child(&document, table, |kind| {
-        matches!(kind, EventKind::Start(Tag::TableBody))
-    });
-    // The paragraph's text moves into a row after the table's last one.
-    let text = document.children(paragraph).next().unwrap();
-    let row = document
-        .append_child(body, EventKind::Start(Tag::TableRow))
-        .unwrap();
-    let cell = document
-        .append_child(row, EventKind::Start(Tag::TableCell))
-        .unwrap();
-    document.attach(cell, text, None).unwrap();
-    document.detach(paragraph).unwrap();
-    let document = document.commit();
     let error = to_markdown(&document).unwrap_err();
     assert_eq!(error.rule_id, "unwritable-node");
 }
@@ -2679,22 +2692,23 @@ fn clause_3_4_a_copy_after_a_list_keeps_its_line_ending() {
 fn clause_3_4_edited_trees_keep_paragraphs_in_tight_items() {
     let document = parse("- a\n- b\n");
     let source = parse("Para\n");
-    let mut document = edit(document);
-    let item = find(&document, is_item);
-    let paragraph_id = first(&document, item);
-    document
-        .insert_from(
-            item,
-            Some(paragraph_id),
-            source.root().children(),
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    assert_eq!(
-        document.view().html(),
-        "<ul>\n<li>a\nPara</li>\n<li>b</li>\n</ul>\n"
-    );
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let item = find(&document, is_item);
+        let paragraph_id = first(&document, item);
+        document
+            .insert_from(
+                item,
+                Some(paragraph_id),
+                source.root().children(),
+                &InsertOptions::default(),
+            )
+            .unwrap();
+        assert_eq!(
+            document.view().html(),
+            "<ul>\n<li>a\nPara</li>\n<li>b</li>\n</ul>\n"
+        );
+        document.commit()
+    });
     let loose = "<ul>\n<li>\n<p>a</p>\n<p>Para</p>\n</li>\n<li>\n<p>b</p>\n</li>\n</ul>\n";
     assert_eq!(html(&document), loose);
     let written = to_markdown(&document).unwrap();
@@ -2715,31 +2729,34 @@ fn blocks_of(document: &impl Read, id: NodeId) -> Vec<NodeId> {
         .collect()
 }
 
-/// The first item of the tight list in `context` whose first block is a paragraph, and a session
-/// over the document with the item's children parsed from `fragment`.
-fn parsed_into(context: &'static str, fragment: &str) -> (Editor<&'static str>, NodeId) {
-    let document = Document::parse(context, &ParseOptions::default()).unwrap();
-    let mut document = edit(document);
-    let item = all(&document, is_item)
-        .into_iter()
-        .find(|&item| is_paragraph(document.node(first(&document, item)).unwrap().kind()))
-        .unwrap();
-    document.replace_children(item, fragment).unwrap();
-    (document, item)
+/// The first item of the tight list in `context`, parsed under `options`, whose first block is a
+/// paragraph, and a session over the document with the item's children parsed from `fragment`,
+/// both given to `session`.
+fn parsed_into<R>(
+    context: &'static str,
+    options: &ParseOptions,
+    fragment: &str,
+    session: impl FnOnce(Editor<&'static str>, NodeId) -> R,
+) -> R {
+    let document = Document::parse(context, options).unwrap();
+    edit(document, |mut document| {
+        let item = all(&document, is_item)
+            .into_iter()
+            .find(|&item| is_paragraph(document.node(first(&document, item)).unwrap().kind()))
+            .unwrap();
+        document.replace_children(item, fragment).unwrap();
+        session(document, item)
+    })
 }
 
 /// The first item of the tight list in `context` whose first block is a paragraph, given `blocks`
 /// in a row, not counting separators, with the separators `parse_children` gives them. Each two are
 /// parsed apart by a blank line, or, where that would merge them, such as two lists of one kind, by
 /// an HTML comment, which is then removed with the separator after it, so that they are in a row as
-/// an edit can put them. `@` in a block is its label, unique to its place. It is given by a
-/// function that makes the session again each time it is called, with the same IDs, so that the
-/// session can be compared with itself normalized and edited otherwise: the commit would normalize
-/// it.
-fn tight_item(
-    context: &'static str,
-    blocks: &[&str],
-) -> impl Fn() -> (Editor<&'static str>, NodeId) {
+/// an edit can put them. `@` in a block is its label, unique to its place. Its session is
+/// made again each time it is opened, with the same IDs, so that the session can be compared with
+/// itself normalized and edited otherwise: the commit would normalize it.
+fn tight_item(context: &'static str, blocks: &[&str]) -> TightItem {
     let blocks: Vec<String> = blocks
         .iter()
         .enumerate()
@@ -2747,47 +2764,78 @@ fn tight_item(
         .collect();
     let mut fragment = blocks[0].clone();
     for pair in blocks.windows(2) {
-        let (document, item) = parsed_into(context, &format!("{}\n\n{}", pair[0], pair[1]));
-        fragment.push_str(if blocks_of(&document.view(), item).len() == 2 {
-            "\n\n"
-        } else {
-            "\n\n<!---->\n\n"
-        });
+        parsed_into(
+            context,
+            &ParseOptions::default(),
+            &format!("{}\n\n{}", pair[0], pair[1]),
+            |document, item| {
+                fragment.push_str(if blocks_of(&document.view(), item).len() == 2 {
+                    "\n\n"
+                } else {
+                    "\n\n<!---->\n\n"
+                });
+            },
+        );
         fragment.push_str(&pair[1]);
     }
-    move || {
-        let (mut document, item) = parsed_into(context, &fragment);
-        let separator = |document: View<'_, &str>, id: Option<&NodeId>| {
-            id.is_some_and(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind(),
-                    EventKind::Separator { .. }
-                )
-            })
-        };
-        for spacer in blocks_of(&document.view(), item) {
-            let view = document.view();
-            let comment = match view.node(spacer).unwrap().kind() {
-                EventKind::Html { value, .. } => value.resolve(view.source()).unwrap() == "<!---->",
-                _ => false,
-            };
-            if !comment {
-                continue;
-            }
-            let children: Vec<NodeId> = view.children(item).collect();
-            let at = children.iter().position(|&id| id == spacer).unwrap();
-            document.detach(spacer).unwrap();
-            if separator(document.view(), children.get(at + 1)) {
-                document.detach(children[at + 1]).unwrap();
-            }
-        }
-        assert_eq!(
-            blocks_of(&document.view(), item).len(),
-            blocks.len(),
-            "{:?}",
-            blocks
-        );
-        (document, item)
+    TightItem {
+        context,
+        blocks,
+        fragment,
+    }
+}
+
+/// The item of `tight_item`, as the fragment parsed into it, and its blocks in a row.
+struct TightItem {
+    context: &'static str,
+    blocks: Vec<String>,
+    fragment: String,
+}
+
+impl TightItem {
+    /// Open a session of the list with the item, and give it to `session`.
+    fn session<R>(&self, session: impl FnOnce(Editor<&'static str>, NodeId) -> R) -> R {
+        let blocks = &self.blocks;
+        parsed_into(
+            self.context,
+            &ParseOptions::default(),
+            &self.fragment,
+            |mut document, item| {
+                let separator = |document: View<'_, &str>, id: Option<&NodeId>| {
+                    id.is_some_and(|&id| {
+                        matches!(
+                            document.node(id).unwrap().kind(),
+                            EventKind::Separator { .. }
+                        )
+                    })
+                };
+                for spacer in blocks_of(&document.view(), item) {
+                    let view = document.view();
+                    let comment = match view.node(spacer).unwrap().kind() {
+                        EventKind::Html { value, .. } => {
+                            value.resolve(view.source()).unwrap() == "<!---->"
+                        }
+                        _ => false,
+                    };
+                    if !comment {
+                        continue;
+                    }
+                    let children: Vec<NodeId> = view.children(item).collect();
+                    let at = children.iter().position(|&id| id == spacer).unwrap();
+                    document.detach(spacer).unwrap();
+                    if separator(document.view(), children.get(at + 1)) {
+                        document.detach(children[at + 1]).unwrap();
+                    }
+                }
+                assert_eq!(
+                    blocks_of(&document.view(), item).len(),
+                    blocks.len(),
+                    "{:?}",
+                    blocks
+                );
+                session(document, item)
+            },
+        )
     }
 }
 
@@ -2815,31 +2863,28 @@ fn with_lists_of(mut document: Editor<&str>, normalized: &impl Read) -> String {
 /// would normalize it, and made again for each use (`tight_item`).
 fn assert_tight_item_settles(context: &'static str, blocks: &[&str], options: &MarkdownOptions) {
     let tight_item = tight_item(context, blocks);
-    let (document, item) = tight_item();
-    let adjacent = adjacent_html_blocks(document.view(), item);
-    let normalizing = || {
-        let (mut normalized, _) = tight_item();
+    let (adjacent, document) = tight_item.session(|document, item| {
+        (
+            adjacent_html_blocks(document.view(), item),
+            document.commit(),
+        )
+    });
+    tight_item.session(|mut normalized, _| {
         normalized.normalize();
-        normalized
-    };
-    let mut normalized = normalizing();
-    assert!(
-        unchanged_by_normalize_in(normalized.view(), normalizing()),
-        "{:?}",
-        blocks
-    );
-    let once = format!("{:?}", normalized);
-    normalized.normalize();
-    assert_eq!(format!("{:?}", normalized), once, "{:?}", blocks);
-    assert_eq!(
-        normalized.view().html(),
-        with_lists_of(tight_item().0, &normalized.view()),
-        "{:?} in {:?}",
-        blocks,
-        context
-    );
+        let once = format!("{:?}", normalized);
+        normalized.normalize();
+        assert_eq!(format!("{:?}", normalized), once, "{:?}", blocks);
+        let lists = tight_item.session(|document, _| with_lists_of(document, &normalized.view()));
+        assert_eq!(
+            normalized.view().html(),
+            lists,
+            "{:?} in {:?}",
+            blocks,
+            context
+        );
+    });
     // Committed, the session is normalized as `round_trip` normalizes it first.
-    match round_trip(document.commit(), options, false) {
+    match round_trip(document, options, false) {
         Outcome::Pass => {}
         Outcome::Unwritable(_) if adjacent => {}
         Outcome::Rejected | Outcome::Unwritable(_) => panic!("rejected {:?}", blocks),
@@ -2992,28 +3037,32 @@ fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
         // A kind-6 HTML block and a paragraph (#191).
         ("<div>\n\na", "- <div>\n\n  a\n\n- q\n"),
     ];
+    // The session of the list with the item's children replaced by `fragment`, made again for
+    // each use, as the commit would normalize it.
+    let replaced = "- p\n- q\n";
     for (fragment, output) in cases {
         for options in [blank_line_html_blocks(), ParseOptions::default()] {
-            // The session, made again for each use, as the commit would normalize it.
-            let replaced = || {
-                let document = Document::parse("- p\n- q\n", &options).unwrap();
-                let mut document = edit(document);
-                let item = find(&document, is_item);
-                document.replace_children(item, fragment).unwrap();
-                document
-            };
             // Normalized, the document reads as the session's commit gives it. Its lists are read
             // in the session that normalizes it, whose IDs are the same session's again.
-            let mut normalizing = replaced();
-            normalizing.normalize();
-            let loose = with_lists_of(replaced(), &normalizing);
-            let normalized = normalizing.commit();
+            let (loose, normalized) =
+                parsed_into(replaced, &options, fragment, |mut normalizing, _| {
+                    normalizing.normalize();
+                    let loose = parsed_into(replaced, &options, fragment, |document, _| {
+                        with_lists_of(document, &normalizing)
+                    });
+                    (loose, normalizing.commit())
+                });
             assert!(loose.contains("<li>\n"), "{:?}: {}", fragment, loose);
             assert_eq!(html(&normalized), loose, "{:?}", fragment);
             assert_eq!(to_markdown(&normalized).unwrap(), output, "{:?}", fragment);
             assert!(
                 matches!(
-                    round_trip(replaced().commit(), &MarkdownOptions::default(), false),
+                    round_trip(
+                        parsed_into(replaced, &options, fragment, |document, _| document
+                            .commit()),
+                        &MarkdownOptions::default(),
+                        false
+                    ),
                     Outcome::Pass
                 ),
                 "{:?}",
@@ -3029,7 +3078,8 @@ fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
         &MarkdownOptions::default(),
     );
     // A kind 1–5 HTML block closed on its last line ends there, so the list stays tight.
-    let document = tight_item("- p\n- q\n", &["<!-- c -->", "a"])().0.commit();
+    let document =
+        tight_item("- p\n- q\n", &["<!-- c -->", "a"]).session(|document, _| document.commit());
     assert_eq!(to_markdown(&document).unwrap(), "- <!-- c -->\n  a\n- q\n");
     // A parsed HTML block that interrupts a paragraph after its leading spaces stays tight.
     for input in [
@@ -3073,17 +3123,15 @@ fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
         assert_eq!(written, output.unwrap_or(input), "{:?}", input);
         assert_eq!(html(&parse(&written)), before, "{:?}", input);
     }
-    let document = tight_item("- p\n- q\n", &["[a]: /u", "| - |\n| - |"])()
-        .0
-        .commit();
+    let document = tight_item("- p\n- q\n", &["[a]: /u", "| - |\n| - |"])
+        .session(|document, _| document.commit());
     assert_eq!(
         to_markdown(&document).unwrap(),
         "- [a]: /u\n  | \\- |\n  | --- |\n- q\n"
     );
     // Two tables, which would read back as one.
-    let document = tight_item("- p\n- q\n", &["| a |\n| - |", "| b |\n| - |"])()
-        .0
-        .commit();
+    let document = tight_item("- p\n- q\n", &["| a |\n| - |", "| b |\n| - |"])
+        .session(|document, _| document.commit());
     assert_eq!(
         to_markdown(&document).unwrap(),
         "- | a |\n  | --- |\n\n  | b |\n  | --- |\n\n- q\n"
@@ -3093,17 +3141,18 @@ fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
 #[test]
 fn clause_3_6_other_ids_stay_valid() {
     // The IDs are a session's, found before it normalizes and read after it.
-    let mut document = edit(parse("a\\*b\n\n# c\n"));
-    let paragraph_id = first(&document, document.root_id());
-    let heading = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Heading(_)))
+    edit(parse("a\\*b\n\n# c\n"), |mut document| {
+        let paragraph_id = first(&document, document.root_id());
+        let heading = find(&document, |kind| {
+            matches!(kind, EventKind::Start(Tag::Heading(_)))
+        });
+        document.normalize();
+        assert_eq!(first(&document, document.root_id()), paragraph_id);
+        assert!(matches!(
+            document.node(heading).unwrap().kind(),
+            EventKind::Start(Tag::Heading(1))
+        ));
     });
-    document.normalize();
-    assert_eq!(first(&document, document.root_id()), paragraph_id);
-    assert!(matches!(
-        document.node(heading).unwrap().kind(),
-        EventKind::Start(Tag::Heading(1))
-    ));
 }
 
 // 4. Settled.
@@ -3134,22 +3183,23 @@ fn clause_5_3_writing_errors_are_errors() {
     // A list's start has at most 9 digits, as the parser stores it (1.2), so a longer one is
     // refused where the value is set, and no list has a number too long to write (#496).
     let document = parse("1. a\n");
-    let mut document = edit(document);
-    let list = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::List { .. }))
+    edit(document, |mut document| {
+        let list = find(&document, |kind| {
+            matches!(kind, EventKind::Start(Tag::List { .. }))
+        });
+        let start = |start| {
+            EventKind::Start(Tag::List {
+                start: Some(start),
+                tight: true,
+            })
+        };
+        assert!(matches!(
+            document.set_kind(list, start(1_000_000_000)),
+            Err(StreamError::InvalidValue)
+        ));
+        document.set_kind(list, start(999_999_999)).unwrap();
+        assert_eq!(to_markdown(&document.commit()).unwrap(), "999999999. a\n");
     });
-    let start = |start| {
-        EventKind::Start(Tag::List {
-            start: Some(start),
-            tight: true,
-        })
-    };
-    assert!(matches!(
-        document.set_kind(list, start(1_000_000_000)),
-        Err(StreamError::InvalidValue)
-    ));
-    document.set_kind(list, start(999_999_999)).unwrap();
-    assert_eq!(to_markdown(&document.commit()).unwrap(), "999999999. a\n");
 }
 
 #[test]
@@ -3220,52 +3270,54 @@ fn clause_5_4_trees_that_break_an_ancestor_rule_render() {
         ),
     ] {
         let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
-        let mut document = edit(document);
-        let parent = find(
-            &document,
-            |kind| matches!(kind, EventKind::Start(tag) if tag.kind() == parent),
-        );
-        document.append_child(parent, kind).unwrap();
-        document.append_child(parent, text("z")).unwrap();
-        assert_eq!(
-            round_trip::assert_refused_and_rendered(&commit_unchanged(document)),
-            expected,
-            "{:?}",
-            source
-        );
+        edit(document, |mut document| {
+            let parent = find(
+                &document,
+                |kind| matches!(kind, EventKind::Start(tag) if tag.kind() == parent),
+            );
+            document.append_child(parent, kind).unwrap();
+            document.append_child(parent, text("z")).unwrap();
+            assert_eq!(
+                round_trip::assert_refused_and_rendered(&commit_unchanged(document)),
+                expected,
+                "{:?}",
+                source
+            );
+        });
     }
     // Rendered alone, a node below a link is no link's content, so its call is a live one, with
     // the footnotes section after it.
     let document = Document::parse("[a *b*](u)\n\n[^N]: n\n", &ParseOptions::gfm()).unwrap();
-    let mut document = edit(document);
-    let emphasis = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Emphasis))
+    edit(document, |mut document| {
+        let emphasis = find(&document, |kind| {
+            matches!(kind, EventKind::Start(Tag::Emphasis))
+        });
+        document
+            .append_child(
+                emphasis,
+                EventKind::FootnoteReference {
+                    identifier: Text::Literal("N"),
+                    label: None,
+                },
+            )
+            .unwrap();
+        let mut alone = String::new();
+        document
+            .resolution()
+            .node(emphasis)
+            .unwrap()
+            .render_node(&CompileOptions::default(), &mut alone)
+            .unwrap();
+        assert!(
+            alone.contains("<sup><a href=\"#user-content-fn-") && alone.contains("footnotes"),
+            "{:?}",
+            alone
+        );
+        assert!(
+            round_trip::assert_refused_and_rendered(&commit_unchanged(document))
+                .contains("<em>b[^N]</em>")
+        );
     });
-    document
-        .append_child(
-            emphasis,
-            EventKind::FootnoteReference {
-                identifier: Text::Literal("N"),
-                label: None,
-            },
-        )
-        .unwrap();
-    let mut alone = String::new();
-    document
-        .resolution()
-        .node(emphasis)
-        .unwrap()
-        .render_node(&CompileOptions::default(), &mut alone)
-        .unwrap();
-    assert!(
-        alone.contains("<sup><a href=\"#user-content-fn-") && alone.contains("footnotes"),
-        "{:?}",
-        alone
-    );
-    assert!(
-        round_trip::assert_refused_and_rendered(&commit_unchanged(document))
-            .contains("<em>b[^N]</em>")
-    );
 }
 
 #[test]
@@ -3361,193 +3413,196 @@ fn clause_5_5_normalize_markdown_is_parse_normalize_unwrap() {
 #[test]
 fn clause_6_1_failed_edits_change_nothing() {
     let document = parse("# h\n\na *b*\n\n- c\n\n[d]: /u\n");
-    let mut document = edit(document);
-    let root = document.root_id();
-    let heading = first(&document, root);
-    let paragraph_id = all(&document, is_paragraph)[0];
-    let item = find(&document, is_item);
-    let source = parse("# x\n\n[^d]\n\n[^d]: e\n");
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.set_kind(heading, EventKind::Start(Tag::BlockQuote))
-    });
-    assert_rejected(&mut document, StreamError::Unbalanced, |document| {
-        document.attach(item, root, None)
-    });
-    assert_rejected(&mut document, StreamError::Unbalanced, |document| {
-        document.detach(root)
-    });
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.replace_children(paragraph_id, "# x")
-    });
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.insert_from(
-            root,
-            None,
-            source.root().children(),
-            &InsertOptions { heading_shift: 6 },
-        )
-    });
-    assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.set_text(paragraph_id, "x")
+    edit(document, |mut document| {
+        let root = document.root_id();
+        let heading = first(&document, root);
+        let paragraph_id = all(&document, is_paragraph)[0];
+        let item = find(&document, is_item);
+        let source = parse("# x\n\n[^d]\n\n[^d]: e\n");
+        assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
+            document.set_kind(heading, EventKind::Start(Tag::BlockQuote))
+        });
+        assert_rejected(&mut document, StreamError::Unbalanced, |document| {
+            document.attach(item, root, None)
+        });
+        assert_rejected(&mut document, StreamError::Unbalanced, |document| {
+            document.detach(root)
+        });
+        assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
+            document.replace_children(paragraph_id, "# x")
+        });
+        assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+            document.insert_from(
+                root,
+                None,
+                source.root().children(),
+                &InsertOptions { heading_shift: 6 },
+            )
+        });
+        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
+            document.set_text(paragraph_id, "x")
+        });
     });
 }
 
 #[test]
 fn clause_6_2_error_kinds() {
     let document = parse("a\n\n- b\n\n> q\n\n[d]: /u\n\n[d]: /v\n");
-    let mut document = edit(document);
-    let root = document.root_id();
-    let paragraph_id = first(&document, root);
-    let text_id = first(&document, paragraph_id);
-    let list = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::List { .. }))
-    });
-    let item = first(&document, list);
-    let quote = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
-    let loose = document.append_child(root, paragraph()).unwrap();
-    document.detach(loose).unwrap();
-    let larger_source = "a\n\n".repeat(100);
-    let larger = edit(parse(&larger_source));
-    let outside = larger.descendants(larger.root_id()).last().unwrap();
-    let source = parse("s[^n]\n\n[^n]: other\n\n# t\n");
-    let nodes: Vec<_> = source.root().children().collect();
-    let far = Text::Source(0..10_000);
-
-    // InvalidRange: an ID that is not in the arena, as a node or a parent.
-    type Edit = fn(&mut Editor<&str>, NodeId, &Document<&str>) -> Result<(), StreamError>;
-    let invalid_ids: [Edit; 11] = [
-        |document, id, _| document.set_kind(id, text("x")),
-        |document, id, _| document.append_child(id, text("x")).map(|_| ()),
-        |document, id, _| document.detach(id),
-        |document, id, _| {
-            let root = document.view().root();
-            document.attach(root.id(), id, None)
-        },
-        |document, id, _| {
-            let paragraph_id = first(&document.view(), document.view().root().id());
-            document.attach(id, paragraph_id, None)
-        },
-        |document, id, _| document.extract_children(id).map(|_| ()),
-        |document, id, _| document.set_text(id, "x"),
-        |document, id, _| document.set_syntax(id, None),
-        |document, id, _| document.replace_children(id, "x"),
-        |document, id, source| {
-            document
-                .insert_from(
-                    id,
-                    None,
-                    source.root().children(),
-                    &InsertOptions::default(),
-                )
-                .map(|_| ())
-        },
-        |document, id, source| {
-            document
-                .replace_heading_section(id, 0, source, true, true)
-                .map(|_| ())
-        },
-    ];
-    for edit in invalid_ids {
-        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-            edit(document, outside, &source)
+    edit(document, |mut document| {
+        let root = document.root_id();
+        let paragraph_id = first(&document, root);
+        let text_id = first(&document, paragraph_id);
+        let list = find(&document, |kind| {
+            matches!(kind, EventKind::Start(Tag::List { .. }))
         });
-    }
-    // A source range outside the source.
-    assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.append_child(paragraph_id, EventKind::Text(far.clone()))
-    });
-    assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.set_kind(text_id, EventKind::Text(far.clone()))
-    });
-    // A position that is not a child of the parent.
-    assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.attach(root, loose, Some(text_id))
-    });
-    assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.insert_from(
-            root,
-            Some(text_id),
-            nodes.iter().copied(),
-            &InsertOptions::default(),
-        )
-    });
-    // A position that is not in the arena.
-    assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.attach(root, loose, Some(outside))
-    });
-    assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.insert_from(
-            root,
-            Some(outside),
-            nodes.iter().copied(),
-            &InsertOptions::default(),
-        )
-    });
-    // Nodes of more than one document, though one is a copy of the other.
-    let copy = source.clone();
-    assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        let mixed = [source.root(), copy.root()].map(|root| root.first_child().unwrap());
-        document.insert_from(root, None, mixed, &InsertOptions::default())
-    });
-    // set_text of a node that is not text, and syntax for an incompatible node.
-    assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.set_text(paragraph_id, "x")
-    });
-    assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-        document.set_syntax(
-            paragraph_id,
-            Some(NodeSyntax::Link {
-                form: base_markdown::LinkForm::Explicit,
-            }),
-        )
-    });
+        let item = first(&document, list);
+        let quote = find(&document, |kind| {
+            matches!(kind, EventKind::Start(Tag::BlockQuote))
+        });
+        let loose = document.append_child(root, paragraph()).unwrap();
+        document.detach(loose).unwrap();
+        let larger_source = "a\n\n".repeat(100);
+        let outside = edit(parse(&larger_source), |larger| {
+            larger.descendants(larger.root_id()).last().unwrap()
+        });
+        let source = parse("s[^n]\n\n[^n]: other\n\n# t\n");
+        let nodes: Vec<_> = source.root().children().collect();
+        let far = Text::Source(0..10_000);
 
-    // Unbalanced: a leaf parent, an end event appended, a cycle, moving or detaching the root.
-    assert_rejected(&mut document, StreamError::Unbalanced, |document| {
-        document.append_child(text_id, text("x"))
-    });
-    assert_rejected(&mut document, StreamError::Unbalanced, |document| {
-        document.attach(text_id, loose, None)
-    });
-    assert_rejected(&mut document, StreamError::Unbalanced, |document| {
-        document.replace_children(text_id, "x")
-    });
-    assert_rejected(&mut document, StreamError::Unbalanced, |document| {
-        document.append_child(paragraph_id, EventKind::End(TagKind::Paragraph))
-    });
-    assert_rejected(&mut document, StreamError::Unbalanced, |document| {
-        document.attach(item, list, None)
-    });
-    assert_rejected(&mut document, StreamError::Unbalanced, |document| {
-        document.attach(quote, root, None)
-    });
-    assert_rejected(&mut document, StreamError::Unbalanced, |document| {
-        document.detach(root)
-    });
+        // InvalidRange: an ID that is not in the arena, as a node or a parent.
+        type Edit = fn(&mut Editor<&str>, NodeId, &Document<&str>) -> Result<(), StreamError>;
+        let invalid_ids: [Edit; 11] = [
+            |document, id, _| document.set_kind(id, text("x")),
+            |document, id, _| document.append_child(id, text("x")).map(|_| ()),
+            |document, id, _| document.detach(id),
+            |document, id, _| {
+                let root = document.view().root();
+                document.attach(root.id(), id, None)
+            },
+            |document, id, _| {
+                let paragraph_id = first(&document.view(), document.view().root().id());
+                document.attach(id, paragraph_id, None)
+            },
+            |document, id, _| document.extract_children(id).map(|_| ()),
+            |document, id, _| document.set_text(id, "x"),
+            |document, id, _| document.set_syntax(id, None),
+            |document, id, _| document.replace_children(id, "x"),
+            |document, id, source| {
+                document
+                    .insert_from(
+                        id,
+                        None,
+                        source.root().children(),
+                        &InsertOptions::default(),
+                    )
+                    .map(|_| ())
+            },
+            |document, id, source| {
+                document
+                    .replace_heading_section(id, 0, source, true, true)
+                    .map(|_| ())
+            },
+        ];
+        for edit in invalid_ids {
+            assert_rejected(&mut document, StreamError::InvalidRange, |document| {
+                edit(document, outside, &source)
+            });
+        }
+        // A source range outside the source.
+        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
+            document.append_child(paragraph_id, EventKind::Text(far.clone()))
+        });
+        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
+            document.set_kind(text_id, EventKind::Text(far.clone()))
+        });
+        // A position that is not a child of the parent.
+        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
+            document.attach(root, loose, Some(text_id))
+        });
+        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
+            document.insert_from(
+                root,
+                Some(text_id),
+                nodes.iter().copied(),
+                &InsertOptions::default(),
+            )
+        });
+        // A position that is not in the arena.
+        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
+            document.attach(root, loose, Some(outside))
+        });
+        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
+            document.insert_from(
+                root,
+                Some(outside),
+                nodes.iter().copied(),
+                &InsertOptions::default(),
+            )
+        });
+        // Nodes of more than one document, though one is a copy of the other.
+        let copy = source.clone();
+        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
+            let mixed = [source.root(), copy.root()].map(|root| root.first_child().unwrap());
+            document.insert_from(root, None, mixed, &InsertOptions::default())
+        });
+        // set_text of a node that is not text, and syntax for an incompatible node.
+        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
+            document.set_text(paragraph_id, "x")
+        });
+        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
+            document.set_syntax(
+                paragraph_id,
+                Some(NodeSyntax::Link {
+                    form: base_markdown::LinkForm::Explicit,
+                }),
+            )
+        });
 
-    // InvalidNesting: what the content model does not allow there, a change of kind that
-    // set_kind cannot make in place, a fragment that does not parse into what its parent holds.
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.append_child(root, text("x"))
-    });
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.attach(paragraph_id, loose, None)
-    });
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.set_kind(paragraph_id, EventKind::Start(Tag::Heading(1)))
-    });
-    assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
-        document.replace_children(paragraph_id, "# x")
-    });
+        // Unbalanced: a leaf parent, an end event appended, a cycle, moving or detaching the root.
+        assert_rejected(&mut document, StreamError::Unbalanced, |document| {
+            document.append_child(text_id, text("x"))
+        });
+        assert_rejected(&mut document, StreamError::Unbalanced, |document| {
+            document.attach(text_id, loose, None)
+        });
+        assert_rejected(&mut document, StreamError::Unbalanced, |document| {
+            document.replace_children(text_id, "x")
+        });
+        assert_rejected(&mut document, StreamError::Unbalanced, |document| {
+            document.append_child(paragraph_id, EventKind::End(TagKind::Paragraph))
+        });
+        assert_rejected(&mut document, StreamError::Unbalanced, |document| {
+            document.attach(item, list, None)
+        });
+        assert_rejected(&mut document, StreamError::Unbalanced, |document| {
+            document.attach(quote, root, None)
+        });
+        assert_rejected(&mut document, StreamError::Unbalanced, |document| {
+            document.detach(root)
+        });
 
-    // InvalidValue: an invalid value. A copy, and a move of a binding, are accepted.
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.append_child(root, EventKind::Start(Tag::Heading(7)))
-    });
-    assert_rejected(&mut document, StreamError::InvalidValue, |document| {
-        document.append_child(root, definition("", "/x"))
+        // InvalidNesting: what the content model does not allow there, a change of kind that
+        // set_kind cannot make in place, a fragment that does not parse into what its parent holds.
+        assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
+            document.append_child(root, text("x"))
+        });
+        assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
+            document.attach(paragraph_id, loose, None)
+        });
+        assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
+            document.set_kind(paragraph_id, EventKind::Start(Tag::Heading(1)))
+        });
+        assert_rejected(&mut document, StreamError::InvalidNesting, |document| {
+            document.replace_children(paragraph_id, "# x")
+        });
+
+        // InvalidValue: an invalid value. A copy, and a move of a binding, are accepted.
+        assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+            document.append_child(root, EventKind::Start(Tag::Heading(7)))
+        });
+        assert_rejected(&mut document, StreamError::InvalidValue, |document| {
+            document.append_child(root, definition("", "/x"))
+        });
     });
 }
 
@@ -3555,23 +3610,24 @@ fn clause_6_2_error_kinds() {
 fn clause_6_3_insert_from_copies_as_pasting() {
     let source = parse("# s\n\n[l][r] x[^n]\n\n[r]: /r\n\n[^n]: note\n");
     let document = parse("a[^n]\n\n[^n]: mine\n");
-    let mut document = edit(document);
-    let root = document.root_id();
-    document
-        .insert_from(
-            root,
-            None,
-            source.root().children(),
-            &InsertOptions { heading_shift: 1 },
-        )
-        .unwrap();
-    // The copies keep their names and definitions, which come first, so they bind; `mine` is a
-    // copy now, which renders nothing.
-    let resolution = document.resolution();
-    let note = resolution.footnote_definition("N").unwrap();
-    assert_eq!(resolution.at(note).unwrap().text_content(), "note");
-    assert!(resolution.definition("r").is_some());
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let root = document.root_id();
+        document
+            .insert_from(
+                root,
+                None,
+                source.root().children(),
+                &InsertOptions { heading_shift: 1 },
+            )
+            .unwrap();
+        // The copies keep their names and definitions, which come first, so they bind; `mine` is a
+        // copy now, which renders nothing.
+        let resolution = document.resolution();
+        let note = resolution.footnote_definition("N").unwrap();
+        assert_eq!(resolution.at(note).unwrap().text_content(), "note");
+        assert!(resolution.definition("r").is_some());
+        document.commit()
+    });
     assert_eq!(
         to_markdown(&document).unwrap(),
         "## s\n\n[l][r] x[^n]\n\n[r]: /r\n\n[^n]: note\n\na[^n]\n\n[^n]: mine\n"
@@ -3581,29 +3637,30 @@ fn clause_6_3_insert_from_copies_as_pasting() {
 #[test]
 fn clause_6_3_same_document_moves_keep_names() {
     let document = parse("> [a]\n\n[a]: /1\n");
-    let mut document = edit(document);
-    let quote = first(&document, document.root_id());
-    let paragraph_id = first(&document, quote);
-    let root = document.root_id();
-    document.detach(paragraph_id).unwrap();
-    document.attach(root, paragraph_id, None).unwrap();
-    let link = find(&document.view(), |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
+    edit(document, |mut document| {
+        let quote = first(&document, document.root_id());
+        let paragraph_id = first(&document, quote);
+        let root = document.root_id();
+        document.detach(paragraph_id).unwrap();
+        document.attach(root, paragraph_id, None).unwrap();
+        let link = find(&document.view(), |kind| {
+            matches!(kind, EventKind::Start(Tag::Link(_)))
+        });
+        assert!(matches!(
+            document.view().node(link).unwrap().kind(),
+            EventKind::Start(Tag::Link(Target::Reference(_)))
+        ));
+        assert_eq!(
+            document
+                .resolution()
+                .node(link)
+                .unwrap()
+                .destination()
+                .unwrap()
+                .0,
+            "/1"
+        );
     });
-    assert!(matches!(
-        document.view().node(link).unwrap().kind(),
-        EventKind::Start(Tag::Link(Target::Reference(_)))
-    ));
-    assert_eq!(
-        document
-            .resolution()
-            .node(link)
-            .unwrap()
-            .destination()
-            .unwrap()
-            .0,
-        "/1"
-    );
 }
 
 // 7. Costs.
@@ -3628,17 +3685,18 @@ fn clause_7_2_issue_226_detached_lookups_are_linear() {
     assert_linear("text_content in a detached tree", 500, |size| {
         let source = "> [a]\n>\n".repeat(size) + "\n[a]: /u\n";
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        let mut document = edit(document);
-        let quote = first(&document, document.root_id());
-        document.detach(quote).unwrap();
-        let paragraphs: Vec<_> = document.view().node(quote).unwrap().children().collect();
-        // The view's resolution builds its own bindings, as `Document::resolve` does, where the
-        // session's would be kept across the runs.
-        timed(|| {
-            let resolution = document.view().resolve();
-            for &paragraph in &paragraphs {
-                resolution.at(paragraph).unwrap().text_content();
-            }
+        edit(document, |mut document| {
+            let quote = first(&document, document.root_id());
+            document.detach(quote).unwrap();
+            let paragraphs: Vec<_> = document.view().node(quote).unwrap().children().collect();
+            // The view's resolution builds its own bindings, as `Document::resolve` does, where the
+            // session's would be kept across the runs.
+            timed(|| {
+                let resolution = document.view().resolve();
+                for &paragraph in &paragraphs {
+                    resolution.at(paragraph).unwrap().text_content();
+                }
+            })
         })
     });
 }
@@ -3648,17 +3706,18 @@ fn clause_7_2_issue_226_detached_lookups_are_linear() {
 fn clause_7_1_edits_deep_in_phrasing_are_linear() {
     assert_linear("append_child deep in phrasing", 200, |size| {
         let document = parse("a\n");
-        let mut document = edit(document);
-        let mut parent = first(&document, document.root_id());
-        for _ in 0..size {
-            parent = document
-                .append_child(parent, EventKind::Start(Tag::Emphasis))
-                .unwrap();
-        }
-        timed(|| {
+        edit(document, |mut document| {
+            let mut parent = first(&document, document.root_id());
             for _ in 0..size {
-                document.append_child(parent, EventKind::HardBreak).unwrap();
+                parent = document
+                    .append_child(parent, EventKind::Start(Tag::Emphasis))
+                    .unwrap();
             }
+            timed(|| {
+                for _ in 0..size {
+                    document.append_child(parent, EventKind::HardBreak).unwrap();
+                }
+            })
         })
     });
 }
@@ -3753,33 +3812,34 @@ fn clause_3_1_lists_record_the_spacing_they_read_back_with() {
             return;
         }
         let mut random = Random(index as u64 * 2 + 1);
-        let mut document = edit(document);
-        let spacing = spacing(&document);
-        for (id, _) in spacing {
-            let kind = match *document.view().node(id).unwrap().kind() {
-                EventKind::Start(Tag::List { start, .. }) => Tag::List {
-                    start,
-                    tight: random.below(2) == 0,
-                },
-                EventKind::Start(Tag::Item { checked, .. }) => Tag::Item {
-                    checked,
-                    spread: random.below(2) == 0,
-                },
-                _ => unreachable!("spacing is of lists and items"),
-            };
-            document.set_kind(id, EventKind::Start(kind)).unwrap();
-        }
-        // The commit normalizes, as `round_trip` does first.
-        match round_trip(document.commit(), options, true) {
-            Outcome::Pass => {}
-            Outcome::Rejected | Outcome::Unwritable(_) => {
-                panic!("{} {:?} is refused", name, source)
+        edit(document, |mut document| {
+            let spacing = spacing(&document);
+            for (id, _) in spacing {
+                let kind = match *document.view().node(id).unwrap().kind() {
+                    EventKind::Start(Tag::List { start, .. }) => Tag::List {
+                        start,
+                        tight: random.below(2) == 0,
+                    },
+                    EventKind::Start(Tag::Item { checked, .. }) => Tag::Item {
+                        checked,
+                        spread: random.below(2) == 0,
+                    },
+                    _ => unreachable!("spacing is of lists and items"),
+                };
+                document.set_kind(id, EventKind::Start(kind)).unwrap();
             }
-            Outcome::Fail(failure) => panic!(
-                "{} {} {:?}: {:?}\n{}\n{}",
-                failure.kind, name, source, failure.output, failure.before, failure.after
-            ),
-        }
+            // The commit normalizes, as `round_trip` does first.
+            match round_trip(document.commit(), options, true) {
+                Outcome::Pass => {}
+                Outcome::Rejected | Outcome::Unwritable(_) => {
+                    panic!("{} {:?} is refused", name, source)
+                }
+                Outcome::Fail(failure) => panic!(
+                    "{} {} {:?}: {:?}\n{}\n{}",
+                    failure.kind, name, source, failure.output, failure.before, failure.after
+                ),
+            }
+        });
     });
 }
 
@@ -3986,18 +4046,19 @@ fn clause_3_3_shortcut_and_collapsed_references_keep_their_kind() {
 #[test]
 fn gap_issue_216() {
     let document = parse("- a\n");
-    let mut document = edit(document);
-    let item = find(&document, is_item);
-    document
-        .append_child(
-            item,
-            EventKind::Separator {
-                value: Text::Literal("\n"),
-                conditional: false,
-            },
-        )
-        .unwrap();
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let item = find(&document, is_item);
+        document
+            .append_child(
+                item,
+                EventKind::Separator {
+                    value: Text::Literal("\n"),
+                    conditional: false,
+                },
+            )
+            .unwrap();
+        document.commit()
+    });
     assert!(document
         .find(is_item)
         .children()
@@ -4054,17 +4115,18 @@ fn clause_3_3_a_block_after_an_empty_item_in_an_item_stays_in_it() {
         "- [^F]: 2. x\n\n      3. b\n\n  ]\n",
     ] {
         let document = parse(source);
-        let mut document = edit(document);
-        let emptied = all(&document, is_paragraph)[1];
-        document.detach(emptied).unwrap();
-        assert!(
-            matches!(
-                round_trip(document.commit(), &MarkdownOptions::default(), false),
-                Outcome::Pass
-            ),
-            "{:?}",
-            source
-        );
+        edit(document, |mut document| {
+            let emptied = all(&document, is_paragraph)[1];
+            document.detach(emptied).unwrap();
+            assert!(
+                matches!(
+                    round_trip(document.commit(), &MarkdownOptions::default(), false),
+                    Outcome::Pass
+                ),
+                "{:?}",
+                source
+            );
+        });
     }
 }
 
@@ -4079,24 +4141,25 @@ fn clause_3_3_an_html_block_keeps_its_container_after_an_edit() {
         ("* - c\n    </div>\n  b\n    <div>", 1, false),
     ] {
         let document = parse(source);
-        let mut document = edit(document);
-        let detached = all(&document, is_paragraph)[index];
-        document.detach(detached).unwrap();
-        // The separators on both sides of the paragraph stay, and are written as one.
-        let separators = all(&document.view(), |kind| {
-            matches!(kind, EventKind::Separator { .. })
-        });
-        for pair in separators.windows(2) {
-            let next = document.view().node(pair[0]).unwrap().next_sibling();
-            if next.map(|node| node.id()) == Some(pair[1]) {
-                document.detach(pair[1]).unwrap();
+        edit(document, |mut document| {
+            let detached = all(&document, is_paragraph)[index];
+            document.detach(detached).unwrap();
+            // The separators on both sides of the paragraph stay, and are written as one.
+            let separators = all(&document.view(), |kind| {
+                matches!(kind, EventKind::Separator { .. })
+            });
+            for pair in separators.windows(2) {
+                let next = document.view().node(pair[0]).unwrap().next_sibling();
+                if next.map(|node| node.id()) == Some(pair[1]) {
+                    document.detach(pair[1]).unwrap();
+                }
             }
-        }
-        match round_trip(document.commit(), &MarkdownOptions::default(), false) {
-            Outcome::Pass => {}
-            Outcome::Fail(failure) if !tree && failure.kind == "tree" => {}
-            _ => panic!("{:?}", source),
-        }
+            match round_trip(document.commit(), &MarkdownOptions::default(), false) {
+                Outcome::Pass => {}
+                Outcome::Fail(failure) if !tree && failure.kind == "tree" => {}
+                _ => panic!("{:?}", source),
+            }
+        });
     }
 }
 
@@ -4109,143 +4172,143 @@ fn gap_issue_231() {
         value: Text::Literal("\n"),
         conditional: false,
     };
-    // The session that empties the root and moves the first paragraph's text into it, made
-    // again for the comparison with its normalized self.
-    let emptied = || {
-        let document = parse("a\n\nb\n");
-        let mut document = edit(document);
+    // A session empties the root and moves the first paragraph's text into it.
+    let document = parse("a\n\nb\n");
+    edit(document, |mut document| {
         let root = document.root_id();
         let children = document.extract_children(root).unwrap();
         let text = first(&document.view(), children[0]);
         document.detach(text).unwrap();
         document.attach(root, text, None).unwrap();
-        (document, root, children, text)
-    };
-    let (mut document, root, children, text) = emptied();
-    assert_eq!(document.view().html(), "a");
-    assert!(unchanged_by_normalize_in(document.view(), emptied().0));
-    // It holds phrasing alone: no block or separator joins it, by any edit.
-    assert!(matches!(
-        document.append_child(root, EventKind::Rule),
-        Err(StreamError::InvalidNesting)
-    ));
-    assert!(matches!(
-        document.append_child(root, separator()),
-        Err(StreamError::InvalidNesting)
-    ));
-    for &child in &children {
+        assert_eq!(document.view().html(), "a");
+        assert!(support::view_unchanged_by_normalize(document.view()));
+        // It holds phrasing alone: no block or separator joins it, by any edit.
         assert!(matches!(
-            document.attach(root, child, None),
+            document.append_child(root, EventKind::Rule),
             Err(StreamError::InvalidNesting)
         ));
         assert!(matches!(
-            document.attach(root, child, Some(text)),
+            document.append_child(root, separator()),
             Err(StreamError::InvalidNesting)
         ));
-    }
-    let blocks = parse("x\n\n***\n");
-    for after in [None, Some(text)] {
-        assert!(matches!(
-            document.insert_from(
-                root,
-                after,
-                blocks.root().children(),
-                &InsertOptions::default()
+        for &child in &children {
+            assert!(matches!(
+                document.attach(root, child, None),
+                Err(StreamError::InvalidNesting)
+            ));
+            assert!(matches!(
+                document.attach(root, child, Some(text)),
+                Err(StreamError::InvalidNesting)
+            ));
+        }
+        let blocks = parse("x\n\n***\n");
+        for after in [None, Some(text)] {
+            assert!(matches!(
+                document.insert_from(
+                    root,
+                    after,
+                    blocks.root().children(),
+                    &InsertOptions::default()
+                ),
+                Err(StreamError::InvalidNesting)
+            ));
+        }
+        // Its events rebuild it.
+        let events: Vec<Event<'_>> = document.view().events().map(Result::unwrap).collect();
+        let mut builder = base_markdown::DocumentBuilder::new();
+        builder
+            .consume(&mut events.into_iter().map(Ok), usize::MAX)
+            .unwrap();
+        assert_eq!(
+            html(
+                &builder
+                    .finish(
+                        document.view().source(),
+                        base_markdown::MarkdownOptions::default(),
+                        base_markdown::Editor::commit
+                    )
+                    .unwrap()
             ),
-            Err(StreamError::InvalidNesting)
-        ));
-    }
-    // Its events rebuild it.
-    let events: Vec<Event<'_>> = document.view().events().map(Result::unwrap).collect();
-    let mut builder = base_markdown::DocumentBuilder::new();
-    builder
-        .consume(&mut events.into_iter().map(Ok), usize::MAX)
-        .unwrap();
-    assert_eq!(
-        html(
-            &builder
-                .finish(
-                    document.view().source(),
-                    base_markdown::MarkdownOptions::default()
-                )
-                .map(base_markdown::Editor::commit)
-                .unwrap()
-        ),
-        "a"
-    );
-    // Its commit leaves the tree as it is.
-    let document = commit_unchanged(document);
-    assert_eq!(html(&document), "a");
+            "a"
+        );
+        // Its commit leaves the tree as it is.
+        let document = commit_unchanged(document);
+        assert_eq!(html(&document), "a");
+    });
     // Copying a clone's strong after the strong of an inline document adds no separator, so
     // detaching the first leaves phrasing alone, which takes no rule (#336).
     let document = parse("");
-    let mut document = edit(document);
-    let root = document.root_id();
-    let strong = document
-        .append_child(root, EventKind::Start(Tag::Strong))
-        .unwrap();
-    document
-        .append_child(strong, EventKind::Text(Text::Literal("a")))
-        .unwrap();
-    // The clone is of the committed document, which the commit leaves as it is.
-    let document = commit_unchanged(document);
+    let document = edit(document, |mut document| {
+        let root = document.root_id();
+        let strong = document
+            .append_child(root, EventKind::Start(Tag::Strong))
+            .unwrap();
+        document
+            .append_child(strong, EventKind::Text(Text::Literal("a")))
+            .unwrap();
+        // The clone is of the committed document, which the commit leaves as it is.
+        commit_unchanged(document)
+    });
     let clone = document.clone();
-    let mut document = edit(document);
-    let root = document.root_id();
-    let is_strong = |kind: &EventKind| matches!(kind, EventKind::Start(Tag::Strong));
-    let strong = find(&document, is_strong);
-    document
-        .insert_from(
-            root,
-            Some(strong),
-            [clone.find(is_strong)],
-            &InsertOptions::default(),
-        )
-        .unwrap();
-    document.detach(strong).unwrap();
-    assert!(matches!(
-        document.append_child(root, EventKind::Rule),
-        Err(StreamError::InvalidNesting)
-    ));
+    edit(document, |mut document| {
+        let root = document.root_id();
+        let is_strong = |kind: &EventKind| matches!(kind, EventKind::Start(Tag::Strong));
+        let strong = find(&document, is_strong);
+        document
+            .insert_from(
+                root,
+                Some(strong),
+                [clone.find(is_strong)],
+                &InsertOptions::default(),
+            )
+            .unwrap();
+        document.detach(strong).unwrap();
+        assert!(matches!(
+            document.append_child(root, EventKind::Rule),
+            Err(StreamError::InvalidNesting)
+        ));
+    });
     // A root whose first child is a separator holds blocks, so phrasing cannot go before it.
     let document = parse("");
-    let mut document = edit(document);
-    let root = document.root_id();
-    let first_separator = document.append_child(root, separator()).unwrap();
-    let phrasing = parse("c\n");
-    let paragraph = phrasing.root().first_child().unwrap();
-    let c = paragraph.first_child().unwrap();
-    assert!(matches!(
-        document.insert_from(root, None, [c], &InsertOptions::default()),
-        Err(StreamError::InvalidNesting)
-    ));
-    assert!(matches!(
-        document.append_child(root, EventKind::Text(Text::Literal("t"))),
-        Err(StreamError::InvalidNesting)
-    ));
-    assert_eq!(
-        document.view().children(root).collect::<Vec<_>>(),
-        [first_separator]
-    );
+    edit(document, |mut document| {
+        let root = document.root_id();
+        let first_separator = document.append_child(root, separator()).unwrap();
+        let phrasing = parse("c\n");
+        let paragraph = phrasing.root().first_child().unwrap();
+        let c = paragraph.first_child().unwrap();
+        assert!(matches!(
+            document.insert_from(root, None, [c], &InsertOptions::default()),
+            Err(StreamError::InvalidNesting)
+        ));
+        assert!(matches!(
+            document.append_child(root, EventKind::Text(Text::Literal("t"))),
+            Err(StreamError::InvalidNesting)
+        ));
+        assert_eq!(
+            document.view().children(root).collect::<Vec<_>>(),
+            [first_separator]
+        );
+    });
     // The leading separator that the issue's edits leave is removed by normalizing.
     let document = parse("```\nc\n```\n\n[ a ]:/3 \"t\"\n\n[é]: /5\n  \"multi\nline\"\n");
-    let mut document = edit(document);
-    let root = document.root_id();
-    let code = first(&document, root);
-    let definition = document.children(root).nth(2).unwrap();
-    document.detach(definition).unwrap();
-    document.detach(code).unwrap();
-    document.attach(root, code, None).unwrap();
-    assert!(matches!(
-        document
-            .view()
-            .node(first(&document.view(), root))
-            .unwrap()
-            .kind(),
-        EventKind::Separator { .. }
-    ));
-    assert!(document.view().html().starts_with('\n'));
-    let document = document.commit();
+    let document = edit(document, |mut document| {
+        let root = document.root_id();
+        let code = first(&document, root);
+        let definition = document.children(root).nth(2).unwrap();
+        document.detach(definition).unwrap();
+        document.detach(code).unwrap();
+        document.attach(root, code, None).unwrap();
+        assert!(matches!(
+            document
+                .view()
+                .node(first(&document.view(), root))
+                .unwrap()
+                .kind(),
+            EventKind::Separator { .. }
+        ));
+        assert!(document.view().html().starts_with('\n'));
+        document.commit()
+    });
     assert!(!matches!(
         document.root().first_child().unwrap().kind(),
         EventKind::Separator { .. }

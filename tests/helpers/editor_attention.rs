@@ -220,27 +220,28 @@ pub(crate) fn text(editor: &mut Editor<String>, parent: NodeId, value: &'static 
 
 // `a [b [^n] c](/u) d` with the footnote defined, and a bound call outside the link, in the
 // session that built it, as its commit would make the call in the link text.
-pub(crate) fn built_calls_in_links() -> Editor<String> {
+pub(crate) fn built_calls_in_links<R>(session: impl FnOnce(Editor<String>) -> R) -> R {
     let options = ParseOptions::gfm();
     let document = Document::parse(String::from("[^n]: x\n"), &options).unwrap();
-    let mut editor = edit(document);
-    let paragraph = paragraph_of(&mut editor);
-    text(&mut editor, paragraph, "a ");
-    let target = Target::Resource {
-        destination: Text::Literal("/u"),
-        title: None,
-    };
-    let link = editor
-        .append_child(paragraph, EventKind::Start(Tag::Link(target)))
-        .unwrap();
-    text(&mut editor, link, "b ");
-    let call = EventKind::FootnoteReference {
-        identifier: Text::Literal("N"),
-        label: Some(Text::Literal("n")),
-    };
-    editor.append_child(link, call.clone()).unwrap();
-    text(&mut editor, link, " c");
-    text(&mut editor, paragraph, " d ");
-    editor.append_child(paragraph, call).unwrap();
-    editor
+    edit(document, |mut editor| {
+        let paragraph = paragraph_of(&mut editor);
+        text(&mut editor, paragraph, "a ");
+        let target = Target::Resource {
+            destination: Text::Literal("/u"),
+            title: None,
+        };
+        let link = editor
+            .append_child(paragraph, EventKind::Start(Tag::Link(target)))
+            .unwrap();
+        text(&mut editor, link, "b ");
+        let call = EventKind::FootnoteReference {
+            identifier: Text::Literal("N"),
+            label: Some(Text::Literal("n")),
+        };
+        editor.append_child(link, call.clone()).unwrap();
+        text(&mut editor, link, " c");
+        text(&mut editor, paragraph, " d ");
+        editor.append_child(paragraph, call).unwrap();
+        session(editor)
+    })
 }

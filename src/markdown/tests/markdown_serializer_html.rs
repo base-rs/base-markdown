@@ -54,10 +54,11 @@ fn a_loose_list_that_nothing_shows_loose_reads_back_tight() {
             list.then(|| loose.clone())
         });
         assert_eq!(to_markdown(&copy).unwrap(), written, "{:?}", source);
-        let mut editor = document.edit(MarkdownOptions::default());
-        let list = editor.children(editor.root_id()).next().unwrap();
-        editor.set_kind(list, loose.clone()).unwrap();
-        let document = editor.commit();
+        let document = document.edit(MarkdownOptions::default(), |mut editor| {
+            let list = editor.children(editor.root_id()).next().unwrap();
+            editor.set_kind(list, loose.clone()).unwrap();
+            editor.commit()
+        });
         let expected = if tight { &kind } else { &loose };
         assert_eq!(
             document.root().first_child().unwrap().kind(),
@@ -97,9 +98,9 @@ fn rebuilt(
     builder.consume(&mut events, usize::MAX).unwrap();
     builder
         .finish(
-            document.source().to_owned(),
+            String::from(document.source()),
             base_markdown::MarkdownOptions::default(),
+            unsettled,
         )
-        .map(unsettled)
         .unwrap()
 }

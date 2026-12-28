@@ -160,10 +160,11 @@ fn a_parsed_item_has_the_number_its_source_writes() {
     }
     // A detached item has no list, so no number.
     let document = parse("1. a\n2. b\n");
-    let mut editor = edit(document);
-    let second = items(&editor, first_list(&editor))[1];
-    editor.detach(second).unwrap();
-    assert_eq!(editor.view().syntax(second), None);
+    edit(document, |mut editor| {
+        let second = items(&editor, first_list(&editor))[1];
+        editor.detach(second).unwrap();
+        assert_eq!(editor.view().syntax(second), None);
+    });
 }
 
 /// The first item shows its list's start, whatever its source writes: a list given another start
@@ -172,56 +173,61 @@ fn a_parsed_item_has_the_number_its_source_writes() {
 #[test]
 fn the_first_item_shows_its_lists_start() {
     let document = parse("1. a\n2. b\n3. c\n");
-    let mut editor = edit(document);
-    let list = first_list(&editor);
-    editor.set_kind(list, ordered(5)).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[5, 2, 3]));
-    let first = items(&editor.view(), list)[0];
-    editor.set_kind(list, ordered(1)).unwrap();
-    editor.detach(first).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[1, 3]));
+    edit(document, |mut editor| {
+        let list = first_list(&editor);
+        editor.set_kind(list, ordered(5)).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[5, 2, 3]));
+        let first = items(&editor.view(), list)[0];
+        editor.set_kind(list, ordered(1)).unwrap();
+        editor.detach(first).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[1, 3]));
+    });
     // Leading zeros are the source's spelling of the start, kept only while it is that number
     // and its list's first item in the source: an item that becomes first is spelled from the
     // start, whatever its source writes (#634).
     let document = parse("003. a\n004. b\n");
     let list = first_list(&document);
     assert_eq!(numbers(&document, list), vec![Some((3, 2)), Some((4, 2))]);
-    let mut editor = edit(document);
-    let list = first_list(&editor);
-    editor.set_kind(list, ordered(4)).unwrap();
-    assert_eq!(
-        numbers(&editor.view(), list),
-        vec![Some((4, 0)), Some((4, 2))]
-    );
-    let first = items(&editor.view(), list)[0];
-    editor.detach(first).unwrap();
-    assert_eq!(numbers(&editor.view(), list), vec![Some((4, 0))]);
+    edit(document, |mut editor| {
+        let list = first_list(&editor);
+        editor.set_kind(list, ordered(4)).unwrap();
+        assert_eq!(
+            numbers(&editor.view(), list),
+            vec![Some((4, 0)), Some((4, 2))]
+        );
+        let first = items(&editor.view(), list)[0];
+        editor.detach(first).unwrap();
+        assert_eq!(numbers(&editor.view(), list), vec![Some((4, 0))]);
+    });
     let document = parse("003. a\n03. b\n");
-    let mut editor = edit(document);
-    let list = first_list(&editor);
-    let first = items(&editor, list)[0];
-    editor.detach(first).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[3]));
+    edit(document, |mut editor| {
+        let list = first_list(&editor);
+        let first = items(&editor, list)[0];
+        editor.detach(first).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[3]));
+    });
     // Moved first in another list whose start its source spells.
     let document = parse("1. a\n007. b\n\n- x\n\n7. c\n8. d\n");
-    let mut editor = edit(document);
-    let [from, _, to] = lists(&editor)[..] else {
-        unreachable!()
-    };
-    let moved = items(&editor, from)[1];
-    let first = items(&editor, to)[0];
-    editor.attach(to, moved, Some(first)).unwrap();
-    assert_eq!(numbers(&editor.view(), to), plain(&[7, 7, 8]));
-    editor.attach(from, moved, None).unwrap();
-    assert_eq!(numbers(&editor.view(), from), plain(&[1, 2]));
+    edit(document, |mut editor| {
+        let [from, _, to] = lists(&editor)[..] else {
+            unreachable!()
+        };
+        let moved = items(&editor, from)[1];
+        let first = items(&editor, to)[0];
+        editor.attach(to, moved, Some(first)).unwrap();
+        assert_eq!(numbers(&editor.view(), to), plain(&[7, 7, 8]));
+        editor.attach(from, moved, None).unwrap();
+        assert_eq!(numbers(&editor.view(), from), plain(&[1, 2]));
+    });
     // Moved into a list an edit made, which has an empty span, at the start of the source.
     let document = parse("003. a\n004. b\n");
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    let first = items(&editor, first_list(&editor))[0];
-    let made = editor.append_child(root, ordered(3)).unwrap();
-    editor.attach(made, first, None).unwrap();
-    assert_eq!(numbers(&editor.view(), made), plain(&[3]));
+    edit(document, |mut editor| {
+        let root = editor.root_id();
+        let first = items(&editor, first_list(&editor))[0];
+        let made = editor.append_child(root, ordered(3)).unwrap();
+        editor.attach(made, first, None).unwrap();
+        assert_eq!(numbers(&editor.view(), made), plain(&[3]));
+    });
 }
 
 /// An item placed after another is numbered one more than it, and one placed first shows the
@@ -231,57 +237,61 @@ fn the_first_item_shows_its_lists_start() {
 #[test]
 fn an_edit_numbers_the_item_it_places() {
     let document = parse("1. a\n2. b\n3. c\n");
-    let mut editor = edit(document);
-    let list = first_list(&editor);
-    let new = editor.append_child(list, item()).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[1, 2, 3, 4]));
-    let first = items(&editor.view(), list)[0];
-    editor.attach(list, new, Some(first)).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[1, 1, 2, 3]));
-    // The item that was first keeps the start it showed, which its source no longer spells.
-    let moved = parse("1. a\n2. b\n");
-    let mut moved = edit(moved);
-    let moved_list = first_list(&moved);
-    moved.set_kind(moved_list, ordered(5)).unwrap();
-    let old_first = items(&moved.view(), moved_list)[0];
-    let added = moved.append_child(moved_list, item()).unwrap();
-    assert_eq!(numbers(&moved.view(), moved_list), plain(&[5, 2, 3]));
-    moved.attach(moved_list, added, Some(old_first)).unwrap();
-    assert_eq!(numbers(&moved.view(), moved_list), plain(&[5, 5, 2]));
-    // Moved to the end, it is numbered after the last, and the item that becomes first shows the
-    // start.
-    editor.attach(list, new, None).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[1, 2, 3, 4]));
-    // Attached where it is, nothing changes.
-    let [a, b, ..] = items(&editor.view(), list)[..] else {
-        unreachable!()
-    };
-    editor.attach(list, a, Some(b)).unwrap();
-    editor.attach(list, new, None).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[1, 2, 3, 4]));
+    edit(document, |mut editor| {
+        let list = first_list(&editor);
+        let new = editor.append_child(list, item()).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[1, 2, 3, 4]));
+        let first = items(&editor.view(), list)[0];
+        editor.attach(list, new, Some(first)).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[1, 1, 2, 3]));
+        // The item that was first keeps the start it showed, which its source no longer spells.
+        let moved = parse("1. a\n2. b\n");
+        edit(moved, |mut moved| {
+            let moved_list = first_list(&moved);
+            moved.set_kind(moved_list, ordered(5)).unwrap();
+            let old_first = items(&moved.view(), moved_list)[0];
+            let added = moved.append_child(moved_list, item()).unwrap();
+            assert_eq!(numbers(&moved.view(), moved_list), plain(&[5, 2, 3]));
+            moved.attach(moved_list, added, Some(old_first)).unwrap();
+            assert_eq!(numbers(&moved.view(), moved_list), plain(&[5, 5, 2]));
+        });
+        // Moved to the end, it is numbered after the last, and the item that becomes first shows the
+        // start.
+        editor.attach(list, new, None).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[1, 2, 3, 4]));
+        // Attached where it is, nothing changes.
+        let [a, b, ..] = items(&editor.view(), list)[..] else {
+            unreachable!()
+        };
+        editor.attach(list, a, Some(b)).unwrap();
+        editor.attach(list, new, None).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[1, 2, 3, 4]));
+    });
     // From another list, an item is numbered for where it lands.
     let document = parse("1. a\n2. b\n\n- c\n");
     let c = items(&document, lists(&document)[1])[0];
     assert_eq!(c.syntax(), None);
-    let mut editor = edit(document);
-    let list = first_list(&editor);
-    let c = items(&editor, lists(&editor)[1])[0];
-    editor.attach(list, c, None).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[1, 2, 3]));
+    edit(document, |mut editor| {
+        let list = first_list(&editor);
+        let c = items(&editor, lists(&editor)[1])[0];
+        editor.attach(list, c, None).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[1, 2, 3]));
+    });
     // A built list counts from its start, up to nine digits.
     let document = parse("");
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    for (start, expected) in [
-        (7, plain(&[7, 8, 9])),
-        (999_999_998, plain(&[999_999_998, 999_999_999, 999_999_999])),
-    ] {
-        let list = editor.append_child(root, ordered(start)).unwrap();
-        for _ in 0..3 {
-            editor.append_child(list, item()).unwrap();
+    edit(document, |mut editor| {
+        let root = editor.root_id();
+        for (start, expected) in [
+            (7, plain(&[7, 8, 9])),
+            (999_999_998, plain(&[999_999_998, 999_999_999, 999_999_999])),
+        ] {
+            let list = editor.append_child(root, ordered(start)).unwrap();
+            for _ in 0..3 {
+                editor.append_child(list, item()).unwrap();
+            }
+            assert_eq!(numbers(&editor.view(), list), expected);
         }
-        assert_eq!(numbers(&editor.view(), list), expected);
-    }
+    });
 }
 
 /// A list made ordered numbers none of its items, so that it takes constant time: an item with no
@@ -290,48 +300,50 @@ fn an_edit_numbers_the_item_it_places() {
 #[test]
 fn a_list_made_ordered_shows_its_start_for_an_item_with_no_number() {
     let document = parse("- a\n- b\n- c\n");
-    let mut editor = edit(document);
-    let list = first_list(&editor);
-    editor.set_kind(list, ordered(4)).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[4, 4, 4]));
-    let second = items(&editor.view(), list)[1];
-    editor.set_syntax(second, number(9)).unwrap();
-    editor
-        .set_kind(
-            second,
-            EventKind::Start(Tag::Item {
-                checked: None,
-                spread: true,
-            }),
-        )
-        .unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[4, 9, 4]));
-    let bullets = EventKind::Start(Tag::List {
-        start: None,
-        tight: true,
+    let (document, bullets) = edit(document, |mut editor| {
+        let list = first_list(&editor);
+        editor.set_kind(list, ordered(4)).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[4, 4, 4]));
+        let second = items(&editor.view(), list)[1];
+        editor.set_syntax(second, number(9)).unwrap();
+        editor
+            .set_kind(
+                second,
+                EventKind::Start(Tag::Item {
+                    checked: None,
+                    spread: true,
+                }),
+            )
+            .unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[4, 9, 4]));
+        let bullets = EventKind::Start(Tag::List {
+            start: None,
+            tight: true,
+        });
+        editor.set_kind(list, bullets.clone()).unwrap();
+        assert_eq!(numbers(&editor.view(), list), vec![None; 3]);
+        // Made ordered again after its items moved, the first shows the start, an item keeps the
+        // number it was given, and an item placed while the list was a bullet list has none.
+        let [first, _, last] = items(&editor.view(), list)[..] else {
+            unreachable!()
+        };
+        editor.attach(list, last, Some(first)).unwrap();
+        let added = editor.append_child(list, item()).unwrap();
+        editor.set_kind(list, ordered(1)).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[1, 1, 9, 1]));
+        // An item placed now is numbered after the one before it, which shows the start.
+        editor.attach(list, added, None).unwrap();
+        editor.append_child(list, item()).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[1, 1, 9, 1, 2]));
+        // A parsed ordered list made a bullet list and ordered again shows its source's numbers.
+        (parse("3. a\n7. b\n"), bullets)
     });
-    editor.set_kind(list, bullets.clone()).unwrap();
-    assert_eq!(numbers(&editor.view(), list), vec![None; 3]);
-    // Made ordered again after its items moved, the first shows the start, an item keeps the
-    // number it was given, and an item placed while the list was a bullet list has none.
-    let [first, _, last] = items(&editor.view(), list)[..] else {
-        unreachable!()
-    };
-    editor.attach(list, last, Some(first)).unwrap();
-    let added = editor.append_child(list, item()).unwrap();
-    editor.set_kind(list, ordered(1)).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[1, 1, 9, 1]));
-    // An item placed now is numbered after the one before it, which shows the start.
-    editor.attach(list, added, None).unwrap();
-    editor.append_child(list, item()).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[1, 1, 9, 1, 2]));
-    // A parsed ordered list made a bullet list and ordered again shows its source's numbers.
-    let document = parse("3. a\n7. b\n");
-    let mut editor = edit(document);
-    let list = first_list(&editor);
-    editor.set_kind(list, bullets.clone()).unwrap();
-    editor.set_kind(list, ordered(3)).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[3, 7]));
+    edit(document, |mut editor| {
+        let list = first_list(&editor);
+        editor.set_kind(list, bullets.clone()).unwrap();
+        editor.set_kind(list, ordered(3)).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[3, 7]));
+    });
 }
 
 /// A number given to an item lasts past the commit: through its list made a bullet list, whose
@@ -339,37 +351,40 @@ fn a_list_made_ordered_shows_its_start_for_an_item_with_no_number() {
 #[test]
 fn an_items_number_lasts_past_a_commit() {
     let document = parse("");
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    let list = editor.append_child(root, ordered(2)).unwrap();
-    for _ in 0..3 {
-        let item = editor.append_child(list, item()).unwrap();
-        let paragraph = editor
-            .append_child(item, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        editor
-            .append_child(paragraph, EventKind::Text(Text::Literal("a")))
-            .unwrap();
-    }
-    let third = items(&editor.view(), list)[2];
-    editor.set_syntax(third, number(8)).unwrap();
-    let document = editor.commit();
-    assert_eq!(numbers(&document, first_list(&document)), plain(&[2, 3, 8]));
-    let mut editor = edit(document);
-    let list = first_list(&editor);
-    let bullets = EventKind::Start(Tag::List {
-        start: None,
-        tight: true,
+    let document = edit(document, |mut editor| {
+        let root = editor.root_id();
+        let list = editor.append_child(root, ordered(2)).unwrap();
+        for _ in 0..3 {
+            let item = editor.append_child(list, item()).unwrap();
+            let paragraph = editor
+                .append_child(item, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            editor
+                .append_child(paragraph, EventKind::Text(Text::Literal("a")))
+                .unwrap();
+        }
+        let third = items(&editor.view(), list)[2];
+        editor.set_syntax(third, number(8)).unwrap();
+        editor.commit()
     });
-    editor.set_kind(list, bullets).unwrap();
-    let first = items(&editor.view(), list)[0];
-    editor.detach(first).unwrap();
-    let document = editor.commit();
+    assert_eq!(numbers(&document, first_list(&document)), plain(&[2, 3, 8]));
+    let document = edit(document, |mut editor| {
+        let list = first_list(&editor);
+        let bullets = EventKind::Start(Tag::List {
+            start: None,
+            tight: true,
+        });
+        editor.set_kind(list, bullets).unwrap();
+        let first = items(&editor.view(), list)[0];
+        editor.detach(first).unwrap();
+        editor.commit()
+    });
     assert_eq!(numbers(&document, first_list(&document)), vec![None, None]);
-    let mut editor = edit(document);
-    let list = first_list(&editor);
-    editor.set_kind(list, ordered(2)).unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[2, 8]));
+    edit(document, |mut editor| {
+        let list = first_list(&editor);
+        editor.set_kind(list, ordered(2)).unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[2, 8]));
+    });
 }
 
 /// `set_syntax` gives a later item of an ordered list a number of up to nine digits, without
@@ -378,50 +393,51 @@ fn an_items_number_lasts_past_a_commit() {
 #[test]
 fn set_syntax_gives_a_later_item_a_number() {
     let document = parse("1. a\n2. b\n\n- c\n");
-    let mut editor = edit(document);
-    let list = first_list(&editor);
-    let [first, second] = items(&editor, list)[..] else {
-        unreachable!()
-    };
-    let bullet = items(&editor, lists(&editor)[1])[0];
-    editor.set_syntax(second, number(999_999_999)).unwrap();
-    assert_eq!(editor.view().syntax(second), number(999_999_999));
-    editor.set_syntax(second, number(0)).unwrap();
-    assert_eq!(editor.view().syntax(second), number(0));
-    let zeros = Some(NodeSyntax::Item {
-        number: 3,
-        leading_zeros: 1,
-    });
-    let link = Some(NodeSyntax::Link {
-        form: base_markdown::LinkForm::Explicit,
-    });
-    for (id, syntax, error) in [
-        (second, None, StreamError::InvalidRange),
-        (second, number(1_000_000_000), StreamError::InvalidValue),
-        (second, zeros, StreamError::InvalidValue),
-        (second, link, StreamError::InvalidRange),
-        (first, number(4), StreamError::InvalidRange),
-        (bullet, number(4), StreamError::InvalidRange),
-    ] {
+    edit(document, |mut editor| {
+        let list = first_list(&editor);
+        let [first, second] = items(&editor, list)[..] else {
+            unreachable!()
+        };
+        let bullet = items(&editor, lists(&editor)[1])[0];
+        editor.set_syntax(second, number(999_999_999)).unwrap();
+        assert_eq!(editor.view().syntax(second), number(999_999_999));
+        editor.set_syntax(second, number(0)).unwrap();
+        assert_eq!(editor.view().syntax(second), number(0));
+        let zeros = Some(NodeSyntax::Item {
+            number: 3,
+            leading_zeros: 1,
+        });
+        let link = Some(NodeSyntax::Link {
+            form: base_markdown::LinkForm::Explicit,
+        });
+        for (id, syntax, error) in [
+            (second, None, StreamError::InvalidRange),
+            (second, number(1_000_000_000), StreamError::InvalidValue),
+            (second, zeros, StreamError::InvalidValue),
+            (second, link, StreamError::InvalidRange),
+            (first, number(4), StreamError::InvalidRange),
+            (bullet, number(4), StreamError::InvalidRange),
+        ] {
+            assert_eq!(
+                refusal(editor.set_syntax(id, syntax.clone())),
+                format!("{:?}", error),
+                "{:?}",
+                syntax
+            );
+        }
+        assert_eq!(numbers(&editor.view(), list), plain(&[1, 0]));
+        // An item's number belongs only to an item.
+        let paragraph = editor.view().descendants(first).nth(1).unwrap();
         assert_eq!(
-            refusal(editor.set_syntax(id, syntax.clone())),
-            format!("{:?}", error),
-            "{:?}",
-            syntax
+            refusal(editor.set_syntax(paragraph, number(4))),
+            "InvalidRange"
         );
-    }
-    assert_eq!(numbers(&editor.view(), list), plain(&[1, 0]));
-    // An item's number belongs only to an item.
-    let paragraph = editor.view().descendants(first).nth(1).unwrap();
-    assert_eq!(
-        refusal(editor.set_syntax(paragraph, number(4))),
-        "InvalidRange"
-    );
-    editor.detach(second).unwrap();
-    assert_eq!(
-        refusal(editor.set_syntax(second, number(4))),
-        "InvalidRange"
-    );
+        editor.detach(second).unwrap();
+        assert_eq!(
+            refusal(editor.set_syntax(second, number(4))),
+            "InvalidRange"
+        );
+    });
 }
 
 /// An item copied with its list keeps its number, and a copy placed in a list is numbered for
@@ -431,59 +447,63 @@ fn a_copied_item_keeps_its_number_in_its_list() {
     let other = parse("1. a\n1. b\n5. c\n");
     let source_list = first_list(&other);
     let document = parse("x\n");
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    let inserted = editor
-        .insert_from(root, None, [source_list], &InsertOptions::default())
-        .unwrap();
-    assert_eq!(
-        numbers(&editor.view(), inserted.nodes[0]),
-        plain(&[1, 1, 5])
-    );
-    // Without leading zeros, as an explicit number has none.
-    let zeros = parse("003. a\n004. b\n");
-    let inserted = editor
-        .insert_from(root, None, [first_list(&zeros)], &InsertOptions::default())
-        .unwrap();
-    assert_eq!(numbers(&editor.view(), inserted.nodes[0]), plain(&[3, 4]));
+    edit(document, |mut editor| {
+        let root = editor.root_id();
+        let inserted = editor
+            .insert_from(root, None, [source_list], &InsertOptions::default())
+            .unwrap();
+        assert_eq!(
+            numbers(&editor.view(), inserted.nodes[0]),
+            plain(&[1, 1, 5])
+        );
+        // Without leading zeros, as an explicit number has none.
+        let zeros = parse("003. a\n004. b\n");
+        let inserted = editor
+            .insert_from(root, None, [first_list(&zeros)], &InsertOptions::default())
+            .unwrap();
+        assert_eq!(numbers(&editor.view(), inserted.nodes[0]), plain(&[3, 4]));
+    });
     // Items copied into a list, at its front and its end.
     let document = parse("3. x\n4. y\n");
-    let mut editor = edit(document);
-    let list = first_list(&editor);
-    let copies = items(&other, source_list);
-    editor
-        .insert_from(list, None, copies.clone(), &InsertOptions::default())
-        .unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[3, 4, 5, 3, 4]));
-    let last = *items(&editor.view(), list).last().unwrap();
-    editor
-        .insert_from(list, Some(last), copies, &InsertOptions::default())
-        .unwrap();
-    assert_eq!(
-        numbers(&editor.view(), list),
-        plain(&[3, 4, 5, 3, 4, 5, 6, 7])
-    );
+    edit(document, |mut editor| {
+        let list = first_list(&editor);
+        let copies = items(&other, source_list);
+        editor
+            .insert_from(list, None, copies.clone(), &InsertOptions::default())
+            .unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[3, 4, 5, 3, 4]));
+        let last = *items(&editor.view(), list).last().unwrap();
+        editor
+            .insert_from(list, Some(last), copies, &InsertOptions::default())
+            .unwrap();
+        assert_eq!(
+            numbers(&editor.view(), list),
+            plain(&[3, 4, 5, 3, 4, 5, 6, 7])
+        );
+    });
     // Items of a bullet list copied into an ordered one.
     let bullets = parse("- p\n- q\n");
     let document = parse("3. x\n4. y\n");
-    let mut editor = edit(document);
-    let list = first_list(&editor);
-    let last = *items(&editor, list).last().unwrap();
-    let copies = items(&bullets, first_list(&bullets));
-    editor
-        .insert_from(list, Some(last), copies, &InsertOptions::default())
-        .unwrap();
-    assert_eq!(numbers(&editor.view(), list), plain(&[3, 4, 5, 6]));
+    edit(document, |mut editor| {
+        let list = first_list(&editor);
+        let last = *items(&editor, list).last().unwrap();
+        let copies = items(&bullets, first_list(&bullets));
+        editor
+            .insert_from(list, Some(last), copies, &InsertOptions::default())
+            .unwrap();
+        assert_eq!(numbers(&editor.view(), list), plain(&[3, 4, 5, 6]));
+    });
     // A section replaced with one that holds a list.
     let document = parse("# a\n\nb\n");
-    let mut editor = edit(document);
-    let root = editor.root_id();
-    let replacement = parse("1. a\n7. b\n");
-    assert!(editor
-        .replace_heading_section(root, 0, &replacement, false, false)
-        .unwrap());
-    let list = first_list(&editor.view());
-    assert_eq!(numbers(&editor.view(), list), plain(&[1, 7]));
+    edit(document, |mut editor| {
+        let root = editor.root_id();
+        let replacement = parse("1. a\n7. b\n");
+        assert!(editor
+            .replace_heading_section(root, 0, &replacement, false, false)
+            .unwrap());
+        let list = first_list(&editor.view());
+        assert_eq!(numbers(&editor.view(), list), plain(&[1, 7]));
+    });
 }
 
 /// A built item is numbered by its source where its span spells a number, and otherwise one more
@@ -498,10 +518,15 @@ fn a_built_item_is_numbered_by_its_span_or_after_the_item_before_it() {
     while builder.consume(&mut events, usize::MAX).unwrap() == base_markdown::BuildProgress::Pending
     {
     }
-    let document = builder
-        .finish(source.to_owned(), base_markdown::MarkdownOptions::default())
+    builder
+        .finish(
+            source,
+            base_markdown::MarkdownOptions::default(),
+            |document| {
+                assert_eq!(numbers(&document, first_list(&document)), plain(&[4, 9]));
+            },
+        )
         .unwrap();
-    assert_eq!(numbers(&document, first_list(&document)), plain(&[4, 9]));
     // A first item shows its list's start, not the number its span spells.
     let mut builder = DocumentBuilder::with_options(options.clone());
     let mut events = base_markdown::EventParser::new(source, &options).map(|event| {
@@ -513,10 +538,15 @@ fn a_built_item_is_numbered_by_its_span_or_after_the_item_before_it() {
         })
     });
     builder.consume(&mut events, usize::MAX).unwrap();
-    let document = builder
-        .finish(source.to_owned(), base_markdown::MarkdownOptions::default())
+    builder
+        .finish(
+            source,
+            base_markdown::MarkdownOptions::default(),
+            |document| {
+                assert_eq!(numbers(&document, first_list(&document)), plain(&[2, 9]));
+            },
+        )
         .unwrap();
-    assert_eq!(numbers(&document, first_list(&document)), plain(&[2, 9]));
     // Without spans, they count from the start.
     let mut kinds = vec![
         EventKind::Start(Tag::Document {
@@ -545,8 +575,13 @@ fn a_built_item_is_numbered_by_its_span_or_after_the_item_before_it() {
             usize::MAX,
         )
         .unwrap();
-    let document = builder
-        .finish(String::new(), base_markdown::MarkdownOptions::default())
+    builder
+        .finish(
+            String::new(),
+            base_markdown::MarkdownOptions::default(),
+            |document| {
+                assert_eq!(numbers(&document, first_list(&document)), plain(&[4, 5, 6]));
+            },
+        )
         .unwrap();
-    assert_eq!(numbers(&document, first_list(&document)), plain(&[4, 5, 6]));
 }

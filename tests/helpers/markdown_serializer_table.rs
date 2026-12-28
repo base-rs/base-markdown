@@ -16,10 +16,11 @@ use base_markdown::{
 /// and body the others, each of cells of those texts. It is given as events, as a producer gives
 /// one, so that the writer meets the table as it is built, which edits, whose commit normalizes,
 /// would not leave.
-pub(crate) fn built_table(
+pub(crate) fn built_table<R>(
     alignments: &[AlignKind],
     rows: &[&[&str]],
-) -> base_markdown::Editor<String> {
+    session: impl FnOnce(base_markdown::Editor<String>) -> R,
+) -> R {
     use base_markdown::stream::{Event, TagKind};
     let mut events = vec![
         EventKind::Start(Tag::Document {
@@ -63,6 +64,10 @@ pub(crate) fn built_table(
         )
         .unwrap();
     builder
-        .finish(String::new(), base_markdown::MarkdownOptions::default())
+        .finish(
+            String::new(),
+            base_markdown::MarkdownOptions::default(),
+            session,
+        )
         .unwrap()
 }

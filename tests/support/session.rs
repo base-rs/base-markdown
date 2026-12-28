@@ -10,9 +10,10 @@ use base_markdown::{
     NodeId, NodeRef, NodeSyntax, ParseOptions, ResolvedRef, Session, View,
 };
 
-/// An editing session over `document`, for the default options.
-pub fn edit<S: AsRef<str>>(document: Document<S>) -> Editor<S> {
-    document.edit(MarkdownOptions::default())
+/// An editing session over `document`, for the default options, which `edit` is given, and what
+/// it returns.
+pub fn edit<S: AsRef<str>, R>(document: Document<S>, edit: impl FnOnce(Editor<S>) -> R) -> R {
+    document.edit(MarkdownOptions::default(), edit)
 }
 
 /// What the tests read of a tree through its nodes, alike for a committed document and the tree
@@ -291,43 +292,39 @@ pub fn commit_normalizing_once<S: AsRef<str>>(mut editor: Editor<S>) -> Document
 /// `document`, normalized exactly once and unchecked (`commit_normalizing_once`). Elsewhere,
 /// `support::normalized` also checks the result.
 pub fn normalized_once<S: AsRef<str>>(document: Document<S>) -> Document<S> {
-    commit_normalizing_once(edit(document))
+    edit(document, commit_normalizing_once)
 }
 
 /// The tree of `view`'s root, as a document of its own, given to a `DocumentBuilder` as events, as
-/// a producer gives them, in the session that `DocumentBuilder::finish` opens over it, so that what
-/// reads its view meets the tree as the session left it, which a commit would normalize. Each event
-/// is a node's kind as stored, so a reference that nothing binds stays a reference, where the
-/// session's own events give it as its text. Events carry no syntax and the builder numbers the
-/// nodes in document order, so the copy has the syntax that the builder reads from the source, not
-/// one that an edit set, and its own IDs; what the session left detached is not in it. Only the
-/// crate's own tests, of writing trees that are not normalized, end that session without its commit
-/// (`src/markdown/tests.rs`).
+/// a producer gives them, in the session that `DocumentBuilder::finish` opens over it, which `edit`
+/// is given, and what it returns, so that what reads its view meets the tree as the session left
+/// it, which a commit would normalize. Each event is a node's kind as stored, so a reference that
+/// nothing binds stays a reference, where the session's own events give it as its text. Events
+/// carry no syntax and the builder numbers the nodes in document order, so the copy has the syntax
+/// that the builder reads from the source, not one that an edit set, and its own IDs; what the
+/// session left detached is not in it. Only the crate's own tests, of writing trees that are not
+/// normalized, end that session without its commit (`src/markdown/tests.rs`).
 ///
 /// # Panics
 /// Where the copy does not hold the session's tree, kind for kind in document order.
-pub fn as_built<S: AsRef<str>>(view: View<'_, S>) -> Editor<String> {
+pub fn as_built<S: AsRef<str>, R>(view: View<'_, S>, edit: impl FnOnce(Editor<String>) -> R) -> R {
     let mut builder = DocumentBuilder::with_options(view.parse_options().clone());
     builder
         .consume(&mut stored_events(view).into_iter().map(Ok), usize::MAX)
-        .unwrap();
-    let copy = builder
-        .finish(
-            view.source().to_owned(),
-            base_markdown::MarkdownOptions::default(),
-        )
         .unwrap();
     fn kinds<S: AsRef<str>>(root: NodeRef<'_, Session, S>) -> Vec<String> {
         root.descendants()
             .map(|node| format!("{:?}", node.kind()))
             .collect()
     }
-    assert_eq!(
-        kinds(copy.view().root()),
-        kinds(view.root()),
-        "the copy holds the session's tree"
-    );
-    copy
+    let source = view.source().to_owned();
+    let options = base_markdown::MarkdownOptions::default();
+    let copy = |copy: Editor<String>| {
+        let (built, kept) = (kinds(copy.view().root()), kinds(view.root()));
+        assert_eq!(built, kept, "the copy holds the session's tree");
+        edit(copy)
+    };
+    builder.finish(source, options, copy).unwrap()
 }
 
 /// The tree of `view`'s session, rebuilt by [`as_built`] and committed, for a tree that is
@@ -336,7 +333,7 @@ pub fn as_built<S: AsRef<str>>(view: View<'_, S>) -> Editor<String> {
 /// # Panics
 /// Where the commit's normalize changes the copy, as for a tree that is not normalized.
 pub fn rebuilt<S: AsRef<str>>(view: View<'_, S>) -> Document<String> {
-    commit_unchanged(as_built(view))
+    as_built(view, commit_unchanged)
 }
 
 /// The events of the tree of `view`'s root, each node's kind as stored, so a reference that nothing

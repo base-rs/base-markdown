@@ -39,6 +39,40 @@ impl core::fmt::Display for Refusal {
     }
 }
 
+/// Why an editing session gave up: a refused edit's message, or an edit's [`StreamError`], which
+/// `?` converts each into in the closure of [`Document::edit`]. It holds no ID of the session, so a
+/// caller who needs the node that a [`Refusal`] names reads it before `?`.
+#[derive(Debug)]
+pub enum EditFailure {
+    /// An edit was refused, for this reason ([`Refusal::message`]).
+    Refused(Message),
+    /// An edit failed.
+    Stream(StreamError),
+}
+
+impl core::fmt::Display for EditFailure {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Refused(message) => message.fmt(f),
+            Self::Stream(error) => error.fmt(f),
+        }
+    }
+}
+
+impl core::error::Error for EditFailure {}
+
+impl From<Refusal> for EditFailure {
+    fn from(refusal: Refusal) -> Self {
+        Self::Refused(refusal.message)
+    }
+}
+
+impl From<StreamError> for EditFailure {
+    fn from(error: StreamError) -> Self {
+        Self::Stream(error)
+    }
+}
+
 /// An editing session over a document, which [`Document::edit`] starts: it owns the document,
 /// the [`MarkdownOptions`] that its edits are for, and the bindings of a [`Resolution`], which it
 /// keeps valid across its edits, so that a loop of edits that read them takes time linear in what
@@ -56,15 +90,16 @@ impl core::fmt::Display for Refusal {
 ///
 /// let source = "- [a]: /u\n\n  *<div>* x\n";
 /// let document = Document::parse(source, &ParseOptions::default()).unwrap();
-/// let mut editor = document.edit(MarkdownOptions::default());
-/// let list = editor.view().root().first_child().unwrap();
-/// let item = list.first_child().unwrap();
-/// let paragraph = item.children().last().unwrap().id();
-/// editor.unemphasize(paragraph, 0..1).unwrap();
-/// let mut html = String::new();
-/// editor.view().render_html(&Default::default(), &mut html).unwrap();
-/// assert!(html.contains("<p>"));
-/// let document = editor.commit();
+/// let document = document.edit(MarkdownOptions::default(), |mut editor| {
+///     let list = editor.view().root().first_child().unwrap();
+///     let item = list.first_child().unwrap();
+///     let paragraph = item.children().last().unwrap().id();
+///     editor.unemphasize(paragraph, 0..1).unwrap();
+///     let mut html = String::new();
+///     editor.view().render_html(&Default::default(), &mut html).unwrap();
+///     assert!(html.contains("<p>"));
+///     editor.commit()
+/// });
 /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "- [a]: /u\n      <div> x\n");
 /// let mut html = String::new();
 /// document.render_html(&Default::default(), &mut html).unwrap();
@@ -94,27 +129,82 @@ pub struct Editor<S = String> {
 }
 
 impl<S: AsRef<str>> Document<S> {
-    /// Start an editing session over the document, whose edits are for `options`, the options
-    /// it will be written with. The session owns the document, which moves into it without being
-    /// copied, so nothing edits, renders or writes it past the session: it lends a read view of
-    /// it, and a resolution through that view, and [`Editor::commit`] gives it back. Opening a
-    /// session builds nothing; its bindings are built when first read, in one walk of the
-    /// document's tree and of each tree that the session has detached by then.
+    /// Run an editing session over the document, whose edits are for `options`, the options it will
+    /// be written with, by giving the session's [`Editor`] to the closure `edit`, and return what
+    /// the closure returns. The session owns the document, which moves into it without being
+    /// copied, so nothing edits, renders or writes it past the session: it lends a read view of it,
+    /// and a resolution through that view, and [`Editor::commit`] gives it back, for the closure to
+    /// return. A closure that gives up returns without committing, and the document drops with the
+    /// session. Opening a session builds nothing; its bindings are built when first read, in one
+    /// walk of the document's tree and of each tree that the session has detached by then.
     ///
     /// ```
     /// use base_markdown::stream::{EventKind, Tag, Text};
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("[a]\n\n[a]: /u\n", &ParseOptions::default()).unwrap();
-    /// let mut editor = document.edit(MarkdownOptions::default());
-    /// let root = editor.view().root().id();
-    /// let paragraph = editor.append_child(root, EventKind::Start(Tag::Paragraph)).unwrap();
-    /// editor.append_child(paragraph, EventKind::Text(Text::Literal("b"))).unwrap();
-    /// let definition = editor.view().root().children().nth(2).unwrap().id();
-    /// let bound = editor.resolution().definition("a").map(|node| node.id());
-    /// assert_eq!(bound, Some(definition));
-    /// let document = editor.commit();
+    /// let document = document.edit(MarkdownOptions::default(), |mut editor| {
+    ///     let root = editor.view().root().id();
+    ///     let paragraph = editor.append_child(root, EventKind::Start(Tag::Paragraph)).unwrap();
+    ///     editor.append_child(paragraph, EventKind::Text(Text::Literal("b"))).unwrap();
+    ///     let definition = editor.view().root().children().nth(2).unwrap().id();
+    ///     let bound = editor.resolution().definition("a").map(|node| node.id());
+    ///     assert_eq!(bound, Some(definition));
+    ///     editor.commit()
+    /// });
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "[a]\n\n[a]: /u\n\nb\n");
+    /// ```
+    ///
+    /// A closure that returns `Result<_, EditFailure>` takes `?` on each edit, refused or failed:
+    ///
+    /// ```
+    /// use base_markdown::{Document, EditFailure, MarkdownOptions, ParseOptions};
+    ///
+    /// let document = Document::parse("a b\n", &ParseOptions::default()).unwrap();
+    /// let edited = |range| {
+    ///     document.clone().edit(MarkdownOptions::default(), |mut editor| {
+    ///         let paragraph = editor.view().root().first_child().unwrap().id();
+    ///         editor.emphasize(paragraph, range)?;
+    ///         editor.set_text(paragraph, "c")?;
+    ///         Ok::<_, EditFailure>(editor.commit())
+    ///     })
+    /// };
+    /// assert!(matches!(
+    ///     edited(0..0),
+    ///     Err(EditFailure::Refused(message)) if message.rule_id == "empty-range"
+    /// ));
+    /// assert!(matches!(edited(0..1), Err(EditFailure::Stream(_))));
+    /// ```
+    ///
+    /// A session that spans calls, such as one that edits as messages come, runs its loop inside
+    /// the closure, on a thread of its own (or a blocking task), which the calls send their edits
+    /// to:
+    ///
+    /// ```
+    /// use base_markdown::stream::{EventKind, Tag, Text};
+    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+    /// use std::sync::mpsc;
+    ///
+    /// let document = Document::parse(String::from("a\n"), &ParseOptions::default()).unwrap();
+    /// let (send, receive) = mpsc::channel::<String>();
+    /// let session = std::thread::spawn(move || {
+    ///     document.edit(MarkdownOptions::default(), |mut editor| {
+    ///         // A paragraph of each message's text, until the sender is dropped.
+    ///         for text in receive {
+    ///             let root = editor.view().root().id();
+    ///             let paragraph = editor.append_child(root, EventKind::Start(Tag::Paragraph));
+    ///             let text = EventKind::Text(Text::Value(text.into()));
+    ///             editor.append_child(paragraph.unwrap(), text).unwrap();
+    ///         }
+    ///         editor.commit()
+    ///     })
+    /// });
+    /// for text in ["b", "c"] {
+    ///     send.send(text.to_owned()).unwrap();
+    /// }
+    /// drop(send);
+    /// let document = session.join().unwrap();
+    /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "a\n\nb\n\nc\n");
     /// ```
     ///
     /// A document outside a session has no mutator:
@@ -132,9 +222,10 @@ impl<S: AsRef<str>> Document<S> {
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// let mut editor = document.edit(MarkdownOptions::default());
-    /// let block = editor.view().root().first_child().unwrap().id();
-    /// editor.emphasize(block, 0..1).unwrap();
+    /// document.edit(MarkdownOptions::default(), |mut editor| {
+    ///     let block = editor.view().root().first_child().unwrap().id();
+    ///     editor.emphasize(block, 0..1).unwrap();
+    /// });
     /// let mut html = String::new();
     /// document.render_html(&Default::default(), &mut html).unwrap();
     /// ```
@@ -145,8 +236,9 @@ impl<S: AsRef<str>> Document<S> {
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// let editor = document.edit(MarkdownOptions::default());
-    /// let copy: Document<&str> = editor.view().clone();
+    /// document.edit(MarkdownOptions::default(), |editor| {
+    ///     let copy: Document<&str> = editor.view().clone();
+    /// });
     /// ```
     ///
     /// nor one to write as Markdown, and neither does its resolution:
@@ -155,29 +247,38 @@ impl<S: AsRef<str>> Document<S> {
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// let editor = document.edit(MarkdownOptions::default());
-    /// base_markdown::to_markdown(&editor.view()).unwrap();
+    /// document.edit(MarkdownOptions::default(), |editor| {
+    ///     base_markdown::to_markdown(&editor.view()).unwrap();
+    /// });
     /// ```
     ///
     /// ```compile_fail,E0599
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// let mut editor = document.edit(MarkdownOptions::default());
-    /// let resolution = editor.resolution();
-    /// base_markdown::to_markdown(resolution.document()).unwrap();
+    /// document.edit(MarkdownOptions::default(), |mut editor| {
+    ///     let resolution = editor.resolution();
+    ///     base_markdown::to_markdown(resolution.document()).unwrap();
+    /// });
     /// ```
     ///
     /// ```compile_fail,E0599
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// let mut editor = document.edit(MarkdownOptions::default());
-    /// let resolution = editor.resolution();
-    /// let root = resolution.at(resolution.view().root()).unwrap();
-    /// root.to_markdown_node(&MarkdownOptions::default()).unwrap();
+    /// document.edit(MarkdownOptions::default(), |mut editor| {
+    ///     let resolution = editor.resolution();
+    ///     let root = resolution.at(resolution.view().root()).unwrap();
+    ///     root.to_markdown_node(&MarkdownOptions::default()).unwrap();
+    /// });
     /// ```
-    pub fn edit(mut self, options: MarkdownOptions) -> Editor<S> {
+    pub fn edit<R>(self, options: MarkdownOptions, edit: impl FnOnce(Editor<S>) -> R) -> R {
+        edit(self.session(options))
+    }
+
+    // The session that `edit` gives its closure, and `Editor::built` its own, opened apart from the
+    // closure, so that its code is generic over the text type alone, not over each closure.
+    fn session(mut self, options: MarkdownOptions) -> Editor<S> {
         self.open_session();
         Editor {
             document: self,
@@ -361,7 +462,7 @@ impl<S: AsRef<str>> Editor<S> {
     // builder made, so it counts as changed, and its commit settles the whole tree, as it would one
     // whose every node an edit made.
     pub(crate) fn built(document: Document<S>, options: MarkdownOptions) -> Self {
-        let mut editor = document.edit(options);
+        let mut editor = document.session(options);
         editor.changed = true;
         editor
     }
@@ -408,10 +509,11 @@ impl<S: AsRef<str>> Editor<S> {
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a\n\nb\n", &ParseOptions::default()).unwrap();
-    /// let mut editor = document.edit(MarkdownOptions::default());
-    /// let first = editor.view().root().first_child().unwrap().id();
-    /// editor.detach(first).unwrap();
-    /// let document = editor.commit();
+    /// let document = document.edit(MarkdownOptions::default(), |mut editor| {
+    ///     let first = editor.view().root().first_child().unwrap().id();
+    ///     editor.detach(first).unwrap();
+    ///     editor.commit()
+    /// });
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "b\n");
     /// ```
     pub fn commit(mut self) -> Document<S> {
@@ -533,12 +635,13 @@ impl<S: AsRef<str>> Editor<S> {
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a [b c](u) d\n", &ParseOptions::default()).unwrap();
-    /// let mut editor = document.edit(MarkdownOptions::default());
-    /// let block = editor.view().root().first_child().unwrap().id();
-    /// editor.emphasize(block, 2..7).unwrap();
-    /// let refusal = editor.emphasize(block, 0..0).unwrap_err();
-    /// assert_eq!(refusal.message.rule_id, "empty-range");
-    /// let document = editor.commit();
+    /// let document = document.edit(MarkdownOptions::default(), |mut editor| {
+    ///     let block = editor.view().root().first_child().unwrap().id();
+    ///     editor.emphasize(block, 2..7).unwrap();
+    ///     let refusal = editor.emphasize(block, 0..0).unwrap_err();
+    ///     assert_eq!(refusal.message.rule_id, "empty-range");
+    ///     editor.commit()
+    /// });
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "a [*b c*](u) *d*\n");
     /// ```
     ///
@@ -594,10 +697,11 @@ impl<S: AsRef<str>> Editor<S> {
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("*a b c*\n", &ParseOptions::default()).unwrap();
-    /// let mut editor = document.edit(MarkdownOptions::default());
-    /// let block = editor.view().root().first_child().unwrap().id();
-    /// editor.unemphasize(block, 2..3).unwrap();
-    /// let document = editor.commit();
+    /// let document = document.edit(MarkdownOptions::default(), |mut editor| {
+    ///     let block = editor.view().root().first_child().unwrap().id();
+    ///     editor.unemphasize(block, 2..3).unwrap();
+    ///     editor.commit()
+    /// });
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "*a* b *c*\n");
     /// ```
     ///
@@ -783,21 +887,22 @@ impl<S: AsRef<str>> Editor<S> {
     /// };
     ///
     /// let document = Document::parse("a *b*\n".to_owned(), &ParseOptions::default()).unwrap();
-    /// let mut editor = document.edit(MarkdownOptions::default());
-    /// let text = editor
-    ///     .view()
-    ///     .root()
-    ///     .descendants()
-    ///     .find(|node| matches!(node.kind(), EventKind::Text(_)))
-    ///     .unwrap()
-    ///     .id();
-    /// editor.set_text(text, "a and ").unwrap();
-    /// // A value holding NUL is rejected, and the node left as it was.
-    /// assert!(matches!(
-    ///     editor.set_text(text, "\0"),
-    ///     Err(StreamError::InvalidValue)
-    /// ));
-    /// let document = editor.commit();
+    /// let document = document.edit(MarkdownOptions::default(), |mut editor| {
+    ///     let text = editor
+    ///         .view()
+    ///         .root()
+    ///         .descendants()
+    ///         .find(|node| matches!(node.kind(), EventKind::Text(_)))
+    ///         .unwrap()
+    ///         .id();
+    ///     editor.set_text(text, "a and ").unwrap();
+    ///     // A value holding NUL is rejected, and the node left as it was.
+    ///     assert!(matches!(
+    ///         editor.set_text(text, "\0"),
+    ///         Err(StreamError::InvalidValue)
+    ///     ));
+    ///     editor.commit()
+    /// });
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "a and *b*\n");
     /// ```
     ///
@@ -953,25 +1058,26 @@ impl<S: AsRef<str>> Editor<S> {
     /// )
     /// .unwrap();
     ///
-    /// let mut editor = document.edit(MarkdownOptions::default());
+    /// let document = document.edit(MarkdownOptions::default(), |mut editor| {
     ///
-    /// // Find the heading, and the last node of its section and subsections.
-    /// let install = editor
-    ///     .resolution()
-    ///     .headings(&HeadingOptions::default())
-    ///     .into_iter()
-    ///     .find(|heading| heading.text == "Install")
-    ///     .unwrap()
-    ///     .node;
-    /// let last = install.heading_section_last(true).unwrap().id();
-    /// let root = editor.view().root().id();
+    ///     // Find the heading, and the last node of its section and subsections.
+    ///     let install = editor
+    ///         .resolution()
+    ///         .headings(&HeadingOptions::default())
+    ///         .into_iter()
+    ///         .find(|heading| heading.text == "Install")
+    ///         .unwrap()
+    ///         .node;
+    ///     let last = install.heading_section_last(true).unwrap().id();
+    ///     let root = editor.view().root().id();
     ///
-    /// // Insert the other document there, one level deeper than its own headings were.
-    /// let options = InsertOptions { heading_shift: 2 };
-    /// editor
-    ///     .insert_from(root, Some(last), other.root().children(), &options)
-    ///     .unwrap();
-    /// let document = editor.commit();
+    ///     // Insert the other document there, one level deeper than its own headings were.
+    ///     let options = InsertOptions { heading_shift: 2 };
+    ///     editor
+    ///         .insert_from(root, Some(last), other.root().children(), &options)
+    ///         .unwrap();
+    ///     editor.commit()
+    /// });
     /// assert_eq!(
     ///     to_markdown(&document).unwrap(),
     ///     "# Guide\n\n## Install\n\nRun it.\n\n### Upgrade\n\nRun it [again].\n\n\
@@ -1059,16 +1165,17 @@ impl<S: AsRef<str>> Editor<S> {
     /// use base_markdown::{stream::StreamError, Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a ~~b~~\n".to_owned(), &ParseOptions::gfm()).unwrap();
-    /// let mut editor = document.edit(MarkdownOptions::default());
-    /// // CommonMark reads no strikethrough.
-    /// assert!(matches!(
-    ///     editor.set_parse_options(ParseOptions::commonmark()),
-    ///     Err(StreamError::InvalidValue)
-    /// ));
-    /// assert_eq!(editor.view().parse_options(), &ParseOptions::gfm());
-    /// // The defaults do.
-    /// editor.set_parse_options(ParseOptions::default()).unwrap();
-    /// assert_eq!(editor.commit().parse_options(), &ParseOptions::default());
+    /// document.edit(MarkdownOptions::default(), |mut editor| {
+    ///     // CommonMark reads no strikethrough.
+    ///     assert!(matches!(
+    ///         editor.set_parse_options(ParseOptions::commonmark()),
+    ///         Err(StreamError::InvalidValue)
+    ///     ));
+    ///     assert_eq!(editor.view().parse_options(), &ParseOptions::gfm());
+    ///     // The defaults do.
+    ///     editor.set_parse_options(ParseOptions::default()).unwrap();
+    ///     assert_eq!(editor.commit().parse_options(), &ParseOptions::default());
+    /// });
     /// ```
     ///
     /// It marks the session's bindings to be rebuilt.
@@ -1122,45 +1229,46 @@ mod tests {
     #[test]
     fn the_commit_normalizes_again_only_after_an_edit() {
         let document = Document::parse("# a\n\nb *c*\n", &ParseOptions::default()).unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let view = editor.view();
-        let root = view.root().id();
-        let paragraph = view.root().children().nth(2).unwrap();
-        let text = paragraph.first_child().unwrap().id();
-        let paragraph = paragraph.id();
-        assert!(!editor.normalized);
-        editor.normalize();
-        assert!(editor.normalized && editor.changed);
-        assert!(editor.set_text(paragraph, "x").is_err());
-        let other = Document::parse("b\n", &ParseOptions::default()).unwrap();
-        assert!(matches!(
-            editor.replace_heading_section(root, 1, &other, true, false),
-            Ok(false)
-        ));
-        assert!(editor.normalized);
-        editor.set_text(text, "d ").unwrap();
-        assert!(!editor.normalized);
-        editor.normalize();
-        editor.emphasize(paragraph, 0..1).unwrap();
-        assert!(!editor.normalized);
-        editor.normalize();
-        let id = editor
-            .append_child(paragraph, EventKind::Text(Text::Literal("e")))
-            .unwrap();
-        assert!(!editor.normalized);
-        editor.normalize();
-        editor.detach(id).unwrap();
-        assert!(!editor.normalized);
-        editor.normalize();
-        let kind = editor.view().node(root).unwrap().kind().clone();
-        editor.set_kind(root, kind).unwrap();
-        assert!(!editor.normalized);
-        // The commit right after a normalize frees what the session left detached, and does not
-        // normalize again.
-        editor.normalize();
-        let document = editor.commit();
-        assert!(document.nodes().get(id.index()).is_none());
-        assert_eq!(crate::to_markdown(&document).unwrap(), "# a\n\n*d* *c*\n");
+        document.edit(MarkdownOptions::default(), |mut editor| {
+            let view = editor.view();
+            let root = view.root().id();
+            let paragraph = view.root().children().nth(2).unwrap();
+            let text = paragraph.first_child().unwrap().id();
+            let paragraph = paragraph.id();
+            assert!(!editor.normalized);
+            editor.normalize();
+            assert!(editor.normalized && editor.changed);
+            assert!(editor.set_text(paragraph, "x").is_err());
+            let other = Document::parse("b\n", &ParseOptions::default()).unwrap();
+            assert!(matches!(
+                editor.replace_heading_section(root, 1, &other, true, false),
+                Ok(false)
+            ));
+            assert!(editor.normalized);
+            editor.set_text(text, "d ").unwrap();
+            assert!(!editor.normalized);
+            editor.normalize();
+            editor.emphasize(paragraph, 0..1).unwrap();
+            assert!(!editor.normalized);
+            editor.normalize();
+            let id = editor
+                .append_child(paragraph, EventKind::Text(Text::Literal("e")))
+                .unwrap();
+            assert!(!editor.normalized);
+            editor.normalize();
+            editor.detach(id).unwrap();
+            assert!(!editor.normalized);
+            editor.normalize();
+            let kind = editor.view().node(root).unwrap().kind().clone();
+            editor.set_kind(root, kind).unwrap();
+            assert!(!editor.normalized);
+            // The commit right after a normalize frees what the session left detached, and does not
+            // normalize again.
+            editor.normalize();
+            let document = editor.commit();
+            assert!(document.nodes().get(id.index()).is_none());
+            assert_eq!(crate::to_markdown(&document).unwrap(), "# a\n\n*d* *c*\n");
+        });
     }
 
     // The commit trusts the flag: where the session's last normalize is the last change, it does
@@ -1170,18 +1278,19 @@ mod tests {
     fn the_commit_skips_its_normalize_after_the_sessions_normalize() {
         for skip in [false, true] {
             let document = Document::parse("a\\*b\n", &ParseOptions::default()).unwrap();
-            let mut editor = document.edit(MarkdownOptions::default());
-            let paragraph = editor.view().root().first_child().unwrap();
-            let text = paragraph.first_child().unwrap().id();
-            let parsed = paragraph.children().count();
-            let paragraph = paragraph.id();
-            assert!(parsed > 1);
-            editor.set_text(text, "a").unwrap();
-            // As `normalize` leaves it, without normalizing.
-            editor.normalized = skip;
-            let document = editor.commit();
-            let texts = document.nodes().children(paragraph.index()).count();
-            assert_eq!(texts, if skip { parsed } else { 1 });
+            document.edit(MarkdownOptions::default(), |mut editor| {
+                let paragraph = editor.view().root().first_child().unwrap();
+                let text = paragraph.first_child().unwrap().id();
+                let parsed = paragraph.children().count();
+                let paragraph = paragraph.id();
+                assert!(parsed > 1);
+                editor.set_text(text, "a").unwrap();
+                // As `normalize` leaves it, without normalizing.
+                editor.normalized = skip;
+                let document = editor.commit();
+                let texts = document.nodes().children(paragraph.index()).count();
+                assert_eq!(texts, if skip { parsed } else { 1 });
+            });
         }
     }
 
@@ -1193,34 +1302,35 @@ mod tests {
     #[test]
     fn the_sessions_list_is_kept_to_its_detached_roots() {
         let document = Document::parse("a\n\nb\n\nc\n", &ParseOptions::default()).unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.view().root();
-        let blocks: alloc::vec::Vec<_> = root
-            .children()
-            .filter(|node| matches!(node.kind(), EventKind::Start(_)))
-            .map(crate::NodeRef::id)
-            .collect();
-        let root = root.id();
-        editor.detach(blocks[2]).unwrap();
-        for _ in 0..200 {
-            for &block in &blocks[..2] {
-                editor.detach(block).unwrap();
-                editor.attach(root, block, None).unwrap();
-                assert!(editor.document().arena().listed().len() <= 65);
+        document.edit(MarkdownOptions::default(), |mut editor| {
+            let root = editor.view().root();
+            let blocks: alloc::vec::Vec<_> = root
+                .children()
+                .filter(|node| matches!(node.kind(), EventKind::Start(_)))
+                .map(crate::NodeRef::id)
+                .collect();
+            let root = root.id();
+            editor.detach(blocks[2]).unwrap();
+            for _ in 0..200 {
+                for &block in &blocks[..2] {
+                    editor.detach(block).unwrap();
+                    editor.attach(root, block, None).unwrap();
+                    assert!(editor.document().arena().listed().len() <= 65);
+                }
             }
-        }
-        editor.detach(blocks[1]).unwrap();
-        assert!(editor.resolution().definition("a").is_none());
-        assert_eq!(
-            editor.document().arena().listed(),
-            [blocks[2].index(), blocks[1].index()]
-        );
-        let document = editor.commit();
-        assert!(
-            document.nodes().get(blocks[1].index()).is_none()
-                && document.nodes().get(blocks[2].index()).is_none()
-        );
-        assert_eq!(document.nodes().children(root.index()).count(), 1);
+            editor.detach(blocks[1]).unwrap();
+            assert!(editor.resolution().definition("a").is_none());
+            assert_eq!(
+                editor.document().arena().listed(),
+                [blocks[2].index(), blocks[1].index()]
+            );
+            let document = editor.commit();
+            assert!(
+                document.nodes().get(blocks[1].index()).is_none()
+                    && document.nodes().get(blocks[2].index()).is_none()
+            );
+            assert_eq!(document.nodes().children(root.index()).count(), 1);
+        });
     }
 
     // A refused operation of attention, which plans on a copy and takes it back, leaves the
@@ -1229,22 +1339,23 @@ mod tests {
     #[test]
     fn a_refused_attention_leaves_the_sessions_list_as_it_was() {
         let document = Document::parse("[*a*]\n\n[*a*]: /u\n", &ParseOptions::default()).unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.view().root();
-        let block = root.first_child().unwrap().id();
-        let definition = root
-            .descendants()
-            .find(|node| matches!(node.kind(), EventKind::Definition { .. }))
-            .unwrap()
-            .id();
-        editor.detach(definition).unwrap();
-        assert!(editor.resolution().definition("a").is_none());
-        let listed = editor.document().arena().listed().len();
-        for _ in 0..100 {
-            let refusal = editor.unemphasize(block, 0..3).unwrap_err();
-            assert_eq!(refusal.message.rule_id, "in-label");
-        }
-        assert_eq!(editor.document().arena().listed().len(), listed);
+        document.edit(MarkdownOptions::default(), |mut editor| {
+            let root = editor.view().root();
+            let block = root.first_child().unwrap().id();
+            let definition = root
+                .descendants()
+                .find(|node| matches!(node.kind(), EventKind::Definition { .. }))
+                .unwrap()
+                .id();
+            editor.detach(definition).unwrap();
+            assert!(editor.resolution().definition("a").is_none());
+            let listed = editor.document().arena().listed().len();
+            for _ in 0..100 {
+                let refusal = editor.unemphasize(block, 0..3).unwrap_err();
+                assert_eq!(refusal.message.rule_id, "in-label");
+            }
+            assert_eq!(editor.document().arena().listed().len(), listed);
+        });
     }
 
     // `Editor::normalize` neither puts off the compacting of the session's list, which keeps its
@@ -1254,43 +1365,44 @@ mod tests {
     fn normalizing_keeps_the_sessions_list_short() {
         let document =
             Document::parse("a\n\nb\n\nc\n\n[a]: /u\n", &ParseOptions::default()).unwrap();
-        let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.view().root();
-        let blocks: alloc::vec::Vec<_> = root
-            .children()
-            .filter(|node| matches!(node.kind(), EventKind::Start(_)))
-            .map(crate::NodeRef::id)
-            .collect();
-        let root = root.id();
-        editor.detach(blocks[2]).unwrap();
-        // A move and a normalize each time round, which frees nothing: the list is compacted
-        // once it passes its limit, as without the normalize.
-        for _ in 0..200 {
-            editor.detach(blocks[1]).unwrap();
-            editor.attach(root, blocks[1], None).unwrap();
+        document.edit(MarkdownOptions::default(), |mut editor| {
+            let root = editor.view().root();
+            let blocks: alloc::vec::Vec<_> = root
+                .children()
+                .filter(|node| matches!(node.kind(), EventKind::Start(_)))
+                .map(crate::NodeRef::id)
+                .collect();
+            let root = root.id();
+            editor.detach(blocks[2]).unwrap();
+            // A move and a normalize each time round, which frees nothing: the list is compacted
+            // once it passes its limit, as without the normalize.
+            for _ in 0..200 {
+                editor.detach(blocks[1]).unwrap();
+                editor.attach(root, blocks[1], None).unwrap();
+                editor.normalize();
+                assert!(editor.document().arena().listed().len() <= 65);
+            }
+            // Texts detached, each a tree, and attached again, then joined by normalizing, which
+            // frees all but one: the list, which listed each, is compacted.
+            let texts: alloc::vec::Vec<_> = (0..200)
+                .map(|_| {
+                    editor
+                        .append_child(blocks[0], EventKind::Text(Text::Literal("x")))
+                        .unwrap()
+                })
+                .collect();
+            for &text in &texts {
+                editor.detach(text).unwrap();
+            }
+            for &text in &texts {
+                editor.attach(blocks[0], text, None).unwrap();
+            }
+            assert!(editor.document().arena().listed().len() >= 100);
             editor.normalize();
-            assert!(editor.document().arena().listed().len() <= 65);
-        }
-        // Texts detached, each a tree, and attached again, then joined by normalizing, which
-        // frees all but one: the list, which listed each, is compacted.
-        let texts: alloc::vec::Vec<_> = (0..200)
-            .map(|_| {
-                editor
-                    .append_child(blocks[0], EventKind::Text(Text::Literal("x")))
-                    .unwrap()
-            })
-            .collect();
-        for &text in &texts {
-            editor.detach(text).unwrap();
-        }
-        for &text in &texts {
-            editor.attach(blocks[0], text, None).unwrap();
-        }
-        assert!(editor.document().arena().listed().len() >= 100);
-        editor.normalize();
-        assert_eq!(editor.document().arena().listed(), [blocks[2].index()]);
-        let document = editor.commit();
-        assert_eq!(document.nodes().children(blocks[0].index()).count(), 1);
-        assert!(document.nodes().get(blocks[2].index()).is_none());
+            assert_eq!(editor.document().arena().listed(), [blocks[2].index()]);
+            let document = editor.commit();
+            assert_eq!(document.nodes().children(blocks[0].index()).count(), 1);
+            assert!(document.nodes().get(blocks[2].index()).is_none());
+        });
     }
 }

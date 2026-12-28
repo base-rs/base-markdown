@@ -12,7 +12,7 @@ use base_markdown::{Document, View};
 /// # Panics
 /// Where normalizing the normalized tree changes it, which contract 3.2 rules out.
 pub fn normalized<S: AsRef<str>>(document: Document<S>) -> Document<S> {
-    session::normalize_and_commit(session::edit(document))
+    session::edit(document, session::normalize_and_commit)
 }
 
 /// Whether normalizing `document` changes nothing, as normalizing a normalized tree does
@@ -20,12 +20,13 @@ pub fn normalized<S: AsRef<str>>(document: Document<S>) -> Document<S> {
 /// nodes, each with the same kind, span and links, and the attached tree's nodes the same syntax,
 /// so not the tree, not an ID and not a value changes.
 pub fn unchanged_by_normalize<S: AsRef<str> + Clone>(document: &Document<S>) -> bool {
-    let mut editor = session::edit(document.clone());
-    session::normalize_unchanged(&mut editor)
+    session::edit(document.clone(), |mut editor| {
+        session::normalize_unchanged(&mut editor)
+    })
 }
 
 /// [`unchanged_by_normalize`] of the tree of `view`'s session, as the session leaves it, through a
 /// copy of it built in a session of its own (`session::as_built`), so `view`'s is not normalized.
 pub fn view_unchanged_by_normalize<S: AsRef<str>>(view: View<'_, S>) -> bool {
-    session::normalize_unchanged(&mut session::as_built(view))
+    session::as_built(view, |mut copy| session::normalize_unchanged(&mut copy))
 }

@@ -42,10 +42,11 @@ pub(crate) fn unwritable(document: &Document<String>) -> bool {
 
 /// A document of one heading of rank 1 holding `children`, under `options`, given as events, as a
 /// producer gives one, in the session that builds it.
-pub(crate) fn heading(
+pub(crate) fn heading<R>(
     options: &ParseOptions,
     children: Vec<EventKind<'static>>,
-) -> base_markdown::Editor<String> {
+    session: impl FnOnce(base_markdown::Editor<String>) -> R,
+) -> R {
     use base_markdown::stream::{Event, TagKind};
     let empty = Document::parse(String::new(), options).unwrap();
     let mut events = vec![empty.root().kind().clone()];
@@ -63,6 +64,10 @@ pub(crate) fn heading(
         )
         .unwrap();
     builder
-        .finish(String::new(), base_markdown::MarkdownOptions::default())
+        .finish(
+            String::new(),
+            base_markdown::MarkdownOptions::default(),
+            session,
+        )
         .unwrap()
 }

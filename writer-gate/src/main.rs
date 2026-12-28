@@ -230,13 +230,14 @@ fn cells(source: &str, index: usize) -> Vec<Cell> {
         let parsed =
             Document::parse(source.to_owned(), parse).expect("a parse of a string never fails");
         let normalized = support::session::normalized_once(parsed.clone());
-        let mut editor = support::session::edit(parsed.clone());
-        let mut random = Random::new(index as u64 * 8 + preset as u64 + 1);
-        let (mut loose, mut built) = (Vec::new(), BTreeSet::new());
-        for _ in 0..1 + random.below(8) {
-            edit(&mut editor, &mut random, &mut loose, &mut built);
-        }
-        let edited = support::session::commit_normalizing_once(editor);
+        let edited = support::session::edit(parsed.clone(), |mut editor| {
+            let mut random = Random::new(index as u64 * 8 + preset as u64 + 1);
+            let (mut loose, mut built) = (Vec::new(), BTreeSet::new());
+            for _ in 0..1 + random.below(8) {
+                edit(&mut editor, &mut random, &mut loose, &mut built);
+            }
+            support::session::commit_normalizing_once(editor)
+        });
         for document in [&parsed, &normalized, &edited] {
             for (_, options) in option_sets() {
                 all.push(check(document, &options));

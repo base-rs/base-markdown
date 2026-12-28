@@ -132,58 +132,59 @@ fn renders_footnotes() -> Result<(), message::Message> {
 fn renders_constructed_nodes_and_subtrees() {
     let document = Document::parse(String::new(), &ParseOptions::commonmark()).unwrap();
     // Rendered in the session, as the edits leave the tree.
-    let mut document = document.edit(base_markdown::MarkdownOptions::default());
-    let root = document.view().root().id();
-    let heading = document
-        .append_child(root, EventKind::Start(Tag::Heading(2)))
-        .unwrap();
-    document
-        .append_child(heading, EventKind::Text("A heading".to_string().into()))
-        .unwrap();
-    let quote = document
-        .append_child(root, EventKind::Start(Tag::BlockQuote))
-        .unwrap();
-    let paragraph = document
-        .append_child(quote, EventKind::Start(Tag::Paragraph))
-        .unwrap();
-    let text = document
-        .append_child(paragraph, EventKind::Text("quoted".to_string().into()))
-        .unwrap();
-    let images = document
-        .append_child(root, EventKind::Start(Tag::Paragraph))
-        .unwrap();
-    let image = document
-        .append_child(
-            images,
-            EventKind::Start(Tag::Image(Target::Resource {
-                destination: "javascript:bad()".to_string().into(),
-                title: None,
-            })),
-        )
-        .unwrap();
-    document
-        .append_child(image, EventKind::Text("image".to_string().into()))
-        .unwrap();
-    let options = CompileOptions {
-        heading_ids: true,
-        ..Default::default()
-    };
-    for (node, expected) in [
-        (heading, "<h2 id=\"a-heading\">A heading</h2>"),
-        (quote, "<blockquote>\n<p>quoted</p>\n</blockquote>"),
-        (paragraph, "<p>quoted</p>"),
-        (text, "quoted"),
-        (image, "<img src=\"\" alt=\"image\" />"),
-    ] {
-        let mut output = String::new();
-        let resolution = document.resolution();
-        resolution
-            .node(node)
-            .unwrap()
-            .render_node(&options, &mut output)
+    document.edit(base_markdown::MarkdownOptions::default(), |mut document| {
+        let root = document.view().root().id();
+        let heading = document
+            .append_child(root, EventKind::Start(Tag::Heading(2)))
             .unwrap();
-        assert_eq!(output, expected);
-    }
+        document
+            .append_child(heading, EventKind::Text("A heading".to_string().into()))
+            .unwrap();
+        let quote = document
+            .append_child(root, EventKind::Start(Tag::BlockQuote))
+            .unwrap();
+        let paragraph = document
+            .append_child(quote, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        let text = document
+            .append_child(paragraph, EventKind::Text("quoted".to_string().into()))
+            .unwrap();
+        let images = document
+            .append_child(root, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        let image = document
+            .append_child(
+                images,
+                EventKind::Start(Tag::Image(Target::Resource {
+                    destination: "javascript:bad()".to_string().into(),
+                    title: None,
+                })),
+            )
+            .unwrap();
+        document
+            .append_child(image, EventKind::Text("image".to_string().into()))
+            .unwrap();
+        let options = CompileOptions {
+            heading_ids: true,
+            ..Default::default()
+        };
+        for (node, expected) in [
+            (heading, "<h2 id=\"a-heading\">A heading</h2>"),
+            (quote, "<blockquote>\n<p>quoted</p>\n</blockquote>"),
+            (paragraph, "<p>quoted</p>"),
+            (text, "quoted"),
+            (image, "<img src=\"\" alt=\"image\" />"),
+        ] {
+            let mut output = String::new();
+            let resolution = document.resolution();
+            resolution
+                .node(node)
+                .unwrap()
+                .render_node(&options, &mut output)
+                .unwrap();
+            assert_eq!(output, expected);
+        }
+    });
 }
 
 #[test]

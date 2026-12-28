@@ -51,19 +51,20 @@ fn r#break() {
     // A heading of level 3 to 6 is ATX, one line, so a break in one has no spelling: it can be
     // built, and the writer refuses it (contract 1.2).
     let document = Document::parse(String::new(), &Default::default()).unwrap();
-    let mut editor = document.edit(MarkdownOptions::default());
-    let root = editor.root_id();
-    let heading = editor
-        .append_child(root, EventKind::Start(Tag::Heading(3)))
-        .unwrap();
-    for kind in [
-        EventKind::Text(base_markdown::stream::Text::Literal("a")),
-        EventKind::HardBreak,
-        EventKind::Text(base_markdown::stream::Text::Literal("b")),
-    ] {
-        editor.append_child(heading, kind).unwrap();
-    }
-    let document = commit_unchanged(editor);
+    let document = document.edit(MarkdownOptions::default(), |mut editor| {
+        let root = editor.root_id();
+        let heading = editor
+            .append_child(root, EventKind::Start(Tag::Heading(3)))
+            .unwrap();
+        for kind in [
+            EventKind::Text(base_markdown::stream::Text::Literal("a")),
+            EventKind::HardBreak,
+            EventKind::Text(base_markdown::stream::Text::Literal("b")),
+        ] {
+            editor.append_child(heading, kind).unwrap();
+        }
+        commit_unchanged(editor)
+    });
     let error = to(&document).unwrap_err();
     assert_eq!(
         error.rule_id, "unwritable-node",

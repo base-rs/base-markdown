@@ -55,15 +55,16 @@ fn a_start_of_ten_digits_is_an_invalid_value() {
         })
     };
     let document = Document::parse("1. a\n", &ParseOptions::default()).unwrap();
-    let mut editor = document.edit(Options::default());
-    let id = editor.children(editor.root_id()).next().unwrap();
-    for start in [1_000_000_000, u32::MAX] {
-        assert!(matches!(
-            editor.set_kind(id, list(start)),
-            Err(base_markdown::stream::StreamError::InvalidValue)
-        ));
-    }
-    editor.set_kind(id, list(999_999_999)).unwrap();
+    document.edit(Options::default(), |mut editor| {
+        let id = editor.children(editor.root_id()).next().unwrap();
+        for start in [1_000_000_000, u32::MAX] {
+            assert!(matches!(
+                editor.set_kind(id, list(start)),
+                Err(base_markdown::stream::StreamError::InvalidValue)
+            ));
+        }
+        editor.set_kind(id, list(999_999_999)).unwrap();
+    });
     let event = |kind| base_markdown::stream::Event { kind, span: 0..0 };
     for (start, valid) in [(999_999_999, true), (1_000_000_000, false)] {
         let events = vec![
@@ -86,7 +87,10 @@ fn a_start_of_ten_digits_is_an_invalid_value() {
         let mut builder = base_markdown::DocumentBuilder::new();
         let built = builder
             .consume(&mut events.into_iter().map(Ok), usize::MAX)
-            .and_then(|_| builder.finish(String::new(), base_markdown::MarkdownOptions::default()));
+            .and_then(|_| {
+                let options = base_markdown::MarkdownOptions::default();
+                builder.finish(String::new(), options, |_| ())
+            });
         assert_eq!(built.is_ok(), valid, "{start}");
     }
 }
@@ -116,12 +120,13 @@ fn empty_list_is_written() {
 #[test]
 fn non_item_child_is_rejected() {
     let document = ordered(1, &["a"]).document();
-    let mut editor = document.edit(Options::default());
-    let (list, _) = built_items(&editor);
-    assert!(matches!(
-        editor.append_child(list, EventKind::Rule),
-        Err(base_markdown::stream::StreamError::InvalidNesting)
-    ));
+    document.edit(Options::default(), |mut editor| {
+        let (list, _) = built_items(&editor);
+        assert!(matches!(
+            editor.append_child(list, EventKind::Rule),
+            Err(base_markdown::stream::StreamError::InvalidNesting)
+        ));
+    });
 }
 
 fn parse(source: &str) -> Document<&str> {
@@ -138,10 +143,11 @@ fn list_kind(start: Option<u32>) -> EventKind<'static> {
 fn a_list_made_ordered_is_written_with_its_start_on_every_item() {
     for (start, expected) in [(1, "1. a\n1. b\n1. c\n"), (5, "5. a\n5. b\n5. c\n")] {
         let document = parse("- a\n- b\n- c\n");
-        let mut editor = document.edit(Options::default());
-        let list = editor.children(editor.root_id()).next().unwrap();
-        editor.set_kind(list, list_kind(Some(start))).unwrap();
-        let document = editor.commit();
+        let document = document.edit(Options::default(), |mut editor| {
+            let list = editor.children(editor.root_id()).next().unwrap();
+            editor.set_kind(list, list_kind(Some(start))).unwrap();
+            editor.commit()
+        });
         let written = to_markdown(&document).unwrap();
         assert_eq!(written, expected);
         assert_eq!(items(&parse(&written)).len(), 3);
@@ -154,22 +160,25 @@ fn a_list_made_ordered_is_written_with_its_start_on_every_item() {
 #[test]
 fn an_edit_renumbers_none_of_the_other_items() {
     let document = parse("1. a\n2. b\n3. c\n");
-    let mut editor = document.edit(Options::default());
-    let list = editor.children(editor.root_id()).next().unwrap();
-    let first = editor.children(list).next().unwrap();
-    editor.detach(first).unwrap();
-    let document = editor.commit();
+    let document = document.edit(Options::default(), |mut editor| {
+        let list = editor.children(editor.root_id()).next().unwrap();
+        let first = editor.children(list).next().unwrap();
+        editor.detach(first).unwrap();
+        editor.commit()
+    });
     assert_eq!(to_markdown(&document).unwrap(), "1. b\n3. c\n");
     let document = parse("01. a\n02. b\n03. c\n");
-    let mut editor = document.edit(Options::default());
-    let list = editor.children(editor.root_id()).next().unwrap();
-    editor.set_kind(list, list_kind(Some(7))).unwrap();
-    let document = editor.commit();
+    let document = document.edit(Options::default(), |mut editor| {
+        let list = editor.children(editor.root_id()).next().unwrap();
+        editor.set_kind(list, list_kind(Some(7))).unwrap();
+        editor.commit()
+    });
     assert_eq!(to_markdown(&document).unwrap(), "7. a\n02. b\n03. c\n");
-    let mut editor = document.edit(Options::default());
-    let list = editor.children(editor.root_id()).next().unwrap();
-    editor.set_kind(list, list_kind(Some(1))).unwrap();
-    let document = editor.commit();
+    let document = document.edit(Options::default(), |mut editor| {
+        let list = editor.children(editor.root_id()).next().unwrap();
+        editor.set_kind(list, list_kind(Some(1))).unwrap();
+        editor.commit()
+    });
     assert_eq!(to_markdown(&document).unwrap(), "01. a\n02. b\n03. c\n");
 }
 
@@ -286,20 +295,21 @@ fn built_items(document: &impl Read) -> (NodeId, Vec<NodeId>) {
 #[test]
 fn separators_are_not_list_children() {
     let document = ordered(999_999_998, &["a", "b"]).document();
-    let mut editor = document.edit(Options::default());
-    let (list, _) = built_items(&editor);
-    assert!(matches!(
-        editor.append_child(
-            list,
-            EventKind::Separator {
-                value: EventText::Literal("\n"),
-                conditional: false,
-            },
-        ),
-        Err(base_markdown::stream::StreamError::InvalidNesting)
-    ));
-    // The refused edit changed nothing, so the commit gives the document back as it was.
-    let document = editor.commit();
+    let document = document.edit(Options::default(), |mut editor| {
+        let (list, _) = built_items(&editor);
+        assert!(matches!(
+            editor.append_child(
+                list,
+                EventKind::Separator {
+                    value: EventText::Literal("\n"),
+                    conditional: false,
+                },
+            ),
+            Err(base_markdown::stream::StreamError::InvalidNesting)
+        ));
+        // The refused edit changed nothing, so the commit gives the document back as it was.
+        editor.commit()
+    });
     let list = document.root().first_child().unwrap();
     assert_eq!(list.children().count(), 2);
     assert_eq!(

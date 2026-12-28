@@ -1507,52 +1507,53 @@ fn namespaced_tag_names_start_html_blocks() {
     );
     // A document's HTML block and a renderer's take the names the block parser reads.
     let document = Document::parse("<div>\n", &default.parse).unwrap();
-    let mut document = document.edit(base_markdown::MarkdownOptions::default());
-    let block = document.children(document.root_id()).next().unwrap();
-    let html = |value: &'static str| EventKind::Html {
-        value: Text::Literal(value),
-        block: true,
-    };
-    let render = |value: &'static str| {
-        let events = vec![
-            EventKind::Start(base_markdown::stream::Tag::Document {
-                line_ending: None,
-                frontmatter: None,
-            }),
-            html(value),
-            EventKind::End(base_markdown::stream::TagKind::Document),
-        ];
-        render_events(
-            "",
-            events
-                .into_iter()
-                .map(|kind| Ok(Event { kind, span: 0..0 })),
-            &CompileOptions::default(),
-            &mut String::new(),
-        )
-    };
-    for value in accepted {
-        document.set_kind(block, html(value)).unwrap();
-        render(value).unwrap();
-    }
-    for value in rejected {
-        assert!(
-            matches!(
-                document.set_kind(block, html(value)),
-                Err(base_markdown::stream::StreamError::InvalidValue)
-            ),
-            "{:?}",
-            value
-        );
-        assert!(
-            matches!(
-                render(value),
-                Err(base_markdown::stream::StreamError::InvalidValue)
-            ),
-            "{:?}",
-            value
-        );
-    }
+    document.edit(base_markdown::MarkdownOptions::default(), |mut document| {
+        let block = document.children(document.root_id()).next().unwrap();
+        let html = |value: &'static str| EventKind::Html {
+            value: Text::Literal(value),
+            block: true,
+        };
+        let render = |value: &'static str| {
+            let events = vec![
+                EventKind::Start(base_markdown::stream::Tag::Document {
+                    line_ending: None,
+                    frontmatter: None,
+                }),
+                html(value),
+                EventKind::End(base_markdown::stream::TagKind::Document),
+            ];
+            render_events(
+                "",
+                events
+                    .into_iter()
+                    .map(|kind| Ok(Event { kind, span: 0..0 })),
+                &CompileOptions::default(),
+                &mut String::new(),
+            )
+        };
+        for value in accepted {
+            document.set_kind(block, html(value)).unwrap();
+            render(value).unwrap();
+        }
+        for value in rejected {
+            assert!(
+                matches!(
+                    document.set_kind(block, html(value)),
+                    Err(base_markdown::stream::StreamError::InvalidValue)
+                ),
+                "{:?}",
+                value
+            );
+            assert!(
+                matches!(
+                    render(value),
+                    Err(base_markdown::stream::StreamError::InvalidValue)
+                ),
+                "{:?}",
+                value
+            );
+        }
+    });
 }
 
 /// By default, an HTML block of kind 6 or 7 continues across blank lines only before more HTML
