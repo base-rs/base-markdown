@@ -560,7 +560,7 @@ fn namespaced_inline_tag_names() {
     let document = Document::parse("a <b>\n", &default.parse).unwrap();
     let mut document = document.edit(base_markdown::MarkdownOptions::default());
     let html = document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .find(|&id| matches!(document.node(id).unwrap().kind(), EventKind::Html { .. }))
         .unwrap();
     let inline = |value: &'static str| EventKind::Html {

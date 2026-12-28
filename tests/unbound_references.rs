@@ -19,7 +19,7 @@ use base_markdown::{
 };
 use pretty_assertions::assert_eq;
 use support::round_trip::{round_trip, Outcome};
-use support::session::Read;
+use support::session::{Read, Tree};
 
 /// The HTML under the default options, checked against the parsed document's, which renders an
 /// unbound reference as its text as the parser does.
@@ -236,8 +236,8 @@ fn unbound_references_render_as_their_text() {
     }
     // A document stores one by name.
     let document = Document::parse("[a]\n", &Options::default().parse).unwrap();
-    assert!(document.descendants(document.root()).any(|id| matches!(
-        document.node(id).unwrap().kind,
+    assert!(document.root().descendants().any(|node| matches!(
+        node.kind(),
         EventKind::Start(Tag::Link(Target::Reference(_)))
     )));
 }
@@ -269,11 +269,11 @@ fn footnote_calls_whatever_the_definitions() {
         ] {
             let source = format!("x {label} y{definitions}");
             let document = Document::parse(source, &Options::default().parse).unwrap();
-            let paragraph = document.children(document.root()).next().unwrap();
+            let paragraph = document.root().first_child().unwrap();
             kinds.push(
-                document
-                    .children(paragraph)
-                    .map(|id| core::mem::discriminant(&document.node(id).unwrap().kind))
+                paragraph
+                    .children()
+                    .map(|node| core::mem::discriminant(node.kind()))
                     .collect::<Vec<_>>(),
             );
         }
@@ -304,7 +304,7 @@ fn footnote_calls_whatever_the_definitions() {
     }
 }
 
-/// A fragment that `Resolution::parse_children` reads, with unbound references, reads the same
+/// A fragment that `ResolvedRef::parse_children` reads, with unbound references, reads the same
 /// whatever the definitions of the tree it goes into, as it reads none of them; by definitions, a
 /// definition there changes what its emphasis pairs with.
 #[test]
@@ -316,14 +316,17 @@ fn fragments_read_no_definitions_outside_them() {
         };
         let read = |source: &str| {
             let document = Document::parse(source, &options).unwrap();
-            let paragraph = document.children(document.root()).next().unwrap();
-            let fragment = document
-                .resolve()
-                .parse_children(paragraph, "*b [c* d]")
+            let paragraph = document.root().first_child().unwrap();
+            let resolution = document.resolve();
+            let fragment = resolution
+                .at(paragraph)
+                .unwrap()
+                .parse_children("*b [c* d]")
                 .unwrap();
             fragment
-                .descendants(fragment.root())
-                .map(|id| core::mem::discriminant(&fragment.node(id).unwrap().kind))
+                .root()
+                .descendants()
+                .map(|node| core::mem::discriminant(node.kind()))
                 .collect::<Vec<_>>()
         };
         assert_eq!(read("x\n\n[c* d]: /u\n") == read("x\n"), unbound);
@@ -447,7 +450,7 @@ fn unbound_names_that_read_back_as_text_become_text() {
     let document =
         Document::parse(format!("{long}\n\n[a b]: /u\n"), &Options::default().parse).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let definition = editor.children(editor.root()).last().unwrap();
+    let definition = editor.children(editor.root_id()).last().unwrap();
     editor.detach(definition).unwrap();
     let (document, unchanged) = support::session::normalize_and_compare(editor);
     assert!(!unchanged);
@@ -455,7 +458,7 @@ fn unbound_names_that_read_back_as_text_become_text() {
     let document = Document::parse("x[^n] y\n", &Options::default().parse).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
     let call = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -520,7 +523,7 @@ fn shortcuts_before_links_and_links_after_calls() {
         let document = Document::parse(source, &options).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let text = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(editor.node(id).unwrap().kind(),
                     EventKind::Text(value) if value.resolve(editor.source()).unwrap() == "x")
@@ -575,7 +578,7 @@ fn shortcuts_that_would_read_as_checkboxes() {
         let document = Document::parse(source, &options).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let emptied_nodes: Vec<_> = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .filter(|&id| match editor.node(id).unwrap().kind() {
                 EventKind::Text(value) | EventKind::Code { value, .. } => {
                     emptied.contains(&value.resolve(editor.source()).unwrap())
@@ -616,7 +619,7 @@ fn shortcuts_that_would_read_as_checkboxes() {
     // which is otherwise written as an entity.
     let document = Document::parse("- a[x] b\n", &options).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let ids: Vec<_> = editor.descendants(editor.root()).collect();
+    let ids: Vec<_> = editor.descendants(editor.root_id()).collect();
     for id in ids {
         let view = editor.view();
         if let EventKind::Text(value) = &view.node(id).unwrap().kind() {
@@ -654,7 +657,7 @@ fn shortcuts_that_would_read_as_checkboxes() {
     // A shortcut whose text is no single character, as code, stays however its label reads.
     let document = Document::parse("- a[`x`] b\n", &options).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let ids: Vec<_> = editor.descendants(editor.root()).collect();
+    let ids: Vec<_> = editor.descendants(editor.root_id()).collect();
     for id in ids {
         let view = editor.view();
         match view.node(id).unwrap().kind().clone() {
@@ -676,8 +679,8 @@ fn shortcuts_that_would_read_as_checkboxes() {
         }
     }
     let document = support::session::normalize_and_commit(editor);
-    assert!(document.descendants(document.root()).any(|id| matches!(
-        document.node(id).unwrap().kind,
-        EventKind::Start(Tag::Link(_))
-    )));
+    assert!(document
+        .root()
+        .descendants()
+        .any(|node| matches!(node.kind(), EventKind::Start(Tag::Link(_)))));
 }

@@ -390,7 +390,7 @@ pub enum Tag<'a> {
 /// A reference is a name, and a definition a binding of it: a reference leads where the first
 /// definition of its label in document order does. A [`Document`][crate::Document] stores a
 /// reference only as [`Target::Reference`], its name, and finds the binding when asked, with
-/// [`Resolution::destination`][crate::Resolution::destination], so the reference follows edits to
+/// [`ResolvedRef::destination`][crate::ResolvedRef::destination], so the reference follows edits to
 /// the definitions. An event stream carries resolved targets only: a parser's, and a document's
 /// events, give a bound reference as [`Target::Resolved`], the name with the destination and
 /// title it is bound to, and an unbound one as the text it reads back as.

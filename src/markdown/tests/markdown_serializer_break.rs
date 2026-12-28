@@ -52,7 +52,7 @@ fn r#break() {
     // built, and the writer refuses it (contract 1.2).
     let document = Document::parse(String::new(), &Default::default()).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let root = editor.root();
+    let root = editor.root_id();
     let heading = editor
         .append_child(root, EventKind::Start(Tag::Heading(3)))
         .unwrap();

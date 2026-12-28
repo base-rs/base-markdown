@@ -60,7 +60,7 @@ pub struct ParseOptions {
     ///
     /// let options = ParseOptions::default();
     /// let document = Document::parse("--- json title=example\n{\"draft\": true}\n---\n\n# Hello", &options).unwrap();
-    /// let Some(NodeSyntax::Frontmatter { info, .. }) = document.syntax(document.root()) else { panic!() };
+    /// let Some(NodeSyntax::Frontmatter { info, .. }) = document.root().syntax() else { panic!() };
     /// assert_eq!(info.resolve(document.source()).unwrap(), "json title=example");
     /// assert_eq!(document.frontmatter(), Some("{\"draft\": true}\n"));
     /// ````
@@ -114,7 +114,7 @@ pub struct ParseOptions {
     ///
     /// Definitions then decide only where a link leads, never how text is read, so reading text
     /// never depends on them: a fragment that
-    /// [`Resolution::parse_children`](crate::Resolution::parse_children) reads, text read before
+    /// [`ResolvedRef::parse_children`](crate::ResolvedRef::parse_children) reads, text read before
     /// the definitions that follow it, and definitions supplied from outside the document all
     /// leave the same text read the same way, bound by name afterwards. Without this option,
     /// `CommonMark` reads brackets as a reference only where a definition anywhere in the document

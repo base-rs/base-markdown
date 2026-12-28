@@ -907,8 +907,13 @@ fn starts_no_line_after_a_carriage_return_written_as_a_reference() {
     ] {
         let document = Document::parse("x\n", &ParseOptions::default()).unwrap();
         let mut editor = document.edit(Default::default());
-        let paragraph = editor.node(editor.root()).unwrap().first_child().unwrap();
-        let text = editor.node(paragraph).unwrap().first_child().unwrap();
+        let paragraph = editor
+            .node(editor.root_id())
+            .unwrap()
+            .first_child()
+            .unwrap()
+            .id();
+        let text = editor.node(paragraph).unwrap().first_child().unwrap().id();
         editor.set_text(text, value).unwrap();
         let document = commit_unchanged(editor);
         let output = support::fixture::to_markdown(&document).unwrap();

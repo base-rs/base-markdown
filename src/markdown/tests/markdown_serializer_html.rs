@@ -37,8 +37,7 @@ fn a_loose_list_that_nothing_shows_loose_reads_back_tight() {
         ),
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        let list = document.children(document.root()).next().unwrap();
-        let kind = document.node(list).unwrap().kind.clone();
+        let kind = document.root().first_child().unwrap().kind().clone();
         let EventKind::Start(Tag::List { start, .. }) = kind else {
             panic!("{:?} starts with a list", source);
         };
@@ -56,11 +55,16 @@ fn a_loose_list_that_nothing_shows_loose_reads_back_tight() {
         });
         assert_eq!(to_markdown(&copy).unwrap(), written, "{:?}", source);
         let mut editor = document.edit(MarkdownOptions::default());
-        let list = editor.children(editor.root()).next().unwrap();
+        let list = editor.children(editor.root_id()).next().unwrap();
         editor.set_kind(list, loose.clone()).unwrap();
         let document = editor.commit();
         let expected = if tight { &kind } else { &loose };
-        assert_eq!(&document.node(list).unwrap().kind, expected, "{:?}", source);
+        assert_eq!(
+            document.root().first_child().unwrap().kind(),
+            expected,
+            "{:?}",
+            source
+        );
         assert_eq!(to_markdown(&document).unwrap(), written, "{:?}", source);
         assert!(
             matches!(

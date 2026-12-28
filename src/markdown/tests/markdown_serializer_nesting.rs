@@ -10,7 +10,7 @@ use crate::tests::helpers::markdown_serializer_nesting::{assert_too_deep, LIMIT}
 use base_markdown::stream::Target;
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    Document, DocumentBuilder, NodeId,
+    Document, DocumentBuilder, NodeRef,
 };
 use support::fixture::{to_markdown, to_markdown_node};
 use support::parallel;
@@ -322,12 +322,12 @@ fn shapes(depth: usize) -> Vec<(&'static str, Vec<Tag<'static>>)> {
 }
 
 /// The node `depth` levels below the root of `document`, through first children.
-fn descend(document: &Document<String>, depth: usize) -> NodeId {
-    let mut id = document.root();
+fn descend(document: &Document<String>, depth: usize) -> NodeRef<'_> {
+    let mut node = document.root();
     for _ in 0..depth {
-        id = document.node(id).unwrap().first_child().unwrap();
+        node = node.first_child().unwrap();
     }
-    id
+    node
 }
 
 fn build(tags: &[Tag<'static>], text: bool) -> Document<String> {

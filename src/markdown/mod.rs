@@ -14,7 +14,7 @@ pub use self::configure::{IndentOptions, LineWrapping, Options};
 use self::construct_name::ConstructName;
 use self::state::{Info, State};
 use crate::stream::{EventKind, Tag};
-use crate::{message::Message, Document, NodeId, NodeIndex, ParseOptions};
+use crate::{message::Message, Document, NodeIndex, ParseOptions};
 use alloc::string::String;
 
 extern crate alloc;
@@ -104,30 +104,10 @@ pub fn to_markdown_with_options<S: AsRef<str>>(
     write_node(document, NodeIndex::ROOT, options, false, None).map(|(output, _)| output)
 }
 
-/// Serialize a document subtree with formatting options, its references bound as `resolution`,
-/// the [`Document::resolve`] of its document, binds them.
-///
-/// The output always uses LF line endings. Non-empty block subtrees end with a line ending; inline (phrasing) subtrees, such as text, emphasis, or a link, are returned without an added line ending.
-///
-/// A phrasing subtree is written as [`to_markdown`] writes the inline document that holds only it, without the line ending that [`to_markdown`] ends the output with, so it is escaped as a paragraph's content and reads back on its own as that node in a paragraph: text `a ` is written `a&#x20;`, as a paragraph would drop its space. A reference or footnote call reads back so only beside its definition, a soft break, which no paragraph starts or ends with, reads back as text that holds its line ending, and inline HTML that a line holds alone, which starts an HTML block, does not read back, as [the contract](crate::contract), section 3.3, states. A hard break, which no paragraph ends with, and inline code without a value have no spelling on their own, and return `unwritable-node`. So does a definition whose label starts with `^` and would read as a footnote definition's, which is written only as a continuation line of the definition before it. A table cell is written as its content is in a table.
-///
-/// A normalized tree serializes correctly and stably, or is refused (`unwritable-node`), and writing any other tree is best effort, whose output may read back as a different tree, as [the contract](crate::contract), section 5, states. A document that an editing session gave back after an edit is normalized ([`Editor::commit`](crate::Editor::commit)), as is one built from events, which [`DocumentBuilder::finish`](crate::DocumentBuilder::finish) gives in a session; a parsed one is not, so normalize it first, in a session ([`Editor::normalize`](crate::Editor::normalize)), or through [`normalize_markdown`].
-///
-/// # Errors
-/// Returns an invalid node index, invalid formatting options, unsupported syntax metadata, content nested more than 128 levels below `node`, or a node without a spelling under the document's options (`unwritable-node`), as for [`to_markdown`]. An item serialized on its own is written with its number ([`crate::NodeSyntax::Item`]), as in its list, which it looks up in constant time.
-pub fn to_markdown_node<S: AsRef<str>>(
-    resolution: &crate::Resolution<'_, S>,
-    node: NodeId,
-    options: &Options,
-) -> Result<String, Message> {
-    let (document, node) = (resolution.document(), node.index());
-    let lookup = document.nodes().get(node).map(|_| resolution.lookup(node));
-    write_node(document, node, options, false, lookup).map(|(output, _)| output)
-}
-
-/// Whether writing `node` of `document`, as [`to_markdown_node`] does, writes each run of
-/// attention as its plan chose it, for the tests
-/// and fuzz sweeps, which ask it of every normalized tree they write: the plan models every
+/// Whether writing `node`, as
+/// [`ResolvedRef::to_markdown_node`](crate::ResolvedRef::to_markdown_node) does, writes each run
+/// of attention as its plan chose it, for the tests and fuzz sweeps, which ask it of every
+/// normalized tree they write: the plan models every
 /// character next to a run, so this holds for a normalized tree, whose round trip the writer
 /// guarantees, while a tree that is not normalized is written as best it can, and its runs need
 /// not be the plan's (#512). No tree is known to write runs other than its plan's since what
@@ -136,14 +116,13 @@ pub fn to_markdown_node<S: AsRef<str>>(
 /// (`runs_that_do_not_pair_are_not_the_plan`); a tree it finds wrong in is a gap to fix.
 ///
 /// # Errors
-/// As [`to_markdown_node`].
+/// As [`ResolvedRef::to_markdown_node`](crate::ResolvedRef::to_markdown_node).
 #[doc(hidden)]
 pub fn runs_as_planned<S: AsRef<str>>(
-    document: &Document<S>,
-    node: NodeId,
+    node: crate::NodeRef<'_, crate::Committed, S>,
     options: &Options,
 ) -> Result<bool, Message> {
-    write_node(document, node.index(), options, true, None).map(|(_, planned)| planned)
+    write_node(node.document(), node.index(), options, true, None).map(|(_, planned)| planned)
 }
 
 /// Write `node` of `document`, and whether its runs of attention are the ones their plans chose,
@@ -183,9 +162,6 @@ fn write<'a, S: AsRef<str>>(
     (check, place): (bool, bool),
     tree: Option<crate::bindings::Lookup<'a>>,
 ) -> Result<(String, State<'a>), Message> {
-    if document.nodes().get(node).is_none() {
-        return Err(state::invalid_node());
-    }
     let kind = &document.linked(node).kind;
     let inline = state::is_phrasing(kind);
     let mut state = State::new(options);

@@ -2317,14 +2317,10 @@ fn tables_ended_by_the_limit_round_trip() {
 fn row_widths<S: AsRef<str>>(document: &Document<S>) -> Vec<usize> {
     use base_markdown::stream::{EventKind, Tag};
     document
-        .descendants(document.root())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::TableRow)
-            )
-        })
-        .map(|row| document.children(row).count())
+        .root()
+        .descendants()
+        .filter(|node| matches!(node.kind(), EventKind::Start(Tag::TableRow)))
+        .map(|row| row.children().count())
         .collect()
 }
 
@@ -2349,14 +2345,15 @@ fn rows_hold_the_cells_written_in_them() {
     assert_eq!(cells, 7);
     let document = Document::parse(source, &options).unwrap();
     assert_eq!(row_widths(&document), [2, 1, 3, 1]);
-    let table = document.children(document.root()).next().unwrap();
+    let table = document.root().first_child().unwrap();
     assert_eq!(
-        document.node(table).unwrap().kind,
+        *table.kind(),
         EventKind::Start(Tag::Table {
             alignments: Box::new([AlignKind::Left, AlignKind::Right]),
         })
     );
-    assert_eq!(document.resolve().text_content(table), "abcdef");
+    let resolution = document.resolve();
+    assert_eq!(resolution.at(table).unwrap().text_content(), "abcdef");
     let expected = "<table>\n<thead>\n<tr>\n<th align=\"left\">a</th>\n<th align=\"right\">b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td align=\"left\">c</td>\n<td align=\"right\"></td>\n</tr>\n<tr>\n<td align=\"left\">d</td>\n<td align=\"right\">e</td>\n</tr>\n<tr>\n<td align=\"left\"></td>\n<td align=\"right\"></td>\n</tr>\n</tbody>\n</table>\n";
     assert_eq!(to_html(source), expected);
     let mut html = String::new();
@@ -2543,7 +2540,7 @@ fn built_table(
     events.push(event(EventKind::End(TagKind::Document)));
     let document = build(ParseOptions::default(), "", events);
     let rows = document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .filter(|&id| {
             matches!(
                 document.node(id).unwrap().kind(),
@@ -2554,44 +2551,39 @@ fn built_table(
     (document, rows)
 }
 
-/// The HTML of `id` in `document`.
-/// The HTML of `id` alone, in a document or in a session's tree.
-fn node_html(document: &impl NodeHtml, id: base_markdown::NodeId) -> String {
-    document.node_html(id)
+/// The HTML of the node that `id` names alone, in the session's tree, as its view resolves it.
+fn node_html(editor: &base_markdown::Editor, id: base_markdown::NodeId) -> String {
+    let mut html = String::new();
+    let view = editor.view();
+    let resolution = view.resolve();
+    resolution
+        .node(id)
+        .unwrap()
+        .render_node(&CompileOptions::default(), &mut html)
+        .unwrap();
+    html
 }
 
-/// What renders a node alone: a document, or a session's view.
-trait NodeHtml {
-    fn node_html(&self, id: base_markdown::NodeId) -> String;
-}
-
-impl NodeHtml for Document {
-    fn node_html(&self, id: base_markdown::NodeId) -> String {
-        let mut html = String::new();
-        self.resolve()
-            .render_node(id, &CompileOptions::default(), &mut html)
-            .unwrap();
-        html
-    }
-}
-
-impl NodeHtml for base_markdown::Editor {
-    fn node_html(&self, id: base_markdown::NodeId) -> String {
-        let mut html = String::new();
-        self.view()
-            .resolve()
-            .render_node(id, &CompileOptions::default(), &mut html)
-            .unwrap();
-        html
-    }
+/// The HTML of the root of `document` rendered alone, as its node.
+fn root_html(document: &Document) -> String {
+    let mut html = String::new();
+    let resolution = document.resolve();
+    resolution
+        .at(document.root())
+        .unwrap()
+        .render_node(&CompileOptions::default(), &mut html)
+        .unwrap();
+    html
 }
 
 /// The HTML of `id` in the session's tree, before the commit normalizes it.
 fn session_html(editor: &mut base_markdown::Editor, id: base_markdown::NodeId) -> String {
     let mut html = String::new();
-    editor
-        .resolution()
-        .render_node(id, &CompileOptions::default(), &mut html)
+    let resolution = editor.resolution();
+    resolution
+        .node(id)
+        .unwrap()
+        .render_node(&CompileOptions::default(), &mut html)
         .unwrap();
     html
 }
@@ -2607,7 +2599,7 @@ fn built_tables_render_their_rows_by_their_columns() {
             (false, &[&[], &["d", "e", "f", "g[^n]"]]),
         ],
     );
-    let root = document.root();
+    let root = document.root_id();
     assert_eq!(
         node_html(&document, root),
         "<table>\n<thead>\n<tr>\n<th align=\"center\">a</th>\n<th>b</th>\n<th>c</th>\n</tr>\n</thead><tbody>\n<tr>\n<td align=\"center\"></td>\n<td></td>\n<td></td>\n</tr>\n<tr>\n<td align=\"center\">d</td>\n<td>e</td>\n<td>f</td>\n</tr>\n</tbody>\n</table>"
@@ -2643,10 +2635,10 @@ fn built_tables_render_their_rows_by_their_columns() {
     let before = node_html(&document, root);
     let document = normalize_and_commit(document);
     assert_eq!(row_widths(&document), [3, 1, 4]);
-    let after = node_html(&document, root);
+    let after = root_html(&document);
     assert_eq!(after.replace('\n', ""), before.replace('\n', ""));
     let read = Document::parse(to_markdown(&document).unwrap(), &ParseOptions::default()).unwrap();
-    assert_eq!(node_html(&read, read.root()).trim_end(), after);
+    assert_eq!(root_html(&read).trim_end(), after);
     // A table without alignments is unaligned, and is padded and cut to its head row, as is one
     // whose first row is in a body, which normalizing makes its head; a head row of no cells has
     // one column, as it is written with one cell; and a table whose first part has no row
@@ -2695,10 +2687,10 @@ fn built_tables_render_their_rows_by_their_columns() {
         ),
     ] {
         let (document, _) = built_table(alignments, parts);
-        let root = document.root();
+        let root = document.root_id();
         assert_eq!(node_html(&document, root), expected);
         let document = normalize_and_commit(document);
-        let after = node_html(&document, root);
+        let after = root_html(&document);
         assert_eq!(
             cells(&after),
             normalized.map_or_else(|| cells(expected), str::to_string),
@@ -2707,7 +2699,7 @@ fn built_tables_render_their_rows_by_their_columns() {
         );
         let read =
             Document::parse(to_markdown(&document).unwrap(), &ParseOptions::default()).unwrap();
-        assert_eq!(node_html(&read, read.root()).trim_end(), after);
+        assert_eq!(root_html(&read).trim_end(), after);
     }
     // A separator first in a table, or in its first part, leaves it no first row, so it declares
     // no columns, and rendering it, or any of its rows or parts alone, takes its rows as written.
@@ -2718,7 +2710,7 @@ fn built_tables_render_their_rows_by_their_columns() {
     };
     for in_part in [false, true] {
         let (mut document, rows) = built_table(&[], &[(false, &[&["x"][..], &["y", "z"]][..])]);
-        let root = document.root();
+        let root = document.root_id();
         let table = document.children(root).next().unwrap();
         let body = document.children(table).next().unwrap();
         let (parent, before) = if in_part {
@@ -2773,7 +2765,7 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
     events.push(event(EventKind::End(TagKind::Table)));
     events.push(event(EventKind::End(TagKind::Document)));
     let document = build(ParseOptions::default(), "", events);
-    let table = document.children(document.root()).next().unwrap();
+    let table = document.children(document.root_id()).next().unwrap();
     assert_eq!(document.children(table).count(), 2, "a head and a body");
     assert!(!view_unchanged_by_normalize(document.view()));
     let document = normalize_and_commit(document);
@@ -2794,8 +2786,8 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
     assert!(html(&document).contains("</thead>\n<tbody>"));
     // Each missing or extra separator is reshaped too, in the head, the table or the body: the
     // table's part that starts with `tag`, or the table itself without one.
-    let part = |tree: &dyn Read, tag: Option<Tag<'static>>| {
-        let table = tree.children(tree.root()).next().unwrap();
+    let part = |tree: &dyn Read<Text = String>, tag: Option<Tag<'static>>| {
+        let table = tree.children(tree.root_id()).next().unwrap();
         let Some(tag) = tag else {
             return table;
         };
@@ -2882,8 +2874,8 @@ fn labels_in_cells_read_escaped_pipes_as_pipes() {
     )
     .unwrap();
     let mut labels = Vec::new();
-    for id in document.descendants(document.root()) {
-        match &document.node(id).unwrap().kind {
+    for node in document.root().descendants() {
+        match node.kind() {
             EventKind::Start(Tag::Link(Target::Reference(reference))) => {
                 let Reference { label, .. } = reference.as_ref();
                 labels.push(label.resolve(document.source()).unwrap().to_string());
@@ -3061,8 +3053,8 @@ fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
     // edit is made, and the writer refuses it (contract 1.2).
     let source = "| h |\n| - |\n| a |\n";
     let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-    let cell = |tree: &dyn Read| {
-        tree.descendants(tree.root())
+    let cell = |tree: &dyn Read<Text = String>| {
+        tree.descendants(tree.root_id())
             .filter(|&id| {
                 matches!(
                     tree.node(id).unwrap().kind(),
@@ -3090,8 +3082,8 @@ fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
         assert_eq!(markdown, format!("| h |\n| --- |\n| a{written} |\n"));
         let read = Document::parse(markdown.clone(), &ParseOptions::gfm()).unwrap();
         assert!(
-            read.descendants(read.root()).any(|id| matches!(
-                &read.node(id).unwrap().kind,
+            read.root().descendants().any(|node| matches!(
+                node.kind(),
                 EventKind::Code { value: read_value, .. }
                     if read_value.resolve(read.source()).ok() == Some(value)
             )),
@@ -3114,7 +3106,7 @@ fn cell_shortcuts_whose_label_holds_an_escaped_pipe_are_refused() {
     .unwrap();
     let mut document = edit(document);
     let link = document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .find(|&id| {
             matches!(
                 document.node(id).unwrap().kind(),
@@ -3225,7 +3217,7 @@ fn a_cell_that_starts_with_a_line_tabulation_after_another_has_no_spelling() {
     let document = Document::parse("a|b\n-|-\n", &ParseOptions::gfm()).unwrap();
     let mut document = edit(document);
     let cell = document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .filter(|&id| {
             matches!(
                 document.node(id).unwrap().kind(),

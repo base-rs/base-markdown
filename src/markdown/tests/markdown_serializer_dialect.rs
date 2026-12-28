@@ -50,10 +50,10 @@ fn unclosed_html_blocks() {
         let document = Document::parse(String::from(source), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let html = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Html { .. }))
             .unwrap();
-        let parent = editor.node(html).unwrap().parent().unwrap();
+        let parent = editor.node(html).unwrap().parent().unwrap().id();
         let item = matches!(
             editor.node(parent).unwrap().kind(),
             EventKind::Start(Tag::Item { .. })
@@ -112,7 +112,7 @@ fn a_caret_definition_is_written_only_after_a_definition() {
     // Appended after a definition, through separators, it is written as its continuation line.
     let document = Document::parse("p\n".to_owned(), &ParseOptions::default()).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let root = editor.root();
+    let root = editor.root_id();
     let before = editor.append_child(root, definition("a")).unwrap();
     for _ in 0..2 {
         let separator = EventKind::Separator {
@@ -150,7 +150,7 @@ fn a_caret_definition_is_written_only_after_a_definition() {
     let item = Document::parse("- [c]: /v\n".to_owned(), &ParseOptions::default()).unwrap();
     let mut editor = item.edit(MarkdownOptions::default());
     let first = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),

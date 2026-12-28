@@ -12,7 +12,7 @@ use base_markdown::{
     Document, ParseOptions,
 };
 use support::fixture::{to_markdown, to_markdown_node};
-use support::session::{as_built, edit, Read};
+use support::session::{as_built, edit, Read, Tree};
 use support::view_unchanged_by_normalize;
 
 #[test]
@@ -46,7 +46,7 @@ fn references_follow_definition_edits_and_removal() {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let mut document = edit(document);
         let definition = document
-            .descendants(document.root())
+            .descendants(document.root_id())
             .find(|&id| {
                 matches!(
                     document.node(id).unwrap().kind(),
@@ -103,13 +103,9 @@ fn reference_subtrees_include_semantic_resources_without_external_definitions() 
     let document =
         Document::parse("*[label][ref]*\n\n[ref]: /url\n", &ParseOptions::default()).unwrap();
     let paragraph = document
-        .children(document.root())
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::Paragraph { .. })
-            )
-        })
+        .root()
+        .children()
+        .find(|node| matches!(node.kind(), EventKind::Start(Tag::Paragraph { .. })))
         .unwrap();
     assert_eq!(
         to_markdown_node(&document, paragraph, &Default::default()).unwrap(),
@@ -131,7 +127,7 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
     for target in ["/original", "/changed"] {
         let document = empty();
         let mut document = edit(document);
-        let root = document.root();
+        let root = document.root_id();
         let paragraph = document
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -147,7 +143,10 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
         document
             .append_child(link, EventKind::Text(Text::Literal("label")))
             .unwrap();
-        assert_eq!(document.resolution().destination(link), None);
+        assert_eq!(
+            document.resolution().node(link).unwrap().destination(),
+            None
+        );
         // Unbound, it reads back as text, so it is not normalized, but with unbound references,
         // which the default options read, as a reference (`ParseOptions::unbound_references`).
         assert!(view_unchanged_by_normalize(document.view()));
@@ -180,7 +179,7 @@ fn built_references_are_bound_by_the_definitions_of_the_document() {
             )
             .unwrap();
         assert_eq!(
-            document.resolution().destination(link),
+            document.resolution().node(link).unwrap().destination(),
             Some((target, None))
         );
         assert!(view_unchanged_by_normalize(document.view()));
@@ -215,7 +214,7 @@ fn labels_the_parser_cannot_read_are_rejected() {
     };
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     let paragraph = document
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -456,7 +455,7 @@ fn labels_the_parser_cannot_read_are_rejected() {
     let parsed = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
     let mut parsed = edit(parsed);
     let call = parsed
-        .descendants(parsed.root())
+        .descendants(parsed.root_id())
         .find(|&id| {
             matches!(
                 parsed.node(id).unwrap().kind(),
@@ -475,15 +474,15 @@ fn labels_the_parser_cannot_read_are_rejected() {
 }
 
 #[test]
-fn detached_nodes_and_invalid_subtree_indices_are_handled() {
+fn detached_nodes_stay_whole_until_the_commit() {
     let document = Document::parse("a\n\n- item\n", &ParseOptions::default()).unwrap();
     let mut document = edit(document);
     let text = document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .find(|&id| matches!(document.node(id).unwrap().kind(), EventKind::Text(_)))
         .unwrap();
     let item = document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .find(|&id| {
             matches!(
                 document.node(id).unwrap().kind(),
@@ -498,23 +497,7 @@ fn detached_nodes_and_invalid_subtree_indices_are_handled() {
     assert_eq!(view.node(text).unwrap().parent(), None);
     assert_eq!(view.node(item).unwrap().parent(), None);
     assert_eq!(view.descendants(item).count(), 3);
-    let document = document.commit();
-    for id in [text, item] {
-        assert!(document.node(id).is_none());
-        assert_eq!(
-            to_markdown_node(&document, id, &Default::default())
-                .unwrap_err()
-                .rule_id,
-            "invalid-node"
-        );
-    }
-    let other = empty();
-    assert_eq!(
-        to_markdown_node(&other, text, &Default::default())
-            .unwrap_err()
-            .rule_id,
-        "invalid-node"
-    );
+    document.commit();
 }
 
 #[test]
@@ -528,7 +511,7 @@ fn structured_image_alt_and_link_text_use_their_semantic_content() {
 fn block_leaves_inside_a_heading_are_rejected() {
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     let heading = document
         .append_child(root, EventKind::Start(Tag::Heading(1)))
         .unwrap();
@@ -574,7 +557,7 @@ fn table_parts_hold_only_their_own_parts() {
     ] {
         let document = empty();
         let mut document = edit(document);
-        let mut container = document.root();
+        let mut container = document.root_id();
         for tag in chain {
             container = document
                 .append_child(container, EventKind::Start(tag.clone()))
@@ -587,7 +570,7 @@ fn table_parts_hold_only_their_own_parts() {
     }
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     let table = document
         .append_child(
             root,
@@ -614,7 +597,7 @@ fn table_parts_hold_only_their_own_parts() {
 fn list_children_must_be_items() {
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     let list = document
         .append_child(
             root,
@@ -674,8 +657,8 @@ fn ordered_item_numbers_survive_nested_and_direct_item_serialization() {
     let source = "9. outer\n   1. nested\n   2. nested again\n10. next\n";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
     assert_eq!(to_markdown(&document).unwrap(), source);
-    let list = document.children(document.root()).next().unwrap();
-    let second = document.children(list).nth(1).unwrap();
+    let list = document.root().first_child().unwrap();
+    let second = list.children().nth(1).unwrap();
     assert_eq!(
         to_markdown_node(&document, second, &Default::default()).unwrap(),
         "10. next\n"

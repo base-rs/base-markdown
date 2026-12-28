@@ -7,7 +7,7 @@
 mod helpers;
 mod support;
 use helpers::{assert_round_trip, by_definitions};
-use support::session::{commit_unchanged, Read};
+use support::session::{commit_unchanged, Read, Tree};
 
 use base_markdown::stream::Target;
 use base_markdown::stream::{EventKind, Tag, Text as EventText};
@@ -210,7 +210,7 @@ fn set_label_back(document: Document<String>) -> (Document<String>, String) {
     use base_markdown::stream::{EventKind, Reference, Tag, Text as Value};
     let mut editor = document.edit(MarkdownOptions::default());
     let link = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -532,7 +532,7 @@ fn shortcut_text_closed_by_a_later_label_is_unwritable() {
         let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let link = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .filter(|&id| {
                 matches!(
                     editor.node(id).unwrap().kind(),
@@ -541,7 +541,7 @@ fn shortcut_text_closed_by_a_later_label_is_unwritable() {
             })
             .nth(1)
             .unwrap();
-        let root = editor.root();
+        let root = editor.root_id();
         editor
             .set_kind(
                 link,
@@ -669,7 +669,7 @@ fn shortcut_text_under_unwrap_is_the_text_as_written() {
         let document = Document::parse(source.to_string(), &options).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let link = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(
                     editor.node(id).unwrap().kind(),
@@ -782,7 +782,7 @@ fn shortcut_text_that_closes_its_own_code() {
     .unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
     let code = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Code { .. }))
         .unwrap();
     editor
@@ -835,7 +835,7 @@ fn shortcut_whose_text_an_edit_respelled_keeps_its_kind() {
         let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let link = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(
                     editor.node(id).unwrap().kind(),
@@ -959,7 +959,7 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
         let document = Document::parse(source, &options).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let id = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(
                     editor.node(id).unwrap().kind(),
@@ -1015,7 +1015,7 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
     .unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
     let link = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -1068,12 +1068,10 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
     // whose definition is outside the table, and reads back as text (#209).
     let source = "| h |\n| - |\n| [^\ta\\|b] |\n\n[^a\\|b]: n\n";
     let parsed = Document::parse(source, &options).unwrap();
-    assert!(!parsed.descendants(parsed.root()).any(|id| {
-        matches!(
-            parsed.node(id).unwrap().kind,
-            EventKind::FootnoteReference { .. }
-        )
-    }));
+    assert!(!parsed
+        .root()
+        .descendants()
+        .any(|node| matches!(node.kind(), EventKind::FootnoteReference { .. })));
     assert_eq!(
         written(source, &options, &MarkdownOptions::default()),
         "| h |\n| --- |\n| \\[^\ta\\|b] |\n\n[^a\\|b]: n\n"
@@ -1161,7 +1159,7 @@ fn reference_text_with_a_hard_break_is_written_as_its_label() {
         let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let link = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(
                     editor.node(id).unwrap().kind(),
@@ -1338,7 +1336,7 @@ fn a_line_ending_an_edit_gives_a_shortcut_reference_has_no_spelling() {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let text = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(editor.node(id).unwrap().kind(),
                     EventKind::Text(value) if value.resolve(editor.source()).unwrap().contains("a b"))

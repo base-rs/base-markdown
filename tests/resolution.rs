@@ -3,21 +3,20 @@
 
 //! Each query of a [`Resolution`], on the attached document and on a detached tree.
 
-use base_markdown::stream::{EventKind, StreamError, Tag};
+mod support;
+
+use base_markdown::stream::{EventKind, Tag};
 use base_markdown::{
-    to_markdown_node, to_markdown_with_options, CompileOptions, Document, HeadingOptions,
-    InsertOptions, MarkdownOptions, NodeId, ParseOptions, Resolution, ViewResolution,
+    to_markdown_with_options, CompileOptions, Document, HeadingOptions, InsertOptions,
+    MarkdownOptions, NodeId, NodeRef, ParseOptions, Resolution, ViewResolution,
 };
 
 fn parse(source: &str) -> Document {
     Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap()
 }
 
-fn find(document: &Document, root: NodeId, accept: impl Fn(&EventKind<'_>) -> bool) -> NodeId {
-    document
-        .descendants(root)
-        .find(|&id| accept(&document.node(id).unwrap().kind))
-        .unwrap()
+fn find<'a>(root: NodeRef<'a>, accept: impl Fn(&EventKind<'_>) -> bool) -> NodeRef<'a> {
+    root.descendants().find(|node| accept(node.kind())).unwrap()
 }
 
 fn is_link(kind: &EventKind<'_>) -> bool {
@@ -28,10 +27,12 @@ fn is_quote(kind: &EventKind<'_>) -> bool {
     matches!(kind, EventKind::Start(Tag::BlockQuote))
 }
 
-fn rendered(resolution: &Resolution<'_>, id: NodeId) -> String {
+fn rendered(resolution: &Resolution<'_>, node: NodeRef<'_>) -> String {
     let mut html = String::new();
     resolution
-        .render_node(id, &CompileOptions::gfm(), &mut html)
+        .at(node)
+        .unwrap()
+        .render_node(&CompileOptions::gfm(), &mut html)
         .unwrap();
     html
 }
@@ -40,7 +41,9 @@ fn rendered(resolution: &Resolution<'_>, id: NodeId) -> String {
 fn rendered_in_session(resolution: &ViewResolution<'_>, id: NodeId) -> String {
     let mut html = String::new();
     resolution
-        .render_node(id, &CompileOptions::gfm(), &mut html)
+        .node(id)
+        .unwrap()
+        .render_node(&CompileOptions::gfm(), &mut html)
         .unwrap();
     html
 }
@@ -54,25 +57,30 @@ fn queries_bind_in_the_tree_that_holds_each_node() {
         "# Title [a]\n\n> [a] [^n]\n>\n> [a]: /inner\n\n[a] [^n]\n\n[a]: /outer\n\n[^n]: note\n",
     );
     let root = document.root();
-    let quote = find(&document, root, is_quote);
+    let quote = find(root, is_quote);
     let resolution = document.resolve();
     assert!(core::ptr::eq(resolution.document(), &document));
     let inner = resolution.definition("A").unwrap();
     assert_eq!(resolution.definition("a"), Some(inner));
     let note = resolution.footnote_definition("N").unwrap();
-    assert_eq!(resolution.text_content(note), "note");
+    assert_eq!(resolution.at(note).unwrap().text_content(), "note");
     assert_eq!(resolution.definition("b"), None);
     assert_eq!(resolution.footnote_definition("M"), None);
-    let link = find(&document, quote, is_link);
-    assert_eq!(resolution.destination(link), Some(("/inner", None)));
+    let link = find(quote, is_link);
+    assert_eq!(
+        resolution.at(link).unwrap().destination(),
+        Some(("/inner", None))
+    );
     let headings = resolution.headings(&HeadingOptions::default());
     assert_eq!(headings.len(), 1);
     assert_eq!(headings[0].text, "Title a");
     // A bound footnote call renders as its number, which is no text of the subtree's.
-    assert_eq!(resolution.text_content(quote), "a ");
+    assert_eq!(resolution.at(quote).unwrap().text_content(), "a ");
     // Detached, the block quote binds its own `a`, and calls no footnote definition. The
-    // detached tree is read in the session, as its commit frees it.
+    // detached tree is read in the session, as its commit frees it, and so is the definition
+    // that the attached document binds `a` to.
     let mut editor = document.edit(MarkdownOptions::default());
+    let inner = editor.resolution().definition("a").unwrap().id();
     let quote = editor
         .view()
         .root()
@@ -88,16 +96,21 @@ fn queries_bind_in_the_tree_that_holds_each_node() {
     editor.detach(quote).unwrap();
     let view = editor.view();
     let resolution = view.resolve();
-    assert_eq!(resolution.destination(link), Some(("/inner", None)));
+    assert_eq!(
+        resolution.node(link).unwrap().destination(),
+        Some(("/inner", None))
+    );
     let outer = resolution.definition("a").unwrap();
-    assert_ne!(outer, inner);
+    assert_ne!(outer.id(), inner);
     let html = rendered_in_session(&resolution, quote);
     assert!(html.contains("href=\"/inner\""), "{}", html);
     assert!(html.contains("[^n]"), "{}", html);
-    assert_eq!(resolution.text_content(quote), "a [^n]");
+    assert_eq!(resolution.node(quote).unwrap().text_content(), "a [^n]");
     // The events of a subtree start and end with it.
     let events: Vec<_> = resolution
-        .subtree_events(quote)
+        .node(quote)
+        .unwrap()
+        .subtree_events()
         .map(Result::unwrap)
         .collect();
     assert!(matches!(events[0].kind, EventKind::Start(Tag::BlockQuote)));
@@ -108,9 +121,9 @@ fn queries_bind_in_the_tree_that_holds_each_node() {
 }
 
 /// Rendering and writing the whole document with a resolution give what the document's own
-/// operations give, and a node that is not in the arena gives nothing or is rejected.
+/// operations give.
 #[test]
-fn whole_document_queries_match_the_documents_and_invalid_ids_are_rejected() {
+fn whole_document_queries_match_the_documents() {
     let document =
         parse("# h\n\n[a] [b][] x[^n]\n\n- [ ] item\n\n| a |\n| - |\n| b |\n\n[a]: /1\n\n[b]: /2 \"t\"\n\n[^n]: note\n");
     let resolution = document.resolve();
@@ -125,34 +138,76 @@ fn whole_document_queries_match_the_documents_and_invalid_ids_are_rejected() {
         resolution.to_markdown(&markdown).unwrap(),
         to_markdown_with_options(&document, &markdown).unwrap()
     );
+    let root = resolution.at(document.root()).unwrap();
     assert_eq!(
-        to_markdown_node(&resolution, document.root(), &markdown).unwrap(),
+        root.to_markdown_node(&markdown).unwrap(),
         to_markdown_with_options(&document, &markdown).unwrap()
     );
     assert_eq!(
-        resolution
-            .subtree_events(document.root())
+        root.subtree_events()
             .map(Result::unwrap)
             .collect::<Vec<_>>(),
         document.events().map(Result::unwrap).collect::<Vec<_>>()
     );
-    // An ID from a larger arena is in none of this document's trees.
-    let larger = parse(&"a\n\n".repeat(50));
-    let outside = larger.descendants(larger.root()).last().unwrap();
-    assert!(document.node(outside).is_none());
-    assert_eq!(resolution.destination(outside), None);
-    assert_eq!(resolution.text_content(outside), "");
-    assert_eq!(resolution.subtree_events(outside).count(), 0);
-    let mut output = String::new();
-    assert!(matches!(
-        resolution.render_node(outside, &options, &mut output),
-        Err(StreamError::InvalidRange)
-    ));
-    assert!(output.is_empty());
-    assert!(matches!(
-        resolution.parse_children(outside, "x"),
-        Err(StreamError::InvalidRange)
-    ));
+}
+
+/// A resolution resolves its own document's nodes and no other's, though the other is a copy, and
+/// a session's resolution its session's nodes and no other session's, and by ID, as its view
+/// reads it, only an ID that names a live node. A resolved node is `Copy`, and formats as its node.
+#[test]
+fn a_resolution_resolves_only_its_own_nodes() {
+    let document = parse("[a]\n\n[a]: /u\n");
+    let copy = document.clone();
+    let resolution = document.resolve();
+    assert!(resolution.at(find(document.root(), is_link)).is_some());
+    assert!(resolution.at(copy.root()).is_none());
+    assert!(resolution.at(find(copy.root(), is_link)).is_none());
+    let mut editor = document.clone().edit(MarkdownOptions::default());
+    let other = copy.edit(MarkdownOptions::default());
+    let resolution = editor.resolution();
+    assert!(resolution.at(resolution.view().root()).is_some());
+    assert!(resolution.at(other.view().root()).is_none());
+    let root = resolution.view().root();
+    assert_eq!(resolution.node(root.id()).unwrap().node(), root);
+    let larger = parse(&"a\n\n".repeat(8)).edit(MarkdownOptions::default());
+    let outside = larger.view().root().descendants().last().unwrap().id();
+    assert!(resolution.node(outside).is_none());
+    let resolved = resolution.node(root.id()).unwrap();
+    fn cloned<T: Clone>(value: &T) -> T {
+        value.clone()
+    }
+    assert_eq!(cloned(&resolved).node(), root);
+    assert_eq!(
+        format!("{:?}", resolved),
+        format!("ResolvedRef({:?})", root)
+    );
+}
+
+/// A resolved node's destination and node borrow for the document's lifetime, not the
+/// resolution's, so they outlive a resolution made for one read, and in a session a destination
+/// lives as long as the borrow of the editor.
+#[test]
+fn a_destination_borrows_for_the_documents_lifetime() {
+    let document = parse("[a]\n\n[a]: /u\n");
+    let link = find(document.root(), is_link);
+    let destination = {
+        let resolution = document.resolve();
+        resolution.at(link).unwrap().destination()
+    };
+    assert_eq!(destination, Some(("/u", None)));
+    let node = {
+        let resolution = document.resolve();
+        resolution.at(link).unwrap().node()
+    };
+    assert_eq!(node, link);
+    let mut editor = document.clone().edit(MarkdownOptions::default());
+    let destination = {
+        let resolution = editor.resolution();
+        let mut nodes = resolution.view().root().descendants();
+        let link = nodes.find(|node| is_link(node.kind())).unwrap();
+        resolution.at(link).unwrap().destination()
+    };
+    assert_eq!(destination, Some(("/u", None)));
 }
 
 /// A fragment is read against the definitions of the tree that holds its parent, as the
@@ -190,25 +245,32 @@ fn parse_children_reads_against_the_tree_of_the_parent() {
     editor.detach(quote).unwrap();
     let view = editor.view();
     let resolution = view.resolve();
-    let attached = resolution.parse_children(paragraph, "[a] [d]").unwrap();
-    let detached = resolution.parse_children(inner, "[a] [d]").unwrap();
+    let attached = resolution
+        .node(paragraph)
+        .unwrap()
+        .parse_children("[a] [d]")
+        .unwrap();
+    let detached = resolution
+        .node(inner)
+        .unwrap()
+        .parse_children("[a] [d]")
+        .unwrap();
     let links = |fragment: &Document| {
         fragment
-            .descendants(fragment.root())
-            .filter(|&id| is_link(&fragment.node(id).unwrap().kind))
+            .root()
+            .descendants()
+            .filter(|node| is_link(node.kind()))
             .count()
     };
     assert_eq!(links(&attached), 1);
     assert_eq!(links(&detached), 1);
     // Copied in, the reference keeps its name, which binds where it lands.
     editor.extract_children(paragraph).unwrap();
-    let children: Vec<NodeId> = attached.children(attached.root()).collect();
     editor
         .insert_from(
             paragraph,
             None,
-            &attached,
-            children,
+            attached.root().children(),
             &InsertOptions::default(),
         )
         .unwrap();
@@ -220,12 +282,20 @@ fn parse_children_reads_against_the_tree_of_the_parent() {
         .find(|node| is_link(node.kind()))
         .map(|node| node.id())
         .unwrap();
-    assert_eq!(view.resolve().destination(link), Some(("/attached", None)));
-    // A session's view writes no Markdown, so the document is written once committed.
+    let resolution = view.resolve();
+    assert_eq!(
+        resolution.node(link).unwrap().destination(),
+        Some(("/attached", None))
+    );
+    // A session's view writes no Markdown, so the document is written once committed, where the
+    // link is found again in its paragraph, the first block.
     let document = editor.commit();
     let resolution = document.resolve();
-    let link = find(&document, paragraph, is_link);
-    assert_eq!(resolution.destination(link), Some(("/attached", None)));
+    let link = find(document.root().first_child().unwrap(), is_link);
+    assert_eq!(
+        resolution.at(link).unwrap().destination(),
+        Some(("/attached", None))
+    );
     assert_eq!(
         resolution.to_markdown(&MarkdownOptions::default()).unwrap(),
         "[a] \\[d]\n\n[a]: /attached\n"
@@ -239,20 +309,20 @@ fn parse_children_reads_against_the_tree_of_the_parent() {
 fn a_footnote_definition_root_binds_by_the_order_rule() {
     let document = parse("x [^a]\n\n[^a]: outer [^a]\n\n    [^a]: inner\n");
     let root = document.root();
-    let outer = find(&document, root, |kind| {
+    let outer = find(root, |kind| {
         matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
     });
-    let inner = document
-        .descendants(outer)
+    let inner = outer
+        .descendants()
         .skip(1)
-        .find(|&id| {
+        .find(|node| {
             matches!(
-                document.node(id).unwrap().kind,
+                node.kind(),
                 EventKind::Start(Tag::FootnoteDefinition { .. })
             )
         })
         .unwrap();
-    let paragraph = document.children(outer).next().unwrap();
+    let paragraph = outer.first_child().unwrap();
     assert_eq!(document.resolve().footnote_definition("A"), Some(inner));
     let attached = rendered(&document.resolve(), paragraph);
     assert!(attached.contains("inner"), "{}", attached);

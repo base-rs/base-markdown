@@ -34,7 +34,7 @@ fn serializes_a_markdown_document() -> Result<(), base_markdown::message::Messag
 fn serializes_extracted_fragments() -> Result<(), base_markdown::message::Message> {
     let node = parse("**hello**", &ParseOptions::default())?;
     let mut node = node.edit(MarkdownOptions::default());
-    let root = node.root();
+    let root = node.root_id();
     let fragment = node.extract_children(root).expect("root has children");
     // Extracted, the fragment is out of the tree, and a session's view writes no Markdown, while
     // its commit frees a detached node, so the fragment is written attached again, once committed.
@@ -42,9 +42,10 @@ fn serializes_extracted_fragments() -> Result<(), base_markdown::message::Messag
     assert_eq!(node.view().node(fragment[0]).unwrap().parent(), None);
     node.attach(root, fragment[0], None).unwrap();
     let node = node.commit();
+    let paragraph = node.root().first_child().unwrap();
 
     assert_eq!(
-        support::fixture::to_markdown_node(&node, fragment[0], &Default::default()).unwrap(),
+        support::fixture::to_markdown_node(&node, paragraph, &Default::default()).unwrap(),
         "**hello**\n"
     );
 
@@ -56,8 +57,9 @@ fn serializes_inline_fragments_without_a_line_ending() -> Result<(), base_markdo
 {
     let node = parse("a *b* [c](/d) `e`\r\n", &ParseOptions::default())?;
     let serialized: Vec<_> = node
-        .descendants(node.root())
-        .map(|id| support::fixture::to_markdown_node(&node, id, &Default::default()).unwrap())
+        .root()
+        .descendants()
+        .map(|each| support::fixture::to_markdown_node(&node, each, &Default::default()).unwrap())
         .collect();
 
     assert_eq!(

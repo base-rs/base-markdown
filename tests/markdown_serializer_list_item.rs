@@ -7,14 +7,14 @@ mod support;
 use base_markdown::markdown::{IndentOptions, Options};
 use base_markdown::{
     stream::{EventKind, Tag, Text as Value},
-    Document, Editor, ParseOptions,
+    Committed, Document, Editor, NodeRef, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::to_markdown_with_options;
 use support::fixture::{canonical, List, ListItem, Node, Paragraph, Root, Text, ThematicBreak};
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
 use support::linear::{assert_linear, timed};
-use support::session::Read;
+use support::session::{Read, Tree};
 
 #[test]
 fn list_item() {
@@ -456,8 +456,8 @@ fn rejects_an_invalid_bullet_marker() {
     // An item written alone checks its other bullet and its rule as its list does, which chooses
     // its bullet by them (#608).
     let document = Document::parse(String::from("- a\n"), &ParseOptions::default()).unwrap();
-    let list = document.children(document.root()).next().unwrap();
-    let item = document.children(list).next().unwrap();
+    let list = document.root().first_child().unwrap();
+    let item = list.first_child().unwrap();
     for (options, rule_id) in [
         (
             Options {
@@ -491,8 +491,8 @@ fn rejects_an_invalid_bullet_marker() {
     // An ordered item's marker is chosen by neither, so one written alone accepts them invalid,
     // as its list does.
     let document = Document::parse(String::from("1. a\n"), &ParseOptions::default()).unwrap();
-    let list = document.children(document.root()).next().unwrap();
-    let item = document.children(list).next().unwrap();
+    let list = document.root().first_child().unwrap();
+    let item = list.first_child().unwrap();
     let options = Options {
         bullet: '*',
         bullet_other: 'x',
@@ -557,13 +557,9 @@ fn writes_task_markers_outside_the_item_being_written() {
     // it, which is the marker's syntax, so its paragraph written on its own is its text alone.
     let document = Document::parse("- [x] a\n", &parse).unwrap();
     let paragraph = document
-        .descendants(document.root())
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::Paragraph { .. })
-            )
-        })
+        .root()
+        .descendants()
+        .find(|node| matches!(node.kind(), EventKind::Start(Tag::Paragraph { .. })))
         .unwrap();
     assert_eq!(
         support::fixture::to_markdown_node(&document, paragraph, &options).unwrap(),
@@ -571,29 +567,26 @@ fn writes_task_markers_outside_the_item_being_written() {
     );
 }
 
-/// The HTML of paragraph `id` in `document`, rendered on its own, without the `<p>` that a
+/// The HTML of `paragraph`, one of `document`'s, rendered on its own, without the `<p>` that a
 /// paragraph of a tight item does not have.
-fn rendered<S: AsRef<str>>(document: &Document<S>, id: base_markdown::NodeId) -> String {
+fn rendered<S: AsRef<str>>(document: &Document<S>, paragraph: NodeRef<'_, Committed, S>) -> String {
     let mut html = String::new();
-    document
-        .resolve()
-        .render_node(id, &Default::default(), &mut html)
+    let resolution = document.resolve();
+    resolution
+        .at(paragraph)
+        .unwrap()
+        .render_node(&Default::default(), &mut html)
         .unwrap();
     let html = html.trim_end();
     let html = html.strip_prefix("<p>").unwrap_or(html);
     html.strip_suffix("</p>").unwrap_or(html).to_owned()
 }
 
-/// The paragraph of the first item of `document`.
-fn first_paragraph(document: &impl Read) -> base_markdown::NodeId {
-    document
-        .descendants(document.root())
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind(),
-                EventKind::Start(Tag::Paragraph { .. })
-            )
-        })
+/// The paragraph of the first item of `tree`.
+fn first_paragraph<T: Tree>(tree: &T) -> NodeRef<'_, T::Marker, T::Text> {
+    tree.root_node()
+        .descendants()
+        .find(|node| matches!(node.kind(), EventKind::Start(Tag::Paragraph { .. })))
         .unwrap()
 }
 
@@ -616,10 +609,10 @@ fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
         ("- [ ] t\n", "- [ ] t\n", "t\n", "t"),
     ] {
         let document = Document::parse(source, &parse).unwrap();
-        let id = first_paragraph(&document);
-        let first = document.children(id).next().unwrap();
+        let block = first_paragraph(&document);
+        let first = block.first_child().unwrap();
         assert_eq!(
-            support::fixture::to_markdown_node(&document, id, &options).unwrap(),
+            support::fixture::to_markdown_node(&document, block, &options).unwrap(),
             paragraph,
             "{source:?}"
         );
@@ -631,7 +624,7 @@ fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
         let read = Document::parse(paragraph, &parse).unwrap();
         assert_eq!(
             rendered(&read, first_paragraph(&read)),
-            rendered(&document, id),
+            rendered(&document, block),
             "{source:?}"
         );
         // The item writes the marker and the space after it.
@@ -646,7 +639,7 @@ fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
     // indented four spaces, as indented code.
     let document = Document::parse("- [ ] t\n", &parse).unwrap();
     let mut editor = document.edit(Options::default());
-    let id = first_paragraph(&editor);
+    let id = first_paragraph(&editor).id();
     editor.extract_children(id).unwrap();
     editor
         .append_child(id, EventKind::SoftBreak(Value::Literal("\n")))
@@ -663,12 +656,12 @@ fn writes_a_task_paragraph_alone_with_the_space_after_its_marker() {
     // Normalizing keeps the soft break that starts the paragraph, after the checkbox, so the
     // writer and the renderer meet it in the committed document.
     let document = support::session::commit_unchanged(editor);
-    let id = first_paragraph(&document);
-    let output = support::fixture::to_markdown_node(&document, id, &options).unwrap();
+    let block = first_paragraph(&document);
+    let output = support::fixture::to_markdown_node(&document, block, &options).unwrap();
     let read = Document::parse(output.as_str(), &parse).unwrap();
     assert_eq!(
         rendered(&read, first_paragraph(&read)),
-        rendered(&document, id),
+        rendered(&document, block),
         "{output:?}"
     );
 }
@@ -687,8 +680,8 @@ fn an_item_written_alone_is_padded_by_its_spread() {
         ("- a\n  - b\n", "- a\n  - b\n"),
     ] {
         let document = Document::parse(String::from(source), &ParseOptions::default()).unwrap();
-        let list = document.children(document.root()).next().unwrap();
-        let item = document.children(list).next().unwrap();
+        let list = document.root().first_child().unwrap();
+        let item = list.first_child().unwrap();
         let alone = support::fixture::to_markdown_node(&document, item, &options).unwrap();
         assert_eq!(alone, written);
     }
@@ -723,27 +716,21 @@ fn an_item_written_alone_takes_no_bullet_that_makes_its_first_line_a_rule() {
         };
         let document = support::normalized(Document::parse(String::from(source), &parse).unwrap());
         let item = document
-            .descendants(document.root())
-            .filter(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Start(Tag::Item { .. })
-                )
-            })
+            .root()
+            .descendants()
+            .filter(|node| matches!(node.kind(), EventKind::Start(Tag::Item { .. })))
             .last()
             .unwrap();
         let written = support::fixture::to_markdown_node(&document, item, &options).unwrap();
         assert_eq!(written, alone, "{source:?} {bullet} {rule}");
         let read = Document::parse(written.as_str(), &parse).unwrap();
         let list = read
-            .children(read.root())
-            .find(|&id| !matches!(read.node(id).unwrap().kind, EventKind::Separator { .. }))
+            .root()
+            .children()
+            .find(|node| !matches!(node.kind(), EventKind::Separator { .. }))
             .unwrap();
         assert!(
-            matches!(
-                read.node(list).unwrap().kind,
-                EventKind::Start(Tag::List { .. })
-            ),
+            matches!(list.kind(), EventKind::Start(Tag::List { .. })),
             "{:?}",
             written
         );
@@ -790,7 +777,7 @@ fn assert_join(
 ) {
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let mut editor = document.edit(Options::default());
-    let root = editor.root();
+    let root = editor.root_id();
     let list = editor
         .append_child(root, EventKind::Start(Tag::List { start: None, tight }))
         .unwrap();
@@ -984,7 +971,7 @@ fn code_after_text_in_a_spread_item_reads_back_spread() {
     // spread, which reads back the same.
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let mut editor = document.edit(Options::default());
-    let root = editor.root();
+    let root = editor.root_id();
     let list = editor
         .append_child(
             root,
@@ -1140,17 +1127,17 @@ fn an_item_of_a_tight_list_writes_no_blank_line_that_a_block_took_in() {
             };
             let document =
                 support::normalized(Document::parse(source, &ParseOptions::default()).unwrap());
-            let list = document.children(document.root()).next().unwrap();
-            let item = document.children(list).next().unwrap();
+            let list = document.root().first_child().unwrap();
+            let item = list.first_child().unwrap();
             assert!(
                 matches!(
-                    document.node(list).unwrap().kind,
+                    list.kind(),
                     base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::List {
                         tight: true,
                         ..
                     })
                 ) && matches!(
-                    document.node(item).unwrap().kind,
+                    item.kind(),
                     base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Item {
                         spread: false,
                         ..
@@ -1183,10 +1170,10 @@ fn an_item_of_a_tight_list_writes_no_blank_line_that_a_block_took_in() {
         "- a\n   > 1. a\n   > \n   > 2. b\n  10.   <!X\n\n\t <pre>\n\n",
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        let list = document.children(document.root()).next().unwrap();
+        let list = document.root().first_child().unwrap();
         assert!(
             matches!(
-                document.node(list).unwrap().kind,
+                list.kind(),
                 base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::List {
                     tight: false,
                     ..
@@ -1303,8 +1290,8 @@ fn task_items_round_trip_whatever_follows_the_checkbox() {
     ] {
         let document = Document::parse("- [ ] a\n", &ParseOptions::gfm()).unwrap();
         let mut editor = document.edit(Options::default());
-        let paragraph = first_paragraph(&editor);
-        let text = editor.node(paragraph).unwrap().first_child().unwrap();
+        let paragraph = first_paragraph(&editor).id();
+        let text = editor.node(paragraph).unwrap().first_child().unwrap().id();
         editor.detach(text).unwrap();
         for child in &children {
             editor.append_child(paragraph, child.clone()).unwrap();
@@ -1333,12 +1320,12 @@ fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_spread() {
         Document::parse("* - c\n    <div>\n  b\n  > d\n", &ParseOptions::default()).unwrap();
     let mut editor = document.edit(Options::default());
     let b = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Paragraph { .. })
-            ) && editor.view().resolve().text_content(id) == "b"
+            ) && editor.view().resolve().node(id).unwrap().text_content() == "b"
         })
         .unwrap();
     editor.detach(b).unwrap();
@@ -1355,7 +1342,7 @@ fn an_edited_item_of_a_tight_list_writes_no_blank_line_from_its_spread() {
     let document = Document::parse("a\n\n\n- [n]\n- x\n", &ParseOptions::default()).unwrap();
     let mut editor = document.edit(Options::default());
     let item = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -1440,7 +1427,7 @@ fn writes_a_reference_that_would_read_as_a_checkbox_collapsed() {
         let document = Document::parse(source.to_string(), &options).unwrap();
         let mut editor = document.edit(Options::default());
         let text = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(editor.node(id).unwrap().kind(),
                     EventKind::Text(value) if value.resolve(editor.source()).unwrap() == "b ")
@@ -1486,7 +1473,7 @@ fn an_item_whose_block_ends_in_a_blank_line_an_html_block_took_in_reads_back_spr
     ] {
         let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
         let mut editor = document.edit(Options::default());
-        let list = editor.children(editor.root()).next().unwrap();
+        let list = editor.children(editor.root_id()).next().unwrap();
         let item = editor
             .children(list)
             .filter(|&id| {
@@ -1571,17 +1558,13 @@ fn an_item_whose_list_takes_its_html_starts_with_a_blank_line() {
     use base_markdown::InsertOptions;
     use support::round_trip::{round_trip, Outcome};
     let gfm = ParseOptions::gfm();
-    let first = |document: &Document<String>| {
+    fn first(document: &Document<String>) -> NodeRef<'_> {
         document
-            .children(document.root())
-            .find(|&child| {
-                !matches!(
-                    document.node(child).unwrap().kind,
-                    EventKind::Separator { .. }
-                )
-            })
+            .root()
+            .children()
+            .find(|child| !matches!(child.kind(), EventKind::Separator { .. }))
             .unwrap()
-    };
+    }
     for before in ["x", "x\ny", "<b>x</b>"] {
         for list in [
             "-\n   -\n    <b>",
@@ -1596,7 +1579,7 @@ fn an_item_whose_list_takes_its_html_starts_with_a_blank_line() {
                 let document = Document::parse(target.to_owned(), &gfm).unwrap();
                 let mut editor = document.edit(Options::default());
                 let paragraph = editor
-                    .descendants(editor.root())
+                    .descendants(editor.root_id())
                     .find(|&id| {
                         matches!(
                             editor.node(id).unwrap().kind(),
@@ -1604,31 +1587,26 @@ fn an_item_whose_list_takes_its_html_starts_with_a_blank_line() {
                         )
                     })
                     .unwrap();
-                let item = editor.node(paragraph).unwrap().parent().unwrap();
+                let item = editor.node(paragraph).unwrap().parent().unwrap().id();
                 editor.extract_children(item).unwrap();
                 let inserted = editor
-                    .insert_from(
-                        item,
-                        None,
-                        &before,
-                        [first(&before)],
-                        &InsertOptions::default(),
-                    )
+                    .insert_from(item, None, [first(&before)], &InsertOptions::default())
                     .unwrap();
                 editor
                     .insert_from(
                         item,
                         inserted.nodes.last().copied(),
-                        &list,
                         [first(&list)],
                         &InsertOptions::default(),
                     )
                     .unwrap();
                 // The commit normalizes, which records the item spread.
                 let document = editor.commit();
+                // The item, found in the committed document as it was in the session.
+                let item = first_paragraph(&document).parent().unwrap();
                 assert!(
                     matches!(
-                        document.node(item).unwrap().kind,
+                        item.kind(),
                         EventKind::Start(Tag::Item { spread: true, .. })
                     ),
                     "{:?}",
@@ -1669,7 +1647,7 @@ fn whether_a_chain_of_items_starts_with_a_blank_line_is_linear() {
                 Document::parse("- q\n\n- r\n".to_owned(), &ParseOptions::gfm()).unwrap();
             let mut editor = document.edit(Options::default());
             let paragraph = editor
-                .descendants(editor.root())
+                .descendants(editor.root_id())
                 .find(|&id| {
                     matches!(
                         editor.node(id).unwrap().kind(),
@@ -1677,7 +1655,7 @@ fn whether_a_chain_of_items_starts_with_a_blank_line_is_linear() {
                     )
                 })
                 .unwrap();
-            let mut parent = editor.node(paragraph).unwrap().parent().unwrap();
+            let mut parent = editor.node(paragraph).unwrap().parent().unwrap().id();
             let mut items = Vec::new();
             for _ in 0..size {
                 let list = editor

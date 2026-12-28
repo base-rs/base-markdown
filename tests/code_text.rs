@@ -248,20 +248,21 @@ fn parses_inline_code_info_and_removes_its_prefix() {
 
     for (source, expected_prefix) in [("rust:`code`", ""), ("before rust:`code`", "before ")] {
         let tree = base_markdown::Document::parse(source, &options.parse).unwrap();
-        let paragraph = tree.children(tree.root()).next().unwrap();
-        let children: Vec<_> = tree.children(paragraph).collect();
+        let paragraph = tree.root().first_child().unwrap();
+        let children: Vec<_> = paragraph.children().collect();
         let code = *children.last().unwrap();
         let base_markdown::stream::EventKind::Code {
             value,
             language: Some(language),
-        } = &tree.node(code).unwrap().kind
+        } = code.kind()
         else {
             panic!("expected rich inline code");
         };
         assert_eq!(value.resolve(source).unwrap(), "code");
         assert_eq!(language.resolve(source).unwrap(), "rust");
+        let resolution = tree.resolve();
         assert_eq!(
-            tree.resolve().text_content(paragraph),
+            resolution.at(paragraph).unwrap().text_content(),
             format!("{expected_prefix}code")
         );
     }

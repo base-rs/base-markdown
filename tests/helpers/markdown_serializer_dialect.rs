@@ -48,7 +48,7 @@ pub(crate) fn heading(
 ) -> base_markdown::Editor<String> {
     use base_markdown::stream::{Event, TagKind};
     let empty = Document::parse(String::new(), options).unwrap();
-    let mut events = vec![empty.node(empty.root()).unwrap().kind.clone()];
+    let mut events = vec![empty.root().kind().clone()];
     events.push(EventKind::Start(Tag::Heading(1)));
     events.extend(children);
     events.push(EventKind::End(TagKind::Heading));

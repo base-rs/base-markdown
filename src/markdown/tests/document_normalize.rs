@@ -20,7 +20,7 @@ use crate::tests::helpers::document_normalize::{
 use base_markdown::stream::Target;
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    to_markdown, CompileOptions, Document, Editor, NodeId, ParseOptions,
+    to_markdown, Committed, CompileOptions, Document, Editor, NodeId, NodeRef, ParseOptions,
 };
 #[cfg_attr(not(linear_time), allow(unused_imports))]
 use std::time::Instant;
@@ -160,7 +160,7 @@ fn unwrapping_nested_emphasis_is_linear() {
         let elapsed = started.elapsed();
         let document = commit_unchanged(editor);
         assert!(unchanged_by_normalize(&document));
-        assert_eq!(document.descendants(document.root()).count(), 4);
+        assert_eq!(document.root().descendants().count(), 4);
         elapsed
     });
     // Strong that holds strong, merged into one, which is then unwrapped.
@@ -184,10 +184,10 @@ fn asking_whether_shortcuts_read_as_checkboxes_is_linear() {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let mut editor = edit(document);
         let ids: Vec<NodeId> = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .filter(|&id| match editor.node(id).unwrap().kind() {
                 EventKind::Text(value) | EventKind::Html { value, .. } => {
-                    values.contains(&value.resolve(editor.source()).unwrap())
+                    values.contains(&value.resolve(editor.view().source()).unwrap())
                 }
                 _ => false,
             })
@@ -430,8 +430,8 @@ fn removing_unwritable_html_and_lists_is_removing_them_by_hand() {
         assert!(unchanged_by_normalize(&document), "{}", before);
         assert_eq!(normal, once == before, "{before}");
         assert_eq!(once, describe(&expected, expected.root()), "{before}");
-        removed +=
-            usize::from(once != describe(&as_built(build_list(&blocks).view()), document.root()));
+        let unnormalized = as_built(build_list(&blocks).view());
+        removed += usize::from(once != describe(&unnormalized, unnormalized.root()));
         let document = normalize_and_commit(edit(document));
         assert_eq!(describe(&document, document.root()), once);
     }
@@ -471,14 +471,10 @@ fn writing_attention_that_is_not_normalized_does_not_panic() {
     append_unnormalized_attention(&mut editor, root);
     let document = as_built(editor.view());
     let options = base_markdown::MarkdownOptions::default();
-    assert!(
-        base_markdown::markdown::runs_as_planned(&document, document.root(), &options).unwrap()
-    );
+    assert!(base_markdown::markdown::runs_as_planned(document.root(), &options).unwrap());
     to_markdown(&document).unwrap();
     let document = normalize_and_commit(editor);
-    assert!(
-        base_markdown::markdown::runs_as_planned(&document, document.root(), &options).unwrap()
-    );
+    assert!(base_markdown::markdown::runs_as_planned(document.root(), &options).unwrap());
 }
 
 /// Attention that writes no character is not written, and the run around it is planned and
@@ -511,9 +507,7 @@ fn empty_attention_at_an_edge_is_in_no_run() {
         }
         let document = as_built(editor.view());
         let options = base_markdown::MarkdownOptions::default();
-        assert!(
-            base_markdown::markdown::runs_as_planned(&document, document.root(), &options).unwrap()
-        );
+        assert!(base_markdown::markdown::runs_as_planned(document.root(), &options).unwrap());
         assert_eq!(to_markdown(&document).unwrap(), "*b*\n");
     }
 }
@@ -567,9 +561,7 @@ fn inline_html_that_writes_nothing_is_in_no_run() {
         }
         let document = as_built(editor.view());
         let options = base_markdown::MarkdownOptions::default();
-        assert!(
-            base_markdown::markdown::runs_as_planned(&document, document.root(), &options).unwrap()
-        );
+        assert!(base_markdown::markdown::runs_as_planned(document.root(), &options).unwrap());
         let written = to_markdown(&document).unwrap();
         assert_eq!(written, expected, "case {case}");
         let reparsed = Document::parse(written, &ParseOptions::default()).unwrap();
@@ -635,9 +627,7 @@ fn empty_attention_leaves_nothing_before_what_follows() {
             .unwrap();
         let document = as_built(editor.view());
         let options = base_markdown::MarkdownOptions::default();
-        assert!(
-            base_markdown::markdown::runs_as_planned(&document, document.root(), &options).unwrap()
-        );
+        assert!(base_markdown::markdown::runs_as_planned(document.root(), &options).unwrap());
         to_markdown(&document).unwrap()
     };
     let alone = write(None);
@@ -794,7 +784,7 @@ fn runs_are_checked_after_random_moves_and_appends() {
         // rebuilds it, as the commit would normalize it.
         let document = Document::parse(source.as_str(), &ParseOptions::gfm()).unwrap();
         let mut editor = document.edit(base_markdown::MarkdownOptions::default());
-        let root = editor.root();
+        let root = editor.root_id();
         if let Ok(paragraph) = editor.append_child(root, EventKind::Start(Tag::Paragraph)) {
             let _ = editor.append_child(paragraph, EventKind::Text(Text::Literal("a ")));
             if let Ok(emphasis) = editor.append_child(paragraph, EventKind::Start(Tag::Emphasis)) {
@@ -865,9 +855,9 @@ fn runs_are_checked_after_random_moves_and_appends() {
         }
         let document = as_built(editor.view());
         for options in &writers {
-            for id in document.descendants(document.root()) {
+            for node in document.root().descendants() {
                 // An error is the writer's to return; a panic fails the sweep.
-                let _ = base_markdown::markdown::runs_as_planned(&document, id, options);
+                let _ = base_markdown::markdown::runs_as_planned(node, options);
             }
         }
     });
@@ -1173,15 +1163,23 @@ fn an_item_starts_empty_before_html_that_the_empty_items_in_it_would_take() {
 /// nodes written.
 #[test]
 fn what_writes_nothing_changes_no_form_of_a_link() {
-    let is_link = |document: &Document<String>, id| {
-        matches!(
-            document.node(id).unwrap().kind,
-            EventKind::Start(Tag::Link(_))
-        )
-    };
-    let alone = |document: &Document<String>, id| {
-        base_markdown::to_markdown_node(&document.resolve(), id, &Default::default()).unwrap()
-    };
+    // The first link of `document`.
+    fn link_of<S: AsRef<str>>(document: &Document<S>) -> NodeRef<'_, Committed, S> {
+        document
+            .root()
+            .descendants()
+            .find(|node| matches!(node.kind(), EventKind::Start(Tag::Link(_))))
+            .unwrap()
+    }
+    // `node`, a node of `document`, written alone.
+    fn alone(document: &Document<String>, node: NodeRef<'_, Committed, String>) -> String {
+        let resolution = document.resolve();
+        let written = resolution
+            .at(node)
+            .unwrap()
+            .to_markdown_node(&Default::default());
+        written.unwrap()
+    }
     let html = || EventKind::Html {
         value: Text::Literal(""),
         block: false,
@@ -1207,22 +1205,14 @@ fn what_writes_nothing_changes_no_form_of_a_link() {
         // the commit would normalize it: without the syntax the parser recorded, so the tree is
         // compared with the parsed one rebuilt so without edits.
         let unedited = as_built(edit(parsed.clone()).view());
-        let link_of = |document: &Document<String>| {
-            document
-                .descendants(document.root())
-                .find(|&id| is_link(document, id))
-                .unwrap()
-        };
         assert_eq!(to_markdown(&unedited).unwrap(), source);
-        let link = parsed
-            .descendants(parsed.root())
-            .find(|&id| is_link(&parsed, id))
-            .unwrap();
-        let parents = |tree: &dyn Read| -> Vec<NodeId> {
-            tree.descendants(tree.root())
-                .filter(|&id| {
+        let link = link_of(&parsed);
+        // The nodes of the tree of `root` that hold phrasing, in document order.
+        fn parents<B, S: AsRef<str>>(root: NodeRef<'_, B, S>) -> Vec<NodeRef<'_, B, S>> {
+            root.descendants()
+                .filter(|node| {
                     matches!(
-                        tree.node(id).unwrap().kind(),
+                        node.kind(),
                         EventKind::Start(
                             Tag::Paragraph
                                 | Tag::TableCell
@@ -1233,13 +1223,13 @@ fn what_writes_nothing_changes_no_form_of_a_link() {
                     )
                 })
                 .collect()
-        };
-        for (index, parent) in parents(&parsed).into_iter().enumerate() {
+        }
+        for (index, parent) in parents(parsed.root()).into_iter().enumerate() {
             // Each place is before a child, by its position, or at the end.
-            for place in 0..=parsed.children(parent).count() {
+            for place in 0..=parent.children().count() {
                 for (kind, child) in &silent {
                     let mut editor = edit(parsed.clone());
-                    let parent = parents(&editor)[index];
+                    let parent = parents(editor.view().root())[index].id();
                     let before = editor.children(parent).nth(place);
                     let node = editor.append_child(parent, kind.clone()).unwrap();
                     if let Some(child) = child {
@@ -1285,7 +1275,7 @@ fn what_writes_nothing_after_whitespace_keeps_a_link_from_it() {
             // The edits are made in a session, whose tree is written as `as_built` rebuilds it,
             // as the commit would normalize it, without the syntax the parser recorded.
             let mut editor = edit(document);
-            let paragraph = editor.children(editor.root()).next().unwrap();
+            let paragraph = editor.children(editor.root_id()).next().unwrap();
             let last = editor.children(paragraph).last().unwrap();
             if let Some(text) = text {
                 editor.set_text(last, text).unwrap();
@@ -1316,10 +1306,20 @@ fn writing_a_link_among_what_writes_nothing_is_linear() {
         // `as_built` rebuilds it, as the commit would normalize it, without the syntax the
         // parser recorded.
         let mut editor = edit(document);
-        let paragraph = editor.children(editor.root()).next().unwrap();
+        let paragraph = editor.children(editor.root_id()).next().unwrap();
         let emphasis = editor.children(paragraph).next().unwrap();
         let code = editor.children(paragraph).last();
         let link = editor.children(emphasis).last();
+        // The runs go before a link, and before code with a language.
+        let kind = |id: Option<NodeId>| editor.node(id.unwrap()).unwrap().kind().clone();
+        assert!(matches!(kind(link), EventKind::Start(Tag::Link(_))));
+        assert!(matches!(
+            kind(code),
+            EventKind::Code {
+                language: Some(_),
+                ..
+            }
+        ));
         for (parent, before) in [(emphasis, link), (emphasis, None), (paragraph, code)] {
             for _ in 0..count {
                 let node = editor
@@ -1403,11 +1403,14 @@ fn writing_each_node_of_unnormalized_attention_is_linear() {
             append_unnormalized_attention(&mut editor, root);
         }
         let document = as_built(editor.view());
-        let nodes: Vec<NodeId> = document.descendants(root).collect();
+        let nodes: Vec<_> = document.root().descendants().collect();
         timed(|| {
             let resolution = document.resolve();
             for &node in &nodes {
-                let _ = base_markdown::to_markdown_node(&resolution, node, &Default::default());
+                let _ = resolution
+                    .at(node)
+                    .unwrap()
+                    .to_markdown_node(&Default::default());
             }
         })
     });

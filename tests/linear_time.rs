@@ -11,7 +11,7 @@ mod helpers;
 mod support;
 use helpers::{children, paragraph, parse};
 
-use support::session::{edit, Read};
+use support::session::{edit, Read, Tree};
 use support::{normalized, unchanged_by_normalize};
 
 use base_markdown::stream::{EventKind, Tag, Text};
@@ -19,8 +19,8 @@ use base_markdown::{
     normalize_markdown, normalize_markdown_with_options, render_events, to_html,
     to_html_with_options, to_markdown, to_markdown_with_options, BuildProgress, CompileOptions,
     Document, DocumentBuilder, Editor, EventHtmlRenderer, EventParser, HeadingOptions,
-    IncrementalParser, IndentOptions, LineWrapping, LinkForm, MarkdownOptions, NodeId, NodeSyntax,
-    Options, ParseOptions,
+    IncrementalParser, IndentOptions, LineWrapping, LinkForm, MarkdownOptions, NodeId, NodeRef,
+    NodeSyntax, Options, ParseOptions,
 };
 use std::hint::black_box;
 use std::time::Duration;
@@ -436,7 +436,7 @@ fn rows_narrower_than_their_head_hold_only_their_cells() {
     support::parallel::each(&cases, |(width, source)| {
         let events = EventParser::new(source, &options).count();
         let document = parse(source);
-        let nodes = document.descendants(document.root()).count();
+        let nodes = document.root().descendants().count();
         let document = normalized(document);
         let written = to_markdown(&document).unwrap().len();
         let normalized = normalize_markdown(source).unwrap().len();
@@ -495,7 +495,7 @@ fn normalizing_a_built_table_of_narrow_rows_is_linear() {
         let document = editor.commit();
         assert!(unchanged_by_normalize(&document));
         (
-            document.descendants(document.root()).count(),
+            document.root().descendants().count(),
             to_markdown(&document).map(|output| output.len()),
         )
     };
@@ -678,8 +678,9 @@ const LATE_BLOCKS: [&str; 7] = [
 // HTML block, built at the end of the arena, as an edit adds them; the first paragraph, with
 // attention added at the end of the arena; and a paragraph built there that holds a node of the
 // first, moved. Each is built in a session, whose commit normalizes it, which adds the separators
-// that the blocks lack at the end of the arena too, and keeps the blocks where they are in it.
-fn late_block(name: &str, paragraphs: usize) -> (Document, NodeId) {
+// that the blocks lack at the end of the arena too, and keeps the blocks where they are in it. The
+// block is given by its position among the root's blocks (`blocks`), which the commit keeps.
+fn late_block(name: &str, paragraphs: usize) -> (Document, usize) {
     fn add(editor: &mut Editor, parent: NodeId, kind: EventKind<'static>) -> NodeId {
         editor.append_child(parent, kind).unwrap()
     }
@@ -699,7 +700,9 @@ fn late_block(name: &str, paragraphs: usize) -> (Document, NodeId) {
     let filler = "x *y*\n\n".repeat(paragraphs);
     if name == "parsed" {
         let document = parse(&(filler + "a *b* c\n"));
-        let last = *children(&document, document.root(), paragraph)
+        let (last, _) = blocks(document.root())
+            .enumerate()
+            .filter(|(_, node)| paragraph(node.kind()))
             .last()
             .unwrap();
         return (document, last);
@@ -763,7 +766,19 @@ fn late_block(name: &str, paragraphs: usize) -> (Document, NodeId) {
         }
         _ => unreachable!("a shape of the test"),
     };
-    (editor.commit(), block)
+    let position = blocks(editor.view().root())
+        .position(|node| node.id() == block)
+        .unwrap();
+    (editor.commit(), position)
+}
+
+/// The blocks of `root`, its children but the separators between them, which a commit adds where
+/// blocks lack them, so that a block keeps its position among them across the commit.
+fn blocks<'a, B, S: AsRef<str>>(
+    root: NodeRef<'a, B, S>,
+) -> impl Iterator<Item = NodeRef<'a, B, S>> {
+    root.children()
+        .filter(|node| !matches!(node.kind(), EventKind::Separator { .. }))
 }
 
 /// Whether the writer's table of nodes as v0.8.0 released it, an unseeded Fibonacci hash of each
@@ -807,7 +822,7 @@ fn writing_an_edited_document_is_linear_wherever_its_nodes_are() {
         let slots = clustered_slots(4 * kept);
         let document = parse("x\n");
         let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.root();
+        let root = editor.root_id();
         let mut count = 0;
         while count < kept {
             let paragraph = editor
@@ -823,7 +838,7 @@ fn writing_an_edited_document_is_linear_wherever_its_nodes_are() {
             }
         }
         let document = editor.commit();
-        assert_eq!(document.children(root).count(), 2 * kept + 1);
+        assert_eq!(document.root().children().count(), 2 * kept + 1);
         timed(|| {
             black_box(to_markdown(&document).unwrap());
         })
@@ -833,16 +848,16 @@ fn writing_an_edited_document_is_linear_wherever_its_nodes_are() {
 /// A document of `x` and then a `container` whose children, each made by `child`, a session kept
 /// where their arena index is one that `clustered` holds for a table of `slots`, until it kept
 /// `kept`, detaching the others, which its commit frees, so that the container's tree is its
-/// kept children among tombstones; and the container.
+/// kept children among tombstones.
 fn kept_clustered(
     container: EventKind<'static>,
     child: impl Fn(&mut Editor, NodeId) -> NodeId,
     kept: usize,
     slots: usize,
-) -> (Document, NodeId) {
+) -> Document {
     let document = parse("x\n");
     let mut editor = document.edit(MarkdownOptions::default());
-    let root = editor.root();
+    let root = editor.root_id();
     let container = editor.append_child(root, container).unwrap();
     let mut count = 0;
     while count < kept {
@@ -853,7 +868,7 @@ fn kept_clustered(
             editor.detach(made).unwrap();
         }
     }
-    (editor.commit(), container)
+    editor.commit()
 }
 
 /// Writing one block takes time linear in it wherever the edits that made it placed its nodes: a
@@ -875,12 +890,23 @@ fn writing_an_edited_block_is_linear_wherever_its_nodes_are() {
         // The quote's tree holds the quote, each kept paragraph and its text, and a separator
         // between paragraphs, `3 * kept` nodes, so that its table has `8 * kept` slots.
         let quote = EventKind::Start(Tag::BlockQuote);
-        let (document, quote) = kept_clustered(quote, paragraph, kept, clustered_slots(4 * kept));
-        assert_eq!(document.descendants(quote).count(), 3 * kept);
+        let document = kept_clustered(quote, paragraph, kept, clustered_slots(4 * kept));
+        let quote = document
+            .root()
+            .children()
+            .find(|node| matches!(node.kind(), EventKind::Start(Tag::BlockQuote)))
+            .unwrap();
+        assert_eq!(quote.descendants().count(), 3 * kept);
         let resolution = document.resolve();
         let options = MarkdownOptions::default();
         timed(|| {
-            black_box(base_markdown::to_markdown_node(&resolution, quote, &options).unwrap());
+            black_box(
+                resolution
+                    .at(quote)
+                    .unwrap()
+                    .to_markdown_node(&options)
+                    .unwrap(),
+            );
         })
     });
 }
@@ -920,8 +946,8 @@ fn normalizing_an_edited_list_is_linear_wherever_its_nodes_are() {
         // each kept item, its two paragraphs, their text and a separator between them, `6 * kept
         // + 5` nodes, so that its table has `16 * kept` slots; and the arena is more than twice
         // as long, so that the judge numbers them by the tree's own nodes (`Spacing::new`).
-        let (document, _) = kept_clustered(list, item, kept, clustered_slots(8 * kept));
-        let reached = document.descendants(document.root()).count();
+        let document = kept_clustered(list, item, kept, clustered_slots(8 * kept));
+        let reached = document.root().descendants().count();
         assert_eq!(reached, 6 * kept + 5);
         assert!(document.slots().len() > 2 * reached);
         timed(|| {
@@ -943,12 +969,30 @@ fn writing_a_late_block_is_linear_in_the_block() {
     let options = MarkdownOptions::default();
     for name in LATE_BLOCKS {
         let write = |paragraphs: usize| {
-            let (document, block) = late_block(name, paragraphs);
+            let (document, position) = late_block(name, paragraphs);
+            let block = blocks(document.root()).nth(position).unwrap();
             let resolution = document.resolve();
+            // The block of the shape, which the commit kept at its position, not a paragraph of
+            // the filler, `x *y*`, before it.
+            let written = resolution
+                .at(block)
+                .unwrap()
+                .to_markdown_node(&options)
+                .unwrap();
+            assert!(
+                written.contains("a *b* c") || written.contains("__z__"),
+                "{}: {:?}",
+                name,
+                written
+            );
             timed(|| {
                 for _ in 0..100 {
                     black_box(
-                        base_markdown::to_markdown_node(&resolution, block, &options).unwrap(),
+                        resolution
+                            .at(block)
+                            .unwrap()
+                            .to_markdown_node(&options)
+                            .unwrap(),
                     );
                 }
             })
@@ -971,17 +1015,24 @@ fn writing_each_list_or_item_alone_is_linear() {
     let each = |source: String, lists: bool| {
         let document = normalized(parse(&source));
         let resolution = document.resolve();
-        let nodes: Vec<NodeId> = document
-            .descendants(document.root())
-            .filter(|&id| match document.node(id).unwrap().kind {
+        let nodes: Vec<NodeRef> = document
+            .root()
+            .descendants()
+            .filter(|node| match node.kind() {
                 EventKind::Start(Tag::List { .. }) => lists,
                 EventKind::Start(Tag::Item { .. }) => !lists,
                 _ => false,
             })
             .collect();
         timed(|| {
-            for &id in &nodes {
-                black_box(base_markdown::to_markdown_node(&resolution, id, &options).unwrap());
+            for &node in &nodes {
+                black_box(
+                    resolution
+                        .at(node)
+                        .unwrap()
+                        .to_markdown_node(&options)
+                        .unwrap(),
+                );
             }
         })
     };
@@ -1009,11 +1060,17 @@ fn writing_each_item_of_an_ordered_list_alone_is_linear() {
     let options = MarkdownOptions::default();
     let each = |document: &Document<String>| {
         let resolution = document.resolve();
-        let list = document.children(document.root()).next().unwrap();
-        let items: Vec<NodeId> = document.children(list).collect();
+        let list = document.root().first_child().unwrap();
+        let items: Vec<NodeRef> = list.children().collect();
         timed(|| {
-            for &id in &items {
-                black_box(base_markdown::to_markdown_node(&resolution, id, &options).unwrap());
+            for &item in &items {
+                black_box(
+                    resolution
+                        .at(item)
+                        .unwrap()
+                        .to_markdown_node(&options)
+                        .unwrap(),
+                );
             }
         })
     };
@@ -1028,7 +1085,7 @@ fn writing_each_item_of_an_ordered_list_alone_is_linear() {
     let numbered = |count: usize| {
         let document = bullets(count);
         let mut editor = edit(document);
-        let list = editor.children(editor.root()).next().unwrap();
+        let list = editor.children(editor.root_id()).next().unwrap();
         let items: Vec<NodeId> = editor.children(list).collect();
         editor
             .set_kind(
@@ -1064,26 +1121,27 @@ fn per_node_queries_and_edits_on_a_wide_document_are_linear() {
     let source = |count: usize| "# h [a]\n\n[a] *b*\n\n".repeat(count) + "[a]: /u\n";
     assert_linear("queries", 1 << 4, |count| {
         let document = parse(&source(count));
-        let nodes: Vec<NodeId> = document.descendants(document.root()).collect();
+        let nodes: Vec<NodeRef> = document.root().descendants().collect();
         let options = CompileOptions::default();
         let markdown = MarkdownOptions::default();
         timed(|| {
             let resolution = document.resolve();
-            for &id in &nodes {
-                black_box(resolution.subtree_events(id).count());
-                black_box(resolution.text_content(id));
-                black_box(resolution.destination(id));
-                black_box(document.syntax(id));
+            for &node in &nodes {
+                let query = resolution.at(node).unwrap();
+                black_box(query.subtree_events().count());
+                black_box(query.text_content());
+                black_box(query.destination());
+                black_box(node.syntax());
                 let mut html = String::new();
-                black_box(resolution.render_node(id, &options, &mut html).is_ok());
-                black_box(base_markdown::to_markdown_node(&resolution, id, &markdown).is_ok());
+                black_box(query.render_node(&options, &mut html).is_ok());
+                black_box(query.to_markdown_node(&markdown).is_ok());
             }
         })
     });
     assert_linear("edits", 1 << 7, |count| {
         let document = parse(&source(count));
         let mut editor = edit(document);
-        let nodes: Vec<NodeId> = editor.descendants(editor.root()).collect();
+        let nodes: Vec<NodeId> = editor.descendants(editor.root_id()).collect();
         timed(|| {
             for &id in &nodes {
                 match editor.view().node(id).unwrap().kind() {
@@ -1111,7 +1169,7 @@ fn whole_document_operations_are_linear() {
     assert_linear("whole", 1 << 6, |count| {
         let document = parse(&source(count));
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         timed(|| {
             editor.set_parse_options(ParseOptions::gfm()).unwrap();
             black_box(editor.view().resolve().headings(&HeadingOptions::default()));
@@ -1127,7 +1185,7 @@ fn per_call_lookups_sections_and_syntax_are_linear() {
     assert_linear("per call", 1 << 7, |count| {
         let document = parse(&mixed(count));
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let headings = children(&editor, root, |kind| {
             matches!(kind, EventKind::Start(Tag::Heading(_)))
         });
@@ -1369,7 +1427,6 @@ fn checking_the_runs_of_attention_is_linear() {
             let mut planned = None;
             let time = timed(|| {
                 planned = Some(base_markdown::markdown::runs_as_planned(
-                    &document,
                     document.root(),
                     &options,
                 ));
@@ -1604,13 +1661,13 @@ fn html_continued_over_blank_lines_is_linear() {
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn normalizing_a_nest_of_lists_that_change_is_linear() {
     let source = parse("|a|\n|-|\n");
-    let table = source.node(source.root()).unwrap().first_child().unwrap();
+    let table = source.root().first_child().unwrap();
     for loosen in [false, true] {
         assert_linear(("nest of lists", loosen), 1 << 8, |depth| {
             let document = parse(&("- ".repeat(depth) + "a\n"));
             // Edited in a session, whose tree the timed part normalizes.
             let mut editor = edit(document);
-            let nodes: Vec<_> = editor.descendants(editor.root()).collect();
+            let nodes: Vec<_> = editor.descendants(editor.root_id()).collect();
             for id in nodes {
                 match *editor.view().node(id).unwrap().kind() {
                     EventKind::Start(Tag::List { start, .. }) if !loosen => {
@@ -1628,9 +1685,7 @@ fn normalizing_a_nest_of_lists_that_change_is_linear() {
                     EventKind::Start(Tag::Paragraph) if !loosen => {
                         let item = editor.view().node(id).unwrap().parent().unwrap().id();
                         let options = base_markdown::InsertOptions::default();
-                        editor
-                            .insert_from(item, None, &source, [table], &options)
-                            .unwrap();
+                        editor.insert_from(item, None, [table], &options).unwrap();
                         editor.detach(id).unwrap();
                     }
                     _ => {}
@@ -1652,7 +1707,7 @@ fn normalizing_a_nest_of_lists_that_change_is_linear() {
 fn table_chain(depth: usize, mixed: bool) -> Editor {
     let document = Document::parse(String::from("x\n"), &ParseOptions::gfm()).unwrap();
     let mut editor = edit(document);
-    let mut at = editor.root();
+    let mut at = editor.root_id();
     for level in 0..depth {
         let kind = match (mixed, level % 3) {
             (true, 0) => EventKind::Start(Tag::BlockQuote),
@@ -1708,12 +1763,10 @@ fn append_paragraph(editor: &mut Editor, at: NodeId) {
 
 fn append_table(editor: &mut Editor, at: NodeId) {
     let source = Document::parse(String::from("| t |\n| - |\n"), &ParseOptions::gfm()).unwrap();
-    let tables: Vec<_> = source.children(source.root()).collect();
+    let tables: Vec<_> = source.root().children().collect();
     let last = editor.view().children(at).last();
     let options = base_markdown::InsertOptions::default();
-    editor
-        .insert_from(at, last, &source, tables, &options)
-        .unwrap();
+    editor.insert_from(at, last, tables, &options).unwrap();
 }
 
 /// Chains of containers that end in a table, as `table_chain` builds them, and a wide tight list
@@ -1735,7 +1788,7 @@ fn normalizing_chains_and_wide_lists_ending_in_tables_is_linear() {
     assert_linear("wide list", 1 << 8, |width| {
         let document = Document::parse(String::from("x\n"), &ParseOptions::gfm()).unwrap();
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let tight = true;
         let list = EventKind::Start(Tag::List { start: None, tight });
         let list = editor.append_child(root, list).unwrap();
@@ -1779,7 +1832,7 @@ fn editing_in_one_session_is_linear() {
         assert_linear(("one session", batch), 1 << 8, |count| {
             let document = parse(&source(count));
             let mut editor = document.edit(MarkdownOptions::default());
-            let root = editor.root();
+            let root = editor.root_id();
             let paragraphs = children(&editor, root, paragraph);
             let links: Vec<_> = paragraphs
                 .iter()
@@ -1787,6 +1840,7 @@ fn editing_in_one_session_is_linear() {
                 .collect();
             let definition = editor.children(root).last().unwrap();
             let kind = editor.node(definition).unwrap().kind().clone();
+            assert!(matches!(kind, EventKind::Definition { .. }));
             timed(move || {
                 for (&paragraph, &link) in paragraphs.iter().zip(&links) {
                     if batch {
@@ -1794,11 +1848,11 @@ fn editing_in_one_session_is_linear() {
                     } else {
                         let text = EventKind::Text(Text::Literal("c"));
                         editor.append_child(paragraph, text).unwrap();
-                        black_box(editor.resolution().destination(link));
+                        black_box(editor.resolution().node(link).unwrap().destination());
                     }
                 }
                 for &link in &links {
-                    black_box(editor.resolution().destination(link));
+                    black_box(editor.resolution().node(link).unwrap().destination());
                 }
             })
         });
@@ -1818,7 +1872,7 @@ fn emphasizing_ranges_is_linear() {
         let source = "a [b](/u) `c` *d* e ".repeat(count) + "\n";
         let document = parse(&source);
         let mut editor = document.edit(MarkdownOptions::default());
-        let block = editor.children(editor.root()).next().unwrap();
+        let block = editor.children(editor.root_id()).next().unwrap();
         timed(move || {
             editor.emphasize(block, 1..9 * count).unwrap();
         })
@@ -1834,7 +1888,18 @@ fn emphasizing_ranges_is_linear() {
         }
         let document = parse(&(source + "\n"));
         let mut editor = document.edit(MarkdownOptions::default());
-        let block = editor.children(editor.root()).next().unwrap();
+        let block = editor.children(editor.root_id()).next().unwrap();
+        assert!(paragraph(editor.node(block).unwrap().kind()));
+        let attention = editor
+            .descendants(block)
+            .filter(|&id| {
+                matches!(
+                    editor.node(id).unwrap().kind(),
+                    EventKind::Start(Tag::Emphasis | Tag::Strong)
+                )
+            })
+            .count();
+        assert_eq!(attention, count);
         // From `z` to the end of the block.
         let (z, end) = (2 * count, 4 * count + 1);
         timed(move || {
@@ -1848,7 +1913,7 @@ fn emphasizing_ranges_is_linear() {
         let source = String::from("x\n\n") + &"[a] b c\n\n".repeat(paragraphs) + "[a]: /u\n";
         let document = parse(&source);
         let mut editor = document.edit(MarkdownOptions::default());
-        let block = editor.children(editor.root()).next().unwrap();
+        let block = editor.children(editor.root_id()).next().unwrap();
         black_box(editor.resolution());
         timed(|| {
             for _ in 0..100 {
@@ -1862,10 +1927,11 @@ fn emphasizing_ranges_is_linear() {
         assert_linear(("every block", batch), 1 << 8, |count| {
             let document = parse(&source(count));
             let mut editor = document.edit(MarkdownOptions::default());
-            let root = editor.root();
+            let root = editor.root_id();
             let paragraphs = children(&editor, root, paragraph);
             let definition = editor.children(root).last().unwrap();
             let kind = editor.node(definition).unwrap().kind().clone();
+            assert!(matches!(kind, EventKind::Definition { .. }));
             timed(move || {
                 if batch {
                     for _ in &paragraphs {
@@ -1892,7 +1958,7 @@ fn editing_blocks_of_one_large_list_is_linear() {
             let document = normalized(parse(&source(count)));
             let mut editor = document.edit(MarkdownOptions::default());
             let blocks: Vec<_> = editor
-                .descendants(editor.root())
+                .descendants(editor.root_id())
                 .filter(|&id| {
                     matches!(
                         editor.node(id).unwrap().kind(),
@@ -1947,7 +2013,7 @@ fn settling_the_spacing_of_lists_is_linear() {
         assert_linear(label, size, |count| {
             let document = parse(&source(count));
             let mut editor = edit(document);
-            let ids = editor.descendants(editor.root()).collect::<Vec<_>>();
+            let ids = editor.descendants(editor.root_id()).collect::<Vec<_>>();
             for id in ids {
                 if let EventKind::Start(Tag::List { start, tight }) =
                     *editor.view().node(id).unwrap().kind()
@@ -1996,7 +2062,7 @@ fn editing_and_normalizing_again_and_again_is_linear() {
     assert_linear("items ending in HTML", 1 << 10, |cycles| {
         let document = parse("- a\n- <div>\n");
         let mut editor = edit(document);
-        let list = editor.children(editor.root()).next().unwrap();
+        let list = editor.children(editor.root_id()).next().unwrap();
         timed(|| {
             for _ in 0..cycles {
                 let item = editor
@@ -2068,8 +2134,8 @@ fn reading_bindings_after_commits_again_and_again_is_linear() {
                 let mut editor = document.edit(MarkdownOptions::default());
                 editor.unemphasize(first_block(&editor), 0..1).unwrap();
                 document = editor.commit();
-                let paragraph = document.children(document.root()).next().unwrap();
-                assert_eq!(document.children(paragraph).count(), 1);
+                let paragraph = document.root().first_child().unwrap();
+                assert_eq!(paragraph.children().count(), 1);
             }
         })
     });
@@ -2114,7 +2180,7 @@ enum SessionCycle {
 fn attention_session() -> (Editor, NodeId) {
     let document = parse(&("x\n\n".repeat(64) + "[a]: /u\n"));
     let editor = edit(document);
-    let paragraph = editor.children(editor.root()).next().unwrap();
+    let paragraph = editor.children(editor.root_id()).next().unwrap();
     (editor, paragraph)
 }
 
@@ -2177,8 +2243,8 @@ fn reading_bindings_after_detaching_chosen_paragraphs_is_linear() {
         1 << 10,
         |count| {
             // The paragraphs of `tree`'s root.
-            let paragraphs_in = |tree: &dyn Read| -> Vec<NodeId> {
-                tree.children(tree.root())
+            let paragraphs_in = |tree: &dyn Read<Text = String>| -> Vec<NodeId> {
+                tree.children(tree.root_id())
                     .filter(|&id| {
                         matches!(
                             tree.node(id).unwrap().kind(),
@@ -2259,7 +2325,7 @@ fn reading_bindings_in_a_session_again_and_again_is_linear() {
         assert_linear(label, 1 << 10, |cycles| {
             let document = parse("a b\n\n[a]\n\nc\n\nx [*a* b] y\n\n[a]: /u\n");
             let mut editor = document.edit(MarkdownOptions::default());
-            let root = editor.root();
+            let root = editor.root_id();
             let blocks: Vec<NodeId> = editor
                 .children(root)
                 .filter(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Start(_)))
@@ -2336,8 +2402,8 @@ fn editing_and_committing_again_and_again_is_linear() {
                 let space = editor.view().children(first_block(&editor)).last().unwrap();
                 editor.set_text(space, "").unwrap();
                 document = editor.commit();
-                let paragraph = document.children(document.root()).next().unwrap();
-                assert_eq!(document.children(paragraph).count(), 1);
+                let paragraph = document.root().first_child().unwrap();
+                assert_eq!(paragraph.children().count(), 1);
             }
         })
     });
@@ -2347,7 +2413,7 @@ fn editing_and_committing_again_and_again_is_linear() {
         |cycles| {
             let document = parse("*a*\n");
             let mut editor = document.edit(MarkdownOptions::default());
-            let paragraph = editor.children(editor.root()).next().unwrap();
+            let paragraph = editor.children(editor.root_id()).next().unwrap();
             timed(|| {
                 for _ in 0..cycles {
                     let emphasis = editor.view().children(paragraph).next().unwrap();
@@ -2390,8 +2456,8 @@ fn editing_and_committing_again_and_again_is_linear() {
                 let first_item = editor.view().children(list).next().unwrap();
                 editor.detach(first_item).unwrap();
                 document = editor.commit();
-                let list = document.children(document.root()).next().unwrap();
-                assert_eq!(document.children(list).count(), 2);
+                let list = document.root().first_child().unwrap();
+                assert_eq!(list.children().count(), 2);
             }
             // The item and its paragraph and text gone, the item and its HTML come.
             assert_eq!(live(&document), nodes);
@@ -2436,7 +2502,7 @@ fn unemphasizing_ranges_is_linear() {
         let source = String::from("*") + &"a [b](/u) `c` d ".repeat(count) + "e*\n";
         let document = parse(&source);
         let mut editor = document.edit(MarkdownOptions::default());
-        let block = editor.children(editor.root()).next().unwrap();
+        let block = editor.children(editor.root_id()).next().unwrap();
         timed(move || {
             editor.unemphasize(block, 2 * count..6 * count).unwrap();
         })
@@ -2452,7 +2518,7 @@ fn unemphasizing_ranges_is_linear() {
         }
         let document = parse(&(source + "\n"));
         let mut editor = document.edit(MarkdownOptions::default());
-        let block = editor.children(editor.root()).next().unwrap();
+        let block = editor.children(editor.root_id()).next().unwrap();
         let (z, end) = (2 * count, 4 * count + 1);
         timed(move || {
             black_box(editor.unemphasize(block, z..end).is_ok());
@@ -2462,7 +2528,7 @@ fn unemphasizing_ranges_is_linear() {
         let source = String::from("*x*\n\n") + &"*[a] b* c\n\n".repeat(paragraphs) + "[a]: /u\n";
         let document = parse(&source);
         let mut editor = document.edit(MarkdownOptions::default());
-        let block = editor.children(editor.root()).next().unwrap();
+        let block = editor.children(editor.root_id()).next().unwrap();
         black_box(editor.resolution());
         timed(|| {
             for _ in 0..100 {
@@ -2476,7 +2542,7 @@ fn unemphasizing_ranges_is_linear() {
     assert_linear("every block", 1 << 8, |count| {
         let document = parse(&("*[a] b* c\n\n".repeat(count) + "[a]: /u\n"));
         let mut editor = document.edit(MarkdownOptions::default());
-        let paragraphs = children(&editor, editor.root(), paragraph);
+        let paragraphs = children(&editor, editor.root_id(), paragraph);
         timed(move || {
             for &paragraph in &paragraphs {
                 editor.unemphasize(paragraph, 1..4).unwrap();
@@ -2490,7 +2556,7 @@ fn unemphasizing_ranges_is_linear() {
     let after_separators = |separators: usize| {
         let document = parse("[a]: /u\n");
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         for _ in 0..separators {
             let separator = EventKind::Separator {
                 value: Text::Literal("\n"),
@@ -2520,7 +2586,7 @@ fn unemphasizing_ranges_is_linear() {
     let in_task = |separators: usize, source: &str| {
         let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
         let mut editor = edit(document);
-        let block = children(&editor, editor.root(), |_| true)[0];
+        let block = children(&editor, editor.root_id(), |_| true)[0];
         let item = editor.children(block).next().unwrap();
         let block = editor.children(item).next().unwrap();
         for _ in 0..separators {
@@ -2557,7 +2623,7 @@ fn quote_nest(depth: usize) -> Document {
 
 /// The block quotes of `tree`, outermost first.
 fn block_quotes(tree: &impl Read) -> Vec<NodeId> {
-    tree.descendants(tree.root())
+    tree.descendants(tree.root_id())
         .filter(|&id| {
             matches!(
                 tree.node(id).unwrap().kind(),
@@ -2593,7 +2659,7 @@ fn detaching_a_nest_of_block_quotes_outside_in_is_linear() {
     // Each new block quote is attached around the nest, detached, as the next wraps it.
     assert_linear("wrap block quotes in a block quote", 1 << 7, |count| {
         let mut editor = edit(quote_nest(count));
-        let root = editor.root();
+        let root = editor.root_id();
         let quotes = block_quotes(&editor);
         editor.detach(quotes[0]).unwrap();
         let mut tree = quotes[0];
@@ -2614,7 +2680,7 @@ fn detaching_a_nest_of_block_quotes_outside_in_is_linear() {
 /// another, timed.
 fn wrap_attached_quotes(document: Document, count: usize) -> Duration {
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     let mut tree = block_quotes(&editor)[0];
     timed(|| {
         for _ in 0..count {
@@ -2656,7 +2722,7 @@ fn detaching_and_attaching_among_many_siblings_is_linear() {
     assert_linear("detach last first", 1 << 9, |count| {
         let document = parse(&"a\n\n".repeat(count));
         let mut editor = edit(document);
-        let nodes: Vec<NodeId> = editor.children(editor.root()).collect();
+        let nodes: Vec<NodeId> = editor.children(editor.root_id()).collect();
         timed(|| {
             for &id in nodes.iter().rev() {
                 editor.detach(id).unwrap();
@@ -2666,7 +2732,7 @@ fn detaching_and_attaching_among_many_siblings_is_linear() {
     assert_linear("attach before the last", 1 << 9, |count| {
         let document = parse(&"a\n\n".repeat(count));
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let nodes: Vec<NodeId> = editor.children(root).collect();
         let (&last, moved) = nodes.split_last().unwrap();
         for &id in moved {
@@ -2681,9 +2747,14 @@ fn detaching_and_attaching_among_many_siblings_is_linear() {
     assert_linear("detach from a wide item", 1 << 9, |count| {
         let document = parse(&("- a\n".to_owned() + &"\n  b\n".repeat(count)));
         let mut editor = edit(document);
-        let list = editor.children(editor.root()).next().unwrap();
+        let list = editor.children(editor.root_id()).next().unwrap();
         let item = editor.children(list).next().unwrap();
+        assert!(matches!(
+            editor.node(item).unwrap().kind(),
+            EventKind::Start(Tag::Item { .. })
+        ));
         let nodes: Vec<NodeId> = editor.children(item).collect();
+        assert_eq!(nodes.len(), 2 * count + 1);
         timed(|| {
             for &id in &nodes {
                 editor.detach(id).unwrap();
@@ -2696,16 +2767,14 @@ fn detaching_and_attaching_among_many_siblings_is_linear() {
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn editing_deep_in_phrasing_is_linear() {
     // The innermost emphasis of the nest in `tree`.
-    fn innermost_of(tree: &impl Read) -> NodeId {
-        let mut innermost = tree.root();
-        while let Some(&emphasis) = children(tree, innermost, |kind| {
+    fn innermost_of<T: Tree>(tree: &T) -> NodeRef<'_, T::Marker, T::Text> {
+        let mut innermost = tree.root_node();
+        while let Some(emphasis) = innermost.children().find(|node| {
             matches!(
-                kind,
+                node.kind(),
                 EventKind::Start(Tag::Emphasis | Tag::Paragraph { .. })
             )
-        })
-        .first()
-        {
+        }) {
             innermost = emphasis;
         }
         innermost
@@ -2720,40 +2789,37 @@ fn editing_deep_in_phrasing_is_linear() {
         let innermost = innermost_of(&document);
         timed(|| {
             let resolution = document.resolve();
+            let innermost = resolution.at(innermost).unwrap();
             for _ in 0..depth {
-                black_box(resolution.parse_children(innermost, "[r]").unwrap());
+                black_box(innermost.parse_children("[r]").unwrap());
             }
         })
     });
     // Copying each fragment in, in place of the children, takes time in the fragment.
     assert_linear("replacing children deep in phrasing", 1 << 9, |depth| {
         let document = nest(depth);
-        let fragment = document
-            .resolve()
-            .parse_children(innermost_of(&document), "[r]")
+        let resolution = document.resolve();
+        let fragment = resolution
+            .at(innermost_of(&document))
+            .unwrap()
+            .parse_children("[r]")
             .unwrap();
-        let children: Vec<NodeId> = fragment.children(fragment.root()).collect();
+        let children: Vec<NodeRef> = fragment.root().children().collect();
         let options = base_markdown::InsertOptions::default();
         let mut editor = edit(document);
-        let innermost = innermost_of(&editor);
+        let innermost = innermost_of(&editor).id();
         timed(|| {
             for _ in 0..depth {
                 editor.extract_children(innermost).unwrap();
                 editor
-                    .insert_from(
-                        innermost,
-                        None,
-                        &fragment,
-                        children.iter().copied(),
-                        &options,
-                    )
+                    .insert_from(innermost, None, children.iter().copied(), &options)
                     .unwrap();
             }
         })
     });
     assert_linear("attach deep in phrasing", 1 << 9, |depth| {
         let mut editor = edit(nest(depth));
-        let innermost = innermost_of(&editor);
+        let innermost = innermost_of(&editor).id();
         let text = editor.children(innermost).next().unwrap();
         timed(|| {
             for _ in 0..depth {
@@ -2777,7 +2843,7 @@ fn editing_the_bottom_of_a_nest_under_an_ancestor_rule_is_linear() {
             " a*".repeat(depth)
         );
         let editor = edit(Document::parse(source, &ParseOptions::gfm()).unwrap());
-        let mut innermost = editor.root();
+        let mut innermost = editor.root_id();
         while let Some(child) = editor.children(innermost).find(|&child| {
             matches!(editor.node(child).unwrap().kind(), EventKind::Start(_))
                 && !matches!(
@@ -2818,7 +2884,7 @@ fn editing_the_bottom_of_a_nest_under_an_ancestor_rule_is_linear() {
     }
     assert_linear("set_kind of a heading over a nest", 1 << 9, |depth| {
         let (mut editor, innermost) = nest(depth, "### ", "\n");
-        let heading = editor.children(editor.root()).next().unwrap();
+        let heading = editor.children(editor.root_id()).next().unwrap();
         editor
             .append_child(innermost, EventKind::HardBreak)
             .unwrap();
@@ -2844,7 +2910,7 @@ fn detached_nest(depth: usize) -> (Editor, Vec<NodeId>) {
     use base_markdown::stream::Text;
     let document = parse("p\n\n[^N]: n\n");
     let mut editor = edit(document);
-    let paragraph = editor.children(editor.root()).next().unwrap();
+    let paragraph = editor.children(editor.root_id()).next().unwrap();
     let mut parent = paragraph;
     let mut nest = Vec::new();
     for _ in 0..depth {
@@ -2961,11 +3027,12 @@ fn editing_an_item_that_ends_in_many_definitions_is_linear() {
     assert_linear("detach each definition", 1 << 9, |count| {
         let document = item(count);
         let mut editor = edit(document);
-        let list = editor.children(editor.root()).next().unwrap();
+        let list = editor.children(editor.root_id()).next().unwrap();
         let item = editor.children(list).next().unwrap();
         let definitions = children(&editor, item, |kind| {
             matches!(kind, EventKind::Definition { .. })
         });
+        assert_eq!(definitions.len(), count);
         timed(|| {
             for &id in &definitions {
                 editor.detach(id).unwrap();
@@ -2975,7 +3042,7 @@ fn editing_an_item_that_ends_in_many_definitions_is_linear() {
     assert_linear("set the kind of its paragraph", 1 << 9, |count| {
         let document = item(count);
         let mut editor = edit(document);
-        let list = editor.children(editor.root()).next().unwrap();
+        let list = editor.children(editor.root_id()).next().unwrap();
         let item = editor.children(list).next().unwrap();
         let paragraph = children(&editor, item, paragraph)[0];
         timed(|| {
@@ -2994,7 +3061,7 @@ fn appending_to_two_wide_parents_is_linear() {
     assert_linear("append", 1 << 9, |count| {
         let document = parse(&("> a\n".repeat(count) + "\n" + &"b\n\n".repeat(count)));
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let quote = editor.children(root).next().unwrap();
         timed(|| {
             for _ in 0..count {
@@ -3015,7 +3082,7 @@ fn attaching_deep_in_block_containers_is_linear() {
     assert_linear("attach deep", 1 << 8, |count| {
         let document = parse(&("> ".repeat(count) + "a\n" + &"\nx\n".repeat(count)));
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let mut bottom = editor.children(root).next().unwrap();
         while let Some(&quote) = children(&editor, bottom, |kind| {
             matches!(kind, EventKind::Start(Tag::BlockQuote))
@@ -3053,7 +3120,7 @@ fn replacing_sections_with_footnotes_is_linear() {
     assert_linear("replace after an unrelated edit", 1 << 7, |count| {
         let document = parse(&"# a\n\nb\n\n".repeat(count));
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let paragraph = children(&editor, root, paragraph)[0];
         editor.detach(paragraph).unwrap();
         timed(|| {
@@ -3069,7 +3136,7 @@ fn replacing_sections_with_footnotes_is_linear() {
             &("x[^gone]\n\n# a\n\nb\n\n[^gone]: g\n\n".to_owned() + &"# a\n\nb\n\n".repeat(count)),
         );
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let heading = editor
             .children(root)
             .position(|id| {
@@ -3444,7 +3511,7 @@ fn removing_many_lists_of_an_empty_task_item_is_linear() {
         let document = parse(&source);
         // Edited and normalized in one session, whose `normalize` frees what it removes.
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let lists: Vec<NodeId> = editor
             .children(root)
             .filter(|&id| {
@@ -3487,7 +3554,7 @@ fn normalizing_items_whose_blocks_change_is_linear() {
         let document = parse(&source);
         let mut editor = edit(document);
         let tight = editor
-            .children(editor.root())
+            .children(editor.root_id())
             .filter(|&id| {
                 matches!(
                     editor.node(id).unwrap().kind(),
@@ -3522,7 +3589,7 @@ fn numbering_lists_after_paragraphs_is_linear() {
         assert_linear(label, size, |count| {
             let document = parse(&source(count));
             let mut editor = edit(document);
-            let ids = editor.descendants(editor.root()).collect::<Vec<_>>();
+            let ids = editor.descendants(editor.root_id()).collect::<Vec<_>>();
             for id in ids {
                 if let EventKind::Start(Tag::List { start, .. }) =
                     *editor.view().node(id).unwrap().kind()
@@ -3561,7 +3628,7 @@ fn editing_the_bottom_of_a_nest_of_last_blocks_is_linear() {
         let source = "- ".repeat(count) + "a\n\n  b\n";
         let document = parse(&source);
         let mut editor = edit(document);
-        let mut bottom = editor.root();
+        let mut bottom = editor.root_id();
         while let Some(child) = editor.children(bottom).find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -3601,7 +3668,7 @@ fn joining_code_in_a_table_cell_is_linear() {
                 let document = parse("| h |\n| - |\n| x |\n");
                 let mut editor = edit(document);
                 let cell = editor
-                    .descendants(editor.root())
+                    .descendants(editor.root_id())
                     .filter(|&id| {
                         matches!(
                             editor.node(id).unwrap().kind(),
@@ -3628,17 +3695,18 @@ fn numbered(count: usize) -> String {
 }
 
 // The items of the first ordered list of `document`.
-fn first_items(document: &impl Read) -> Vec<NodeId> {
-    let list = document
-        .descendants(document.root())
-        .find(|&id| {
+fn first_items<T: Tree>(tree: &T) -> Vec<NodeRef<'_, T::Marker, T::Text>> {
+    let list = tree
+        .root_node()
+        .descendants()
+        .find(|node| {
             matches!(
-                document.node(id).unwrap().kind(),
+                node.kind(),
                 EventKind::Start(Tag::List { start: Some(_), .. })
             )
         })
         .unwrap();
-    document.children(list).collect()
+    list.children().collect()
 }
 
 // A document of one ordered list of `count` items, made as `how` names: parsed, built from the
@@ -3696,7 +3764,7 @@ fn numbered_list(how: &str, count: usize) -> Editor {
             let mut editor = edit(parse("x\n"));
             let root = editor.view().root().id();
             editor
-                .insert_from(root, None, &other, [list], &Default::default())
+                .insert_from(root, None, [list], &Default::default())
                 .unwrap();
             editor
         }
@@ -3706,15 +3774,10 @@ fn numbered_list(how: &str, count: usize) -> Editor {
     }
 }
 
-fn document_list(document: &impl Read) -> NodeId {
-    document
-        .children(document.root())
-        .find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind(),
-                EventKind::Start(Tag::List { .. })
-            )
-        })
+fn document_list<T: Tree>(tree: &T) -> NodeRef<'_, T::Marker, T::Text> {
+    tree.root_node()
+        .children()
+        .find(|node| matches!(node.kind(), EventKind::Start(Tag::List { .. })))
         .unwrap()
 }
 
@@ -3736,7 +3799,10 @@ fn looking_up_every_items_number_is_linear() {
         assert_linear(how, 1 << 10, |count| {
             let editor = numbered_list(how, count);
             let document = editor.view();
-            let items = first_items(&document);
+            let items: Vec<NodeId> = first_items(&document)
+                .into_iter()
+                .map(NodeRef::id)
+                .collect();
             assert_eq!(items.len(), count);
             timed(|| {
                 for _ in 0..8 {
@@ -3768,7 +3834,7 @@ fn numbering_every_item_of_a_large_built_list_is_linear() {
     assert_linear("appended to a parsed list", 1 << 10, |count| {
         let document = parse(&numbered(count));
         let mut editor = edit(document);
-        let list = document_list(&editor);
+        let list = document_list(&editor).id();
         timed(|| {
             for _ in 0..count {
                 editor.append_child(list, item.clone()).unwrap();
@@ -3778,9 +3844,9 @@ fn numbering_every_item_of_a_large_built_list_is_linear() {
     assert_linear("attached into the middle", 1 << 10, |count| {
         let document = parse(&numbered(count));
         let mut editor = edit(document);
-        let list = document_list(&editor);
+        let list = document_list(&editor).id();
         let middle = editor.children(list).nth(count / 2);
-        let root = editor.root();
+        let root = editor.root_id();
         let bullets = EventKind::Start(Tag::List {
             start: None,
             tight: true,
@@ -3800,18 +3866,12 @@ fn numbering_every_item_of_a_large_built_list_is_linear() {
         let copies = first_items(&other);
         let document = parse(&numbered(count));
         let mut editor = edit(document);
-        let list = document_list(&editor);
+        let list = document_list(&editor).id();
         let middle = editor.children(list).nth(count / 2);
         timed(|| {
             black_box(
                 editor
-                    .insert_from(
-                        list,
-                        middle,
-                        &other,
-                        copies.iter().copied(),
-                        &Default::default(),
-                    )
+                    .insert_from(list, middle, copies.iter().copied(), &Default::default())
                     .unwrap(),
             );
         })
@@ -3856,7 +3916,7 @@ fn switching_a_long_list_between_bullet_and_ordered_is_linear() {
                 // Its items numbered as they were appended.
                 _ => numbered_list("appended", count),
             };
-            let list = document_list(&editor.view());
+            let list = document_list(&editor.view()).id();
             timed(|| {
                 for index in 0..count {
                     editor.set_kind(list, kinds[index % 2].clone()).unwrap();

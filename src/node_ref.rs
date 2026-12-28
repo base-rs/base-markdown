@@ -6,12 +6,12 @@
 //!
 //! A `NodeRef` borrows the document that holds its node, so it cannot outlive the document, nor
 //! be held across an edit, which takes the [`Editor`](crate::Editor) mutably: it always names a
-//! live node of the document as it is. Its marker says whose node it is. A [`Session`]'s node,
-//! which an editor's [`View`](crate::View) lends, gives its [`NodeId`] ([`NodeRef::id`]), which
-//! the session's edits take (`design/spelling.md`, *Reading during a session*). This module is
-//! the iterators' home: the crate root's [`Children`](crate::Children) and
-//! [`Descendants`](crate::Descendants), which give a committed document's IDs, go once a
-//! committed document is read through `NodeRef`s too.
+//! live node of the document as it is. Its marker says whose node it is. A committed document's
+//! node, of marker [`Committed`], which [`Document::root`] leads to, gives no ID, so that no ID
+//! is carried across a commit, which is to number its document afresh (`design/spelling.md`,
+//! *Stale IDs*). A session's node, of marker [`Session`], which an editor's
+//! [`View`](crate::View) lends, gives its [`NodeId`] ([`NodeRef::id`]), which the session's edits
+//! take (*Reading during a session*).
 //!
 //! A node cannot be held across an edit of its session:
 //!
@@ -25,6 +25,15 @@
 //! editor.append_child(root.id(), EventKind::Start(Tag::Paragraph)).unwrap();
 //! root.kind();
 //! ```
+//!
+//! nor does a committed document's node give an ID:
+//!
+//! ```compile_fail,E0599
+//! use base_markdown::{Document, ParseOptions};
+//!
+//! let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+//! document.root().id();
+//! ```
 
 use crate::document::{Preorder, Siblings};
 use crate::{Document, NodeId, NodeIndex, NodeSyntax};
@@ -32,17 +41,27 @@ use alloc::string::String;
 use core::marker::PhantomData;
 use core::ops::Range;
 
-use crate::stream::EventKind;
+use crate::stream::{EventKind, Tag};
+
+/// The marker of a node of a committed [`Document`], which gives no ID: a document outside an
+/// editing session is read through its nodes, from [`Document::root`]. It is a type-level
+/// marker, of which there is no value, and [`NodeRef`]'s default. It implements the traits that a
+/// type generic over its marker derives, as [`HeadingEntry`](crate::HeadingEntry) does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Committed {}
 
 /// The marker of a node that an editing session's [`View`](crate::View) lends, whose
 /// [`NodeRef::id`] gives the [`NodeId`] that the session's edits take. It is a type-level
-/// marker, of which there is no value.
+/// marker, of which there is no value. It implements the traits that a type generic over its
+/// marker derives, as [`HeadingEntry`](crate::HeadingEntry) does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Session {}
 
 /// A node of a document, which borrows the document: its kind, span and syntax, and the nodes
 /// its links lead to, each read in constant time, and its children, subtree and, for a heading,
 /// section. It is `Copy`, and two are equal, and hash alike, where they name the same node of the
-/// same document, by the document's address and the node's index.
+/// same document, by the document's address and the node's index. `NodeRef<'a>` is a committed
+/// document's node ([`Committed`]).
 ///
 /// ```
 /// use base_markdown::stream::{EventKind, Tag};
@@ -62,7 +81,7 @@ pub enum Session {}
 /// let document = editor.commit();
 /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "# Title\n\n*Some* text.\n");
 /// ```
-pub struct NodeRef<'a, B, S = String> {
+pub struct NodeRef<'a, B = Committed, S = String> {
     document: &'a Document<S>,
     index: NodeIndex,
     marker: PhantomData<fn() -> B>,
@@ -81,6 +100,14 @@ impl<'a, B, S> NodeRef<'a, B, S> {
 
     fn at(self, index: NodeIndex) -> Self {
         Self::new(self.document, index)
+    }
+
+    // The document that holds the node, and the node's index, as the crate's code reads it.
+    pub(crate) fn document(self) -> &'a Document<S> {
+        self.document
+    }
+    pub(crate) fn index(self) -> NodeIndex {
+        self.index
     }
 }
 
@@ -161,19 +188,39 @@ impl<'a, B, S: AsRef<str>> NodeRef<'a, B, S> {
         }
     }
 
-    /// The node's authored syntax, as [`Document::syntax`] gives it, in constant time.
+    /// The node's authored syntax, inferred lazily from the original source unless explicitly
+    /// overridden, in constant time.
+    ///
+    /// An item of an ordered list has its number, [`NodeSyntax::Item`]: the first item's is its
+    /// list's start, with the leading zeros its source writes it with where it is its list's first
+    /// item in the source and spells that number, as an edit that makes another item first, or
+    /// gives the list another start, spells it from the start; and a later item's is the one an
+    /// edit gave it, or else the one its source spells, or else its list's start. An item of a list
+    /// that is not ordered, or with no list, has none. Its spread is in its kind
+    /// ([`Tag::Item`]), which the parser records and edits leave alone,
+    /// and [`Editor::set_kind`](crate::Editor::set_kind) is the one way to change it.
     pub fn syntax(self) -> Option<NodeSyntax<'a>> {
         self.document.syntax_at(self.index)
     }
 
-    /// The last node of the section of this heading, as [`Document::heading_section_last`]
-    /// gives it: the last of its following siblings before the next heading, or, with
-    /// `subsections`, before the next heading no deeper than it, or the heading itself when the
-    /// section is empty. `None` when the node is not a heading. This takes time linear in the
-    /// siblings in the section.
+    /// The last node of the section of this heading: the last of its following siblings before
+    /// the next heading, or, with `subsections`, before the next heading no deeper than it, or the
+    /// heading itself when the section is empty. Inserting after it with
+    /// [`Editor::insert_from`](crate::Editor::insert_from) inserts at the end of the section.
+    /// `None` when the node is not a heading. This takes time linear in the siblings in the
+    /// section.
     pub fn heading_section_last(self, subsections: bool) -> Option<Self> {
-        let last = self.document.section_last(self.index, subsections)?;
-        Some(self.at(last))
+        let EventKind::Start(Tag::Heading(level)) = *self.kind() else {
+            return None;
+        };
+        let mut last = self;
+        while let Some(next) = last.next_sibling() {
+            match next.kind() {
+                EventKind::Start(Tag::Heading(deeper)) if !subsections || *deeper <= level => break,
+                _ => last = next,
+            }
+        }
+        Some(last)
     }
 }
 
@@ -186,20 +233,11 @@ impl<S> NodeRef<'_, Session, S> {
 }
 
 /// The children of a node, in sibling order, which [`NodeRef::children`] gives.
-pub struct Children<'a, B, S = String> {
+#[derive(Clone)]
+pub struct Children<'a, B = Committed, S = String> {
     document: &'a Document<S>,
     inner: Siblings<'a>,
     marker: PhantomData<fn() -> B>,
-}
-
-impl<B, S> Clone for Children<'_, B, S> {
-    fn clone(&self) -> Self {
-        Self {
-            document: self.document,
-            inner: self.inner.clone(),
-            marker: PhantomData,
-        }
-    }
 }
 
 impl<B, S> core::fmt::Debug for Children<'_, B, S> {
@@ -217,20 +255,11 @@ impl<'a, B, S> Iterator for Children<'a, B, S> {
 }
 
 /// A node's subtree in preorder, the node first, which [`NodeRef::descendants`] gives.
-pub struct Descendants<'a, B, S = String> {
+#[derive(Clone)]
+pub struct Descendants<'a, B = Committed, S = String> {
     document: &'a Document<S>,
     inner: Preorder<'a>,
     marker: PhantomData<fn() -> B>,
-}
-
-impl<B, S> Clone for Descendants<'_, B, S> {
-    fn clone(&self) -> Self {
-        Self {
-            document: self.document,
-            inner: self.inner.clone(),
-            marker: PhantomData,
-        }
-    }
 }
 
 impl<B, S> core::fmt::Debug for Descendants<'_, B, S> {

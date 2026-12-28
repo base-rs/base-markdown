@@ -8,58 +8,27 @@
 #![allow(dead_code)]
 
 use crate::support::fixture::canonical;
-use crate::support::session::{commit_unchanged, normalize_and_commit, Read};
+use crate::support::session::{commit_unchanged, normalize_and_commit, Tree};
 use crate::support::unchanged_by_normalize;
 use base_markdown::{
     markdown::to_markdown,
     stream::{Event, EventKind},
-    to_html, Document, Editor, EventParser, NodeId, ParseOptions, View,
+    to_html, Document, Editor, EventParser, NodeRef, ParseOptions,
 };
 
 pub(crate) fn parse(source: &str) -> Document {
     Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap()
 }
 
-/// What the helpers read of a tree beyond `Read`, a document's or the one that a session's view
-/// reads, so that a session's tree is read before its commit, which frees what it detaches and
-/// normalizes it: where a label's definition is.
-pub(crate) trait Lookup: Read {
-    fn definition(&self, label: &str) -> Option<NodeId>;
-}
-
-impl<S: AsRef<str>> Lookup for Document<S> {
-    fn definition(&self, label: &str) -> Option<NodeId> {
-        self.resolve().definition(label)
-    }
-}
-
-impl<S: AsRef<str>> Lookup for View<'_, S> {
-    fn definition(&self, label: &str) -> Option<NodeId> {
-        self.resolve().definition(label)
-    }
-}
-
-// A session's tree, as its view reads it.
-impl<S: AsRef<str>> Lookup for Editor<S> {
-    fn definition(&self, label: &str) -> Option<NodeId> {
-        self.view().definition(label)
-    }
-}
-
-pub(crate) fn html(document: &impl Read) -> String {
+pub(crate) fn html(document: &impl Tree) -> String {
     document.html_with(&base_markdown::Options::gfm().compile)
 }
 
-/// The first node of `document`'s attached tree, in document order, for which `find` holds.
-pub(crate) fn find(document: &impl Lookup, find: impl Fn(&EventKind<'_>) -> bool) -> NodeId {
-    document
-        .descendants(document.root())
-        .find(|&id| find(document.node(id).unwrap().kind()))
-        .unwrap()
-}
-
 /// The definition of `label`, as the parser reads its label.
-pub(crate) fn definition(document: &impl Lookup, label: &str) -> NodeId {
+pub(crate) fn definition<'a, T: Tree>(
+    document: &'a T,
+    label: &str,
+) -> NodeRef<'a, T::Marker, T::Text> {
     document.definition(label).unwrap()
 }
 

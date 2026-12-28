@@ -16,7 +16,7 @@ use base_markdown::{
 };
 use support::fixture::{to_markdown, to_markdown_node};
 use support::round_trip::assert_refused_and_rendered;
-use support::session::{edit, rebuilt, Read};
+use support::session::{edit, rebuilt, Read, Tree};
 use support::unchanged_by_normalize;
 
 fn link() -> EventKind<'static> {
@@ -37,7 +37,7 @@ fn note() -> EventKind<'static> {
 fn a_root_that_holds_blocks_holds_no_phrasing() {
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     for _ in 0..2 {
         document
             .append_child(root, EventKind::Start(Tag::Paragraph))
@@ -46,7 +46,7 @@ fn a_root_that_holds_blocks_holds_no_phrasing() {
     // Nor can an empty one hold an item.
     let other = empty();
     let mut other = edit(other);
-    let other_root = other.root();
+    let other_root = other.root_id();
     assert!(matches!(
         other.append_child(
             other_root,
@@ -70,7 +70,7 @@ fn a_root_that_holds_blocks_holds_no_phrasing() {
 fn a_footnote_reference_inside_a_link_is_added_and_renders_as_text() {
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     let paragraph = document
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -118,16 +118,17 @@ fn a_heading_section_is_not_replaced_with_phrasing() {
     // An inline document, whose root holds phrasing.
     let inline = empty();
     let mut inline = edit(inline);
-    let inline_root = inline.root();
+    let inline_root = inline.root_id();
     inline
         .append_child(inline_root, EventKind::Text(Text::Literal("c")))
         .unwrap();
     let inline = inline.commit();
     assert!(inline
-        .children(inline_root)
-        .all(|id| matches!(inline.node(id).unwrap().kind, EventKind::Text(_))));
+        .root()
+        .children()
+        .all(|node| matches!(node.kind(), EventKind::Text(_))));
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     assert!(matches!(
         document.replace_heading_section(root, 0, &inline, true, true),
         Err(StreamError::InvalidNesting)
@@ -142,17 +143,17 @@ fn kinds_change_only_within_their_class() {
     )
     .unwrap();
     let mut document = edit(document);
-    let list = first(&document, document.root());
+    let list = first(&document, document.root_id());
     let item = first(&document, list);
-    let paragraph = document.children(document.root()).nth(2).unwrap();
+    let paragraph = document.children(document.root_id()).nth(2).unwrap();
     let emphasis = first(&document, paragraph);
     let inline = document.children(paragraph).last().unwrap();
-    let block = document.children(document.root()).last().unwrap();
+    let block = document.children(document.root_id()).last().unwrap();
     let block = if matches!(
         document.node(block).unwrap().kind(),
         EventKind::Separator { .. }
     ) {
-        document.children(document.root()).nth(4).unwrap()
+        document.children(document.root_id()).nth(4).unwrap()
     } else {
         block
     };
@@ -190,20 +191,17 @@ fn kinds_change_only_within_their_class() {
 fn table_parts_are_written_on_their_own() {
     let document =
         Document::parse("| a | b |\n| - | - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
-    let table = first(&document, document.root());
-    let head = first(&document, table);
-    let row = first(&document, head);
-    let cell = first(&document, row);
+    let table = document.root().first_child().unwrap();
+    let head = table.first_child().unwrap();
+    let row = head.first_child().unwrap();
+    let cell = row.first_child().unwrap();
     let options = base_markdown::markdown::Options::default();
     assert_eq!(
         to_markdown_node(&document, row, &options).unwrap(),
         "| a | b |\n"
     );
     assert_eq!(to_markdown_node(&document, cell, &options).unwrap(), "a\n");
-    assert!(matches!(
-        document.node(cell).unwrap().kind,
-        EventKind::Start(Tag::TableCell)
-    ));
+    assert!(matches!(cell.kind(), EventKind::Start(Tag::TableCell)));
 }
 
 #[test]
@@ -265,7 +263,11 @@ fn built_spans_outside_the_source_are_rejected() {
 fn text_content_includes_code_blocks() {
     let document =
         Document::parse("```\ncode\n```\n".to_owned(), &ParseOptions::default()).unwrap();
-    assert_eq!(document.resolve().text_content(document.root()), "code\n");
+    let resolution = document.resolve();
+    assert_eq!(
+        resolution.at(document.root()).unwrap().text_content(),
+        "code\n"
+    );
 }
 
 fn nesting(result: &Result<(), StreamError>) -> bool {
@@ -302,7 +304,7 @@ fn an_inline_root_holds_no_block() {
     assert!(nesting(&rendered), "{:?}", rendered);
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     document
         .append_child(root, EventKind::Text(Text::Literal("a")))
         .unwrap();
@@ -313,7 +315,7 @@ fn an_inline_root_holds_no_block() {
     // Nor can a detached block be attached to it.
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     let paragraph = document
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -339,7 +341,7 @@ fn an_inline_root_takes_no_frontmatter() {
     // Frontmatter is not set on an inline root.
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     document
         .append_child(root, EventKind::Text(Text::Literal("a")))
         .unwrap();
@@ -351,7 +353,7 @@ fn an_inline_root_takes_no_frontmatter() {
     // Nor is phrasing appended to a root with frontmatter, though a block is.
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     document
         .set_kind(root, document_start(Some("x\n")))
         .unwrap();
@@ -388,7 +390,7 @@ fn no_document_starts_inside_another() {
     );
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     assert!(matches!(
         document.append_child(root, document_start(None)),
         Err(StreamError::InvalidNesting)
@@ -407,7 +409,7 @@ fn frontmatter_values_have_the_form_the_parser_stores() {
     ] {
         let document = empty();
         let mut document = edit(document);
-        let root = document.root();
+        let root = document.root_id();
         document.set_kind(root, document_start(Some(body))).unwrap();
         let paragraph = document
             .append_child(root, EventKind::Start(Tag::Paragraph))
@@ -425,7 +427,7 @@ fn frontmatter_values_have_the_form_the_parser_stores() {
     for body in ["a", "a\rb\n", "a\r\nb\n", "a\r", "a\0\n"] {
         let document = empty();
         let mut document = edit(document);
-        let root = document.root();
+        let root = document.root_id();
         assert!(
             matches!(
                 document.set_kind(root, document_start(Some(body))),

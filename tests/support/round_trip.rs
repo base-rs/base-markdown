@@ -163,7 +163,7 @@ pub fn round_trip<S: AsRef<str> + Clone>(
         Err(error) => return fail("error", error.to_string(), before, String::new()),
     };
     // The runs of attention of a normalized tree are written as their plans chose them (#512).
-    if !base_markdown::markdown::runs_as_planned(&document, document.root(), options).unwrap() {
+    if !base_markdown::markdown::runs_as_planned(document.root(), options).unwrap() {
         return fail("runs", output, before, String::new());
     }
     // The output reads back under the document's own options (contract 3.3).
@@ -187,10 +187,7 @@ pub fn round_trip<S: AsRef<str> + Clone>(
         );
     }
     match to_markdown_with_options(&reparsed, options) {
-        Ok(_)
-            if !base_markdown::markdown::runs_as_planned(&reparsed, reparsed.root(), options)
-                .unwrap() =>
-        {
+        Ok(_) if !base_markdown::markdown::runs_as_planned(reparsed.root(), options).unwrap() => {
             fail("runs", output, before, String::new())
         }
         Ok(again) if again == output => Outcome::Pass,
@@ -261,7 +258,9 @@ pub fn unwrapped<S: AsRef<str> + Clone>(document: &Document<S>) -> Document<S> {
     }
     let full: Vec<NodeId> = references
         .into_iter()
-        .filter(|(id, label)| label_key(&unwrapped.resolution().text_content(*id)) != *label)
+        .filter(|(id, label)| {
+            label_key(&unwrapped.resolution().node(*id).unwrap().text_content()) != *label
+        })
         .map(|(id, _)| id)
         .collect();
     for id in full {

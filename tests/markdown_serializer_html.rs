@@ -437,7 +437,7 @@ fn html_blocks_with_no_column_are_unwritable() {
     // A tab after a space is 4 columns wide at the root.
     let document = Document::parse("<div>", &options).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let block = editor.children(editor.root()).next().unwrap();
+    let block = editor.children(editor.root_id()).next().unwrap();
     editor
         .set_kind(
             block,
@@ -686,7 +686,7 @@ fn a_loose_list_after_detaching_an_item_is_written_loose() {
     let options = parse_options(true, false);
     let document = Document::parse("1. <div>\n   y\n\n2. x\n\n3. q\n", &options).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let list = editor.children(editor.root()).next().unwrap();
+    let list = editor.children(editor.root_id()).next().unwrap();
     let third = editor.children(list).nth(2).unwrap();
     assert!(matches!(
         editor.node(third).unwrap().kind(),
@@ -722,7 +722,7 @@ fn html_block_plans_cover_every_container() {
     for source in ["[^a]: <div>\n", "[^a]: text\n\n    <div>\n"] {
         let document = Document::parse(source, &footnotes).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
-        let definition = editor.children(editor.root()).next().unwrap();
+        let definition = editor.children(editor.root_id()).next().unwrap();
         let block = editor
             .children(definition)
             .find(|&id| {
@@ -814,8 +814,8 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
     let options = MarkdownOptions::default();
     let parse = parse_options(false, true);
     let document = Document::parse("- <div>\n\n  a\n- b\n\nc\n", &parse).unwrap();
-    let list = document.children(document.root()).next().unwrap();
-    let item = document.children(list).next().unwrap();
+    let list = document.root().first_child().unwrap();
+    let item = list.first_child().unwrap();
     assert_eq!(
         support::fixture::to_markdown_node(&document, item, &options).unwrap(),
         "- <div>\n\n  a\n"
@@ -826,13 +826,13 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
     );
     // The last item's width reaches no block after the serialized list.
     let document = Document::parse("- <div>\n\n<div>\n", &parse).unwrap();
-    let list = document.children(document.root()).next().unwrap();
+    let list = document.root().first_child().unwrap();
     assert_eq!(
         support::fixture::to_markdown_node(&document, list, &options).unwrap(),
         "- <div>\n"
     );
     let document = Document::parse("> <div>\n\nc\n", &parse).unwrap();
-    let quote = document.children(document.root()).next().unwrap();
+    let quote = document.root().first_child().unwrap();
     assert_eq!(
         support::fixture::to_markdown_node(&document, quote, &options).unwrap(),
         "> <div>\n"
@@ -841,8 +841,8 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
     // stops at it.
     let document = Document::parse("> <div>\n\n- x\n", &parse).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let quote = editor.children(editor.root()).next().unwrap();
-    let list = editor.children(editor.root()).nth(2).unwrap();
+    let quote = editor.children(editor.root_id()).next().unwrap();
+    let list = editor.children(editor.root_id()).nth(2).unwrap();
     let item = editor.children(list).next().unwrap();
     editor.detach(quote).unwrap();
     editor.attach(item, quote, None).unwrap();
@@ -852,6 +852,11 @@ fn containers_serialized_on_their_own_plan_only_themselves() {
         support::fixture::to_markdown(&document).unwrap(),
         "- x\n  > <div>\n"
     );
+    let quote = document
+        .root()
+        .descendants()
+        .find(|node| matches!(node.kind(), EventKind::Start(Tag::BlockQuote)))
+        .unwrap();
     assert_eq!(
         support::fixture::to_markdown_node(&document, quote, &options).unwrap(),
         "> <div>\n"
@@ -893,7 +898,7 @@ fn loose_lists_show_that_they_are_loose_between_their_items() {
             assert_writes(source, &options, &MarkdownOptions::default());
             let document = Document::parse(source, &options).unwrap();
             let mut editor = document.edit(MarkdownOptions::default());
-            let list = editor.children(editor.root()).next().unwrap();
+            let list = editor.children(editor.root_id()).next().unwrap();
             let EventKind::Start(Tag::List { start, .. }) = *editor.node(list).unwrap().kind()
             else {
                 panic!("{:?} starts with a list", source);
@@ -997,13 +1002,9 @@ fn html_after_blank_lines_in_every_container_and_indentation() {
     };
     let html_blocks = |document: &Document<&str>| {
         document
-            .descendants(document.root())
-            .filter(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Html { block: true, .. }
-                )
-            })
+            .root()
+            .descendants()
+            .filter(|node| matches!(node.kind(), EventKind::Html { block: true, .. }))
             .count()
     };
     let render = |source: &str, options: &ParseOptions| {
@@ -1095,7 +1096,7 @@ fn a_block_whose_first_line_starts_an_html_block_is_written_only_after_a_definit
     let paragraph = |children: &[EventKind<'static>]| {
         let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.root();
+        let root = editor.root_id();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph {}))
             .unwrap();
@@ -1172,7 +1173,7 @@ fn html_after_a_line_ending_written_as_a_reference_is_not_indented() {
     let paragraph = |children: [EventKind<'static>; 3]| {
         let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.root();
+        let root = editor.root_id();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph {}))
             .unwrap();
@@ -1313,7 +1314,7 @@ fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let list = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(
                     editor.node(id).unwrap().kind(),
@@ -1339,10 +1340,19 @@ fn a_blank_line_that_an_html_block_takes_last_shows_a_list_loose() {
                 }),
             )
             .unwrap();
-        // The commit normalizes, which makes the list loose again.
+        // The commit normalizes, which makes the list loose again. The list is found again on
+        // the committed document, as the list at its span.
+        let span = editor.view().node(list).unwrap().span();
         let document = editor.commit();
+        let list = document
+            .root()
+            .descendants()
+            .find(|node| {
+                matches!(node.kind(), EventKind::Start(Tag::List { .. })) && node.span() == span
+            })
+            .unwrap();
         assert!(matches!(
-            document.node(list).unwrap().kind,
+            list.kind(),
             EventKind::Start(Tag::List { tight: false, .. })
         ));
         assert!(
@@ -1378,9 +1388,9 @@ fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definiti
         "- [^1]: [^2]:* <!X\n\n  -\n",
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        let loose = document.descendants(document.root()).any(|id| {
+        let loose = document.root().descendants().any(|node| {
             matches!(
-                document.node(id).unwrap().kind,
+                node.kind(),
                 EventKind::Start(Tag::List { tight: false, .. })
             )
         });
@@ -1405,7 +1415,7 @@ fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definiti
     // loose.
     let document = Document::parse("- [^1]:* <!--\n\n  -\n", &ParseOptions::default()).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let list = editor.children(editor.root()).next().unwrap();
+    let list = editor.children(editor.root_id()).next().unwrap();
     editor
         .set_kind(
             list,
@@ -1418,7 +1428,7 @@ fn a_blank_line_that_an_html_block_takes_last_passes_through_a_footnote_definiti
     // The commit normalizes, which makes the list loose again.
     let document = editor.commit();
     assert!(matches!(
-        document.node(list).unwrap().kind,
+        document.root().first_child().unwrap().kind(),
         EventKind::Start(Tag::List { tight: false, .. })
     ));
     assert!(matches!(
@@ -1473,7 +1483,7 @@ fn a_loose_list_is_shown_loose_by_an_item_that_records_spread() {
     ] {
         let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
-        let all: Vec<_> = editor.descendants(editor.root()).collect();
+        let all: Vec<_> = editor.descendants(editor.root_id()).collect();
         let html = *all
             .iter()
             .rev()
@@ -1493,8 +1503,12 @@ fn a_loose_list_is_shown_loose_by_an_item_that_records_spread() {
                 )
             })
             .unwrap();
-        let item = editor.node(definition).unwrap().parent().unwrap();
-        let after = editor.node(definition).unwrap().next_sibling();
+        let item = editor.node(definition).unwrap().parent().unwrap().id();
+        let after = editor
+            .node(definition)
+            .unwrap()
+            .next_sibling()
+            .map(|node| node.id());
         editor.attach(item, html, after).unwrap();
         // The commit normalizes the tree, as the round trip does before it writes.
         let document = editor.commit();
@@ -1547,7 +1561,7 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
             Document::parse(source.to_owned(), &base_markdown::ParseOptions::gfm()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let paragraph = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(
                     editor.node(id).unwrap().kind(),
@@ -1555,7 +1569,7 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
                 )
             })
             .unwrap();
-        let root = editor.root();
+        let root = editor.root_id();
         let list = editor
             .append_child(
                 root,
@@ -1592,10 +1606,10 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
         let mut editor = document.edit(MarkdownOptions::default());
         // The paragraph's soft break is the document's only one.
         let soft_break = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::SoftBreak(_)))
             .unwrap();
-        let paragraph = editor.node(soft_break).unwrap().parent().unwrap();
+        let paragraph = editor.node(soft_break).unwrap().parent().unwrap().id();
         let line_ending = editor
             .append_child(paragraph, EventKind::Text(Text::Literal("\n")))
             .unwrap();
@@ -1699,7 +1713,7 @@ fn a_tag_before_a_line_ending_reads_back_with_what_follows_it() {
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
-        let list = editor.children(editor.root()).next().unwrap();
+        let list = editor.children(editor.root_id()).next().unwrap();
         let item = editor.children(list).next().unwrap();
         for (id, kind) in [
             (
@@ -1723,7 +1737,7 @@ fn a_tag_before_a_line_ending_reads_back_with_what_follows_it() {
         let document = editor.commit();
         assert_eq!(to_markdown(&document).unwrap(), written, "{source:?}");
         assert_eq!(
-            document.node(list).unwrap().kind,
+            *document.root().first_child().unwrap().kind(),
             EventKind::Start(Tag::List { start: None, tight }),
             "{source:?}"
         );

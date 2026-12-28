@@ -3428,7 +3428,7 @@ impl<'a> State<'a> {
             WrittenBindings {
                 tree: given
                     .take()
-                    .unwrap_or_else(|| Lookup::new(cx, document.tree_root(root))),
+                    .unwrap_or_else(|| Lookup::new(cx, NodeIndex::ROOT)),
                 written: (!whole).then(|| Lookup::new(cx, root)),
             }
         });
@@ -4623,15 +4623,6 @@ pub(super) fn unwritable_node<S: AsRef<str>>(document: &Document<S>, id: NodeInd
         )
         .into(),
         rule_id: "unwritable-node",
-        source: "markdown",
-    }
-}
-
-pub(super) fn invalid_node() -> Message {
-    Message {
-        span: None,
-        reason: "Node does not belong to the document".into(),
-        rule_id: "invalid-node",
         source: "markdown",
     }
 }

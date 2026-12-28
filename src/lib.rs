@@ -34,13 +34,13 @@
 //! let document = Document::parse(String::from("# Introduction\n\nHello"), &ParseOptions::default()).unwrap();
 //! let mut editor = document.edit(MarkdownOptions::default());
 //! let heading = editor.resolution().headings(&HeadingOptions::default())[0].node;
-//! let text = editor.view().node(heading).unwrap().first_child().unwrap().id();
+//! let text = heading.first_child().unwrap().id();
 //! editor.set_text(text, "Introduction updated").unwrap();
 //! let document = editor.commit();
 //! assert!(to_markdown(&document).unwrap().starts_with("# Introduction updated"));
 //! ```
 //!
-//! [`Editor::append_child`], [`Editor::detach`], and [`Editor::attach`] edit structure without rebuilding the tree, and [`Editor::replace_heading_section`] copies replacement content from another document. [`Document::resolve`] gives a [`Resolution`], which binds each tree's references once, in time linear in the document; its queries, such as [`Resolution::render_node`], [`Resolution::text_content`] and [`to_markdown_node`], read individual subtrees in time linear in what they read. The [`Editor`] lends a read view of the document, keeps a resolution's bindings valid across the edits made through it, and gives the document back, settled, from [`Editor::commit`]. [`NodeSyntax`] carries optional authored formatting, such as reference style and frontmatter fences, so Markdown serialization can preserve it.
+//! [`Editor::append_child`], [`Editor::detach`], and [`Editor::attach`] edit structure without rebuilding the tree, and [`Editor::replace_heading_section`] copies replacement content from another document. [`Document::resolve`] gives a [`Resolution`], which binds each tree's references once, in time linear in the document; [`Resolution::at`] resolves one of the document's nodes, whose queries, such as [`ResolvedRef::render_node`], [`ResolvedRef::text_content`] and [`ResolvedRef::to_markdown_node`], read its subtree in time linear in what they read. The [`Editor`] lends a read view of the document, keeps a resolution's bindings valid across the edits made through it, and gives the document back, settled, from [`Editor::commit`]. [`NodeSyntax`] carries optional authored formatting, such as reference style and frontmatter fences, so Markdown serialization can preserve it.
 //!
 //! The [`contract`] module states, as numbered clauses, what a document holds and what [`Editor::normalize`], [`to_markdown`] and HTML rendering guarantee.
 //!
@@ -151,22 +151,24 @@ pub use configuration::{
 };
 pub(crate) use document::NodeIndex;
 pub use document::{
-    BuildProgress, Children, Descendants, Document, DocumentBuilder, DocumentEvents, InsertOptions,
-    Inserted, Node as DocumentNode, NodeId,
+    BuildProgress, Document, DocumentBuilder, DocumentEvents, InsertOptions, Inserted, NodeId,
 };
+// A slot of the arena, which only the hidden `Document::slots` and `View::slots` give, for tests
+// and measurements: a caller reads a node through its `NodeRef`.
+#[doc(hidden)]
+pub use document::Node as DocumentNode;
 pub use editor::{Editor, Refusal, View, ViewResolution};
 pub use event_html_renderer::{render_events, EventHtmlRenderer};
 pub use event_parser::EventParser;
 pub use headings::{HeadingEntry, HeadingOptions};
 pub use incremental_parser::IncrementalParser;
-pub use markdown::to_markdown_node;
 pub use markdown::{normalize_markdown, normalize_markdown_with_options};
 pub use markdown::{to_markdown, to_markdown_with_options};
 pub use markdown::{IndentOptions, LineWrapping, Options as MarkdownOptions};
-pub use node_ref::{NodeRef, Session};
+pub use node_ref::{Committed, NodeRef, Session};
 pub use node_syntax::{LinkForm, NodeSyntax};
 pub use reference_kind::ReferenceKind;
-pub use resolution::Resolution;
+pub use resolution::{Resolution, ResolvedRef};
 
 use alloc::string::String;
 

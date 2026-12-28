@@ -14,8 +14,9 @@ use base_markdown::Document;
 pub(crate) fn names<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
     let source = document.source();
     document
-        .descendants(document.root())
-        .filter_map(|id| match &document.node(id).unwrap().kind {
+        .root()
+        .descendants()
+        .filter_map(|node| match node.kind() {
             EventKind::Start(Tag::Link(Target::Reference(reference)))
             | EventKind::Start(Tag::Image(Target::Reference(reference))) => Some(format!(
                 "{:?} {}",

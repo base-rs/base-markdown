@@ -17,14 +17,13 @@ use helpers::{
 
 use base_markdown::stream::{EventKind, Tag, Text};
 use base_markdown::{
-    Document, Editor, LineWrapping, LinkForm, MarkdownOptions, NodeId, NodeSyntax, ParseOptions,
-    Refusal,
+    Document, Editor, LineWrapping, LinkForm, MarkdownOptions, NodeId, NodeRef, NodeSyntax,
+    ParseOptions, Refusal,
 };
-use std::collections::BTreeMap;
 use support::corpus::Random;
 use support::normalized;
 use support::round_trip::{round_trip, Outcome};
-use support::session::{edit, Read};
+use support::session::{edit, Read, Tree};
 
 // Emphasize `ranges` of the first paragraph of `source`, parsed under `options` and normalized
 // where `normalize` holds, in one session, and write the document, or give the kind of the first
@@ -232,10 +231,10 @@ fn refusals_name_what_is_in_the_way() {
     let gfm = ParseOptions::gfm();
     // An ID beyond the document's arena, found in a session of a larger document.
     let large = edit(Document::parse("a\n\nb\n\nc\n\nd\n".repeat(8), &gfm).unwrap());
-    let beyond = large.descendants(large.root()).last().unwrap();
+    let beyond = large.descendants(large.root_id()).last().unwrap();
     let document = Document::parse(String::from("- a\n\nb <http://x.y> c\n"), &gfm).unwrap();
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     let list = editor.children(root).next().unwrap();
     let paragraph = *blocks(&editor).last().unwrap();
     let link = editor
@@ -388,14 +387,17 @@ fn taking_attention_out_checks_the_block_in_its_place() {
         html
     };
     // The first emphasis of `tree`, if any, and the block that holds it.
-    let emphasis_in = |tree: &dyn Read| -> Option<(NodeId, NodeId)> {
-        let emphasis = tree.descendants(tree.root()).find(|&id| {
+    let emphasis_in = |tree: &dyn Read<Text = String>| -> Option<(NodeId, NodeId)> {
+        let emphasis = tree.descendants(tree.root_id()).find(|&id| {
             matches!(
                 tree.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Emphasis)
             )
         })?;
-        Some((emphasis, tree.node(emphasis).unwrap().parent().unwrap()))
+        Some((
+            emphasis,
+            tree.node(emphasis).unwrap().parent().unwrap().id(),
+        ))
     };
     let mut refused = 0;
     for options in [ParseOptions::default(), ParseOptions::gfm()] {
@@ -456,11 +458,27 @@ fn taking_attention_out_checks_the_block_in_its_place() {
 }
 
 // The lists and items of `document`, as they record their spacing.
-fn spacing(document: &impl Read) -> Vec<(NodeId, EventKind<'static>)> {
+fn spacing(document: &impl Tree) -> Vec<EventKind<'static>> {
     document
-        .descendants(document.root())
-        .map(|id| (id, document.node(id).unwrap().kind().clone()))
-        .filter(|(_, kind)| matches!(kind, EventKind::Start(Tag::List { .. } | Tag::Item { .. })))
+        .root_node()
+        .descendants()
+        .map(|node| node.kind().clone())
+        .filter(|kind| matches!(kind, EventKind::Start(Tag::List { .. } | Tag::Item { .. })))
+        .collect()
+}
+
+// The blocks of a committed document that hold phrasing, in document order, as `blocks` gives a
+// session's.
+fn committed_blocks(document: &Document<String>) -> Vec<NodeRef<'_>> {
+    document
+        .root()
+        .descendants()
+        .filter(|node| {
+            matches!(
+                node.kind(),
+                EventKind::Start(Tag::Paragraph | Tag::Heading(_) | Tag::TableCell)
+            )
+        })
         .collect()
 }
 
@@ -542,13 +560,13 @@ fn an_operation_leaves_the_spacing_of_lists_to_the_commit() {
         );
         let lists: Vec<_> = spacing(&document)
             .windows(2)
-            .filter_map(|pair| match (&pair[0].1, &pair[1].1) {
+            .filter_map(|pair| match (&pair[0], &pair[1]) {
                 (_, EventKind::Start(Tag::Item { spread, .. })) => Some(*spread),
                 _ => None,
             })
             .collect();
         let tight = matches!(
-            spacing(&document)[0].1,
+            spacing(&document)[0],
             EventKind::Start(Tag::List { tight: true, .. })
         );
         let expected: Vec<_> = settled.iter().map(|&(_, spread)| spread).collect();
@@ -585,7 +603,7 @@ fn a_tag_before_a_soft_break_is_taken_out_only_where_it_has_a_spelling() {
         let document =
             normalized(Document::parse(source.to_owned(), &ParseOptions::default()).unwrap());
         // The block whose first child is emphasis.
-        let emphasized = |tree: &dyn Read| {
+        let emphasized = |tree: &dyn Read<Text = String>| {
             *blocks(tree)
                 .iter()
                 .find(|&&block| {
@@ -674,36 +692,28 @@ fn an_operation_changes_the_spacing_of_no_other_paragraph() {
         "\n\n1. [d]: /d\n\n   ~~<b>~~",
         "\n\n> - [d]: /d\n>\n>   *<div>*",
     ];
-    // The paragraphs of a document, with whether each renders without `<p>`.
-    let paragraphs = |document: &Document<String>| -> BTreeMap<NodeId, bool> {
-        let tight = |id: NodeId| {
-            let item = document.node(id).unwrap().parent();
-            let list = item.and_then(|item| document.node(item).unwrap().parent());
+    // The paragraphs of a document, in document order, with whether each renders without `<p>`.
+    fn paragraphs(document: &Document<String>) -> Vec<(NodeRef<'_>, bool)> {
+        let tight = |paragraph: NodeRef<'_>| {
+            let list = paragraph.parent().and_then(NodeRef::parent);
             list.is_some_and(|list| {
-                matches!(
-                    document.node(list).unwrap().kind,
-                    EventKind::Start(Tag::List { tight: true, .. })
-                )
+                matches!(list.kind(), EventKind::Start(Tag::List { tight: true, .. }))
             })
         };
         document
-            .descendants(document.root())
-            .filter(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Start(Tag::Paragraph)
-                )
-            })
-            .map(|id| (id, tight(id)))
+            .root()
+            .descendants()
+            .filter(|node| matches!(node.kind(), EventKind::Start(Tag::Paragraph)))
+            .map(|paragraph| (paragraph, tight(paragraph)))
             .collect()
-    };
+    }
     let (mut accepted, mut changed) = (0, 0);
     let mut random = Random(7);
     for _ in 0..4_000 {
         let source = random.concatenate(&pieces, 6);
         let document =
             normalized(Document::parse(source.clone(), &ParseOptions::default()).unwrap());
-        for (position, block) in blocks(&document).into_iter().enumerate() {
+        for (position, block) in committed_blocks(&document).into_iter().enumerate() {
             for operation in [Kind::Unemphasis, Kind::Unstrong, Kind::Unstrike] {
                 let mut editor = edit(document.clone());
                 let session_block = blocks(&editor)[position];
@@ -714,9 +724,11 @@ fn an_operation_changes_the_spacing_of_no_other_paragraph() {
                 assert_eq!(spacing(&editor.view()), spacing(&document), "{:?}", source);
                 let edited = editor.commit();
                 let after = paragraphs(&edited);
-                for (id, tight) in paragraphs(&document) {
-                    if after[&id] != tight {
-                        assert_eq!(id, block, "{:?} changes another paragraph", source);
+                for (index, (paragraph, tight)) in paragraphs(&document).into_iter().enumerate() {
+                    // An operation adds and removes no paragraph, so the edited document's
+                    // paragraph at a place is the one that was there.
+                    if after[index].1 != tight {
+                        assert_eq!(paragraph, block, "{:?} changes another paragraph", source);
                         changed += 1;
                     }
                 }
@@ -745,7 +757,10 @@ fn an_operation_changes_the_spacing_of_no_other_paragraph() {
     editor.unemphasize(paragraph, 0..1).unwrap();
     let document = editor.commit();
     assert_eq!(
-        paragraphs(&document).into_values().collect::<Vec<_>>(),
+        paragraphs(&document)
+            .into_iter()
+            .map(|(_, tight)| tight)
+            .collect::<Vec<_>>(),
         [true, true]
     );
 }
@@ -758,10 +773,12 @@ fn an_operation_changes_the_spacing_of_no_other_paragraph() {
 fn taking_out_what_was_put_in_gives_the_block_back() {
     // The events of `block`, without their spans, its text by its characters, however stored,
     // and with every reference of one kind.
-    let shape = |document: &Document<String>, block: NodeId| -> String {
+    let shape = |document: &Document<String>, block: NodeRef<'_>| -> String {
         let resolution = document.resolve();
         let kinds: Vec<_> = resolution
-            .subtree_events(block)
+            .at(block)
+            .unwrap()
+            .subtree_events()
             .map(|event| match event.unwrap().kind {
                 EventKind::Text(value) => {
                     format!("Text({:?})", value.resolve(document.source()).unwrap())
@@ -780,12 +797,15 @@ fn taking_out_what_was_put_in_gives_the_block_back() {
         let options = random.parse_options();
         let source = random.concatenate(ATTENTION, 8);
         let document = normalized(Document::parse(source, &options).unwrap());
-        for (position, block) in blocks(&document)
+        for (position, block) in committed_blocks(&document)
             .into_iter()
             .enumerate()
             .flat_map(|found| [found; 3])
         {
-            let before = visible(&document.resolve(), block);
+            // The block's visible text is read in a session, at the block's place.
+            let mut editor = edit(document.clone());
+            let session_block = blocks(&editor)[position];
+            let before = visible(&editor.view().resolve(), session_block);
             if before.is_empty() {
                 continue;
             }
@@ -800,9 +820,6 @@ fn taking_out_what_was_put_in_gives_the_block_back() {
                 (Kind::Strong, Kind::Unstrong),
                 (Kind::Strike, Kind::Unstrike),
             ][index];
-            let mut edited = document.clone();
-            let mut editor = edit(edited);
-            let session_block = blocks(&editor)[position];
             if put
                 .apply(&mut editor, session_block, range.clone())
                 .is_err()
@@ -812,9 +829,10 @@ fn taking_out_what_was_put_in_gives_the_block_back() {
             let context = format!("{:?} {:?} in {:?}", put, range, document.source());
             take.apply(&mut editor, session_block, range.clone())
                 .unwrap_or_else(|refusal| panic!("{} refused {}", context, refusal));
-            edited = editor.commit();
+            let edited = editor.commit();
+            // The edit adds and removes no block, so the block is at its place.
             assert_eq!(
-                shape(&edited, block),
+                shape(&edited, committed_blocks(&edited)[position]),
                 shape(&document, block),
                 "{}",
                 context
@@ -1004,7 +1022,7 @@ fn the_definition_before_a_block_is_past_at_most_one_separator() {
         let source = String::from("[d]: /u\n*<div>* a\n");
         let document = Document::parse(source, &unbound).unwrap();
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let block = blocks(&editor)[0];
         for _ in 0..separators {
             let separator = EventKind::Separator {
@@ -1055,8 +1073,7 @@ fn an_edit_of_a_detached_block_checks_it_alone() {
         if expected.is_err() {
             assert_eq!(snapshot(&editor.view()), before, "{:?}", source);
         }
-        let document = editor.commit();
-        assert!(document.node(block).is_none());
+        editor.commit();
     }
     // Built with `append_child`, then detached.
     let document = Document::parse(String::from("[d]: /u\n"), &unbound).unwrap();
@@ -1075,7 +1092,7 @@ fn a_refused_edit_takes_back_the_spellings_of_its_copy() {
     let source = String::from("[d]: /u\n*<div>* <https://e> <https://f>\n");
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     let block = blocks(&editor)[0];
     let links: Vec<NodeId> = editor
         .descendants(block)
@@ -1105,8 +1122,13 @@ fn a_refused_edit_takes_back_the_spellings_of_its_copy() {
     // The block attached again, so that the commit keeps it and its spellings, the links'.
     editor.attach(root, block, None).unwrap();
     let document = editor.commit();
-    assert_eq!(document.syntax(links[0]), explicit);
-    assert_eq!(document.syntax(links[1]), None);
+    let links: Vec<_> = document
+        .root()
+        .descendants()
+        .filter(|node| matches!(node.kind(), EventKind::Start(Tag::Link(_))))
+        .collect();
+    assert_eq!(links[0].syntax(), explicit);
+    assert_eq!(links[1].syntax(), None);
 }
 
 // Put `count` separators in `parent` before its child `before`, as a built or edited tree can
@@ -1132,9 +1154,9 @@ fn separators_before(editor: &mut Editor<String>, parent: NodeId, before: NodeId
 #[test]
 fn a_task_paragraph_is_the_first_child_past_at_most_one_separator() {
     let gfm = ParseOptions::gfm();
-    let item = |document: &dyn Read| {
+    let item = |document: &dyn Read<Text = String>| {
         let block = blocks(document)[0];
-        (document.node(block).unwrap().parent().unwrap(), block)
+        (document.node(block).unwrap().parent().unwrap().id(), block)
     };
     for separators in 0..3 {
         let source = String::from("- [ ] *<div>* a\n");

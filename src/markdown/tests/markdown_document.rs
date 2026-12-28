@@ -25,12 +25,13 @@ fn serialized_fragments_support_table_sections_and_nonrendered_metadata() {
         (Tag::TableHead, "| A | B |\n"),
         (Tag::TableBody, "| x | y |\n"),
     ] {
-        let id = document
-            .descendants(document.root())
-            .find(|&id| document.node(id).unwrap().kind == EventKind::Start(tag.clone()))
+        let node = document
+            .root()
+            .descendants()
+            .find(|node| *node.kind() == EventKind::Start(tag.clone()))
             .unwrap();
         assert_eq!(
-            to_markdown_node(&document, id, &Default::default()).unwrap(),
+            to_markdown_node(&document, node, &Default::default()).unwrap(),
             expected
         );
     }
@@ -60,9 +61,9 @@ fn serialized_fragments_support_table_sections_and_nonrendered_metadata() {
             kind,
             EventKind::End(base_markdown::stream::TagKind::Document),
         ]);
-        let id = document.children(document.root()).next().unwrap();
+        let node = document.root().first_child().unwrap();
         assert_eq!(
-            to_markdown_node(&document, id, &Default::default()).unwrap(),
+            to_markdown_node(&document, node, &Default::default()).unwrap(),
             expected
         );
     }
@@ -73,7 +74,7 @@ fn table_separator_metadata_does_not_add_empty_rows_or_cells() {
     use base_markdown::AlignKind;
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     let table = document
         .append_child(
             root,
@@ -119,7 +120,7 @@ fn table_separator_metadata_does_not_add_empty_rows_or_cells() {
 fn empty_item_paragraphs_and_code_without_info_serialize() {
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     let list = document
         .append_child(
             root,
@@ -144,7 +145,7 @@ fn empty_item_paragraphs_and_code_without_info_serialize() {
     assert_eq!(to_markdown(&as_built(document.view())).unwrap(), "-\n");
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     document
         .append_child(
             root,

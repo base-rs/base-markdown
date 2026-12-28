@@ -7,51 +7,9 @@
 
 #![allow(dead_code)]
 
-use crate::support::session::{edit, NodeData, Read};
+use crate::support::session::{edit, Read, Tree};
 use base_markdown::stream::{Event, EventKind, Tag, Target, Text};
-use base_markdown::{
-    Document, DocumentEvents, Editor, NodeId, NodeRef, ParseOptions, Refusal, Resolution,
-    ViewResolution,
-};
-
-// What the tests read of a resolution: a document's own, or an editing session's.
-pub(crate) trait Resolves {
-    fn source(&self) -> &str;
-    fn node(&self, id: NodeId) -> Option<NodeData<'_>>;
-    fn children(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_>;
-    fn subtree_events(&self, id: NodeId) -> DocumentEvents<'_, String>;
-}
-
-impl Resolves for Resolution<'_, String> {
-    fn source(&self) -> &str {
-        self.document().source()
-    }
-    fn node(&self, id: NodeId) -> Option<NodeData<'_>> {
-        self.document().node(id).map(NodeData::from)
-    }
-    fn children(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
-        Box::new(self.document().children(id))
-    }
-    fn subtree_events(&self, id: NodeId) -> DocumentEvents<'_, String> {
-        Resolution::subtree_events(self, id)
-    }
-}
-
-impl Resolves for ViewResolution<'_, String> {
-    fn source(&self) -> &str {
-        self.view().source()
-    }
-    fn node(&self, id: NodeId) -> Option<NodeData<'_>> {
-        self.view().node(id).map(NodeData::from)
-    }
-    fn children(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
-        let children = self.view().node(id).into_iter().flat_map(NodeRef::children);
-        Box::new(children.map(NodeRef::id))
-    }
-    fn subtree_events(&self, id: NodeId) -> DocumentEvents<'_, String> {
-        ViewResolution::subtree_events(self, id)
-    }
-}
+use base_markdown::{Document, Editor, NodeId, ParseOptions, Refusal, ViewResolution};
 
 // A character of a block's visible text, with the attention around it, emphasis, strong and
 // strikethrough, the innermost span of each that holds it, and whether it is the syntax of a
@@ -78,17 +36,25 @@ pub(crate) fn attention_index(tag: &Tag<'_>) -> Option<usize> {
 // brackets in their place, which marks them as syntax. Text and inline code count each character,
 // a break one, and an image, inline HTML and a footnote call that renders a number one each; a
 // footnote call inside a link renders as its text.
-pub(crate) fn visible(resolution: &impl Resolves, block: NodeId) -> Vec<Visible> {
-    let document = resolution;
-    let source = document.source();
+pub(crate) fn visible(resolution: &ViewResolution<'_, String>, block: NodeId) -> Vec<Visible> {
+    let view = resolution.view();
+    let node = |id: NodeId| view.node(id).unwrap();
+    let source = view.source();
     let resolve = |value: &Text<'_>| value.resolve(source).unwrap().to_owned();
-    let mut events = resolution.subtree_events(block).map(Result::unwrap);
+    let mut events = resolution
+        .node(block)
+        .unwrap()
+        .subtree_events()
+        .map(Result::unwrap);
     let mut next = || -> Event<'_> { events.next().expect("an event for each node") };
     assert!(matches!(next().kind, EventKind::Start(_)));
     let mut output = Vec::new();
     let mut spans: [Vec<NodeId>; 3] = Default::default();
     let (mut links, mut images) = (0usize, 0usize);
-    let mut work: Vec<(NodeId, bool)> = document.children(block).map(|id| (id, false)).collect();
+    let mut work: Vec<(NodeId, bool)> = node(block)
+        .children()
+        .map(|child| (child.id(), false))
+        .collect();
     work.reverse();
     while let Some((id, leaving)) = work.pop() {
         let event = next();
@@ -107,7 +73,7 @@ pub(crate) fn visible(resolution: &impl Resolves, block: NodeId) -> Vec<Visible>
         if leaving {
             match &event.kind {
                 EventKind::Text(close) => push(&mut output, &resolve(close), true),
-                EventKind::End(_) => match document.node(id).unwrap().kind() {
+                EventKind::End(_) => match node(id).kind() {
                     EventKind::Start(tag) => match (tag, attention_index(tag)) {
                         (_, Some(index)) => {
                             spans[index].pop();
@@ -122,8 +88,7 @@ pub(crate) fn visible(resolution: &impl Resolves, block: NodeId) -> Vec<Visible>
             }
             continue;
         }
-        let node = &document.node(id).unwrap().kind();
-        match (&event.kind, node) {
+        match (&event.kind, node(id).kind()) {
             // The opening bracket of a reference that nothing binds.
             (EventKind::Text(open), EventKind::Start(_)) => {
                 push(&mut output, &resolve(open), true);
@@ -152,7 +117,7 @@ pub(crate) fn visible(resolution: &impl Resolves, block: NodeId) -> Vec<Visible>
             _ => push(&mut output, "\u{fffc}", false),
         }
         let at = work.len();
-        work.extend(document.children(id).map(|child| (child, false)));
+        work.extend(node(id).children().map(|child| (child.id(), false)));
         work[at..].reverse();
     }
     output
@@ -160,28 +125,15 @@ pub(crate) fn visible(resolution: &impl Resolves, block: NodeId) -> Vec<Visible>
 
 // Every node of the arena, its kind, span and links, which a refused operation leaves as they
 // were.
-pub(crate) fn snapshot(document: &impl Read) -> Vec<String> {
-    document
-        .slots()
-        .into_iter()
-        .flatten()
-        .map(|node| {
-            format!(
-                "{:?} {:?} {:?} {:?} {:?}",
-                node.kind,
-                node.span,
-                node.parent(),
-                node.first_child(),
-                node.next_sibling()
-            )
-        })
-        .collect()
+pub(crate) fn snapshot(document: &impl Tree) -> Vec<String> {
+    let slots = document.slots().into_iter();
+    slots.flatten().map(|node| format!("{node:?}")).collect()
 }
 
 // The blocks that hold phrasing, in document order.
 pub(crate) fn blocks<T: Read + ?Sized>(document: &T) -> Vec<NodeId> {
     document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .filter(|&id| {
             matches!(
                 document.node(id).unwrap().kind(),

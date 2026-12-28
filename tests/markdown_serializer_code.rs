@@ -390,9 +390,10 @@ fn fenced_blank_lines_round_trip() {
 fn infos<S: AsRef<str>>(document: &Document<S>) -> Vec<Option<String>> {
     let source = document.source();
     document
-        .descendants(document.root())
-        .filter_map(|id| {
-            let EventKind::CodeBlock { info, .. } = &document.node(id).unwrap().kind else {
+        .root()
+        .descendants()
+        .filter_map(|node| {
+            let EventKind::CodeBlock { info, .. } = node.kind() else {
                 return None;
             };
             Some(
@@ -484,7 +485,7 @@ fn hand_built(info: &str) -> Document<String> {
     use base_markdown::stream::Text;
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let mut editor = document.edit(Options::default());
-    let root = editor.root();
+    let root = editor.root_id();
     editor
         .append_child(
             root,
@@ -536,7 +537,7 @@ fn code_info_edges_round_trip() {
     // The parser stores NUL as U+FFFD, so an info string with NUL is rejected (#257).
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let mut editor = document.edit(Options::default());
-    let root = editor.root();
+    let root = editor.root_id();
     assert!(matches!(
         editor.append_child(
             root,
@@ -595,7 +596,7 @@ fn code_language_is_the_first_word_of_the_info_string() {
     let options = Options::default();
     let document = hand_built(" x");
     let mut editor = document.edit(Options::default());
-    let code = editor.children(editor.root()).next().unwrap();
+    let code = editor.children(editor.root_id()).next().unwrap();
     editor
         .set_kind(
             code,
@@ -620,7 +621,7 @@ fn code_language_is_the_first_word_of_the_info_string() {
         let document = Document::parse(source.to_string(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(Options::default());
         let code = editor
-            .children(editor.root())
+            .children(editor.root_id())
             .filter(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::CodeBlock { .. }))
             .last()
             .unwrap();
@@ -696,9 +697,9 @@ fn parsed_code_blocks_are_valid_and_read_back() {
             // dropped, as nothing reads the copy.
             let copy = Document::parse(String::new(), parse).unwrap();
             let mut copy = copy.edit(Options::default());
-            let root = copy.root();
-            for id in document.descendants(document.root()) {
-                let EventKind::CodeBlock { info, .. } = &document.node(id).unwrap().kind else {
+            let root = copy.root_id();
+            for node in document.root().descendants() {
+                let EventKind::CodeBlock { info, .. } = node.kind() else {
                     continue;
                 };
                 blocks += 1;
@@ -718,12 +719,11 @@ fn parsed_code_blocks_are_valid_and_read_back() {
             }
             // Text such as a `~` after a fence that did not open is not what
             // this checks.
-            if document.descendants(document.root()).any(|id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Start(Tag::Paragraph { .. })
-                )
-            }) {
+            if document
+                .root()
+                .descendants()
+                .any(|node| matches!(node.kind(), EventKind::Start(Tag::Paragraph { .. })))
+            {
                 continue;
             }
             let markdown = to_markdown(&document).unwrap();

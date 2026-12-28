@@ -181,9 +181,7 @@ fn in_block(children: &[Option<&str>], containers: &[Tag<'static>]) -> Document<
         ..ParseOptions::default()
     };
     let empty = Document::parse(String::new(), &options).unwrap();
-    let EventKind::Start(Tag::Document { line_ending, .. }) =
-        empty.node(empty.root()).unwrap().kind.clone()
-    else {
+    let EventKind::Start(Tag::Document { line_ending, .. }) = empty.root().kind().clone() else {
         unreachable!("the root is a document")
     };
     let mut open = vec![Tag::Document {
@@ -221,7 +219,7 @@ fn in_block(children: &[Option<&str>], containers: &[Tag<'static>]) -> Document<
 /// it, in a session, whose commit normalizes the document.
 fn in_cell(document: Document<String>) -> Document<String> {
     let mut editor = document.edit(Default::default());
-    let root = editor.root();
+    let root = editor.root_id();
     let paragraph = editor.children(root).next().unwrap();
     let children: Vec<_> = editor.children(paragraph).collect();
     let table = editor

@@ -9,9 +9,9 @@ use crate::support;
 use crate::tests::helpers::document::empty;
 use base_markdown::{
     stream::{EventKind, Tag, Text},
-    Document, ParseOptions,
+    Document, NodeRef, ParseOptions,
 };
-use support::session::{edit, Read};
+use support::session::{edit, Read, Tree};
 
 #[test]
 fn section_replacement_copies_values_without_retaining_another_source_buffer() {
@@ -27,13 +27,16 @@ fn section_replacement_copies_values_without_retaining_another_source_buffer() {
         )
         .unwrap();
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let replacement = Document::parse("NEW".to_owned(), &ParseOptions::default()).unwrap();
         assert!(editor
             .replace_heading_section(root, 0, &replacement, replace_heading, remove_subsections)
             .unwrap());
         drop(replacement);
-        assert_eq!(editor.view().resolve().text_content(root), expected);
+        assert_eq!(
+            editor.view().resolve().node(root).unwrap().text_content(),
+            expected
+        );
         assert!(!editor
             .replace_heading_section(root, 999, &empty(), true, true)
             .unwrap());
@@ -48,11 +51,14 @@ fn section_replacement_copies_values_without_retaining_another_source_buffer() {
     }
     let document = Document::parse("# Last", &ParseOptions::default()).unwrap();
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     assert!(editor
         .replace_heading_section(root, 0, &empty(), false, true)
         .unwrap());
-    assert_eq!(editor.view().resolve().text_content(root), "Last");
+    assert_eq!(
+        editor.view().resolve().node(root).unwrap().text_content(),
+        "Last"
+    );
     // The replacement's paragraph moved to the end of its root, which is given as its events,
     // as a commit would normalize the replacement before it is copied.
     let replacement = Document::parse(
@@ -124,7 +130,7 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
         )
         .unwrap();
         let mut editor = edit(parsed);
-        let root = editor.root();
+        let root = editor.root_id();
         let empty_quote = editor
             .append_child(root, EventKind::Start(Tag::BlockQuote))
             .unwrap();
@@ -139,24 +145,21 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
             .unwrap();
         let view = editor.view();
         assert_eq!(view.html(), expected);
-        let kinds = |document: &dyn Read, ids: Vec<base_markdown::NodeId>| -> Vec<String> {
-            ids.into_iter()
-                .map(|id| format!("{:?}", document.node(id).unwrap().kind()))
+        fn kinds<B, S: AsRef<str>>(root: NodeRef<'_, B, S>) -> Vec<String> {
+            root.descendants()
+                .map(|node| format!("{:?}", node.kind()))
                 .collect()
-        };
-        assert_eq!(
-            kinds(&view, view.descendants(root).collect()),
-            kinds(&replacement, replacement.descendants(root).collect())
-        );
+        }
+        assert_eq!(kinds(view.root()), kinds(replacement.root()));
     }
     for (prefix, suffix) in [("", ""), ("# Keep\n\nprefix\n\n", "# End\n\nsuffix")] {
         let source = format!("{prefix}# Old\n\nold\n\n{suffix}");
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let index = editor
             .children(root)
-            .position(|id| editor.view().resolve().text_content(id) == "Old")
+            .position(|id| editor.view().resolve().node(id).unwrap().text_content() == "Old")
             .unwrap();
         let existing: Vec<_> = editor.descendants(root).collect();
         editor
@@ -173,20 +176,22 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
             .collect();
         // The appended blocks, which have no separator between them, get the one the parser
         // writes there.
-        let separators = |document: &dyn Read, ids: &[base_markdown::NodeId]| {
-            ids.iter()
-                .filter(|&&id| {
-                    matches!(
-                        document.node(id).unwrap().kind(),
-                        EventKind::Separator { .. }
-                    )
-                })
+        let separators = |kinds: Vec<&EventKind<'_>>| {
+            kinds
+                .into_iter()
+                .filter(|kind| matches!(kind, EventKind::Separator { .. }))
                 .count()
         };
-        let originals: Vec<_> = replacement.descendants(replacement.root()).collect();
+        let originals: Vec<_> = replacement.root().descendants().collect();
         assert_eq!(
-            copied.len() - separators(&document, &copied),
-            originals.len() - 1 - separators(&replacement, &originals)
+            copied.len()
+                - separators(
+                    copied
+                        .iter()
+                        .map(|&id| document.node(id).unwrap().kind())
+                        .collect()
+                ),
+            originals.len() - 1 - separators(originals.iter().map(|node| node.kind()).collect())
         );
         assert!(copied
             .iter()

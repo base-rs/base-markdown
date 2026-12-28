@@ -8,7 +8,8 @@ use super::session::Read;
 use base_markdown::stream::Text as EventText;
 pub use base_markdown::{AlignKind, CodeFence, ReferenceKind};
 use base_markdown::{
-    Document, DocumentBuilder, Editor, MarkdownOptions, NodeId, NodeSyntax, ParseOptions,
+    Committed, Document, DocumentBuilder, Editor, MarkdownOptions, NodeId, NodeRef, NodeSyntax,
+    ParseOptions,
 };
 
 use base_markdown::stream::{Event, EventKind, Reference, Tag, Target};
@@ -284,8 +285,7 @@ impl Node {
         // The tree is given as events, as a producer gives one, so that the session's view reads
         // it as the fixture describes it, which edits would not leave.
         let empty = Document::parse(String::new(), &options).unwrap();
-        let EventKind::Start(Tag::Document { line_ending, .. }) =
-            empty.node(empty.root()).unwrap().kind.clone()
+        let EventKind::Start(Tag::Document { line_ending, .. }) = empty.root().kind().clone()
         else {
             unreachable!("the root is a document")
         };
@@ -457,7 +457,8 @@ fn association(label: Option<&str>, identifier: &str) -> EventText<'static> {
             return escaped.as_str().to_owned();
         }
         let document = Document::parse(captures[0].to_owned(), &ParseOptions::default()).unwrap();
-        document.resolve().text_content(document.root())
+        let resolution = document.resolve();
+        resolution.at(document.root()).unwrap().text_content()
     });
     value(&escape_label(&decoded))
 }
@@ -481,7 +482,7 @@ fn escape_label(label: &str) -> String {
 pub fn rejected(kind: EventKind<'static>, phrasing: bool) -> bool {
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let mut parent = editor.root();
+    let mut parent = editor.root_id();
     if phrasing {
         parent = editor
             .append_child(parent, EventKind::Start(Tag::Paragraph))
@@ -662,16 +663,17 @@ fn append(tree: &mut Tree, node: &Node, tight: bool) {
     }
 }
 
-/// Assert, where `document` is normalized, that writing `node` writes each run of attention as
-/// its plan chose it, as the writer guarantees for a normalized tree (#512). A write that fails
-/// is the caller's to judge, and a tree that is not normalized is written as best it can.
+/// Assert, where `document` is normalized, that writing `node`, one of its nodes, writes each run
+/// of attention as its plan chose it, as the writer guarantees for a normalized tree (#512). A
+/// write that fails is the caller's to judge, and a tree that is not normalized is written as best
+/// it can.
 pub fn assert_runs_as_planned<S: AsRef<str> + Clone>(
     document: &Document<S>,
-    node: NodeId,
+    node: NodeRef<'_, Committed, S>,
     options: &base_markdown::MarkdownOptions,
 ) {
     if super::unchanged_by_normalize(document) {
-        if let Ok(planned) = base_markdown::markdown::runs_as_planned(document, node, options) {
+        if let Ok(planned) = base_markdown::markdown::runs_as_planned(node, options) {
             assert!(
                 planned,
                 "the runs of attention of a normalized tree are its plan's"
@@ -680,14 +682,15 @@ pub fn assert_runs_as_planned<S: AsRef<str> + Clone>(
     }
 }
 
-/// `to_markdown_node`, checking the runs of attention where the document is normalized
-/// (`assert_runs_as_planned`).
+/// `ResolvedRef::to_markdown_node` of `node`, one of `document`'s nodes, checking the runs of
+/// attention where the document is normalized (`assert_runs_as_planned`).
 pub fn to_markdown_node<S: AsRef<str> + Clone>(
     document: &Document<S>,
-    node: NodeId,
+    node: NodeRef<'_, Committed, S>,
     options: &base_markdown::MarkdownOptions,
 ) -> Result<String, base_markdown::message::Message> {
-    let written = base_markdown::to_markdown_node(&document.resolve(), node, options);
+    let resolution = document.resolve();
+    let written = resolution.at(node).unwrap().to_markdown_node(options);
     assert_runs_as_planned(document, node, options);
     written
 }
@@ -710,10 +713,11 @@ impl MarkdownFixture for Node {
         let editor = self.editor();
         let view = editor.view();
         let bindings = view.resolve();
-        let unbound = view.root().descendants().map(|node| node.id()).any(|id| {
-            matches!(&view.node(id).unwrap().kind(),
+        let unbound = view.root().descendants().any(|node| {
+            matches!(node.kind(),
                 EventKind::Start(Tag::Link(target) | Tag::Image(target))
-                    if target.reference().is_some() && bindings.destination(id).is_none())
+                    if target.reference().is_some()
+                        && bindings.at(node).unwrap().destination().is_none())
         });
         let document = if unbound {
             super::unsettled::end(editor)
@@ -741,7 +745,7 @@ pub fn with_link_form(node: &Node, form: base_markdown::LinkForm) -> Document {
     let document = node.document();
     let mut editor = document.edit(MarkdownOptions::default());
     let links: Vec<_> = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .filter(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -780,12 +784,14 @@ pub fn parse_fixture(
 }
 impl PartialEq<Node> for ParsedDocument {
     fn eq(&self, other: &Node) -> bool {
-        let actual = fixture_canonical(&self.0, canonical_merging_soft_breaks(&self.0));
+        let document = &self.0;
+        let semantics = canonical_merging_soft_breaks(document);
+        let actual = fixture_canonical(document.root(), document.source(), semantics);
         // The fixture's tree as it builds it, not normalized, read through its session's view.
         let fixture = other.editor();
         let view = fixture.view();
         let events = canonical_with(view.source(), view.events().map(Result::unwrap), false);
-        let expected = fixture_canonical(&view, events);
+        let expected = fixture_canonical(view.root(), view.source(), events);
         if actual != expected {
             eprintln!("actual semantics: {actual:#?}\nexpected semantics: {expected:#?}");
         }
@@ -800,13 +806,13 @@ impl PartialEq<ParsedDocument> for Node {
 
 /// Retain authored fields covered by construct fixtures without requiring syntax
 /// choices to be equal during semantic Markdown round trips.
-fn fixture_canonical(
-    document: &impl super::session::Read,
+fn fixture_canonical<B, S: AsRef<str>>(
+    root: NodeRef<'_, B, S>,
+    source: &str,
     semantics: Vec<String>,
 ) -> (Vec<String>, Vec<String>) {
     let mut syntax = Vec::new();
-    for id in document.descendants(document.root()) {
-        let node = document.node(id).unwrap();
+    for node in root.descendants() {
         match node.kind() {
             EventKind::CodeBlock { fence, .. } => syntax.push(format!("fence:{fence:?}")),
             EventKind::Start(Tag::Link(target) | Tag::Image(target))
@@ -816,7 +822,7 @@ fn fixture_canonical(
                 syntax.push(format!(
                     "reference:{:?}:{:?}",
                     reference.kind,
-                    normalize(reference.label.resolve(document.source()).unwrap())
+                    normalize(reference.label.resolve(source).unwrap())
                 ));
             }
             EventKind::Start(Tag::FootnoteDefinition {
@@ -826,7 +832,7 @@ fn fixture_canonical(
                 label: Some(label), ..
             } => syntax.push(format!(
                 "footnote-label:{:?}",
-                normalize(label.resolve(document.source()).unwrap())
+                normalize(label.resolve(source).unwrap())
             )),
             _ => {}
         }
@@ -834,11 +840,11 @@ fn fixture_canonical(
             info,
             fence,
             closing_fence_length,
-        }) = document.syntax(id)
+        }) = node.syntax()
         {
             syntax.push(format!(
                 "frontmatter:{:?}:{fence:?}:{closing_fence_length}",
-                info.resolve(document.source()).unwrap()
+                info.resolve(source).unwrap()
             ));
         }
     }
@@ -1058,7 +1064,7 @@ pub fn set_reference<S: AsRef<str>>(
 
 /// Replace the children of a node with what Markdown reads as there, as pasting over them
 /// would: the old children are detached first, as they are left, so that the fragment that
-/// [`base_markdown::Resolution::parse_children`] reads is read against the document without
+/// [`base_markdown::ResolvedRef::parse_children`] reads is read against the document without
 /// them, and it is copied in with [`Editor::insert_from`]. Nothing changes when the fragment
 /// is refused, as reading it before detaching them refuses what reading it after would: a parent
 /// of blocks is refused only for its kind, and a parent of phrasing, which is refused for the
@@ -1078,20 +1084,24 @@ impl<S: AsRef<str>> ReplaceChildren for Editor<S> {
         parent: NodeId,
         markdown: &str,
     ) -> Result<(), base_markdown::stream::StreamError> {
-        self.resolution().parse_children(parent, markdown)?;
+        // An ID that names no live node of the session is refused, as the session's edits refuse
+        // it.
+        if self.view().node(parent).is_none() {
+            return Err(base_markdown::stream::StreamError::InvalidRange);
+        }
+        self.resolution()
+            .node(parent)
+            .unwrap()
+            .parse_children(markdown)?;
         self.extract_children(parent)?;
         let fragment = self
             .resolution()
-            .parse_children(parent, markdown)
+            .node(parent)
+            .unwrap()
+            .parse_children(markdown)
             .expect("a fragment read once is read again without the old children");
-        let children: Vec<NodeId> = fragment.children(fragment.root()).collect();
-        self.insert_from(
-            parent,
-            None,
-            &fragment,
-            children,
-            &base_markdown::InsertOptions::default(),
-        )
-        .map(|_| ())
+        let options = base_markdown::InsertOptions::default();
+        self.insert_from(parent, None, fragment.root().children(), &options)
+            .map(|_| ())
     }
 }

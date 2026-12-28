@@ -4,7 +4,7 @@
 //! Copying content from one document into another.
 use super::{borrow_kind, defines, next_descendant, Document, NodeId, NodeIndex};
 use crate::stream::{EventKind, StreamError, Tag, Text};
-use crate::NodeSyntax;
+use crate::{Committed, NodeRef, NodeSyntax};
 use alloc::vec::Vec;
 use core::convert::TryFrom;
 
@@ -43,12 +43,11 @@ fn shifted(level: u8, shift: i8) -> Result<u8, StreamError> {
 impl<S: AsRef<str>> Document<S> {
     // The edit behind `Editor::insert_from`, which documents it, giving the children it added,
     // which the editor gives as `Inserted`.
-    pub(crate) fn insert_from<T: AsRef<str>>(
+    pub(crate) fn insert_from<'s, T: AsRef<str> + 's>(
         &mut self,
         parent: NodeIndex,
         after: Option<NodeIndex>,
-        source: &Document<T>,
-        nodes: impl IntoIterator<Item = NodeIndex>,
+        nodes: impl IntoIterator<Item = NodeRef<'s, Committed, T>>,
         options: &InsertOptions,
     ) -> Result<Vec<NodeIndex>, StreamError> {
         let next = match self.nodes().get(parent) {
@@ -61,59 +60,40 @@ impl<S: AsRef<str>> Document<S> {
             },
             None => return Err(StreamError::InvalidRange),
         };
-        let plan = self.plan(parent, (after, next), source, nodes, options)?;
+        // The nodes' document is the source, which they must all share, as the plan reads its
+        // definitions and options.
+        let (mut source, mut selected) = (None::<&Document<T>>, Vec::new());
+        for node in nodes {
+            if source.is_some_and(|source| !core::ptr::eq(source, node.document())) {
+                return Err(StreamError::InvalidRange);
+            }
+            source = Some(node.document());
+            selected.push(node.index());
+        }
+        let Some(source) = source else {
+            // Nothing to copy, whose plan still checks the parent.
+            return self
+                .plan(parent, (after, next), &*self, selected, options)
+                .map(|_| Vec::new());
+        };
+        let plan = self.plan(parent, (after, next), source, selected, options)?;
         Ok(self.apply(&plan, parent, after, next, source))
     }
 
-    /// The last node of the section of the heading `heading`: the last of its following siblings
-    /// before the next heading, or, with `subsections`, before the next heading no deeper than it,
-    /// or the heading itself when the section is empty. Inserting after it with
-    /// [`Editor::insert_from`](crate::Editor::insert_from) inserts at the end of the section.
-    /// `None` when `heading` is not a heading. This takes time linear in the siblings in the
-    /// section.
-    pub fn heading_section_last(&self, heading: NodeId, subsections: bool) -> Option<NodeId> {
-        self.section_last(heading.index(), subsections)
-            .map(NodeId::new)
-    }
-
-    // The read behind `heading_section_last`, by index, as `NodeRef` reads it.
-    pub(crate) fn section_last(&self, heading: NodeIndex, subsections: bool) -> Option<NodeIndex> {
-        let EventKind::Start(Tag::Heading(level)) = self.nodes().get(heading)?.kind else {
-            return None;
-        };
-        let mut last = heading;
-        while let Some(next) = self.nodes[last.index()].next_sibling {
-            if matches!(self.nodes[next.index()].kind,
-                EventKind::Start(Tag::Heading(deeper)) if !subsections || deeper <= level)
-            {
-                break;
-            }
-            last = next;
-        }
-        Some(last)
-    }
-
-    // Plan copying `nodes` of `source` into `parent` after `after` and before `next`, checking
+    // Plan copying `selected`, nodes of `source`, into `parent` after `after` and before `next`, checking
     // everything that can fail.
     pub(super) fn plan<T: AsRef<str>>(
         &self,
         parent: NodeIndex,
         (after, next): (Option<NodeIndex>, Option<NodeIndex>),
         source: &Document<T>,
-        nodes: impl IntoIterator<Item = NodeIndex>,
+        selected: Vec<NodeIndex>,
         options: &InsertOptions,
     ) -> Result<Plan, StreamError> {
         // Callers check that the parent is a node of this document.
         let EventKind::Start(tag) = &self.nodes[parent.index()].kind else {
             return Err(StreamError::Unbalanced);
         };
-        // Any node of the source's arena can be copied, of its attached document or a detached
-        // tree, as nothing of the source is resolved.
-        let mut selected = Vec::new();
-        for id in nodes {
-            source.nodes().get(id).ok_or(StreamError::InvalidRange)?;
-            selected.push(id);
-        }
         let nested = parent != NodeIndex::ROOT;
         let tight = nested && self.tight_item(parent);
         // Into a container of blocks, the separators between the copies and the parent's children

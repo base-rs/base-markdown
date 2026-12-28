@@ -6,8 +6,8 @@
 mod support;
 use base_markdown::stream::{EventKind, Tag};
 use base_markdown::{
-    message, to_html, to_html_with_options, CompileOptions, Document, MarkdownOptions, NodeId,
-    Options, ParseOptions,
+    message, to_html, to_html_with_options, Committed, CompileOptions, Document, MarkdownOptions,
+    NodeId, NodeRef, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -705,22 +705,18 @@ fn list() -> Result<(), message::Message> {
 
 // The items of `document`, in document order, and whether each records spread.
 fn item_spreads<S: AsRef<str>>(document: &Document<S>) -> Vec<bool> {
-    items(document, document.root())
-        .map(|item| spread(document, item))
-        .collect()
+    items(document.root()).map(spread).collect()
 }
 
-fn items<S: AsRef<str>>(document: &Document<S>, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
-    document.descendants(root).filter(move |&id| {
-        matches!(
-            document.node(id).unwrap().kind,
-            EventKind::Start(Tag::Item { .. })
-        )
-    })
+fn items<S: AsRef<str>>(
+    root: NodeRef<'_, Committed, S>,
+) -> impl Iterator<Item = NodeRef<'_, Committed, S>> {
+    root.descendants()
+        .filter(|node| matches!(node.kind(), EventKind::Start(Tag::Item { .. })))
 }
 
-/// The items under `root` of any tree that `Read` reads, a session's among them. `items` stays on
-/// `Document` so that the timing test times what it did.
+/// The items under `root` of a session's tree, by the IDs that its edits take. `items` reads a
+/// committed document's nodes, so that the timing test times what it did.
 fn items_in(tree: &impl Read, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
     tree.descendants(root).filter(move |&id| {
         matches!(
@@ -730,28 +726,23 @@ fn items_in(tree: &impl Read, root: NodeId) -> impl Iterator<Item = NodeId> + '_
     })
 }
 
-fn spread<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
+fn spread<S: AsRef<str>>(item: NodeRef<'_, Committed, S>) -> bool {
     matches!(
-        document.node(item).unwrap().kind,
+        item.kind(),
         EventKind::Start(Tag::Item { spread: true, .. })
     )
 }
 
 // Whether every item that records spread is in a loose list, and the only item of each loose list records spread, as the parser makes a list loose for a blank line between the blocks of an item, and otherwise only for one between items.
 fn spread_agrees_with_lists<S: AsRef<str>>(document: &Document<S>) -> bool {
-    document.descendants(document.root()).all(|list| {
-        let EventKind::Start(Tag::List { tight, .. }) = document.node(list).unwrap().kind else {
+    document.root().descendants().all(|list| {
+        let EventKind::Start(Tag::List { tight, .. }) = *list.kind() else {
             return true;
         };
-        let spreads: Vec<_> = document
-            .children(list)
-            .filter(|&item| {
-                matches!(
-                    document.node(item).unwrap().kind,
-                    EventKind::Start(Tag::Item { .. })
-                )
-            })
-            .map(|item| spread(document, item))
+        let spreads: Vec<_> = list
+            .children()
+            .filter(|item| matches!(item.kind(), EventKind::Start(Tag::Item { .. })))
+            .map(spread)
             .collect();
         if tight {
             !spreads.contains(&true)
@@ -841,9 +832,9 @@ fn a_list_after_a_tab_starts_at_the_tab() {
     for (source, start) in [("- a\n\n\t-", 5), ("- a\n\n\t - b", 5)] {
         let options = ParseOptions::default();
         let document = Document::parse(source, &options).unwrap();
-        let item = items(&document, document.root()).last().unwrap();
-        let list = document.node(item).unwrap().parent().unwrap();
-        let starts = [list, item].map(|id| document.node(id).unwrap().span.start);
+        let item = items(document.root()).last().unwrap();
+        let list = item.parent().unwrap();
+        let starts = [list, item].map(|node| node.span().start);
         assert_eq!(starts, [start, start], "{:?}", source);
         assert!(spread_agrees_with_lists(&document), "{:?}", source);
         to_html_with_options(
@@ -863,7 +854,7 @@ fn item_spread_ignores_lines_of_detached_blocks() {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         // Read in the session, as each detach leaves the tree.
         let mut document = document.edit(MarkdownOptions::default());
-        let outer = items_in(&document, document.root()).next().unwrap();
+        let outer = items_in(&document, document.root_id()).next().unwrap();
         let nested = document.children(outer).next().unwrap();
         let inner = items_in(&document, nested).next().unwrap_or(nested);
         let blocks: Vec<NodeId> = document.children(inner).collect();
@@ -890,9 +881,7 @@ fn item_spread_counts_a_blank_line_after_a_nested_list_in_linear_time() {
         let document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
         timed(|| {
             assert_eq!(
-                items(&document, document.root())
-                    .filter(|&item| spread(&document, item))
-                    .count(),
+                items(document.root()).filter(|&item| spread(item)).count(),
                 1
             );
         })
@@ -1017,7 +1006,7 @@ fn a_blank_line_after_a_nested_list_is_written_stably() {
         let written = to_markdown(&document).unwrap();
         assert_eq!(written, expected);
         let read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
-        assert!(spread(&read, items(&read, read.root()).next().unwrap()));
+        assert!(spread(items(read.root()).next().unwrap()));
         let read = normalized(read);
         assert_eq!(to_markdown(&read).unwrap(), expected);
     }
@@ -1120,7 +1109,7 @@ fn a_block_after_a_nested_list_in_a_block_quote_is_written_after_a_line_of_quote
             let written = support::fixture::to_markdown_with_options(&document, &options).unwrap();
             assert_eq!(written, expected);
             let read = Document::parse(written.as_str(), &ParseOptions::default()).unwrap();
-            assert!(!spread(&read, items(&read, read.root()).next().unwrap()));
+            assert!(!spread(items(read.root()).next().unwrap()));
             let read = normalized(read);
             assert_eq!(
                 support::fixture::to_markdown_with_options(&read, &options).unwrap(),

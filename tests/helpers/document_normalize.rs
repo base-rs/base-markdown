@@ -9,11 +9,11 @@
 
 use crate::support;
 use crate::support::linear::assert_linear;
-use crate::support::session::{commit_unchanged, edit, Read};
+use crate::support::session::{commit_unchanged, edit, Tree};
 use base_markdown::stream::Target;
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    Document, DocumentBuilder, Editor, NodeId, ParseOptions, View,
+    Document, DocumentBuilder, Editor, NodeId, NodeRef, ParseOptions,
 };
 use std::time::Instant;
 
@@ -103,35 +103,6 @@ pub(crate) fn delete(
     attention(Tag::Delete, TagKind::Delete, children)
 }
 
-/// The destination of a link, read from a document or from a session through its view, which
-/// commits nothing, so that what normalizing did is read before the commit normalizes again.
-pub(crate) trait Destination: Read {
-    /// The destination of the link `id`, its own or its definition's, or nothing.
-    fn destination(&self, id: NodeId) -> String;
-}
-
-impl<S: AsRef<str>> Destination for Document<S> {
-    fn destination(&self, id: NodeId) -> String {
-        self.resolve()
-            .destination(id)
-            .map_or(String::new(), |(destination, _)| destination.to_owned())
-    }
-}
-
-impl<S: AsRef<str>> Destination for View<'_, S> {
-    fn destination(&self, id: NodeId) -> String {
-        self.resolve()
-            .destination(id)
-            .map_or(String::new(), |(destination, _)| destination.to_owned())
-    }
-}
-
-impl<S: AsRef<str>> Destination for Editor<S> {
-    fn destination(&self, id: NodeId) -> String {
-        self.view().destination(id)
-    }
-}
-
 /// A tree for a check to normalize: a document, which it opens a session over, or a session
 /// whose edits built the tree, in which it normalizes, so that normalizing meets the tree as the
 /// edits left it, where a commit would have normalized it first.
@@ -156,12 +127,10 @@ pub(crate) fn new_session() -> Editor<String> {
     edit(Document::parse(String::new(), &ParseOptions::default()).unwrap())
 }
 
-/// A compact description of the subtree at `id`.
-pub(crate) fn describe<T: Destination + ?Sized>(document: &T, id: NodeId) -> String {
-    let node = document.node(id).unwrap();
+/// A compact description of the subtree at `node`, a node of `document`.
+pub(crate) fn describe<T: Tree>(document: &T, node: NodeRef<'_, T::Marker, T::Text>) -> String {
     let children = || {
-        document
-            .children(id)
+        node.children()
             .map(|child| describe(document, child))
             .collect::<Vec<_>>()
             .join(" ")
@@ -197,7 +166,7 @@ pub(crate) fn describe<T: Destination + ?Sized>(document: &T, id: NodeId) -> Str
             match target.destination() {
                 Some((destination, _)) =>
                     destination.resolve(document.source()).unwrap().to_owned(),
-                None => document.destination(id),
+                None => document.destination(node).unwrap_or_default(),
             },
             children()
         ),
@@ -488,7 +457,7 @@ pub(crate) fn build_list(block: &Block) -> Editor<String> {
     editor
 }
 
-pub(crate) fn rendered<T: Read + ?Sized>(document: &T) -> String {
+pub(crate) fn rendered<T: Tree + ?Sized>(document: &T) -> String {
     document.html().trim_end().to_owned()
 }
 

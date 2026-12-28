@@ -7,7 +7,8 @@ mod support;
 use base_markdown::{
     message,
     stream::{EventKind, Tag},
-    to_html, to_html_with_options, CompileOptions, Document, NodeId, Options, ParseOptions,
+    to_html, to_html_with_options, Committed, CompileOptions, Document, NodeRef, Options,
+    ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -105,8 +106,9 @@ fn html_flow_continues_across_blank_lines_before_html() {
         let values: Vec<String> = values.iter().map(|value| value.to_string()).collect();
         let document = base_markdown::Document::parse(source, &options).unwrap();
         let found: Vec<String> = document
-            .children(document.root())
-            .filter_map(|id| match &document.node(id).unwrap().kind {
+            .root()
+            .children()
+            .filter_map(|node| match node.kind() {
                 base_markdown::stream::EventKind::Html { value, .. } => {
                     Some(value.resolve(document.source()).unwrap().to_owned())
                 }
@@ -1506,7 +1508,7 @@ fn namespaced_tag_names_start_html_blocks() {
     // A document's HTML block and a renderer's take the names the block parser reads.
     let document = Document::parse("<div>\n", &default.parse).unwrap();
     let mut document = document.edit(base_markdown::MarkdownOptions::default());
-    let block = document.children(document.root()).next().unwrap();
+    let block = document.children(document.root_id()).next().unwrap();
     let html = |value: &'static str| EventKind::Html {
         value: Text::Literal(value),
         block: true,
@@ -1765,10 +1767,9 @@ fn local_markdown_renders_as_commonmark() {
         let default = Document::parse(source.as_str(), &options.parse).unwrap();
         let strict = Document::parse(source.as_str(), &commonmark.parse).unwrap();
         let mut runs = Runs::default();
-        let root = |document: &Document<&str>| blocks(document, document.root());
         runs.compare(
-            (&default, root(&default)),
-            (&strict, root(&strict)),
+            (&default, blocks(default.root())),
+            (&strict, blocks(strict.root())),
             &options.compile,
         );
         if !runs.other.is_empty() {
@@ -1792,10 +1793,10 @@ fn local_markdown_renders_as_commonmark() {
 }
 
 /// The flow children of `parent`, without separators.
-fn blocks(document: &Document<&str>, parent: NodeId) -> Vec<NodeId> {
-    document
-        .children(parent)
-        .filter(|&id| !matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
+fn blocks<S: AsRef<str>>(parent: NodeRef<'_, Committed, S>) -> Vec<NodeRef<'_, Committed, S>> {
+    parent
+        .children()
+        .filter(|node| !matches!(node.kind(), EventKind::Separator { .. }))
         .collect()
 }
 
@@ -1811,13 +1812,12 @@ struct Runs {
 impl Runs {
     /// Compare the blocks of two readings, aligned on the runs of them that end at the same
     /// place in the source, recursing into a run of one container that both read the same way.
-    fn compare(
+    fn compare<'a, S: AsRef<str>>(
         &mut self,
-        (first, mut left): (&Document<&str>, Vec<NodeId>),
-        (second, mut right): (&Document<&str>, Vec<NodeId>),
+        (first, mut left): (&'a Document<S>, Vec<NodeRef<'a, Committed, S>>),
+        (second, mut right): (&'a Document<S>, Vec<NodeRef<'a, Committed, S>>),
         options: &CompileOptions,
     ) {
-        let end = |document: &Document<&str>, id: NodeId| document.node(id).unwrap().span.end;
         left.reverse();
         right.reverse();
         while !left.is_empty() || !right.is_empty() {
@@ -1826,15 +1826,15 @@ impl Runs {
             run_right.extend(right.pop());
             // Take blocks from the side that ends first until both end at the same place.
             loop {
-                let left_end = run_left.last().map_or(0, |&id| end(first, id));
-                let right_end = run_right.last().map_or(0, |&id| end(second, id));
+                let left_end = run_left.last().map_or(0, |node| node.span().end);
+                let right_end = run_right.last().map_or(0, |node| node.span().end);
                 if left_end == right_end {
                     break;
                 }
                 let taken = if left_end < right_end {
-                    left.pop().map(|id| run_left.push(id))
+                    left.pop().map(|node| run_left.push(node))
                 } else {
-                    right.pop().map(|id| run_right.push(id))
+                    right.pop().map(|node| run_right.push(node))
                 };
                 if taken.is_none() {
                     // One side has no more blocks: the run takes the rest of the other.
@@ -1847,40 +1847,48 @@ impl Runs {
         }
     }
 
-    fn run(
+    fn run<'a, S: AsRef<str>>(
         &mut self,
-        first: &Document<&str>,
-        left: &[NodeId],
-        second: &Document<&str>,
-        right: &[NodeId],
+        first: &'a Document<S>,
+        left: &[NodeRef<'a, Committed, S>],
+        second: &'a Document<S>,
+        right: &[NodeRef<'a, Committed, S>],
         options: &CompileOptions,
     ) {
-        // The HTML of `ids`, each rendered in the start and end events of its ancestors, from the
-        // document's down, as a list item renders only in its list, without whitespace.
-        let html = |document: &Document<&str>, ids: &[NodeId]| {
+        // The HTML of `nodes`, each rendered in the start and end events of its ancestors, from
+        // the document's down, as a list item renders only in its list, without whitespace.
+        let html = |document: &'a Document<S>, nodes: &[NodeRef<'a, Committed, S>]| {
             let mut html = String::new();
             let resolution = document.resolve();
-            for &id in ids {
-                let ancestors: Vec<NodeId> =
-                    core::iter::successors(document.node(id).unwrap().parent(), |&id| {
-                        document.node(id).unwrap().parent()
-                    })
-                    .collect();
-                let starts = ancestors
-                    .iter()
-                    .rev()
-                    .map(|&id| resolution.subtree_events(id).next().unwrap());
-                let ends = ancestors
-                    .iter()
-                    .map(|&id| resolution.subtree_events(id).last().unwrap());
-                let events = starts.chain(resolution.subtree_events(id)).chain(ends);
+            for &node in nodes {
+                let ancestors: Vec<_> =
+                    core::iter::successors(node.parent(), |node| node.parent()).collect();
+                let starts = ancestors.iter().rev().map(|&ancestor| {
+                    resolution
+                        .at(ancestor)
+                        .unwrap()
+                        .subtree_events()
+                        .next()
+                        .unwrap()
+                });
+                let ends = ancestors.iter().map(|&ancestor| {
+                    resolution
+                        .at(ancestor)
+                        .unwrap()
+                        .subtree_events()
+                        .last()
+                        .unwrap()
+                });
+                let events = starts
+                    .chain(resolution.at(node).unwrap().subtree_events())
+                    .chain(ends);
                 let mut one = String::new();
                 match base_markdown::render_events(document.source(), events, options, &mut one) {
                     Ok(()) => html.push_str(&one),
                     // A footnote call renders only with its definition, so a block that holds
                     // one is compared by its events, which come from the same source.
                     Err(_) => {
-                        for event in document.resolve().subtree_events(id) {
+                        for event in resolution.at(node).unwrap().subtree_events() {
                             html.push_str(&format!("{:?} ", event.unwrap().kind));
                         }
                     }
@@ -1896,33 +1904,25 @@ impl Runs {
         }
         // One container of blocks that both read the same way: compare the blocks in it.
         if let ([one], [other]) = (left, right) {
-            let (one_node, other_node) = (first.node(*one).unwrap(), second.node(*other).unwrap());
             if matches!(
-                one_node.kind,
+                one.kind(),
                 EventKind::Start(
                     Tag::List { .. }
                         | Tag::Item { .. }
                         | Tag::BlockQuote
                         | Tag::FootnoteDefinition { .. }
                 )
-            ) && format!("{:?}", one_node.kind) == format!("{:?}", other_node.kind)
-                && one_node.span == other_node.span
+            ) && format!("{:?}", one.kind()) == format!("{:?}", other.kind())
+                && one.span() == other.span()
             {
-                self.compare(
-                    (first, blocks(first, *one)),
-                    (second, blocks(second, *other)),
-                    options,
-                );
+                self.compare((first, blocks(*one)), (second, blocks(*other)), options);
                 return;
             }
         }
-        let indented_code = right.iter().any(|&id| {
-            second.descendants(id).any(|id| {
-                matches!(
-                    second.node(id).unwrap().kind,
-                    EventKind::CodeBlock { fence: None, .. }
-                )
-            })
+        let indented_code = right.iter().any(|&block| {
+            block
+                .descendants()
+                .any(|node| matches!(node.kind(), EventKind::CodeBlock { fence: None, .. }))
         });
         if indented_code {
             self.code += 1;

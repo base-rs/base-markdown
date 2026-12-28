@@ -90,10 +90,11 @@ fn whitespace_at_the_start_of_a_line() {
 fn attention_written_on_its_own_checks_its_options() {
     let document = Document::parse("*a*", &ParseOptions::default()).unwrap();
     let emphasis = document
-        .descendants(document.root())
-        .find(|&id| {
+        .root()
+        .descendants()
+        .find(|node| {
             matches!(
-                document.node(id).unwrap().kind,
+                node.kind(),
                 base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Emphasis)
             )
         })

@@ -20,7 +20,7 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
     let options = Options::default().parse;
     let document = Document::parse("x [^n] y [^m] z\n\n[^n]: n\n\n[^m]: m\n", &options).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let paragraph = editor.children(editor.root()).next().unwrap();
+    let paragraph = editor.children(editor.root_id()).next().unwrap();
     let between = editor.children(paragraph).nth(2).unwrap();
     editor.detach(between).unwrap();
     let document = support::session::normalize_and_commit(editor);
@@ -31,16 +31,11 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
     assert_eq!(names(&reparsed), ["^N", "^M"]);
     // A full reference whose label an edit made a call's.
     let document = Document::parse("[t][a]\n\n[a]: /a\n", &options).unwrap();
-    let link_in = |tree: &dyn Read| {
-        tree.descendants(tree.root())
-            .find(|&id| {
-                matches!(
-                    tree.node(id).unwrap().kind(),
-                    EventKind::Start(Tag::Link(_))
-                )
-            })
-            .unwrap()
-    };
+    fn link_in(tree: &impl Read) -> base_markdown::NodeId {
+        let mut nodes = tree.root_node().descendants();
+        let link = nodes.find(|node| matches!(node.kind(), EventKind::Start(Tag::Link(_))));
+        link.unwrap().id()
+    }
     let call = EventKind::Start(Tag::Link(Target::Reference(Box::new(
         base_markdown::stream::Reference {
             kind: base_markdown::ReferenceKind::Full,

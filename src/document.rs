@@ -6,7 +6,7 @@ use crate::stream::{Event, EventKind, Resolved, StreamError, Target, Text};
 use crate::{
     markdown::{angle_reads_back, Spacing},
     stream::{Tag, TagKind},
-    Editor, NodeSyntax, Resolution,
+    Committed, Editor, NodeRef, NodeSyntax, Resolution, Session,
 };
 use alloc::{borrow::Cow, collections::BTreeSet, string::String, vec::Vec};
 use core::{num::NonZeroUsize, ops::Range};
@@ -102,19 +102,6 @@ impl Node {
     #[inline]
     pub(crate) fn is_tombstone(&self) -> bool {
         matches!(self.kind, EventKind::End(_))
-    }
-
-    /// Parent node, if any.
-    pub fn parent(&self) -> Option<NodeId> {
-        self.parent.map(NodeId::new)
-    }
-    /// First child, if any.
-    pub fn first_child(&self) -> Option<NodeId> {
-        self.first_child.map(NodeId::new)
-    }
-    /// Next sibling, if any.
-    pub fn next_sibling(&self) -> Option<NodeId> {
-        self.next_sibling.map(NodeId::new)
     }
 }
 
@@ -450,8 +437,8 @@ impl<S: AsRef<str>> Document<S> {
     /// The options the document is valid under, which it records: every node is one that a parse
     /// with them could produce in its place. [`Document::parse`] records the options it parses
     /// with, and [`DocumentBuilder::with_options`] those it is given. Edits keep the document valid
-    /// under them, [`Resolution::parse_children`] reads with them, and
-    /// [`Editor::insert_from`](crate::Editor::insert_from) and
+    /// under them, [`ResolvedRef::parse_children`](crate::ResolvedRef::parse_children) reads with
+    /// them, and [`Editor::insert_from`](crate::Editor::insert_from) and
     /// [`Editor::replace_heading_section`](crate::Editor::replace_heading_section) check each copy
     /// against them.
     pub fn parse_options(&self) -> &crate::ParseOptions {
@@ -507,7 +494,7 @@ impl<S: AsRef<str>> Document<S> {
         &self.nodes
     }
     /// The node that `id` names, which a link or a walk of a tree led to, so is live: only debug
-    /// builds check, as a read through [`Document::node`] checks for a freed ID.
+    /// builds check.
     #[inline]
     pub(crate) fn linked(&self, id: NodeIndex) -> &Node {
         &self.nodes[id.index()]
@@ -518,16 +505,10 @@ impl<S: AsRef<str>> Document<S> {
     pub fn slots(&self) -> impl ExactSizeIterator<Item = Option<&Node>> + '_ {
         self.nodes.slots()
     }
-    /// The document root. A finished document always has exactly one root.
-    pub fn root(&self) -> NodeId {
-        NodeId::new(NodeIndex::ROOT)
-    }
-    /// The node that `id` names, or `None` for one that normalizing
-    /// ([`Editor::normalize`](crate::Editor::normalize)) or a commit
-    /// ([`Editor::commit`](crate::Editor::commit)) freed, or an ID past the arena, in constant
-    /// time.
-    pub fn node(&self, id: NodeId) -> Option<&Node> {
-        self.nodes().get(id.index())
+    /// The document's root, whose reads walk its tree ([`NodeRef`]). A finished document always
+    /// has exactly one root.
+    pub fn root(&self) -> NodeRef<'_, Committed, S> {
+        NodeRef::new(self, NodeIndex::ROOT)
     }
     /// The arena's slots, read by index, as the crate's code reads the tree.
     #[inline]
@@ -605,7 +586,7 @@ impl<S: AsRef<str>> Document<S> {
 
     /// Traverse without a heap-allocated traversal stack or cloned owned strings.
     pub fn events(&self) -> DocumentEvents<'_, S> {
-        DocumentEvents::new(self, Some(NodeIndex::ROOT), None)
+        DocumentEvents::new(self, NodeIndex::ROOT, None)
     }
 
     /// The bindings of the document's references, in each of its trees: a [`Resolution`], which
@@ -625,15 +606,6 @@ impl<S: AsRef<str>> Document<S> {
     /// ```
     pub fn resolve(&self) -> Resolution<'_, S> {
         Resolution::new(self)
-    }
-
-    // The root of the tree that holds `id`, the document's or that of its detached subtree, found
-    // by climbing its ancestors, in time linear in its depth.
-    pub(crate) fn tree_root(&self, mut id: NodeIndex) -> NodeIndex {
-        while let Some(parent) = self.nodes[id.index()].parent {
-            id = parent;
-        }
-        id
     }
 
     // What a lookup of this document reads.
@@ -836,18 +808,18 @@ fn borrow_kind<'a>(kind: &'a EventKind<'_>) -> EventKind<'a> {
 }
 
 impl<'a, S: AsRef<str>> DocumentEvents<'a, S> {
-    // The events of the subtree under `current`, if any, looking references up with `lookup`,
-    // that of the tree that holds it, or, where none is given, one of the tree under `current`,
+    // The events of the subtree under `root`, a live node, looking references up with `lookup`,
+    // that of the tree that holds it, or, where none is given, one of the tree under `root`,
     // which is a tree's root.
     fn new(
         document: &'a Document<S>,
-        current: Option<NodeIndex>,
+        root: NodeIndex,
         lookup: Option<crate::bindings::Lookup<'a>>,
     ) -> Self {
         Self {
             document,
-            current,
-            root: current.unwrap_or(NodeIndex::ROOT),
+            current: Some(root),
+            root,
             closing: false,
             names: Names {
                 lookup,
@@ -1255,28 +1227,6 @@ impl<'a, S: AsRef<str>> Iterator for DocumentEvents<'a, S> {
     }
 }
 
-/// A stack-free iterator over a node's direct children, by ID. A session's view gives its nodes'
-/// children as nodes ([`node_ref::Children`](crate::node_ref::Children)).
-#[derive(Clone)]
-pub struct Children<'a>(arena::Siblings<'a>);
-impl Iterator for Children<'_> {
-    type Item = NodeId;
-    fn next(&mut self) -> Option<NodeId> {
-        self.0.next().map(NodeId::new)
-    }
-}
-
-/// A stack-free preorder traversal, including its starting node, by ID. A session's view gives
-/// its nodes' subtrees as nodes ([`node_ref::Descendants`](crate::node_ref::Descendants)).
-#[derive(Clone)]
-pub struct Descendants<'a>(arena::Preorder<'a>);
-impl Iterator for Descendants<'_> {
-    type Item = NodeId;
-    fn next(&mut self) -> Option<NodeId> {
-        self.0.next().map(NodeId::new)
-    }
-}
-
 pub(crate) fn next_descendant(
     nodes: Nodes<'_>,
     root: NodeIndex,
@@ -1301,33 +1251,25 @@ pub(crate) fn next_descendant(
 }
 
 impl<S: AsRef<str>> Document<S> {
-    /// Direct child IDs in sibling order. Invalid IDs yield an empty iterator.
-    pub fn children(&self, id: NodeId) -> Children<'_> {
-        Children(self.nodes().children(id.index()))
-    }
-    /// Preorder node IDs in a subtree, including `id`. Invalid IDs yield an empty iterator.
-    pub fn descendants(&self, id: NodeId) -> Descendants<'_> {
-        Descendants(self.nodes().descendants(id.index()))
-    }
     // The events of the subtree under `id`, without surrounding document events unless `id` is
     // the root, looking references up with `lookup`, that of the tree that holds it
-    // (`Resolution::subtree_events`).
+    // (`ResolvedRef::subtree_events`).
     pub(crate) fn events_with<'a>(
         &'a self,
         id: NodeIndex,
         lookup: crate::bindings::Lookup<'a>,
     ) -> DocumentEvents<'a, S> {
-        DocumentEvents::new(self, self.nodes().get(id).map(|_| id), Some(lookup))
+        DocumentEvents::new(self, id, Some(lookup))
     }
     // The text of the subtree under `id`, looking references up with `lookup`, that of the tree
-    // that holds it (`Resolution::text_content`).
+    // that holds it (`ResolvedRef::text_content`).
     pub(crate) fn collect_text<'a, const HEADING: bool>(
         &'a self,
         id: NodeIndex,
         lookup: &mut Option<crate::bindings::Lookup<'a>>,
     ) -> String {
         let mut text = String::new();
-        let mut events = DocumentEvents::new(self, self.nodes().get(id).map(|_| id), lookup.take());
+        let mut events = DocumentEvents::new(self, id, lookup.take());
         for event in events.by_ref() {
             crate::headings::append_text::<HEADING>(
                 &event.expect("document traversal cannot fail").kind,
@@ -1338,13 +1280,13 @@ impl<S: AsRef<str>> Document<S> {
         *lookup = events.into_lookup();
         text
     }
-    // The headings of the attached document, whose references `lookup` looks up, each its node,
-    // level, text and anchor, which `Resolution::headings` gives as a `HeadingEntry`.
-    pub(crate) fn headings_with<'a>(
+    // The headings of the attached document, whose references `lookup` looks up, as nodes of
+    // marker `B` (`Resolution::headings`).
+    pub(crate) fn headings_with<'a, B>(
         &'a self,
         options: crate::HeadingOptions,
-        lookup: crate::bindings::Lookup<'a>,
-    ) -> Vec<(NodeIndex, u8, String, String)> {
+        lookup: crate::bindings::Lookup<'_>,
+    ) -> Vec<crate::HeadingEntry<'a, B, S>> {
         let mut anchors = crate::headings::AnchorGenerator::default();
         let mut entries = Vec::new();
         // Every heading is in the attached document, so they share its lookup.
@@ -1355,29 +1297,21 @@ impl<S: AsRef<str>> Document<S> {
                 text.truncate(crate::util::line_ending::trim_terminal_ending(&text).len());
                 let anchor = anchors.anchor_for(&text);
                 if (options.minimum_level..=options.maximum_level).contains(&level) {
-                    entries.push((id, level, text, anchor));
+                    let node = NodeRef::new(self, id);
+                    entries.push(crate::HeadingEntry {
+                        node,
+                        level,
+                        text,
+                        anchor,
+                    });
                 }
             }
         }
         entries
     }
-    /// Optional authored syntax, inferred lazily from the original source unless explicitly
-    /// overridden. Looking it up takes constant time.
-    ///
-    /// An item of an ordered list has its number, [`NodeSyntax::Item`]: the first item's is its
-    /// list's start, with the leading zeros its source writes it with where it is its list's first
-    /// item in the source and spells that number, as an edit that makes another item first, or
-    /// gives the list another start, spells it from the start; and a later item's is the one an
-    /// edit gave it, or else the one its source spells, or else its list's start. An item of a list
-    /// that is not ordered, or with no list, has none. Its spread is in its kind ([`Tag::Item`]),
-    /// which the parser records and edits leave alone, and
-    /// [`Editor::set_kind`](crate::Editor::set_kind) is the one way to change it.
-    pub fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>> {
-        self.syntax_at(id.index())
-    }
-    // The read behind `syntax`, by index, as the crate's code reads it.
+    // The read behind `NodeRef::syntax`, by index, as the crate's code reads it, of a live node.
     pub(crate) fn syntax_at(&self, id: NodeIndex) -> Option<NodeSyntax<'_>> {
-        let node = self.nodes().get(id)?;
+        let node = self.linked(id);
         if let EventKind::Start(Tag::Item { .. }) = node.kind {
             return self.item_syntax(id);
         }
@@ -1439,7 +1373,7 @@ impl<S: AsRef<str>> Document<S> {
         crate::render_events(self.source(), self.events(), options, output)
     }
     // Render the subtree under `id`, a node of the document, looking references up with
-    // `lookup`, that of the tree that holds it (`Resolution::render_node`).
+    // `lookup`, that of the tree that holds it (`ResolvedRef::render_node`).
     pub(crate) fn render_node_with<'a>(
         &'a self,
         id: NodeIndex,
@@ -1853,22 +1787,16 @@ impl<S: AsRef<str>> Document<S> {
         let Some(heading) = children.next() else {
             return Ok(false);
         };
-        let EventKind::Start(Tag::Heading(level)) = self.nodes[heading.index()].kind else {
+        let section = NodeRef::<Session, S>::new(self, heading);
+        let Some(last) = section.heading_section_last(remove_subsections) else {
             return Ok(false);
         };
+        let end = last.next_sibling().map(NodeRef::index);
         let first = if replace_heading {
             Some(heading)
         } else {
             self.nodes[heading.index()].next_sibling
         };
-        let mut end = self.nodes[heading.index()].next_sibling;
-        while let Some(id) = end {
-            if matches!(self.nodes[id.index()].kind,EventKind::Start(Tag::Heading(next)) if !remove_subsections || next<=level)
-            {
-                break;
-            }
-            end = self.nodes[id.index()].next_sibling;
-        }
         if !replace_heading {
             previous = Some(heading);
         }
@@ -1876,7 +1804,7 @@ impl<S: AsRef<str>> Document<S> {
             parent,
             (previous, end),
             replacement,
-            replacement.nodes().children(NodeIndex::ROOT),
+            replacement.nodes().children(NodeIndex::ROOT).collect(),
             &InsertOptions::default(),
         )?;
         // Each child of the section leaves, keeping its ID, as an independent detached subtree.
@@ -1892,7 +1820,7 @@ impl<S: AsRef<str>> Document<S> {
     // Read `markdown` as the children of `parent` would be read written there, by the parent's
     // kind alone, into a fragment of its own whose root holds them, binding its references and
     // footnote calls against its own definitions and those of `table`, the table of the tree that
-    // holds `parent` (`Resolution::parse_children`).
+    // holds `parent` (`ResolvedRef::parse_children`).
     pub(crate) fn parse_fragment_into(
         &self,
         parent: NodeIndex,

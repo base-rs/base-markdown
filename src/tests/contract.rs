@@ -6,13 +6,13 @@
 #[allow(unused_imports)]
 use super::{as_built, built, unsettled};
 use crate::support;
-use crate::tests::helpers::contract::{all, assert_rejected, find};
+use crate::tests::helpers::contract::assert_rejected;
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, Target},
-    to_markdown, Document, Editor, InsertOptions, NodeId, ParseOptions,
+    to_markdown, Committed, Document, Editor, InsertOptions, NodeRef, ParseOptions,
 };
 use support::round_trip::{self};
-use support::session::{commit_unchanged, edit};
+use support::session::{commit_unchanged, edit, Tree};
 
 /// A copy is checked against this document's options, which it is not converted to: a construct
 /// that they turn off is rejected, a reference bound in the source becomes a resource, which they
@@ -27,13 +27,7 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
             heading_shift: shift,
         };
         document
-            .insert_from(
-                root.id(),
-                None,
-                source,
-                source.children(source.root()),
-                &options,
-            )
+            .insert_from(root.id(), None, source.root().children(), &options)
             .map(|_| ())
     };
     let mut document = edit(Document::parse("a\n", &commonmark).unwrap());
@@ -45,16 +39,13 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
     // built without the definition, as detaching it left the source, which a session's commit
     // would normalize, making the call text.
     let source = Document::parse("a [^1]\n\n[^1]: b\n", &gfm).unwrap();
-    let definition = find(&source, |kind| {
-        matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
-    });
+    let definition =
+        source.find(|kind| matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. })));
     let source = built_without(&source, definition);
     assert!(
-        all(&source, |kind| matches!(
-            kind,
-            EventKind::FootnoteReference { .. }
-        ))
-        .len()
+        source
+            .all(|kind| matches!(kind, EventKind::FootnoteReference { .. }))
+            .len()
             == 1
     );
     assert_rejected(&mut document, StreamError::InvalidValue, |document| {
@@ -64,16 +55,12 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
     let source = Document::parse("[a]\n\n[a]: /u\n", &gfm).unwrap();
     let mut other = edit(Document::parse("a\n", &commonmark).unwrap());
     // So is one that nothing binds, which the source is built without its definition to hold.
-    let definition = find(&source, |kind| matches!(kind, EventKind::Definition { .. }));
+    let definition = source.find(|kind| matches!(kind, EventKind::Definition { .. }));
     let unbound = built_without(&source, definition);
     assert!(matches!(
         unbound
-            .node(find(&unbound, |kind| matches!(
-                kind,
-                EventKind::Start(Tag::Link(_))
-            )))
-            .unwrap()
-            .kind,
+            .find(|kind| matches!(kind, EventKind::Start(Tag::Link(_))))
+            .kind(),
         EventKind::Start(Tag::Link(Target::Reference(_)))
     ));
     insert(&mut other, &unbound, 0).unwrap();
@@ -95,14 +82,34 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
     round_trip::assert_refused_and_rendered(&commit_unchanged(same));
 }
 
-/// `document` without the subtree of `id`, as detaching it leaves the attached tree, built from
-/// the document's events under its options, so not normalized, as a session's commit would
-/// normalize it. Events carry no syntax, so the nodes have the builder's. A reference is given by
-/// its name, as the document stores it, so that one that the subtree bound is left unbound.
-fn built_without<'s>(document: &'s Document<&'s str>, id: NodeId) -> Document<&'s str> {
+/// The name that the writer's reason gives `node`, `NodeId(n)` (contract 5.3), which the node's
+/// `Debug` form holds, for a committed document's node too, which gives no ID.
+pub(crate) fn named<B, S>(node: NodeRef<'_, B, S>) -> String {
+    let debug = format!("{node:?}");
+    debug
+        .strip_prefix("NodeRef(")
+        .and_then(|name| name.strip_suffix(')'))
+        .expect("a node's `Debug` form holds its name")
+        .to_owned()
+}
+
+/// `document` without the subtree of `node`, one of its nodes, as detaching it leaves the attached
+/// tree, built from the document's events under its options, so not normalized, as a session's
+/// commit would normalize it. Events carry no syntax, so the nodes have the builder's. A reference
+/// is given by its name, as the document stores it, so that one that the subtree bound is left
+/// unbound.
+fn built_without<'s>(
+    document: &'s Document<&'s str>,
+    node: NodeRef<'_, Committed, &'s str>,
+) -> Document<&'s str> {
     let events: Vec<Event<'_>> = document.events().map(Result::unwrap).collect();
     let resolution = document.resolve();
-    let subtree: Vec<Event<'_>> = resolution.subtree_events(id).map(Result::unwrap).collect();
+    let subtree: Vec<Event<'_>> = resolution
+        .at(node)
+        .unwrap()
+        .subtree_events()
+        .map(Result::unwrap)
+        .collect();
     let at = events
         .windows(subtree.len())
         .position(|window| window == &subtree[..])

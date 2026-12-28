@@ -3,7 +3,7 @@
 
 use base_markdown::stream::Target;
 use base_markdown::stream::{EventKind, Tag, Text};
-use base_markdown::{Document, LinkForm, MarkdownOptions, NodeSyntax};
+use base_markdown::{Document, LinkForm, MarkdownOptions, NodeRef, NodeSyntax};
 use pretty_assertions::assert_eq;
 
 #[path = "helpers/markdown_serializer_literal_edits.rs"]
@@ -11,6 +11,15 @@ mod helpers;
 mod support;
 use helpers::{assert_serializes, bare, links, paragraphs, parse};
 use support::session::{commit_unchanged, Read};
+
+/// The links of a committed `document`, in document order, as `links` finds a session's.
+fn document_links(document: &Document<String>) -> Vec<NodeRef<'_>> {
+    document
+        .root()
+        .descendants()
+        .filter(|node| matches!(node.kind(), EventKind::Start(Tag::Link { .. })))
+        .collect()
+}
 
 #[test]
 fn moved_literal_autolinks_keep_their_form_but_fall_back_next_to_each_other() {
@@ -21,8 +30,8 @@ fn moved_literal_autolinks_keep_their_form_but_fall_back_next_to_each_other() {
     let second = links(&editor)[1];
     editor.attach(paragraph, second, Some(first)).unwrap();
     let document = commit_unchanged(editor);
-    for link in links(&document) {
-        assert_eq!(document.syntax(link), bare());
+    for link in document_links(&document) {
+        assert_eq!(link.syntax(), bare());
     }
     // Neither link has whitespace on both sides, so neither is written bare.
     assert_serializes(
@@ -57,10 +66,13 @@ fn literal_autolinks_moved_between_paragraphs_fall_back_next_to_text() {
         let mut editor = document.edit(MarkdownOptions::default());
         let paragraphs = paragraphs(&editor);
         let link = links(&editor)[0];
-        assert_eq!(editor.node(link).unwrap().parent(), Some(paragraphs[from]));
+        assert_eq!(
+            editor.node(link).unwrap().parent().map(NodeRef::id),
+            Some(paragraphs[from])
+        );
         editor.attach(paragraphs[to], link, None).unwrap();
         let document = commit_unchanged(editor);
-        assert_eq!(document.syntax(link), bare());
+        assert_eq!(document_links(&document)[0].syntax(), bare());
         assert_serializes(&document, expected);
     }
 }
@@ -94,14 +106,14 @@ fn copied_links_keep_their_form() {
     let replacement = parse("www.a.b <https://c.d> [e](f)\n");
     let document = parse("# x\n\ny\n");
     let mut editor = document.edit(MarkdownOptions::default());
-    let root = editor.root();
+    let root = editor.root_id();
     assert!(editor
         .replace_heading_section(root, 0, &replacement, false, false)
         .unwrap());
     let document = commit_unchanged(editor);
-    let forms: Vec<_> = links(&document)
+    let forms: Vec<_> = document_links(&document)
         .into_iter()
-        .map(|link| document.syntax(link))
+        .map(NodeRef::syntax)
         .collect();
     assert_eq!(
         forms,
@@ -212,7 +224,7 @@ fn constructed(
 ) -> Document<String> {
     let document = parse("x\n");
     let mut editor = document.edit(MarkdownOptions::default());
-    let root = editor.root();
+    let root = editor.root_id();
     // The paragraph and the separator after it are detached, as a separator that no block
     // precedes is not normalized, and the link has a syntax of its own, which no events carry,
     // so the tree is one that the commit's normalize leaves as it is.
@@ -413,7 +425,7 @@ fn bare_links_with_edited_text_fall_back() {
     let text = editor.children(link).next().unwrap();
     editor.set_text(text, "click here").unwrap();
     let document = commit_unchanged(editor);
-    assert_eq!(document.syntax(link), bare());
+    assert_eq!(document_links(&document)[0].syntax(), bare());
     assert_serializes(&document, "see [click here](https://www.a.b) now\n");
     // Text that is a literal to another destination is not written bare either.
     let mut editor = document.edit(MarkdownOptions::default());
