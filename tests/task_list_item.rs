@@ -855,14 +855,14 @@ fn task_leaf(random: &mut Random) -> EventKind<'static> {
 /// item, so that tasks are detached, moved, emptied and filled, and given blocks around them.
 fn task_edit(document: &mut base_markdown::Editor, random: &mut Random) {
     let view = document.view();
-    let ids: Vec<NodeId> = view.descendants(view.root()).collect();
+    let ids: Vec<NodeId> = view.root().descendants().map(|node| node.id()).collect();
     let in_tasks: Vec<NodeId> = ids
         .iter()
         .copied()
         .filter(|&id| {
-            core::iter::successors(Some(id), |&id| view.node(id).unwrap().parent()).any(|id| {
+            core::iter::successors(view.node(id), |node| node.parent()).any(|node| {
                 matches!(
-                    view.node(id).unwrap().kind,
+                    node.kind(),
                     EventKind::Start(Tag::Item {
                         checked: Some(_),
                         ..
@@ -891,7 +891,13 @@ fn task_edit(document: &mut base_markdown::Editor, random: &mut Random) {
         0 | 1 => document.detach(id),
         2..=4 => {
             // Move `id` under `other`, before one of its children or last.
-            let children: Vec<NodeId> = document.view().children(other).collect();
+            let children: Vec<NodeId> = document
+                .view()
+                .node(other)
+                .unwrap()
+                .children()
+                .map(|node| node.id())
+                .collect();
             let before = (!children.is_empty() && random.below(2) == 0)
                 .then(|| children[random.below(children.len())])
                 .filter(|&before| before != id);

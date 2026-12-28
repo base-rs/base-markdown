@@ -2,12 +2,10 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! Edits in Markdown's terms, made in an editing session (`design/semantic-api.md`).
-use crate::document::{
-    Children, Descendants, Document, DocumentEvents, InsertOptions, Inserted, Node, NodeId,
-    NodeIndex,
-};
+use crate::document::{Document, DocumentEvents, InsertOptions, Inserted, Node, NodeId, NodeIndex};
 use crate::markdown::Options as MarkdownOptions;
 use crate::message::Message;
+use crate::node_ref::{NodeRef, Session};
 use crate::node_syntax::NodeSyntax;
 use crate::resolution::{Bindings, Resolution};
 use crate::stream::{EventKind, StreamError, Tag};
@@ -112,7 +110,8 @@ impl<S: AsRef<str>> Document<S> {
     /// let mut editor = document.edit(MarkdownOptions::default());
     /// let paragraph = editor.append_child(root, EventKind::Start(Tag::Paragraph)).unwrap();
     /// editor.append_child(paragraph, EventKind::Text(Text::Literal("b"))).unwrap();
-    /// assert_eq!(editor.resolution().definition("a"), Some(editor.view().children(root).nth(2).unwrap()));
+    /// let definition = editor.view().root().children().nth(2).unwrap().id();
+    /// assert_eq!(editor.resolution().definition("a"), Some(definition));
     /// let document = editor.commit();
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "[a]\n\n[a]: /u\n\nb\n");
     /// ```
@@ -175,7 +174,7 @@ impl<S: AsRef<str>> Document<S> {
     ///
     /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
     /// let mut editor = document.edit(MarkdownOptions::default());
-    /// let root = editor.view().root();
+    /// let root = editor.view().root().id();
     /// let resolution = editor.resolution();
     /// base_markdown::to_markdown_node(&resolution, root, &MarkdownOptions::default()).unwrap();
     /// ```
@@ -195,10 +194,11 @@ impl<S: AsRef<str>> Document<S> {
 /// A read of the document that an [`Editor`] owns, which [`Editor::view`] lends: the tree, its
 /// spellings and source, its events and HTML. It gives no [`Document`], so the session's tree,
 /// which only its commit settles, is neither cloned out of the session nor written as Markdown,
-/// which only a settled document is (`design/spelling.md`, *Reading during a session*). Each read
-/// is the document's of the same name. Its events are the tree's, which a [`DocumentBuilder`] can
-/// build into a session of their own, as it builds any stream's ([`DocumentBuilder::finish`]),
-/// whose commit normalizes them.
+/// which only a settled document is (`design/spelling.md`, *Reading during a session*). Its tree
+/// is read through its nodes, each a [`NodeRef`], from [`View::root`] or, by ID, [`View::node`];
+/// each other read is the document's of the same name. Its events are the tree's, which a
+/// [`DocumentBuilder`] can build into a session of their own, as it builds any stream's
+/// ([`DocumentBuilder::finish`]), whose commit normalizes them.
 ///
 /// [`DocumentBuilder`]: crate::DocumentBuilder
 /// [`DocumentBuilder::finish`]: crate::DocumentBuilder::finish
@@ -221,29 +221,18 @@ impl<S> core::fmt::Debug for View<'_, S> {
 }
 
 impl<'a, S: AsRef<str>> View<'a, S> {
-    /// [`Document::root`].
-    pub fn root(&self) -> NodeId {
-        self.document.root()
+    /// The root of the session's document, whose reads walk its tree ([`NodeRef`]).
+    pub fn root(&self) -> NodeRef<'a, Session, S> {
+        NodeRef::new(self.document, NodeIndex::ROOT)
     }
 
-    /// [`Document::node`].
-    pub fn node(&self, id: NodeId) -> Option<&'a Node> {
-        self.document.node(id)
-    }
-
-    /// [`Document::children`].
-    pub fn children(&self, id: NodeId) -> Children<'a> {
-        self.document.children(id)
-    }
-
-    /// [`Document::descendants`].
-    pub fn descendants(&self, id: NodeId) -> Descendants<'a> {
-        self.document.descendants(id)
-    }
-
-    /// [`Document::syntax`].
-    pub fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'a>> {
-        self.document.syntax(id)
+    /// The node that `id` names, or `None` for one that an edit of the session freed, such as
+    /// one [`Editor::normalize`] merged, or an ID past the arena, in constant time. A node that
+    /// the session detached stays readable, the root of a tree of its own, until the commit.
+    pub fn node(&self, id: NodeId) -> Option<NodeRef<'a, Session, S>> {
+        let index = id.index();
+        self.document.nodes().get(index)?;
+        Some(NodeRef::new(self.document, index))
     }
 
     /// [`Document::source`].
@@ -277,11 +266,6 @@ impl<'a, S: AsRef<str>> View<'a, S> {
         output: &mut impl core::fmt::Write,
     ) -> Result<(), StreamError> {
         self.document.render_html(options, output)
-    }
-
-    /// [`Document::heading_section_last`].
-    pub fn heading_section_last(&self, heading: NodeId, subsections: bool) -> Option<NodeId> {
-        self.document.heading_section_last(heading, subsections)
     }
 
     /// A resolution of the document as it is, which builds its own bindings, in one walk of the
@@ -1193,7 +1177,7 @@ mod tests {
         editor.detach(id).unwrap();
         assert!(!editor.normalized);
         editor.normalize();
-        let kind = editor.view().node(root).unwrap().kind.clone();
+        let kind = editor.view().node(root).unwrap().kind().clone();
         editor.set_kind(root, kind).unwrap();
         assert!(!editor.normalized);
         // The commit right after a normalize frees what the session left detached, and does not

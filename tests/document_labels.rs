@@ -46,8 +46,10 @@ fn labelled(document: &Document<String>) -> Vec<NodeId> {
 
 /// The nodes with a label of the document that `view` reads, in document order.
 fn labelled_in(view: View<'_, String>) -> Vec<NodeId> {
-    view.descendants(view.root())
-        .filter(|&id| label_in(view.source(), &view.node(id).unwrap().kind).is_some())
+    view.root()
+        .descendants()
+        .filter(|node| label_in(view.source(), node.kind()).is_some())
+        .map(|node| node.id())
         .collect()
 }
 
@@ -155,7 +157,7 @@ fn sources(count: usize, seed: u64) -> Vec<String> {
 fn reassign(editor: &mut Editor<String>, source: &str) -> usize {
     let ids = labelled_in(editor.view());
     for &id in &ids {
-        let kind = editor.view().node(id).unwrap().kind.clone();
+        let kind = editor.view().node(id).unwrap().kind().clone();
         editor
             .set_kind(id, kind.clone())
             .unwrap_or_else(|error| panic!("{:?}: {:?}: {:?}", source, kind, error));

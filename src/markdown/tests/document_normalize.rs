@@ -193,7 +193,7 @@ fn asking_whether_shortcuts_read_as_checkboxes_is_linear() {
             .collect();
         let mut editor = edit(document);
         for id in ids {
-            let kind = match editor.view().node(id).unwrap().kind {
+            let kind = match *editor.view().node(id).unwrap().kind() {
                 EventKind::Html { block, .. } => EventKind::Html {
                     value: Text::Literal(""),
                     block,
@@ -467,7 +467,7 @@ fn writing_attention_that_is_not_normalized_does_not_panic() {
     // The tree is built in a session; it is written as `as_built` rebuilds it, as the commit
     // would normalize it, and normalized in the session.
     let mut editor = new_session();
-    let root = editor.view().root();
+    let root = editor.view().root().id();
     append_unnormalized_attention(&mut editor, root);
     let document = as_built(editor.view());
     let options = base_markdown::MarkdownOptions::default();
@@ -489,7 +489,7 @@ fn empty_attention_at_an_edge_is_in_no_run() {
     for empty_first in [false, true] {
         // Built by edits in a session, and rebuilt by `as_built`, as the commit would normalize it.
         let mut editor = new_session();
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -537,7 +537,7 @@ fn inline_html_that_writes_nothing_is_in_no_run() {
     for (case, expected) in [(0, ""), (1, "x  y\n"), (2, "*a*\n")] {
         // Built by edits in a session, and rebuilt by `as_built`, as the commit would normalize it.
         let mut editor = new_session();
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -588,7 +588,7 @@ fn empty_attention_leaves_nothing_before_what_follows() {
     let write = |empty: Option<Tag<'static>>| {
         // Built by edits in a session, and rebuilt by `as_built`, as the commit would normalize it.
         let mut editor = new_session();
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -695,7 +695,7 @@ fn what_writes_nothing_changes_nothing_written_around_it() {
                  after: &[(EventKind<'static>, Option<&'static str>)]| {
         // Built by edits in a session, and rebuilt by `as_built`, as the commit would normalize it.
         let mut editor = new_session();
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -745,7 +745,7 @@ fn an_inline_document_ends_with_what_it_writes() {
     for after in empty {
         // Built by edits in a session, and rebuilt by `as_built`, as the commit would normalize it.
         let mut editor = new_session();
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         editor
             .append_child(root, EventKind::Text(Text::Literal("a")))
             .unwrap();
@@ -800,18 +800,33 @@ fn runs_are_checked_after_random_moves_and_appends() {
             if let Ok(emphasis) = editor.append_child(paragraph, EventKind::Start(Tag::Emphasis)) {
                 let _ = editor.append_child(emphasis, EventKind::Text(Text::Literal("b")));
             }
-            let first = editor.view().descendants(root).find(|&id| {
-                matches!(
-                    editor.view().node(id).unwrap().kind,
-                    EventKind::Start(Tag::Paragraph)
-                )
-            });
-            if let Some(last) = first.and_then(|first| editor.view().children(first).last()) {
+            let first = editor
+                .view()
+                .node(root)
+                .unwrap()
+                .descendants()
+                .find(|node| matches!(node.kind(), EventKind::Start(Tag::Paragraph)))
+                .map(|node| node.id());
+            if let Some(last) = first.and_then(|first| {
+                editor
+                    .view()
+                    .node(first)
+                    .unwrap()
+                    .children()
+                    .map(|node| node.id())
+                    .last()
+            }) {
                 let _ = editor.attach(paragraph, last, None);
             }
         }
         for _ in 0..24 {
-            let ids: Vec<_> = editor.view().descendants(root).collect();
+            let ids: Vec<_> = editor
+                .view()
+                .node(root)
+                .unwrap()
+                .descendants()
+                .map(|node| node.id())
+                .collect();
             let from = ids[random.below(ids.len())];
             let to = ids[random.below(ids.len())];
             match random.below(7) {
@@ -837,7 +852,13 @@ fn runs_are_checked_after_random_moves_and_appends() {
                     }
                 }
                 _ => {
-                    let before = editor.view().children(to).nth(random.below(3));
+                    let before = editor
+                        .view()
+                        .node(to)
+                        .unwrap()
+                        .children()
+                        .map(|node| node.id())
+                        .nth(random.below(3));
                     let _ = editor.attach(to, from, before);
                 }
             }
@@ -1035,7 +1056,7 @@ fn blocks_that_write_nothing_leave_an_empty_line() {
             // Built by edits in a session; written as `as_built` rebuilds it, as the commit
             // would normalize it, and normalized in the session.
             let mut editor = new_session();
-            let mut parents = vec![editor.view().root()];
+            let mut parents = vec![editor.view().root().id()];
             for (depth, kind) in &tree {
                 let nodes = match kind {
                     Some(kind) => vec![(0, Some(kind.clone()))],
@@ -1084,7 +1105,7 @@ fn an_item_starts_empty_before_html_that_the_empty_items_in_it_would_take() {
             }
             last
         };
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         let outer = list(&mut editor, root, spread, 1);
         if definition {
             let definition = EventKind::Definition {
@@ -1313,7 +1334,7 @@ fn writing_runs_of_what_writes_nothing_is_linear() {
         // Built by edits in a session outside the timed part, and written as `as_built`
         // rebuilds it, as the commit would normalize it.
         let mut editor = new_session();
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -1367,7 +1388,7 @@ fn writing_each_node_of_unnormalized_attention_is_linear() {
     assert_linear("to_markdown_node on each node", 64, |count| {
         // Built in a session outside the timed part, and written as `as_built` rebuilds it.
         let mut editor = new_session();
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         for _ in 0..count {
             append_unnormalized_attention(&mut editor, root);
         }

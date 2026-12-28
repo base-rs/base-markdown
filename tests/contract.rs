@@ -124,8 +124,9 @@ fn unchanged_by_normalize_in<S: AsRef<str>>(view: View<'_, S>, mut replay: Edito
                 (after, before) => after.is_none() && before.is_none(),
             })
         && view
-            .descendants(view.root())
-            .all(|id| normalized.syntax(id) == view.syntax(id))
+            .root()
+            .descendants()
+            .all(|node| normalized.syntax(node.id()) == node.syntax())
 }
 
 /// Everything about a document, its IDs and values, for comparing before and after.
@@ -173,7 +174,7 @@ fn clause_1_1_detached_trees_render_write_and_attach_again() {
     assert_eq!(fragment, "<p><em>b</em></p>");
     let third = all(&editor.view(), is_paragraph)[1];
     let root = editor.view().root();
-    editor.attach(root, second, Some(third)).unwrap();
+    editor.attach(root.id(), second, Some(third)).unwrap();
     assert_eq!(all(&editor.view(), is_paragraph)[1], second, "the ID stays");
     let document = editor.commit();
     assert_eq!(to_markdown(&document).unwrap(), before);
@@ -1162,7 +1163,7 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         });
         assert_eq!(document.view().parse_options(), options);
         // Detached nodes are valid under the options too.
-        let first = first(&document.view(), document.view().root());
+        let first = first(&document.view(), document.view().root().id());
         document.detach(first).unwrap();
         assert_rejected(&mut document, StreamError::InvalidValue, |document| {
             document.set_parse_options(other.clone())
@@ -1213,7 +1214,7 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
         document.set_parse_options(other.clone())
     });
     let paragraph = document.view().node(call).unwrap().parent().unwrap();
-    document.detach(paragraph).unwrap();
+    document.detach(paragraph.id()).unwrap();
     assert_rejected(&mut document, StreamError::InvalidValue, |document| {
         document.set_parse_options(other.clone())
     });
@@ -1432,9 +1433,12 @@ fn copies<S: AsRef<str>>(view: View<'_, S>, mut replay: Editor<S>) -> usize {
 // The destination that the first link of the session's tree under `root` leads to.
 fn first_link_destination(editor: &mut Editor<&str>, root: NodeId) -> Option<String> {
     let view = editor.view();
-    let link = view
-        .descendants(root)
-        .find(|&id| matches!(view.node(id).unwrap().kind, EventKind::Start(Tag::Link(_))))?;
+    let link = view.descendants(root).find(|&id| {
+        matches!(
+            view.node(id).unwrap().kind(),
+            EventKind::Start(Tag::Link(_))
+        )
+    })?;
     let resolution = editor.resolution();
     resolution
         .destination(link)
@@ -1458,7 +1462,7 @@ fn clause_2_4_edits_add_definitions_freely() {
                 .skip(1)
                 .find(|&id| {
                     matches!(
-                        view.node(id).unwrap().kind,
+                        view.node(id).unwrap().kind(),
                         EventKind::Start(Tag::BlockQuote)
                     )
                 })
@@ -1605,7 +1609,7 @@ fn clause_3_1_normalize_leaves_detached_trees_as_they_are() {
     assert_eq!(document.view().children(second).count(), 3);
     // Attached, the paragraph is normalized, and written.
     let root = document.view().root();
-    document.attach(root, second, None).unwrap();
+    document.attach(root.id(), second, None).unwrap();
     let document = document.commit();
     assert!(unchanged_by_normalize(&document));
     assert_eq!(document.children(second).count(), 1);
@@ -1653,7 +1657,7 @@ fn clause_3_2_normalize_is_idempotent() {
 /// Make one edit of a random kind at random nodes, which may fail.
 fn random_edit(document: &mut Editor<&str>, random: &mut Random) {
     let view = document.view();
-    let ids: Vec<NodeId> = view.descendants(view.root()).collect();
+    let ids: Vec<NodeId> = view.root().descendants().map(|node| node.id()).collect();
     let pick = |random: &mut Random| ids[random.below(ids.len())];
     let (id, other) = (pick(random), pick(random));
     let leaves = [
@@ -2643,7 +2647,12 @@ fn clause_3_4_edited_trees_keep_paragraphs_in_tight_items() {
 fn blocks_of(document: &impl Read, id: NodeId) -> Vec<NodeId> {
     document
         .children(id)
-        .filter(|&id| !matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
+        .filter(|&id| {
+            !matches!(
+                document.node(id).unwrap().kind(),
+                EventKind::Separator { .. }
+            )
+        })
         .collect()
 }
 
@@ -2691,12 +2700,15 @@ fn tight_item(
         let (mut document, item) = parsed_into(context, &fragment);
         let separator = |document: View<'_, &str>, id: Option<&NodeId>| {
             id.is_some_and(|&id| {
-                matches!(document.node(id).unwrap().kind, EventKind::Separator { .. })
+                matches!(
+                    document.node(id).unwrap().kind(),
+                    EventKind::Separator { .. }
+                )
             })
         };
         for spacer in blocks_of(&document.view(), item) {
             let view = document.view();
-            let comment = match &view.node(spacer).unwrap().kind {
+            let comment = match view.node(spacer).unwrap().kind() {
                 EventKind::Html { value, .. } => value.resolve(view.source()).unwrap() == "<!---->",
                 _ => false,
             };
@@ -2726,9 +2738,9 @@ fn tight_item(
 /// document does.
 fn with_lists_of(mut document: Editor<&str>, normalized: &impl Read) -> String {
     for id in all(&document.view(), is_list) {
-        let kind = &normalized.node(id).unwrap().kind;
+        let kind = normalized.node(id).unwrap().kind();
         if let EventKind::Start(Tag::List { start, tight }) = *kind {
-            if kind != &document.view().node(id).unwrap().kind {
+            if kind != document.view().node(id).unwrap().kind() {
                 document
                     .set_kind(id, EventKind::Start(Tag::List { start, tight }))
                     .unwrap();
@@ -2787,7 +2799,7 @@ fn assert_tight_item_settles(context: &'static str, blocks: &[&str], options: &M
 fn adjacent_html_blocks(document: View<'_, &str>, parent: NodeId) -> bool {
     let html: Vec<Option<&str>> = blocks_of(&document, parent)
         .into_iter()
-        .map(|id| match &document.node(id).unwrap().kind {
+        .map(|id| match document.node(id).unwrap().kind() {
             EventKind::Html { value, block: true } => {
                 Some(value.resolve(document.source()).unwrap())
             }
@@ -3345,10 +3357,10 @@ fn clause_6_2_error_kinds() {
         |document, id, _| document.detach(id),
         |document, id, _| {
             let root = document.view().root();
-            document.attach(root, id, None)
+            document.attach(root.id(), id, None)
         },
         |document, id, _| {
-            let paragraph_id = first(&document.view(), document.view().root());
+            let paragraph_id = first(&document.view(), document.view().root().id());
             document.attach(id, paragraph_id, None)
         },
         |document, id, _| document.extract_children(id).map(|_| ()),
@@ -3517,7 +3529,7 @@ fn clause_6_3_same_document_moves_keep_names() {
         matches!(kind, EventKind::Start(Tag::Link(_)))
     });
     assert!(matches!(
-        document.view().node(link).unwrap().kind,
+        document.view().node(link).unwrap().kind(),
         EventKind::Start(Tag::Link(Target::Reference(_)))
     ));
     assert_eq!(document.resolution().destination(link).unwrap().0, "/1");
@@ -3673,7 +3685,7 @@ fn clause_3_1_lists_record_the_spacing_they_read_back_with() {
         let spacing = spacing(&document);
         let mut document = edit(document);
         for (id, _) in spacing {
-            let kind = match document.view().node(id).unwrap().kind {
+            let kind = match *document.view().node(id).unwrap().kind() {
                 EventKind::Start(Tag::List { start, .. }) => Tag::List {
                     start,
                     tight: random.below(2) == 0,
@@ -4002,7 +4014,8 @@ fn clause_3_3_an_html_block_keeps_its_container_after_an_edit() {
             matches!(kind, EventKind::Separator { .. })
         });
         for pair in separators.windows(2) {
-            if document.view().node(pair[0]).unwrap().next_sibling() == Some(pair[1]) {
+            let next = document.view().node(pair[0]).unwrap().next_sibling();
+            if next.map(|node| node.id()) == Some(pair[1]) {
                 document.detach(pair[1]).unwrap();
             }
         }
@@ -4154,7 +4167,7 @@ fn gap_issue_231() {
             .view()
             .node(first(&document.view(), root))
             .unwrap()
-            .kind,
+            .kind(),
         EventKind::Separator { .. }
     ));
     assert!(document.view().html().starts_with('\n'));

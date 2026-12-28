@@ -11,7 +11,7 @@ use crate::{
 use alloc::{borrow::Cow, collections::BTreeSet, string::String, vec::Vec};
 use core::{num::NonZeroUsize, ops::Range};
 
-pub(crate) use arena::{Arena, Nodes};
+pub(crate) use arena::{Arena, Nodes, Preorder, Siblings};
 pub(crate) use node_table::NodeTable;
 
 mod arena;
@@ -47,7 +47,7 @@ impl core::fmt::Debug for NodeId {
 // Only the public API gives and takes a `NodeId`, which wraps it. Both format as `NodeId(n)`,
 // where `n` counts from 1: a writing error names its node so (contract 5.3), and the `Debug` of a
 // `Node` or a `Document` shows its links so.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub(crate) struct NodeIndex(NonZeroUsize);
 
 impl NodeIndex {
@@ -1255,7 +1255,8 @@ impl<'a, S: AsRef<str>> Iterator for DocumentEvents<'a, S> {
     }
 }
 
-/// A stack-free iterator over a node's direct children.
+/// A stack-free iterator over a node's direct children, by ID. A session's view gives its nodes'
+/// children as nodes ([`node_ref::Children`](crate::node_ref::Children)).
 #[derive(Clone)]
 pub struct Children<'a>(arena::Siblings<'a>);
 impl Iterator for Children<'_> {
@@ -1265,7 +1266,8 @@ impl Iterator for Children<'_> {
     }
 }
 
-/// A stack-free preorder traversal, including its starting node.
+/// A stack-free preorder traversal, including its starting node, by ID. A session's view gives
+/// its nodes' subtrees as nodes ([`node_ref::Descendants`](crate::node_ref::Descendants)).
 #[derive(Clone)]
 pub struct Descendants<'a>(arena::Preorder<'a>);
 impl Iterator for Descendants<'_> {

@@ -37,7 +37,7 @@ fn described_normalized(document: impl IntoSession<String>) -> String {
     let mut editor = document.session();
     editor.normalize();
     let view = editor.view();
-    let described = describe(&view, view.root());
+    let described = describe(&view, view.root().id());
     let document = commit_unchanged(editor);
     assert!(unchanged_by_normalize(&document));
     described
@@ -1151,13 +1151,13 @@ fn normalizes_to(document: impl IntoSession<String> + Normalizes) -> String {
     let mut editor = document.session();
     editor.normalize();
     let view = editor.view();
-    let once = describe(&view, view.root());
+    let once = describe(&view, view.root().id());
     let document = commit_unchanged(editor);
     assert!(unchanged_by_normalize(&document));
     let mut editor = edit(document);
     editor.normalize();
     let view = editor.view();
-    assert_eq!(describe(&view, view.root()), once);
+    assert_eq!(describe(&view, view.root().id()), once);
     once
 }
 
@@ -1655,7 +1655,7 @@ fn splitting_text_keeps_the_node_and_its_span() {
         );
         // The text keeps its ID and span, and the whitespace split off joined the text beside it.
         assert_eq!(view.children(attention).next(), Some(inner));
-        assert_eq!(view.node(inner).unwrap().span, 0..3);
+        assert_eq!(view.node(inner).unwrap().span(), 0..3);
         let document = commit_unchanged(editor);
         assert!(unchanged_by_normalize(&document));
     }
@@ -2017,7 +2017,7 @@ fn reads_back<S: AsRef<str> + Clone>(document: impl IntoSession<S>) -> String {
 
 fn tight_of_first_list<T: Read + ?Sized>(document: &T) -> bool {
     let list = document.children(document.root()).next().unwrap();
-    match document.node(list).unwrap().kind {
+    match *document.node(list).unwrap().kind() {
         EventKind::Start(Tag::List { tight, .. }) => tight,
         _ => unreachable!("the first block is a list"),
     }
@@ -2443,7 +2443,7 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
         assert_eq!(reads_back(build_list(&block)), expected);
     }
     let mut editor = new_session();
-    let root = editor.view().root();
+    let root = editor.view().root().id();
     append_block(&mut editor, root, &p("p"));
     append_block(&mut editor, root, &tight(vec![vec![]]));
     let document = as_built(editor.view());
@@ -2621,7 +2621,7 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
     }
     // Outside a list, a blank line is written between a paragraph and an ordered list.
     let mut editor = new_session();
-    let root = editor.view().root();
+    let root = editor.view().root().id();
     append_block(&mut editor, root, &p("p"));
     append_block(&mut editor, root, &ordered(3, vec![vec![p("a")]]));
     let document = as_built(editor.view());
@@ -2839,7 +2839,8 @@ fn unset_spread(mut editor: Editor<String>) -> Editor<String> {
     let list = editor.children(editor.root()).next().unwrap();
     let items: Vec<NodeId> = editor.children(list).collect();
     for item in items {
-        if let EventKind::Start(Tag::Item { checked, .. }) = editor.view().node(item).unwrap().kind
+        if let EventKind::Start(Tag::Item { checked, .. }) =
+            *editor.view().node(item).unwrap().kind()
         {
             editor
                 .set_kind(
@@ -3448,11 +3449,11 @@ fn paragraphs_in_a_row_in_a_tight_item_make_the_list_loose() {
             .descendants(document.root())
             .filter(|&id| {
                 matches!(
-                    document.node(id).unwrap().kind,
+                    document.node(id).unwrap().kind(),
                     EventKind::Start(Tag::Paragraph)
                 ) && document
                     .children(id)
-                    .any(|id| !matches!(document.node(id).unwrap().kind, EventKind::SoftBreak(_)))
+                    .any(|id| !matches!(document.node(id).unwrap().kind(), EventKind::SoftBreak(_)))
             })
             .map(|id| (id, document.children(id).collect::<Vec<_>>()))
             .collect();
@@ -3493,7 +3494,7 @@ fn paragraphs_in_a_row_in_a_tight_item_make_the_list_loose() {
         assert_eq!(reads_back(document), expected);
     }
     let mut editor = new_session();
-    let root = editor.view().root();
+    let root = editor.view().root().id();
     append_block(&mut editor, root, &p("a"));
     append_block(&mut editor, root, &p("b"));
     let document = as_built(editor.view());
@@ -3543,7 +3544,8 @@ fn an_ordered_list_keeps_its_number_where_the_list_around_it_ends_loose() {
         let ids = document.descendants(document.root()).collect::<Vec<_>>();
         let mut editor = edit(document);
         for id in ids {
-            if let EventKind::Start(Tag::List { start, .. }) = editor.view().node(id).unwrap().kind
+            if let EventKind::Start(Tag::List { start, .. }) =
+                *editor.view().node(id).unwrap().kind()
             {
                 let list = Tag::List { start, tight: true };
                 editor.set_kind(id, EventKind::Start(list)).unwrap();
@@ -4335,7 +4337,7 @@ fn canonical_ignores_a_missing_final_line_ending_only_on_the_last_node() {
         let mut editor = Document::parse(String::new(), &parse)
             .unwrap()
             .edit(MarkdownOptions::default());
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         editor.append_child(root, code_block(value)).unwrap();
         if after {
             let paragraph = editor
@@ -4375,7 +4377,7 @@ fn code_block_values_get_the_line_endings_the_parser_stores() {
             let mut editor = Document::parse(String::new(), &parse)
                 .unwrap()
                 .edit(MarkdownOptions::default());
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             let code = editor.append_child(root, code_block(value)).unwrap();
             editor
                 .append_child(root, EventKind::Start(Tag::Paragraph))
@@ -4406,7 +4408,7 @@ fn code_block_values_get_the_line_endings_the_parser_stores() {
         let mut editor = Document::parse(String::new(), &parse)
             .unwrap()
             .edit(MarkdownOptions::default());
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         assert!(
             matches!(
                 editor.append_child(root, code_block(value)),
@@ -4463,7 +4465,7 @@ fn code_blocks_that_end_a_parsed_document_keep_their_values() {
 
 fn unclosed<T: Read + ?Sized>(document: &T, id: NodeId) -> bool {
     matches!(
-        document.node(id).unwrap().kind,
+        document.node(id).unwrap().kind(),
         EventKind::CodeBlock { unclosed: true, .. }
     )
 }
@@ -4955,7 +4957,7 @@ fn child_names<T: Read + ?Sized>(document: &T, parent: NodeId) -> Vec<String> {
     document
         .children(parent)
         .map(|id| {
-            let kind = format!("{:?}", document.node(id).unwrap().kind);
+            let kind = format!("{:?}", document.node(id).unwrap().kind());
             if kind.starts_with("Separator") {
                 return "Sep".to_owned();
             }
@@ -5137,7 +5139,7 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
     }
     let last = editor.view().children(root).last().unwrap();
     if matches!(
-        editor.view().node(last).unwrap().kind,
+        editor.view().node(last).unwrap().kind(),
         EventKind::Separator { .. }
     ) {
         editor.detach(last).unwrap();
@@ -5215,7 +5217,7 @@ fn an_inline_document_is_normalized_as_a_paragraph_is() {
     ] {
         // The phrasing is appended in a session, in which normalizing meets it.
         let mut editor = new_session();
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         for kind in &children {
             editor.append_child(root, kind.clone()).unwrap();
         }
@@ -5263,7 +5265,12 @@ fn normalizes_once<S: AsRef<str> + Clone>(document: impl IntoSession<S>) -> Stri
 fn flow_of<T: Read + ?Sized>(document: &T, id: NodeId) -> Vec<NodeId> {
     document
         .children(id)
-        .filter(|&id| !matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }))
+        .filter(|&id| {
+            !matches!(
+                document.node(id).unwrap().kind(),
+                EventKind::Separator { .. }
+            )
+        })
         .collect()
 }
 
@@ -5420,7 +5427,7 @@ fn with_spacing(source: &str, tight: bool, spread: bool) -> Editor<String> {
     let ids = document.descendants(document.root()).collect::<Vec<_>>();
     let mut editor = edit(document);
     for id in ids {
-        let kind = match editor.view().node(id).unwrap().kind {
+        let kind = match *editor.view().node(id).unwrap().kind() {
             EventKind::Start(Tag::List { start, .. }) => Tag::List { start, tight },
             EventKind::Start(Tag::Item { checked, .. }) => Tag::Item { checked, spread },
             _ => continue,
@@ -5602,7 +5609,7 @@ fn an_empty_task_after_a_removed_list_is_normalized() {
         value: Text::Literal("\n"),
         conditional: false,
     };
-    let root = editor.view().root();
+    let root = editor.view().root().id();
     let tasks = editor.append_child(root, list(false)).unwrap();
     let item = EventKind::Start(Tag::Item {
         checked: Some(false),
@@ -5714,7 +5721,7 @@ fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
     let spreads = |document: &dyn Read| -> Vec<bool> {
         document
             .descendants(document.root())
-            .filter_map(|id| match document.node(id).unwrap().kind {
+            .filter_map(|id| match *document.node(id).unwrap().kind() {
                 EventKind::Start(Tag::Item { spread, .. }) => Some(spread),
                 _ => None,
             })

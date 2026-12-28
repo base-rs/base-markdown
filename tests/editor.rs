@@ -41,7 +41,7 @@ fn assert_bindings(
 }
 
 fn kind_of(editor: &Editor<String>, id: NodeId) -> &EventKind<'static> {
-    &editor.view().node(id).unwrap().kind
+    editor.view().node(id).unwrap().kind()
 }
 
 // Note in `ids` every node of each tree that holds one of them, the attached document's and each
@@ -52,11 +52,17 @@ fn note(editor: &Editor<String>, ids: &mut BTreeSet<NodeId>, added: &[NodeId]) {
         .iter()
         .copied()
         .filter(|&id| document.node(id).unwrap().parent().is_none())
-        .chain([document.root()])
+        .chain([document.root().id()])
         .chain(added.iter().copied())
         .collect();
     for root in roots {
-        ids.extend(document.descendants(root));
+        ids.extend(
+            document
+                .node(root)
+                .unwrap()
+                .descendants()
+                .map(|node| node.id()),
+        );
     }
 }
 
@@ -256,7 +262,7 @@ fn a_commit_frees_what_its_session_left_detached() {
     let mut editor = document.edit(MarkdownOptions::default());
     let root = editor.view().root();
     let built = editor
-        .append_child(root, EventKind::Start(Tag::Paragraph))
+        .append_child(root.id(), EventKind::Start(Tag::Paragraph))
         .unwrap();
     let text = editor
         .append_child(built, EventKind::Text(Text::Literal("d")))
@@ -301,15 +307,18 @@ fn the_view_and_its_resolution_read_what_the_document_reads() {
     let same = cloned(&view);
     assert_eq!(format!("{:?}", same), "View { .. }");
     assert_eq!(same.root(), view.root());
-    assert_eq!(view.root(), root);
+    assert_eq!(view.root().id(), root);
     assert_eq!(view.source(), copy.source());
     assert_eq!(view.parse_options(), copy.parse_options());
     assert_eq!(view.frontmatter(), copy.frontmatter());
-    assert_eq!(view.syntax(heading), copy.syntax(heading));
+    assert_eq!(view.node(heading).unwrap().syntax(), copy.syntax(heading));
     assert_eq!(view.slots().len(), copy.slots().len());
     assert_eq!(events(view.events()), events(copy.events()));
     assert_eq!(
-        view.heading_section_last(heading, true),
+        view.node(heading)
+            .unwrap()
+            .heading_section_last(true)
+            .map(|node| node.id()),
         copy.heading_section_last(heading, true)
     );
     let compile = CompileOptions::default();
@@ -323,6 +332,51 @@ fn the_view_and_its_resolution_read_what_the_document_reads() {
     reads_as(&editor.resolution(), &fresh, &expected);
 }
 
+/// A view's nodes are `Copy`; two are equal, and hash alike, where they name the same node of the
+/// same document, so the same ID in another session's document names another node; each formats
+/// as its node's ID. Their children and subtrees clone. A node that is not a heading has no
+/// section, and a heading with no heading after it has its following siblings.
+#[test]
+fn a_views_nodes_are_equal_where_they_name_one_node_of_one_document() {
+    let document = Document::parse(String::from("# h\n\nb\n"), &ParseOptions::default()).unwrap();
+    let editor = document.clone().edit(MarkdownOptions::default());
+    let other = document.edit(MarkdownOptions::default());
+    let view = editor.view();
+    let root = view.root();
+    let heading = root.first_child().unwrap();
+    fn cloned<T: Clone>(value: &T) -> T {
+        value.clone()
+    }
+    assert_eq!(cloned(&heading), heading);
+    assert_eq!(editor.view().root(), root);
+    assert_ne!(heading, root);
+    assert_eq!(other.view().root().id(), root.id());
+    assert_ne!(other.view().root(), root);
+    let nodes: std::collections::HashSet<_> =
+        vec![root, heading, editor.view().root(), other.view().root()]
+            .into_iter()
+            .collect();
+    assert_eq!(nodes.len(), 3);
+    assert_eq!(
+        format!("{:?}", heading),
+        format!("NodeRef({:?})", heading.id())
+    );
+    let children = root.children();
+    assert_eq!(format!("{:?}", children), "Children { .. }");
+    assert_eq!(
+        cloned(&children).collect::<Vec<_>>(),
+        children.collect::<Vec<_>>()
+    );
+    let descendants = root.descendants();
+    assert_eq!(format!("{:?}", descendants), "Descendants { .. }");
+    assert_eq!(
+        cloned(&descendants).collect::<Vec<_>>(),
+        descendants.collect::<Vec<_>>()
+    );
+    assert_eq!(root.heading_section_last(true), None);
+    assert_eq!(heading.heading_section_last(false), root.children().last());
+}
+
 fn events(events: base_markdown::DocumentEvents<'_, String>) -> String {
     format!("{:?}", events.collect::<Vec<_>>())
 }
@@ -332,7 +386,7 @@ fn events(events: base_markdown::DocumentEvents<'_, String>) -> String {
 fn reads_as(resolution: &ViewResolution<'_>, fresh: &Resolution<'_>, expected: &str) {
     let document = fresh.document();
     let root = document.root();
-    assert_eq!(resolution.view().root(), root);
+    assert_eq!(resolution.view().root().id(), root);
     assert_eq!(resolution.definition("a"), fresh.definition("a"));
     assert!(resolution.definition("a").is_some());
     assert_eq!(

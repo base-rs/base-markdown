@@ -350,9 +350,9 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     ///
     /// // The literal autolink is parsed into a link.
     /// let view = editor.view();
-    /// let link = view.children(paragraph).nth(1).unwrap();
+    /// let link = view.node(paragraph).unwrap().children().nth(1).unwrap();
     /// assert!(matches!(
-    ///     &view.node(link).unwrap().kind,
+    ///     link.kind(),
     ///     EventKind::Start(Tag::Link(Target::Resource { destination, .. }))
     ///         if destination.resolve(view.source()).ok() == Some("https://www.google.com")
     /// ));

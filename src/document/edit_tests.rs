@@ -557,12 +557,12 @@ fn random_edits(seeds: usize, inside: bool) {
                                 let which = random.below(6);
                                 let view = editor.view();
                                 let block = core::iter::successors(Some(id), |&id| {
-                                    view.node(id).and_then(super::Node::parent)
+                                    Some(view.node(id)?.parent()?.id())
                                 })
                                 .find(|&id| {
                                     view.node(id).is_some_and(|node| {
                                         matches!(
-                                            node.kind,
+                                            node.kind(),
                                             EventKind::Start(Tag::Paragraph | Tag::Heading(_))
                                         )
                                     })

@@ -692,7 +692,10 @@ fn text(value: &str) -> Text<'static> {
 fn place(document: &mut Editor<String>, random: &mut Random, parent: NodeId, id: NodeId) {
     let children: Vec<NodeId> = document
         .view()
-        .children(parent)
+        .node(parent)
+        .unwrap()
+        .children()
+        .map(|node| node.id())
         .filter(|&child| child != id)
         .collect();
     if let Some(before) = random.pick(&children) {
@@ -710,13 +713,13 @@ fn edit(
     built: &mut BTreeSet<NodeId>,
 ) {
     let view = document.view();
-    let ids: Vec<NodeId> = view.descendants(view.root()).collect();
+    let ids: Vec<NodeId> = view.root().descendants().map(|node| node.id()).collect();
     let kind = |document: &Editor<String>, id: NodeId| {
         document
             .view()
             .node(id)
             .expect("an ID of the document")
-            .kind
+            .kind()
             .clone()
     };
     let of = |document: &Editor<String>, test: fn(&EventKind<'_>) -> bool| -> Vec<NodeId> {

@@ -74,7 +74,7 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
     let mut editor = document.clone().edit(MarkdownOptions::default());
     editor.set_parse_options(definitions.clone()).unwrap();
     assert!(matches!(
-        editor.view().node(link).unwrap().kind,
+        editor.view().node(link).unwrap().kind(),
         EventKind::Start(Tag::Link(_))
     ));
     // The commit normalizes, which makes the reference, which binds nothing by definitions,

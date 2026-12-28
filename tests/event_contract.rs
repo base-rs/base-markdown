@@ -584,11 +584,10 @@ fn builder_links_siblings_across_nested_and_empty_containers() {
         let mut visited = 0;
         while let Some(parent) = parents.pop() {
             visited += 1;
-            let mut child = ast.node(parent).unwrap().first_child();
-            while let Some(id) = child {
-                let node = ast.node(id).unwrap();
+            let mut child = parent.first_child();
+            while let Some(node) = child {
                 assert_eq!(node.parent(), Some(parent));
-                parents.push(id);
+                parents.push(node);
                 child = node.next_sibling();
             }
         }
@@ -614,14 +613,15 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
             .finish("x", base_markdown::MarkdownOptions::default())
             .unwrap();
         let root = ast.view().root();
-        assert!(ast.view().node(root).unwrap().parent().is_none());
+        assert!(root.parent().is_none());
+        let root = root.id();
         assert!(ast.set_text(root, "").is_err());
-        let mut id = ast.view().node(root).unwrap().first_child();
+        let mut id = ast.view().root().first_child().map(|node| node.id());
         while let Some(current) = id {
             let node = ast.view().node(current).unwrap();
-            assert_eq!(node.parent(), Some(root));
-            id = node.next_sibling();
-            if matches!(ast.view().node(current).unwrap().kind, EventKind::Text(_)) {
+            assert_eq!(node.parent().map(|parent| parent.id()), Some(root));
+            id = node.next_sibling().map(|next| next.id());
+            if matches!(node.kind(), EventKind::Text(_)) {
                 let value = format!("{}!", ast.resolution().text_content(current));
                 ast.set_text(current, value).unwrap();
             } else {
@@ -647,7 +647,7 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
     let mut ast = ast.edit(MarkdownOptions::default());
     for id in ids {
         if matches!(
-            ast.view().node(id).unwrap().kind,
+            ast.view().node(id).unwrap().kind(),
             EventKind::Code { .. } | EventKind::CodeBlock { .. } | EventKind::Html { .. }
         ) {
             assert!(matches!(
@@ -927,8 +927,20 @@ fn capture_nesting_is_checked_during_construction_rendering_and_edits() {
     assert!(editor
         .set_kind(quote, EventKind::Start(Tag::Heading(1)))
         .is_err());
-    let heading = editor.view().node(quote).unwrap().first_child().unwrap();
-    let text = editor.view().node(heading).unwrap().first_child().unwrap();
+    let heading = editor
+        .view()
+        .node(quote)
+        .unwrap()
+        .first_child()
+        .unwrap()
+        .id();
+    let text = editor
+        .view()
+        .node(heading)
+        .unwrap()
+        .first_child()
+        .unwrap()
+        .id();
     assert!(editor
         .set_kind(text, EventKind::Start(Tag::Heading(2)))
         .is_err());
@@ -1214,7 +1226,7 @@ fn set_text_reads_nothing_of_a_buffer_with_interior_mutability() {
     changed.set(true);
     ast.set_text(text, "x").unwrap();
     assert!(matches!(
-        &ast.view().node(text).unwrap().kind,
+        &ast.view().node(text).unwrap().kind(),
         EventKind::Text(value) if value.resolve("").unwrap() == "x"
     ));
 }

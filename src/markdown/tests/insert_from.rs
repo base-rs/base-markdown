@@ -34,7 +34,12 @@ fn a_copied_reference_binds_as_this_document_binds_it() {
     let view = document.view();
     let links: Vec<NodeId> = view
         .descendants(copy)
-        .filter(|&id| matches!(view.node(id).unwrap().kind, EventKind::Start(Tag::Link(_))))
+        .filter(|&id| {
+            matches!(
+                view.node(id).unwrap().kind(),
+                EventKind::Start(Tag::Link(_))
+            )
+        })
         .collect();
     let resolution = document.resolution();
     // `[z]`, which nothing binds in the source, is text there, and so here.
@@ -157,7 +162,7 @@ fn copies_into_containers_keep_separators_and_spread() {
     let view = document.view();
     let kinds: Vec<bool> = view
         .children(item)
-        .map(|id| matches!(view.node(id).unwrap().kind, EventKind::Separator { .. }))
+        .map(|id| matches!(view.node(id).unwrap().kind(), EventKind::Separator { .. }))
         .collect();
     assert_eq!(kinds, [false, true, false, true, false, false, true, false]);
     // Written as the insert leaves it, before normalizing.
@@ -347,11 +352,12 @@ fn copies_and_parent(
         .iter()
         .copied()
         .filter(|&id| !matches!(source.node(id).unwrap().kind, EventKind::Separator { .. }));
-    let copies = inserted
-        .nodes
-        .iter()
-        .copied()
-        .filter(|&id| !matches!(document.node(id).unwrap().kind, EventKind::Separator { .. }));
+    let copies = inserted.nodes.iter().copied().filter(|&id| {
+        !matches!(
+            document.node(id).unwrap().kind(),
+            EventKind::Separator { .. }
+        )
+    });
     for (copy, original) in copies.zip(originals) {
         let (copy, original) = (shape(&document, copy), shape(source, original));
         if copy != original {
@@ -359,7 +365,7 @@ fn copies_and_parent(
         }
     }
     if !matches!(
-        document.node(parent).unwrap().kind,
+        document.node(parent).unwrap().kind(),
         EventKind::Start(Tag::Document { .. } | Tag::BlockQuote | Tag::Item { .. })
     ) {
         return Ok(());
@@ -381,21 +387,20 @@ fn copies_and_parent(
         text.split_whitespace().map(String::from).collect()
     };
     // An item renders in its list, and its siblings with it.
-    let item = document.node(parent).unwrap().parent().filter(|_| {
-        matches!(
-            document.node(parent).unwrap().kind,
-            EventKind::Start(Tag::Item { .. })
-        )
-    });
-    let container = item.unwrap_or(parent);
-    let parents: Vec<NodeId> = match item {
-        Some(list) => document.children(list).collect(),
-        None => vec![parent],
+    let node = document.node(parent).unwrap();
+    let item = node
+        .parent()
+        .filter(|_| matches!(node.kind(), EventKind::Start(Tag::Item { .. })));
+    let container = item.unwrap_or(node).id();
+    let parents: Vec<_> = match item {
+        Some(list) => list.children().collect(),
+        None => vec![node],
     };
     let apart: Vec<String> = parents
         .iter()
-        .flat_map(|&parent| document.children(parent))
-        .filter(|&id| !definition(&document.node(id).unwrap().kind))
+        .flat_map(|parent| parent.children())
+        .filter(|child| !definition(child.kind()))
+        .map(|child| child.id())
         .flat_map(|id| text(rendered_alone(document, id)))
         .collect();
     // A definition, which renders nothing where it is, can stand between two paragraphs of a
@@ -422,7 +427,7 @@ fn rendered_alone(document: View<'_>, id: NodeId) -> String {
         span: 0..0,
     };
     // The root's events are a document's already.
-    let root = id == document.root();
+    let root = id == document.root().id();
     let mut events = if root {
         vec![]
     } else {
@@ -479,7 +484,7 @@ fn shape(document: &impl Read, id: NodeId) -> Vec<String> {
     document
         .descendants(id)
         .map(|id| {
-            let kind = format!("{:?}", document.node(id).unwrap().kind);
+            let kind = format!("{:?}", document.node(id).unwrap().kind());
             let kind = ranges.replace_all(&kind, |found: &regex::Captures<'_>| {
                 let (start, end): (usize, usize) =
                     (found[1].parse().unwrap(), found[2].parse().unwrap());

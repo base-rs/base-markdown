@@ -473,13 +473,13 @@ fn set_frontmatter<S: AsRef<str>>(
     let base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Document {
         line_ending,
         ..
-    }) = &view.node(root).unwrap().kind
+    }) = root.kind()
     else {
         panic!("the root is a document");
     };
     let line_ending = line_ending.clone();
     document.set_kind(
-        root,
+        root.id(),
         base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Document {
             line_ending,
             frontmatter: Some(body.to_owned().into()),

@@ -40,7 +40,7 @@ fn section_replacement_copies_values_without_retaining_another_source_buffer() {
         let view = editor.view();
         let text = view
             .descendants(root)
-            .find(|id| matches!(view.node(*id).unwrap().kind, EventKind::Text(_)))
+            .find(|id| matches!(view.node(*id).unwrap().kind(), EventKind::Text(_)))
             .unwrap();
         assert!(!editor
             .replace_heading_section(text, 0, &empty(), true, true)
@@ -141,7 +141,7 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
         assert_eq!(view.html(), expected);
         let kinds = |document: &dyn Read, ids: Vec<base_markdown::NodeId>| -> Vec<String> {
             ids.into_iter()
-                .map(|id| format!("{:?}", document.node(id).unwrap().kind))
+                .map(|id| format!("{:?}", document.node(id).unwrap().kind()))
                 .collect()
         };
         assert_eq!(
@@ -176,7 +176,10 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
         let separators = |document: &dyn Read, ids: &[base_markdown::NodeId]| {
             ids.iter()
                 .filter(|&&id| {
-                    matches!(document.node(id).unwrap().kind, EventKind::Separator { .. })
+                    matches!(
+                        document.node(id).unwrap().kind(),
+                        EventKind::Separator { .. }
+                    )
                 })
                 .count()
         };
@@ -187,7 +190,7 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
         );
         assert!(copied
             .iter()
-            .all(|id| document.node(*id).unwrap().span.is_empty()));
+            .all(|id| document.node(*id).unwrap().span().is_empty()));
     }
 }
 

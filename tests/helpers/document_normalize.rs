@@ -166,7 +166,7 @@ pub(crate) fn describe<T: Destination + ?Sized>(document: &T, id: NodeId) -> Str
             .collect::<Vec<_>>()
             .join(" ")
     };
-    match &node.kind {
+    match node.kind() {
         EventKind::Text(value) => format!("{:?}", value.resolve(document.source()).unwrap()),
         EventKind::Separator { .. } => "separator".into(),
         EventKind::HardBreak => "break".into(),
@@ -438,7 +438,7 @@ pub(crate) fn append_block(editor: &mut Editor<String>, parent: NodeId, block: &
                 .unwrap();
             // The separator the parser puts after the head's row.
             let head = editor.view().node(id).unwrap().parent().unwrap();
-            let head = editor.view().node(head).unwrap().parent().unwrap();
+            let head = head.parent().unwrap().id();
             editor
                 .append_child(
                     head,
@@ -483,7 +483,7 @@ pub(crate) fn append_block(editor: &mut Editor<String>, parent: NodeId, block: &
 /// commit would normalize it, so that what is checked of it meets it as the edits left it.
 pub(crate) fn build_list(block: &Block) -> Editor<String> {
     let mut editor = new_session();
-    let root = editor.view().root();
+    let root = editor.view().root().id();
     append_block(&mut editor, root, block);
     editor
 }

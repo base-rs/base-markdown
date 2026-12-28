@@ -31,7 +31,7 @@ fn document_fence<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Option<C
 }
 // `document_fence` of a session's tree.
 fn view_fence<S: AsRef<str>>(view: View<'_, S>, id: NodeId) -> Option<CodeFence> {
-    fence(&view.node(id).unwrap().kind).or_else(|| match view.syntax(id) {
+    fence(view.node(id).unwrap().kind()).or_else(|| match view.node(id).unwrap().syntax() {
         Some(NodeSyntax::Frontmatter { fence, .. }) => Some(fence),
         _ => None,
     })
@@ -158,7 +158,7 @@ fn detached_and_edited_nodes_keep_fence_metadata() {
         indent: 2,
     });
     assert_eq!(view_fence(document.view(), node), expected);
-    let EventKind::CodeBlock { fence, .. } = document.view().node(node).unwrap().kind else {
+    let EventKind::CodeBlock { fence, .. } = *document.view().node(node).unwrap().kind() else {
         panic!("code block");
     };
     document

@@ -365,7 +365,8 @@ impl Node {
         };
         let root = editor.view().root();
         // Events carry no syntax, so a fence other than the one the root shows is set.
-        if editor.view().syntax(root) != Some(syntax.clone()) {
+        if root.syntax() != Some(syntax.clone()) {
+            let root = root.id();
             editor.set_syntax(root, Some(syntax)).unwrap();
         }
         editor
@@ -708,8 +709,8 @@ impl MarkdownFixture for Node {
         let editor = self.editor();
         let view = editor.view();
         let bindings = view.resolve();
-        let unbound = view.descendants(view.root()).any(|id| {
-            matches!(&view.node(id).unwrap().kind,
+        let unbound = view.root().descendants().map(|node| node.id()).any(|id| {
+            matches!(&view.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Link(target) | Tag::Image(target))
                     if target.reference().is_some() && bindings.destination(id).is_none())
         });
@@ -805,7 +806,7 @@ fn fixture_canonical(
     let mut syntax = Vec::new();
     for id in document.descendants(document.root()) {
         let node = document.node(id).unwrap();
-        match &node.kind {
+        match node.kind() {
             EventKind::CodeBlock { fence, .. } => syntax.push(format!("fence:{fence:?}")),
             EventKind::Start(Tag::Link(target) | Tag::Image(target))
                 if target.reference().is_some() =>
@@ -1046,7 +1047,7 @@ pub fn set_reference<S: AsRef<str>>(
     label: EventText<'static>,
 ) -> Result<(), base_markdown::stream::StreamError> {
     let target = Target::Reference(Box::new(Reference { kind, label }));
-    let kind = match editor.view().node(id).unwrap().kind {
+    let kind = match editor.view().node(id).unwrap().kind() {
         EventKind::Start(Tag::Link(_)) => Tag::Link(target),
         EventKind::Start(Tag::Image(_)) => Tag::Image(target),
         ref kind => panic!("not a link or image: {:?}", kind),

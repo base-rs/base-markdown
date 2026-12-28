@@ -182,8 +182,11 @@ fn parse_children_reads_against_the_tree_of_the_parent() {
         .unwrap();
     let view = editor.view();
     let link = view
-        .descendants(paragraph)
-        .find(|&id| is_link(&view.node(id).unwrap().kind))
+        .node(paragraph)
+        .unwrap()
+        .descendants()
+        .find(|node| is_link(node.kind()))
+        .map(|node| node.id())
         .unwrap();
     assert_eq!(view.resolve().destination(link), Some(("/attached", None)));
     // A session's view writes no Markdown, so the document is written once committed.

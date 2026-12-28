@@ -191,7 +191,13 @@ fn what_writes_nothing_before_a_break_after_a_checkbox_leaves_it() {
         let mut editor = document.edit(Options::default());
         editor.detach(first).unwrap();
         if let Some(kind) = kind.clone() {
-            let next = editor.view().children(paragraph).next();
+            let next = editor
+                .view()
+                .node(paragraph)
+                .unwrap()
+                .children()
+                .map(|node| node.id())
+                .next();
             let node = editor.append_child(paragraph, kind).unwrap();
             editor.detach(node).unwrap();
             editor.attach(paragraph, node, next).unwrap();
