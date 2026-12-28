@@ -7,7 +7,7 @@
 use crate::{
     markdown::{state::State, LineWrapping},
     stream::{EventKind, Tag},
-    Document, NodeId,
+    Document, NodeIndex,
 };
 
 /// Whether heading `id` must be written as a setext heading, under the document's options and those
@@ -20,7 +20,7 @@ use crate::{
 /// one line (`State::reference`), so its text decides, as any text does.
 pub fn format_heading_as_setext<S: AsRef<str>>(
     document: &Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     state: &State,
 ) -> bool {
     let unwrap = state.options.line_wrapping == LineWrapping::Unwrap;
@@ -34,7 +34,7 @@ pub fn format_heading_as_setext<S: AsRef<str>>(
     let mut setext = false;
     // Unwrapping writes soft breaks as spaces, so they no longer need a multi-line heading. Inline code holds no line ending ([`EventKind::Code`]), and a code block cannot be written in a heading.
     // Walk the descendants in document order.
-    let mut current = document.linked(id).first_child();
+    let mut current = document.linked(id).first_child;
     while let Some(child) = current {
         let node = document.linked(child);
         let kind = &node.kind;
@@ -69,17 +69,17 @@ pub fn format_heading_as_setext<S: AsRef<str>>(
         if nonempty && setext {
             return true;
         }
-        if let Some(first) = node.first_child() {
+        if let Some(first) = node.first_child {
             current = Some(first);
             continue;
         }
         let mut at = child;
         current = loop {
             let node = document.linked(at);
-            if let Some(next) = node.next_sibling() {
+            if let Some(next) = node.next_sibling {
                 break Some(next);
             }
-            let parent = node.parent().expect("a descendant has a parent");
+            let parent = node.parent.expect("a descendant has a parent");
             if parent == id {
                 break None;
             }
@@ -95,13 +95,13 @@ mod tests {
     use crate::{
         markdown::state::State,
         stream::{EventKind, Tag, Text},
-        Document, LineWrapping, MarkdownOptions, ParseOptions,
+        Document, LineWrapping, MarkdownOptions, NodeIndex, ParseOptions,
     };
 
     fn setext(rank: u8, children: &[EventKind<'static>], line_wrapping: LineWrapping) -> bool {
         let mut document = Document::parse("", &ParseOptions::default()).unwrap();
         let heading = document
-            .append_child(document.root(), EventKind::Start(Tag::Heading(rank)))
+            .append_child(NodeIndex::ROOT, EventKind::Start(Tag::Heading(rank)))
             .unwrap();
         for child in children {
             document.append_child(heading, child.clone()).unwrap();

@@ -5,14 +5,14 @@ use super::{Info, OpenLabel, State};
 use crate::{
     markdown::Options,
     stream::{EventKind, Tag, Text},
-    Document, NodeId, ParseOptions,
+    Document, NodeIndex, ParseOptions,
 };
 use alloc::string::String;
 
 fn empty() -> Document<String> {
     Document::parse(String::new(), &ParseOptions::default()).unwrap()
 }
-fn paragraph(document: &mut Document<String>, parent: NodeId, value: &str) -> NodeId {
+fn paragraph(document: &mut Document<String>, parent: NodeIndex, value: &str) -> NodeIndex {
     let node = document
         .append_child(parent, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -27,7 +27,7 @@ fn serializes_inline_documents_and_footnote_subtrees() {
     let options = Options::default();
     let mut state = State::new(&options);
     let mut document = empty();
-    let root = document.root();
+    let root = NodeIndex::ROOT;
     document
         .append_child(root, EventKind::Text(Text::Literal("inline")))
         .unwrap();
@@ -39,7 +39,7 @@ fn serializes_inline_documents_and_footnote_subtrees() {
     let mut document = empty();
     let note = document
         .append_child(
-            document.root(),
+            NodeIndex::ROOT,
             EventKind::Start(Tag::FootnoteDefinition {
                 identifier: Text::Literal("NOTE"),
                 label: Some(Text::Literal("note")),
@@ -57,7 +57,7 @@ fn handles_adjacent_text_nodes_and_phrasing_lookahead_errors() {
     let options = Options::default();
     let mut state = State::new(&options);
     let mut document = empty();
-    let root = document.root();
+    let root = NodeIndex::ROOT;
     let node = paragraph(&mut document, root, "first");
     document
         .append_child(node, EventKind::Text(Text::Literal("second")))
@@ -88,10 +88,10 @@ fn literal_lookahead_matches_rendering_across_scopes_and_wrapping_modes() {
     use crate::markdown::{construct_name::ConstructName, LineWrapping};
     let mut document = empty();
     let text = document
-        .append_child(document.root(), EventKind::Text(Text::Literal("")))
+        .append_child(NodeIndex::ROOT, EventKind::Text(Text::Literal("")))
         .unwrap();
     assert_eq!(
-        State::new(&Options::default()).peek_node(&document, text, document.root()),
+        State::new(&Options::default()).peek_node(&document, text, NodeIndex::ROOT),
         None
     );
     let scopes = [
@@ -118,7 +118,7 @@ fn literal_lookahead_matches_rendering_across_scopes_and_wrapping_modes() {
                         .unwrap();
                     let mut state = State::new(&options);
                     state.enter(scope);
-                    if let Some(prefix) = state.peek_node(&document, text, document.root()) {
+                    if let Some(prefix) = state.peek_node(&document, text, NodeIndex::ROOT) {
                         state
                             .write_node(&document, text, &Info::new("", ""))
                             .unwrap();
@@ -135,7 +135,7 @@ fn joins_code_and_spread_items_consistently() {
     let options = Options::default();
     let state = State::new(&options);
     let mut document = empty();
-    let root = document.root();
+    let root = NodeIndex::ROOT;
     let code = document
         .append_child(
             root,
@@ -256,7 +256,7 @@ fn inline_code_is_padded_where_the_parser_strips_spaces() {
 #[test]
 fn serializes_table_cells_with_escaped_pipes() {
     let mut document = empty();
-    let mut row = document.root();
+    let mut row = NodeIndex::ROOT;
     for tag in [
         Tag::Table {
             alignments: alloc::boxed::Box::new([]),
@@ -355,7 +355,7 @@ fn html_block_shapes_record_the_columns_their_other_lines_start_at() {
 fn opening_labels_takes_linear_time() {
     extern crate std;
     let options = Options::default();
-    let node = empty().root();
+    let node = NodeIndex::ROOT;
     let time = |blocks: usize, labels: usize| {
         (0..5)
             .map(|_| {
@@ -393,7 +393,7 @@ fn opening_labels_takes_linear_time() {
 #[test]
 fn code_after_open_labels_is_delimited_apart_from_them() {
     let options = Options::default();
-    let node = empty().root();
+    let node = NodeIndex::ROOT;
     let mut state = State::new(&options);
     for ticks in [alloc::vec![1, 2], alloc::vec![2, 5]] {
         state.open_label(OpenLabel {

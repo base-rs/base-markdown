@@ -8,7 +8,7 @@
 
 extern crate std;
 
-use super::{Document, NodeId};
+use super::{Document, NodeIndex};
 use crate::stream::{EventKind, Tag, Target, Text};
 use crate::{DocumentBuilder, InsertOptions, ParseOptions};
 use alloc::{borrow::ToOwned, collections::BTreeMap, string::String, vec, vec::Vec};
@@ -67,7 +67,7 @@ fn parse(source: &str) -> Document {
 // Add or take out attention of the kind `which` numbers over `range` of `block`.
 fn attend(
     editor: &mut crate::Editor,
-    block: NodeId,
+    block: crate::NodeId,
     range: core::ops::Range<usize>,
     which: usize,
 ) -> Result<(), crate::Refusal> {
@@ -83,19 +83,22 @@ fn attend(
 
 // Each node's `previous` link as the parent and sibling links make it: none without a parent,
 // and otherwise the child before it in its parent's list, or, for the first, the last child.
-fn recomputed(document: &Document) -> Vec<Option<NodeId>> {
+fn recomputed(document: &Document) -> Vec<Option<NodeIndex>> {
     let nodes = &document.nodes;
     // Each parent's list of children, and each child's place in it, as they are first needed.
-    let mut lists: Vec<Option<Vec<NodeId>>> = vec![None; nodes.len()];
+    let mut lists: Vec<Option<Vec<NodeIndex>>> = vec![None; nodes.len()];
     let mut places = vec![usize::MAX; nodes.len()];
     let mut previous = Vec::with_capacity(nodes.len());
     for index in 0..nodes.len() {
-        let Some(parent) = nodes.get(index).and_then(|node| node.parent) else {
+        let Some(parent) = nodes
+            .get(NodeIndex::new(index))
+            .and_then(|node| node.parent)
+        else {
             previous.push(None);
             continue;
         };
         let list = lists[parent.index()].get_or_insert_with(|| {
-            let list: Vec<NodeId> = document.children(parent).collect();
+            let list: Vec<NodeIndex> = document.nodes().children(parent).collect();
             for (place, child) in list.iter().enumerate() {
                 places[child.index()] = place;
             }
@@ -104,7 +107,7 @@ fn recomputed(document: &Document) -> Vec<Option<NodeId>> {
         let place = places[index];
         assert_eq!(
             list.get(place),
-            Some(&NodeId::new(index)),
+            Some(&NodeIndex::new(index)),
             "a child is in its parent's list"
         );
         previous.push(Some(list[place.checked_sub(1).unwrap_or(list.len() - 1)]));
@@ -115,7 +118,7 @@ fn recomputed(document: &Document) -> Vec<Option<NodeId>> {
 // The binding of each reference by name and footnote call in the arena, as a naive walk of the
 // tree that holds it finds it: the first definition of its label in preorder, and the first
 // footnote definition of its identifier to end, the order in which a traversal closes nodes.
-fn bindings_recomputed(document: &Document) -> BTreeMap<NodeId, Option<NodeId>> {
+fn bindings_recomputed(document: &Document) -> BTreeMap<NodeIndex, Option<NodeIndex>> {
     let (nodes, source) = (&document.nodes, document.source());
     let resolve = |value: &Text<'_>| String::from(value.resolve(source).unwrap());
     let key = |label: &str| {
@@ -130,7 +133,7 @@ fn bindings_recomputed(document: &Document) -> BTreeMap<NodeId, Option<NodeId>> 
         if node.parent.is_some() {
             continue;
         }
-        let root = NodeId::new(index);
+        let root = NodeIndex::new(index);
         let mut definitions = BTreeMap::new();
         let mut footnotes = BTreeMap::new();
         let mut names = Vec::new();
@@ -155,7 +158,7 @@ fn bindings_recomputed(document: &Document) -> BTreeMap<NodeId, Option<NodeId>> 
                 _ => {}
             }
             stack.push((id, true));
-            let children: Vec<NodeId> = document.children(id).collect();
+            let children: Vec<NodeIndex> = document.nodes().children(id).collect();
             stack.extend(children.into_iter().rev().map(|child| (child, false)));
         }
         for id in names {
@@ -177,7 +180,7 @@ fn bindings_recomputed(document: &Document) -> BTreeMap<NodeId, Option<NodeId>> 
 // The `previous` links agree with the other links, and a resolution binds each reference and
 // footnote call as `bindings_recomputed` finds it.
 fn assert_linked(document: &Document, context: &str) {
-    let stored: Vec<Option<NodeId>> = (document.nodes.slots())
+    let stored: Vec<Option<NodeIndex>> = (document.nodes.slots())
         .map(|node| node.and_then(|node| node.previous))
         .collect();
     assert_eq!(stored, recomputed(document), "{context}");
@@ -190,7 +193,7 @@ fn assert_linked(document: &Document, context: &str) {
 // `bindings_recomputed` finds it.
 fn assert_bound<'a>(
     document: &'a Document,
-    lookup: impl Fn(NodeId) -> crate::bindings::Lookup<'a>,
+    lookup: impl Fn(NodeIndex) -> crate::bindings::Lookup<'a>,
     context: &str,
 ) {
     let cx = document.context();
@@ -221,7 +224,7 @@ fn assert_numbered(document: &Document, context: &str) {
         let mut item = list.first_child;
         let mut first = true;
         while let Some(id) = item {
-            let syntax = document.syntax(id);
+            let syntax = document.syntax_at(id);
             match start {
                 None => assert_eq!(syntax, None, "{context}: {id:?}"),
                 Some(start) if first => assert!(
@@ -293,22 +296,30 @@ fn kind(random: &mut Random) -> EventKind<'static> {
 
 // A node of the attached document, or now and then one that was detached, or, `inside`
 // detached trees, mostly a node anywhere in the tree of one that was detached.
-fn node(random: &mut Random, document: &Document, detached: &[NodeId], inside: bool) -> NodeId {
+fn node(
+    random: &mut Random,
+    document: &Document,
+    detached: &[NodeIndex],
+    inside: bool,
+) -> NodeIndex {
     if !detached.is_empty() && (random.below(4) == 0) != inside {
         let id = detached[random.below(detached.len())];
         if !inside {
             return id;
         }
-        let tree: Vec<NodeId> = document.descendants(document.tree_root(id)).collect();
+        let tree: Vec<NodeIndex> = document
+            .nodes()
+            .descendants(document.tree_root(id))
+            .collect();
         return tree[random.below(tree.len())];
     }
-    let attached: Vec<NodeId> = document.descendants(document.root()).collect();
+    let attached: Vec<NodeIndex> = document.nodes().descendants(NodeIndex::ROOT).collect();
     attached[random.below(attached.len())]
 }
 
 // A child of `parent`, or `None` now and then.
-fn child(random: &mut Random, document: &Document, parent: NodeId) -> Option<NodeId> {
-    let children: Vec<NodeId> = document.children(parent).collect();
+fn child(random: &mut Random, document: &Document, parent: NodeIndex) -> Option<NodeIndex> {
+    let children: Vec<NodeIndex> = document.nodes().children(parent).collect();
     (!children.is_empty() && random.below(5) != 0).then(|| children[random.below(children.len())])
 }
 
@@ -320,8 +331,9 @@ fn insert_source(random: &mut Random, document: &Document) -> Document {
         return parse(random.pick(SOURCES));
     }
     let mut source = document.clone();
-    let definitions: Vec<NodeId> = source
-        .descendants(source.root())
+    let definitions: Vec<NodeIndex> = source
+        .nodes()
+        .descendants(NodeIndex::ROOT)
         .filter(|&id| matches!(source.nodes[id.index()].kind, EventKind::Definition { .. }))
         .collect();
     if !definitions.is_empty() {
@@ -333,10 +345,10 @@ fn insert_source(random: &mut Random, document: &Document) -> Document {
 }
 
 // The roots of `document`'s detached trees, found in a pass over the arena.
-fn detached_roots(document: &Document) -> Vec<NodeId> {
+fn detached_roots(document: &Document) -> Vec<NodeIndex> {
     (document.nodes.live())
         .filter(|&(index, node)| index != 0 && node.parent.is_none())
-        .map(|(index, _)| NodeId::new(index))
+        .map(|(index, _)| NodeIndex::new(index))
         .collect()
 }
 
@@ -376,7 +388,7 @@ fn random_edits_inside_detached_trees_keep_the_bindings() {
 // editor's on the session's document (`Editor::document_mut`), so that its list records what
 // they detach, as it does for the editor's, and every tree they leave detached is the session's.
 fn random_edits(seeds: usize, inside: bool) {
-    let node = |random: &mut Random, document: &Document, detached: &[NodeId]| {
+    let node = |random: &mut Random, document: &Document, detached: &[NodeIndex]| {
         node(random, document, detached, inside)
     };
     // Each seed draws its own edits, so the seeds are taken on a few threads.
@@ -424,8 +436,9 @@ fn random_edits(seeds: usize, inside: bool) {
                     let parent = node(&mut random, document, &detached);
                     let after = child(&mut random, document, parent);
                     let source = insert_source(&mut random, document);
-                    let nodes: Vec<NodeId> = source
-                        .children(source.root())
+                    let nodes: Vec<NodeIndex> = source
+                        .nodes()
+                        .children(NodeIndex::ROOT)
                         .filter(|_| random.below(4) != 0)
                         .collect();
                     let options = InsertOptions { heading_shift: 0 };
@@ -448,10 +461,10 @@ fn random_edits(seeds: usize, inside: bool) {
                     let parent = node(&mut random, document, &detached);
                     let fragment = document
                         .resolve()
-                        .parse_children(parent, random.pick(FRAGMENTS));
+                        .parse_children(crate::NodeId::new(parent), random.pick(FRAGMENTS));
                     if let Ok(fragment) = fragment {
                         detached.extend(document.extract_children(parent).unwrap());
-                        let children = fragment.children(fragment.root());
+                        let children = fragment.nodes().children(NodeIndex::ROOT);
                         let _ = document.insert_from(
                             parent,
                             None,
@@ -465,22 +478,23 @@ fn random_edits(seeds: usize, inside: bool) {
                     // Attention added or taken out over a few characters of the block that holds
                     // a node, which normalizes a copy of the block.
                     let id = node(&mut random, document, &detached);
-                    let block =
-                        core::iter::successors(Some(id), |&id| document.node(id).unwrap().parent())
-                            .find(|&id| {
-                                matches!(
-                                    document.node(id).unwrap().kind,
-                                    EventKind::Start(Tag::Paragraph | Tag::Heading(_))
-                                )
-                            });
+                    let block = core::iter::successors(Some(id), |&id| {
+                        document.nodes().get(id).unwrap().parent
+                    })
+                    .find(|&id| {
+                        matches!(
+                            document.nodes().get(id).unwrap().kind,
+                            EventKind::Start(Tag::Paragraph | Tag::Heading(_))
+                        )
+                    });
                     let start = random.below(4);
                     let range = start..start + 1 + random.below(4);
                     let which = random.below(6);
                     if let Some(block) = block {
-                        let _ = attend(&mut editor, block, range, which);
+                        let _ = attend(&mut editor, crate::NodeId::new(block), range, which);
                     }
                     // An operation of attention frees the old children it replaces at once.
-                    detached.retain(|&id| editor.document().node(id).is_some());
+                    detached.retain(|&id| editor.document().nodes().get(id).is_some());
                 }
                 12 => {
                     // A few more edits through the editor, some of them in the trees left
@@ -490,15 +504,16 @@ fn random_edits(seeds: usize, inside: bool) {
                     // bindings the session keeps, where an edit that keeps them left them, bind as
                     // a naive walk does, read now and then after a rebuild, which an edit that
                     // marked them asks for.
-                    let tree: Vec<NodeId> = document.descendants(document.root()).collect();
+                    let tree: Vec<NodeIndex> =
+                        document.nodes().descendants(NodeIndex::ROOT).collect();
                     let mut outside: Vec<bool> =
                         document.nodes.slots().map(|node| node.is_some()).collect();
                     for &id in &tree {
                         outside[id.index()] = false;
                     }
-                    let others: Vec<NodeId> = (0..outside.len())
+                    let others: Vec<NodeIndex> = (0..outside.len())
                         .filter(|&index| outside[index])
-                        .map(NodeId::new)
+                        .map(NodeIndex::new)
                         .collect();
                     let touches = !others.is_empty() && random.below(2) == 0;
                     let other = parse("# h\n\n- x\n\n[a]: /u\n");
@@ -510,8 +525,8 @@ fn random_edits(seeds: usize, inside: bool) {
                                 tree[random.below(tree.len())]
                             }
                         };
-                        let id = pick(&mut random);
-                        let to = pick(&mut random);
+                        let id = crate::NodeId::new(pick(&mut random));
+                        let to = crate::NodeId::new(pick(&mut random));
                         match random.below(8) {
                             5 => {
                                 let _ = editor.attach(to, id, None);
@@ -570,15 +585,15 @@ fn random_edits(seeds: usize, inside: bool) {
                     }
                     let document = editor.commit();
                     for (index, _) in document.nodes.live() {
-                        let id = NodeId::new(index);
+                        let id = NodeIndex::new(index);
                         let top = core::iter::successors(Some(id), |&id| {
-                            document.node(id).unwrap().parent
+                            document.nodes().get(id).unwrap().parent
                         })
                         .last()
                         .unwrap();
                         assert_eq!(
                             top,
-                            document.root(),
+                            NodeIndex::ROOT,
                             "seed {seed}, step {step}: {id:?} is left detached by a commit, not freed"
                         );
                     }
@@ -599,7 +614,8 @@ fn random_edits(seeds: usize, inside: bool) {
                     }
                 }
                 _ => {
-                    let tree: Vec<NodeId> = document.descendants(document.root()).collect();
+                    let tree: Vec<NodeIndex> =
+                        document.nodes().descendants(NodeIndex::ROOT).collect();
                     let mut outside: Vec<bool> =
                         document.nodes.slots().map(|node| node.is_some()).collect();
                     for &id in &tree {
@@ -610,12 +626,12 @@ fn random_edits(seeds: usize, inside: bool) {
                     // Normalizing frees exactly what it took out of the tree: a node that the tree
                     // held is in it still or freed, and every node outside it stays.
                     let mut attached = alloc::vec![false; document.nodes.len()];
-                    for id in document.descendants(document.root()) {
+                    for id in document.nodes().descendants(NodeIndex::ROOT) {
                         attached[id.index()] = true;
                     }
                     for id in tree {
                         assert!(
-                            attached[id.index()] || document.node(id).is_none(),
+                            attached[id.index()] || document.nodes().get(id).is_none(),
                             "seed {}, step {}: {:?} is left detached, not freed",
                             seed,
                             step,
@@ -624,7 +640,7 @@ fn random_edits(seeds: usize, inside: bool) {
                     }
                     for (index, outside) in outside.into_iter().enumerate() {
                         assert!(
-                            !outside || document.nodes.get(index).is_some(),
+                            !outside || document.nodes.get(NodeIndex::new(index)).is_some(),
                             "seed {}, step {}: arena index {} is freed",
                             seed,
                             step,
@@ -637,7 +653,7 @@ fn random_edits(seeds: usize, inside: bool) {
                         panic!("seed {}, step {}, normalized: {:?}", seed, step, error)
                     });
                     // A tree that an edit attached again, and normalizing removed, is freed.
-                    detached.retain(|&id| document.node(id).is_some());
+                    detached.retain(|&id| document.nodes().get(id).is_some());
                 }
             }
             assert_linked(

@@ -15,7 +15,7 @@
 //! parsing it.
 use crate::{
     stream::{EventKind, Tag, Text},
-    Document, NodeId, ParseOptions,
+    Document, NodeIndex, ParseOptions,
 };
 use alloc::{borrow::Cow, string::String, vec::Vec};
 
@@ -36,7 +36,7 @@ use alloc::{borrow::Cow, string::String, vec::Vec};
 /// takes time linear in the spelling and the text.
 pub(crate) fn reads_back_as_text<S: AsRef<str>>(
     document: &Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     spelling: &str,
     options: &ParseOptions,
     cell: bool,
@@ -57,7 +57,7 @@ pub(crate) fn reads_back_as_text<S: AsRef<str>>(
 /// `expected` holds the pieces of (`reads_back_as_text`).
 fn parses_as<S: AsRef<str>>(
     document: &Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     spelling: &str,
     options: &ParseOptions,
     cell: bool,
@@ -80,7 +80,7 @@ fn parses_as<S: AsRef<str>>(
     }
     // The attention that holds `id`, outermost last.
     let mut holders = Vec::new();
-    let mut ancestor = document.linked(id).parent();
+    let mut ancestor = document.linked(id).parent;
     while let Some(node) = ancestor {
         match &document.linked(node).kind {
             kind @ EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => {
@@ -89,7 +89,7 @@ fn parses_as<S: AsRef<str>>(
             EventKind::Start(Tag::Link(_) | Tag::Image(_)) => {}
             _ => break,
         }
-        ancestor = document.linked(node).parent();
+        ancestor = document.linked(node).parent;
     }
     // Attention holds phrasing wherever it is, and the options are those it was valid under.
     let mut parent = block;
@@ -117,7 +117,7 @@ fn parses_as<S: AsRef<str>>(
 /// spelling.
 pub(crate) fn text_ranges<S: AsRef<str>>(
     document: &Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     spelling: &str,
     options: &ParseOptions,
     cell: bool,
@@ -130,7 +130,7 @@ pub(crate) fn text_ranges<S: AsRef<str>>(
             ..
         } = parsed;
         let mut ranges = Vec::new();
-        let mut next = parsed.linked(link).first_child();
+        let mut next = parsed.linked(link).first_child;
         while let Some(node) = next {
             let entry = parsed.linked(node);
             match entry.kind {
@@ -141,7 +141,7 @@ pub(crate) fn text_ranges<S: AsRef<str>>(
                 // Attention holds text that has other spellings; a link or image in the text
                 // does not, nor does code or HTML, which hold no text.
                 EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => {
-                    next = entry.first_child();
+                    next = entry.first_child;
                     continue;
                 }
                 _ => {}
@@ -150,10 +150,10 @@ pub(crate) fn text_ranges<S: AsRef<str>>(
             // one.
             let mut at = node;
             next = loop {
-                if let Some(sibling) = parsed.linked(at).next_sibling() {
+                if let Some(sibling) = parsed.linked(at).next_sibling {
                     break Some(sibling);
                 }
-                match parsed.linked(at).parent() {
+                match parsed.linked(at).parent {
                     Some(parent) if parent != link => at = parent,
                     _ => break None,
                 }
@@ -167,8 +167,8 @@ pub(crate) fn text_ranges<S: AsRef<str>>(
 struct Parsed {
     document: Document<String>,
     /// The paragraph or cell, and the reference first in it.
-    block: NodeId,
-    link: NodeId,
+    block: NodeIndex,
+    link: NodeIndex,
     /// Where `spelling` starts in the source.
     offset: usize,
 }
@@ -177,7 +177,7 @@ struct Parsed {
 /// paragraph, or in a table cell where `cell` is set, followed by `PROBE` where `probe` is set.
 fn parse<S: AsRef<str>>(
     document: &Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     spelling: &str,
     options: &ParseOptions,
     cell: bool,
@@ -207,9 +207,9 @@ fn parse<S: AsRef<str>>(
     let parsed = Document::parse(source, options)
         .expect("the built-in Markdown producer yields a valid document");
     // The reference first in the paragraph, or in the first cell of the table's head.
-    let mut first = Some(parsed.root());
+    let mut first = Some(NodeIndex::ROOT);
     for _ in 0..if cell { 5 } else { 2 } {
-        first = first.and_then(|node| parsed.children(node).next());
+        first = first.and_then(|node| parsed.nodes().children(node).next());
     }
     let link = first.filter(|&node| {
         matches!(
@@ -217,7 +217,7 @@ fn parse<S: AsRef<str>>(
             EventKind::Start(Tag::Link(_) | Tag::Image(_))
         )
     })?;
-    let block = parsed.linked(link).parent().unwrap();
+    let block = parsed.linked(link).parent.unwrap();
     Some(Parsed {
         document: parsed,
         block,
@@ -237,7 +237,7 @@ fn parse<S: AsRef<str>>(
 /// whitespace collapsed, is the same with the value in it.
 pub(crate) fn code_rewritten<S: AsRef<str>>(
     document: &Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     spelling: &str,
     options: &ParseOptions,
     cell: bool,
@@ -294,7 +294,7 @@ pub(crate) fn code_rewritten<S: AsRef<str>>(
 /// the spelling in its block would close (`OpenLabel`).
 pub(crate) fn open_ticks<S: AsRef<str>>(
     document: &Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     spelling: &str,
     options: &ParseOptions,
     cell: bool,
@@ -303,11 +303,11 @@ pub(crate) fn open_ticks<S: AsRef<str>>(
         .expect("the spelling reads back as the text of the reference");
     // Where code, HTML and autolinks are in the spelling, in order.
     let mut inert: Vec<core::ops::Range<usize>> = Vec::new();
-    for node in parsed.document.descendants(parsed.link).skip(1) {
+    for node in parsed.document.nodes().descendants(parsed.link).skip(1) {
         let closed = match &parsed.document.linked(node).kind {
             EventKind::Code { .. } | EventKind::Html { .. } => true,
             EventKind::Start(Tag::Link(_)) => matches!(
-                parsed.document.syntax(node),
+                parsed.document.syntax_at(node),
                 Some(crate::NodeSyntax::Link {
                     form: crate::LinkForm::Angle
                 })
@@ -372,9 +372,9 @@ pub(crate) fn binds_in_cell(
     let source = alloc::format!("| {written} |\n| - |\n\n{definition}\n");
     let parsed = Document::parse(source, options)
         .expect("the built-in Markdown producer yields a valid document");
-    let mut first = Some(parsed.root());
+    let mut first = Some(NodeIndex::ROOT);
     for _ in 0..5 {
-        first = first.and_then(|node| parsed.children(node).next());
+        first = first.and_then(|node| parsed.nodes().children(node).next());
     }
     first.is_some_and(|node| match &parsed.linked(node).kind {
         EventKind::FootnoteReference { identifier, .. } => {
@@ -401,8 +401,9 @@ pub(crate) fn binds_in_cell(
 }
 
 /// The code under `root`, in document order.
-fn code_nodes<S: AsRef<str>>(document: &Document<S>, root: NodeId) -> Vec<NodeId> {
+fn code_nodes<S: AsRef<str>>(document: &Document<S>, root: NodeIndex) -> Vec<NodeIndex> {
     document
+        .nodes()
         .descendants(root)
         .filter(|&node| matches!(document.linked(node).kind, EventKind::Code { .. }))
         .collect()
@@ -410,8 +411,9 @@ fn code_nodes<S: AsRef<str>>(document: &Document<S>, root: NodeId) -> Vec<NodeId
 
 /// Whether `LineWrapping::Unwrap` writes the text of link or image `id` otherwise than it is: as
 /// where it holds a soft break, or text with a line ending.
-pub(crate) fn unwrapping_changes<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
+pub(crate) fn unwrapping_changes<S: AsRef<str>>(document: &Document<S>, id: NodeIndex) -> bool {
     document
+        .nodes()
         .descendants(id)
         .any(|node| match &document.linked(node).kind {
             EventKind::SoftBreak(_) => true,
@@ -456,14 +458,14 @@ enum Token {
 /// attention that holds nothing else, is no piece, so the text on either side of it is joined.
 fn tokens<S: AsRef<str>>(
     document: &Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     unwrap: bool,
     output: &mut Vec<Token>,
 ) {
     let source = document.source();
     let mut text = String::new();
     let mut open = Vec::new();
-    let mut next = document.linked(id).first_child();
+    let mut next = document.linked(id).first_child;
     loop {
         let Some(node) = next else {
             flush(&mut text, output);
@@ -487,7 +489,7 @@ fn tokens<S: AsRef<str>>(
             } else {
                 output.push(Token::End);
             }
-            next = parent.next_sibling();
+            next = parent.next_sibling;
             continue;
         };
         let kind = &document.linked(node).kind;
@@ -513,12 +515,12 @@ fn tokens<S: AsRef<str>>(
                 })));
                 if let EventKind::Start(_) = kind {
                     open.push(node);
-                    next = document.linked(node).first_child();
+                    next = document.linked(node).first_child;
                     continue;
                 }
             }
         }
-        next = document.linked(node).next_sibling();
+        next = document.linked(node).next_sibling;
     }
 }
 
@@ -536,7 +538,7 @@ fn flush(text: &mut String, output: &mut Vec<Token>) {
 /// in the spelling.
 pub(crate) fn kept_line_endings<S: AsRef<str>>(
     document: &Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     spelling: &str,
     options: &ParseOptions,
     cell: bool,
@@ -550,6 +552,7 @@ pub(crate) fn kept_line_endings<S: AsRef<str>>(
         } = parsed;
         // The inline HTML, in order, as none holds another.
         let mut html = parsed
+            .nodes()
             .descendants(link)
             .filter(|&node| {
                 matches!(

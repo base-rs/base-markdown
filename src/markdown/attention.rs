@@ -155,7 +155,7 @@ pub(super) fn plan(scratch: &mut Scratch, root: Range<usize>, before: Kind, afte
 #[derive(Default)]
 pub(super) struct Scratch {
     pub pieces: Vec<Piece>,
-    pub ids: Vec<crate::document::NodeId>,
+    pub ids: Vec<crate::document::NodeIndex>,
     pub choices: Vec<Choice>,
     tokens: Vec<Token>,
     open: Vec<(usize, bool, u16)>,

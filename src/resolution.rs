@@ -3,7 +3,7 @@
 
 //! Which definition binds each name of a document, as a context borrowed while it is read.
 use crate::bindings::{Lookup, Scratch, Table};
-use crate::document::{Document, DocumentEvents, NodeId, NodeTable};
+use crate::document::{Document, DocumentEvents, NodeId, NodeIndex, NodeTable};
 use crate::stream::StreamError;
 use alloc::{borrow::Cow, boxed::Box, string::String, vec::Vec};
 use core::convert::TryFrom;
@@ -63,11 +63,11 @@ impl Bindings {
     // that its editing session detached, whose roots its list holds (`Arena::listed`), so in time
     // linear in those trees and the list, and the roots of those trees, each once, in the order
     // the list gave them.
-    pub(crate) fn build<S: AsRef<str>>(document: &Document<S>) -> (Self, Vec<NodeId>) {
+    pub(crate) fn build<S: AsRef<str>>(document: &Document<S>) -> (Self, Vec<NodeIndex>) {
         let nodes = document.arena();
         let source = document.source();
         let mut bindings = Self {
-            tables: alloc::vec![Table::new(source, nodes.view(), document.root())],
+            tables: alloc::vec![Table::new(source, nodes.view(), NodeIndex::ROOT)],
             covered: nodes.len(),
             ..Self::default()
         };
@@ -80,14 +80,14 @@ impl Bindings {
                 Some(table) => bindings.add(table),
                 None => bindings.empty_tree(),
             };
-            for id in document.descendants(root) {
+            for id in document.nodes().descendants(root) {
                 bindings.file(id, tree);
             }
             roots.push(root);
         }
         // The list holds the root of every detached tree, so the trees hold every live node.
         debug_assert_eq!(
-            document.descendants(document.root()).count() + bindings.detached.len(),
+            document.nodes().descendants(NodeIndex::ROOT).count() + bindings.detached.len(),
             nodes.live_len(),
             "a session lists the root of every tree it detached"
         );
@@ -120,12 +120,12 @@ impl Bindings {
 
     // The detached tree that holds `id`, or `None` for one in the document's tree.
     #[inline]
-    pub(crate) fn tree(&self, id: NodeId) -> Option<u32> {
+    pub(crate) fn tree(&self, id: NodeIndex) -> Option<u32> {
         self.detached.get(id).map(|at| self.trees[at])
     }
 
     // File `id`, a node of a detached tree, in the tree `tree`.
-    pub(crate) fn file(&mut self, id: NodeId, tree: u32) {
+    pub(crate) fn file(&mut self, id: NodeIndex, tree: u32) {
         let at = self.detached.insert(id);
         if at == self.trees.len() {
             self.trees.push(tree);
@@ -136,7 +136,7 @@ impl Bindings {
 
     // The lookup of the tree that holds `id`, a node of the document.
     #[inline]
-    pub(crate) fn lookup(&self, id: NodeId) -> Lookup<'_> {
+    pub(crate) fn lookup(&self, id: NodeIndex) -> Lookup<'_> {
         let tree = self.tree(id).map_or(0, |tree| tree as usize);
         Lookup::Borrowed(&self.tables[tree])
     }
@@ -159,16 +159,17 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     }
 
     // The lookup of the tree that holds `id`, a node of the document.
-    pub(crate) fn lookup(&self, id: NodeId) -> Lookup<'_> {
+    pub(crate) fn lookup(&self, id: NodeIndex) -> Lookup<'_> {
         self.bindings.lookup(id)
     }
 
     /// The link reference definition that a reference labelled `label` leads to in the attached
     /// document: the first in document order whose label matches, as the parser matches labels.
     pub fn definition(&self, label: &str) -> Option<NodeId> {
-        let root = self.document.root();
+        let root = NodeIndex::ROOT;
         self.lookup(root)
             .definition(self.document.context(), label, &mut Scratch::default())
+            .map(NodeId::new)
     }
 
     /// The footnote definition that a footnote call with the normalized identifier `identifier`
@@ -176,12 +177,10 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     /// first in document order unless one is nested in another of its identifier, as that one
     /// is the one rendered.
     pub fn footnote_definition(&self, identifier: &str) -> Option<NodeId> {
-        let root = self.document.root();
-        self.lookup(root).footnote_definition(
-            self.document.context(),
-            identifier,
-            &mut Scratch::default(),
-        )
+        let root = NodeIndex::ROOT;
+        self.lookup(root)
+            .footnote_definition(self.document.context(), identifier, &mut Scratch::default())
+            .map(NodeId::new)
     }
 
     /// The destination and title that link or image `id` leads to: its own for a resource, and
@@ -189,8 +188,8 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     /// is the document when it is attached and the detached subtree otherwise, as it renders.
     /// `None` for an unbound reference or a node that is not a link or image.
     pub fn destination(&self, id: NodeId) -> Option<(&'d str, Option<&'d str>)> {
-        let document = self.document;
-        let kind = &document.node(id)?.kind;
+        let (document, id) = (self.document, id.index());
+        let kind = &document.nodes().get(id)?.kind;
         let cx = document.context();
         let lookup = self.lookup(id);
         crate::bindings::destination(document.source(), document.arena(), kind, |label| {
@@ -202,7 +201,8 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     /// the root, with each reference bound in the tree that holds it, as
     /// [`Document::events`] gives the attached document's. An invalid ID yields no events.
     pub fn subtree_events(&self, id: NodeId) -> DocumentEvents<'_, S> {
-        match self.document.node(id) {
+        let id = id.index();
+        match self.document.nodes().get(id) {
             Some(_) => self.document.events_with(id, self.lookup(id)),
             None => self.document.events_with(id, Lookup::Owned(Box::default())),
         }
@@ -212,7 +212,8 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     /// raw HTML, with each reference or footnote call that nothing binds as the text it renders
     /// as, as [`Resolution::subtree_events`] gives it. An invalid ID gives no text.
     pub fn text_content(&self, id: NodeId) -> String {
-        if self.document.node(id).is_none() {
+        let id = id.index();
+        if self.document.nodes().get(id).is_none() {
             return String::new();
         }
         self.document
@@ -222,8 +223,15 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     /// The headings of the attached document, with their text and anchors, by the HTML writer's
     /// rules. Filtered headings still reserve their anchors.
     pub fn headings(&self, options: &crate::HeadingOptions) -> Vec<crate::HeadingEntry> {
-        let root = self.document.root();
-        self.document.headings_with(*options, self.lookup(root))
+        let root = NodeIndex::ROOT;
+        let headings = self.document.headings_with(*options, self.lookup(root));
+        let entry = |(node, level, text, anchor)| crate::HeadingEntry {
+            node: NodeId::new(node),
+            level,
+            text,
+            anchor,
+        };
+        headings.into_iter().map(entry).collect()
     }
 
     /// Render the whole document through the shared event HTML writer, as
@@ -236,7 +244,7 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
         options: &crate::CompileOptions,
         output: &mut impl core::fmt::Write,
     ) -> Result<(), StreamError> {
-        let root = self.document.root();
+        let root = NodeIndex::ROOT;
         self.document
             .render_node_with(root, options, output, self.lookup(root))
     }
@@ -250,7 +258,7 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
         &self,
         options: &crate::MarkdownOptions,
     ) -> Result<String, crate::message::Message> {
-        let root = self.document.root();
+        let root = NodeIndex::ROOT;
         crate::markdown::write_node(self.document, root, options, false, Some(self.lookup(root)))
             .map(|(output, _)| output)
     }
@@ -301,7 +309,8 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
         options: &crate::CompileOptions,
         output: &mut impl core::fmt::Write,
     ) -> Result<(), StreamError> {
-        if self.document.node(id).is_none() {
+        let id = id.index();
+        if self.document.nodes().get(id).is_none() {
             return Err(StreamError::InvalidRange);
         }
         self.document
@@ -416,7 +425,8 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
         parent: NodeId,
         markdown: &str,
     ) -> Result<Document<String>, StreamError> {
-        if self.document.node(parent).is_none() {
+        let parent = parent.index();
+        if self.document.nodes().get(parent).is_none() {
             return Err(StreamError::InvalidRange);
         }
         if self.document.parse_options().unbound_references {

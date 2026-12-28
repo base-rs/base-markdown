@@ -2,7 +2,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! Copying content from one document into another.
-use super::{borrow_kind, defines, next_descendant, Document, NodeId};
+use super::{borrow_kind, defines, next_descendant, Document, NodeId, NodeIndex};
 use crate::stream::{EventKind, StreamError, Tag, Text};
 use crate::NodeSyntax;
 use alloc::vec::Vec;
@@ -28,7 +28,7 @@ pub struct Inserted {
 pub(super) struct Plan {
     // The selected source nodes that are copied into the parent, in order, with `None` for a new
     // separator.
-    top: Vec<Option<NodeId>>,
+    top: Vec<Option<NodeIndex>>,
     heading_shift: i8,
 }
 
@@ -41,19 +41,20 @@ fn shifted(level: u8, shift: i8) -> Result<u8, StreamError> {
 }
 
 impl<S: AsRef<str>> Document<S> {
-    // The edit behind `Editor::insert_from`, which documents it.
+    // The edit behind `Editor::insert_from`, which documents it, giving the children it added,
+    // which the editor gives as `Inserted`.
     pub(crate) fn insert_from<T: AsRef<str>>(
         &mut self,
-        parent: NodeId,
-        after: Option<NodeId>,
+        parent: NodeIndex,
+        after: Option<NodeIndex>,
         source: &Document<T>,
-        nodes: impl IntoIterator<Item = NodeId>,
+        nodes: impl IntoIterator<Item = NodeIndex>,
         options: &InsertOptions,
-    ) -> Result<Inserted, StreamError> {
-        let next = match self.node(parent) {
+    ) -> Result<Vec<NodeIndex>, StreamError> {
+        let next = match self.nodes().get(parent) {
             Some(node) => match after {
                 None => node.first_child,
-                Some(after) => match self.node(after) {
+                Some(after) => match self.nodes().get(after) {
                     Some(node) if node.parent == Some(parent) => node.next_sibling,
                     _ => return Err(StreamError::InvalidRange),
                 },
@@ -71,7 +72,8 @@ impl<S: AsRef<str>> Document<S> {
     /// `None` when `heading` is not a heading. This takes time linear in the siblings in the
     /// section.
     pub fn heading_section_last(&self, heading: NodeId, subsections: bool) -> Option<NodeId> {
-        let EventKind::Start(Tag::Heading(level)) = self.node(heading)?.kind else {
+        let heading = heading.index();
+        let EventKind::Start(Tag::Heading(level)) = self.nodes().get(heading)?.kind else {
             return None;
         };
         let mut last = heading;
@@ -83,17 +85,17 @@ impl<S: AsRef<str>> Document<S> {
             }
             last = next;
         }
-        Some(last)
+        Some(NodeId::new(last))
     }
 
     // Plan copying `nodes` of `source` into `parent` after `after` and before `next`, checking
     // everything that can fail.
     pub(super) fn plan<T: AsRef<str>>(
         &self,
-        parent: NodeId,
-        (after, next): (Option<NodeId>, Option<NodeId>),
+        parent: NodeIndex,
+        (after, next): (Option<NodeIndex>, Option<NodeIndex>),
         source: &Document<T>,
-        nodes: impl IntoIterator<Item = NodeId>,
+        nodes: impl IntoIterator<Item = NodeIndex>,
         options: &InsertOptions,
     ) -> Result<Plan, StreamError> {
         // Callers check that the parent is a node of this document.
@@ -104,10 +106,10 @@ impl<S: AsRef<str>> Document<S> {
         // tree, as nothing of the source is resolved.
         let mut selected = Vec::new();
         for id in nodes {
-            source.node(id).ok_or(StreamError::InvalidRange)?;
+            source.nodes().get(id).ok_or(StreamError::InvalidRange)?;
             selected.push(id);
         }
-        let nested = parent != self.root();
+        let nested = parent != NodeIndex::ROOT;
         let tight = nested && self.tight_item(parent);
         // Into a container of blocks, the separators between the copies and the parent's children
         // beside them are those the parser writes there: one after a block that something
@@ -126,7 +128,7 @@ impl<S: AsRef<str>> Document<S> {
                 .find(|&&id| !source.separator(id))
                 .is_some_and(|&id| phrasing(&source.nodes[id.index()].kind)),
         };
-        let top: Vec<Option<NodeId>> = if !inline
+        let top: Vec<Option<NodeIndex>> = if !inline
             && matches!(
                 tag.kind().content(),
                 crate::stream::Content::Root | crate::stream::Content::Blocks
@@ -136,8 +138,9 @@ impl<S: AsRef<str>> Document<S> {
             // Whether a separator goes between a block, a paragraph or not, and the next.
             let apart = |left: bool, right: bool| !(tight && left && !right);
             // Whether the child `id` is a paragraph, if it is not a separator.
-            let block =
-                |id: NodeId| (!self.separator(id)).then(|| paragraph(&self.nodes[id.index()].kind));
+            let block = |id: NodeIndex| {
+                (!self.separator(id)).then(|| paragraph(&self.nodes[id.index()].kind))
+            };
             // Whether the block before the next copy is a paragraph, if one that a separator
             // follows is right before it.
             let mut left = after
@@ -217,16 +220,17 @@ impl<S: AsRef<str>> Document<S> {
         })
     }
 
-    // Copy what `plan` copies of `source` into `parent`, after `after` and before `next`.
+    // Copy what `plan` copies of `source` into `parent`, after `after` and before `next`, giving
+    // the children added.
     pub(super) fn apply<T: AsRef<str>>(
         &mut self,
         plan: &Plan,
-        parent: NodeId,
-        after: Option<NodeId>,
-        next: Option<NodeId>,
+        parent: NodeIndex,
+        after: Option<NodeIndex>,
+        next: Option<NodeIndex>,
         source: &Document<T>,
-    ) -> Inserted {
-        let mut inserted = Inserted::default();
+    ) -> Vec<NodeIndex> {
+        let mut inserted = Vec::new();
         let mut previous = after;
         for &id in &plan.top {
             let copy = match id {
@@ -239,7 +243,7 @@ impl<S: AsRef<str>> Document<S> {
                 }
                 Some(id) => self.copy_planned(source, plan, id, parent, previous, next),
             };
-            inserted.nodes.push(copy);
+            inserted.push(copy);
             previous = Some(copy);
         }
         inserted
@@ -251,16 +255,16 @@ impl<S: AsRef<str>> Document<S> {
         &mut self,
         source: &Document<T>,
         plan: &Plan,
-        root: NodeId,
-        parent: NodeId,
-        previous: Option<NodeId>,
-        next: Option<NodeId>,
-    ) -> NodeId {
+        root: NodeIndex,
+        parent: NodeIndex,
+        previous: Option<NodeIndex>,
+        next: Option<NodeIndex>,
+    ) -> NodeIndex {
         let copy = |document: &mut Self,
-                    id: NodeId,
-                    parent: NodeId,
-                    previous: Option<NodeId>,
-                    next: Option<NodeId>,
+                    id: NodeIndex,
+                    parent: NodeIndex,
+                    previous: Option<NodeIndex>,
+                    next: Option<NodeIndex>,
                     nested: bool| {
             let node = &source.nodes[id.index()];
             let mut kind =
@@ -272,7 +276,7 @@ impl<S: AsRef<str>> Document<S> {
             // A link's form describes only the copied node, so it survives; an item's spread is in
             // its kind. An item copied with its list keeps its number, which placing it gave it
             // anew, but for a list's first, whose number is the list's start.
-            match source.syntax(id) {
+            match source.syntax_at(id) {
                 Some(NodeSyntax::Link { form }) => document.syntax.set(
                     copy,
                     super::spellings::Spelling::Explicit(NodeSyntax::Link { form }),

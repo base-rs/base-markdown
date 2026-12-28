@@ -14,7 +14,7 @@ use crate::{
         char::{classify, Kind},
         scheme::{scheme, SchemeKind},
     },
-    Document, LineWrapping, LinkForm, NodeId, NodeSyntax,
+    Document, LineWrapping, LinkForm, NodeIndex, NodeSyntax,
 };
 
 /// How the serializer writes a link that is not a reference.
@@ -42,7 +42,7 @@ pub enum WrittenLink<'a> {
 /// is judged after what comes before it (`before_link`): after `:`, `www.a@b.cd` is an email.
 pub fn written_link<'a, S: AsRef<str>>(
     document: &'a Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     destination: &str,
     has_title: bool,
     after_boundary: bool,
@@ -85,7 +85,7 @@ pub fn written_link<'a, S: AsRef<str>>(
         auto_link_text(document, id, destination, has_title, state)
             .filter(|_| !state.options.resource_link || state.stack.contains(&ConstructName::Label))
     };
-    let stored = match document.syntax(id) {
+    let stored = match document.syntax_at(id) {
         Some(NodeSyntax::Link {
             form: LinkForm::Bare,
         }) if !state.options.resource_link && !has_title => bare()
@@ -115,7 +115,11 @@ pub fn boundary(character: char) -> bool {
 
 /// Whether `node`, written before a link, ends at a boundary, judged from the tree alone. A line
 /// ending in text is written `&#xA;`, or a space where `unwrap`, as a soft break is (#609).
-pub fn ends_at_boundary<S: AsRef<str>>(document: &Document<S>, node: NodeId, unwrap: bool) -> bool {
+pub fn ends_at_boundary<S: AsRef<str>>(
+    document: &Document<S>,
+    node: NodeIndex,
+    unwrap: bool,
+) -> bool {
     match &document.linked(node).kind {
         EventKind::Text(value) => value
             .resolve(document.source())
@@ -143,24 +147,24 @@ pub fn ends_at_boundary<S: AsRef<str>>(document: &Document<S>, node: NodeId, unw
 /// ending once written. What writes nothing (`State::writes_nothing`) is passed over.
 fn boundary_after<S: AsRef<str>>(
     document: &Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     unwrap: bool,
     references: bool,
     state: &State,
 ) -> bool {
     let encoded = crate::markdown::escape::line_endings_encoded(&state.stack);
-    let written_after = |node: NodeId| {
-        let next = document.linked(node).next_sibling();
+    let written_after = |node: NodeIndex| {
+        let next = document.linked(node).next_sibling;
         state.nearest_written(document, next, false)
     };
     let node = document.linked(id);
-    let kind = |sibling: NodeId| &document.linked(sibling).kind;
+    let kind = |sibling: NodeIndex| &document.linked(sibling).kind;
     // Whether soft break `sibling` is written as a reference that the link takes.
-    let taken = |sibling: NodeId| {
+    let taken = |sibling: NodeIndex| {
         references
             && (encoded
                 || written_after(sibling).is_none()
-                    && node.parent().is_some_and(|parent| {
+                    && node.parent.is_some_and(|parent| {
                         matches!(
                             document.linked(parent).kind,
                             EventKind::Start(
@@ -198,7 +202,7 @@ fn boundary_after<S: AsRef<str>>(
             Some(_) => return spaces,
             None => {
                 return node
-                    .parent()
+                    .parent
                     .is_some_and(|parent| match document.linked(parent).kind {
                         EventKind::Start(
                             Tag::Paragraph { .. } | Tag::Heading(_) | Tag::TableCell,
@@ -213,13 +217,13 @@ fn boundary_after<S: AsRef<str>>(
 
 /// Whether only the closing runs of emphasis, strong or strikethrough, at least one, come between
 /// link `id` and code with a language after it, but for what writes nothing.
-fn before_language<S: AsRef<str>>(document: &Document<S>, id: NodeId, state: &State) -> bool {
-    let kind = |node: NodeId| &document.linked(node).kind;
+fn before_language<S: AsRef<str>>(document: &Document<S>, id: NodeIndex, state: &State) -> bool {
+    let kind = |node: NodeIndex| &document.linked(node).kind;
     let mut node = id;
     let mut closes = false;
     loop {
         let entry = document.linked(node);
-        if let Some(next) = state.nearest_written(document, entry.next_sibling(), false) {
+        if let Some(next) = state.nearest_written(document, entry.next_sibling, false) {
             return closes
                 && matches!(
                     kind(next),
@@ -229,10 +233,10 @@ fn before_language<S: AsRef<str>>(document: &Document<S>, id: NodeId, state: &St
                     }
                 );
         }
-        match entry.parent().map(kind) {
+        match entry.parent.map(kind) {
             Some(EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete)) => {
                 closes = true;
-                node = entry.parent().unwrap();
+                node = entry.parent.unwrap();
             }
             _ => return false,
         }
@@ -329,7 +333,7 @@ impl Before<'_> {
 /// What is before a node that writes nothing (`State::writes_nothing`) counts instead of it.
 fn before_link<'a, S: AsRef<str>>(
     document: &'a Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     destination: &str,
     state: &State,
 ) -> Before<'a> {
@@ -402,7 +406,7 @@ fn email_after(byte: u8) -> bool {
 /// text is not empty.
 pub fn encodes_before<S: AsRef<str>>(
     document: &Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     destination: &str,
     text: &str,
     state: &State,
@@ -424,7 +428,7 @@ pub fn encodes_before<S: AsRef<str>>(
 /// something, and none is asked.
 fn link_text<'a, S: AsRef<str>>(
     document: &'a Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     state: &State,
 ) -> Option<&'a str> {
     // The flag is found only by `write`, which sets `serialization_root` too: a state made
@@ -435,6 +439,7 @@ fn link_text<'a, S: AsRef<str>>(
         "a link's text is judged only in a write, which finds `may_write_nothing`"
     );
     let mut children = document
+        .nodes()
         .children(id)
         .filter(|&child| !state.may_write_nothing || !state.writes_nothing(document, child));
     let child = children.next()?;
@@ -451,7 +456,7 @@ fn link_text<'a, S: AsRef<str>>(
 /// options.
 fn auto_link_text<'a, S: AsRef<str>>(
     document: &'a Document<S>,
-    id: NodeId,
+    id: NodeIndex,
     destination: &str,
     has_title: bool,
     state: &State,
