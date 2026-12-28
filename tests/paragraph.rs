@@ -14,32 +14,34 @@ fn paragraphs_preserve_container_chunks_and_source_positions() {
     );
     let tree = Document::parse(source, &ParseOptions::default()).unwrap();
     let children: Vec<_> = tree
-        .children(tree.root())
-        .filter(|id| {
+        .root()
+        .children()
+        .filter(|node| {
             !matches!(
-                tree.node(*id).unwrap().kind,
+                node.kind(),
                 base_markdown::stream::EventKind::Separator { .. }
             )
         })
         .collect();
-    let paragraph = tree.children(children[0]).next().unwrap();
+    let paragraph = children[0].first_child().unwrap();
     assert!(matches!(
-        tree.node(paragraph).unwrap().kind,
+        paragraph.kind(),
         base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Paragraph { .. })
     ));
-    assert_eq!(tree.node(paragraph).unwrap().span, 2..14);
-    let emphasis = tree
-        .children(paragraph)
-        .find(|id| {
+    assert_eq!(paragraph.span(), 2..14);
+    let emphasis = paragraph
+        .children()
+        .find(|node| {
             matches!(
-                tree.node(*id).unwrap().kind,
+                node.kind(),
                 base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Emphasis)
             )
         })
         .unwrap();
-    assert_eq!(tree.node(emphasis).unwrap().span, 9..12);
-    assert_eq!(tree.node(children[1]).unwrap().span, 16..26);
-    assert_eq!(tree.resolve().text_content(paragraph), "a\tb\nc");
+    assert_eq!(emphasis.span(), 9..12);
+    assert_eq!(children[1].span(), 16..26);
+    let resolution = tree.resolve();
+    assert_eq!(resolution.at(paragraph).unwrap().text_content(), "a\tb\nc");
 }
 
 #[test]

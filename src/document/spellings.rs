@@ -122,9 +122,9 @@ impl Spellings {
     }
 
     /// The number that item `id` of an ordered list of `nodes` shows, and the leading zeros it
-    /// is written with, in constant time ([`super::Document::syntax`]), or `None` for an item of
-    /// no ordered list. A later item with no explicit number, whose source in `source` spells
-    /// none, such as one of a bullet list made ordered, shows its list's start.
+    /// is written with, in constant time ([`NodeRef::syntax`](crate::NodeRef::syntax)), or `None`
+    /// for an item of no ordered list. A later item with no explicit number, whose source in
+    /// `source` spells none, such as one of a bullet list made ordered, shows its list's start.
     pub(crate) fn item_number(
         &self,
         nodes: Nodes<'_>,
@@ -453,7 +453,7 @@ mod tests {
         let paragraph = editor.view().node(link_at).unwrap().parent().unwrap().id();
         editor.detach(paragraph).unwrap();
         let document = editor.commit();
-        assert!(document.node(link_at).is_none());
+        assert!(document.nodes().get(link_at.index()).is_none());
         assert_eq!(document.syntax.slots, slots);
         assert!(
             matches!(

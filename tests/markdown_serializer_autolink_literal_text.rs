@@ -10,7 +10,7 @@ use pretty_assertions::assert_eq;
 mod support;
 use support::fixture::canonical;
 use support::linear::{assert_linear, timed};
-use support::session::Read;
+use support::session::{Read, Tree};
 
 fn parse(source: &str) -> Document<String> {
     Document::parse(source.to_owned(), &ParseOptions::default()).unwrap()
@@ -19,7 +19,7 @@ fn parse(source: &str) -> Document<String> {
 /// The text nodes of `document`, in order.
 fn texts(document: &impl Read) -> Vec<NodeId> {
     document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .filter(|&id| matches!(document.node(id).unwrap().kind(), EventKind::Text(_)))
         .collect()
 }
@@ -317,10 +317,11 @@ fn emails_no_www_literal_takes_are_written_bare() {
     ] {
         let document = support::normalized(parse(source));
         let links = document
-            .descendants(document.root())
-            .filter(|&id| {
+            .root()
+            .descendants()
+            .filter(|node| {
                 matches!(
-                    document.node(id).unwrap().kind,
+                    node.kind(),
                     EventKind::Start(base_markdown::stream::Tag::Link(_))
                 )
             })

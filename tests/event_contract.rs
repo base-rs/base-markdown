@@ -636,7 +636,8 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
             assert_eq!(node.parent().map(|parent| parent.id()), Some(root));
             id = node.next_sibling().map(|next| next.id());
             if matches!(node.kind(), EventKind::Text(_)) {
-                let value = format!("{}!", ast.resolution().text_content(current));
+                let resolution = ast.resolution();
+                let value = format!("{}!", resolution.node(current).unwrap().text_content());
                 ast.set_text(current, value).unwrap();
             } else {
                 ast.set_text(current, "\n").unwrap();
@@ -686,7 +687,6 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
     }
     let id = node.id();
     let tiny = Document::parse("", &Options::default().parse).unwrap();
-    assert!(tiny.node(id).is_none());
     let mut tiny = tiny.edit(MarkdownOptions::default());
     assert!(tiny.set_text(id, "x").is_err());
     assert!(tiny.set_kind(id, EventKind::Rule).is_err());
@@ -867,16 +867,13 @@ fn paragraph_tightness_follows_its_own_list() {
         let mut html = String::new();
         document.render_html(&options.compile, &mut html).unwrap();
         assert_eq!(html, expected, "{source:?}");
-        for id in document.descendants(document.root()) {
-            if matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::Paragraph)
-            ) {
+        let resolution = document.resolve();
+        for node in document.root().descendants() {
+            if matches!(node.kind(), EventKind::Start(Tag::Paragraph)) {
                 let mut alone = String::new();
-                document
-                    .resolve().render_node(id, &options.compile, &mut alone)
-                    .unwrap();
-                let text = document.resolve().text_content(id);
+                let paragraph = resolution.at(node).unwrap();
+                paragraph.render_node(&options.compile, &mut alone).unwrap();
+                let text = paragraph.text_content();
                 let wrapped = format!("<p>{text}</p>");
                 assert!(
                     alone == text || alone == wrapped,

@@ -137,14 +137,10 @@ fn nested_empty_items_end_the_outer_item_after_a_blank_line() {
         let document =
             base_markdown::Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
         let item = document
-            .descendants(document.root())
-            .find(|id| {
-                matches!(
-                    document.node(*id).unwrap().kind,
-                    EventKind::Start(Tag::Item { .. })
-                )
-            })
+            .root()
+            .descendants()
+            .find(|node| matches!(node.kind(), EventKind::Start(Tag::Item { .. })))
             .unwrap();
-        assert_eq!(document.node(item).unwrap().span, 0..expected_end);
+        assert_eq!(item.span(), 0..expected_end);
     }
 }

@@ -14,7 +14,7 @@ use support::fixture::parse_fixture;
 use support::fixture::Position;
 use support::fixture::{Link, Node, Paragraph, Root, Text};
 use support::linear::{assert_linear, timed};
-use support::session::Read;
+use support::session::{Read, Tree};
 
 #[test]
 fn autolink_literal() -> Result<(), message::Message> {
@@ -3195,7 +3195,7 @@ fn www_does_not_start_after_a_bracket() {
     // The commit normalizes the edited tree.
     let mut document = document.edit(base_markdown::MarkdownOptions::default());
     let text = document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .find(|&id| {
             matches!(
                 document.node(id).unwrap().kind(),
@@ -3268,7 +3268,7 @@ fn literals_run_on_through_brackets() {
     // The commit normalizes the edited tree.
     let mut document = document.edit(base_markdown::MarkdownOptions::default());
     let text = document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .find(|&id| {
             matches!(
                 document.node(id).unwrap().kind(),

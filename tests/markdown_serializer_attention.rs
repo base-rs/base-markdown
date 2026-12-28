@@ -10,7 +10,7 @@ use support::fixture::{
     canonical, to_markdown as to, to_markdown_with_options as to_md_with_opts, Blockquote, Break,
     Delete, Emphasis, InlineCode, Link, Node, Paragraph, Root, Strong, Text,
 };
-use support::session::Read;
+use support::session::{Read, Tree};
 
 fn text(value: &str) -> Node {
     Node::Text(Text {
@@ -781,7 +781,7 @@ fn encode_after_cleared_text() {
         Document::parse("see *old.*&#x6E;ew text\n".to_owned(), &ParseOptions::gfm()).unwrap();
     let mut editor = document.edit(Default::default());
     let cleared = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),

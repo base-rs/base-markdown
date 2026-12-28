@@ -166,7 +166,7 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
     assert_linear("separators after a list", 1 << 9, |count| {
         let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let list = editor
             .append_child(
                 root,
@@ -314,7 +314,7 @@ fn writing_blocks_that_write_nothing_is_linear() {
         |count| {
             let document = parse("- [ ] a\n");
             let mut editor = edit(document);
-            let item = children(&editor, editor.root(), |_| true)[0];
+            let item = children(&editor, editor.root_id(), |_| true)[0];
             let item = children(&editor, item, |_| true)[0];
             let task = children(&editor, item, paragraph)[0];
             editor.detach(task).unwrap();
@@ -340,7 +340,7 @@ fn writing_blocks_that_write_nothing_is_linear() {
         let document = parse(&"- ***a***\n  - ***b***\n\n***\n\n".repeat(count));
         // Detached and normalized in one session, which keeps them until its commit.
         let mut editor = edit(document);
-        let lists = children(&editor, editor.root(), |kind| {
+        let lists = children(&editor, editor.root_id(), |kind| {
             matches!(kind, EventKind::Start(Tag::List { .. }))
         });
         for list in lists {

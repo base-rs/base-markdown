@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-use crate::{stream::EventKind, NodeId};
+use crate::{stream::EventKind, Committed, NodeRef};
 use alloc::{collections::BTreeMap, string::String};
 
 /// Borrow semantic text with the same inline rules for heading IDs and AST text.
@@ -51,11 +51,13 @@ impl Default for HeadingOptions {
         }
     }
 }
-/// A heading's stable node ID, plain text and unique HTML anchor.
+/// A heading's node, plain text and unique HTML anchor: a committed document's node from
+/// [`Resolution::headings`](crate::Resolution::headings), and a session's from
+/// [`ViewResolution::headings`](crate::ViewResolution::headings).
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct HeadingEntry {
+pub struct HeadingEntry<'a, B = Committed, S = String> {
     /// Heading node.
-    pub node: NodeId,
+    pub node: NodeRef<'a, B, S>,
     /// Heading level.
     pub level: u8,
     /// Semantic plain text.

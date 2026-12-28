@@ -11,8 +11,17 @@ use crate::tests::helpers::markdown_serializer_literal_edits::{
 };
 use base_markdown::stream::Target;
 use base_markdown::stream::{EventKind, Tag, Text};
-use base_markdown::MarkdownOptions;
+use base_markdown::{Document, MarkdownOptions, NodeRef};
 use pretty_assertions::assert_eq;
+
+/// The links of a committed `document`, in document order, as `links` finds a session's.
+fn document_links(document: &Document<String>) -> Vec<NodeRef<'_>> {
+    document
+        .root()
+        .descendants()
+        .filter(|node| matches!(node.kind(), EventKind::Start(Tag::Link { .. })))
+        .collect()
+}
 
 #[test]
 fn constructed_links_are_explicit() {
@@ -34,7 +43,7 @@ fn constructed_links_are_explicit() {
     ] {
         let document = parse("www.a.b\n");
         let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.root();
+        let root = editor.root_id();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -64,7 +73,7 @@ fn bare_links_in_table_cells_with_a_pipe_stay_bare() {
     let mut editor = document.edit(MarkdownOptions::default());
     let link = links(&editor)[0];
     let cell = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .filter(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -82,7 +91,7 @@ fn bare_links_in_table_cells_with_a_pipe_stay_bare() {
     // The writer meets the separator before the table, which normalizing removes, in a copy of
     // the tree, whose link keeps the form that its source shows.
     let document = as_built(editor.view());
-    assert_eq!(document.syntax(links(&document)[0]), bare());
+    assert_eq!(document_links(&document)[0].syntax(), bare());
     assert_serializes(
         &document,
         // The literal there reads `\\|` as `|`, as cmark-gfm does (#477).
@@ -137,7 +146,7 @@ fn literal_autolinks_moved_into_image_text_are_written_explicitly() {
     let document = parse("![x ](i)\n\nwww.a.b\n");
     let mut editor = document.edit(MarkdownOptions::default());
     let image = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -153,6 +162,6 @@ fn literal_autolinks_moved_into_image_text_are_written_explicitly() {
     // The writer meets the two separators in a row, which normalizing joins, in a copy of the
     // tree, whose link keeps the form that its source shows.
     let document = as_built(editor.view());
-    assert_eq!(document.syntax(links(&document)[0]), bare());
+    assert_eq!(document_links(&document)[0].syntax(), bare());
     assert_serializes(&document, "![x [www.a.b](https://www.a.b)](i)\n");
 }

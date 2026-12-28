@@ -9,7 +9,7 @@
 mod helpers;
 mod support;
 use helpers::{heading, options, unwritable};
-use support::session::{commit_unchanged, Read};
+use support::session::{commit_unchanged, Read, Tree};
 
 use support::unchanged_by_normalize;
 
@@ -320,7 +320,7 @@ fn www_language_in_edited_trees() {
     ] {
         let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.root();
+        let root = editor.root_id();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -622,15 +622,10 @@ fn a_list_written_alone_reads_back_as_one_block() {
         to_markdown_with_options(&document, &options).unwrap(),
         "+ a\n\n* ```\n  - -\n  ```\n* ```\n  * *\n  ```\n"
     );
-    let lists: Vec<_> = document.children(document.root()).collect();
+    let lists: Vec<_> = document.root().children().collect();
     for (list, written) in lists
         .iter()
-        .filter(|&&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::List { .. })
-            )
-        })
+        .filter(|list| matches!(list.kind(), EventKind::Start(Tag::List { .. })))
         .zip(["+ a\n", "+ ```\n  - -\n  ```\n+ ```\n  * *\n  ```\n"])
     {
         let alone = support::fixture::to_markdown_node(&document, *list, &options).unwrap();
@@ -638,8 +633,9 @@ fn a_list_written_alone_reads_back_as_one_block() {
         let read =
             support::normalized(Document::parse(alone.as_str(), &ParseOptions::default()).unwrap());
         let blocks = read
-            .children(read.root())
-            .filter(|&id| !matches!(read.node(id).unwrap().kind, EventKind::Separator { .. }))
+            .root()
+            .children()
+            .filter(|block| !matches!(block.kind(), EventKind::Separator { .. }))
             .count();
         assert_eq!(blocks, 1, "{alone:?}");
     }
@@ -834,14 +830,14 @@ fn caret_definitions_alone() {
             options(&["!footnote"])
         };
         let document = Document::parse(source, &options).unwrap();
-        let caret = |id| {
-            matches!(&document.node(id).unwrap().kind, EventKind::Definition { label, .. }
+        let caret = |node: base_markdown::NodeRef<'_, _, _>| {
+            matches!(node.kind(), EventKind::Definition { label, .. }
                 if label.resolve(document.source()).unwrap().starts_with('^'))
         };
-        for id in document.descendants(document.root()) {
+        for node in document.root().descendants() {
             let written =
-                support::fixture::to_markdown_node(&document, id, &MarkdownOptions::default());
-            let label = match &document.node(id).unwrap().kind {
+                support::fixture::to_markdown_node(&document, node, &MarkdownOptions::default());
+            let label = match node.kind() {
                 EventKind::Definition { label, .. } => label.resolve(document.source()).unwrap(),
                 // The definitions' container writes them both, as `caret_definitions` checks.
                 _ => {
@@ -854,18 +850,18 @@ fn caret_definitions_alone() {
                     // Only a label that holds whitespace, or one read without footnotes, has a
                     // spelling alone.
                     assert!(
-                        !caret(id) || !footnote || label.contains(' '),
+                        !caret(node) || !footnote || label.contains(' '),
                         "{:?}",
                         source
                     );
                     assert_eq!(
                         output,
-                        format!("[{}]: {}\n", label, if caret(id) { "#" } else { "/u" })
+                        format!("[{}]: {}\n", label, if caret(node) { "#" } else { "/u" })
                     );
                 }
                 Err(error) => {
                     assert!(
-                        caret(id) && footnote && !label.contains(' '),
+                        caret(node) && footnote && !label.contains(' '),
                         "{:?}",
                         source
                     );
@@ -923,7 +919,12 @@ fn a_caret_definition_after_a_copy_stays_written() {
     )
     .unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let quote = editor.node(editor.root()).unwrap().first_child().unwrap();
+    let quote = editor
+        .node(editor.root_id())
+        .unwrap()
+        .first_child()
+        .unwrap()
+        .id();
     editor.detach(quote).unwrap();
     editor.normalize();
     // Normalizing leaves the detached tree as it is, which the commit then frees. The commit's
@@ -931,7 +932,6 @@ fn a_caret_definition_after_a_copy_stays_written() {
     assert_eq!(editor.view().node(quote).unwrap().descendants().count(), 4);
     let document = commit_unchanged(editor);
     assert!(unchanged_by_normalize(&document));
-    assert!(document.node(quote).is_none());
 }
 
 /// Escape a line that could start a delimiter row.
@@ -983,7 +983,7 @@ fn closing_sequence_before_a_language() {
             Document::<String>::parse(String::from(source), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let text = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
             .unwrap();
         editor
@@ -1007,7 +1007,7 @@ fn html_block_before_an_html_block() {
         )
         .unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.root();
+        let root = editor.root_id();
         editor
             .append_child(
                 root,
@@ -1054,7 +1054,7 @@ fn continued_html_left_unclosed_is_closed() {
         let document =
             Document::parse(String::from(value), &options(&["html_block_blank_lines"])).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
-        let root = editor.root();
+        let root = editor.root_id();
         editor.append_child(root, after).unwrap();
         // `normalize` meets the tree as the edit built it in a copy of it.
         assert!(!support::view_unchanged_by_normalize(editor.view()));
@@ -1090,7 +1090,7 @@ fn text_an_email_would_take_before_a_language_is_refused() {
         let document = Document::parse(source, &options).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let text = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(editor.node(id).unwrap().kind(), EventKind::Text(text)
                     if text.resolve(editor.source()).ok() == Some(from))

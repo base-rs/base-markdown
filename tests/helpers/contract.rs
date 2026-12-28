@@ -37,14 +37,14 @@ pub(crate) fn first(document: &impl Read, id: NodeId) -> NodeId {
 /// The first node in document order, attached, that `matches`.
 pub(crate) fn find(document: &impl Read, matches: impl Fn(&EventKind) -> bool) -> NodeId {
     document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .find(|&id| matches(document.node(id).unwrap().kind()))
         .unwrap()
 }
 
 pub(crate) fn all(document: &impl Read, matches: impl Fn(&EventKind) -> bool) -> Vec<NodeId> {
     document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .filter(|&id| matches(document.node(id).unwrap().kind()))
         .collect()
 }

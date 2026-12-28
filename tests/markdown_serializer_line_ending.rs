@@ -437,7 +437,7 @@ fn carriage_returns_in_constructed_labels_are_rejected() {
     for label in ["l\rm", "l\r\nm", "\\\r", "\rl\r"] {
         let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(Default::default());
-        let root = editor.root();
+        let root = editor.root_id();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();

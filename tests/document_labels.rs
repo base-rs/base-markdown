@@ -40,7 +40,7 @@ fn label_in<'a>(source: &'a str, kind: &'a EventKind<'_>) -> Option<&'a str> {
 /// The nodes of `document` with a label, in document order.
 fn labelled(document: &impl Read) -> Vec<NodeId> {
     document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .filter(|&id| label_of(document, document.node(id).unwrap().kind()).is_some())
         .collect()
 }
@@ -56,13 +56,10 @@ fn labelled_in(view: View<'_, String>) -> Vec<NodeId> {
 
 /// The labels of `document`, in document order.
 fn labels(document: &Document<String>) -> Vec<String> {
-    labelled(document)
-        .into_iter()
-        .map(|id| {
-            label_of(document, &document.node(id).unwrap().kind)
-                .unwrap()
-                .to_owned()
-        })
+    document
+        .root()
+        .descendants()
+        .filter_map(|node| label_in(document.source(), node.kind()).map(str::to_owned))
         .collect()
 }
 
@@ -181,9 +178,9 @@ fn every_parsed_label_is_valid() {
         assert!(unchanged_by_normalize(&document), "{:?}", source);
         // A definition whose label starts with `^` reads back as a footnote definition where it
         // starts a block, which it does unless it continues another definition lazily.
-        let footnote_like = document.descendants(document.root()).any(|id| {
+        let footnote_like = document.root().descendants().any(|node| {
             matches!(
-                &document.node(id).unwrap().kind,
+                node.kind(),
                 EventKind::Definition { label, .. }
                     if label.resolve(document.source()).unwrap().starts_with('^')
             )
@@ -437,7 +434,7 @@ fn headings_with_labels_that_hold_line_endings_are_setext() {
     // normalizing makes the list loose.
     let document = parse("- p\n\n  [x][a\n  b]\n  ===\n\n[a b]: /u\n");
     let mut editor = document.edit(MarkdownOptions::default());
-    let list = editor.children(editor.root()).next().unwrap();
+    let list = editor.children(editor.root_id()).next().unwrap();
     editor
         .set_kind(
             list,

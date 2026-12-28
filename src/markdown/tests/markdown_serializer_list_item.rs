@@ -66,7 +66,7 @@ fn serializing_list_items_is_linear() {
 fn writes_the_only_item_of_a_loose_list_as_spread_as_it_records() {
     let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
     let mut editor = document.edit(Options::default());
-    let root = editor.root();
+    let root = editor.root_id();
     let list = editor
         .append_child(
             root,
@@ -136,7 +136,7 @@ fn what_writes_nothing_before_a_reference_leaves_it_no_checkbox() {
         let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(Options::default());
         let link = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(
                     editor.node(id).unwrap().kind(),
@@ -144,7 +144,7 @@ fn what_writes_nothing_before_a_reference_leaves_it_no_checkbox() {
                 )
             })
             .unwrap();
-        let paragraph = editor.node(link).unwrap().parent().unwrap();
+        let paragraph = editor.node(link).unwrap().parent().unwrap().id();
         let shortcut = EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
             kind: base_markdown::ReferenceKind::Shortcut,
             label: Value::Literal("x"),
@@ -186,10 +186,10 @@ fn what_writes_nothing_before_a_break_after_a_checkbox_leaves_it() {
         let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(Options::default());
         let first = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
             .unwrap();
-        let paragraph = editor.node(first).unwrap().parent().unwrap();
+        let paragraph = editor.node(first).unwrap().parent().unwrap().id();
         editor.detach(first).unwrap();
         if let Some(kind) = kind.clone() {
             let next = editor
@@ -225,7 +225,7 @@ fn what_is_written_after_another_node_is_not_first_in_an_item() {
     .unwrap();
     let mut editor = document.edit(Options::default());
     let link = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -233,7 +233,7 @@ fn what_is_written_after_another_node_is_not_first_in_an_item() {
             )
         })
         .unwrap();
-    let paragraph = editor.node(link).unwrap().parent().unwrap();
+    let paragraph = editor.node(link).unwrap().parent().unwrap().id();
     let empty = editor
         .append_child(paragraph, EventKind::Text(Value::Literal("")))
         .unwrap();
@@ -249,11 +249,15 @@ fn what_is_written_after_another_node_is_not_first_in_an_item() {
     let document = Document::parse("- [ ] a\n  b\n".to_owned(), &ParseOptions::default()).unwrap();
     let mut editor = document.edit(Options::default());
     let first = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
         .unwrap();
-    let paragraph = editor.node(first).unwrap().parent().unwrap();
-    let next = editor.node(first).unwrap().next_sibling();
+    let paragraph = editor.node(first).unwrap().parent().unwrap().id();
+    let next = editor
+        .node(first)
+        .unwrap()
+        .next_sibling()
+        .map(|node| node.id());
     let soft = editor
         .append_child(paragraph, EventKind::SoftBreak(Value::Literal("\n")))
         .unwrap();
@@ -283,10 +287,10 @@ fn a_break_alone_after_a_checkbox_is_not_written() {
             Document::parse("1. [x] a\n   - b\n".to_owned(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(Options::default());
         let first = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
             .unwrap();
-        let paragraph = editor.node(first).unwrap().parent().unwrap();
+        let paragraph = editor.node(first).unwrap().parent().unwrap().id();
         editor.detach(first).unwrap();
         for kind in &kinds {
             editor.append_child(paragraph, kind.clone()).unwrap();
@@ -329,7 +333,7 @@ fn task_item_after_definitions(size: usize) -> Document<String> {
     let options = ParseOptions::gfm();
     let empty = Document::parse(String::new(), &options).unwrap();
     let mut events = vec![
-        empty.node(empty.root()).unwrap().kind.clone(),
+        empty.root().kind().clone(),
         EventKind::Start(Tag::List {
             start: None,
             tight: true,

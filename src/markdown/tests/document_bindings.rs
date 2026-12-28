@@ -7,14 +7,14 @@
 use super::{as_built, built, unsettled};
 use crate::support;
 use crate::tests::helpers::document_bindings::{
-    definition, find, html, parse, parsed_events, round_trip, round_trip_normalized,
+    definition, html, parse, parsed_events, round_trip, round_trip_normalized,
 };
 use base_markdown::{
-    markdown::{to_markdown, to_markdown_node},
+    markdown::to_markdown,
     stream::{EventKind, Reference, Tag, Target, Text},
     to_html, Document, DocumentBuilder, ParseOptions, ReferenceKind,
 };
-use support::session::edit;
+use support::session::{edit, Tree};
 
 /// The edges of binding: footnote definitions with an edited identifier, labels that end with a
 /// line ending, lookups of nodes that are not references, a renderer whose output fails, an
@@ -26,16 +26,28 @@ fn binding_edges() {
     // calls of the identifier, and the other is a copy.
     let document = parse("[^n] [^m]\n\n[^n]: note\n\n[^m]: other\n");
     let mut editor = edit(document);
-    let note = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. }))
-    });
+    let note = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::FootnoteDefinition { .. })))
+        .id();
     let renamed = EventKind::Start(Tag::FootnoteDefinition {
         identifier: Text::Value("M".into()),
         label: Some(Text::Value("m".into())),
     });
-    let other = editor.view().resolve().footnote_definition("M").unwrap();
+    let other = editor
+        .view()
+        .resolve()
+        .footnote_definition("M")
+        .unwrap()
+        .id();
     editor.set_kind(note, renamed).unwrap();
-    assert_eq!(editor.view().resolve().footnote_definition("M"), Some(note));
+    assert_eq!(
+        editor
+            .view()
+            .resolve()
+            .footnote_definition("M")
+            .map(|node| node.id()),
+        Some(note)
+    );
     assert_ne!(other, note);
     assert!(!support::session::normalize_unchanged(&mut editor));
     let written = round_trip_normalized(editor);
@@ -44,32 +56,28 @@ fn binding_edges() {
     // A label that ends with a line ending reads back with a space for it.
     let document = parse("[a][b\n]\n\n[b\n]: /u\n");
     let mut editor = edit(document);
-    let b = definition(&editor, "b");
+    let b = definition(&editor, "b").id();
     editor.detach(b).unwrap();
     assert_eq!(html(&editor.view()), "<p>[a][b ]</p>\n");
     let written = round_trip(editor);
     assert_eq!(written, "\\[a]\\[b ]\n");
 
-    // A resource leads where it says; a node that is not a link, or not in the document, leads
-    // nowhere.
+    // A resource leads where it says; a node that is not a link leads nowhere.
     let document = parse("[a](/r \"t\") b\n");
-    let link = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
-    });
+    let link = document.find(|kind| matches!(kind, EventKind::Start(Tag::Link(_))));
     assert_eq!(
-        document.resolve().destination(link),
+        document.resolve().at(link).unwrap().destination(),
         Some(("/r", Some("t")))
     );
     assert_eq!(
-        document.resolve().destination(link),
+        document.resolve().at(link).unwrap().destination(),
         Some(("/r", Some("t")))
     );
-    let paragraph = document.children(document.root()).next().unwrap();
-    assert_eq!(document.resolve().destination(paragraph), None);
-    let larger = parse(&"a\n\n".repeat(16));
-    let outside = larger.descendants(larger.root()).last().unwrap();
-    assert_eq!(document.resolve().destination(outside), None);
-    assert_eq!(document.resolve().destination(outside), None);
+    let paragraph = document.root().first_child().unwrap();
+    assert_eq!(
+        document.resolve().at(paragraph).unwrap().destination(),
+        None
+    );
 
     // An unbound reference's text that fails to be written fails the render.
     struct Failing;
@@ -84,7 +92,7 @@ fn binding_edges() {
     }
     let document = parse("[a]\n\n[a]: /u\n");
     let mut editor = edit(document);
-    let a = definition(&editor, "a");
+    let a = definition(&editor, "a").id();
     editor.detach(a).unwrap();
     assert!(editor
         .view()
@@ -96,11 +104,11 @@ fn binding_edges() {
     let source = "[foo]\n\n[foo]: /u\n";
     let document = parse(source);
     let mut editor = edit(document);
-    let foo = definition(&editor, "foo");
-    let text = find(&editor, |kind| matches!(kind, EventKind::Text(_)));
-    let link = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link(_)))
-    });
+    let foo = definition(&editor, "foo").id();
+    let text = editor.find(|kind| matches!(kind, EventKind::Text(_))).id();
+    let link = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::Link(_))))
+        .id();
     editor.detach(foo).unwrap();
     editor
         .set_kind(text, EventKind::Text(Text::Literal("bar")))
@@ -160,11 +168,14 @@ fn binding_edges() {
 
     // A reference bound outside the written subtree is written as a resource with its title.
     let document = parse("[a]: /outer \"T\"\n\n> [a]\n");
-    let quote = find(&document, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
+    let quote = document.find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)));
     assert_eq!(
-        to_markdown_node(&document.resolve(), quote, &Default::default()).unwrap(),
+        document
+            .resolve()
+            .at(quote)
+            .unwrap()
+            .to_markdown_node(&Default::default())
+            .unwrap(),
         "> [a](/outer \"T\")\n"
     );
 }

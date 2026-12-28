@@ -6,20 +6,20 @@
 #[allow(unused_imports)]
 use super::{as_built, built, unsettled};
 use crate::support;
-use crate::tests::contract::by_name;
+use crate::tests::contract::{by_name, named};
 use crate::tests::helpers::contract::{
     all, built_paragraph, find, first, html, is_item, is_paragraph, normalized, paragraph, parse,
     text,
 };
 use base_markdown::{
     stream::{Event, EventKind, Tag, TagKind, Target, Text},
-    to_markdown, CompileOptions, Document, InsertOptions, LineWrapping, MarkdownOptions, NodeId,
-    ParseOptions,
+    to_markdown, Committed, CompileOptions, Document, InsertOptions, LineWrapping, MarkdownOptions,
+    NodeId, NodeRef, ParseOptions,
 };
 use support::fixture::{canonical, canonical_merging_soft_breaks};
 use support::fixture::{to_markdown_node, to_markdown_with_options};
 use support::round_trip::{self, round_trip, Outcome};
-use support::session::{commit_unchanged, edit, Read};
+use support::session::{commit_unchanged, edit, Read, Tree};
 use support::unchanged_by_normalize;
 
 /// A hard break holds its line ending, so a soft break right after a built one, which the parser gave before 0.6, is a second line ending, which normalizing joins into it, as it joins a soft break after a soft break (#492): each shape is then written as one break, and renders and reads as what it reads back as, a hard break with the soft break or without. A text that starts with a line ending after a hard break is no soft break, is encoded and stays.
@@ -113,13 +113,15 @@ fn clause_3_3_a_soft_break_after_a_built_hard_break_joins_into_it() {
     );
     // Its text is one line ending too, as a parsed one's is.
     let parsed = parse("a\\\nb\n");
-    assert_eq!(parsed.resolve().text_content(parsed.root()), "a\nb");
+    let resolution = parsed.resolve();
+    assert_eq!(resolution.at(parsed.root()).unwrap().text_content(), "a\nb");
     for kinds in [
         vec![text("a"), EventKind::HardBreak, text("b")],
         vec![text("a"), EventKind::HardBreak, soft(), text("b")],
     ] {
         let built = normalized(kinds);
-        assert_eq!(built.resolve().text_content(built.root()), "a\nb");
+        let resolution = built.resolve();
+        assert_eq!(resolution.at(built.root()).unwrap().text_content(), "a\nb");
     }
 }
 
@@ -157,8 +159,8 @@ fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
         // would remove it, so the document is built from the events of the parsed link and the
         // soft break, as moving the link into the root and appending the break left it.
         let parsed = parse(source);
-        let paragraph = first(&parsed, parsed.root());
-        let link = first(&parsed, paragraph);
+        let paragraph = parsed.root().first_child().unwrap();
+        let link = paragraph.first_child().unwrap();
         let document = built_inline(
             &parsed,
             link,
@@ -168,7 +170,7 @@ fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
         // Text that ends a paragraph in a line ending.
         let document = parse(source);
         let mut document = edit(document);
-        let paragraph = first(&document, document.root());
+        let paragraph = first(&document, document.root_id());
         let text = document.children(paragraph).nth(1).unwrap();
         document
             .set_kind(text, EventKind::Text(Text::Literal("\n")))
@@ -195,7 +197,7 @@ fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
         let document = Document::parse(source, &ParseOptions::gfm()).unwrap();
         let mut document = edit(document);
         let link = document
-            .descendants(document.root())
+            .descendants(document.root_id())
             .find(|&id| {
                 matches!(
                     document.node(id).unwrap().kind(),
@@ -203,7 +205,7 @@ fn clause_3_3_a_literal_before_a_line_ending_that_ends_a_block_is_not_bare() {
                 )
             })
             .unwrap();
-        let text = document.node(link).unwrap().next_sibling().unwrap();
+        let text = document.node(link).unwrap().next_sibling().unwrap().id();
         document
             .set_kind(text, EventKind::Text(Text::Literal("\nb")))
             .unwrap();
@@ -234,11 +236,11 @@ fn clause_3_3_an_inline_document_refuses_what_no_paragraph_holds() {
         language: None,
     };
     // The root of an empty document given `kinds`, built from their events, as appending them
-    // left it, which a session's commit would normalize.
+    // left it, which a session's commit would normalize, and the names of its children.
     let inline = |kinds: Vec<EventKind<'static>>| {
         let document = built_with(&ParseOptions::default(), kinds);
-        let ids: Vec<NodeId> = document.children(document.root()).collect();
-        (document, ids)
+        let names: Vec<String> = document.root().children().map(named).collect();
+        (document, names)
     };
     // The node that has no spelling, by its index.
     for (kinds, unwritable) in [
@@ -247,11 +249,11 @@ fn clause_3_3_an_inline_document_refuses_what_no_paragraph_holds() {
         (vec![text("a"), code(), text("b")], 1),
         (vec![code()], 0),
     ] {
-        let (document, ids) = inline(kinds);
+        let (document, names) = inline(kinds);
         let error = to_markdown(&document).unwrap_err();
         assert_eq!(error.rule_id, "unwritable-node");
         assert!(
-            error.reason.contains(&format!("{:?}", ids[unwritable])),
+            error.reason.contains(&names[unwritable]),
             "{}",
             error.reason
         );
@@ -361,17 +363,17 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
     // Inline HTML that a line holds alone starts an HTML block, of kind 7 for a tag, so it has no
     // spelling written alone (#193).
     let document = normalized("a <b> c\n");
-    let id = find(&document, |node| kind_of(node) == "html");
+    let node = document.find(|node| kind_of(node) == "html");
     assert_eq!(
-        to_markdown_node(&document, id, &MarkdownOptions::default())
+        to_markdown_node(&document, node, &MarkdownOptions::default())
             .unwrap_err()
             .rule_id,
         "unwritable-node"
     );
     for (source, kind, expected) in cases {
         let document = normalized(source);
-        let id = find(&document, |node| kind_of(node) == kind);
-        let output = to_markdown_node(&document, id, &MarkdownOptions::default()).unwrap();
+        let node = document.find(|node| kind_of(node) == kind);
+        let output = to_markdown_node(&document, node, &MarkdownOptions::default()).unwrap();
         assert_eq!(output, expected, "{:?}", source);
         // The inline document that holds only the node, but for a reference, which needs its
         // definition, which the document would then not hold.
@@ -379,7 +381,7 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
             let inline = if kind == "soft" {
                 // Normalizing removes a soft break that ends an inline document (#347), so the
                 // commit would empty it: it is built from the events of the soft break.
-                built_inline(&document, id, None)
+                built_inline(&document, node, None)
             } else {
                 let mut inline = edit(document.clone());
                 let root = inline.view().root().id();
@@ -401,19 +403,21 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
             continue;
         }
         let read = normalized(&output);
-        let paragraph = find(&read, is_paragraph);
-        let mut node = String::new();
-        document
-            .resolve()
-            .render_node(id, &CompileOptions::default(), &mut node)
+        let paragraph = read.find(is_paragraph);
+        let mut rendered = String::new();
+        let resolution = document.resolve();
+        resolution
+            .at(node)
+            .unwrap()
+            .render_node(&CompileOptions::default(), &mut rendered)
             .unwrap();
         assert_eq!(
             html(&read).trim_end(),
-            format!("<p>{}</p>", node),
+            format!("<p>{}</p>", rendered),
             "{:?}",
             source
         );
-        let again = first(&read, paragraph);
+        let again = paragraph.first_child().unwrap();
         assert_eq!(
             to_markdown_node(&read, again, &MarkdownOptions::default()).unwrap(),
             output,
@@ -422,7 +426,7 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
         );
     }
     let document = normalized("a\\\nb\n");
-    let hard = find(&document, |node| kind_of(node) == "hard");
+    let hard = document.find(|node| kind_of(node) == "hard");
     let error = to_markdown_node(&document, hard, &MarkdownOptions::default()).unwrap_err();
     assert_eq!(error.rule_id, "unwritable-node");
 }
@@ -441,7 +445,8 @@ fn clause_3_3_empty_attention_written_alone_has_no_spelling() {
         ("a ~~b~~ c\n", Tag::Delete),
     ] {
         let document = parse(source);
-        let attention = find(&document, |kind| *kind == EventKind::Start(tag.clone()));
+        let is_attention = |kind: &EventKind| *kind == EventKind::Start(tag.clone());
+        let attention = document.find(is_attention);
         assert_eq!(
             to_markdown_node(&document, attention, &MarkdownOptions::default()).unwrap(),
             source[2..source.len() - 3]
@@ -455,17 +460,16 @@ fn clause_3_3_empty_attention_written_alone_has_no_spelling() {
                 text(" c"),
                 EventKind::End(TagKind::Paragraph),
             ]);
-            let document = built_with(&ParseOptions::default(), body);
-            let attention = find(&document, |kind| *kind == EventKind::Start(tag.clone()));
-            (document, attention)
+            built_with(&ParseOptions::default(), body)
         };
         // Text written as nothing is no character either.
-        let (empty, built_attention) = built(vec![text("")]);
+        let empty = built(vec![text("")]);
+        let built_attention = empty.find(is_attention);
         let error =
             to_markdown_node(&empty, built_attention, &MarkdownOptions::default()).unwrap_err();
         assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
         let mut document = edit(document);
-        let attention = find(&document, |kind| *kind == EventKind::Start(tag.clone()));
+        let attention = find(&document, is_attention);
         let child = first(&document, attention);
         document.detach(attention).unwrap();
         document.set_kind(child, text("")).unwrap();
@@ -478,12 +482,13 @@ fn clause_3_3_empty_attention_written_alone_has_no_spelling() {
         );
         // Nor is no child at all.
         document.detach(child).unwrap();
-        let (bare, built_attention) = built(vec![]);
+        let bare = built(vec![]);
+        let built_attention = bare.find(is_attention);
         let error =
             to_markdown_node(&bare, built_attention, &MarkdownOptions::default()).unwrap_err();
         assert_eq!(error.rule_id, "unwritable-node", "{:?}", source);
         assert!(
-            error.reason.contains(&format!("{:?}", built_attention)),
+            error.reason.contains(&named(built_attention)),
             "{}",
             error.reason
         );
@@ -503,8 +508,7 @@ fn clause_5_2_unnormalized_trees_are_written_as_they_are() {
         .insert_from(
             item,
             Some(paragraph_id),
-            &source,
-            source.children(source.root()),
+            source.root().children(),
             &InsertOptions::default(),
         )
         .unwrap();
@@ -512,10 +516,10 @@ fn clause_5_2_unnormalized_trees_are_written_as_they_are() {
     // A session's view writes no Markdown, and its commit normalizes, so the unnormalized tree is
     // rebuilt from the view by `as_built`.
     let unnormalized = as_built(document.view());
-    assert_eq!(all(&unnormalized, is_paragraph).len(), 3, "two stay two");
+    assert_eq!(unnormalized.all(is_paragraph).len(), 3, "two stay two");
     assert_eq!(to_markdown(&unnormalized).unwrap(), "- a\n\n  Para\n- b\n");
     let document = document.commit();
-    assert_eq!(all(&document, is_paragraph).len(), 3, "two stay two");
+    assert_eq!(document.all(is_paragraph).len(), 3, "two stay two");
     assert_eq!(to_markdown(&document).unwrap(), "- a\n\n  Para\n\n- b\n");
 }
 
@@ -536,9 +540,9 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
     let source = "| h |\n| - |\n| a <b> c |\n";
     let document = Document::parse(source.to_owned(), &options).unwrap();
     // The second cell of `tree`, the body's.
-    let cell = |tree: &dyn Read| {
+    let cell = |tree: &dyn Read<Text = String>| {
         let cells: Vec<NodeId> = tree
-            .descendants(tree.root())
+            .descendants(tree.root_id())
             .filter(|&id| {
                 matches!(
                     tree.node(id).unwrap().kind(),
@@ -549,7 +553,7 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
         cells[1]
     };
     // The inline HTML that the body's cell of `tree` holds.
-    let existing = |tree: &dyn Read| {
+    let existing = |tree: &dyn Read<Text = String>| {
         tree.children(cell(tree))
             .find(|&id| matches!(tree.node(id).unwrap().kind(), EventKind::Html { .. }))
             .unwrap()
@@ -566,7 +570,7 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
         // Outside a cell it is valid.
         let paragraph = Document::parse("p\n".to_owned(), &options).unwrap();
         let mut paragraph = edit(paragraph);
-        let p = paragraph.children(paragraph.root()).next().unwrap();
+        let p = paragraph.children(paragraph.root_id()).next().unwrap();
         paragraph.append_child(p, html(value)).unwrap();
     }
     // Any other `|` stays, and reads back as the HTML it is in.
@@ -584,8 +588,8 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
         assert_eq!(written, expected);
         let read = Document::parse(written.clone(), &options).unwrap();
         assert!(
-            read.descendants(read.root()).any(|id| matches!(
-                &read.node(id).unwrap().kind,
+            read.root().descendants().any(|node| matches!(
+                node.kind(),
                 EventKind::Html { value: read_value, block: false }
                     if read_value.resolve(read.source()).ok() == Some(value)
             )),
@@ -674,13 +678,15 @@ fn built_with(options: &ParseOptions, body: Vec<EventKind<'static>>) -> Document
 /// Events carry no syntax, so the nodes have the builder's.
 fn built_inline<'s>(
     document: &'s Document<&'s str>,
-    node: NodeId,
+    node: NodeRef<'_, Committed, &'s str>,
     after: Option<EventKind<'static>>,
 ) -> Document<&'s str> {
     let events: Vec<Event<'_>> = document.events().map(Result::unwrap).collect();
     let resolution = document.resolve();
     let subtree: Vec<Event<'_>> = resolution
-        .subtree_events(node)
+        .at(node)
+        .unwrap()
+        .subtree_events()
         .map(Result::unwrap)
         .collect();
     let mut builder =

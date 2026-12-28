@@ -52,7 +52,7 @@ It is an option, not the core, because the spec and GitHub read a shape by its d
 
 ## Scope
 
-`ParseOptions::unbound_references`; the inline parser's reading of bracket shapes and footnote calls, its events, which give an unbound reference by name to a document and as its text otherwise, and `Resolution::parse_children`, which reads no definitions with the option on; and `normalize` and the writer under the option. Block parsing and definitions are unchanged.
+`ParseOptions::unbound_references`; the inline parser's reading of bracket shapes and footnote calls, its events, which give an unbound reference by name to a document and as its text otherwise, and `ResolvedRef::parse_children`, which reads no definitions with the option on; and `normalize` and the writer under the option. Block parsing and definitions are unchanged.
 
 ## Validation
 

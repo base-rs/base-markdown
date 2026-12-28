@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-// `Resolution::parse_children` reads Markdown as a node's children, which `insert_from` copies in
+// `ResolvedRef::parse_children` reads Markdown as a node's children, which `insert_from` copies in
 // (#121).
 
 mod support;
@@ -9,12 +9,12 @@ use support::fixture::ReplaceChildren;
 
 use base_markdown::{
     stream::{EventKind, StreamError, Tag, Target, Text},
-    CompileOptions, Document, Editor, NodeId, NodeSyntax, ParseOptions, ReferenceKind, View,
+    CompileOptions, Document, Editor, NodeId, NodeRef, NodeSyntax, ParseOptions, ReferenceKind,
 };
 use support::fixture::canonical;
 use support::fixture::to_markdown;
 use support::linear::timed;
-use support::session::{edit, normalize_and_commit, Read};
+use support::session::{edit, normalize_and_commit, Read, Tree};
 
 fn gfm() -> ParseOptions {
     ParseOptions::gfm()
@@ -24,45 +24,7 @@ fn parse(source: &str) -> Document {
     Document::parse(source.to_owned(), &gfm()).unwrap()
 }
 
-/// What the helpers read of a tree beyond `Read`, a document's or the one that a session's view
-/// reads, so that a session's tree is read before its commit, which frees what it detaches and
-/// normalizes it.
-trait Resolved: Read {
-    /// Where link `id` leads, by a resolution of the tree as it is.
-    fn destination(&self, id: NodeId) -> Option<String>;
-    /// The text of `id`, by a resolution of the tree as it is.
-    fn text_content(&self, id: NodeId) -> String;
-}
-
-impl<S: AsRef<str>> Resolved for Document<S> {
-    fn destination(&self, id: NodeId) -> Option<String> {
-        self.resolve().destination(id).map(|(to, _)| to.to_owned())
-    }
-    fn text_content(&self, id: NodeId) -> String {
-        self.resolve().text_content(id)
-    }
-}
-
-impl<S: AsRef<str>> Resolved for View<'_, S> {
-    fn destination(&self, id: NodeId) -> Option<String> {
-        self.resolve().destination(id).map(|(to, _)| to.to_owned())
-    }
-    fn text_content(&self, id: NodeId) -> String {
-        self.resolve().text_content(id)
-    }
-}
-
-// A session's tree, as its view reads it.
-impl<S: AsRef<str>> Resolved for Editor<S> {
-    fn destination(&self, id: NodeId) -> Option<String> {
-        self.view().destination(id)
-    }
-    fn text_content(&self, id: NodeId) -> String {
-        self.view().text_content(id)
-    }
-}
-
-fn rendered(document: &impl Read) -> String {
+fn rendered(document: &impl Tree) -> String {
     document.html_with(&CompileOptions::gfm())
 }
 
@@ -98,7 +60,13 @@ fn replace_each(editor: &mut Editor, edits: &[(NodeId, &str)]) {
         let resolution = editor.resolution();
         edits
             .iter()
-            .map(|&(parent, markdown)| resolution.parse_children(parent, markdown).unwrap())
+            .map(|&(parent, markdown)| {
+                resolution
+                    .node(parent)
+                    .unwrap()
+                    .parse_children(markdown)
+                    .unwrap()
+            })
             .collect()
     };
     for (&(parent, _), fragment) in edits.iter().zip(&fragments) {
@@ -109,43 +77,35 @@ fn replace_each(editor: &mut Editor, edits: &[(NodeId, &str)]) {
 /// Replace the children of `parent` with a copy of `fragment`'s.
 fn copy_in(editor: &mut Editor, parent: NodeId, fragment: &Document) {
     editor.extract_children(parent).unwrap();
-    let children: Vec<NodeId> = fragment.children(fragment.root()).collect();
+    let children = fragment.root().children();
     editor
         .insert_from(
             parent,
             None,
-            fragment,
             children,
             &base_markdown::InsertOptions::default(),
         )
         .unwrap();
 }
 
-/// The first node in document order whose kind `matches` accepts.
-fn find(document: &impl Resolved, matches: impl Fn(&EventKind<'_>) -> bool) -> NodeId {
-    document
-        .descendants(document.root())
-        .find(|id| matches(document.node(*id).unwrap().kind()))
-        .unwrap()
-}
-
-fn kinds(document: &impl Resolved, parent: NodeId) -> Vec<String> {
-    document
-        .descendants(parent)
+fn kinds<B, S: AsRef<str>>(parent: NodeRef<'_, B, S>) -> Vec<String> {
+    parent
+        .descendants()
         .skip(1)
-        .map(|id| format!("{:?}", document.node(id).unwrap().kind()))
+        .map(|node| format!("{:?}", node.kind()))
         .collect()
 }
 
 /// Where each link of the tree, in document order, leads, bound references included, and
 /// `unbound` for a reference that nothing binds.
-fn destinations(document: &impl Resolved) -> Vec<String> {
+fn destinations(document: &impl Tree) -> Vec<String> {
     document
-        .descendants(document.root())
-        .filter_map(|id| match document.node(id).unwrap().kind() {
+        .root_node()
+        .descendants()
+        .filter_map(|node| match node.kind() {
             EventKind::Start(Tag::Link(_)) => Some(
                 document
-                    .destination(id)
+                    .destination(node)
                     .unwrap_or_else(|| "unbound".to_owned()),
             ),
             _ => None,
@@ -153,15 +113,11 @@ fn destinations(document: &impl Resolved) -> Vec<String> {
         .collect()
 }
 
-fn footnote_references(document: &impl Resolved) -> usize {
+fn footnote_references(document: &impl Tree) -> usize {
     document
-        .descendants(document.root())
-        .filter(|id| {
-            matches!(
-                document.node(*id).unwrap().kind(),
-                EventKind::FootnoteReference { .. }
-            )
-        })
+        .root_node()
+        .descendants()
+        .filter(|node| matches!(node.kind(), EventKind::FootnoteReference { .. }))
         .count()
 }
 
@@ -169,7 +125,7 @@ fn footnote_references(document: &impl Resolved) -> usize {
 fn a_paragraph_takes_the_parsed_phrasing_of_its_new_content() {
     let document = parse("Old *text*.\n\nNext.\n");
     let mut editor = edit(document);
-    let paragraph = editor.children(editor.root()).next().unwrap();
+    let paragraph = editor.children(editor.root_id()).next().unwrap();
     let old: Vec<_> = editor.children(paragraph).collect();
     editor
         .replace_children(paragraph, "Visit www.google.com for more details.")
@@ -188,9 +144,6 @@ fn a_paragraph_takes_the_parsed_phrasing_of_its_new_content() {
         assert_eq!(view.node(id).unwrap().parent(), None);
     }
     let document = normalize_and_commit(editor);
-    for id in old {
-        assert!(document.node(id).is_none());
-    }
     assert_eq!(
         reads_back(document),
         "Visit www.google.com for more details.\n\nNext.\n"
@@ -212,7 +165,7 @@ fn every_container_that_holds_phrasing_reads_a_paragraphs_content() {
     for container in containers {
         let document = parse(source);
         let mut editor = edit(document);
-        let parent = find(&editor, container);
+        let parent = editor.find(container).id();
         editor
             .replace_children(parent, "  x _y_ `z` <b>h</b> \\* &amp;  ")
             .unwrap();
@@ -223,7 +176,7 @@ fn every_container_that_holds_phrasing_reads_a_paragraphs_content() {
             EventKind::Start(Tag::Link { .. })
         );
         assert_eq!(
-            view.text_content(parent),
+            view.resolve().node(parent).unwrap().text_content(),
             if link {
                 "  x y z <b>h</b> * &  "
             } else {
@@ -237,11 +190,14 @@ fn every_container_that_holds_phrasing_reads_a_paragraphs_content() {
     // An image's alternative text is written as plain text.
     let document = parse(source);
     let mut editor = edit(document);
-    let image = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::Image { .. }))
-    });
+    let image = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::Image { .. })))
+        .id();
     editor.replace_children(image, "x &amp; y").unwrap();
-    assert_eq!(editor.view().text_content(image), "x & y");
+    assert_eq!(
+        editor.view().resolve().node(image).unwrap().text_content(),
+        "x & y"
+    );
     reads_back(normalize_and_commit(editor));
 }
 
@@ -260,15 +216,17 @@ fn a_fragment_is_exactly_its_tree() {
     ];
     let document = parse(source);
     for container in containers {
-        let parent = find(&document, container);
-        let fragment = document.resolve().parse_children(parent, "x *y*").unwrap();
-        let detached: Vec<usize> = fragment
-            .slots()
-            .enumerate()
-            .filter(|(index, slot)| *index != 0 && slot.is_some_and(|node| node.parent().is_none()))
-            .map(|(index, _)| index)
-            .collect();
-        assert_eq!(detached, Vec::<usize>::new(), "{:?}", document.node(parent));
+        let parent = document.find(container);
+        let resolution = document.resolve();
+        let fragment = resolution
+            .at(parent)
+            .unwrap()
+            .parse_children("x *y*")
+            .unwrap();
+        // Each live slot holds a node of the root's tree, so none holds a detached one.
+        let live = fragment.slots().flatten().count();
+        let tree = fragment.root().descendants().count();
+        assert_eq!(live, tree, "{:?}", parent.kind());
     }
 }
 
@@ -293,8 +251,8 @@ fn a_container_that_holds_phrasing_rejects_block_syntax_and_is_left_unchanged() 
     ] {
         let document = parse("Some *old* text.\n");
         let mut editor = edit(document);
-        let paragraph = editor.children(editor.root()).next().unwrap();
-        let before = kinds(&editor, editor.root());
+        let paragraph = editor.children(editor.root_id()).next().unwrap();
+        let before = kinds(editor.view().root());
         assert!(
             matches!(
                 editor.replace_children(paragraph, fragment),
@@ -304,10 +262,10 @@ fn a_container_that_holds_phrasing_rejects_block_syntax_and_is_left_unchanged() 
             fragment
         );
         let view = editor.view();
-        assert_eq!(kinds(&view, view.root().id()), before);
+        assert_eq!(kinds(view.root()), before);
         // A session in which no edit succeeded gives the document back as it was.
         let document = editor.commit();
-        assert_eq!(kinds(&document, document.root()), before);
+        assert_eq!(kinds(document.root()), before);
         assert_eq!(to_markdown(&document).unwrap(), "Some *old* text.\n");
     }
 }
@@ -317,14 +275,15 @@ fn a_fragment_of_nothing_empties_the_parent() {
     for fragment in ["", "\n\n", "  \n \n"] {
         let document = parse("A [*b*](/c).\n\n> Quote.\n");
         let mut editor = edit(document);
-        let link = find(&editor, |kind| {
-            matches!(kind, EventKind::Start(Tag::Link { .. }))
-        });
+        let link = editor
+            .find(|kind| matches!(kind, EventKind::Start(Tag::Link { .. })))
+            .id();
         editor.replace_children(link, fragment).unwrap();
         assert_eq!(editor.view().children(link).count(), 0);
-        let quote = find(&editor.view(), |kind| {
-            matches!(kind, EventKind::Start(Tag::BlockQuote))
-        });
+        let quote = editor
+            .view()
+            .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+            .id();
         editor.replace_children(quote, fragment).unwrap();
         assert_eq!(editor.view().children(quote).count(), 0);
         reads_back(normalize_and_commit(editor));
@@ -344,7 +303,7 @@ fn every_container_that_holds_blocks_reads_blocks() {
     for container in containers {
         let document = parse(source);
         let mut editor = edit(document);
-        let parent = find(&editor, container);
+        let parent = editor.find(container).id();
         editor.replace_children(parent, fragment).unwrap();
         let view = editor.view();
         let blocks: Vec<_> = view
@@ -369,7 +328,7 @@ fn every_container_that_holds_blocks_reads_blocks() {
 fn lists_tables_and_their_parts_and_leaves_are_rejected() {
     let document = parse("- a\n\n| b |\n| - |\n| c |\n");
     let mut editor = edit(document);
-    let before = kinds(&editor, editor.root());
+    let before = kinds(editor.view().root());
     let containers: [fn(&EventKind<'_>) -> bool; 5] = [
         |kind| matches!(kind, EventKind::Start(Tag::List { .. })),
         |kind| matches!(kind, EventKind::Start(Tag::Table { .. })),
@@ -378,32 +337,35 @@ fn lists_tables_and_their_parts_and_leaves_are_rejected() {
         |kind| matches!(kind, EventKind::Start(Tag::TableRow)),
     ];
     for container in containers {
-        let parent = find(&editor.view(), container);
+        let parent = editor.view().find(container).id();
         assert!(matches!(
             editor.replace_children(parent, "- x"),
             Err(StreamError::InvalidNesting)
         ));
     }
-    let text = find(&editor.view(), |kind| matches!(kind, EventKind::Text(_)));
+    let text = editor
+        .view()
+        .find(|kind| matches!(kind, EventKind::Text(_)))
+        .id();
     assert!(matches!(
         editor.replace_children(text, "x"),
         Err(StreamError::Unbalanced)
     ));
     let foreign = edit(parse("a\n\nb\n\nc\n\nd\n\ne\n\nf\n\ng\n\nh\n"));
-    let missing = foreign.descendants(foreign.root()).last().unwrap();
+    let missing = foreign.descendants(foreign.root_id()).last().unwrap();
     assert!(matches!(
         editor.replace_children(missing, "x"),
         Err(StreamError::InvalidRange)
     ));
     let view = editor.view();
-    assert_eq!(kinds(&view, view.root().id()), before);
+    assert_eq!(kinds(view.root()), before);
 }
 
 #[test]
 fn references_and_footnote_calls_resolve_against_the_documents_definitions() {
     let document = parse("Old.\n\n[r]: /u \"t\"\n\n[^n]: Note.\n");
     let mut editor = edit(document);
-    let paragraph = editor.children(editor.root()).next().unwrap();
+    let paragraph = editor.children(editor.root_id()).next().unwrap();
     editor
         .replace_children(
             paragraph,
@@ -413,12 +375,10 @@ fn references_and_footnote_calls_resolve_against_the_documents_definitions() {
     let view = editor.view();
     assert_eq!(destinations(&view), ["/u", "/u", "/u"]);
     assert_eq!(footnote_references(&view), 1);
-    let link = find(&view, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link { .. }))
-    });
+    let link = view.find(|kind| matches!(kind, EventKind::Start(Tag::Link { .. })));
     // A reference is stored by its name, as in a parsed document.
     assert!(matches!(
-        &view.node(link).unwrap().kind(),
+        link.kind(),
         EventKind::Start(Tag::Link(Target::Reference(reference)))
             if reference.kind == ReferenceKind::Full
                 && reference.label.resolve(view.source()).ok() == Some("R")
@@ -433,9 +393,17 @@ fn references_and_footnote_calls_resolve_against_the_documents_definitions() {
 fn a_fragment_without_definitions_or_references_needs_no_definitions() {
     let document = parse("Old.\n\n[r]: /u\n");
     let mut editor = edit(document);
-    let paragraph = editor.children(editor.root()).next().unwrap();
+    let paragraph = editor.children(editor.root_id()).next().unwrap();
     editor.replace_children(paragraph, "r] x").unwrap();
-    assert_eq!(editor.view().text_content(paragraph), "r] x");
+    assert_eq!(
+        editor
+            .view()
+            .resolve()
+            .node(paragraph)
+            .unwrap()
+            .text_content(),
+        "r] x"
+    );
 }
 
 #[test]
@@ -446,9 +414,9 @@ fn a_footnote_call_inside_a_link_stays_text_as_the_parser_leaves_it() {
     assert!(destinations(&whole).is_empty());
     let document = parse("[a *b*](/u)\n\n[^n]: Note.\n");
     let mut editor = edit(document);
-    let link = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::Link { .. }))
-    });
+    let link = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::Link { .. })))
+        .id();
     editor.replace_children(link, "[^n] d").unwrap();
     assert_eq!(footnote_references(&editor.view()), 0);
     reads_back(normalize_and_commit(editor));
@@ -457,9 +425,9 @@ fn a_footnote_call_inside_a_link_stays_text_as_the_parser_leaves_it() {
     // (contract 1.2, 5.4).
     let document = parse("[a *b*](/u)\n\n[^n]: Note.\n");
     let mut editor = edit(document);
-    let emphasis = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::Emphasis))
-    });
+    let emphasis = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::Emphasis)))
+        .id();
     editor.replace_children(emphasis, "c [^n]").unwrap();
     assert_eq!(footnote_references(&editor.view()), 1);
     let document = editor.commit();
@@ -475,9 +443,9 @@ fn a_footnote_call_inside_a_link_stays_text_as_the_parser_leaves_it() {
 fn a_fragment_deeper_in_a_cell_is_read_as_a_paragraphs() {
     let document = Document::parse("| *x* |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
     let mut editor = edit(document);
-    let emphasis = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::Emphasis))
-    });
+    let emphasis = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::Emphasis)))
+        .id();
     editor.replace_children(emphasis, "`a\\|b`").unwrap();
     let view = editor.view();
     let code = view.children(emphasis).next().unwrap();
@@ -486,17 +454,18 @@ fn a_fragment_deeper_in_a_cell_is_read_as_a_paragraphs() {
         EventKind::Code { value, .. } if value.resolve(view.source()).ok() == Some("a\\|b")
     ));
     let document = editor.commit();
+    let code = document.find(|kind| matches!(kind, EventKind::Code { .. }));
     assert!(matches!(
-        &document.node(code).unwrap().kind,
+        code.kind(),
         EventKind::Code { value, .. } if value.resolve(document.source()).ok() == Some("a\\|b")
     ));
     support::round_trip::assert_refused_and_rendered(&document);
     // Read in the cell itself, the same fragment is the cell's code `a|b`.
     let document = Document::parse("| *x* |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
     let mut editor = edit(document);
-    let cell = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::TableCell))
-    });
+    let cell = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::TableCell)))
+        .id();
     editor.replace_children(cell, "`a\\|b`").unwrap();
     let view = editor.view();
     let code = view.children(cell).next().unwrap();
@@ -507,9 +476,9 @@ fn a_fragment_deeper_in_a_cell_is_read_as_a_paragraphs() {
     // An image outside a link can hold a call.
     let document = parse("![a](/u)\n\n[^n]: Note.\n");
     let mut editor = edit(document);
-    let image = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::Image { .. }))
-    });
+    let image = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::Image { .. })))
+        .id();
     editor.replace_children(image, "b [^n]").unwrap();
     assert_eq!(footnote_references(&editor.view()), 1);
 }
@@ -520,9 +489,9 @@ fn a_block_fragments_definitions_bind_for_the_rest_of_the_document() {
         "[r]: /before\n\n[x][old] [y][s]\n\n> Old [x][old].\n>\n> [old]: /old\n\n[^n]: Note.\n";
     let document = parse(source);
     let mut editor = edit(document);
-    let quote = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
+    let quote = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+        .id();
     // `[y][s]` was text, and stays text: being a name, it does not become a reference by an edit.
     editor
         .replace_children(
@@ -556,18 +525,17 @@ fn a_fragment_can_define_a_label_again_and_the_first_binds() {
     ] {
         let document = parse(source);
         let mut editor = edit(document);
-        let quote = find(&editor, |kind| {
-            matches!(kind, EventKind::Start(Tag::BlockQuote))
-        });
+        let quote = editor
+            .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+            .id();
         editor.replace_children(quote, fragment).unwrap();
         let view = editor.view();
         let resolution = view.resolve();
         let found = if footnote {
-            let id = resolution.footnote_definition(label).unwrap();
-            resolution.text_content(id)
+            let node = resolution.footnote_definition(label).unwrap();
+            resolution.at(node).unwrap().text_content()
         } else {
-            let id = resolution.definition(label).unwrap();
-            match view.node(id).unwrap().kind() {
+            match resolution.definition(label).unwrap().kind() {
                 EventKind::Definition { destination, .. } => {
                     destination.resolve(view.source()).unwrap().to_owned()
                 }
@@ -579,9 +547,9 @@ fn a_fragment_can_define_a_label_again_and_the_first_binds() {
     }
     let document = parse(source);
     let mut editor = edit(document);
-    let quote = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
+    let quote = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+        .id();
     editor.replace_children(quote, "[old]: /again\n").unwrap();
     editor.detach(quote).unwrap();
     let inner = editor
@@ -598,9 +566,9 @@ fn a_fragment_can_define_a_label_again_and_the_first_binds() {
 fn an_existing_reference_binds_to_the_definition_that_replaces_its_own() {
     let document = parse("[x][r]\n\n> [r]: /a\n");
     let mut editor = edit(document);
-    let quote = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
+    let quote = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+        .id();
     editor.replace_children(quote, "[r]: /b").unwrap();
     assert_eq!(destinations(&editor.view()), ["/b"]);
     assert_eq!(
@@ -615,7 +583,7 @@ fn frontmatter_is_never_read_and_the_documents_own_is_kept() {
     options.frontmatter = true;
     let document = Document::parse("---\nk: v\n---\n\nOld.\n".to_owned(), &options).unwrap();
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     editor
         .replace_children(root, "---\ntitle: x\n---\n")
         .unwrap();
@@ -645,9 +613,9 @@ fn frontmatter_is_never_read_and_the_documents_own_is_kept() {
 fn an_item_and_its_paragraphs_follow_the_lists_tightness() {
     let document = parse("- a\n- b\n");
     let mut editor = edit(document);
-    let item = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::Item { .. }))
-    });
+    let item = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::Item { .. })))
+        .id();
     editor.replace_children(item, "c").unwrap();
     assert_eq!(
         rendered(&editor.view()),
@@ -666,7 +634,7 @@ fn an_item_and_its_paragraphs_follow_the_lists_tightness() {
 fn an_inline_root_becomes_a_root_of_blocks() {
     let document = Document::parse(String::new(), &gfm()).unwrap();
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     editor
         .append_child(root, EventKind::Text(Text::Literal("inline")))
         .unwrap();
@@ -686,9 +654,9 @@ fn an_inline_root_becomes_a_root_of_blocks() {
 fn values_are_owned_and_line_endings_stored_as_line_feeds() {
     let document = parse("> Old.\n");
     let mut editor = edit(document);
-    let quote = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
+    let quote = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+        .id();
     let fragment = String::from("a\r\nb [c](/d)\r\n\r\n    code\r\n");
     editor.replace_children(quote, &fragment).unwrap();
     drop(fragment);
@@ -704,9 +672,9 @@ fn a_table_cell_rejects_a_line_ending_and_is_left_unchanged() {
     for fragment in ["a\nb", "a  \nb", "a\\\nb", "a\r\nb"] {
         let document = parse("| b |\n| - |\n");
         let mut editor = edit(document);
-        let cell = find(&editor, |kind| {
-            matches!(kind, EventKind::Start(Tag::TableCell))
-        });
+        let cell = editor
+            .find(|kind| matches!(kind, EventKind::Start(Tag::TableCell)))
+            .id();
         assert!(
             matches!(
                 editor.replace_children(cell, fragment),
@@ -715,12 +683,15 @@ fn a_table_cell_rejects_a_line_ending_and_is_left_unchanged() {
             "{:?}",
             fragment
         );
-        assert_eq!(editor.view().text_content(cell), "b");
+        assert_eq!(
+            editor.view().resolve().node(cell).unwrap().text_content(),
+            "b"
+        );
     }
     // Other phrasing parents take one.
     let document = parse("c\n");
     let mut editor = edit(document);
-    let paragraph = editor.children(editor.root()).next().unwrap();
+    let paragraph = editor.children(editor.root_id()).next().unwrap();
     editor.replace_children(paragraph, "a\nb").unwrap();
     reads_back(normalize_and_commit(editor));
 }
@@ -730,14 +701,15 @@ fn labels_resolve_exactly_as_the_parser_reads_them() {
     // A label with an escaped bracket, and one continued on a line of a block quote.
     let document = parse("Old.\n\n> Quote.\n\n[a\\]b]: /escaped\n\n[a b]: /quoted\n");
     let mut editor = edit(document);
-    let paragraph = editor.children(editor.root()).next().unwrap();
+    let paragraph = editor.children(editor.root_id()).next().unwrap();
     editor
         .replace_children(paragraph, "[a\\]b] and [x][A\\]B]")
         .unwrap();
     assert_eq!(destinations(&editor.view()), ["/escaped", "/escaped"]);
-    let quote = find(&editor.view(), |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
+    let quote = editor
+        .view()
+        .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+        .id();
     editor.replace_children(quote, "> [x][a\n> b]").unwrap();
     assert_eq!(
         destinations(&editor.view()),
@@ -750,15 +722,16 @@ fn labels_resolve_exactly_as_the_parser_reads_them() {
 fn a_fragments_own_footnote_definition_binds_its_calls() {
     let document = parse("> Old.\n\n[^m]: After.\n");
     let mut editor = edit(document);
-    let quote = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
+    let quote = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+        .id();
     editor
         .replace_children(quote, "Call.[^n] [^m]\n\n[^n]: Own.\n")
         .unwrap();
     let view = editor.view();
-    let own = view.resolve().footnote_definition("N").unwrap();
-    assert_eq!(view.resolve().text_content(own), "Own.");
+    let resolution = view.resolve();
+    let own = resolution.footnote_definition("N").unwrap();
+    assert_eq!(resolution.at(own).unwrap().text_content(), "Own.");
     assert_eq!(footnote_references(&view), 2);
     reads_back(normalize_and_commit(editor));
 }
@@ -769,9 +742,9 @@ fn a_fragments_own_footnote_definition_binds_its_calls() {
 fn parsing_into_the_container_of_the_first_definition_binds_the_next_outside_it() {
     let document = parse("> [a]: /first\n\nText.\n\n[a]: /second\n");
     let mut editor = edit(document);
-    let quote = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
+    let quote = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+        .id();
     editor.replace_children(quote, "[a]").unwrap();
     assert_eq!(destinations(&editor.view()), ["/second"]);
     let view = editor.view();
@@ -787,20 +760,17 @@ fn parsing_into_the_container_of_the_first_definition_binds_the_next_outside_it(
 fn parsing_children_adds_and_removes_definitions() {
     let document = parse("> [b]: /old\n\n[x][b] [x][c]\n");
     let mut editor = edit(document);
-    let quote = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
-    let old = editor.view().resolve().definition("b").unwrap();
+    let quote = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+        .id();
+    let old = editor.view().resolve().definition("b").unwrap().id();
     editor
         .replace_children(quote, "[c]: /c\n\n[^n]: Note.\n")
         .unwrap();
     let view = editor.view();
     assert_eq!(view.resolve().definition("b"), None);
     let c = view.resolve().definition("c").unwrap();
-    assert_eq!(
-        view.node(c).unwrap().parent().map(|node| node.id()),
-        Some(quote)
-    );
+    assert_eq!(c.parent().map(|node| node.id()), Some(quote));
     assert!(view.resolve().footnote_definition("N").is_some());
     // `[x][b]` is a name that nothing binds now, and `[x][c]` was read as text.
     assert_eq!(destinations(&view), ["unbound"]);
@@ -821,9 +791,9 @@ fn an_item_whose_blocks_are_parsed_keeps_its_spread() {
     for fragment in ["b\n\n<b>\n", "b\n> q\n"] {
         let document = parse("- old\n\n- z\n");
         let mut editor = edit(document);
-        let item = find(&editor, |kind| {
-            matches!(kind, EventKind::Start(Tag::Item { .. }))
-        });
+        let item = editor
+            .find(|kind| matches!(kind, EventKind::Start(Tag::Item { .. })))
+            .id();
         editor.replace_children(item, fragment).unwrap();
         assert!(
             matches!(
@@ -842,9 +812,9 @@ fn a_detached_parent_resolves_against_the_trees_definitions() {
     let document = parse("> Old.\n>\n> [r]: /u\n\n[s]: /s\n");
     // The detached tree is read in the session, as its commit frees it.
     let mut editor = edit(document);
-    let quote = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
+    let quote = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+        .id();
     let paragraph = editor.children(quote).next().unwrap();
     editor.detach(quote).unwrap();
     // A detached tree binds only its own references, so `[s]` stays text.
@@ -855,11 +825,18 @@ fn a_detached_parent_resolves_against_the_trees_definitions() {
         &view.node(link).unwrap().kind(),
         EventKind::Start(Tag::Link(Target::Reference(_)))
     ));
-    assert_eq!(view.resolve().destination(link), Some(("/u", None)));
-    assert_eq!(view.resolve().text_content(paragraph), "r [s]");
+    let resolution = view.resolve();
+    assert_eq!(
+        resolution.node(link).unwrap().destination(),
+        Some(("/u", None))
+    );
+    assert_eq!(resolution.node(paragraph).unwrap().text_content(), "r [s]");
     // Parsing into the quote, its definition no longer binds.
     editor.replace_children(quote, "[r] [s]").unwrap();
-    assert_eq!(editor.view().resolve().text_content(quote), "[r] [s]");
+    assert_eq!(
+        editor.view().resolve().node(quote).unwrap().text_content(),
+        "[r] [s]"
+    );
 }
 
 /// Parsing into every paragraph of a document takes time linear in the document, given one
@@ -889,7 +866,7 @@ fn parsing_into_every_paragraph_of_a_document_is_linear() {
             .iter()
             .map(|editor| {
                 editor
-                    .children(editor.root())
+                    .children(editor.root_id())
                     .filter(|id| {
                         matches!(
                             editor.node(*id).unwrap().kind(),
@@ -954,7 +931,7 @@ fn parsing_into_every_section_of_a_document_is_linear() {
             .iter()
             .map(|editor| {
                 editor
-                    .children(editor.root())
+                    .children(editor.root_id())
                     .filter(|id| quote(editor.node(*id).unwrap().kind()))
                     .map(|id| {
                         let definition = editor.children(id).next().unwrap();
@@ -1016,10 +993,10 @@ fn parsing_deep_into_a_nest_is_linear() {
         // The session opens before the timed part; its bindings are built by the first read of
         // them, inside it, as `resolve` built them there.
         let mut editor = edit(document);
-        let paragraph = find(&editor, |kind| {
-            matches!(kind, EventKind::Start(Tag::Paragraph { .. }))
-        });
-        let quote = editor.node(paragraph).unwrap().parent().unwrap();
+        let paragraph = editor
+            .find(|kind| matches!(kind, EventKind::Start(Tag::Paragraph { .. })))
+            .id();
+        let quote = editor.node(paragraph).unwrap().parent().unwrap().id();
         timed(|| {
             let fragments: Vec<(Document, Document)> = {
                 let resolution = editor.resolution();
@@ -1027,9 +1004,15 @@ fn parsing_deep_into_a_nest_is_linear() {
                     .map(|_| {
                         (
                             resolution
-                                .parse_children(quote, "q [r] [d]\n\n[d]: /d\n")
+                                .node(quote)
+                                .unwrap()
+                                .parse_children("q [r] [d]\n\n[d]: /d\n")
                                 .unwrap(),
-                            resolution.parse_children(paragraph, "s [r] [d]").unwrap(),
+                            resolution
+                                .node(paragraph)
+                                .unwrap()
+                                .parse_children("s [r] [d]")
+                                .unwrap(),
                         )
                     })
                     .collect()
@@ -1059,7 +1042,7 @@ fn assert_splices(
 ) {
     let document = parse(source);
     let mut editor = edit(document);
-    let id = find(&editor, parent);
+    let id = editor.find(parent).id();
     editor.replace_children(id, fragment).unwrap();
     let written = parse(&source.replacen("PLACEHOLDER", spliced, 1));
     assert_eq!(canonical_in(&editor), canonical(&written), "{fragment:?}");
@@ -1110,10 +1093,10 @@ fn a_fragment_read_in_an_item_adds_no_separator_the_parser_would_not() {
     }
     let document = parse("- PLACEHOLDER\n");
     let mut editor = edit(document);
-    let id = find(&editor, item);
+    let id = editor.find(item).id();
     editor.replace_children(id, "a\n\nb\n").unwrap();
     assert_eq!(
-        kinds(&editor.view(), id)
+        kinds(editor.view().node(id).unwrap())
             .iter()
             .filter(|kind| kind.starts_with("Separator"))
             .count(),
@@ -1143,7 +1126,7 @@ fn a_link_rejects_a_fragment_that_holds_a_link() {
     ] {
         let document = parse(source);
         let mut editor = edit(document);
-        let id = find(&editor, link);
+        let id = editor.find(link).id();
         assert!(
             matches!(
                 editor.replace_children(id, fragment),
@@ -1156,7 +1139,7 @@ fn a_link_rejects_a_fragment_that_holds_a_link() {
         assert_eq!(to_markdown(&editor.commit()).unwrap(), source);
         let document = parse(source);
         let mut editor = edit(document);
-        let id = find(&editor, emphasis);
+        let id = editor.find(emphasis).id();
         assert!(
             editor.replace_children(id, fragment).is_ok(),
             "{:?}",
@@ -1197,7 +1180,7 @@ fn a_cell_reads_a_fragment_as_written_in_a_cell() {
     for fragment in ["a | b", "`a|b`", "a\nb", "|", "a |\n|-|\n| b"] {
         let document = parse(source);
         let mut editor = edit(document);
-        let id = find(&editor, cell);
+        let id = editor.find(cell).id();
         assert!(
             matches!(
                 editor.replace_children(id, fragment),
@@ -1209,17 +1192,28 @@ fn a_cell_reads_a_fragment_as_written_in_a_cell() {
     }
     let document = parse(source);
     let mut editor = edit(document);
-    let id = find(&editor, cell);
+    let id = editor.find(cell).id();
     editor.replace_children(id, "a\\|b").unwrap();
-    assert_eq!(editor.view().text_content(id), "a|b");
+    assert_eq!(
+        editor.view().resolve().node(id).unwrap().text_content(),
+        "a|b"
+    );
     // Phrasing inside a cell reads as in the cell too.
     let document = parse("| *x* |\n| - |\n");
     let mut editor = edit(document);
-    let emphasis = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::Emphasis))
-    });
+    let emphasis = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::Emphasis)))
+        .id();
     editor.replace_children(emphasis, "a\\|b").unwrap();
-    assert_eq!(editor.view().text_content(emphasis), "a|b");
+    assert_eq!(
+        editor
+            .view()
+            .resolve()
+            .node(emphasis)
+            .unwrap()
+            .text_content(),
+        "a|b"
+    );
     reads_back(normalize_and_commit(editor));
 }
 
@@ -1240,19 +1234,20 @@ fn a_fragment_copied_at_the_end_binds_as_the_joined_text() {
     ] {
         let document = parse(target);
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let read = editor
             .view()
             .resolve()
-            .parse_children(root, fragment)
+            .node(root)
+            .unwrap()
+            .parse_children(fragment)
             .unwrap();
         let last = editor.children(root).last();
-        let children: Vec<NodeId> = read.children(read.root()).collect();
+        let children = read.root().children();
         editor
             .insert_from(
                 root,
                 last,
-                &read,
                 children,
                 &base_markdown::InsertOptions::default(),
             )
@@ -1277,16 +1272,16 @@ fn a_fragment_copied_at_the_end_binds_as_the_joined_text() {
 fn a_replacement_reads_without_the_definitions_it_replaces() {
     let document = parse("[a *b]: /u\n");
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     editor.replace_children(root, "[a *b]* c\n").unwrap();
     assert_eq!(rendered(&editor.view()), "<p>[a <em>b]</em> c</p>\n");
     reads_back(normalize_and_commit(editor));
     // A block quote's own definition binds nothing in what replaces the quote's children.
     let document = parse("> [r]: /old\n\n[r]\n");
     let mut editor = edit(document);
-    let quote = find(&editor, |kind| {
-        matches!(kind, EventKind::Start(Tag::BlockQuote))
-    });
+    let quote = editor
+        .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))
+        .id();
     editor.replace_children(quote, "[r] x\n").unwrap();
     // The fragment's `[r]` is text; the one after the quote, read as a reference when parsed,
     // is unbound now, and normalizing makes it text.

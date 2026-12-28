@@ -747,7 +747,7 @@ fn empty_task_then(paragraphs: &[&str], checked: bool) -> Document<String> {
     let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
     let mut document = document.edit(MarkdownOptions::default());
     let item = document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .find(|&id| {
             matches!(
                 document.node(id).unwrap().kind(),

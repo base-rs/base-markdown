@@ -87,9 +87,10 @@ fn construction_pulls_only_its_budget_and_detaches_edits() {
     let mut document = document.edit(MarkdownOptions::default());
     let view = document.view();
     let paragraph = view.root().first_child().unwrap();
-    let text = paragraph.first_child().unwrap().id();
-    let value = format!("{}edited ", view.resolve().text_content(text));
-    document.set_text(text, value).unwrap();
+    let text = paragraph.first_child().unwrap();
+    let resolution = view.resolve();
+    let value = format!("{}edited ", resolution.at(text).unwrap().text_content());
+    document.set_text(text.id(), value).unwrap();
     let view = document.view();
     assert_eq!(view.source(), "one **two** three");
     let mut output = String::new();
@@ -322,7 +323,8 @@ fn edits_and_consumers_validate_the_same_contract() {
     document
         .set_kind(text, EventKind::Text(Text::Literal("new")))
         .unwrap();
-    let value = format!("{}!", document.resolution().text_content(text));
+    let resolution = document.resolution();
+    let value = format!("{}!", resolution.node(text).unwrap().text_content());
     document.set_text(text, value).unwrap();
     let view = document.view();
     let mut output = String::new();

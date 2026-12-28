@@ -38,7 +38,7 @@ fn a_lone_item_is_written_as_spread_as_it_records() {
             })
             .collect();
         let mut editor = edit(document.clone());
-        let list = editor.children(editor.root()).next().unwrap();
+        let list = editor.children(editor.root_id()).next().unwrap();
         let item = editor.children(list).next().unwrap();
         editor.set_kind(item, kind).unwrap();
         assert!(matches!(

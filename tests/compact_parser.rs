@@ -222,46 +222,44 @@ fn arena_preserves_empty_container_structure() {
     ] {
         let document = Document::parse(source, &Default::default()).unwrap();
         let list = document
-            .children(document.root())
-            .find(|id| {
-                matches!(
-                    document.node(*id).unwrap().kind,
-                    EventKind::Start(Tag::List { .. })
-                )
-            })
+            .root()
+            .children()
+            .find(|node| matches!(node.kind(), EventKind::Start(Tag::List { .. })))
             .unwrap();
-        let items: Vec<_> = document.children(list).collect();
+        let items: Vec<_> = list.children().collect();
         assert_eq!(items.len(), 2, "{source:?}");
-        assert_eq!(document.resolve().text_content(items[0]), "", "{source:?}");
-        assert_eq!(document.resolve().text_content(items[1]), "a", "{source:?}");
+        let resolution = document.resolve();
+        assert_eq!(
+            resolution.at(items[0]).unwrap().text_content(),
+            "",
+            "{source:?}"
+        );
+        assert_eq!(
+            resolution.at(items[1]).unwrap().text_content(),
+            "a",
+            "{source:?}"
+        );
     }
     let document = Document::parse("- a\n \n  b", &Default::default()).unwrap();
-    let list = document.children(document.root()).next().unwrap();
-    let item = document.children(list).next().unwrap();
-    let blocks: Vec<_> = document
-        .children(item)
-        .filter(|id| {
-            !matches!(
-                document.node(*id).unwrap().kind,
-                EventKind::Separator { .. }
-            )
-        })
+    let list = document.root().first_child().unwrap();
+    let item = list.first_child().unwrap();
+    let blocks: Vec<_> = item
+        .children()
+        .filter(|node| !matches!(node.kind(), EventKind::Separator { .. }))
         .collect();
     assert_eq!(blocks.len(), 2);
-    assert_eq!(document.resolve().text_content(item), "ab");
+    let resolution = document.resolve();
+    assert_eq!(resolution.at(item).unwrap().text_content(), "ab");
     let document = Document::parse("- \n  \n  a", &Default::default()).unwrap();
     let children: Vec<_> = document
-        .children(document.root())
-        .filter(|id| {
-            !matches!(
-                document.node(*id).unwrap().kind,
-                EventKind::Separator { .. }
-            )
-        })
+        .root()
+        .children()
+        .filter(|node| !matches!(node.kind(), EventKind::Separator { .. }))
         .collect();
-    assert_eq!(document.children(children[0]).count(), 1);
-    assert_eq!(document.resolve().text_content(children[0]), "");
-    assert_eq!(document.resolve().text_content(children[1]), "a");
+    assert_eq!(children[0].children().count(), 1);
+    let resolution = document.resolve();
+    assert_eq!(resolution.at(children[0]).unwrap().text_content(), "");
+    assert_eq!(resolution.at(children[1]).unwrap().text_content(), "a");
 }
 
 #[test]

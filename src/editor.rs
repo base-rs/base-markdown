@@ -5,9 +5,9 @@
 use crate::document::{Document, DocumentEvents, InsertOptions, Inserted, Node, NodeId, NodeIndex};
 use crate::markdown::Options as MarkdownOptions;
 use crate::message::Message;
-use crate::node_ref::{NodeRef, Session};
+use crate::node_ref::{Committed, NodeRef, Session};
 use crate::node_syntax::NodeSyntax;
-use crate::resolution::{Bindings, Resolution};
+use crate::resolution::{Bindings, Resolution, ResolvedRef};
 use crate::stream::{EventKind, StreamError, Tag};
 use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
@@ -111,7 +111,8 @@ impl<S: AsRef<str>> Document<S> {
     /// let paragraph = editor.append_child(root, EventKind::Start(Tag::Paragraph)).unwrap();
     /// editor.append_child(paragraph, EventKind::Text(Text::Literal("b"))).unwrap();
     /// let definition = editor.view().root().children().nth(2).unwrap().id();
-    /// assert_eq!(editor.resolution().definition("a"), Some(definition));
+    /// let bound = editor.resolution().definition("a").map(|node| node.id());
+    /// assert_eq!(bound, Some(definition));
     /// let document = editor.commit();
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "[a]\n\n[a]: /u\n\nb\n");
     /// ```
@@ -119,12 +120,10 @@ impl<S: AsRef<str>> Document<S> {
     /// A document outside a session has no mutator:
     ///
     /// ```compile_fail,E0624
-    /// use base_markdown::stream::{EventKind, Tag};
     /// use base_markdown::{Document, ParseOptions};
     ///
     /// let mut document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// let root = document.root();
-    /// document.append_child(root, EventKind::Start(Tag::Paragraph)).unwrap();
+    /// document.normalize();
     /// ```
     ///
     /// The document moves into the session, so it cannot be used past it:
@@ -169,14 +168,14 @@ impl<S: AsRef<str>> Document<S> {
     /// base_markdown::to_markdown(resolution.document()).unwrap();
     /// ```
     ///
-    /// ```compile_fail,E0308
+    /// ```compile_fail,E0599
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
     /// let mut editor = document.edit(MarkdownOptions::default());
-    /// let root = editor.view().root().id();
     /// let resolution = editor.resolution();
-    /// base_markdown::to_markdown_node(&resolution, root, &MarkdownOptions::default()).unwrap();
+    /// let root = resolution.at(resolution.view().root()).unwrap();
+    /// root.to_markdown_node(&MarkdownOptions::default()).unwrap();
     /// ```
     pub fn edit(mut self, options: MarkdownOptions) -> Editor<S> {
         self.open_session();
@@ -301,34 +300,39 @@ impl<'a, S: AsRef<str>> ViewResolution<'a, S> {
         }
     }
 
-    /// [`Resolution::definition`].
-    pub fn definition(&self, label: &str) -> Option<NodeId> {
-        self.resolution.definition(label)
+    /// The node `node` of the session's document, resolved, whose queries read it as the session
+    /// binds it, as [`Resolution::at`] gives a document's, or `None` for another session's node.
+    pub fn at<'b>(
+        &'b self,
+        node: NodeRef<'a, Session, S>,
+    ) -> Option<ResolvedRef<'b, 'a, Session, S>> {
+        self.resolution.resolved(node)
     }
 
-    /// [`Resolution::footnote_definition`].
-    pub fn footnote_definition(&self, identifier: &str) -> Option<NodeId> {
-        self.resolution.footnote_definition(identifier)
+    /// The node that `id` names, resolved, as [`View::node`] gives it, or `None` for an ID that
+    /// names no live node: [`ViewResolution::at`] of [`ViewResolution::view`]'s node, in one
+    /// call. A node of [`Editor::view`] cannot be passed to `at` instead, as the resolution holds
+    /// the editor mutably while it lives (E0502).
+    pub fn node(&self, id: NodeId) -> Option<ResolvedRef<'_, 'a, Session, S>> {
+        self.at(self.view().node(id)?)
     }
 
-    /// [`Resolution::destination`].
-    pub fn destination(&self, id: NodeId) -> Option<(&'a str, Option<&'a str>)> {
-        self.resolution.destination(id)
+    /// [`Resolution::definition`], a node of the session's.
+    pub fn definition(&self, label: &str) -> Option<NodeRef<'a, Session, S>> {
+        self.resolution.definition_node(label)
     }
 
-    /// [`Resolution::subtree_events`].
-    pub fn subtree_events(&self, id: NodeId) -> DocumentEvents<'_, S> {
-        self.resolution.subtree_events(id)
+    /// [`Resolution::footnote_definition`], a node of the session's.
+    pub fn footnote_definition(&self, identifier: &str) -> Option<NodeRef<'a, Session, S>> {
+        self.resolution.footnote_definition_node(identifier)
     }
 
-    /// [`Resolution::text_content`].
-    pub fn text_content(&self, id: NodeId) -> String {
-        self.resolution.text_content(id)
-    }
-
-    /// [`Resolution::headings`].
-    pub fn headings(&self, options: &crate::HeadingOptions) -> Vec<crate::HeadingEntry> {
-        self.resolution.headings(options)
+    /// [`Resolution::headings`], each a node of the session's.
+    pub fn headings(
+        &self,
+        options: &crate::HeadingOptions,
+    ) -> Vec<crate::HeadingEntry<'a, Session, S>> {
+        self.resolution.heading_nodes(*options)
     }
 
     /// [`Resolution::render_html`].
@@ -341,32 +345,6 @@ impl<'a, S: AsRef<str>> ViewResolution<'a, S> {
         output: &mut impl core::fmt::Write,
     ) -> Result<(), StreamError> {
         self.resolution.render_html(options, output)
-    }
-
-    /// [`Resolution::render_node`].
-    ///
-    /// # Errors
-    /// As [`Resolution::render_node`]'s.
-    pub fn render_node(
-        &self,
-        id: NodeId,
-        options: &crate::CompileOptions,
-        output: &mut impl core::fmt::Write,
-    ) -> Result<(), StreamError> {
-        self.resolution.render_node(id, options, output)
-    }
-
-    /// [`Resolution::parse_children`], whose fragment is read in its parent's context and is not
-    /// settled on its own (`design/spelling.md`, *Step 1.5*).
-    ///
-    /// # Errors
-    /// As [`Resolution::parse_children`]'s.
-    pub fn parse_children(
-        &self,
-        parent: NodeId,
-        markdown: &str,
-    ) -> Result<Document<String>, StreamError> {
-        self.resolution.parse_children(parent, markdown)
     }
 }
 
@@ -434,7 +412,6 @@ impl<S: AsRef<str>> Editor<S> {
     /// let first = editor.view().root().first_child().unwrap().id();
     /// editor.detach(first).unwrap();
     /// let document = editor.commit();
-    /// assert!(document.node(first).is_none());
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "b\n");
     /// ```
     pub fn commit(mut self) -> Document<S> {
@@ -925,11 +902,12 @@ impl<S: AsRef<str>> Editor<S> {
     /// The place is given by the child to insert after, not before, unlike
     /// [`Editor::attach`]'s `before`: a node links only to its next sibling, so the place
     /// after a child is found without walking the children, and the end of a heading's section,
-    /// the common place to insert, is the node that [`Document::heading_section_last`] gives.
+    /// the common place to insert, is the node that [`NodeRef::heading_section_last`] gives.
     ///
-    /// `nodes` are nodes of `source`, which, as a document outside a session, is exactly its tree;
-    /// they are often its root's children, and are copied in order with what they hold, as
-    /// pasting their text would put them there, for names (contract 6.3):
+    /// `nodes` are nodes of one committed document, the source, whose tree is exactly what a
+    /// document outside a session holds; they are often its root's children, and are copied in
+    /// order with what they hold, as pasting their text would put them there, for names
+    /// (contract 6.3):
     ///
     /// - A reference or footnote call keeps its name, which binds here as this document's
     ///   definitions bind it, in the tree that holds `parent`, the first of a label in document
@@ -955,10 +933,6 @@ impl<S: AsRef<str>> Editor<S> {
     ///   without leading zeros ([`NodeSyntax::Item`](crate::NodeSyntax::Item)).
     ///
     /// Frontmatter is never copied. This takes time linear in the copied content.
-    ///
-    /// A stale ID of `source`, one of a node that normalizing removed, joined, merged or unwrapped,
-    /// or of a tree that a commit freed (section 3.6 of [the contract](crate::contract)), is
-    /// rejected with [`StreamError::InvalidRange`], as `parent` and `after` are.
     ///
     /// To insert another document's content under a heading, after the heading's section:
     ///
@@ -989,14 +963,13 @@ impl<S: AsRef<str>> Editor<S> {
     ///     .find(|heading| heading.text == "Install")
     ///     .unwrap()
     ///     .node;
-    /// let view = editor.view();
-    /// let last = view.node(install).unwrap().heading_section_last(true).unwrap().id();
-    /// let root = view.root().id();
+    /// let last = install.heading_section_last(true).unwrap().id();
+    /// let root = editor.view().root().id();
     ///
     /// // Insert the other document there, one level deeper than its own headings were.
     /// let options = InsertOptions { heading_shift: 2 };
     /// editor
-    ///     .insert_from(root, Some(last), &other, other.children(other.root()), &options)
+    ///     .insert_from(root, Some(last), other.root().children(), &options)
     ///     .unwrap();
     /// let document = editor.commit();
     /// assert_eq!(
@@ -1009,29 +982,24 @@ impl<S: AsRef<str>> Editor<S> {
     /// It marks the session's bindings to be rebuilt, as what it copies can hold definitions.
     ///
     /// # Errors
-    /// Rejects an invalid parent, `after` that is not a child of `parent`, and a node that is not
-    /// in `source`'s arena or is freed with [`StreamError::InvalidRange`], and a leaf parent with
+    /// Rejects an invalid parent, `after` that is not a child of `parent`, and nodes of more than
+    /// one document with [`StreamError::InvalidRange`], and a leaf parent with
     /// [`StreamError::Unbalanced`]. Rejects with [`StreamError::InvalidNesting`] a copy that the
     /// parent cannot hold, as for [`Editor::append_child`], such as a document root, a block in a
     /// paragraph or phrasing in a root that holds blocks. Rejects with
     /// [`StreamError::InvalidValue`] a shifted heading level outside 1 to 6, and, from a source
     /// parsed under other options, a copy that the options of the session's document do not read.
     /// Nothing is changed when an error is returned.
-    pub fn insert_from<T: AsRef<str>>(
+    pub fn insert_from<'s, T: AsRef<str> + 's>(
         &mut self,
         parent: NodeId,
         after: Option<NodeId>,
-        source: &Document<T>,
-        nodes: impl IntoIterator<Item = NodeId>,
+        nodes: impl IntoIterator<Item = NodeRef<'s, Committed, T>>,
         options: &InsertOptions,
     ) -> Result<Inserted, StreamError> {
-        let result = self.document.insert_from(
-            parent.index(),
-            after.map(NodeId::index),
-            source,
-            nodes.into_iter().map(NodeId::index),
-            options,
-        );
+        let result =
+            self.document
+                .insert_from(parent.index(), after.map(NodeId::index), nodes, options);
         let result = result.map(|nodes| Inserted {
             nodes: nodes.into_iter().map(NodeId::new).collect(),
         });
@@ -1129,7 +1097,7 @@ impl<S: AsRef<str>> Editor<S> {
     ///
     /// In debug builds, a dependent crate's too, `normalize` checks that what it leaves is a valid tree, one that edits could build ([the contract](crate::contract), section 1.2): each value, the content model of each parent, what the containers above each node allow and the document's record of them, which later edits check against, and panics if it is not, which would be a bug in one of its rules. Release builds do not check.
     ///
-    /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies and separators, joined text and code, merged attention and unwrapped strikethrough, emphasis, strong and links no longer refer to nodes in the tree: each is freed, so [`Document::node`] gives `None` for it and every call that takes an ID refuses it, and no node takes its slot again. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. So are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
+    /// The IDs of removed text, HTML, code, breaks, attention, links, paragraphs, items, lists, tables, table heads and bodies and separators, joined text and code, merged attention and unwrapped strikethrough, emphasis, strong and links no longer refer to nodes in the tree: each is freed, so the session's [`View::node`] gives `None` for it and every call that takes an ID refuses it, and no node takes its slot again. Whitespace split off the edge of a text node is a new node with an empty span, and the text node keeps its ID and span with the rest of its value. So are the cells, heads, bodies and separators added to a table, and the space added before a task item's text. A table's rows and cells keep their IDs. An unbound reference keeps its ID and span as the text of its opening bracket, and an unbound footnote call as its text, unless joined into text before them, and the text after a reference's children is a new node with an empty span. Whitespace and breaks that move whole keep their IDs, a code block given a final line ending keeps its ID and span, and so does an HTML block given its end condition. Other IDs stay valid.
     ///
     /// It marks the session's bindings to be rebuilt, as it frees what it removes and makes each
     /// unbound reference text. It frees only what it removes: the trees that the session's edits
@@ -1191,7 +1159,7 @@ mod tests {
         // normalize again.
         editor.normalize();
         let document = editor.commit();
-        assert!(document.node(id).is_none());
+        assert!(document.nodes().get(id.index()).is_none());
         assert_eq!(crate::to_markdown(&document).unwrap(), "# a\n\n*d* *c*\n");
     }
 
@@ -1212,7 +1180,7 @@ mod tests {
             // As `normalize` leaves it, without normalizing.
             editor.normalized = skip;
             let document = editor.commit();
-            let texts = document.children(paragraph).count();
+            let texts = document.nodes().children(paragraph.index()).count();
             assert_eq!(texts, if skip { parsed } else { 1 });
         }
     }
@@ -1248,8 +1216,11 @@ mod tests {
             [blocks[2].index(), blocks[1].index()]
         );
         let document = editor.commit();
-        assert!(document.node(blocks[1]).is_none() && document.node(blocks[2]).is_none());
-        assert_eq!(document.children(root).count(), 1);
+        assert!(
+            document.nodes().get(blocks[1].index()).is_none()
+                && document.nodes().get(blocks[2].index()).is_none()
+        );
+        assert_eq!(document.nodes().children(root.index()).count(), 1);
     }
 
     // A refused operation of attention, which plans on a copy and takes it back, leaves the
@@ -1319,7 +1290,7 @@ mod tests {
         editor.normalize();
         assert_eq!(editor.document().arena().listed(), [blocks[2].index()]);
         let document = editor.commit();
-        assert_eq!(document.children(blocks[0]).count(), 1);
-        assert!(document.node(blocks[2]).is_none());
+        assert_eq!(document.nodes().children(blocks[0].index()).count(), 1);
+        assert!(document.nodes().get(blocks[2].index()).is_none());
     }
 }

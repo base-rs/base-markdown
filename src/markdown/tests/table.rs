@@ -18,9 +18,9 @@ fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
     // part that holds a `|` and an address would read back as an email were its `<` not escaped.
     // A local part that starts with a letter has its `<` escaped anyway, as it could start HTML,
     // but one that starts with other characters has it escaped only before an email (#477).
-    let cell_of = |document: &dyn Read| {
+    let cell_of = |document: &dyn Read<Text = String>| {
         document
-            .descendants(document.root())
+            .descendants(document.root_id())
             .filter(|&id| {
                 matches!(
                     document.node(id).unwrap().kind(),
@@ -120,7 +120,7 @@ fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
         let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
         let mut document = edit(document);
         let parent = document
-            .descendants(document.root())
+            .descendants(document.root_id())
             .filter(|&id| {
                 matches!(
                     document.node(id).unwrap().kind(),

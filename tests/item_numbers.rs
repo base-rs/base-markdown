@@ -6,7 +6,9 @@
 // an item it places (#595, #634).
 
 use base_markdown::stream::{Event, EventKind, StreamError, Tag, TagKind, Text};
-use base_markdown::{Document, DocumentBuilder, InsertOptions, NodeId, NodeSyntax, ParseOptions};
+use base_markdown::{
+    Committed, Document, DocumentBuilder, InsertOptions, NodeId, NodeRef, NodeSyntax, ParseOptions,
+};
 
 mod support;
 
@@ -16,32 +18,82 @@ fn parse(source: &str) -> Document {
     Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap()
 }
 
-fn items(document: &impl Read, list: NodeId) -> Vec<NodeId> {
-    document.children(list).collect()
+// A tree whose lists the helpers read, by what names its nodes: a session's ID, which its edits
+// take, or a committed document's node, which gives none.
+trait Lists {
+    type Node<'a>: Copy
+    where
+        Self: 'a;
+    // The lists of the tree, in document order.
+    fn lists(&self) -> Vec<Self::Node<'_>>;
+    // The items of `list`.
+    fn items<'a>(&'a self, list: Self::Node<'a>) -> Vec<Self::Node<'a>>;
+    // The syntax of `item`.
+    fn item_syntax<'a>(&'a self, item: Self::Node<'a>) -> Option<NodeSyntax<'a>>;
+}
+
+fn is_list(kind: &EventKind<'_>) -> bool {
+    matches!(kind, EventKind::Start(Tag::List { .. }))
+}
+
+impl<T: Read> Lists for T {
+    type Node<'a>
+        = NodeId
+    where
+        T: 'a;
+    fn lists(&self) -> Vec<NodeId> {
+        let lists = self
+            .root_node()
+            .descendants()
+            .filter(|node| is_list(node.kind()));
+        lists.map(NodeRef::id).collect()
+    }
+    fn items(&self, list: NodeId) -> Vec<NodeId> {
+        self.children(list).collect()
+    }
+    fn item_syntax(&self, item: NodeId) -> Option<NodeSyntax<'_>> {
+        self.syntax(item)
+    }
+}
+
+impl<S: AsRef<str>> Lists for Document<S> {
+    type Node<'a>
+        = NodeRef<'a, Committed, S>
+    where
+        S: 'a;
+    fn lists(&self) -> Vec<NodeRef<'_, Committed, S>> {
+        let lists = self
+            .root()
+            .descendants()
+            .filter(|node| is_list(node.kind()));
+        lists.collect()
+    }
+    fn items<'a>(&'a self, list: NodeRef<'a, Committed, S>) -> Vec<NodeRef<'a, Committed, S>> {
+        list.children().collect()
+    }
+    fn item_syntax<'a>(&'a self, item: NodeRef<'a, Committed, S>) -> Option<NodeSyntax<'a>> {
+        item.syntax()
+    }
+}
+
+fn items<'a, T: Lists>(document: &'a T, list: T::Node<'a>) -> Vec<T::Node<'a>> {
+    document.items(list)
 }
 
 // The lists of `document`, in document order.
-fn lists(document: &impl Read) -> Vec<NodeId> {
-    document
-        .descendants(document.root())
-        .filter(|&id| {
-            matches!(
-                document.node(id).unwrap().kind(),
-                EventKind::Start(Tag::List { .. })
-            )
-        })
-        .collect()
+fn lists<T: Lists>(document: &T) -> Vec<T::Node<'_>> {
+    document.lists()
 }
 
-fn first_list(document: &impl Read) -> NodeId {
+fn first_list<T: Lists>(document: &T) -> T::Node<'_> {
     lists(document)[0]
 }
 
 // The number of each item of `list`, and its leading zeros, or `None` for an item without one.
-fn numbers(document: &impl Read, list: NodeId) -> Vec<Option<(u32, u8)>> {
+fn numbers<'a, T: Lists>(document: &'a T, list: T::Node<'a>) -> Vec<Option<(u32, u8)>> {
     items(document, list)
         .into_iter()
-        .map(|item| match document.syntax(item) {
+        .map(|item| match document.item_syntax(item) {
             Some(NodeSyntax::Item {
                 number,
                 leading_zeros,
@@ -165,7 +217,7 @@ fn the_first_item_shows_its_lists_start() {
     // Moved into a list an edit made, which has an empty span, at the start of the source.
     let document = parse("003. a\n004. b\n");
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     let first = items(&editor, first_list(&editor))[0];
     let made = editor.append_child(root, ordered(3)).unwrap();
     editor.attach(made, first, None).unwrap();
@@ -210,7 +262,7 @@ fn an_edit_numbers_the_item_it_places() {
     // From another list, an item is numbered for where it lands.
     let document = parse("1. a\n2. b\n\n- c\n");
     let c = items(&document, lists(&document)[1])[0];
-    assert_eq!(document.syntax(c), None);
+    assert_eq!(c.syntax(), None);
     let mut editor = edit(document);
     let list = first_list(&editor);
     let c = items(&editor, lists(&editor)[1])[0];
@@ -219,7 +271,7 @@ fn an_edit_numbers_the_item_it_places() {
     // A built list counts from its start, up to nine digits.
     let document = parse("");
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     for (start, expected) in [
         (7, plain(&[7, 8, 9])),
         (999_999_998, plain(&[999_999_998, 999_999_999, 999_999_999])),
@@ -288,7 +340,7 @@ fn a_list_made_ordered_shows_its_start_for_an_item_with_no_number() {
 fn an_items_number_lasts_past_a_commit() {
     let document = parse("");
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     let list = editor.append_child(root, ordered(2)).unwrap();
     for _ in 0..3 {
         let item = editor.append_child(list, item()).unwrap();
@@ -302,8 +354,9 @@ fn an_items_number_lasts_past_a_commit() {
     let third = items(&editor.view(), list)[2];
     editor.set_syntax(third, number(8)).unwrap();
     let document = editor.commit();
-    assert_eq!(numbers(&document, list), plain(&[2, 3, 8]));
+    assert_eq!(numbers(&document, first_list(&document)), plain(&[2, 3, 8]));
     let mut editor = edit(document);
+    let list = first_list(&editor);
     let bullets = EventKind::Start(Tag::List {
         start: None,
         tight: true,
@@ -312,8 +365,9 @@ fn an_items_number_lasts_past_a_commit() {
     let first = items(&editor.view(), list)[0];
     editor.detach(first).unwrap();
     let document = editor.commit();
-    assert_eq!(numbers(&document, list), vec![None, None]);
+    assert_eq!(numbers(&document, first_list(&document)), vec![None, None]);
     let mut editor = edit(document);
+    let list = first_list(&editor);
     editor.set_kind(list, ordered(2)).unwrap();
     assert_eq!(numbers(&editor.view(), list), plain(&[2, 8]));
 }
@@ -378,9 +432,9 @@ fn a_copied_item_keeps_its_number_in_its_list() {
     let source_list = first_list(&other);
     let document = parse("x\n");
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     let inserted = editor
-        .insert_from(root, None, &other, [source_list], &InsertOptions::default())
+        .insert_from(root, None, [source_list], &InsertOptions::default())
         .unwrap();
     assert_eq!(
         numbers(&editor.view(), inserted.nodes[0]),
@@ -389,13 +443,7 @@ fn a_copied_item_keeps_its_number_in_its_list() {
     // Without leading zeros, as an explicit number has none.
     let zeros = parse("003. a\n004. b\n");
     let inserted = editor
-        .insert_from(
-            root,
-            None,
-            &zeros,
-            [first_list(&zeros)],
-            &InsertOptions::default(),
-        )
+        .insert_from(root, None, [first_list(&zeros)], &InsertOptions::default())
         .unwrap();
     assert_eq!(numbers(&editor.view(), inserted.nodes[0]), plain(&[3, 4]));
     // Items copied into a list, at its front and its end.
@@ -404,18 +452,12 @@ fn a_copied_item_keeps_its_number_in_its_list() {
     let list = first_list(&editor);
     let copies = items(&other, source_list);
     editor
-        .insert_from(
-            list,
-            None,
-            &other,
-            copies.clone(),
-            &InsertOptions::default(),
-        )
+        .insert_from(list, None, copies.clone(), &InsertOptions::default())
         .unwrap();
     assert_eq!(numbers(&editor.view(), list), plain(&[3, 4, 5, 3, 4]));
     let last = *items(&editor.view(), list).last().unwrap();
     editor
-        .insert_from(list, Some(last), &other, copies, &InsertOptions::default())
+        .insert_from(list, Some(last), copies, &InsertOptions::default())
         .unwrap();
     assert_eq!(
         numbers(&editor.view(), list),
@@ -429,19 +471,13 @@ fn a_copied_item_keeps_its_number_in_its_list() {
     let last = *items(&editor, list).last().unwrap();
     let copies = items(&bullets, first_list(&bullets));
     editor
-        .insert_from(
-            list,
-            Some(last),
-            &bullets,
-            copies,
-            &InsertOptions::default(),
-        )
+        .insert_from(list, Some(last), copies, &InsertOptions::default())
         .unwrap();
     assert_eq!(numbers(&editor.view(), list), plain(&[3, 4, 5, 6]));
     // A section replaced with one that holds a list.
     let document = parse("# a\n\nb\n");
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     let replacement = parse("1. a\n7. b\n");
     assert!(editor
         .replace_heading_section(root, 0, &replacement, false, false)

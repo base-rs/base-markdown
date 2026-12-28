@@ -20,7 +20,7 @@ pub(crate) fn parse(source: &str) -> Document<String> {
 
 pub(crate) fn links(document: &impl Read) -> Vec<NodeId> {
     document
-        .descendants(document.root())
+        .descendants(document.root_id())
         .filter(|&id| {
             matches!(
                 document.node(id).unwrap().kind(),
@@ -32,7 +32,7 @@ pub(crate) fn links(document: &impl Read) -> Vec<NodeId> {
 
 pub(crate) fn paragraphs(document: &impl Read) -> Vec<NodeId> {
     document
-        .children(document.root())
+        .children(document.root_id())
         .filter(|&id| {
             matches!(
                 document.node(id).unwrap().kind(),

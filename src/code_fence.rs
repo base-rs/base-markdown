@@ -11,8 +11,8 @@
 /// use base_markdown::{stream::EventKind, Document, ParseOptions};
 ///
 /// let document = Document::parse("  ~~~~rust\n  let x = 1;\n  ~~~~", &ParseOptions::default()).unwrap();
-/// let code = document.children(document.root()).next().unwrap();
-/// let EventKind::CodeBlock { fence: Some(fence), .. } = &document.node(code).unwrap().kind else { panic!() };
+/// let code = document.root().first_child().unwrap();
+/// let EventKind::CodeBlock { fence: Some(fence), .. } = code.kind() else { panic!() };
 /// assert_eq!((fence.character, fence.length, fence.indent), ('~', 4, 2));
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

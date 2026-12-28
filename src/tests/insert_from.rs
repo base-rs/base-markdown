@@ -9,7 +9,7 @@ use crate::support;
 use crate::tests::helpers::insert_from::{check, failed, html, parse};
 use base_markdown::{
     stream::{Event, EventKind, Tag, TagKind, Text},
-    Document, DocumentBuilder, InsertOptions, NodeId, ParseOptions, View,
+    Document, DocumentBuilder, InsertOptions, NodeId, NodeRef, ParseOptions, View,
 };
 use support::session::{edit, Read};
 use support::unchanged_by_normalize;
@@ -29,23 +29,19 @@ fn an_unbound_call_is_copied_as_written() {
         EventKind::End(TagKind::Paragraph),
         EventKind::End(TagKind::Document),
     ]);
-    let paragraph = source.children(source.root()).next().unwrap();
+    let paragraph = source.root().first_child().unwrap();
     assert!(matches!(
-        source
-            .node(source.children(paragraph).last().unwrap())
-            .unwrap()
-            .kind,
+        paragraph.children().last().unwrap().kind(),
         EventKind::FootnoteReference { .. }
     ));
     let document = parse("b\n");
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     document
         .insert_from(
             root,
             None,
-            &source,
-            source.children(source.root()),
+            source.root().children(),
             &InsertOptions::default(),
         )
         .unwrap();
@@ -65,17 +61,17 @@ fn an_unbound_reference_is_copied_whole() {
         ),
     ] {
         let source = unbound(text);
-        let paragraph = source.children(source.root()).next().unwrap();
-        let mut selected: Vec<NodeId> = source.children(paragraph).collect();
+        let paragraph = source.root().first_child().unwrap();
+        let mut selected: Vec<NodeRef> = paragraph.children().collect();
         if twice {
             selected.extend(selected.clone());
         }
         let document = parse("T\n");
         let mut document = edit(document);
-        let target = document.children(document.root()).next().unwrap();
+        let target = document.children(document.root_id()).next().unwrap();
         let last = document.children(target).last();
         let inserted = document
-            .insert_from(target, last, &source, selected, &InsertOptions::default())
+            .insert_from(target, last, selected, &InsertOptions::default())
             .unwrap();
         assert_eq!(html(&document.view()), expected);
         // The listed nodes are the paragraph's children after the one that was there.
@@ -98,11 +94,11 @@ fn an_unbound_reference_is_copied_whole() {
 #[test]
 fn phrasing_copied_into_an_inline_document_gets_no_separator() {
     let source = parse("b *c*\n");
-    let paragraph = source.children(source.root()).next().unwrap();
+    let paragraph = source.root().first_child().unwrap();
     for after in [false, true] {
         let document = parse("");
         let mut document = edit(document);
-        let root = document.root();
+        let root = document.root_id();
         let a = document
             .append_child(root, EventKind::Text(Text::Literal("a")))
             .unwrap();
@@ -110,8 +106,7 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
             .insert_from(
                 root,
                 after.then_some(a),
-                &source,
-                source.children(paragraph),
+                paragraph.children(),
                 &InsertOptions::default(),
             )
             .unwrap();
@@ -143,21 +138,21 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
     // A separator copied there is rejected, as the root holds phrasing, wherever it would go.
     let document = parse("");
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     let x = document
         .append_child(root, EventKind::Text(Text::Literal("x")))
         .unwrap();
     let blocks = parse("a\n\n[^n]: b\n\nc\n");
-    let separators: Vec<NodeId> = blocks
-        .children(blocks.root())
-        .filter(|&id| matches!(blocks.node(id).unwrap().kind, EventKind::Separator { .. }))
+    let separators: Vec<NodeRef> = blocks
+        .root()
+        .children()
+        .filter(|node| matches!(node.kind(), EventKind::Separator { .. }))
         .collect();
     for after in [None, Some(x)] {
         assert_eq!(
             failed(document.insert_from(
                 root,
                 after,
-                &blocks,
                 separators.iter().copied(),
                 &InsertOptions::default()
             )),
@@ -176,18 +171,12 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
         EventKind::End(TagKind::Document),
     ]);
     let clone = document.clone();
-    let copied = clone.children(clone.root()).next().unwrap();
+    let copied = clone.root().first_child().unwrap();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     let strong = document.children(root).next().unwrap();
     document
-        .insert_from(
-            root,
-            Some(strong),
-            &clone,
-            [copied],
-            &InsertOptions::default(),
-        )
+        .insert_from(root, Some(strong), [copied], &InsertOptions::default())
         .unwrap();
     assert_eq!(document.view().node(root).unwrap().children().count(), 2);
     document.detach(strong).unwrap();
@@ -199,17 +188,11 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
     // phrasing.
     let document = parse("");
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     let source = parse("b *c*\n");
-    let paragraph = source.children(source.root()).next().unwrap();
+    let paragraph = source.root().first_child().unwrap();
     document
-        .insert_from(
-            root,
-            None,
-            &source,
-            source.children(paragraph),
-            &InsertOptions::default(),
-        )
+        .insert_from(root, None, paragraph.children(), &InsertOptions::default())
         .unwrap();
     assert_eq!(html(&document.view()), "b <em>c</em>");
 }

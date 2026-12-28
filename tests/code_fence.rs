@@ -3,7 +3,9 @@
 
 mod support;
 use base_markdown::stream::EventKind;
-use base_markdown::{CodeFence, Document, MarkdownOptions, NodeId, NodeSyntax, ParseOptions, View};
+use base_markdown::{
+    CodeFence, Document, MarkdownOptions, NodeId, NodeRef, NodeSyntax, ParseOptions, View,
+};
 use pretty_assertions::assert_eq;
 use support::session::Read;
 
@@ -24,18 +26,15 @@ fn fence(kind: &EventKind<'_>) -> Option<CodeFence> {
         _ => None,
     }
 }
-fn document_fence<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Option<CodeFence> {
-    fence(&document.node(id).unwrap().kind).or_else(|| match document.syntax(id) {
+fn node_fence<B, S: AsRef<str>>(node: NodeRef<'_, B, S>) -> Option<CodeFence> {
+    fence(node.kind()).or_else(|| match node.syntax() {
         Some(NodeSyntax::Frontmatter { fence, .. }) => Some(fence),
         _ => None,
     })
 }
-// `document_fence` of a session's tree.
+// `node_fence` of the node that `id` names in a session's tree.
 fn view_fence<S: AsRef<str>>(view: View<'_, S>, id: NodeId) -> Option<CodeFence> {
-    fence(view.node(id).unwrap().kind()).or_else(|| match view.node(id).unwrap().syntax() {
-        Some(NodeSyntax::Frontmatter { fence, .. }) => Some(fence),
-        _ => None,
-    })
+    node_fence(view.node(id).unwrap())
 }
 
 #[test]
@@ -99,8 +98,8 @@ fn unfenced_nodes_have_no_code_fence() {
     let node = code("    puts 'wow'", &ParseOptions::default());
     assert_eq!(fence(&node), None);
     let document = Document::parse("# Heading\n\n`code`", &ParseOptions::default()).unwrap();
-    for id in document.descendants(document.root()) {
-        assert_eq!(document_fence(&document, id), None);
+    for node in document.root().descendants() {
+        assert_eq!(node_fence(node), None);
     }
     let kind = EventKind::CodeBlock {
         value: "created without source".to_string().into(),
@@ -127,13 +126,12 @@ fn frontmatter_exposes_its_existing_opening_fence() {
     ] {
         let document = Document::parse(source, &options).unwrap();
         assert_eq!(
-            document_fence(
-                &document,
+            node_fence(
                 // Frontmatter belongs to the root; a code block is its first child.
                 if document.frontmatter().is_some() {
                     document.root()
                 } else {
-                    document.children(document.root()).next().unwrap()
+                    document.root().first_child().unwrap()
                 }
             ),
             Some(CodeFence {
@@ -150,7 +148,7 @@ fn detached_and_edited_nodes_keep_fence_metadata() {
     let source = "  ~~~~ruby\n  puts 'wow'\n  ~~~~";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
     let mut document = document.edit(MarkdownOptions::default());
-    let root = document.root();
+    let root = document.root_id();
     let children = document.extract_children(root).unwrap();
     let node = children[0];
     let expected = Some(CodeFence {
@@ -179,7 +177,8 @@ fn detached_and_edited_nodes_keep_fence_metadata() {
     // written attached again, once committed.
     document.attach(root, node, None).unwrap();
     let document = document.commit();
-    assert_eq!(document_fence(&document, node), expected);
+    let node = document.root().first_child().unwrap();
+    assert_eq!(node_fence(node), expected);
     assert_eq!(
         support::fixture::to_markdown_node(&document, node, &Default::default()).unwrap(),
         "```python\nedited\n```\n"

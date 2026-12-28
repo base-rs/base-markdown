@@ -176,9 +176,11 @@ fn renders_constructed_nodes_and_subtrees() {
         (image, "<img src=\"\" alt=\"image\" />"),
     ] {
         let mut output = String::new();
-        document
-            .resolution()
-            .render_node(node, &options, &mut output)
+        let resolution = document.resolution();
+        resolution
+            .node(node)
+            .unwrap()
+            .render_node(&options, &mut output)
             .unwrap();
         assert_eq!(output, expected);
     }

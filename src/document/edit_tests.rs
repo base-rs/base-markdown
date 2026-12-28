@@ -307,10 +307,11 @@ fn node(
         if !inside {
             return id;
         }
-        let tree: Vec<NodeIndex> = document
-            .nodes()
-            .descendants(document.tree_root(id))
-            .collect();
+        let mut root = id;
+        while let Some(parent) = document.nodes()[root.index()].parent {
+            root = parent;
+        }
+        let tree: Vec<NodeIndex> = document.nodes().descendants(root).collect();
         return tree[random.below(tree.len())];
     }
     let attached: Vec<NodeIndex> = document.nodes().descendants(NodeIndex::ROOT).collect();
@@ -436,13 +437,13 @@ fn random_edits(seeds: usize, inside: bool) {
                     let parent = node(&mut random, document, &detached);
                     let after = child(&mut random, document, parent);
                     let source = insert_source(&mut random, document);
-                    let nodes: Vec<NodeIndex> = source
-                        .nodes()
-                        .children(NodeIndex::ROOT)
+                    let nodes: Vec<_> = source
+                        .root()
+                        .children()
                         .filter(|_| random.below(4) != 0)
                         .collect();
                     let options = InsertOptions { heading_shift: 0 };
-                    let _ = document.insert_from(parent, after, &source, nodes, &options);
+                    let _ = document.insert_from(parent, after, nodes, &options);
                 }
                 9 => {
                     let parent = node(&mut random, document, &detached);
@@ -459,19 +460,14 @@ fn random_edits(seeds: usize, inside: bool) {
                 }
                 10 => {
                     let parent = node(&mut random, document, &detached);
-                    let fragment = document
-                        .resolve()
-                        .parse_children(crate::NodeId::new(parent), random.pick(FRAGMENTS));
-                    if let Ok(fragment) = fragment {
+                    let resolution = document.resolve();
+                    let node = crate::NodeRef::new(&*document, parent);
+                    let resolved = resolution.at(node).unwrap();
+                    if let Ok(fragment) = resolved.parse_children(random.pick(FRAGMENTS)) {
                         detached.extend(document.extract_children(parent).unwrap());
-                        let children = fragment.nodes().children(NodeIndex::ROOT);
-                        let _ = document.insert_from(
-                            parent,
-                            None,
-                            &fragment,
-                            children,
-                            &InsertOptions::default(),
-                        );
+                        let children = fragment.root().children();
+                        let options = InsertOptions::default();
+                        let _ = document.insert_from(parent, None, children, &options);
                     }
                 }
                 11 => {
@@ -532,9 +528,9 @@ fn random_edits(seeds: usize, inside: bool) {
                                 let _ = editor.attach(to, id, None);
                             }
                             6 => {
-                                let from: Vec<_> = other.children(other.root()).collect();
+                                let from = other.root().children();
                                 let options = crate::InsertOptions::default();
-                                let _ = editor.insert_from(to, None, &other, from, &options);
+                                let _ = editor.insert_from(to, None, from, &options);
                             }
                             7 => {
                                 let _ = editor.replace_heading_section(id, 0, &other, true, false);

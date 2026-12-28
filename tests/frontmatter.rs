@@ -200,12 +200,11 @@ fn parse_document(source: &str, options: &ParseOptions) -> Document {
 
 fn parse_frontmatter(source: &str) -> Frontmatter {
     let document = parse_document(source, &parse_options());
-    let id = document.root();
     let NodeSyntax::Frontmatter {
         info,
         fence,
         closing_fence_length,
-    } = document.syntax(id).expect("frontmatter syntax")
+    } = document.root().syntax().expect("frontmatter syntax")
     else {
         panic!("expected frontmatter for {:?}", source);
     };
@@ -332,10 +331,10 @@ fn code_fences_at_document_start_are_code_blocks() {
         "\u{feff}```json\n{}\n```",
     ] {
         let document = parse_document(source, &parse_options());
-        let id = document.children(document.root()).next().unwrap();
+        let node = document.root().first_child().unwrap();
         assert!(
             matches!(
-                document.node(id).unwrap().kind,
+                node.kind(),
                 base_markdown::stream::EventKind::CodeBlock { .. }
             ),
             "{:?}",
@@ -413,10 +412,11 @@ fn both_html_paths_omit_frontmatter_and_keep_later_code() {
     document.render_html(&options.compile, &mut output).unwrap();
     assert_eq!(output, expected);
     let children: Vec<_> = document
-        .children(document.root())
-        .filter(|id| {
+        .root()
+        .children()
+        .filter(|node| {
             !matches!(
-                document.node(*id).unwrap().kind,
+                node.kind(),
                 base_markdown::stream::EventKind::Separator { .. }
             )
         })
@@ -424,7 +424,7 @@ fn both_html_paths_omit_frontmatter_and_keep_later_code() {
     // The frontmatter belongs to the root, so it is not one of its children.
     assert_eq!(children.len(), 2);
     assert!(matches!(
-        document.node(children[1]).unwrap().kind,
+        children[1].kind(),
         base_markdown::stream::EventKind::CodeBlock { .. }
     ));
 }
@@ -434,11 +434,11 @@ fn frontmatter_belongs_to_the_root() {
     let source = "--- json title=x\n{}\n---";
     let document = parse_document(source, &parse_options());
     let root = document.root();
-    assert_eq!(document.node(root).unwrap().span, 0..23);
+    assert_eq!(root.span(), 0..23);
     assert_eq!(document.frontmatter(), Some("{}\n"));
-    assert_eq!(document.children(root).count(), 0);
+    assert_eq!(root.children().count(), 0);
     assert!(matches!(
-        document.syntax(root),
+        root.syntax(),
         Some(NodeSyntax::Frontmatter { .. })
     ));
     assert_eq!(
@@ -536,11 +536,11 @@ fn an_edited_body_equal_to_the_whole_block_stays_an_edit() {
             fence,
             closing_fence_length,
             ..
-        }) = document.syntax(document.root())
+        }) = document.root().syntax()
         else {
             panic!("{:?}", source);
         };
-        let line_ending = match &document.node(document.root()).unwrap().kind {
+        let line_ending = match document.root().kind() {
             base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Document {
                 line_ending,
                 ..
@@ -548,7 +548,7 @@ fn an_edited_body_equal_to_the_whole_block_stays_an_edit() {
             _ => unreachable!("the root is a document"),
         };
         let mut document = edit(document);
-        let root = document.root();
+        let root = document.root_id();
         document
             .set_kind(
                 root,
@@ -671,7 +671,7 @@ fn serialization_escapes_text_that_would_open_frontmatter() {
     // An inline document is written as a paragraph's content.
     let document = Document::parse("", &ParseOptions::default()).unwrap();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     document
         .append_child(
             root,
@@ -739,7 +739,7 @@ fn serialization_rejects_invalid_edited_frontmatter_metadata() {
     ] {
         let document = parse_document("--- json\n---", &parse_options());
         let mut document = edit(document);
-        let id = document.root();
+        let id = document.root_id();
         set_frontmatter(&mut document, body).unwrap();
         let result = document.set_syntax(
             id,

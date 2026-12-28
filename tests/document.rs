@@ -6,12 +6,12 @@ mod helpers;
 mod support;
 use base_markdown::{
     stream::{EventKind, Reference, Tag, Target, Text},
-    CompileOptions, Document, Editor, HeadingOptions, LinkForm, NodeSyntax, Options, ParseOptions,
-    ReferenceKind, View,
+    CompileOptions, Document, Editor, HeadingOptions, LinkForm, NodeRef, NodeSyntax, Options,
+    ParseOptions, ReferenceKind, View,
 };
 use helpers::empty;
 use support::fixture::to_markdown;
-use support::session::{edit, Read};
+use support::session::{edit, Read, Tree};
 
 // Give the root of the document that `editor` edits the frontmatter body `body`, keeping its line
 // ending.
@@ -39,7 +39,7 @@ fn set_text_replaces_source_backed_constant_and_owned_values() {
     let source = "source";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
     let mut editor = edit(document);
-    let paragraph = editor.children(editor.root()).next().unwrap();
+    let paragraph = editor.children(editor.root_id()).next().unwrap();
     let parsed = editor.children(paragraph).next().unwrap();
     let literal = editor
         .append_child(paragraph, EventKind::Text(Text::Literal("literal")))
@@ -51,8 +51,14 @@ fn set_text_replaces_source_backed_constant_and_owned_values() {
         )
         .unwrap();
     for (id, original) in [(parsed, "source"), (literal, "literal"), (owned, "owned")] {
-        assert_eq!(editor.view().resolve().text_content(id), original);
-        let value = format!("{}!?", editor.view().resolve().text_content(id));
+        assert_eq!(
+            editor.view().resolve().node(id).unwrap().text_content(),
+            original
+        );
+        let value = format!(
+            "{}!?",
+            editor.view().resolve().node(id).unwrap().text_content()
+        );
         editor.set_text(id, value).unwrap();
     }
     assert_eq!(editor.view().source(), source);
@@ -63,7 +69,7 @@ fn set_text_replaces_source_backed_constant_and_owned_values() {
 fn node_ids_remain_stable_when_subtrees_are_reordered_detached_and_reattached() {
     let document = empty();
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     let first = editor
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -88,37 +94,48 @@ fn node_ids_remain_stable_when_subtrees_are_reordered_detached_and_reattached() 
     );
     editor.attach(first, b, Some(c)).unwrap();
     assert_eq!(editor.view().children(first).collect::<Vec<_>>(), [a, b, c]);
-    assert_eq!(editor.view().resolve().text_content(first), "abc");
+    assert_eq!(
+        editor.view().resolve().node(first).unwrap().text_content(),
+        "abc"
+    );
     editor.attach(first, b, Some(a)).unwrap();
     editor.attach(first, b, Some(b)).unwrap();
     editor.attach(first, b, None).unwrap();
     assert_eq!(editor.view().children(first).collect::<Vec<_>>(), [a, c, b]);
     editor.detach(a).unwrap();
     editor.detach(a).unwrap();
-    assert_eq!(editor.view().resolve().text_content(a), "a");
+    assert_eq!(editor.view().resolve().node(a).unwrap().text_content(), "a");
     assert_eq!(editor.view().node(a).unwrap().parent(), None);
     let extracted = editor.extract_children(first).unwrap();
     assert_eq!(extracted, [c, b]);
     for id in extracted {
         editor.attach(nested, id, None).unwrap();
     }
-    assert_eq!(editor.view().resolve().text_content(second), "cb");
+    assert_eq!(
+        editor.view().resolve().node(second).unwrap().text_content(),
+        "cb"
+    );
     editor.attach(root, second, Some(first)).unwrap();
     let view = editor.view();
     assert_eq!(
         view.descendants(root).collect::<Vec<_>>(),
         [root, second, nested, c, b, first]
     );
-    assert_eq!(view.resolve().subtree_events(second).count(), 6);
+    assert_eq!(
+        view.resolve()
+            .node(second)
+            .unwrap()
+            .subtree_events()
+            .count(),
+        6
+    );
     assert_eq!(
         view.html(),
         "<blockquote>\n<p>cb</p>\n</blockquote>\n<p></p>"
     );
-    // A session's document is not cloned, so the committed one is, which frees `a` and, as the
-    // commit normalizes, no longer holds the emptied paragraph.
+    // A session's document is not cloned, so the committed one is, which, as the commit
+    // normalizes, no longer holds the emptied paragraph.
     let document = editor.commit();
-    assert!(document.node(a).is_none());
-    assert!(document.node(first).is_none());
     assert_eq!(document.html(), "<blockquote>\n<p>cb</p>\n</blockquote>");
     let clone = document.clone();
     assert_eq!(clone.html(), document.html());
@@ -128,7 +145,7 @@ fn node_ids_remain_stable_when_subtrees_are_reordered_detached_and_reattached() 
 fn rejected_structural_edits_preserve_the_tree() {
     let document = empty();
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     let heading = editor
         .append_child(root, EventKind::Start(Tag::Heading(1)))
         .unwrap();
@@ -176,23 +193,17 @@ fn rejected_structural_edits_preserve_the_tree() {
     assert_eq!(editor.view().html(), original);
     // These IDs are outside this document's arena, found in a session of another.
     let larger = edit(Document::parse("a *b* c **d** e", &ParseOptions::default()).unwrap());
-    let foreign = larger.descendants(larger.root()).last().unwrap();
+    let foreign = larger.descendants(larger.root_id()).last().unwrap();
     let view = editor.view();
     assert!(view.node(foreign).is_none());
     assert_eq!(view.children(foreign).count(), 0);
     assert_eq!(view.descendants(foreign).count(), 0);
-    assert_eq!(view.resolve().subtree_events(foreign).count(), 0);
     assert!(view.syntax(foreign).is_none());
     assert!(editor.detach(foreign).is_err());
     assert!(editor.attach(root, foreign, None).is_err());
     assert!(editor.attach(root, text, Some(foreign)).is_err());
     assert!(editor.extract_children(foreign).is_err());
     assert!(editor.set_syntax(foreign, None).is_err());
-    assert!(editor
-        .view()
-        .resolve()
-        .render_node(foreign, &CompileOptions::default(), &mut String::new())
-        .is_err());
     assert!(editor
         .replace_heading_section(foreign, 0, &empty(), true, true)
         .is_err());
@@ -249,7 +260,7 @@ fn attaching_a_node_below_itself_is_rejected_at_any_depth() {
     // `InvalidNesting`, not hang.
     let document = empty();
     let mut editor = edit(document);
-    let mut chain = vec![editor.root()];
+    let mut chain = vec![editor.root_id()];
     for _ in 0..5 {
         let parent = *chain.last().unwrap();
         chain.push(
@@ -278,18 +289,17 @@ fn attaching_a_node_below_itself_is_rejected_at_any_depth() {
     assert_eq!(editor.view().html(), original);
 }
 
-/// The form and label of the reference that link or image `id` was written as.
-fn reference(document: &impl Read, id: base_markdown::NodeId) -> Option<(ReferenceKind, String)> {
-    match document.node(id)?.kind() {
+/// The form and label of the reference that link or image `node` of `tree` was written as.
+fn reference<T: Tree>(
+    tree: &T,
+    node: NodeRef<'_, T::Marker, T::Text>,
+) -> Option<(ReferenceKind, String)> {
+    match node.kind() {
         EventKind::Start(Tag::Link(target) | Tag::Image(target)) => {
             target.reference().map(|reference| {
                 (
                     reference.kind,
-                    reference
-                        .label
-                        .resolve(document.source())
-                        .unwrap()
-                        .to_string(),
+                    reference.label.resolve(tree.source()).unwrap().to_string(),
                 )
             })
         }
@@ -309,7 +319,7 @@ fn source_syntax_is_lazy_and_explicit_edits_can_disconnect_it() {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let mut editor = edit(document);
         let id = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|id| {
                 matches!(
                     editor.node(*id).unwrap().kind(),
@@ -319,15 +329,16 @@ fn source_syntax_is_lazy_and_explicit_edits_can_disconnect_it() {
             .unwrap();
         // The parser records the reference it read in the event, and a reference has no
         // other syntax.
-        let Some((actual, value)) = reference(&editor, id) else {
+        let Some((actual, value)) = reference(&editor, editor.view().node(id).unwrap()) else {
             panic!("{:?}", source)
         };
         assert_eq!(actual, kind);
         assert_eq!(value, label);
         assert!(editor.syntax(id).is_none());
         editor.set_syntax(id, None).unwrap();
+        let view = editor.view();
         assert_eq!(
-            reference(&editor.view(), id),
+            reference(&view, view.node(id).unwrap()),
             Some((kind, label.to_string()))
         );
     }
@@ -371,7 +382,7 @@ fn source_syntax_is_lazy_and_explicit_edits_can_disconnect_it() {
     let document = Document::parse("![a](/u)", &ParseOptions::default()).unwrap();
     let mut editor = edit(document);
     let image = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -391,7 +402,7 @@ fn source_syntax_is_lazy_and_explicit_edits_can_disconnect_it() {
     let document =
         Document::parse("```rust key=&amp;\\!\nx\n```", &ParseOptions::default()).unwrap();
     let mut editor = edit(document);
-    let id = editor.children(editor.root()).next().unwrap();
+    let id = editor.children(editor.root_id()).next().unwrap();
     let EventKind::CodeBlock {
         info: Some(info), ..
     } = editor.node(id).unwrap().kind()
@@ -421,7 +432,7 @@ fn frontmatter_edits_detach_the_body_and_keep_fence_metadata() {
         let before = document.frontmatter().unwrap().to_owned();
         assert!(!before.contains("---"));
         assert!(matches!(
-            document.syntax(document.root()),
+            document.root().syntax(),
             Some(NodeSyntax::Frontmatter { .. })
         ));
         // A body is its lines, each with its line ending, so one without a final line ending is
@@ -456,7 +467,7 @@ fn frontmatter_edits_detach_the_body_and_keep_fence_metadata() {
     let document = empty();
     assert!(document.frontmatter().is_none());
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     editor
         .set_kind(
             root,
@@ -534,9 +545,13 @@ fn heading_anchors_follow_the_shared_html_writer_after_edits() {
         minimum_level: 2,
         maximum_level: 3,
     })[0]
-        .node;
+        .node
+        .id();
     let text = editor.children(heading).next().unwrap();
-    let value = format!("{} edited", editor.resolution().text_content(text));
+    let value = format!(
+        "{} edited",
+        editor.resolution().node(text).unwrap().text_content()
+    );
     editor.set_text(text, value).unwrap();
     assert_eq!(
         editor.view().resolve().headings(&HeadingOptions::default())[1].anchor,
@@ -578,7 +593,7 @@ fn structural_edits_refresh_list_tightness_and_item_endings() {
         Document::parse("- first\n- second\n\noutside", &ParseOptions::default()).unwrap();
     assert!(document.html().starts_with("<ul>\n<li>first</li>"));
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     let list = editor.children(root).next().unwrap();
     let first = editor.children(list).next().unwrap();
     let paragraph = editor.children(first).next().unwrap();
@@ -615,7 +630,9 @@ fn structural_edits_refresh_list_tightness_and_item_endings() {
     editor
         .view()
         .resolve()
-        .render_node(paragraph, &CompileOptions::default(), &mut output)
+        .node(paragraph)
+        .unwrap()
+        .render_node(&CompileOptions::default(), &mut output)
         .unwrap();
     assert_eq!(output, "<p>first</p>");
 }
@@ -701,8 +718,8 @@ fn authored_metadata_handles_custom_provenance_without_assuming_markdown_syntax(
                 title: None,
             })),
         );
-        let id = document.children(document.root()).next().unwrap();
-        assert!(document.syntax(id).is_none(), "{:?}", raw);
+        let node = document.root().first_child().unwrap();
+        assert!(node.syntax().is_none(), "{:?}", raw);
     }
     for raw in ["plain", "[^missing", "[^a\\]"] {
         let document = custom(
@@ -712,9 +729,7 @@ fn authored_metadata_handles_custom_provenance_without_assuming_markdown_syntax(
                 label: None,
             },
         );
-        assert!(document
-            .syntax(document.children(document.root()).next().unwrap())
-            .is_none());
+        assert!(document.root().first_child().unwrap().syntax().is_none());
     }
     for raw in ["plain", "`x`", "``"] {
         let document = custom(
@@ -730,9 +745,7 @@ fn authored_metadata_handles_custom_provenance_without_assuming_markdown_syntax(
                 unclosed: true,
             },
         );
-        assert!(document
-            .syntax(document.children(document.root()).next().unwrap())
-            .is_none());
+        assert!(document.root().first_child().unwrap().syntax().is_none());
     }
     for raw in [
         "",
@@ -755,12 +768,12 @@ fn authored_metadata_handles_custom_provenance_without_assuming_markdown_syntax(
             format!("{raw}\n")
         };
         let document = with_frontmatter(&raw, 0..raw.len());
-        assert!(document.syntax(document.root()).is_none(), "{:?}", raw);
+        assert!(document.root().syntax().is_none(), "{:?}", raw);
     }
     // A custom producer can supply a body range and explicit fences without storing fenced source.
     let document = with_frontmatter("prebody\n", 3..8);
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     editor
         .set_syntax(
             root,
@@ -779,7 +792,7 @@ fn authored_metadata_handles_custom_provenance_without_assuming_markdown_syntax(
     // Frontmatter at the start of the source has its fences inferred.
     let document = with_frontmatter("---\nbody\n---", 4..9);
     assert!(matches!(
-        document.syntax(document.root()),
+        document.root().syntax(),
         Some(NodeSyntax::Frontmatter { .. })
     ));
 }
@@ -811,10 +824,10 @@ fn escaped_footnote_labels_and_nul_code_info_roundtrip() {
     );
     let source = "```r\0ust extra &amp;\nx\n```\n";
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
-    let id = document.children(document.root()).next().unwrap();
+    let node = document.root().first_child().unwrap();
     let EventKind::CodeBlock {
         info: Some(info), ..
-    } = &document.node(id).unwrap().kind
+    } = node.kind()
     else {
         panic!()
     };
@@ -825,7 +838,7 @@ fn escaped_footnote_labels_and_nul_code_info_roundtrip() {
         markdown.contains("extra &"),
         "{:?}; {:?}",
         markdown,
-        document.node(id).unwrap().kind
+        node.kind()
     );
     assert_eq!(document.html(), base_markdown::to_html(&markdown));
 }
@@ -848,7 +861,7 @@ fn copied_references_keep_their_names() {
             // children, left out as detached.
             let mut editor = edit(replacement);
             let definitions: Vec<_> = editor
-                .children(editor.root())
+                .children(editor.root_id())
                 .filter(|id| {
                     matches!(
                         editor.node(*id).unwrap().kind(),
@@ -862,10 +875,10 @@ fn copied_references_keep_their_names() {
             replacement = editor.commit();
         }
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let index = editor
             .children(root)
-            .position(|id| editor.view().resolve().text_content(id) == "Replace")
+            .position(|id| editor.view().resolve().node(id).unwrap().text_content() == "Replace")
             .unwrap();
         editor
             .replace_heading_section(root, index, &replacement, true, true)
@@ -906,16 +919,19 @@ fn copied_sections_materialize_frontmatter_footnotes_and_edited_values() {
     // The replacement's edits are committed before it is copied, as a session lends no document.
     let mut editor = edit(replacement);
     let text = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|id| matches!(editor.node(*id).unwrap().kind(), EventKind::Text(_)))
         .unwrap();
-    let value = format!("{}!", editor.resolution().text_content(text));
+    let value = format!(
+        "{}!",
+        editor.resolution().node(text).unwrap().text_content()
+    );
     set_frontmatter(&mut editor, "body\nedited\n").unwrap();
     editor.set_text(text, value).unwrap();
     let replacement = editor.commit();
     let document = Document::parse("# Old".to_owned(), &options.parse).unwrap();
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     editor
         .replace_heading_section(root, 0, &replacement, true, true)
         .unwrap();
@@ -942,7 +958,7 @@ fn copied_sections_materialize_frontmatter_footnotes_and_edited_values() {
 fn custom_heading_helpers_capture_the_same_leaf_set_and_line_endings_as_html() {
     let document = empty();
     let mut editor = edit(document);
-    let root = editor.root();
+    let root = editor.root_id();
     let title = editor
         .append_child(root, EventKind::Start(Tag::Heading(1)))
         .unwrap();
@@ -986,7 +1002,7 @@ fn custom_heading_helpers_capture_the_same_leaf_set_and_line_endings_as_html() {
     editor.append_child(heading, EventKind::HardBreak).unwrap();
     let view = editor.view();
     let resolution = view.resolve();
-    assert_eq!(resolution.text_content(title), "Title");
+    assert_eq!(resolution.node(title).unwrap().text_content(), "Title");
     let headings = resolution.headings(&HeadingOptions::default());
     assert_eq!(
         headings
@@ -1000,7 +1016,11 @@ fn custom_heading_helpers_capture_the_same_leaf_set_and_line_endings_as_html() {
         ..CompileOptions::default()
     };
     let mut output = String::new();
-    resolution.render_node(root, &options, &mut output).unwrap();
+    resolution
+        .node(root)
+        .unwrap()
+        .render_node(&options, &mut output)
+        .unwrap();
     for entry in headings {
         assert!(output.contains(&format!("id=\"{}\"", entry.anchor)));
     }
@@ -1013,41 +1033,36 @@ fn custom_heading_helpers_capture_the_same_leaf_set_and_line_endings_as_html() {
 #[test]
 fn an_items_spread_is_recorded_and_edits_leave_it_alone() {
     use base_markdown::DocumentBuilder;
-    let spread = |document: &dyn Read, id| match *document.node(id).unwrap().kind() {
-        EventKind::Start(Tag::Item { spread, .. }) => spread,
-        ref other => panic!("{:?}", other),
-    };
+    fn spread<B, S: AsRef<str>>(node: NodeRef<'_, B, S>) -> bool {
+        match *node.kind() {
+            EventKind::Start(Tag::Item { spread, .. }) => spread,
+            ref other => panic!("{:?}", other),
+        }
+    }
     for ending in ["\n", "\r", "\r\n"] {
         let document = Document::parse(
             format!("- a{ending}{ending}  b{ending}- c{ending}"),
             &ParseOptions::gfm(),
         )
         .unwrap();
-        let list = document.children(document.root()).next().unwrap();
-        let items: Vec<_> = document
-            .children(list)
-            .filter(|&id| !separator(&document, id))
-            .collect();
-        assert_eq!(
-            (spread(&document, items[0]), spread(&document, items[1])),
-            (true, false)
-        );
+        let list = document.root().first_child().unwrap();
+        let items: Vec<_> = list.children().filter(|&node| !separator(node)).collect();
+        assert_eq!((spread(items[0]), spread(items[1])), (true, false));
     }
     let document =
         Document::parse("- a\n\n  b\n- c\n  - d\n".to_owned(), &ParseOptions::gfm()).unwrap();
     let mut editor = edit(document);
-    let list = editor.children(editor.root()).next().unwrap();
-    let items: Vec<_> = editor
-        .children(list)
-        .filter(|&id| !separator(&editor, id))
-        .collect();
-    let (loose, tight) = (items[0], items[1]);
+    let view = editor.view();
+    let list = view.root().first_child().unwrap();
+    let items: Vec<_> = list.children().filter(|&node| !separator(node)).collect();
+    let (loose, tight) = (items[0].id(), items[1].id());
     // Moving a block between the items, appending one and detaching one change no spread.
-    let b = editor
-        .children(loose)
-        .filter(|&id| !separator(&editor, id))
+    let b = items[0]
+        .children()
+        .filter(|&node| !separator(node))
         .last()
-        .unwrap();
+        .unwrap()
+        .id();
     editor.detach(b).unwrap();
     editor.attach(tight, b, None).unwrap();
     editor
@@ -1055,14 +1070,21 @@ fn an_items_spread_is_recorded_and_edits_leave_it_alone() {
         .unwrap();
     let view = editor.view();
     let d = view
-        .children(tight)
-        .filter(|&id| !separator(&view, id))
+        .node(tight)
+        .unwrap()
+        .children()
+        .filter(|&node| !separator(node))
         .nth(1)
-        .unwrap();
+        .unwrap()
+        .id();
     editor.detach(d).unwrap();
     editor.extract_children(tight).unwrap();
+    let view = editor.view();
     assert_eq!(
-        (spread(&editor.view(), loose), spread(&editor.view(), tight)),
+        (
+            spread(view.node(loose).unwrap()),
+            spread(view.node(tight).unwrap())
+        ),
         (true, false)
     );
     // An item of a bullet list has no syntax to set, and its new kind gives it a new spread.
@@ -1081,7 +1103,7 @@ fn an_items_spread_is_recorded_and_edits_leave_it_alone() {
         )
         .unwrap();
     let view = editor.view();
-    assert!(spread(&view, tight));
+    assert!(spread(view.node(tight).unwrap()));
     assert_eq!(view.syntax(tight), None);
     // Built from its events, the document keeps each item's spread.
     let mut builder = DocumentBuilder::new();
@@ -1092,22 +1114,13 @@ fn an_items_spread_is_recorded_and_edits_leave_it_alone() {
             base_markdown::MarkdownOptions::default(),
         )
         .unwrap();
-    let list = rebuilt.children(rebuilt.root()).next().unwrap();
-    let items: Vec<_> = rebuilt
-        .children(list)
-        .filter(|&id| !separator(&rebuilt, id))
-        .collect();
-    assert_eq!(
-        (spread(&rebuilt, items[0]), spread(&rebuilt, items[1])),
-        (true, true)
-    );
+    let list = rebuilt.view().root().first_child().unwrap();
+    let items: Vec<_> = list.children().filter(|&node| !separator(node)).collect();
+    assert_eq!((spread(items[0]), spread(items[1])), (true, true));
 }
 
-fn separator(document: &dyn Read, id: base_markdown::NodeId) -> bool {
-    matches!(
-        document.node(id).unwrap().kind(),
-        EventKind::Separator { .. }
-    )
+fn separator<B, S: AsRef<str>>(node: NodeRef<'_, B, S>) -> bool {
+    matches!(node.kind(), EventKind::Separator { .. })
 }
 
 #[test]
@@ -1115,7 +1128,7 @@ fn section_removal_splices_item_children_and_retains_detached_subtrees() {
     for keep_suffix in [false, true] {
         let document = empty();
         let mut editor = edit(document);
-        let root = editor.root();
+        let root = editor.root_id();
         let list = editor
             .append_child(
                 root,
@@ -1178,26 +1191,31 @@ fn section_removal_splices_item_children_and_retains_detached_subtrees() {
             original_subtree
         );
         let resolution = view.resolve();
-        assert_eq!(resolution.text_content(quote), "detached");
+        assert_eq!(resolution.node(quote).unwrap().text_content(), "detached");
         // The item's closing tag has a line break before it when the heading ends it.
         let mut rendered = String::new();
         resolution
-            .render_node(item, &CompileOptions::default(), &mut rendered)
+            .node(item)
+            .unwrap()
+            .render_node(&CompileOptions::default(), &mut rendered)
             .unwrap();
         assert_eq!(rendered.ends_with("\n</li>"), keep_suffix, "{}", rendered);
         // The paragraph is in an item of a tight list, alone too.
         let mut rendered = String::new();
         resolution
-            .render_node(paragraph, &CompileOptions::default(), &mut rendered)
+            .node(paragraph)
+            .unwrap()
+            .render_node(&CompileOptions::default(), &mut rendered)
             .unwrap();
         assert_eq!(rendered, "prefix");
         editor.attach(item, quote, suffix).unwrap();
-        assert_eq!(editor.view().resolve().text_content(item), "prefixdetached");
-        // The committed document no longer holds the detached heading, and renders as the
-        // session did.
+        assert_eq!(
+            editor.view().resolve().node(item).unwrap().text_content(),
+            "prefixdetached"
+        );
+        // The committed document renders as the session did.
         let edited = editor.view().html();
         let document = editor.commit();
-        assert!(document.node(heading).is_none());
         assert_eq!(document.html(), edited);
     }
 }
@@ -1213,18 +1231,19 @@ fn reference_syntax_preserves_backslash_runs_and_authored_offsets() {
         ] {
             let source = format!("prefix {authored}\n\n[{label}]: /target");
             let document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
-            let id = document
-                .descendants(document.root())
-                .find(|id| {
+            let node = document
+                .root()
+                .descendants()
+                .find(|node| {
                     matches!(
-                        document.node(*id).unwrap().kind,
+                        node.kind(),
                         EventKind::Start(Tag::Link { .. } | Tag::Image { .. })
                     )
                 })
                 .unwrap();
             let EventKind::Start(
                 Tag::Link(Target::Reference(reference)) | Tag::Image(Target::Reference(reference)),
-            ) = document.node(id).unwrap().kind.clone()
+            ) = node.kind().clone()
             else {
                 panic!("missing reference for {:?}", authored);
             };
@@ -1258,16 +1277,17 @@ fn reference_syntax_distinguishes_escaped_brackets_after_backslash_runs() {
             ] {
                 let source = format!("{authored}\n\n[{label}]: /target");
                 let document = Document::parse(source.as_str(), &ParseOptions::default()).unwrap();
-                let id = document
-                    .descendants(document.root())
-                    .find(|id| {
+                let node = document
+                    .root()
+                    .descendants()
+                    .find(|node| {
                         matches!(
-                            document.node(*id).unwrap().kind,
+                            node.kind(),
                             EventKind::Start(Tag::Link { .. } | Tag::Image { .. })
                         )
                     })
                     .unwrap();
-                let Some((kind, actual)) = reference(&document, id) else {
+                let Some((kind, actual)) = reference(&document, node) else {
                     panic!("missing reference for {:?}", authored)
                 };
                 assert_eq!(kind, expected);
@@ -1289,10 +1309,10 @@ fn code_info_is_decoded_under_every_preset() {
         let info = "~& y";
         let markdown = "```~& y\nv\n```\n";
         let document = Document::parse(source, options).unwrap();
-        let id = document.children(document.root()).next().unwrap();
+        let node = document.root().first_child().unwrap();
         let EventKind::CodeBlock {
             info: Some(parsed), ..
-        } = &document.node(id).unwrap().kind
+        } = node.kind()
         else {
             panic!("{:?}", source);
         };
@@ -1300,11 +1320,11 @@ fn code_info_is_decoded_under_every_preset() {
         let written = support::fixture::to_markdown(&document).unwrap();
         assert_eq!(written, markdown, "{:?}", source);
         let reread = Document::parse(written.as_str(), options).unwrap();
-        let id = reread.children(reread.root()).next().unwrap();
+        let node = reread.root().first_child().unwrap();
         let EventKind::CodeBlock {
             info: Some(reread_info),
             ..
-        } = &reread.node(id).unwrap().kind
+        } = node.kind()
         else {
             panic!("{:?}", written);
         };
@@ -1374,7 +1394,7 @@ fn set_text_rejects_an_invalid_value_and_changes_nothing() {
     use base_markdown::stream::StreamError;
     let document = Document::parse("a\nb\n".to_owned(), &ParseOptions::default()).unwrap();
     let mut editor = edit(document);
-    let paragraph = editor.children(editor.root()).next().unwrap();
+    let paragraph = editor.children(editor.root_id()).next().unwrap();
     let children: Vec<_> = editor.children(paragraph).collect();
     let (parsed, soft_break) = (children[0], children[1]);
     let literal = editor

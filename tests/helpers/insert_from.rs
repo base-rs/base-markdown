@@ -10,7 +10,7 @@
 use crate::support;
 use crate::support::fixture::canonical;
 use crate::support::fixture::to_markdown;
-use crate::support::session::Read;
+use crate::support::session::Tree;
 use crate::support::unchanged_by_normalize;
 use base_markdown::{stream::StreamError, CompileOptions, Document, ParseOptions};
 
@@ -19,7 +19,7 @@ pub(crate) fn parse(source: &str) -> Document {
 }
 
 /// The HTML that `document`'s tree, or a session's, renders as under GFM's options.
-pub(crate) fn html(document: &impl Read) -> String {
+pub(crate) fn html(document: &impl Tree) -> String {
     document.html_with(&CompileOptions::gfm())
 }
 

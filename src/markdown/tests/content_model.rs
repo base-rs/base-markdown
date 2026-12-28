@@ -13,6 +13,7 @@ use base_markdown::{
 };
 use support::fixture::to_markdown;
 use support::round_trip::assert_refused_and_rendered;
+use support::session::Tree;
 use support::session::{edit, Read};
 use support::unchanged_by_normalize;
 
@@ -20,7 +21,7 @@ use support::unchanged_by_normalize;
 fn a_task_item_without_a_first_paragraph_has_no_checkbox() {
     let document = empty();
     let mut document = edit(document);
-    let root = document.root();
+    let root = document.root_id();
     let list = document
         .append_child(
             root,
@@ -53,8 +54,8 @@ fn a_task_item_without_a_first_paragraph_has_no_checkbox() {
     assert!(!markdown.contains('['), "{:?}", markdown);
     assert!(!unchanged_by_normalize(&unsettled));
     let document = document.commit();
-    assert!(document.descendants(document.root()).all(|id| !matches!(
-        document.node(id).unwrap().kind,
+    assert!(document.root().descendants().all(|node| !matches!(
+        node.kind(),
         EventKind::Start(Tag::Item {
             checked: Some(_),
             ..
@@ -75,9 +76,9 @@ fn a_break_inside_a_table_cell_is_added_and_refused_when_written() {
     ] {
         let document = Document::parse("| a |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
         let mut document = edit(document);
-        let table = first(&document, document.root());
+        let table = first(&document, document.root_id());
         let cell = first(&document, first(&document, first(&document, table)));
-        let root = document.root();
+        let root = document.root_id();
         let emphasis = document
             .append_child(cell, EventKind::Start(Tag::Emphasis))
             .unwrap();

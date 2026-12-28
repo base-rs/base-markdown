@@ -341,7 +341,7 @@ fn setext_underlines_accept_trailing_spaces_and_tabs() {
             base_markdown::Document::parse(&source, &base_markdown::ParseOptions::commonmark())
                 .unwrap();
         assert!(
-            matches!(&tree.node(tree.children(tree.root()).next().unwrap()).unwrap().kind, base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Heading(level)) if *level == depth)
+            matches!(tree.root().first_child().unwrap().kind(), base_markdown::stream::EventKind::Start(base_markdown::stream::Tag::Heading(level)) if *level == depth)
         );
         assert_eq!(
             base_markdown::to_html(&source),

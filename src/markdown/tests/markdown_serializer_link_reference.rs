@@ -20,7 +20,7 @@ use support::fixture::{
     Break, Definition, Emphasis, FootnoteDefinition, FootnoteReference, Fragment, Heading, Html,
     ImageReference, InlineCode, Link, LinkReference, Node, Paragraph, ReferenceKind, Root, Text,
 };
-use support::session::Read;
+use support::session::{Read, Tree};
 use support::unchanged_by_normalize;
 
 #[test]
@@ -578,7 +578,7 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let text = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
             .unwrap();
         editor
@@ -612,7 +612,7 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
     let source = format!("[a{tabs}b] x\n\n[a b]: /u");
     let document = Document::parse(source.clone(), &by_definitions()).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let definition = editor.children(editor.root()).last().unwrap();
+    let definition = editor.children(editor.root_id()).last().unwrap();
     editor.detach(definition).unwrap();
     // The writer meets the unbound reference, which normalizing makes text, in a copy of the tree.
     assert_eq!(
@@ -623,7 +623,7 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
     // its label is one, so it has no spelling, and normalizing makes it text.
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let definition = editor.children(editor.root()).last().unwrap();
+    let definition = editor.children(editor.root_id()).last().unwrap();
     editor.detach(definition).unwrap();
     // The writer and `normalize` meet the unbound reference in a copy of the tree, and the round
     // trip the committed document, which it normalizes first, as the commit does.
@@ -647,9 +647,9 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
 fn shortcut_whose_text_an_edit_changed_is_unwritable() {
     use base_markdown::stream::{EventKind, Tag, Text as Value};
     // The first link, or the first text in one.
-    let first = |document: &dyn Read, text: bool| {
+    let first = |document: &dyn Read<Text = String>, text: bool| {
         let link = document
-            .descendants(document.root())
+            .descendants(document.root_id())
             .find(|&id| {
                 matches!(
                     document.node(id).unwrap().kind(),
@@ -758,7 +758,7 @@ fn shortcut_whose_text_an_edit_changed_is_unwritable() {
     )
     .unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
-    let root = editor.root();
+    let root = editor.root_id();
     let footnote = editor
         .append_child(
             root,
@@ -782,7 +782,7 @@ fn shortcut_whose_text_an_edit_changed_is_unwritable() {
         let document = Document::parse("[a] b\n\n[a]: /u\n".to_string(), &options).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let definition = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(
                     editor.node(id).unwrap().kind(),
@@ -796,7 +796,12 @@ fn shortcut_whose_text_an_edit_changed_is_unwritable() {
         editor
             .set_kind(text, EventKind::Text(Value::Literal("c")))
             .unwrap();
-        assert!(editor.resolution().destination(link).is_none());
+        assert!(editor
+            .resolution()
+            .node(link)
+            .unwrap()
+            .destination()
+            .is_none());
         // The writer meets the unbound reference, which normalizing makes text, in a copy of the
         // tree.
         let document = as_built(editor.view());
@@ -892,22 +897,15 @@ fn what_writes_nothing_in_a_references_text_leaves_its_label() {
     ] {
         let parsed = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
         assert_eq!(to_markdown(&parsed).unwrap(), source);
-        let find = |tree: &dyn Read| {
-            tree.descendants(tree.root())
-                .find(|&id| {
-                    matches!(
-                        tree.node(id).unwrap().kind(),
-                        EventKind::Start(Tag::Link(_) | Tag::Image(_))
-                    )
-                })
-                .unwrap()
-        };
-        let count = parsed.children(find(&parsed)).count();
+        // The first link or image, in the parsed document or in a session's tree alike.
+        let link =
+            |kind: &EventKind| matches!(kind, EventKind::Start(Tag::Link(_) | Tag::Image(_)));
+        let count = parsed.find(link).children().count();
         // Each place is before a child, by its position, or at the end.
         for place in 0..=count {
             for kinds in &silent {
                 let mut editor = parsed.clone().edit(MarkdownOptions::default());
-                let reference = find(&editor);
+                let reference = editor.find(link).id();
                 assert_eq!(editor.children(reference).count(), count);
                 let before = editor.children(reference).nth(place);
                 let node = editor.append_child(reference, kinds[0].clone()).unwrap();
@@ -943,7 +941,7 @@ fn an_empty_image_or_link_in_a_references_text_is_content() {
         let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
         let mut editor = document.edit(MarkdownOptions::default());
         let reference = editor
-            .descendants(editor.root())
+            .descendants(editor.root_id())
             .find(|&id| {
                 matches!(
                     editor.node(id).unwrap().kind(),
@@ -1032,7 +1030,7 @@ fn without_x(source: &str, options: &ParseOptions) -> Document<String> {
     let document = Document::parse(source.to_string(), options).unwrap();
     let mut editor = document.edit(MarkdownOptions::default());
     let xs: Vec<_> = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .filter(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),

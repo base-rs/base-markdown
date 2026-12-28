@@ -8,18 +8,18 @@ use super::{as_built, built, unsettled};
 use crate::support;
 use crate::tests::helpers::editor_attention::{
     attention_index, blocks, built_calls_in_links, paragraph_of, snapshot, text, visible, Kind,
-    Resolves, Visible, ATTENTION,
+    Visible, ATTENTION,
 };
 use base_markdown::stream::{EventKind, Reference, Tag, Target, Text};
 use base_markdown::{
-    to_markdown_node, Document, Editor, LineWrapping, MarkdownOptions, NodeId, ParseOptions,
-    ReferenceKind,
+    Document, Editor, LineWrapping, MarkdownOptions, NodeId, NodeRef, ParseOptions, ReferenceKind,
+    ViewResolution,
 };
 use std::collections::BTreeMap;
 use support::corpus::{self, Random};
 use support::normalized;
 use support::round_trip::{round_trip, Outcome};
-use support::session::{edit, Read};
+use support::session::edit;
 
 #[test]
 fn attention_on_a_range_refuses_or_gives_what_the_oracle_expects() {
@@ -84,8 +84,11 @@ fn sweep(document: &Document<String>, random: &mut Random, tally: &mut Tally) {
         ..MarkdownOptions::default()
     };
     for (document, normal) in [(document, false), (&normalized, true)] {
-        for (position, block) in blocks(document).into_iter().enumerate() {
-            let length = visible(&document.resolve(), block).len();
+        // The blocks' visible text is read in a session, which `check` opens again for each
+        // operation.
+        let reader = edit(document.clone());
+        for (position, block) in blocks(&reader).into_iter().enumerate() {
+            let length = visible(&reader.view().resolve(), block).len();
             let mut ranges = Vec::new();
             if length <= 8 {
                 for start in 0..=length {
@@ -148,6 +151,21 @@ const KINDS: [Kind; 6] = [
     Kind::Unstrike,
 ];
 
+// The blocks of a committed document that hold phrasing, in document order, as `blocks` gives a
+// session's.
+fn committed_blocks(document: &Document<String>) -> Vec<NodeRef<'_>> {
+    document
+        .root()
+        .descendants()
+        .filter(|node| {
+            matches!(
+                node.kind(),
+                EventKind::Start(Tag::Paragraph | Tag::Heading(_) | Tag::TableCell)
+            )
+        })
+        .collect()
+}
+
 // Check one operation on a clone of `document`, on its block at `position` among its blocks
 // (`blocks`), against the oracle.
 fn check(
@@ -159,7 +177,7 @@ fn check(
     range: std::ops::Range<usize>,
     tally: &mut Tally,
 ) {
-    let block = blocks(document)[position];
+    let block = committed_blocks(document)[position];
     let context = format!(
         "{:?} {:?} {:?} {:?} in {:?}",
         kind,
@@ -247,7 +265,7 @@ fn check(
             let now: Vec<_> = others.iter().map(|&id| events(&resolution, id)).collect();
             assert_eq!(now, before_others, "other blocks {}", context);
             assert_bindings(&mut editor, &context);
-            let before_commit = attached(&editor.view());
+            let before_commit = attached(editor.view().root());
             let edited = editor.commit();
             // The committed document writes, as it did where it did before.
             if base_markdown::to_markdown_with_options(document, options).is_ok() {
@@ -258,7 +276,7 @@ fn check(
                 // The commit normalizes, and changes nothing of the attached tree but its lists'
                 // spacing, as an operation on a normalized document leaves it normalized.
                 assert_eq!(
-                    attached(&edited),
+                    attached(edited.root()),
                     before_commit,
                     "{} not normalized",
                     context
@@ -295,8 +313,8 @@ fn at_edge(visible: &[Visible], at: usize, index: usize) -> bool {
     }
 }
 
-fn events(resolution: &impl Resolves, id: NodeId) -> String {
-    let events: Vec<_> = resolution.subtree_events(id).collect();
+fn events(resolution: &ViewResolution<'_, String>, id: NodeId) -> String {
+    let events: Vec<_> = resolution.node(id).unwrap().subtree_events().collect();
     format!("{:?}", events)
 }
 
@@ -315,7 +333,7 @@ fn assert_bindings(editor: &mut Editor<String>, context: &str) {
             .map(|&id| {
                 format!(
                     "{:?} {}",
-                    resolution.destination(id),
+                    resolution.node(id).unwrap().destination(),
                     events(&resolution, id)
                 )
             })
@@ -327,7 +345,7 @@ fn assert_bindings(editor: &mut Editor<String>, context: &str) {
         .map(|&id| {
             format!(
                 "{:?} {}",
-                resolution.destination(id),
+                resolution.node(id).unwrap().destination(),
                 events(&resolution, id)
             )
         })
@@ -342,41 +360,47 @@ fn assert_bindings(editor: &mut Editor<String>, context: &str) {
 // its text, holds attention whole or is refused before the write (`end-inside`).
 fn known_unwritable(
     document: &Document<String>,
-    block: NodeId,
+    block: NodeRef<'_>,
     options: &MarkdownOptions,
 ) -> Option<&'static str> {
     let resolution = document.resolve();
-    if to_markdown_node(&resolution, block, options).is_err() {
+    if resolution
+        .at(block)
+        .unwrap()
+        .to_markdown_node(options)
+        .is_err()
+    {
         return Some("unwritable before");
     }
-    let kinds = |id: NodeId| match &document.node(id).unwrap().kind {
+    let kinds = |node: NodeRef<'_>| match node.kind() {
         EventKind::Code {
             language: Some(_), ..
         } => Some("code with a language"),
         _ => None,
     };
-    let mut first = document.children(block).next();
-    let attention = |id: NodeId| match &document.node(id).unwrap().kind {
+    let mut first = block.first_child();
+    let attention = |node: NodeRef<'_>| match node.kind() {
         EventKind::Start(tag) => attention_index(tag).is_some(),
         _ => false,
     };
-    while let Some(id) = first.filter(|&id| attention(id)) {
-        first = document.children(id).next();
+    while let Some(node) = first.filter(|&node| attention(node)) {
+        first = node.first_child();
     }
-    if first.is_some_and(|id| matches!(document.node(id).unwrap().kind, EventKind::Html { .. })) {
+    if first.is_some_and(|node| matches!(node.kind(), EventKind::Html { .. })) {
         return Some("html start");
     }
-    let mut found: Vec<_> = document.descendants(block).filter_map(kinds).collect();
+    let mut found: Vec<_> = block.descendants().filter_map(kinds).collect();
     found.sort_unstable();
     found.first().copied()
 }
 
-// Each node of `tree`'s attached tree, with its links, span, kind and spelling, but its lists'
-// spacing, which normalizing can change where an operation on a normalized document leaves the
-// rest as it is: the old children that the operation frees are not in it.
-fn attached(tree: &impl Read) -> Vec<String> {
-    let shape = |id: NodeId| {
-        let node = tree.node(id).unwrap();
+// Each node of the attached tree that `root` holds, a committed document's or a session's, with
+// its links, span, kind and spelling, but its lists' spacing, which normalizing can change where
+// an operation on a normalized document leaves the rest as it is: the old children that the
+// operation frees are not in it. A node prints alike for both, as `support::session::tree_state`
+// prints it.
+fn attached<B, S: AsRef<str>>(root: NodeRef<'_, B, S>) -> Vec<String> {
+    let shape = |node: NodeRef<'_, B, S>| {
         let links = (node.parent(), node.first_child(), node.next_sibling());
         let kind = match node.kind() {
             EventKind::Start(Tag::List { start, .. }) => EventKind::Start(Tag::List {
@@ -391,14 +415,14 @@ fn attached(tree: &impl Read) -> Vec<String> {
         };
         format!(
             "{:?} {:?} {:?} {:?} {:?}",
-            id,
+            node,
             links,
             node.span(),
             kind,
-            tree.syntax(id)
+            node.syntax()
         )
     };
-    tree.descendants(tree.root()).map(shape).collect()
+    root.descendants().map(shape).collect()
 }
 
 // What only these tests ask of a kind of operation, which the integration tests share

@@ -136,7 +136,7 @@ fn table_cells_escape_bare_pipes_in_edited_reference_labels() {
     let document = Document::parse("| [x][a] |\n| - |\n\n[a]: c\n", &ParseOptions::gfm()).unwrap();
     let mut editor = document.edit(Default::default());
     let link = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -145,7 +145,7 @@ fn table_cells_escape_bare_pipes_in_edited_reference_labels() {
         })
         .unwrap();
     let definition = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -204,7 +204,7 @@ fn edited_labels_are_written_as_they_are() {
     let document = Document::parse("[a]: c\n", &ParseOptions::gfm()).unwrap();
     let mut editor = document.edit(Default::default());
     let definition = editor
-        .descendants(editor.root())
+        .descendants(editor.root_id())
         .find(|&id| {
             matches!(
                 editor.node(id).unwrap().kind(),
@@ -279,7 +279,7 @@ fn synthetic_delimiter_rows_in_paragraphs_stay_text() {
     ] {
         let document = Document::parse("", &ParseOptions::gfm()).unwrap();
         let mut editor = document.edit(Default::default());
-        let root = editor.root();
+        let root = editor.root_id();
         let paragraph = editor
             .append_child(root, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -372,7 +372,7 @@ fn tables_that_the_limit_would_end_early_are_refused() {
     assert_eq!(error.rule_id, "unwritable-node");
     // A paragraph after the whole table reads back after it.
     let mut editor = normalized.edit(Default::default());
-    let root = editor.root();
+    let root = editor.root_id();
     let paragraph = editor
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
