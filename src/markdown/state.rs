@@ -27,7 +27,7 @@ use crate::{
     message::Message,
     stream::{EventKind, Tag, Target, Text},
     util::line_ending::line_endings,
-    AlignKind, Document, NodeId, NodeSyntax, ParseOptions, ReferenceKind,
+    AlignKind, Document, NodeIndex, NodeSyntax, ParseOptions, ReferenceKind,
 };
 use alloc::{string::String, vec::Vec};
 use core::ops::Range;
@@ -50,7 +50,7 @@ enum Before<'a> {
 #[derive(Clone, Copy)]
 struct Trial {
     output: usize,
-    unwritable: Option<NodeId>,
+    unwritable: Option<NodeIndex>,
     label_end: Option<(usize, bool)>,
     definition_colon: Option<usize>,
     defer_literals: bool,
@@ -107,7 +107,7 @@ pub struct State<'a> {
     pub bullet_last_used: Option<char>,
     /// Lists of children that writing is done with, to collect children into without allocating
     /// (#304).
-    child_lists: Vec<Vec<NodeId>>,
+    child_lists: Vec<Vec<NodeIndex>>,
     /// The pieces and their nodes that planning attention is done with, to plan into without
     /// allocating (#304).
     planning: attention::Scratch,
@@ -119,7 +119,7 @@ pub struct State<'a> {
     /// How many of the constructs on `stack` are link text, table cells and ATX headings, which
     /// `spells_here` reads, kept by `enter` and `exit` so that it reads no stack.
     open: [usize; 3],
-    pub serialization_root: Option<NodeId>,
+    pub serialization_root: Option<NodeIndex>,
     /// Whether the node being written is written as in its place (`markdown::check_in_place`),
     /// where its references bind by name, as in the tree that holds it, rather than as resources
     /// to what is outside it.
@@ -136,7 +136,7 @@ pub struct State<'a> {
     pub(super) line_start: usize,
     /// The paragraph, heading or table cell whose phrasing starts at `line_start`, whose first
     /// line starts with a checkbox where it is a task item's paragraph (`block_checkbox`).
-    line_block: Option<NodeId>,
+    line_block: Option<NodeIndex>,
     /// Where the last label written as a whole reference ends, and whether it is a footnote
     /// reference, such as `[^1]`, rather than a shortcut reference, such as `[r]`. Followed by
     /// `:`, such a label at the start of a paragraph can read as a definition's.
@@ -154,7 +154,7 @@ pub struct State<'a> {
     /// The block quotes that `blockquote` ends with a line of `>` alone, innermost last, as
     /// `quote_end_within` finds for the flow children being written. `container_flow` pushes one
     /// before it writes the child that holds it and truncates to what it found after.
-    pub(super) quote_ends: Vec<NodeId>,
+    pub(super) quote_ends: Vec<NodeIndex>,
     /// Where the definition that the paragraph or setext heading being written follows across a
     /// single line ending starts, if it does, and whether it has no title. Without a title, a
     /// `"`, `'` or `(` starting the block could read back as the definition's title, and with or
@@ -162,13 +162,13 @@ pub struct State<'a> {
     /// table's head. Set before each flow child is written.
     joined_definition: Option<(usize, bool)>,
     /// The innermost item `list_item` is writing, and its task marker, if any.
-    pub(super) task_item: Option<(NodeId, Option<NodeId>)>,
+    pub(super) task_item: Option<(NodeIndex, Option<NodeIndex>)>,
     /// How many nodes are open, which is the depth of the next node written: the serialized node
     /// is at depth 0. See `NESTING_DEPTH_LIMIT`.
     pub(super) depth: usize,
     /// The first node written with a spelling that does not read back under the document's
     /// options, as no other does, which `to_markdown` returns as `unwritable-node` (contract 3.3).
-    pub(super) unwritable: Option<NodeId>,
+    pub(super) unwritable: Option<NodeIndex>,
     /// Whether a container has been written with its first plan as no plan fits it (`plan.rs`),
     /// which holds only where a block in it or after it does not fit, which the line writer
     /// records in `unwritable`, so that the search and the writer cannot disagree unseen.
@@ -182,7 +182,7 @@ pub struct State<'a> {
     /// The item written last, and the width of its content, which a later line indented that far
     /// would continue: an item or block quote written after it, at that line's start, has fewer
     /// spaces before its marker.
-    pub(super) last_item: Option<(NodeId, usize)>,
+    pub(super) last_item: Option<(NodeIndex, usize)>,
     /// The lines of the block quotes being written that start an HTML block after their first,
     /// by where they are in the output, with the spaces to write before their `>` so that the
     /// block's first line starts at a column where it is no indented code, innermost last.
@@ -229,7 +229,7 @@ pub struct State<'a> {
 /// as nothing after it closes it.
 pub(super) struct OpenLabel {
     /// The reference.
-    pub(super) node: NodeId,
+    pub(super) node: NodeIndex,
     /// Where the label starts and ends in the output, and where the reference ends, after its
     /// `]` or `][]`.
     pub(super) start: usize,
@@ -251,7 +251,7 @@ pub(super) struct Position {
     pub(super) rest: usize,
     pub(super) after: After,
     /// The flow child before it, or for the first item of a list, the one before the list.
-    pub(super) before: Option<NodeId>,
+    pub(super) before: Option<NodeIndex>,
     /// The width of the item that `before` is or ends in, which a line indented that far would
     /// continue, or `None` where there is none, or it is empty and a blank line ended it.
     pub(super) prev: Option<usize>,
@@ -265,7 +265,7 @@ pub(super) struct Position {
 impl Position {
     /// Where the flow child after `before`, which starts at `position`, starts, where `prev` is
     /// what `before` leaves for it.
-    pub(super) fn after(position: Position, before: NodeId, prev: Option<usize>) -> Self {
+    pub(super) fn after(position: Position, before: NodeIndex, prev: Option<usize>) -> Self {
         Position {
             first: position.rest,
             rest: position.rest,
@@ -327,7 +327,7 @@ impl<'a> State<'a> {
     pub(super) fn records_spread<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        parent: NodeId,
+        parent: NodeIndex,
     ) -> bool {
         match document.linked(parent).kind {
             EventKind::Start(Tag::List { tight, .. }) => !tight,
@@ -341,7 +341,7 @@ impl<'a> State<'a> {
     /// Whether item `item` is written with a blank line between two of its blocks, or one of its
     /// blocks before the last ends in one that an HTML block took in (`ends_in_blank_line`), either
     /// of which it reads back as spread.
-    fn written_spread<S: AsRef<str>>(&self, document: &Document<S>, item: NodeId) -> bool {
+    fn written_spread<S: AsRef<str>>(&self, document: &Document<S>, item: NodeIndex) -> bool {
         let spread = self.records_spread(document, item);
         let mut left = None;
         flow_children(document, item).any(|right| {
@@ -357,7 +357,7 @@ impl<'a> State<'a> {
     pub(super) fn caret_definition<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
     ) -> bool {
         matches!(
             &document.linked(id).kind,
@@ -372,7 +372,7 @@ impl<'a> State<'a> {
     pub fn container_flow<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        parent: NodeId,
+        parent: NodeIndex,
     ) -> Result<(), Message> {
         let mut children = flow_children(document, parent).peekable();
         let spread = self.records_spread(document, parent);
@@ -477,7 +477,7 @@ impl<'a> State<'a> {
     pub(super) fn tight_definitions<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        parent: NodeId,
+        parent: NodeIndex,
         spread: bool,
     ) -> bool {
         if !self.options.tight_definitions || !spread {
@@ -500,9 +500,9 @@ impl<'a> State<'a> {
     pub(super) fn join<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        parent: NodeId,
-        child: NodeId,
-        next: NodeId,
+        parent: NodeIndex,
+        child: NodeIndex,
+        next: NodeIndex,
         spread: bool,
         tight_definitions: bool,
     ) -> &'static str {
@@ -521,7 +521,7 @@ impl<'a> State<'a> {
     pub fn container_phrasing<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        parent: NodeId,
+        parent: NodeIndex,
         info: &Info,
     ) -> Result<(), Message> {
         let start = self.output.len();
@@ -553,8 +553,8 @@ impl<'a> State<'a> {
     fn written_children<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        parent: NodeId,
-    ) -> Vec<NodeId> {
+        parent: NodeIndex,
+    ) -> Vec<NodeIndex> {
         let mut children = self.child_lists.pop().unwrap_or_default();
         if self.may_write_nothing {
             self.extend_written(document, parent, &mut children);
@@ -569,8 +569,8 @@ impl<'a> State<'a> {
     fn extend_written<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        parent: NodeId,
-        children: &mut Vec<NodeId>,
+        parent: NodeIndex,
+        children: &mut Vec<NodeIndex>,
     ) {
         children.extend(flow_children(document, parent).filter(|&child| {
             match &document.linked(child).kind {
@@ -596,17 +596,17 @@ impl<'a> State<'a> {
     pub(super) fn nearest_written<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        from: Option<NodeId>,
+        from: Option<NodeIndex>,
         back: bool,
-    ) -> Option<NodeId> {
-        if !self.may_write_nothing && self.serialization_root == Some(document.root()) {
+    ) -> Option<NodeIndex> {
+        if !self.may_write_nothing && self.serialization_root == Some(NodeIndex::ROOT) {
             return from;
         }
         core::iter::successors(from, |&id| {
             if back {
                 document.previous_sibling(id)
             } else {
-                document.linked(id).next_sibling()
+                document.linked(id).next_sibling
             }
         })
         .find(|&id| !self.writes_nothing(document, id))
@@ -620,7 +620,11 @@ impl<'a> State<'a> {
     /// nodes asked about. Attention nested deeper than the writer writes is taken to write
     /// something, as the writer refuses it.
     #[inline]
-    pub(super) fn writes_nothing<S: AsRef<str>>(&self, document: &Document<S>, id: NodeId) -> bool {
+    pub(super) fn writes_nothing<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeIndex,
+    ) -> bool {
         self.writes_nothing_at(document, id, 0)
     }
 
@@ -628,7 +632,7 @@ impl<'a> State<'a> {
     fn writes_nothing_at<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
         depth: usize,
     ) -> bool {
         match &document.linked(id).kind {
@@ -652,10 +656,10 @@ impl<'a> State<'a> {
     fn attention_writes_nothing<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
         depth: usize,
     ) -> bool {
-        let Some(first) = document.linked(id).first_child() else {
+        let Some(first) = document.linked(id).first_child else {
             return true;
         };
         if !is_attention(document, first) && !self.writes_nothing_at(document, first, depth + 1) {
@@ -669,7 +673,7 @@ impl<'a> State<'a> {
     fn attention_children_write_nothing<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
         depth: usize,
     ) -> bool {
         let at = self.local.index(id);
@@ -688,14 +692,14 @@ impl<'a> State<'a> {
     pub(super) fn is_written_first<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
     ) -> bool {
         self.nearest_written(document, document.previous_sibling(id), true)
             .is_none()
     }
 
     /// Take back a list of `children`, to collect others into.
-    fn done_with(&mut self, mut children: Vec<NodeId>) {
+    fn done_with(&mut self, mut children: Vec<NodeIndex>) {
         children.clear();
         self.child_lists.push(children);
     }
@@ -706,7 +710,7 @@ impl<'a> State<'a> {
     pub fn phrasing_root<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
         info: &Info,
     ) -> Result<String, Message> {
         if is_attention(document, id) {
@@ -720,7 +724,7 @@ impl<'a> State<'a> {
     fn inline_content<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
         info: &Info,
     ) -> Result<(), Message> {
         self.enter(ConstructName::Phrasing);
@@ -739,7 +743,7 @@ impl<'a> State<'a> {
     fn inline_document_end<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        children: impl IntoIterator<Item = NodeId>,
+        children: impl IntoIterator<Item = NodeIndex>,
     ) {
         if let Some(last) = children
             .into_iter()
@@ -754,7 +758,7 @@ impl<'a> State<'a> {
     fn phrasing_in<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        children: &[NodeId],
+        children: &[NodeIndex],
         block: bool,
         info: &Info,
     ) -> Result<(), Message> {
@@ -845,10 +849,10 @@ impl<'a> State<'a> {
     pub(super) fn enter_place<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        node: NodeId,
+        node: NodeIndex,
         info: &Info,
     ) {
-        let parent = document.linked(node).parent();
+        let parent = document.linked(node).parent;
         if crate::document::is_task_paragraph(document.arena().view(), node) {
             self.task_item = parent.map(|item| (item, Some(node)));
         }
@@ -881,12 +885,12 @@ impl<'a> State<'a> {
     fn starts_first_line<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        children: &[NodeId],
-    ) -> Option<NodeId> {
+        children: &[NodeIndex],
+    ) -> Option<NodeIndex> {
         children.first().copied().filter(|&first| {
             !document
                 .linked(first)
-                .parent()
+                .parent
                 .is_some_and(|parent| self.is_task_paragraph(document, parent))
         })
     }
@@ -906,7 +910,7 @@ impl<'a> State<'a> {
         document: &Document<S>,
         start: usize,
         definition: Option<usize>,
-        block: Option<NodeId>,
+        block: Option<NodeIndex>,
     ) {
         if !self.parse.table || definition.is_none() && !self.output[start..].contains('\n') {
             return;
@@ -973,7 +977,7 @@ impl<'a> State<'a> {
     fn attention_sequences<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
     ) -> Result<Option<&'static [&'static str]>, Message> {
         let kind = &document.linked(id).kind;
         let pick = |marker: char, asterisk, underscore| {
@@ -1006,7 +1010,7 @@ impl<'a> State<'a> {
     fn attention<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
         sequences: &'static [&'static str],
         previous: &Previous,
     ) -> Result<Edge, Message> {
@@ -1060,7 +1064,7 @@ impl<'a> State<'a> {
     fn levels<'s, S: AsRef<str>>(
         &'s self,
         document: &'s Document<S>,
-        id: NodeId,
+        id: NodeIndex,
         sequence: &'s str,
         last: bool,
     ) -> impl Iterator<Item = usize> + 's {
@@ -1108,7 +1112,7 @@ impl<'a> State<'a> {
 
     /// The choice the plan of the scope being written made for `id` (`attention::plan`).
     #[inline]
-    fn planned(&self, id: NodeId) -> attention::Choice {
+    fn planned(&self, id: NodeIndex) -> attention::Choice {
         self.local
             .get(id)
             .and_then(|at| self.attention_plan.get(at))
@@ -1137,7 +1141,7 @@ impl<'a> State<'a> {
     fn plan_attention<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        children: &[NodeId],
+        children: &[NodeIndex],
         info: &Info,
         before: Option<char>,
         after: Option<char>,
@@ -1161,7 +1165,7 @@ impl<'a> State<'a> {
     fn plan_pieces<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        children: &[NodeId],
+        children: &[NodeIndex],
         planning: &mut attention::Scratch,
         root: Range<usize>,
         [before, after]: [Option<char>; 2],
@@ -1206,11 +1210,11 @@ impl<'a> State<'a> {
     fn pieces<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        children: &[NodeId],
+        children: &[NodeIndex],
         depth: usize,
         info: &Info,
         pieces: &mut Vec<Piece>,
-        ids: &mut Vec<NodeId>,
+        ids: &mut Vec<NodeIndex>,
     ) -> Result<Range<usize>, Message> {
         let start = pieces.len();
         for &child in children {
@@ -1423,8 +1427,8 @@ impl<'a> State<'a> {
     fn verbatim_text<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        child: NodeId,
-        next: Option<NodeId>,
+        child: NodeIndex,
+        next: Option<NodeIndex>,
         info: &Info,
         scope: usize,
         depth: usize,
@@ -1460,7 +1464,7 @@ impl<'a> State<'a> {
                 .iter()
                 .any(|name| matches!(name, ConstructName::TableCell | ConstructName::HeadingAtx))
             || node
-                .parent()
+                .parent
                 .is_some_and(|parent| self.is_task_paragraph(document, parent))
         {
             return None;
@@ -1521,7 +1525,7 @@ impl<'a> State<'a> {
     /// as they are known without writing it. Links, images and footnote calls start and end
     /// with punctuation, but for a bare link, which is written only between whitespace, never
     /// next to attention.
-    fn edges<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> (Kind, Kind, bool) {
+    fn edges<S: AsRef<str>>(document: &Document<S>, id: NodeIndex) -> (Kind, Kind, bool) {
         let punctuation = (Kind::Punctuation, Kind::Punctuation, false);
         let ends = |value: &str| {
             (
@@ -1729,7 +1733,7 @@ impl<'a> State<'a> {
     fn block_checkbox<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        block: Option<NodeId>,
+        block: Option<NodeIndex>,
     ) -> Option<&'static str> {
         block.and_then(|block| self.task_checkbox(document, block))
     }
@@ -1865,7 +1869,7 @@ impl<'a> State<'a> {
     fn phrasing<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        children: &[NodeId],
+        children: &[NodeIndex],
         info: &Info,
     ) -> Result<(), Message> {
         let [lead, before] = info.before(&self.output);
@@ -1937,7 +1941,7 @@ impl<'a> State<'a> {
     fn after_child<'b, S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        children: &[NodeId],
+        children: &[NodeIndex],
         position: usize,
         context: &Info<'b>,
         buffer: &'b mut [u8; 5],
@@ -2017,7 +2021,7 @@ impl<'a> State<'a> {
     fn blank_start<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        next: NodeId,
+        next: NodeIndex,
         last: char,
     ) -> Option<char> {
         let EventKind::Text(text) = &document.linked(next).kind else {
@@ -2062,11 +2066,11 @@ impl<'a> State<'a> {
     fn write_leaf<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        child: NodeId,
+        child: NodeIndex,
         info: &Info,
         edge: &Edge,
         plan: attention::Choice,
-        next: Option<NodeId>,
+        next: Option<NodeIndex>,
     ) -> Result<(), Message> {
         let start = self.output.len();
         let kind = &document.linked(child).kind;
@@ -2209,7 +2213,7 @@ impl<'a> State<'a> {
     fn phrasing_children<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        children: &[NodeId],
+        children: &[NodeIndex],
         info: &Info,
         edge: &Edge,
     ) -> Result<Option<usize>, Message> {
@@ -2228,7 +2232,7 @@ impl<'a> State<'a> {
         // does not start the line.
         let task = children
             .first()
-            .and_then(|&first| document.linked(first).parent())
+            .and_then(|&first| document.linked(first).parent)
             .is_some_and(|parent| self.is_task_paragraph(document, parent));
         for (position, &child) in children.iter().enumerate() {
             let kind = &document.linked(child).kind;
@@ -2426,7 +2430,7 @@ impl<'a> State<'a> {
     pub fn handle<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
         info: &Info,
     ) -> Result<String, Message> {
         self.write_node(document, id, info)?;
@@ -2443,7 +2447,7 @@ impl<'a> State<'a> {
     }
 
     /// Record the first node that has no spelling under the document's options.
-    pub(super) fn no_spelling_of(&mut self, id: NodeId) {
+    pub(super) fn no_spelling_of(&mut self, id: NodeIndex) {
         self.unwritable.get_or_insert(id);
     }
 
@@ -2583,7 +2587,7 @@ impl<'a> State<'a> {
     fn write_node<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
         info: &Info,
     ) -> Result<(), Message> {
         if !self.open() {
@@ -2606,7 +2610,7 @@ impl<'a> State<'a> {
             EventKind::Start(tag) => match tag {
                 Tag::Document { frontmatter, .. } => {
                     if let Some(body) = frontmatter {
-                        let syntax = document.syntax(id);
+                        let syntax = document.syntax_at(id);
                         let (info, fence) = match &syntax {
                             // Without recorded fences, frontmatter is written with `---`.
                             Some(NodeSyntax::Frontmatter { info, fence, .. }) => {
@@ -2786,13 +2790,13 @@ impl<'a> State<'a> {
             // reference would read back as text.
             EventKind::SoftBreak(_)
                 if self.options.line_wrapping != crate::markdown::LineWrapping::Unwrap
-                    && node.parent().is_some_and(|parent| {
+                    && node.parent.is_some_and(|parent| {
                         self.is_task_paragraph(document, parent)
                             && self.is_written_first(document, id)
                     }) =>
             {
                 if self
-                    .nearest_written(document, node.next_sibling(), false)
+                    .nearest_written(document, node.next_sibling, false)
                     .is_some()
                 {
                     self.output.push('\n');
@@ -2893,7 +2897,7 @@ impl<'a> State<'a> {
 
     /// Check that HTML block `id` starts where it is written at a column it fits, and record the
     /// spaces before `>` that its line takes for that, which `blockquote` writes (`html_spaces`).
-    fn html_block<S: AsRef<str>>(&mut self, document: &Document<S>, id: NodeId) {
+    fn html_block<S: AsRef<str>>(&mut self, document: &Document<S>, id: NodeIndex) {
         match self.html_spaces(document, id, self.position) {
             Some(0) => {}
             Some(spaces) => self.quote_lines.push((self.output.len(), spaces)),
@@ -2904,7 +2908,7 @@ impl<'a> State<'a> {
     fn render_table<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
     ) -> Result<(), Message> {
         // Each row, in a head or body, a level between it and the table.
         let rows = flow_children(document, id)
@@ -2919,8 +2923,8 @@ impl<'a> State<'a> {
     fn render_table_rows<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        rows: impl Iterator<Item = (NodeId, bool)>,
-        table: Option<NodeId>,
+        rows: impl Iterator<Item = (NodeIndex, bool)>,
+        table: Option<NodeIndex>,
     ) -> Result<(), Message> {
         let alignments = table.map(|table| table_alignments(document, table));
         let mut columns = 1;
@@ -2987,7 +2991,7 @@ impl<'a> State<'a> {
     fn render_table_row<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        row: NodeId,
+        row: NodeIndex,
     ) -> Result<(), Message> {
         let row_start = self.output.len();
         self.output.push_str("| ");
@@ -3081,8 +3085,8 @@ impl<'a> State<'a> {
     fn continues_definition<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        left: NodeId,
-        right: NodeId,
+        left: NodeIndex,
+        right: NodeIndex,
     ) -> bool {
         matches!(document.linked(left).kind, EventKind::Definition { .. })
             && match document.linked(right).kind {
@@ -3103,11 +3107,15 @@ impl<'a> State<'a> {
     /// line. An item that starts with one starts as an empty item does, with nothing after its
     /// marker. `Document::normalize` asks this too (`Spacing`), before it has the links back
     /// between siblings right again, so this follows only the links forward.
-    fn block_writes_nothing<S: AsRef<str>>(&self, document: &Document<S>, block: NodeId) -> bool {
+    fn block_writes_nothing<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        block: NodeIndex,
+    ) -> bool {
         // The paragraph after the checkbox is known for the item being written, so that this takes
         // no time in the separators before it for each block of that item.
         let checkbox = || {
-            let item = document.linked(block).parent();
+            let item = document.linked(block).parent;
             let paragraph = match self.task_item {
                 Some((written, paragraph)) if item == Some(written) => paragraph,
                 _ => item
@@ -3128,16 +3136,16 @@ impl<'a> State<'a> {
 
     /// Whether item `item` is written as an empty one, which a blank line ends: it holds no block
     /// that writes something (`block_writes_nothing`).
-    fn empty_item<S: AsRef<str>>(&self, document: &Document<S>, item: NodeId) -> bool {
+    fn empty_item<S: AsRef<str>>(&self, document: &Document<S>, item: NodeIndex) -> bool {
         flow_children(document, item).all(|block| self.block_writes_nothing(document, block))
     }
 
     pub(super) fn default_separator<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        left: NodeId,
-        right: NodeId,
-        parent: NodeId,
+        left: NodeIndex,
+        right: NodeIndex,
+        parent: NodeIndex,
         spread: bool,
     ) -> &'static str {
         let left_kind = &document.linked(left).kind;
@@ -3194,11 +3202,11 @@ impl<'a> State<'a> {
     fn quote_end_within<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        parent: NodeId,
-        left: NodeId,
-        right: NodeId,
+        parent: NodeIndex,
+        left: NodeIndex,
+        right: NodeIndex,
         spread: bool,
-    ) -> Option<NodeId> {
+    ) -> Option<NodeIndex> {
         let fits = match document.linked(left).kind {
             EventKind::Start(Tag::List { .. }) => in_tight_list(document, parent),
             EventKind::Start(Tag::FootnoteDefinition { .. }) => true,
@@ -3218,7 +3226,7 @@ impl<'a> State<'a> {
     /// `Document::normalize` makes a tight list whose item holds the two loose (#168). A line ending
     /// in text is written `&#xA;`, which an ATX heading holds, so it needs no setext heading:
     /// `- a\n  # h&#xA;i\n- q` (#609).
-    fn setext_heading<S: AsRef<str>>(&self, document: &Document<S>, heading: NodeId) -> bool {
+    fn setext_heading<S: AsRef<str>>(&self, document: &Document<S>, heading: NodeIndex) -> bool {
         format_heading_as_setext(document, heading, self)
     }
 
@@ -3389,8 +3397,8 @@ impl<'a> State<'a> {
     fn binding<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        id: NodeId,
-    ) -> Option<(NodeId, bool)> {
+        id: NodeIndex,
+    ) -> Option<(NodeIndex, bool)> {
         let cx = document.context();
         let (bindings, key) = self.written_bindings(document);
         let kind = &cx.nodes[id.index()].kind;
@@ -3416,7 +3424,7 @@ impl<'a> State<'a> {
             // A subtree that is not a whole tree, whose root has a parent, is written with the
             // references that the first definitions of their labels in it bind, but where it is
             // written as in its place, where they bind as in the tree.
-            let whole = in_place || document.linked(root).parent().is_none();
+            let whole = in_place || document.linked(root).parent.is_none();
             WrittenBindings {
                 tree: given
                     .take()
@@ -3481,7 +3489,7 @@ impl<'a> State<'a> {
     /// The destination and title of definition `id`.
     fn definition_target<S: AsRef<str>>(
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
     ) -> (&str, Option<&str>) {
         let source = document.source();
         let EventKind::Definition {
@@ -3502,9 +3510,9 @@ impl<'a> State<'a> {
     fn written_target<'d, S: AsRef<str>>(
         &mut self,
         document: &'d Document<S>,
-        id: NodeId,
+        id: NodeIndex,
         target: &'d Target<'static>,
-    ) -> Result<(&'d str, Option<&'d str>), Option<NodeId>> {
+    ) -> Result<(&'d str, Option<&'d str>), Option<NodeIndex>> {
         let source = document.source();
         if let Some((destination, title)) = target.destination() {
             return Ok((
@@ -3524,8 +3532,8 @@ impl<'a> State<'a> {
     fn peek_node<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        id: NodeId,
-        previous: NodeId,
+        id: NodeIndex,
+        previous: NodeIndex,
     ) -> Option<char> {
         match &document.linked(id).kind {
             // A soft break is written as a line ending, which is never a literal prefix.
@@ -3583,7 +3591,7 @@ impl<'a> State<'a> {
     fn link_ends<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
     ) -> Option<([char; 2], bool)> {
         let (EventKind::Start(Tag::Link(target)) | EventKind::Start(Tag::Image(target))) =
             &document.linked(id).kind
@@ -3930,7 +3938,7 @@ fn closes_after(
     labels: &[OpenLabel],
     namespaces: bool,
     cell: bool,
-) -> Option<NodeId> {
+) -> Option<NodeIndex> {
     #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
     enum Scan {
         Html(crate::util::html_text::HtmlText),
@@ -3941,7 +3949,7 @@ fn closes_after(
     // Only a `>` completes either.
     memchr::memchr(b'>', &output[first.end..])?;
     // The scans, by state, and where the label each started in ends, and its reference.
-    let mut scans: Vec<(Scan, usize, NodeId)> = Vec::new();
+    let mut scans: Vec<(Scan, usize, NodeIndex)> = Vec::new();
     let mut next = 0;
     for (offset, &byte) in output.iter().enumerate().skip(first.start) {
         if cell && byte == b'\\' && output.get(offset + 1) == Some(&b'|') {
@@ -4026,7 +4034,7 @@ pub(super) fn may_write_nothing(node: &crate::document::Node) -> bool {
             value,
             block: false,
         } => empty_value(value),
-        EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => node.first_child().is_none(),
+        EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => node.first_child.is_none(),
         _ => false,
     }
 }
@@ -4042,7 +4050,7 @@ fn empty_value(value: &Text<'_>) -> bool {
 }
 
 /// Whether `id` is emphasis, strong or strikethrough.
-fn is_attention<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
+fn is_attention<S: AsRef<str>>(document: &Document<S>, id: NodeIndex) -> bool {
     matches!(
         document.linked(id).kind,
         EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete)
@@ -4077,7 +4085,11 @@ impl State<'_> {
     /// Whether `id`, if it is a list, can interrupt a paragraph: its first item has something on
     /// its marker's line, if only a checkbox (`item_starts_blank`), and, if ordered, it starts at
     /// 1. A node that is not a list counts as one that can.
-    fn list_interrupts_paragraph<S: AsRef<str>>(&self, document: &Document<S>, id: NodeId) -> bool {
+    fn list_interrupts_paragraph<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeIndex,
+    ) -> bool {
         let EventKind::Start(Tag::List { start, .. }) = document.linked(id).kind else {
             return true;
         };
@@ -4117,7 +4129,7 @@ impl State<'_> {
     pub(super) fn item_starts_blank<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        item: NodeId,
+        item: NodeIndex,
     ) -> bool {
         self.starts_blank_within(document, item, NESTING_DEPTH_LIMIT)
     }
@@ -4127,7 +4139,7 @@ impl State<'_> {
     fn starts_blank_within<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        item: NodeId,
+        item: NodeIndex,
         levels: usize,
     ) -> bool {
         let mut blocks = flow_children(document, item);
@@ -4139,7 +4151,7 @@ impl State<'_> {
         };
         // The columns an HTML block's value starts with, the only block written with its own
         // indentation.
-        let indentation = |block: NodeId| match &document.linked(block).kind {
+        let indentation = |block: NodeIndex| match &document.linked(block).kind {
             EventKind::Html { value, block: true } => {
                 let value = value.resolve(document.source()).unwrap().as_bytes();
                 value
@@ -4154,7 +4166,7 @@ impl State<'_> {
             EventKind::Start(Tag::List { .. }) if levels > 0 => {
                 // Whether empty item `last` ends at a blank line after it, between blocks of
                 // `parent`.
-                let ended = |last: Option<NodeId>, parent| {
+                let ended = |last: Option<NodeIndex>, parent| {
                     self.records_spread(document, parent)
                         && last.is_some_and(|last| self.empty_item(document, last))
                 };
@@ -4190,7 +4202,7 @@ impl State<'_> {
 
 /// Whether `parent`, whose flow children are being joined, is a list or item, whose joins are a
 /// single line ending when it records no blank line between its blocks.
-pub(super) fn in_list<S: AsRef<str>>(document: &Document<S>, parent: NodeId) -> bool {
+pub(super) fn in_list<S: AsRef<str>>(document: &Document<S>, parent: NodeIndex) -> bool {
     matches!(
         document.linked(parent).kind,
         EventKind::Start(Tag::Item { .. } | Tag::List { .. })
@@ -4205,7 +4217,7 @@ pub(super) fn in_list<S: AsRef<str>>(document: &Document<S>, parent: NodeId) -> 
 /// line.
 fn starts_with_block_html<S: AsRef<str>>(
     document: &Document<S>,
-    mut children: impl Iterator<Item = NodeId>,
+    mut children: impl Iterator<Item = NodeIndex>,
     unwrap: bool,
 ) -> bool {
     let source = document.source();
@@ -4226,7 +4238,7 @@ fn starts_with_block_html<S: AsRef<str>>(
 }
 
 /// Whether flow child `id` is a link reference definition.
-fn is_definition<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> bool {
+fn is_definition<S: AsRef<str>>(document: &Document<S>, id: NodeIndex) -> bool {
     matches!(document.linked(id).kind, EventKind::Definition { .. })
 }
 
@@ -4243,8 +4255,8 @@ pub(super) fn writes_blank_line(separator: &str) -> bool {
 
 /// Whether `item`, an item or list whose blocks are being joined, is in a tight list. Only an item
 /// holds a list as one of its blocks.
-fn in_tight_list<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
-    document.linked(item).parent().is_some_and(|list| {
+fn in_tight_list<S: AsRef<str>>(document: &Document<S>, item: NodeIndex) -> bool {
+    document.linked(item).parent.is_some_and(|list| {
         matches!(
             document.linked(list).kind,
             EventKind::Start(Tag::List { tight: true, .. })
@@ -4256,7 +4268,7 @@ fn in_tight_list<S: AsRef<str>>(document: &Document<S>, item: NodeId) -> bool {
 /// paragraph or a link reference definition, which a following line could lazily continue. Only
 /// last children are visited, which never come before another block, so each node is visited for
 /// at most one container.
-fn ends_in_paragraph<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> bool {
+fn ends_in_paragraph<S: AsRef<str>>(document: &Document<S>, mut id: NodeIndex) -> bool {
     while let Some(last) = document.last_flow_child(id) {
         match document.linked(last).kind {
             EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. } => return true,
@@ -4278,7 +4290,7 @@ fn ends_in_paragraph<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> b
 /// line ends that paragraph inside the quote and continues each container around it, so the line
 /// after it continues no paragraph and holds no blank line (#421, #474). Like `ends_in_paragraph`,
 /// it visits only last children.
-fn quote_ending<S: AsRef<str>>(document: &Document<S>, mut id: NodeId) -> Option<NodeId> {
+fn quote_ending<S: AsRef<str>>(document: &Document<S>, mut id: NodeIndex) -> Option<NodeIndex> {
     loop {
         let last = document.last_flow_child(id)?;
         match document.linked(last).kind {
@@ -4307,7 +4319,7 @@ impl<'a> Spacing<'a> {
     pub(crate) fn new<S: AsRef<str>>(
         options: &'a Options,
         document: &Document<S>,
-        root: NodeId,
+        root: NodeIndex,
         reached: usize,
     ) -> Self {
         let mut state = State::new(options);
@@ -4325,12 +4337,12 @@ impl<'a> Spacing<'a> {
     pub(crate) fn read_back<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        list: NodeId,
-        unsettled: &mut Vec<(NodeId, bool)>,
+        list: NodeIndex,
+        unsettled: &mut Vec<(NodeIndex, bool)>,
     ) -> bool {
         let apart = self.0.records_spread(document, list);
         let mut loose = false;
-        let mut items = document.children(list).peekable();
+        let mut items = document.nodes().children(list).peekable();
         while let Some(item) = items.next() {
             let EventKind::Start(Tag::Item { spread, .. }) = document.linked(item).kind else {
                 unreachable!("a list holds only items");
@@ -4389,8 +4401,8 @@ impl State<'_> {
     fn needs_blank_line<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        left: NodeId,
-        right: NodeId,
+        left: NodeIndex,
+        right: NodeIndex,
     ) -> bool {
         let right_kind = &document.linked(right).kind;
         let lazy = || {
@@ -4439,7 +4451,7 @@ impl State<'_> {
 /// The alignments of the columns of `table`.
 pub(super) fn table_alignments<S: AsRef<str>>(
     document: &Document<S>,
-    table: NodeId,
+    table: NodeIndex,
 ) -> &[AlignKind] {
     let EventKind::Start(Tag::Table { alignments }) = &document.linked(table).kind else {
         unreachable!("only a table has columns");
@@ -4451,9 +4463,9 @@ pub(super) fn table_alignments<S: AsRef<str>>(
 /// reads no line after it as a row: its rows after the head lack more cells of its columns than the
 /// limit lets a table add (`block_parser::PADDED_CELL_COUNT_LIMIT`). Each row is written with the
 /// cells it has, or one, and the first, its head, defines its columns.
-pub(crate) fn table_full<S: AsRef<str>>(document: &Document<S>, table: NodeId) -> bool {
+pub(crate) fn table_full<S: AsRef<str>>(document: &Document<S>, table: NodeIndex) -> bool {
     let mut rows = flow_children(document, table).flat_map(|group| flow_children(document, group));
-    let cells = |row: NodeId| flow_children(document, row).count().max(1);
+    let cells = |row: NodeIndex| flow_children(document, row).count().max(1);
     let columns = rows.next().map_or(0, cells);
     rows.map(|row| columns.saturating_sub(cells(row)))
         .sum::<usize>()
@@ -4496,7 +4508,7 @@ impl State<'_> {
     pub(super) fn left_width<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        before: NodeId,
+        before: NodeIndex,
         width: Option<usize>,
         blank: impl FnOnce() -> bool,
     ) -> Option<usize> {
@@ -4510,7 +4522,7 @@ impl State<'_> {
 
     /// Whether flow child `right` is a paragraph, link reference definition or a heading written as
     /// a setext heading, as `setext_heading` says, none of which can interrupt a paragraph.
-    fn continues_text<S: AsRef<str>>(&self, document: &Document<S>, right: NodeId) -> bool {
+    fn continues_text<S: AsRef<str>>(&self, document: &Document<S>, right: NodeIndex) -> bool {
         match document.linked(right).kind {
             EventKind::Start(Tag::Paragraph { .. }) | EventKind::Definition { .. } => true,
             EventKind::Start(Tag::Heading(_)) => self.setext_heading(document, right),
@@ -4523,7 +4535,7 @@ impl State<'_> {
     /// (`continues_text`), a table, whose rows cannot interrupt a paragraph, or an HTML block that
     /// cannot interrupt one either, of kind 7, which reads back as inline HTML in the paragraph
     /// (#420).
-    fn continues_lazily<S: AsRef<str>>(&self, document: &Document<S>, right: NodeId) -> bool {
+    fn continues_lazily<S: AsRef<str>>(&self, document: &Document<S>, right: NodeIndex) -> bool {
         self.continues_text(document, right)
             || match &document.linked(right).kind {
                 EventKind::Start(Tag::Table { .. }) => true,
@@ -4547,11 +4559,11 @@ impl State<'_> {
 /// that is not normalized, a definition before a longer run of separators counts as none.
 fn definition_before<S: AsRef<str>>(
     document: &Document<S>,
-    node: NodeId,
-) -> Option<(NodeId, NodeId)> {
-    let kind = |id: NodeId| &document.linked(id).kind;
+    node: NodeIndex,
+) -> Option<(NodeIndex, NodeIndex)> {
+    let kind = |id: NodeIndex| &document.linked(id).kind;
     // A detached block, which an edit can be given, has no siblings.
-    let parent = document.linked(node).parent()?;
+    let parent = document.linked(node).parent?;
     document
         .previous_sibling(node)
         .and_then(|before| match kind(before) {
@@ -4564,9 +4576,10 @@ fn definition_before<S: AsRef<str>>(
 
 pub(super) fn flow_children<S: AsRef<str>>(
     document: &Document<S>,
-    id: NodeId,
-) -> impl Iterator<Item = NodeId> + Clone + '_ {
+    id: NodeIndex,
+) -> impl Iterator<Item = NodeIndex> + Clone + '_ {
     document
+        .nodes()
         .children(id)
         .filter(move |child| !matches!(document.linked(*child).kind, EventKind::Separator { .. }))
 }
@@ -4600,10 +4613,11 @@ fn counted(name: ConstructName) -> Option<usize> {
     }
 }
 
-pub(super) fn unwritable_node<S: AsRef<str>>(document: &Document<S>, id: NodeId) -> Message {
+pub(super) fn unwritable_node<S: AsRef<str>>(document: &Document<S>, id: NodeIndex) -> Message {
     let node = document.linked(id);
     Message {
         span: Some(node.span.clone()),
+        // `NodeId(n)`, as contract 5.3 names the node (`NodeIndex`'s `Debug`).
         reason: alloc::format!(
             "{id:?} has no spelling that reads back under the document's parse options"
         )
@@ -4738,7 +4752,7 @@ impl State<'_> {
     pub(super) fn html_parts<'d, S: AsRef<str>>(
         &self,
         document: &'d Document<S>,
-        id: NodeId,
+        id: NodeIndex,
     ) -> Option<(&'d str, HtmlBlockShape)> {
         let EventKind::Html { value, block: true } = &document.linked(id).kind else {
             return None;
@@ -4754,7 +4768,7 @@ impl State<'_> {
     pub(super) fn shape<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
     ) -> Option<HtmlBlockShape> {
         self.html_parts(document, id).map(|(_, shape)| shape)
     }
@@ -4763,7 +4777,7 @@ impl State<'_> {
     pub(super) fn html_fit<'d, S: AsRef<str>>(
         &self,
         document: &'d Document<S>,
-        id: NodeId,
+        id: NodeIndex,
         position: Position,
     ) -> Option<HtmlFit<'d>> {
         self.html_parts(document, id).map(|(value, shape)| HtmlFit {
@@ -4782,7 +4796,7 @@ impl State<'_> {
     pub(super) fn html_spaces<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        id: NodeId,
+        id: NodeIndex,
         position: Position,
     ) -> Option<usize> {
         self.html_fit(document, id, position).and_then(|fit| {
@@ -4822,7 +4836,7 @@ impl State<'_> {
     pub(super) fn trailing_html<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        mut node: NodeId,
+        mut node: NodeIndex,
     ) -> Option<(HtmlBlockShape, bool)> {
         let mut quoted = false;
         while let Some(last) = document.last_flow_child(node) {
@@ -4855,7 +4869,7 @@ impl State<'_> {
     pub(super) fn ends_in_blank_line<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        mut node: NodeId,
+        mut node: NodeIndex,
     ) -> bool {
         loop {
             let item = match document.linked(node).kind {
@@ -4882,7 +4896,7 @@ impl State<'_> {
     /// as more of that block, which a line indented less than that item ends instead, as the parser
     /// reads it: `- <pre>\nx`, `- - <pre>\n  x` in an item (#191), and `1. <!--x\n2. a` between items
     /// (#273). So the join after it is a single line ending, whatever is asked for.
-    fn takes_blank_line<S: AsRef<str>>(&self, document: &Document<S>, node: NodeId) -> bool {
+    fn takes_blank_line<S: AsRef<str>>(&self, document: &Document<S>, node: NodeIndex) -> bool {
         matches!(
             document.linked(node).kind,
             EventKind::Start(Tag::List { .. } | Tag::Item { .. } | Tag::FootnoteDefinition { .. })

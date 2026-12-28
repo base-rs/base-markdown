@@ -6,7 +6,7 @@
 use alloc::vec::Vec;
 use core::ops::{Index, IndexMut};
 
-use super::{Node, NodeId};
+use super::{Node, NodeIndex};
 
 /// The nodes of a document, a slot for each node ever made, by its arena index, which is its
 /// ID's. A slot holds its node, or, once the node is freed, a *tombstone*, [`Node::TOMBSTONE`],
@@ -41,7 +41,7 @@ pub(crate) struct Arena {
     // the list, would then panic, as each expects the list; outside a session, which
     // only the crate's own code edits, edits would add to normalizing's list until the next
     // `normalize` or session, which starts its own afresh, so it never frees what they detach.
-    unlinked: Option<Vec<NodeId>>,
+    unlinked: Option<Vec<NodeIndex>>,
     // The length past which a session's list is compacted, between edits, as an editing session
     // asks (`Arena::compact_unlinked_when_long`): twice what the last compacting kept, so that
     // compacting takes constant time for each node listed, amortized; `usize::MAX` for
@@ -68,7 +68,7 @@ fn limit(len: usize) -> usize {
 /// A session's list of unlinked nodes, taken out of the arena with its bookkeeping while
 /// `Editor::normalize` runs ([`Arena::take_session_unlinked`]).
 pub(crate) struct SessionList {
-    list: Vec<NodeId>,
+    list: Vec<NodeIndex>,
     limit: usize,
     marked: usize,
 }
@@ -131,7 +131,7 @@ impl Arena {
         let root = node.parent.is_none();
         self.slots.push(node);
         if root {
-            self.unlinked(NodeId::new(self.slots.len() - 1));
+            self.unlinked(NodeIndex::new(self.slots.len() - 1));
         }
     }
 
@@ -157,10 +157,10 @@ impl Arena {
         }
     }
 
-    /// The node at `index`, or `None` for a tombstone or an index past the last slot.
+    /// The node that `id` names, or `None` for a tombstone or an index past the last slot.
     #[inline]
-    pub(crate) fn get(&self, index: usize) -> Option<&Node> {
-        self.slots.get(index).filter(|node| !node.is_tombstone())
+    pub(crate) fn get(&self, id: NodeIndex) -> Option<&Node> {
+        self.view().get(id)
     }
 
     /// Start listing each node unlinked from its parent, or made without one, until
@@ -176,7 +176,7 @@ impl Arena {
     /// Go on listing each node unlinked from its parent after `unlinked`, a session's list that
     /// was just compacted or settled, so all of it kept.
     #[inline]
-    fn resume_unlinked(&mut self, unlinked: Vec<NodeId>) {
+    fn resume_unlinked(&mut self, unlinked: Vec<NodeIndex>) {
         self.limit = limit(unlinked.len());
         self.marked = self.freed;
         self.unlinked = Some(unlinked);
@@ -215,24 +215,21 @@ impl Arena {
     /// the root of every tree detached since, and nodes that have a parent again, or were freed,
     /// or listed before; none where the arena lists nothing.
     #[inline]
-    pub(crate) fn listed(&self) -> &[NodeId] {
+    pub(crate) fn listed(&self) -> &[NodeIndex] {
         self.unlinked.as_deref().unwrap_or_default()
     }
 
     /// Whether `id`, one listed, is the root of a detached tree: live, without a parent, and not
     /// the document's root, which is the first slot's (`Document::root`).
     #[inline]
-    pub(crate) fn detached_root(&self, id: NodeId) -> bool {
-        id.index() != 0
-            && self
-                .get(id.index())
-                .is_some_and(|node| node.parent.is_none())
+    pub(crate) fn detached_root(&self, id: NodeIndex) -> bool {
+        id != NodeIndex::ROOT && self.get(id).is_some_and(|node| node.parent.is_none())
     }
 
     /// List `roots` in place of what the session's list holds, the roots of its detached trees
     /// that a walk of them found, each once, as the session's bindings do once they are built.
     #[inline]
-    pub(crate) fn settle_unlinked(&mut self, roots: Vec<NodeId>) {
+    pub(crate) fn settle_unlinked(&mut self, roots: Vec<NodeIndex>) {
         debug_assert!(self.unlinked.is_some(), "only a session settles its list");
         self.resume_unlinked(roots);
     }
@@ -288,7 +285,7 @@ impl Arena {
 
     /// Note that `id` was unlinked from its parent, if the arena lists them.
     #[inline]
-    pub(crate) fn unlinked(&mut self, id: NodeId) {
+    pub(crate) fn unlinked(&mut self, id: NodeIndex) {
         if let Some(unlinked) = &mut self.unlinked {
             unlinked.push(id);
         }
@@ -296,7 +293,7 @@ impl Arena {
 
     /// The nodes unlinked since [`Arena::list_unlinked`], which stops listing them.
     #[inline]
-    pub(crate) fn take_unlinked(&mut self) -> Vec<NodeId> {
+    pub(crate) fn take_unlinked(&mut self) -> Vec<NodeIndex> {
         self.unlinked.take().unwrap_or_default()
     }
 
@@ -335,8 +332,9 @@ impl Arena {
 }
 
 /// A read of an arena's slots, for code that follows links without changing them: indexing
-/// reads a live node, checked only in debug builds, as [`Arena`]'s does. It is a slice, passed in
-/// two words, so a helper that takes it reads a node with one load, not through the arena first.
+/// reads a live node, checked only in debug builds, as [`Arena`]'s does, and [`Nodes::get`] reads
+/// a node at an ID a caller gives, as [`Arena::get`] does. It is a slice, passed in two words, so
+/// a helper that takes it reads a node with one load, not through the arena first.
 #[derive(Clone, Copy)]
 pub(crate) struct Nodes<'a> {
     slots: &'a [Node],
@@ -359,6 +357,64 @@ impl<'a> Nodes<'a> {
             .enumerate()
             .filter(|(_, node)| !node.is_tombstone())
     }
+
+    /// The node that `id` names, or `None` for a tombstone or an index past the last slot.
+    #[inline]
+    pub(crate) fn get(self, id: NodeIndex) -> Option<&'a Node> {
+        self.slots.get(id.index()).and_then(live)
+    }
+
+    /// The children of `id` in sibling order, or none where `get` reads no node.
+    #[inline]
+    pub(crate) fn children(self, id: NodeIndex) -> Siblings<'a> {
+        Siblings {
+            nodes: self,
+            current: self.get(id).and_then(|node| node.first_child),
+        }
+    }
+
+    /// The subtree under `id` in preorder, `id` first, or nothing where `get` reads no node.
+    #[inline]
+    pub(crate) fn descendants(self, id: NodeIndex) -> Preorder<'a> {
+        Preorder {
+            nodes: self,
+            root: id,
+            current: self.get(id).map(|_| id),
+        }
+    }
+}
+
+/// The children of a node, following the sibling links without a stack.
+#[derive(Clone)]
+pub(crate) struct Siblings<'a> {
+    nodes: Nodes<'a>,
+    current: Option<NodeIndex>,
+}
+
+impl Iterator for Siblings<'_> {
+    type Item = NodeIndex;
+    fn next(&mut self) -> Option<NodeIndex> {
+        let id = self.current?;
+        self.current = self.nodes[id.index()].next_sibling;
+        Some(id)
+    }
+}
+
+/// A subtree in preorder, its root first, following the links without a stack.
+#[derive(Clone)]
+pub(crate) struct Preorder<'a> {
+    nodes: Nodes<'a>,
+    root: NodeIndex,
+    current: Option<NodeIndex>,
+}
+
+impl Iterator for Preorder<'_> {
+    type Item = NodeIndex;
+    fn next(&mut self) -> Option<NodeIndex> {
+        let id = self.current?;
+        self.current = super::next_descendant(self.nodes, self.root, id);
+        Some(id)
+    }
 }
 
 impl Index<usize> for Nodes<'_> {
@@ -377,7 +433,7 @@ impl Index<usize> for Nodes<'_> {
 /// ends, a panic too, so that no node is left its own parent.
 struct Kept<'a> {
     slots: &'a mut [Node],
-    list: &'a mut Vec<NodeId>,
+    list: &'a mut Vec<NodeIndex>,
     len: usize,
 }
 
@@ -428,14 +484,14 @@ impl core::fmt::Debug for Arena {
 mod tests {
     use super::{Arena, Kept, Node};
     use crate::stream::{EventKind, Tag};
-    use crate::NodeId;
+    use crate::NodeIndex;
     use alloc::vec;
 
     fn node(parent: Option<usize>) -> Node {
         Node {
             kind: EventKind::Start(Tag::Paragraph),
             span: 0..0,
-            parent: parent.map(NodeId::new),
+            parent: parent.map(NodeIndex::new),
             first_child: None,
             next_sibling: None,
             previous: None,
@@ -454,14 +510,20 @@ mod tests {
         arena.free(5);
         arena.list_unlinked(true);
         for index in [2, 1, 4, 2, 0, 3, 5, 4, 2] {
-            arena.unlinked(NodeId::new(index));
+            arena.unlinked(NodeIndex::new(index));
         }
         arena.compact_unlinked();
-        assert_eq!(arena.listed(), [NodeId::new(2), NodeId::new(4)]);
+        assert_eq!(arena.listed(), [NodeIndex::new(2), NodeIndex::new(4)]);
         let parents: vec::Vec<_> = (0..5).map(|index| arena.slots[index].parent).collect();
         assert_eq!(
             parents,
-            [None, Some(NodeId::new(0)), None, Some(NodeId::new(2)), None]
+            [
+                None,
+                Some(NodeIndex::new(0)),
+                None,
+                Some(NodeIndex::new(2)),
+                None
+            ]
         );
     }
 
@@ -470,9 +532,9 @@ mod tests {
     #[test]
     fn dropping_the_marks_clears_them() {
         let mut slots = vec![node(None), node(None), node(None)];
-        let mut list = vec![NodeId::new(1), NodeId::new(2)];
-        slots[1].parent = Some(NodeId::new(1));
-        slots[2].parent = Some(NodeId::new(2));
+        let mut list = vec![NodeIndex::new(1), NodeIndex::new(2)];
+        slots[1].parent = Some(NodeIndex::new(1));
+        slots[2].parent = Some(NodeIndex::new(2));
         drop(Kept {
             slots: &mut slots,
             list: &mut list,

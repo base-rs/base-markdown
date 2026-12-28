@@ -26,7 +26,7 @@ use super::local::{slot, Local};
 use super::state::{flow_children, writes_blank_line, After, Position, State, NESTING_DEPTH_LIMIT};
 use crate::{
     stream::{EventKind, Tag},
-    Document, NodeId,
+    Document, NodeIndex,
 };
 use alloc::vec::Vec;
 
@@ -175,7 +175,7 @@ impl Plans {
         self.known.len() + self.html.as_ref().map_or(0, Vec::len)
     }
 
-    fn get(&self, local: &Local, node: NodeId, key: u16) -> Option<bool> {
+    fn get(&self, local: &Local, node: NodeIndex, key: u16) -> Option<bool> {
         let mut at = *local.get(node).and_then(|at| self.known.get(at))?;
         while let Some(&(known, result, before)) =
             at.checked_sub(1).map(|at| &self.entries[at as usize])
@@ -188,7 +188,7 @@ impl Plans {
         None
     }
 
-    fn set(&mut self, local: &Local, node: NodeId, key: u16, result: bool) {
+    fn set(&mut self, local: &Local, node: NodeIndex, key: u16, result: bool) {
         let known = slot(&mut self.known, local.index(node));
         let before = *known;
         *known = self.entries.len() as u32 + 1;
@@ -201,7 +201,7 @@ impl Plans {
 /// takes fewer spaces before its marker than the width, and at most 3, so a width of 4 or more
 /// is the same as none, and an HTML block is indented less than the width. The flow siblings
 /// after `node` depend on the width that it leaves, not on this one.
-fn widths<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> usize {
+fn widths<S: AsRef<str>>(document: &Document<S>, node: NodeIndex) -> usize {
     match document.linked(node).kind {
         EventKind::Start(Tag::Item { .. } | Tag::List { .. } | Tag::BlockQuote) => 3,
         EventKind::Html { block: true, .. } => ITEM_WIDTH_LIMIT + 1,
@@ -210,7 +210,7 @@ fn widths<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> usize {
 }
 
 /// `position.prev` as far as whether `node` can be written there depends on it (`widths`).
-fn prev<S: AsRef<str>>(document: &Document<S>, node: NodeId, position: Position) -> u16 {
+fn prev<S: AsRef<str>>(document: &Document<S>, node: NodeIndex, position: Position) -> u16 {
     position
         .prev
         .filter(|&prev| prev <= widths(document, node))
@@ -220,7 +220,7 @@ fn prev<S: AsRef<str>>(document: &Document<S>, node: NodeId, position: Position)
 /// The part of `position` that whether `node` can be written there depends on: its columns
 /// modulo 4, as a tab reaches the next multiple of 4, what it follows on its line, whether its
 /// lines can take spaces before a `>`, and the width of the item before it (`prev`).
-fn key<S: AsRef<str>>(document: &Document<S>, node: NodeId, position: Position) -> u16 {
+fn key<S: AsRef<str>>(document: &Document<S>, node: NodeIndex, position: Position) -> u16 {
     let after = match position.after {
         After::Line => 0,
         After::Marker => 1,
@@ -234,16 +234,16 @@ fn key<S: AsRef<str>>(document: &Document<S>, node: NodeId, position: Position) 
         | prev(document, node, position) << 8
 }
 
-fn next_flow<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> Option<NodeId> {
-    core::iter::successors(document.linked(node).next_sibling(), |&id| {
-        document.linked(id).next_sibling()
+fn next_flow<S: AsRef<str>>(document: &Document<S>, node: NodeIndex) -> Option<NodeIndex> {
+    core::iter::successors(document.linked(node).next_sibling, |&id| {
+        document.linked(id).next_sibling
     })
     .find(|&id| !matches!(document.linked(id).kind, EventKind::Separator { .. }))
 }
 
 /// Whether `node` is or ends in an item that a line indented as wide as it is would continue, so
 /// that the position after it has a `Position::prev`.
-fn leaves_width<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> bool {
+fn leaves_width<S: AsRef<str>>(document: &Document<S>, node: NodeIndex) -> bool {
     matches!(
         document.linked(node).kind,
         EventKind::Start(Tag::Item { .. } | Tag::List { .. })
@@ -256,9 +256,9 @@ fn leaves_width<S: AsRef<str>>(document: &Document<S>, node: NodeId) -> bool {
 /// copies it, in constant time; `list_item` and the planner both read it here.
 pub(super) fn item_number<S: AsRef<str>>(
     document: &Document<S>,
-    node: NodeId,
+    node: NodeIndex,
 ) -> Option<(u32, u8)> {
-    match document.syntax(node) {
+    match document.syntax_at(node) {
         Some(crate::NodeSyntax::Item {
             number,
             leading_zeros,
@@ -283,18 +283,18 @@ pub(super) fn marker_width(number: Option<(u32, u8)>) -> usize {
 /// hold it marked already, so a walk from an HTML block stops at the first.
 fn html_table<S: AsRef<str>>(
     document: &Document<S>,
-    root: NodeId,
-    index: impl Fn(NodeId) -> usize,
+    root: NodeIndex,
+    index: impl Fn(NodeIndex) -> usize,
 ) -> Vec<bool> {
     let mut after = Vec::new();
-    let mut mark = |id: NodeId| {
+    let mut mark = |id: NodeIndex| {
         let at = index(id);
         if after.len() <= at {
             after.resize(at + 1, false);
         }
         !core::mem::replace(&mut after[at], true)
     };
-    for block in document.descendants(root) {
+    for block in document.nodes().descendants(root) {
         if !matches!(
             document.linked(block).kind,
             EventKind::Html { block: true, .. }
@@ -307,7 +307,7 @@ fn html_table<S: AsRef<str>>(
         while mark(at) && at != root {
             at = document
                 .previous_sibling(at)
-                .unwrap_or_else(|| document.linked(at).parent().unwrap());
+                .unwrap_or_else(|| document.linked(at).parent.unwrap());
         }
     }
     after
@@ -319,20 +319,20 @@ impl State<'_> {
     pub(super) fn holds_html<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        node: NodeId,
+        node: NodeIndex,
     ) -> bool {
-        let root = self.serialization_root.unwrap_or(document.root());
+        let root = self.serialization_root.unwrap_or(NodeIndex::ROOT);
         let local = &self.local;
         let html = self.plans.html.get_or_insert_with(|| {
             // A write of the whole document indexes each node by its place in the arena, which
             // needs no lookup.
             if local.is_arena() {
-                html_table(document, root, NodeId::index)
+                html_table(document, root, NodeIndex::index)
             } else {
                 html_table(document, root, |id| local.index(id))
             }
         });
-        let holds = |id: NodeId| {
+        let holds = |id: NodeIndex| {
             local
                 .get(id)
                 .and_then(|at| html.get(at))
@@ -348,8 +348,8 @@ impl State<'_> {
                 EventKind::Start(Tag::Item { .. })
             ) && document
                 .linked(node)
-                .parent()
-                .and_then(|list| document.linked(list).next_sibling())
+                .parent
+                .and_then(|list| document.linked(list).next_sibling)
                 .is_some_and(holds)
     }
 
@@ -358,7 +358,7 @@ impl State<'_> {
     pub(super) fn writable<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        node: NodeId,
+        node: NodeIndex,
         position: Position,
         depth: usize,
     ) -> bool {
@@ -421,7 +421,7 @@ impl State<'_> {
     fn fill<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        node: NodeId,
+        node: NodeIndex,
         position: Position,
         depth: usize,
     ) {
@@ -463,7 +463,7 @@ impl State<'_> {
     fn writable_here<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        node: NodeId,
+        node: NodeIndex,
         position: Position,
         depth: usize,
     ) -> bool {
@@ -508,7 +508,7 @@ impl State<'_> {
     fn after_writable<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        node: NodeId,
+        node: NodeIndex,
         position: Position,
         width: Option<usize>,
         depth: usize,
@@ -529,7 +529,7 @@ impl State<'_> {
     pub(super) fn item_choice<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        node: NodeId,
+        node: NodeIndex,
         position: Position,
         marker: usize,
         depth: usize,
@@ -546,7 +546,7 @@ impl State<'_> {
     pub(super) fn item_writable<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        node: NodeId,
+        node: NodeIndex,
         position: Position,
         plan: ItemPlan,
         marker: usize,
@@ -563,7 +563,7 @@ impl State<'_> {
         // The last item's width reaches the blocks after its list.
         let after = match next_flow(document, node) {
             Some(_) => node,
-            None => document.linked(node).parent().unwrap_or(node),
+            None => document.linked(node).parent.unwrap_or(node),
         };
         self.after_writable(document, after, position, Some(plan.width(marker)), depth)
     }
@@ -573,7 +573,7 @@ impl State<'_> {
     pub(super) fn quote_choice<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        node: NodeId,
+        node: NodeIndex,
         position: Position,
         depth: usize,
     ) -> Option<QuotePlan> {
@@ -593,7 +593,7 @@ impl State<'_> {
     pub(super) fn footnote_choice<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        node: NodeId,
+        node: NodeIndex,
         position: Position,
         width: usize,
         depth: usize,
@@ -618,7 +618,7 @@ impl State<'_> {
     pub(super) fn footnote_plan<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
-        node: NodeId,
+        node: NodeIndex,
         position: Position,
         width: usize,
     ) -> bool {
@@ -639,10 +639,10 @@ impl State<'_> {
     fn blank_between<S: AsRef<str>>(
         &self,
         document: &Document<S>,
-        left: NodeId,
-        right: NodeId,
+        left: NodeIndex,
+        right: NodeIndex,
     ) -> bool {
-        let parent = document.linked(left).parent().unwrap();
+        let parent = document.linked(left).parent.unwrap();
         let spread = self.records_spread(document, parent);
         writes_blank_line(self.default_separator(document, left, right, parent, spread))
     }

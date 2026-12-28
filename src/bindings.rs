@@ -4,7 +4,7 @@
 //! The bindings of a document's references: which definition each label names, found by a
 //! table of a tree's definitions, built in one pass over it, which the document does not keep.
 use crate::definitions::scratch_reference_key;
-use crate::document::{Arena, NodeId, Nodes};
+use crate::document::{Arena, NodeIndex, Nodes};
 use crate::stream::{Content, EventKind, Tag, Target, Text};
 use crate::ReferenceKind;
 use alloc::{boxed::Box, collections::BTreeMap, string::String, vec, vec::Vec};
@@ -46,7 +46,7 @@ struct KeyMap {
 struct Filed {
     hash: u64,
     name: core::ops::Range<usize>,
-    first: NodeId,
+    first: NodeIndex,
 }
 
 // How many slots a group has.
@@ -126,18 +126,18 @@ impl KeyMap {
         self.overflow.get(key).map(|&at| at as usize)
     }
 
-    fn get(&self, key: &str) -> Option<NodeId> {
+    fn get(&self, key: &str) -> Option<NodeIndex> {
         let at = self.find(hash_key(key), key)?;
         Some(self.entries[at].first)
     }
 
     // File `first` under `key` unless the key is filed; whether it was not.
-    fn file(&mut self, key: &str, first: NodeId) -> bool {
+    fn file(&mut self, key: &str, first: NodeIndex) -> bool {
         self.file_hashed(hash_key(key), key, first)
     }
 
     // [`KeyMap::file`] of a key whose hash is `hash`.
-    fn file_hashed(&mut self, hash: u64, key: &str, first: NodeId) -> bool {
+    fn file_hashed(&mut self, hash: u64, key: &str, first: NodeIndex) -> bool {
         if self.find(hash, key).is_some() {
             return false;
         }
@@ -207,18 +207,18 @@ pub(crate) fn holds_blocks(kind: &EventKind<'_>) -> bool {
 }
 
 // The next node in preorder under `root` after `id` and what it holds.
-pub(crate) fn next_after(nodes: Nodes<'_>, root: NodeId, id: NodeId) -> Option<NodeId> {
+pub(crate) fn next_after(nodes: Nodes<'_>, root: NodeIndex, id: NodeIndex) -> Option<NodeIndex> {
     let mut at = id;
     loop {
         if at == root {
             return None;
         }
         let node = &nodes[at.index()];
-        if let Some(next) = node.next_sibling() {
+        if let Some(next) = node.next_sibling {
             return Some(next);
         }
         at = node
-            .parent()
+            .parent
             .expect("a descendant has a parent before its subtree root");
     }
 }
@@ -227,8 +227,8 @@ pub(crate) fn next_after(nodes: Nodes<'_>, root: NodeId, id: NodeId) -> Option<N
 // is document order but for a footnote definition, which comes after what it holds, the root's
 // too. The first of a key in this order binds it, as the renderer shows the first footnote
 // definition of an identifier to end, which is one nested in another before the other.
-fn each_definition(nodes: Nodes<'_>, root: NodeId, mut visit: impl FnMut(NodeId)) {
-    let footnote = |id: NodeId| {
+fn each_definition(nodes: Nodes<'_>, root: NodeIndex, mut visit: impl FnMut(NodeIndex)) {
+    let footnote = |id: NodeIndex| {
         matches!(
             nodes[id.index()].kind,
             EventKind::Start(Tag::FootnoteDefinition { .. })
@@ -241,7 +241,7 @@ fn each_definition(nodes: Nodes<'_>, root: NodeId, mut visit: impl FnMut(NodeId)
             visit(id);
         }
         if holds_blocks(&node.kind) {
-            if let Some(child) = node.first_child() {
+            if let Some(child) = node.first_child {
                 id = child;
                 continue;
             }
@@ -257,12 +257,12 @@ fn each_definition(nodes: Nodes<'_>, root: NodeId, mut visit: impl FnMut(NodeId)
                 return;
             }
             let node = &nodes[at.index()];
-            if let Some(next) = node.next_sibling() {
+            if let Some(next) = node.next_sibling {
                 id = next;
                 break;
             }
             at = node
-                .parent()
+                .parent
                 .expect("a descendant has a parent before its subtree root");
         }
     }
@@ -280,7 +280,7 @@ impl Table {
     // The table of the tree under `root`, or `None` where it files nothing: at once, without a
     // walk, where the root holds no blocks and is no definition, as phrasing, so nothing under it
     // is (`each_definition`).
-    pub(crate) fn of_tree(source: &str, nodes: Nodes<'_>, root: NodeId) -> Option<Self> {
+    pub(crate) fn of_tree(source: &str, nodes: Nodes<'_>, root: NodeIndex) -> Option<Self> {
         let kind = &nodes[root.index()].kind;
         if !holds_blocks(kind) && !matches!(kind, EventKind::Definition { .. }) {
             return None;
@@ -294,7 +294,7 @@ impl Table {
     // The definitions are collected first, so that each map is made once with room for them, as
     // growing one places every key filed again. A label defined more than once has room for each
     // copy, so a map is sized by the definitions rather than the keys, which is linear in them.
-    pub(crate) fn new(source: &str, nodes: Nodes<'_>, root: NodeId) -> Self {
+    pub(crate) fn new(source: &str, nodes: Nodes<'_>, root: NodeIndex) -> Self {
         // Each definition with its label, and whether it is a footnote definition.
         let mut found = Vec::new();
         // How many of each kind, and their labels' length, which their keys usually have.
@@ -327,7 +327,7 @@ impl Table {
     }
 
     // The definition, or footnote definition, that a label or identifier names.
-    fn get(&self, label: &str, footnote: bool, scratch: &mut Scratch) -> Option<NodeId> {
+    fn get(&self, label: &str, footnote: bool, scratch: &mut Scratch) -> Option<NodeIndex> {
         let key = lookup_key(label, footnote, &mut scratch.key);
         if footnote {
             self.footnotes.get(key)
@@ -360,7 +360,7 @@ fn lookup_key<'v>(label: &'v str, footnote: bool, scratch: &'v mut String) -> &'
 pub(crate) struct Context<'d> {
     pub(crate) source: &'d str,
     pub(crate) nodes: &'d Arena,
-    pub(crate) root: NodeId,
+    pub(crate) root: NodeIndex,
 }
 
 // Where the references of one tree, or of a subtree on its own, look their bindings up: the
@@ -374,7 +374,7 @@ pub(crate) enum Lookup<'r> {
 
 impl Lookup<'_> {
     // The lookup of the tree or subtree under `root`, built in time linear in it.
-    pub(crate) fn new(cx: Context<'_>, root: NodeId) -> Self {
+    pub(crate) fn new(cx: Context<'_>, root: NodeIndex) -> Self {
         Self::Owned(Box::new(Table::new(cx.source, cx.nodes.view(), root)))
     }
 
@@ -391,7 +391,7 @@ impl Lookup<'_> {
         _: Context<'_>,
         label: &str,
         scratch: &mut Scratch,
-    ) -> Option<NodeId> {
+    ) -> Option<NodeIndex> {
         self.table().get(label, false, scratch)
     }
 
@@ -401,7 +401,7 @@ impl Lookup<'_> {
         _: Context<'_>,
         identifier: &str,
         scratch: &mut Scratch,
-    ) -> Option<NodeId> {
+    ) -> Option<NodeIndex> {
         self.table().get(identifier, true, scratch)
     }
 
@@ -411,7 +411,7 @@ impl Lookup<'_> {
         cx: Context<'_>,
         kind: &EventKind<'_>,
         scratch: &mut Scratch,
-    ) -> Option<NodeId> {
+    ) -> Option<NodeIndex> {
         let EventKind::Start(Tag::Link(target) | Tag::Image(target)) = kind else {
             unreachable!("only a reference is bound")
         };
@@ -443,7 +443,7 @@ impl Lookup<'_> {
 // The destination and title of definition `id`, which a lookup found.
 pub(crate) fn definition_target(
     nodes: Nodes<'_>,
-    id: NodeId,
+    id: NodeIndex,
 ) -> (&Text<'static>, Option<&Text<'static>>) {
     let EventKind::Definition {
         destination, title, ..
@@ -460,7 +460,7 @@ pub(crate) fn destination<'d>(
     source: &'d str,
     nodes: &'d Arena,
     kind: &'d EventKind<'static>,
-    definition: impl FnOnce(&str) -> Option<NodeId>,
+    definition: impl FnOnce(&str) -> Option<NodeIndex>,
 ) -> Option<(&'d str, Option<&'d str>)> {
     let EventKind::Start(Tag::Link(target) | Tag::Image(target)) = kind else {
         return None;
@@ -533,7 +533,7 @@ fn push_label(output: &mut String, label: &str) {
 #[cfg(test)]
 mod tests {
     extern crate std;
-    use super::{KeyMap, NodeId, GROUP};
+    use super::{KeyMap, NodeIndex, GROUP};
     use alloc::{format, string::String, vec::Vec};
 
     // Filing `count` keys, each with the hash `hash` gives it, and finding each.
@@ -541,12 +541,12 @@ mod tests {
         let mut map = KeyMap::default();
         let keys: Vec<String> = (0..count).map(|index| format!("k{index}")).collect();
         for (index, key) in keys.iter().enumerate() {
-            assert!(map.file_hashed(hash(key), key, NodeId::new(index)));
+            assert!(map.file_hashed(hash(key), key, NodeIndex::new(index)));
         }
         for (index, key) in keys.iter().enumerate() {
-            assert!(!map.file_hashed(hash(key), key, NodeId::new(0)));
+            assert!(!map.file_hashed(hash(key), key, NodeIndex::new(0)));
             let at = map.find(hash(key), key).unwrap();
-            assert_eq!(map.entries[at].first, NodeId::new(index));
+            assert_eq!(map.entries[at].first, NodeIndex::new(index));
         }
         map
     }
@@ -579,7 +579,7 @@ mod tests {
         for index in 0..16 {
             let key = format!("k{index}");
             let at = map.find(hash(&key), &key).unwrap();
-            assert_eq!(map.entries[at].first, NodeId::new(index));
+            assert_eq!(map.entries[at].first, NodeIndex::new(index));
         }
     }
 

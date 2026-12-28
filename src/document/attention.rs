@@ -4,10 +4,10 @@
 //! Attention on a range of the visible text of a block (`design/semantic-api.md`), planned on a
 //! copy of the block, which the block takes only once the copy has a spelling.
 use super::{is_task_paragraph, push_node, split_text, text, unicode_whitespace, Document, Node};
-use super::{NodeId, Trailing};
+use super::{NodeIndex, Trailing};
 use crate::bindings::{Context, Lookup, Scratch};
-use crate::editor::Refusal;
 use crate::markdown::Options as MarkdownOptions;
+use crate::message::Message;
 use crate::stream::{EventKind, Tag};
 use crate::{LinkForm, NodeSyntax};
 use alloc::vec::Vec;
@@ -37,7 +37,7 @@ enum Piece {
 // A stretch of visible text, the characters `start..end`, of the node `id`.
 #[derive(Clone, Copy, Debug)]
 struct Unit {
-    id: NodeId,
+    id: NodeIndex,
     start: usize,
     end: usize,
     piece: Piece,
@@ -51,7 +51,7 @@ struct Map {
     extents: Vec<(usize, usize, bool)>,
     // The references that nothing binds, with the characters each covers, and whether it is a
     // shortcut or collapsed one, which has no end inside it.
-    references: Vec<(NodeId, usize, usize, bool)>,
+    references: Vec<(NodeIndex, usize, usize, bool)>,
 }
 
 impl Map {
@@ -66,13 +66,13 @@ impl Map {
             .find(|unit| unit.start < at && at < unit.end)
     }
 
-    fn extent(&self, id: NodeId) -> (usize, usize, bool) {
+    fn extent(&self, id: NodeIndex) -> (usize, usize, bool) {
         self.extents[id.index() - self.base]
     }
 
     // The references that nothing binds that `at` falls strictly inside, with whether each is
     // sealed whole, a shortcut or collapsed one.
-    fn references_around(&self, at: usize) -> impl Iterator<Item = (NodeId, bool)> + '_ {
+    fn references_around(&self, at: usize) -> impl Iterator<Item = (NodeIndex, bool)> + '_ {
         let mut references = self.references.iter();
         core::iter::from_fn(move || {
             let found = references.find(|&&(_, start, end, _)| start < at && at < end);
@@ -81,7 +81,7 @@ impl Map {
     }
 
     // The reference sealed whole that `at` falls strictly inside, if any.
-    fn sealed_around(&self, at: usize) -> Option<NodeId> {
+    fn sealed_around(&self, at: usize) -> Option<NodeIndex> {
         let mut around = self.references_around(at);
         around.find(|&(_, sealed)| sealed).map(|(id, _)| id)
     }
@@ -97,9 +97,16 @@ pub(crate) const CODE_LANGUAGE: &str = "code-language";
 pub(crate) const NOT_READ: &str = "not-read";
 pub(crate) const IN_LABEL: &str = "in-label";
 
-fn refuse(rule_id: &'static str, reason: &'static str, node: Option<NodeId>) -> Refusal {
-    Refusal {
-        message: crate::message::Message {
+// A refused operation of attention: why, and the node in the way, where there is one, which
+// `Editor` gives as a `Refusal`.
+pub(crate) struct Refused {
+    pub(crate) message: Message,
+    pub(crate) node: Option<NodeIndex>,
+}
+
+fn refuse(rule_id: &'static str, reason: &'static str, node: Option<NodeIndex>) -> Refused {
+    Refused {
+        message: Message {
             span: None,
             reason: reason.into(),
             rule_id,
@@ -116,13 +123,13 @@ fn characters(value: &str) -> usize {
 impl<S: AsRef<str>> Document<S> {
     // The visible text of the phrasing under `root`, whose references `lookup` binds, with the
     // extents of its nodes from `base` on in the arena.
-    fn visible(&self, root: NodeId, lookup: &Lookup<'_>, base: usize) -> Map {
+    fn visible(&self, root: NodeIndex, lookup: &Lookup<'_>, base: usize) -> Map {
         let source = self.source.as_ref();
         let nodes = &self.nodes;
         let cx = Context {
             source,
             nodes,
-            root: NodeId::new(0),
+            root: NodeIndex::ROOT,
         };
         let mut scratch = Scratch::default();
         let extents = alloc::vec![(0, 0, true); nodes.len().saturating_sub(base)];
@@ -140,8 +147,8 @@ impl<S: AsRef<str>> Document<S> {
         let mut links = 0usize;
         // The nodes to enter, and those to leave once their children are met, with where each
         // started, in reverse.
-        let mut work: Vec<(NodeId, Option<usize>)> = Vec::new();
-        let push_children = |work: &mut Vec<(NodeId, Option<usize>)>, id: NodeId| {
+        let mut work: Vec<(NodeIndex, Option<usize>)> = Vec::new();
+        let push_children = |work: &mut Vec<(NodeIndex, Option<usize>)>, id: NodeIndex| {
             let from = work.len();
             let mut child = nodes[id.index()].first_child;
             while let Some(next) = child {
@@ -257,13 +264,12 @@ impl<S: AsRef<str>> Document<S> {
                     unit(&mut map, &mut position, Piece::Atom { language: false }, 1);
                 }
                 EventKind::Start(Tag::Link(_)) if self.autolink_form(id) => {
-                    let length =
-                        self.descendants(id)
-                            .skip(1)
-                            .map(|id| match &nodes[id.index()].kind {
-                                EventKind::Text(value) => characters(text(value, source)),
-                                _ => 0,
-                            });
+                    let length = self.nodes().descendants(id).skip(1).map(|id| {
+                        match &nodes[id.index()].kind {
+                            EventKind::Text(value) => characters(text(value, source)),
+                            _ => 0,
+                        }
+                    });
                     unit(
                         &mut map,
                         &mut position,
@@ -294,7 +300,7 @@ impl<S: AsRef<str>> Document<S> {
 
     // Whether the link `id` is written as an autolink, in angle brackets or bare, whose text has
     // no spelling cut in two.
-    fn autolink_form(&self, id: NodeId) -> bool {
+    fn autolink_form(&self, id: NodeIndex) -> bool {
         let node = &self.nodes[id.index()];
         let form = self.syntax.get(id).or_infer(|| {
             crate::node_syntax::infer(self.source.as_ref(), node.span.clone(), &node.kind)
@@ -308,8 +314,8 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // A copy of the subtree under `root`, detached, with each node's kind, span and syntax.
-    fn copy_detached(&mut self, root: NodeId) -> NodeId {
-        let copy = NodeId::new(self.nodes.len());
+    fn copy_detached(&mut self, root: NodeIndex) -> NodeIndex {
+        let copy = NodeIndex::new(self.nodes.len());
         let node = &self.nodes[root.index()];
         let (kind, span) = (node.kind.clone(), node.span.clone());
         self.nodes.push(Node {
@@ -322,7 +328,7 @@ impl<S: AsRef<str>> Document<S> {
         });
         let mut work = alloc::vec![(root, copy)];
         while let Some((original, parent)) = work.pop() {
-            let mut last: Option<NodeId> = None;
+            let mut last: Option<NodeIndex> = None;
             let mut child = self.nodes[original.index()].first_child;
             while let Some(id) = child {
                 let node = &self.nodes[id.index()];
@@ -375,14 +381,14 @@ impl<S: AsRef<str>> Document<S> {
     // children changed. Each node is entered once, so this takes time linear in the block.
     fn wrap(
         &mut self,
-        root: NodeId,
+        root: NodeIndex,
         map: &Map,
         (ranges, again): (&[Range<usize>], bool),
         kind: &Tag<'static>,
         lookup: &Lookup<'_>,
     ) {
         let mut parents = alloc::vec![root];
-        let mut run: Vec<NodeId> = Vec::new();
+        let mut run: Vec<NodeIndex> = Vec::new();
         while let Some(parent) = parents.pop() {
             // The child before the run, and before the current child.
             let (mut before, mut previous) = (None, None);
@@ -415,11 +421,11 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Make `id` a full reference of its label where it is a bound shortcut or collapsed one.
-    fn make_full(&mut self, id: NodeId, lookup: &Lookup<'_>) {
+    fn make_full(&mut self, id: NodeIndex, lookup: &Lookup<'_>) {
         let cx = Context {
             source: self.source.as_ref(),
             nodes: &self.nodes,
-            root: NodeId::new(0),
+            root: NodeIndex::ROOT,
         };
         let kind = &self.nodes[id.index()].kind;
         let shortcut = match kind {
@@ -447,9 +453,9 @@ impl<S: AsRef<str>> Document<S> {
     // Wrap `run`, the children of `parent` after `before`, in attention of `kind`, and clear it.
     fn wrap_run(
         &mut self,
-        parent: NodeId,
-        before: Option<NodeId>,
-        run: &mut Vec<NodeId>,
+        parent: NodeIndex,
+        before: Option<NodeIndex>,
+        run: &mut Vec<NodeIndex>,
         kind: &Tag<'static>,
     ) {
         let (Some(&first), Some(&last)) = (run.first(), run.last()) else {
@@ -470,7 +476,7 @@ impl<S: AsRef<str>> Document<S> {
 
     // Link each node of the subtree under `root` to the one before it, or a first child to its
     // parent's last child, as the parent and sibling links make it.
-    fn relink_subtree(&mut self, root: NodeId) {
+    fn relink_subtree(&mut self, root: NodeIndex) {
         let mut work = alloc::vec![root];
         while let Some(parent) = work.pop() {
             let mut previous = None;
@@ -496,13 +502,13 @@ impl<S: AsRef<str>> Document<S> {
     // A refusal leaves the document as it was, the arena too.
     pub(crate) fn attend(
         &mut self,
-        block: NodeId,
+        block: NodeIndex,
         (range, remove): (Range<usize>, bool),
         kind: &Tag<'static>,
         lookup: Lookup<'_>,
         options: &MarkdownOptions,
-    ) -> Result<Vec<NodeId>, Refusal> {
-        let holds = self.node(block).is_some_and(|node| {
+    ) -> Result<Vec<NodeIndex>, Refused> {
+        let holds = self.nodes().get(block).is_some_and(|node| {
             matches!(
                 node.kind,
                 EventKind::Start(Tag::Paragraph | Tag::Heading(_) | Tag::TableCell)
@@ -510,7 +516,11 @@ impl<S: AsRef<str>> Document<S> {
         });
         if !holds {
             let reason = "the block is not a paragraph, heading or table cell";
-            return Err(refuse(NO_PHRASING, reason, self.node(block).map(|_| block)));
+            return Err(refuse(
+                NO_PHRASING,
+                reason,
+                self.nodes().get(block).map(|_| block),
+            ));
         }
         let wrapper = EventKind::Start(kind.clone());
         if wrapper
@@ -595,7 +605,8 @@ impl<S: AsRef<str>> Document<S> {
         self.normalize_subtree(copy, task, Some(lookup.clone()), &mut Trailing::default());
         // A shortcut that nothing binds, which merging has put directly before a link or footnote
         // call, reads back as text, so it becomes text, as normalizing makes it.
-        let shortcuts: Vec<NodeId> = self
+        let shortcuts: Vec<NodeIndex> = self
+            .nodes()
             .descendants(copy)
             .filter(|&id| super::shortcut_reference(&self.nodes[id.index()].kind))
             .collect();
@@ -616,12 +627,12 @@ impl<S: AsRef<str>> Document<S> {
             self.nodes[block.index()].first_child = old;
             self.nodes.truncate(base);
             self.syntax.truncate(base);
-            return Err(Refusal {
+            return Err(Refused {
                 message,
                 node: None,
             });
         }
-        let old: Vec<NodeId> =
+        let old: Vec<NodeIndex> =
             core::iter::successors(old, |&id| self.nodes[id.index()].next_sibling).collect();
         for &id in &old {
             let node = &mut self.nodes[id.index()];
@@ -632,7 +643,7 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Whether attention of `kind` between `id` and `block` holds `id`.
-    fn held_by(&self, id: NodeId, block: NodeId, kind: &Tag<'static>) -> bool {
+    fn held_by(&self, id: NodeIndex, block: NodeIndex, kind: &Tag<'static>) -> bool {
         let wrapper = EventKind::Start(kind.clone());
         let ancestors = core::iter::successors(self.nodes[id.index()].parent, |&at| {
             self.nodes[at.index()].parent
@@ -650,16 +661,16 @@ impl<S: AsRef<str>> Document<S> {
     // is met once, so this takes time linear in the block.
     fn take_out(
         &mut self,
-        root: NodeId,
+        root: NodeIndex,
         map: &Map,
         range: Range<usize>,
         kind: &Tag<'static>,
         lookup: &Lookup<'_>,
-    ) -> Result<Vec<Range<usize>>, Refusal> {
+    ) -> Result<Vec<Range<usize>>, Refused> {
         let cx = Context {
             source: self.source.as_ref(),
             nodes: &self.nodes,
-            root: NodeId::new(0),
+            root: NodeIndex::ROOT,
         };
         let mut scratch = Scratch::default();
         let mut unwrapped = alloc::vec![false; self.nodes.len() - map.base];
@@ -668,7 +679,7 @@ impl<S: AsRef<str>> Document<S> {
         // The nodes to enter, and those to leave; the bound shortcuts around the node, with
         // whether each is made full already; and how many unbound ones are.
         let mut work = alloc::vec![(root, false)];
-        let mut shortcuts: Vec<(NodeId, bool)> = Vec::new();
+        let mut shortcuts: Vec<(NodeIndex, bool)> = Vec::new();
         let mut sealed = 0usize;
         while let Some((id, leaving)) = work.pop() {
             let node = &self.nodes[id.index()];
@@ -737,11 +748,11 @@ impl<S: AsRef<str>> Document<S> {
 
     // Replace each node under `root` that `marked` marks, by index from `base`, with its
     // children, which are then met in its place, so that each node is met once.
-    fn unwrap_marked(&mut self, root: NodeId, marked: &[bool], base: usize) {
-        let is_marked = |id: NodeId| marked.get(id.index() - base).copied().unwrap_or(false);
+    fn unwrap_marked(&mut self, root: NodeIndex, marked: &[bool], base: usize) {
+        let is_marked = |id: NodeIndex| marked.get(id.index() - base).copied().unwrap_or(false);
         let mut parents = alloc::vec![root];
         while let Some(parent) = parents.pop() {
-            let mut previous: Option<NodeId> = None;
+            let mut previous: Option<NodeIndex> = None;
             let mut current = self.nodes[parent.index()].first_child;
             while let Some(id) = current {
                 let next = self.nodes[id.index()].next_sibling;

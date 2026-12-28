@@ -4,6 +4,7 @@
 //! Edits in Markdown's terms, made in an editing session (`design/semantic-api.md`).
 use crate::document::{
     Children, Descendants, Document, DocumentEvents, InsertOptions, Inserted, Node, NodeId,
+    NodeIndex,
 };
 use crate::markdown::Options as MarkdownOptions;
 use crate::message::Message;
@@ -583,7 +584,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// # Errors
     /// A [`Refusal`] of a kind it lists, each changing nothing.
     pub fn emphasize(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
-        self.attend(block, (range, false), &Tag::Emphasis)
+        self.attend(block.index(), (range, false), &Tag::Emphasis)
     }
 
     /// Make the characters `range` of the visible text of `block` strong, as
@@ -592,7 +593,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// # Errors
     /// As [`Editor::emphasize`].
     pub fn strong(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
-        self.attend(block, (range, false), &Tag::Strong)
+        self.attend(block.index(), (range, false), &Tag::Strong)
     }
 
     /// Strike the characters `range` of the visible text of `block` through, as
@@ -601,7 +602,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// # Errors
     /// As [`Editor::emphasize`].
     pub fn strike(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
-        self.attend(block, (range, false), &Tag::Delete)
+        self.attend(block.index(), (range, false), &Tag::Delete)
     }
 
     /// Take the characters `range` of the visible text of `block` out of emphasis, so that they
@@ -645,7 +646,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// holds emphasis inside a shortcut or collapsed reference that nothing binds, whose label is
     /// its text. A block that has no spelling in its place is refused with the writer's message.
     pub fn unemphasize(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
-        self.attend(block, (range, true), &Tag::Emphasis)
+        self.attend(block.index(), (range, true), &Tag::Emphasis)
     }
 
     /// Take the characters `range` of the visible text of `block` out of strong, as
@@ -654,7 +655,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// # Errors
     /// As [`Editor::unemphasize`].
     pub fn unstrong(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
-        self.attend(block, (range, true), &Tag::Strong)
+        self.attend(block.index(), (range, true), &Tag::Strong)
     }
 
     /// Take the characters `range` of the visible text of `block` out of strikethrough, as
@@ -663,7 +664,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// # Errors
     /// As [`Editor::unemphasize`].
     pub fn unstrike(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
-        self.attend(block, (range, true), &Tag::Delete)
+        self.attend(block.index(), (range, true), &Tag::Delete)
     }
 
     // Wrap the range in attention of `kind`, and keep the bindings: the block's subtree in the tree
@@ -676,23 +677,27 @@ impl<S: AsRef<str>> Editor<S> {
     // nothing is freed for it.
     fn attend(
         &mut self,
-        block: NodeId,
+        block: NodeIndex,
         range: (Range<usize>, bool),
         kind: &Tag<'static>,
     ) -> Result<(), Refusal> {
         self.refresh();
-        let lookup = match self.document.node(block) {
+        let lookup = match self.document.nodes().get(block) {
             Some(_) => self.bindings.lookup(block),
             None => crate::bindings::Lookup::Owned(alloc::boxed::Box::default()),
         };
         let listed = self.document.arena().listed().len();
         self.document
-            .attend(block, range, kind, lookup, &self.options)?;
+            .attend(block, range, kind, lookup, &self.options)
+            .map_err(|refused| Refusal {
+                message: refused.message,
+                node: refused.node.map(NodeId::new),
+            })?;
         let left = self.document.arena().listed()[listed..].to_vec();
         self.document.free_detached(left, &mut Vec::new());
         // The block's new children are in its tree, which only a detached one records.
         if let Some(tree) = self.bindings.tree(block) {
-            for id in self.document.descendants(block) {
+            for id in self.document.nodes().descendants(block) {
                 self.bindings.file(id, tree);
             }
         }
@@ -712,9 +717,9 @@ impl<S: AsRef<str>> Editor<S> {
         let covered = self.bindings.covered;
         for (at, node) in nodes.slots_from(covered).enumerate() {
             let node = node.expect("an edit adds no freed node");
-            let parent = node.parent().expect("an edit adds a node to a parent");
+            let parent = node.parent.expect("an edit adds a node to a parent");
             if let Some(tree) = self.bindings.tree(parent) {
-                self.bindings.file(NodeId::new(covered + at), tree);
+                self.bindings.file(NodeIndex::new(covered + at), tree);
             }
         }
         self.bindings.covered = nodes.len();
@@ -750,14 +755,15 @@ impl<S: AsRef<str>> Editor<S> {
         parent: NodeId,
         kind: EventKind<'static>,
     ) -> Result<NodeId, StreamError> {
+        let parent = parent.index();
         if defines(&kind) {
-            let result = self.document.append_child(parent, kind);
+            let result = self.document.append_child(parent, kind).map(NodeId::new);
             return self.mark(result);
         }
         let id = self.document.append_child(parent, kind)?;
         self.edited();
         self.keep();
-        Ok(id)
+        Ok(NodeId::new(id))
     }
 
     /// Replace a node's semantic value while preserving the arena's structure and provenance.
@@ -790,6 +796,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// identifier that another of its kind has: the first in document order binds (contract
     /// 2.2). Nothing is changed when an error is returned.
     pub fn set_kind(&mut self, id: NodeId, kind: EventKind<'static>) -> Result<(), StreamError> {
+        let id = id.index();
         if defines(&kind) {
             let result = self.document.set_kind(id, kind);
             return self.mark(result);
@@ -837,7 +844,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// a soft break, and [`StreamError::InvalidValue`] for a value that text or a soft break
     /// cannot hold, each changing nothing.
     pub fn set_text(&mut self, id: NodeId, value: impl Into<String>) -> Result<(), StreamError> {
-        let result = self.document.set_text(id, value);
+        let result = self.document.set_text(id.index(), value);
         self.changed(result)
     }
 
@@ -862,7 +869,7 @@ impl<S: AsRef<str>> Editor<S> {
         id: NodeId,
         syntax: Option<NodeSyntax<'static>>,
     ) -> Result<(), StreamError> {
-        let result = self.document.set_syntax(id, syntax);
+        let result = self.document.set_syntax(id.index(), syntax);
         self.changed(result)
     }
 
@@ -876,7 +883,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// # Errors
     /// Rejects invalid IDs and detaching the document root.
     pub fn detach(&mut self, id: NodeId) -> Result<(), StreamError> {
-        let result = self.document.detach(id);
+        let result = self.document.detach(id.index());
         self.mark(result)
     }
 
@@ -902,7 +909,9 @@ impl<S: AsRef<str>> Editor<S> {
         id: NodeId,
         before: Option<NodeId>,
     ) -> Result<(), StreamError> {
-        let result = self.document.attach(parent, id, before);
+        let result = self
+            .document
+            .attach(parent.index(), id.index(), before.map(NodeId::index));
         self.mark(result)
     }
 
@@ -915,7 +924,10 @@ impl<S: AsRef<str>> Editor<S> {
     /// # Errors
     /// Rejects invalid node IDs.
     pub fn extract_children(&mut self, parent: NodeId) -> Result<Vec<NodeId>, StreamError> {
-        let result = self.document.extract_children(parent);
+        let result = self
+            .document
+            .extract_children(parent.index())
+            .map(|ids| ids.into_iter().map(NodeId::new).collect());
         self.mark(result)
     }
 
@@ -1024,9 +1036,16 @@ impl<S: AsRef<str>> Editor<S> {
         nodes: impl IntoIterator<Item = NodeId>,
         options: &InsertOptions,
     ) -> Result<Inserted, StreamError> {
-        let result = self
-            .document
-            .insert_from(parent, after, source, nodes, options);
+        let result = self.document.insert_from(
+            parent.index(),
+            after.map(NodeId::index),
+            source,
+            nodes.into_iter().map(NodeId::index),
+            options,
+        );
+        let result = result.map(|nodes| Inserted {
+            nodes: nodes.into_iter().map(NodeId::new).collect(),
+        });
         self.mark(result)
     }
 
@@ -1057,7 +1076,7 @@ impl<S: AsRef<str>> Editor<S> {
         remove_subsections: bool,
     ) -> Result<bool, StreamError> {
         let result = self.document.replace_heading_section(
-            parent,
+            parent.index(),
             heading_index,
             replacement,
             replace_heading,
@@ -1230,7 +1249,10 @@ mod tests {
         }
         editor.detach(blocks[1]).unwrap();
         assert!(editor.resolution().definition("a").is_none());
-        assert_eq!(editor.document().arena().listed(), [blocks[2], blocks[1]]);
+        assert_eq!(
+            editor.document().arena().listed(),
+            [blocks[2].index(), blocks[1].index()]
+        );
         let document = editor.commit();
         assert!(document.node(blocks[1]).is_none() && document.node(blocks[2]).is_none());
         assert_eq!(document.children(root).count(), 1);
@@ -1303,7 +1325,7 @@ mod tests {
         }
         assert!(editor.document().arena().listed().len() >= 100);
         editor.normalize();
-        assert_eq!(editor.document().arena().listed(), [blocks[2]]);
+        assert_eq!(editor.document().arena().listed(), [blocks[2].index()]);
         let document = editor.commit();
         assert_eq!(document.children(blocks[0]).count(), 1);
         assert!(document.node(blocks[2]).is_none());

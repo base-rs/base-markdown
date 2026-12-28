@@ -148,6 +148,7 @@ pub use code_fence::CodeFence;
 pub use configuration::{
     CompileOptions, HtmlTagName, InvalidHtmlTagName, Options, ParseOptions, Strikethrough,
 };
+pub(crate) use document::NodeIndex;
 pub use document::{
     BuildProgress, Children, Descendants, Document, DocumentBuilder, DocumentEvents, InsertOptions,
     Inserted, Node as DocumentNode, NodeId,

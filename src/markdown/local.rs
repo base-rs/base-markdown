@@ -4,7 +4,7 @@
 //! The dense index of each node that a write keeps something for (`design/linear-time.md`).
 
 use crate::document::NodeTable;
-use crate::{Document, NodeId};
+use crate::{Document, NodeIndex};
 use alloc::vec::Vec;
 use core::cell::RefCell;
 
@@ -42,11 +42,11 @@ impl Local {
     /// in the walk that sizes the index, so that the write learns what it needs of them there.
     pub(super) fn subtree<S: AsRef<str>>(
         document: &Document<S>,
-        root: NodeId,
-        mut each: impl FnMut(NodeId),
+        root: NodeIndex,
+        mut each: impl FnMut(NodeIndex),
     ) -> Self {
         let (mut low, mut high, mut count) = (usize::MAX, 0, 0);
-        for id in document.descendants(root) {
+        for id in document.nodes().descendants(root) {
             each(id);
             (low, high, count) = (low.min(id.index()), high.max(id.index()), count + 1);
         }
@@ -59,7 +59,7 @@ impl Local {
             };
         }
         let mut table = NodeTable::default();
-        for id in document.descendants(root) {
+        for id in document.nodes().descendants(root) {
             table.insert(id);
         }
         Self {
@@ -76,7 +76,7 @@ impl Local {
 
     /// The index of `id`, or `None` where it has none, so the write keeps nothing for it.
     #[inline]
-    pub(super) fn get(&self, id: NodeId) -> Option<usize> {
+    pub(super) fn get(&self, id: NodeIndex) -> Option<usize> {
         let at = id.index().wrapping_sub(self.base);
         if at < self.span {
             return Some(at);
@@ -86,7 +86,7 @@ impl Local {
 
     /// The index of `id`, given one where it has none.
     #[inline]
-    pub(super) fn index(&self, id: NodeId) -> usize {
+    pub(super) fn index(&self, id: NodeIndex) -> usize {
         let at = id.index().wrapping_sub(self.base);
         if at < self.span {
             return at;
@@ -98,13 +98,13 @@ impl Local {
     // offset inlines where the writer asks.
     #[cold]
     #[inline(never)]
-    fn get_listed(&self, id: NodeId) -> Option<usize> {
+    fn get_listed(&self, id: NodeIndex) -> Option<usize> {
         self.table.borrow().get(id).map(|at| self.span + at)
     }
 
     #[cold]
     #[inline(never)]
-    fn index_listed(&self, id: NodeId) -> usize {
+    fn index_listed(&self, id: NodeIndex) -> usize {
         self.span + self.table.borrow_mut().insert(id)
     }
 }
@@ -117,7 +117,7 @@ impl Local {
     pub(super) fn set_each<T: Clone + Default>(
         &self,
         values: &mut Vec<T>,
-        ids: &[NodeId],
+        ids: &[NodeIndex],
         items: impl IntoIterator<Item = T>,
     ) {
         let end = if self.is_arena() {
@@ -147,15 +147,19 @@ mod tests {
     use super::Local;
     use crate::markdown::Options;
     use crate::stream::{EventKind, Tag, Text};
-    use crate::{Document, NodeId, ParseOptions};
+    use crate::{Document, NodeIndex, ParseOptions};
     use alloc::string::String;
 
-    fn add(document: &mut Document<String>, parent: NodeId, kind: EventKind<'static>) -> NodeId {
+    fn add(
+        document: &mut Document<String>,
+        parent: NodeIndex,
+        kind: EventKind<'static>,
+    ) -> NodeIndex {
         document.append_child(parent, kind).unwrap()
     }
 
     // A paragraph of `a *b* c` at the end of `parent`.
-    fn attention(document: &mut Document<String>, parent: NodeId) -> NodeId {
+    fn attention(document: &mut Document<String>, parent: NodeIndex) -> NodeIndex {
         let paragraph = add(document, parent, EventKind::Start(Tag::Paragraph));
         add(document, paragraph, EventKind::Text(Text::Literal("a ")));
         let emphasis = add(document, paragraph, EventKind::Start(Tag::Emphasis));
@@ -172,10 +176,10 @@ mod tests {
     }
 
     // What a shape adds to a document, returning the block to write.
-    type Shape = fn(&mut Document<String>) -> NodeId;
+    type Shape = fn(&mut Document<String>) -> NodeIndex;
 
     // `paragraphs` paragraphs, and what `shape` adds after them, the block to write.
-    fn late(paragraphs: usize, shape: Shape) -> (Document<String>, NodeId) {
+    fn late(paragraphs: usize, shape: Shape) -> (Document<String>, NodeIndex) {
         let source = "x *y*\n\n".repeat(paragraphs);
         let mut document = Document::parse(source, &ParseOptions::default()).unwrap();
         let block = shape(&mut document);
@@ -183,25 +187,26 @@ mod tests {
     }
 
     // The last paragraph, as parsed.
-    fn parsed(document: &mut Document<String>) -> NodeId {
+    fn parsed(document: &mut Document<String>) -> NodeIndex {
         let source = String::from(document.source()) + "a *b* c\n";
         *document = Document::parse(source, &ParseOptions::default()).unwrap();
         let paragraphs = document
-            .children(document.root())
+            .nodes()
+            .children(NodeIndex::ROOT)
             .filter(|&id| matches!(document.linked(id).kind, EventKind::Start(Tag::Paragraph)));
         paragraphs.last().unwrap()
     }
 
-    fn paragraph(document: &mut Document<String>) -> NodeId {
-        attention(document, document.root())
+    fn paragraph(document: &mut Document<String>) -> NodeIndex {
+        attention(document, NodeIndex::ROOT)
     }
 
-    fn loose_list(document: &mut Document<String>) -> NodeId {
+    fn loose_list(document: &mut Document<String>) -> NodeIndex {
         let list = EventKind::Start(Tag::List {
             start: None,
             tight: false,
         });
-        let list = add(document, document.root(), list);
+        let list = add(document, NodeIndex::ROOT, list);
         for _ in 0..2 {
             let item = EventKind::Start(Tag::Item {
                 checked: None,
@@ -214,19 +219,19 @@ mod tests {
         list
     }
 
-    fn quote_of_html(document: &mut Document<String>) -> NodeId {
-        let quote = add(document, document.root(), EventKind::Start(Tag::BlockQuote));
+    fn quote_of_html(document: &mut Document<String>) -> NodeIndex {
+        let quote = add(document, NodeIndex::ROOT, EventKind::Start(Tag::BlockQuote));
         add(document, quote, html("<div>\nx"));
         attention(document, quote);
         quote
     }
 
-    fn item_of_html(document: &mut Document<String>) -> NodeId {
+    fn item_of_html(document: &mut Document<String>) -> NodeIndex {
         let list = EventKind::Start(Tag::List {
             start: Some(1),
             tight: true,
         });
-        let list = add(document, document.root(), list);
+        let list = add(document, NodeIndex::ROOT, list);
         let item = EventKind::Start(Tag::Item {
             checked: None,
             spread: false,
@@ -239,7 +244,7 @@ mod tests {
 
     // An item whose list ends in an empty item before an HTML block, of which the planner asks
     // how the item joins its blocks.
-    fn item_of_empty_item(document: &mut Document<String>) -> NodeId {
+    fn item_of_empty_item(document: &mut Document<String>) -> NodeIndex {
         let list = || {
             EventKind::Start(Tag::List {
                 start: None,
@@ -252,7 +257,7 @@ mod tests {
                 spread: false,
             })
         };
-        let outer = add(document, document.root(), list());
+        let outer = add(document, NodeIndex::ROOT, list());
         let holder = add(document, outer, item());
         let inner = add(document, holder, list());
         add(document, inner, item());
@@ -261,18 +266,18 @@ mod tests {
     }
 
     // The first paragraph, with attention added at the end of the arena.
-    fn early_edited(document: &mut Document<String>) -> NodeId {
-        let first = document.children(document.root()).next().unwrap();
+    fn early_edited(document: &mut Document<String>) -> NodeIndex {
+        let first = document.nodes().children(NodeIndex::ROOT).next().unwrap();
         let emphasis = add(document, first, EventKind::Start(Tag::Emphasis));
         add(document, emphasis, EventKind::Text(Text::Literal("z")));
         first
     }
 
     // A paragraph at the end of the arena that holds a node of the first, moved.
-    fn early_moved(document: &mut Document<String>) -> NodeId {
-        let first = document.children(document.root()).next().unwrap();
-        let early = document.children(first).last().unwrap();
-        let late = attention(document, document.root());
+    fn early_moved(document: &mut Document<String>) -> NodeIndex {
+        let first = document.nodes().children(NodeIndex::ROOT).next().unwrap();
+        let early = document.nodes().children(first).last().unwrap();
+        let late = attention(document, NodeIndex::ROOT);
         document.attach(late, early, None).unwrap();
         late
     }
@@ -322,10 +327,10 @@ mod tests {
             span: 5,
             table: core::cell::RefCell::default(),
         };
-        assert_eq!(local.get(NodeId::new(12)), Some(2));
-        assert_eq!(local.get(NodeId::new(3)), None);
-        assert_eq!(local.index(NodeId::new(3)), 5);
-        assert_eq!(local.index(NodeId::new(30)), 6);
-        assert_eq!(local.get(NodeId::new(3)), Some(5));
+        assert_eq!(local.get(NodeIndex::new(12)), Some(2));
+        assert_eq!(local.get(NodeIndex::new(3)), None);
+        assert_eq!(local.index(NodeIndex::new(3)), 5);
+        assert_eq!(local.index(NodeIndex::new(30)), 6);
+        assert_eq!(local.get(NodeIndex::new(3)), Some(5));
     }
 }

@@ -4,7 +4,7 @@
 //! A table from nodes to dense indices, which a pass keeps by node where the nodes it keeps
 //! something for are far apart in the arena, so that it takes room and time linear in them.
 
-use super::NodeId;
+use super::NodeIndex;
 use alloc::vec::Vec;
 use core::convert::TryFrom;
 
@@ -70,7 +70,7 @@ impl NodeTable {
 
     /// The index of `id`, if it has one.
     #[inline]
-    pub(crate) fn get(&self, id: NodeId) -> Option<usize> {
+    pub(crate) fn get(&self, id: NodeIndex) -> Option<usize> {
         let index = id.index();
         if self.levels == 0 {
             return self.blocks.iter().position(|&at| at as usize == index);
@@ -95,7 +95,7 @@ impl NodeTable {
     }
 
     /// The index of `id`, given the next where it has none.
-    pub(crate) fn insert(&mut self, id: NodeId) -> usize {
+    pub(crate) fn insert(&mut self, id: NodeIndex) -> usize {
         let index = id.index();
         if self.levels == 0 {
             // A list of the first few, in the trie's vector, searched in turn.
@@ -180,7 +180,7 @@ impl NodeTable {
 
 #[cfg(test)]
 mod tests {
-    use super::{NodeId, NodeTable, BITS, FAN, FEW};
+    use super::{NodeIndex, NodeTable, BITS, FAN, FEW};
     use alloc::vec::Vec;
 
     /// The table gives each node it is given the next index, and the same one when it is given
@@ -188,7 +188,8 @@ mod tests {
     #[test]
     fn a_table_numbers_its_nodes_in_order() {
         let mut table = NodeTable::default();
-        let ids: alloc::vec::Vec<NodeId> = (0..1000).map(|at| NodeId::new(at * 4096)).collect();
+        let ids: alloc::vec::Vec<NodeIndex> =
+            (0..1000).map(|at| NodeIndex::new(at * 4096)).collect();
         for (at, &id) in ids.iter().enumerate() {
             assert_eq!(table.get(id), None);
             assert_eq!(table.insert(id), at);
@@ -208,19 +209,19 @@ mod tests {
             let mut table = NodeTable::default();
             let indices: Vec<usize> = (0..FEW).map(|at| 1_000 + 700 * at).collect();
             for (at, &index) in indices.iter().enumerate() {
-                assert_eq!(table.insert(NodeId::new(index)), at);
-                assert_eq!(table.insert(NodeId::new(index)), at);
+                assert_eq!(table.insert(NodeIndex::new(index)), at);
+                assert_eq!(table.insert(NodeIndex::new(index)), at);
             }
             assert_eq!(table.levels, 0);
             assert_eq!(table.blocks.capacity(), FEW);
-            assert_eq!(table.get(NodeId::new(1_001)), None);
-            assert_eq!(table.get(NodeId::new(indices[3])), Some(3));
-            assert_eq!(table.insert(NodeId::new(last)), FEW);
+            assert_eq!(table.get(NodeIndex::new(1_001)), None);
+            assert_eq!(table.get(NodeIndex::new(indices[3])), Some(3));
+            assert_eq!(table.insert(NodeIndex::new(last)), FEW);
             assert_ne!(table.levels, 0);
             for (at, &index) in indices.iter().chain([last].iter()).enumerate() {
-                assert_eq!(table.get(NodeId::new(index)), Some(at));
+                assert_eq!(table.get(NodeIndex::new(index)), Some(at));
             }
-            assert_eq!(table.get(NodeId::new(1_001)), None);
+            assert_eq!(table.get(NodeIndex::new(1_001)), None);
         };
         spill(5);
         spill(usize::MAX - 1);
@@ -229,11 +230,11 @@ mod tests {
         #[cfg(target_pointer_width = "64")]
         {
             let mut table = NodeTable::default();
-            assert_eq!(table.insert(NodeId::new(7)), 0);
-            assert_eq!(table.get(NodeId::new(7 + (1 << 32))), None);
-            assert_eq!(table.insert(NodeId::new(usize::MAX - 1)), 1);
+            assert_eq!(table.insert(NodeIndex::new(7)), 0);
+            assert_eq!(table.get(NodeIndex::new(7 + (1 << 32))), None);
+            assert_eq!(table.insert(NodeIndex::new(usize::MAX - 1)), 1);
             assert_ne!(table.levels, 0);
-            assert_eq!(table.get(NodeId::new(7)), Some(0));
+            assert_eq!(table.get(NodeIndex::new(7)), Some(0));
         }
     }
 
@@ -258,15 +259,15 @@ mod tests {
             300,
         ];
         for (at, &index) in indices.iter().enumerate() {
-            assert_eq!(table.get(NodeId::new(index)), None);
-            assert_eq!(table.insert(NodeId::new(index)), at);
+            assert_eq!(table.get(NodeIndex::new(index)), None);
+            assert_eq!(table.insert(NodeIndex::new(index)), at);
         }
         for (at, &index) in indices.iter().enumerate() {
-            assert_eq!(table.get(NodeId::new(index)), Some(at));
-            assert_eq!(table.insert(NodeId::new(index)), at);
+            assert_eq!(table.get(NodeIndex::new(index)), Some(at));
+            assert_eq!(table.insert(NodeIndex::new(index)), at);
         }
         for index in [1, 257, 65_537, usize::MAX - 2] {
-            assert_eq!(table.get(NodeId::new(index)), None);
+            assert_eq!(table.get(NodeIndex::new(index)), None);
         }
         assert_eq!(table.levels as usize, core::mem::size_of::<usize>());
         assert_within_room(&table, &indices);
@@ -277,7 +278,7 @@ mod tests {
         for indices in [run, spread] {
             let mut table = NodeTable::default();
             for &index in &indices {
-                table.insert(NodeId::new(index));
+                table.insert(NodeIndex::new(index));
             }
             assert_eq!(table.len, indices.len());
             assert_within_room(&table, &indices);

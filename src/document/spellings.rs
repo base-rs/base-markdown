@@ -5,7 +5,7 @@
 
 use alloc::vec::Vec;
 
-use super::{NodeId, Nodes};
+use super::{NodeIndex, Nodes};
 use crate::node_syntax::NodeSyntax;
 use crate::stream::{EventKind, Tag};
 
@@ -54,7 +54,7 @@ pub(crate) struct Spellings {
 impl Spellings {
     /// The index in `entries` of `id`'s entry, if it has one. A slot past the last entry, which
     /// `truncate`'s invariant keeps from happening, reads as no entry rather than panicking.
-    fn entry(&self, id: NodeId) -> Option<usize> {
+    fn entry(&self, id: NodeIndex) -> Option<usize> {
         let slot = self.slots.get(id.index()).copied().unwrap_or(0);
         let entry = (slot as usize).checked_sub(1)?;
         debug_assert!(entry < self.entries.len(), "a slot is past the last entry");
@@ -67,21 +67,21 @@ impl Spellings {
     }
 
     /// How `id` is spelled.
-    pub(crate) fn get(&self, id: NodeId) -> &Spelling {
+    pub(crate) fn get(&self, id: NodeIndex) -> &Spelling {
         self.entry(id)
             .map_or(&Spelling::Source, |entry| &self.entries[entry])
     }
 
     /// Empty the entry of `id`, a node being freed, if it has one, dropping any text it holds: the
     /// entry stays, held by its slot, as the slot does, and spells nothing.
-    pub(crate) fn free(&mut self, id: NodeId) {
+    pub(crate) fn free(&mut self, id: NodeIndex) {
         if let Some(entry) = self.entry(id) {
             self.entries[entry] = Spelling::Nothing;
         }
     }
 
     /// Spell `id` as `spelling`.
-    pub(crate) fn set(&mut self, id: NodeId, spelling: Spelling) {
+    pub(crate) fn set(&mut self, id: NodeIndex, spelling: Spelling) {
         let index = id.index();
         match self.entry(id) {
             Some(entry) => self.entries[entry] = spelling,
@@ -129,7 +129,7 @@ impl Spellings {
         &self,
         nodes: Nodes<'_>,
         source: &str,
-        id: NodeId,
+        id: NodeIndex,
     ) -> Option<(u32, u8)> {
         let start = list_start(nodes, id)?;
         let span = nodes[id.index()].span.clone();
@@ -157,7 +157,7 @@ impl Spellings {
     }
 
     /// Give item `id` the explicit number `number`, without leading zeros.
-    pub(crate) fn set_number(&mut self, id: NodeId, number: u32) {
+    pub(crate) fn set_number(&mut self, id: NodeIndex, number: u32) {
         self.set(
             id,
             Spelling::Explicit(NodeSyntax::Item {
@@ -176,9 +176,9 @@ impl Spellings {
         &mut self,
         nodes: Nodes<'_>,
         source: &str,
-        id: NodeId,
-        previous: Option<NodeId>,
-        next: Option<NodeId>,
+        id: NodeIndex,
+        previous: Option<NodeIndex>,
+        next: Option<NodeIndex>,
     ) {
         let Some(start) = list_start(nodes, id) else {
             return;
@@ -247,7 +247,7 @@ impl Spellings {
                 _ => return Err(StreamError::InvalidRange),
             }
             let entry = &self.entries[slot as usize - 1];
-            match nodes.get(index) {
+            match nodes.get(NodeIndex::new(index)) {
                 Some(node) => Self::validate_entry(entry, node, source)?,
                 // A freed node keeps its entry, emptied (`Spellings::free`).
                 None if !matches!(entry, Spelling::Nothing) => {
@@ -267,7 +267,7 @@ impl Spellings {
     #[cfg(debug_assertions)]
     pub(crate) fn validate_node(
         &self,
-        id: NodeId,
+        id: NodeIndex,
         nodes: &super::Arena,
         source: &str,
     ) -> Result<(), crate::stream::StreamError> {
@@ -296,7 +296,7 @@ impl Spellings {
 }
 
 /// The start of the ordered list of `nodes` that holds `id`, if one does.
-fn list_start(nodes: Nodes<'_>, id: NodeId) -> Option<u32> {
+fn list_start(nodes: Nodes<'_>, id: NodeIndex) -> Option<u32> {
     let parent = nodes[id.index()].parent?;
     match nodes[parent.index()].kind {
         EventKind::Start(Tag::List { start, .. }) => start,
@@ -305,7 +305,7 @@ fn list_start(nodes: Nodes<'_>, id: NodeId) -> Option<u32> {
 }
 
 /// Whether `id` is the first child of its parent in `nodes`.
-fn first_item(nodes: Nodes<'_>, id: NodeId) -> bool {
+fn first_item(nodes: Nodes<'_>, id: NodeIndex) -> bool {
     nodes[id.index()]
         .parent
         .is_some_and(|parent| nodes[parent.index()].first_child == Some(id))
@@ -313,7 +313,7 @@ fn first_item(nodes: Nodes<'_>, id: NodeId) -> bool {
 
 /// Whether item `id` of `nodes` can take an explicit number, one that shows: whether it is an
 /// item of an ordered list after its first, as the first shows its list's start.
-pub(crate) fn takes_number(nodes: Nodes<'_>, id: NodeId) -> bool {
+pub(crate) fn takes_number(nodes: Nodes<'_>, id: NodeIndex) -> bool {
     list_start(nodes, id).is_some() && !first_item(nodes, id)
 }
 
@@ -428,9 +428,9 @@ mod tests {
         }
         editor.set_syntax(link_at, explicit.clone()).unwrap();
         let document = editor.commit();
-        let mut slots = vec![0; code.index() + 1];
-        slots[link_at.index()] = 1;
-        slots[code.index()] = 2;
+        let mut slots = vec![0; code.index().index() + 1];
+        slots[link_at.index().index()] = 1;
+        slots[code.index().index()] = 2;
         assert_eq!(document.syntax.slots, slots);
         assert!(
             matches!(

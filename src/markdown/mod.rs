@@ -14,7 +14,7 @@ pub use self::configure::{IndentOptions, LineWrapping, Options};
 use self::construct_name::ConstructName;
 use self::state::{Info, State};
 use crate::stream::{EventKind, Tag};
-use crate::{message::Message, Document, NodeId, ParseOptions};
+use crate::{message::Message, Document, NodeId, NodeIndex, ParseOptions};
 use alloc::string::String;
 
 extern crate alloc;
@@ -101,7 +101,7 @@ pub fn to_markdown_with_options<S: AsRef<str>>(
     document: &Document<S>,
     options: &Options,
 ) -> Result<String, Message> {
-    write_node(document, document.root(), options, false, None).map(|(output, _)| output)
+    write_node(document, NodeIndex::ROOT, options, false, None).map(|(output, _)| output)
 }
 
 /// Serialize a document subtree with formatting options, its references bound as `resolution`,
@@ -120,8 +120,8 @@ pub fn to_markdown_node<S: AsRef<str>>(
     node: NodeId,
     options: &Options,
 ) -> Result<String, Message> {
-    let document = resolution.document();
-    let lookup = document.node(node).map(|_| resolution.lookup(node));
+    let (document, node) = (resolution.document(), node.index());
+    let lookup = document.nodes().get(node).map(|_| resolution.lookup(node));
     write_node(document, node, options, false, lookup).map(|(output, _)| output)
 }
 
@@ -143,7 +143,7 @@ pub fn runs_as_planned<S: AsRef<str>>(
     node: NodeId,
     options: &Options,
 ) -> Result<bool, Message> {
-    write_node(document, node, options, true, None).map(|(_, planned)| planned)
+    write_node(document, node.index(), options, true, None).map(|(_, planned)| planned)
 }
 
 /// Write `node` of `document`, and whether its runs of attention are the ones their plans chose,
@@ -151,7 +151,7 @@ pub fn runs_as_planned<S: AsRef<str>>(
 /// tree that holds it, or, where none is given, one made on first use.
 pub(crate) fn write_node<'a, S: AsRef<str>>(
     document: &'a Document<S>,
-    node: NodeId,
+    node: NodeIndex,
     options: &'a Options,
     check: bool,
     tree: Option<crate::bindings::Lookup<'a>>,
@@ -166,7 +166,7 @@ pub(crate) fn write_node<'a, S: AsRef<str>>(
 /// just changed, which it puts back if this refuses.
 pub(crate) fn check_in_place<'a, S: AsRef<str>>(
     document: &'a Document<S>,
-    block: NodeId,
+    block: NodeIndex,
     options: &'a Options,
     tree: crate::bindings::Lookup<'a>,
 ) -> Result<(), Message> {
@@ -178,12 +178,12 @@ pub(crate) fn check_in_place<'a, S: AsRef<str>>(
 /// leaves, which the tests read.
 fn write<'a, S: AsRef<str>>(
     document: &'a Document<S>,
-    node: NodeId,
+    node: NodeIndex,
     options: &'a Options,
     (check, place): (bool, bool),
     tree: Option<crate::bindings::Lookup<'a>>,
 ) -> Result<(String, State<'a>), Message> {
-    if document.node(node).is_none() {
+    if document.nodes().get(node).is_none() {
         return Err(state::invalid_node());
     }
     let kind = &document.linked(node).kind;
@@ -201,9 +201,9 @@ fn write<'a, S: AsRef<str>>(
     // than a walk, finds whether any node with a parent may, as none of a parsed one does, and
     // only then the walk over the document decides: what an edit detached, which is left without
     // a parent, leaves the filter off without it.
-    let holds_nothing = |id: NodeId| state::may_write_nothing(document.linked(id));
+    let holds_nothing = |id: NodeIndex| state::may_write_nothing(document.linked(id));
     let arena = document.arena();
-    if node != document.root() || arena.len() > 2 * arena.live_len() {
+    if node != NodeIndex::ROOT || arena.len() > 2 * arena.live_len() {
         let mut nothing = false;
         state.local = local::Local::subtree(document, node, |id| {
             nothing = nothing || holds_nothing(id);
@@ -213,8 +213,8 @@ fn write<'a, S: AsRef<str>>(
         state.may_write_nothing = document
             .arena()
             .live()
-            .any(|(_, node)| state::may_write_nothing(node) && node.parent().is_some())
-            && document.descendants(node).any(holds_nothing);
+            .any(|(_, node)| state::may_write_nothing(node) && node.parent.is_some())
+            && document.nodes().descendants(node).any(holds_nothing);
     }
     state.tree = tree;
     state.runs_planned = check.then_some(true);
