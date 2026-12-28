@@ -112,25 +112,6 @@ fn a_footnote_reference_inside_a_link_is_added_and_renders_as_text() {
     assert_eq!(output, "<p><a href=\"u\"><em>[^N]</em></a></p>");
 }
 
-#[cfg(feature = "serde")]
-#[test]
-fn a_serialized_footnote_reference_in_a_link_is_read_and_refused_when_written() {
-    let document = Document::parse("[*a*](b)".to_owned(), &ParseOptions::default()).unwrap();
-    let mut wire = serde_json::to_value(&document).unwrap();
-    let text = wire["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .position(|node| node["kind"].get("Text").is_some())
-        .unwrap();
-    wire["nodes"][text]["kind"] = serde_json::json!({"FootnoteReference": {"identifier": {"Value": "N"}, "label": {"Value": "n"}}});
-    let document = serde_json::from_value::<Document>(wire).unwrap();
-    assert_eq!(
-        assert_refused_and_rendered(&document),
-        "<p><a href=\"b\"><em>[^n]</em></a></p>"
-    );
-}
-
 #[test]
 fn a_heading_section_is_not_replaced_with_phrasing() {
     let document = Document::parse("# a\n\nb".to_owned(), &ParseOptions::default()).unwrap();
@@ -291,13 +272,6 @@ fn nesting(result: &Result<(), StreamError>) -> bool {
     matches!(result, Err(StreamError::InvalidNesting))
 }
 
-#[cfg(feature = "serde")]
-fn deserialize_fails_nesting(nodes: serde_json::Value) {
-    let wire = serde_json::json!({"source": "", "nodes": nodes, "syntax": {}});
-    let error = serde_json::from_value::<Document>(wire).unwrap_err();
-    assert!(error.to_string().contains("invalid nesting"), "{}", error);
-}
-
 #[test]
 fn a_footnote_reference_is_built_inside_emphasis_in_a_link() {
     let (built, rendered) = build_and_render(&[
@@ -353,16 +327,6 @@ fn an_inline_root_holds_no_block() {
     ));
 }
 
-#[cfg(feature = "serde")]
-#[test]
-fn a_serialized_inline_root_holds_no_block() {
-    deserialize_fails_nesting(serde_json::json!([
-        {"kind": {"Start": {"Document": {"line_ending": null, "frontmatter": null}}}, "span": {"start": 0, "end": 0}, "parent": null, "first_child": 2, "next_sibling": null},
-        {"kind": {"Text": {"Value": "a"}}, "span": {"start": 0, "end": 0}, "parent": 1, "first_child": null, "next_sibling": 3},
-        {"kind": {"Start": {"Paragraph": {"tight": false}}}, "span": {"start": 0, "end": 0}, "parent": 1, "first_child": null, "next_sibling": null},
-    ]));
-}
-
 #[test]
 fn an_inline_root_takes_no_frontmatter() {
     let (built, rendered) = build_and_render(&[
@@ -400,15 +364,6 @@ fn an_inline_root_takes_no_frontmatter() {
         .unwrap();
 }
 
-#[cfg(feature = "serde")]
-#[test]
-fn a_serialized_root_with_frontmatter_holds_no_phrasing() {
-    deserialize_fails_nesting(serde_json::json!([
-        {"kind": {"Start": {"Document": {"line_ending": null, "frontmatter": {"Value": "x\n"}}}}, "span": {"start": 0, "end": 0}, "parent": null, "first_child": 2, "next_sibling": null},
-        {"kind": {"Text": {"Value": "a"}}, "span": {"start": 0, "end": 0}, "parent": 1, "first_child": null, "next_sibling": null},
-    ]));
-}
-
 #[test]
 fn no_document_starts_inside_another() {
     let (built, rendered) = build_and_render(&[
@@ -438,15 +393,6 @@ fn no_document_starts_inside_another() {
         document.append_child(root, document_start(None)),
         Err(StreamError::InvalidNesting)
     ));
-}
-
-#[cfg(feature = "serde")]
-#[test]
-fn a_serialized_document_starts_inside_no_other() {
-    deserialize_fails_nesting(serde_json::json!([
-        {"kind": {"Start": {"Document": {"line_ending": null, "frontmatter": null}}}, "span": {"start": 0, "end": 0}, "parent": null, "first_child": 2, "next_sibling": null},
-        {"kind": {"Start": {"Document": {"line_ending": null, "frontmatter": null}}}, "span": {"start": 0, "end": 0}, "parent": 1, "first_child": null, "next_sibling": null},
-    ]));
 }
 
 #[test]

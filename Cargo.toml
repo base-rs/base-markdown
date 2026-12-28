@@ -5,18 +5,11 @@ path = "benches/bench.rs"
 
 [dependencies]
 memchr = { version = "2.8", default-features = false }
-serde = { features = ["derive"], optional = true, version = "1" }
 
 [dev-dependencies]
 regex = { version = "1" }
 criterion = "0.5"
 pretty_assertions = { workspace = true }
-serde_json = { version = "1" }
-
-[features]
-default = []
-json = ["serde"]
-serde = ["dep:serde"]
 
 [package]
 authors = ["Titus Wormer <tituswormer@gmail.com>"]

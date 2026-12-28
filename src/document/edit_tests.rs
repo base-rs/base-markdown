@@ -647,8 +647,8 @@ fn random_edits(seeds: usize, inside: bool) {
         }
         // Ended without committing, so that what the session left detached stays.
         let document = editor.end();
-        // A document built from the edited one's events, or read back from its JSON, links its nodes
-        // too, as every edited document is one a stream and JSON give (#336).
+        // A document built from the edited one's events links its nodes too, as every edited
+        // document is one a stream gives (#336).
         let mut builder = AstBuilder::with_options(ParseOptions::gfm());
         builder
             .consume(&mut document.events(), usize::MAX)
@@ -660,32 +660,5 @@ fn random_edits(seeds: usize, inside: bool) {
             )
             .unwrap();
         assert_linked(built.document(), &alloc::format!("seed {seed}, built"));
-        #[cfg(feature = "serde")]
-        {
-            // A stored document holds no detached tree, so this one's JSON is refused where it
-            // holds one; with them freed, as a commit frees them, it reads back.
-            let mut document = document;
-            let roots = detached_roots(&document);
-            let json = serde_json::to_string(&document).unwrap();
-            assert_eq!(
-                serde_json::from_str::<Document>(&json)
-                    .err()
-                    .map(|error| alloc::string::ToString::to_string(&error)),
-                (!roots.is_empty()).then(|| String::from(
-                    "a live node that the root does not reach: a stored document holds no detached tree"
-                )),
-                "seed {seed}: a document with detached trees is refused, and one without read"
-            );
-            free_detached_trees(&mut document);
-            let json = serde_json::to_string(&document).unwrap();
-            let read = serde_json::from_str::<Document>(&json)
-                .unwrap_or_else(|error| panic!("seed {}, deserialized: {}", seed, error));
-            assert_linked(&read, &alloc::format!("seed {seed}, deserialized"));
-            // And with the syntax it was written with, item numbers included.
-            for index in 0..document.nodes.len() {
-                let id = NodeId::new(index);
-                assert_eq!(read.syntax(id), document.syntax(id), "seed {seed}: {id:?}");
-            }
-        }
     });
 }

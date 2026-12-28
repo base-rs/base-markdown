@@ -1895,8 +1895,8 @@ fn normalizes_soundly(mut editor: Editor<String>, context: &str) -> Document {
 
 /// Random documents of footnote definitions nested in each other, copies of each other or
 /// not, holding definitions and calls, each normalize soundly, with some of their nodes
-/// detached and some of those attached elsewhere first, and so does each loaded from what it
-/// serializes to, to the same document.
+/// detached and some of those attached elsewhere first, and so does a copy of each, to the same
+/// document.
 #[test]
 fn normalizing_random_nested_copies() {
     fn blocks(next: &mut dyn FnMut(usize) -> usize, depth: usize, out: &mut String) {
@@ -1964,31 +1964,19 @@ fn normalizing_random_nested_copies() {
             let _ = editor.attach(parent, moved, None);
         }
         lookups_match_a_walk(&mut editor, &context);
-        // A session's document is serialized only once committed, which frees what it detached,
-        // so what is loaded is the normalized, committed document.
+        // A copy of the committed document, which freed what the session detached, binds and
+        // normalizes as the document does.
         let document = normalizes_soundly(editor, &context);
-        let loaded = reloaded(&document);
-        assert_eq!(state(&loaded), state(&document), "{}", context);
-        lookups_match_a_walk(&mut edit(loaded.clone()), &context);
-        let loaded = normalizes_soundly(edit(loaded), &context);
-        assert_eq!(state(&loaded), state(&document), "{}", context);
-        let again = reloaded(&document);
+        let copy = document.clone();
+        assert_eq!(state(&copy), state(&document), "{}", context);
+        lookups_match_a_walk(&mut edit(copy.clone()), &context);
+        let copy = normalizes_soundly(edit(copy), &context);
+        assert_eq!(state(&copy), state(&document), "{}", context);
+        let again = document.clone();
         assert!(unchanged_by_normalize(&again), "{}", context);
         let again = normalized(again);
         assert_eq!(state(&again), state(&document), "{}", context);
     }
-}
-
-/// `document` serialized and deserialized, where serde is enabled, and cloned otherwise.
-#[cfg(feature = "serde")]
-fn reloaded(document: &Document) -> Document {
-    serde_json::from_str(&serde_json::to_string(document).unwrap()).unwrap()
-}
-
-/// `document` serialized and deserialized, where serde is enabled, and cloned otherwise.
-#[cfg(not(feature = "serde"))]
-fn reloaded(document: &Document) -> Document {
-    document.clone()
 }
 
 /// Normalizing many copies of one label, and detaching its binding again and again, takes time

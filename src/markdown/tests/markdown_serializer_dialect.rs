@@ -146,11 +146,6 @@ fn a_caret_definition_is_written_only_after_a_definition() {
         )
         .map(unsettled)
         .unwrap();
-    #[cfg(feature = "serde")]
-    {
-        let json = serde_json::to_string(&document).unwrap();
-        let _: Document = serde_json::from_str(&json).unwrap();
-    }
     // First in a container, it is refused.
     let item = Document::parse("- [c]: /v\n".to_owned(), &ParseOptions::default()).unwrap();
     let first = item

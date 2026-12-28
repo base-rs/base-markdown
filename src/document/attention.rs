@@ -469,7 +469,7 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Link each node of the subtree under `root` to the one before it, or a first child to its
-    // parent's last child, as `linked_previous` does for the arena.
+    // parent's last child, as the parent and sibling links make it.
     fn relink_subtree(&mut self, root: NodeId) {
         let mut work = alloc::vec![root];
         while let Some(parent) = work.pop() {

@@ -6,7 +6,7 @@ An orientation to `Document`, its edits and `normalize`: how they work today, wh
 
 A `Document<S>` (`src/document.rs`) owns its source buffer and an arena of nodes addressed by `NodeId`. Each node holds an `EventKind`, the same semantic values that `EventParser` yields (`src/stream.rs`), whose text is a range of the source or an owned value, and links to its parent, first child, next sibling and previous sibling. The formatting that Markdown output needs is `NodeSyntax` (`src/node_syntax.rs`), inferred lazily from the source extent of an unedited node, with explicit spellings in a table beside the arena, which a lookup reads in constant time (`context/document.md`). In an editing session, a detached node stays in the arena with its ID, the root of a tree of its own, until the commit frees it, so a document outside a session is exactly its tree (contract 1.1).
 
-`Document::parse` builds the tree from the parser's events, and `AstBuilder` from any producer's, checking each event against the content model and the forms of values (contract 1.2 and 1.4). `AstBuilder::finish` gives its tree in an editing session, whose view reads it as the events gave it and whose commit normalizes it. Deserialization builds through the same checks.
+`Document::parse` builds the tree from the parser's events, and `AstBuilder` from any producer's, checking each event against the content model and the forms of values (contract 1.2 and 1.4). `AstBuilder::finish` gives its tree in an editing session, whose view reads it as the events gave it and whose commit normalizes it.
 
 Edits, such as `append_child`, `attach`, `detach`, `set_kind`, `set_text`, `insert_from` and `replace_heading_section`, check what is local: a node's place and its own value. Each changes nothing when it fails (contract 6.1 and 6.2), and each takes time in what it touches (`design/linear-time.md`). `context/document.md` describes each edit and its invariants.
 
@@ -26,4 +26,4 @@ References are names: a document stores a reference by its label, and the first 
 - `design/linear-time.md`: the cost of each edit and query.
 - `design/semantic-api.md`: the semantic editing API, its editing session, its coordinates and its first operation.
 - `context/normalize-serialize.md`: the model (1), names and bindings (2), `normalize` (3), the resolution (4), edits (6) and costs (7).
-- `context/document.md`: the editing API, copying between documents and serialization.
+- `context/document.md`: the editing API, copying between documents, and saving and loading.

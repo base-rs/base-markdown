@@ -767,31 +767,6 @@ fn serialization_rejects_invalid_edited_frontmatter_metadata() {
     }
 }
 
-#[cfg(feature = "serde")]
-#[test]
-fn frontmatter_serde_roundtrip_preserves_body_and_fences() {
-    let document = parse_document("--- custom title=x\nraw\n---", &parse_options());
-    let json = serde_json::to_string(&document).unwrap();
-    let restored: Document = serde_json::from_str(&json).unwrap();
-    let id = restored.root();
-    assert_eq!(restored.frontmatter(), Some("raw\n"));
-    let NodeSyntax::Frontmatter {
-        info,
-        fence,
-        closing_fence_length,
-    } = restored.syntax(id).unwrap()
-    else {
-        panic!("frontmatter syntax");
-    };
-    assert_eq!(info.resolve(restored.source()).unwrap(), "custom title=x");
-    assert_eq!((fence.character, fence.length), ('-', 3));
-    assert_eq!(closing_fence_length, 3);
-    assert_eq!(
-        support::fixture::to_markdown(&document).unwrap(),
-        support::fixture::to_markdown(&restored).unwrap()
-    );
-}
-
 #[test]
 fn rejected_multiline_frontmatter_restores_line_positions() {
     let mut options = Options::gfm();

@@ -222,8 +222,6 @@ dependencies = [
  "memchr",
  "pretty_assertions",
  "regex",
- "serde",
- "serde_json",
 ]
 
 [[package]]

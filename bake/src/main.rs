@@ -12,8 +12,7 @@ mod writer_gate;
 
 /// Run the timing tests, which assert how time grows with input (`design/linear-time.md`): the
 /// tests whose names hold `linear`, under `--cfg linear_time`, which `cargo test` otherwise
-/// ignores, one at a time, so that no test running beside one loads the machine it times, and
-/// with every feature, so that those of deserialization run too.
+/// ignores, one at a time, so that no test running beside one loads the machine it times.
 #[bake::task(name = "test:linear-time")]
 fn linear_time(context: &mut bake::Context) -> bake::Result<String> {
     // Flags already given, such as `-D warnings` in CI, still apply.

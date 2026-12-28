@@ -11,7 +11,6 @@ use crate::stream::{EventKind, Tag};
 
 /// How a node is spelled.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub(crate) enum Spelling {
     /// By its source: its syntax is inferred from its span.
     Source,
@@ -47,11 +46,6 @@ impl Spelling {
 /// takes time linear in the nodes ever made, which `design/linear-time.md` allows as growth
 /// amortized over node allocation.
 #[derive(Clone, Debug, Default)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(default, deny_unknown_fields)
-)]
 pub(crate) struct Spellings {
     slots: Vec<u32>,
     entries: Vec<Spelling>,
@@ -205,8 +199,7 @@ impl Spellings {
     /// Number each later item of each ordered list of `nodes` that its source does not number
     /// and no edit has, one more than the item before it, as an edit would have, in time linear
     /// in the arena, for `AstBuilder::finish`, as events carry no syntax. A parsed document has
-    /// none (`Document::parse`), and deserialization numbers none, so that a document loads with
-    /// the numbers it was written with.
+    /// none (`Document::parse`).
     pub(crate) fn number_items(&mut self, nodes: Nodes<'_>, source: &str) {
         for (_, node) in nodes.live() {
             if !matches!(
@@ -234,7 +227,7 @@ impl Spellings {
     /// holds, that each entry is held, that each spelling can belong to its node, and that an
     /// item's is a number, as an item is spelled explicitly by nothing else, in time linear in
     /// the slots and entries.
-    #[cfg(any(test, feature = "serde"))]
+    #[cfg(test)]
     pub(crate) fn validate(
         &self,
         nodes: &super::Arena,
@@ -286,7 +279,7 @@ impl Spellings {
 
     /// Whether `spelling` can belong to `node`: an explicit one fits its kind, and an item is
     /// spelled explicitly only by a number.
-    #[cfg(any(debug_assertions, test, feature = "serde"))]
+    #[cfg(any(debug_assertions, test))]
     fn validate_entry(
         spelling: &Spelling,
         node: &super::Node,
@@ -322,4 +315,169 @@ fn first_item(nodes: Nodes<'_>, id: NodeId) -> bool {
 /// item of an ordered list after its first, as the first shows its list's start.
 pub(crate) fn takes_number(nodes: Nodes<'_>, id: NodeId) -> bool {
     list_start(nodes, id).is_some() && !first_item(nodes, id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Spelling, Spellings};
+    use crate::stream::{EventKind, StreamError, Tag};
+    use alloc::{vec, vec::Vec};
+
+    // The check of a document's table of spellings, which the random edit sweeps run after each
+    // commit (`Spellings::validate`), refuses each way of breaking it.
+    #[test]
+    fn a_broken_table_of_spellings_is_refused() {
+        // A list's item, and the text of the paragraph after it, freed.
+        let mut document =
+            crate::Document::parse("1. a\n\nb\n", &crate::ParseOptions::default()).unwrap();
+        let at = |document: &crate::Document<&str>, wanted: fn(&EventKind<'_>) -> bool| {
+            document
+                .nodes
+                .live()
+                .filter(|(_, node)| wanted(&node.kind))
+                .map(|(index, _)| index)
+                .last()
+                .unwrap()
+        };
+        let item = at(&document, |kind| {
+            matches!(kind, EventKind::Start(Tag::Item { .. }))
+        });
+        let freed = at(&document, |kind| matches!(kind, EventKind::Text(_)));
+        document.nodes[freed].parent = None;
+        document.nodes.free(freed);
+        let len = document.nodes.len();
+        let check = |at: usize, entries: Vec<Spelling>| {
+            let mut slots = vec![0; len];
+            slots[at] = 1;
+            Spellings { slots, entries }.validate(&document.nodes, document.source())
+        };
+        // A freed node keeps its entry, emptied.
+        assert!(check(freed, vec![Spelling::Nothing]).is_ok());
+        let shared = Spellings {
+            slots: vec![1; 2],
+            entries: vec![Spelling::Nothing],
+        };
+        let refused = [
+            (
+                "slots past the arena",
+                Spellings {
+                    slots: vec![0; len + 1],
+                    entries: vec![],
+                }
+                .validate(&document.nodes, document.source()),
+            ),
+            (
+                "an entry that two slots hold",
+                shared.validate(&document.nodes, document.source()),
+            ),
+            (
+                "an item spelled but by a number",
+                check(item, vec![Spelling::Nothing]),
+            ),
+            (
+                "a freed node's entry that is not emptied",
+                check(freed, vec![Spelling::Source]),
+            ),
+            (
+                "an entry that no slot holds",
+                check(freed, vec![Spelling::Nothing, Spelling::Nothing]),
+            ),
+        ];
+        for (case, result) in refused {
+            assert!(
+                matches!(result, Err(StreamError::InvalidRange)),
+                "{}: {:?}",
+                case,
+                result
+            );
+        }
+    }
+
+    // The table holds one entry for each node ever spelled explicitly: spelled again, a node's
+    // entry is written in place; freed, it is emptied, and its slot still holds it; and a refused
+    // edit takes back the entries of the copy it planned on (`tests/editor_attention.rs`).
+    #[test]
+    fn a_table_of_spellings_holds_one_entry_for_each_node_spelled() {
+        use crate::{Document, LinkForm, MarkdownOptions, NodeId, NodeSyntax, ParseOptions};
+        let find = |document: &Document<&str>, wanted: fn(&EventKind<'_>) -> bool| {
+            document
+                .descendants(document.root())
+                .filter(|&id| wanted(&document.node(id).unwrap().kind))
+                .collect::<Vec<NodeId>>()
+        };
+        let link = |kind: &EventKind<'_>| matches!(kind, EventKind::Start(Tag::Link(_)));
+        let explicit = Some(NodeSyntax::Link {
+            form: LinkForm::Explicit,
+        });
+        let document =
+            Document::parse("<https://a>\n\n```\nx\n```\n", &ParseOptions::gfm()).unwrap();
+        let [link_at] = find(&document, link)[..] else {
+            unreachable!()
+        };
+        let [code] = find(&document, |kind| {
+            matches!(kind, EventKind::CodeBlock { .. })
+        })[..] else {
+            unreachable!()
+        };
+        let mut editor = document.edit(MarkdownOptions::default());
+        for _ in 0..3 {
+            editor.set_syntax(link_at, explicit.clone()).unwrap();
+            editor.set_syntax(code, None).unwrap();
+            editor.set_syntax(code, explicit.clone()).unwrap_err();
+            editor.set_syntax(link_at, None).unwrap();
+        }
+        editor.set_syntax(link_at, explicit.clone()).unwrap();
+        let document = editor.commit();
+        let mut slots = vec![0; code.index() + 1];
+        slots[link_at.index()] = 1;
+        slots[code.index()] = 2;
+        assert_eq!(document.syntax.slots, slots);
+        assert!(
+            matches!(
+                document.syntax.entries[..],
+                [
+                    Spelling::Explicit(NodeSyntax::Link {
+                        form: LinkForm::Explicit
+                    }),
+                    Spelling::Nothing
+                ]
+            ),
+            "{:?}",
+            document.syntax
+        );
+        let paragraph = document.node(link_at).unwrap().parent().unwrap();
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.detach(paragraph).unwrap();
+        let document = editor.commit();
+        assert!(document.node(link_at).is_none());
+        assert_eq!(document.syntax.slots, slots);
+        assert!(
+            matches!(
+                document.syntax.entries[..],
+                [Spelling::Nothing, Spelling::Nothing]
+            ),
+            "{:?}",
+            document.syntax
+        );
+        // The block detached, spelled, refused an edit after it planned on a copy, and attached
+        // again, so that the commit keeps it and its two entries.
+        let source = "[d]: /u\n*<div>* <https://e> <https://f>\n";
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
+        let root = document.root();
+        let [block] = find(&document, |kind| {
+            matches!(kind, EventKind::Start(Tag::Paragraph))
+        })[..] else {
+            unreachable!()
+        };
+        let links = find(&document, link);
+        let mut editor = document.edit(MarkdownOptions::default());
+        editor.detach(block).unwrap();
+        editor.set_syntax(links[0], explicit.clone()).unwrap();
+        editor.set_syntax(links[1], None).unwrap();
+        assert!(editor.unemphasize(block, 0..1).is_err());
+        editor.attach(root, block, None).unwrap();
+        let document = editor.commit();
+        assert_eq!(document.syntax.entries.len(), 2, "{:?}", document.syntax);
+        assert!(document.syntax.slots.len() <= document.nodes.len());
+    }
 }

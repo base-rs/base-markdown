@@ -11,7 +11,6 @@ use crate::{
 ///
 /// Parsed documents derive this lazily from node provenance. Explicit overrides allocate only when a caller edits this metadata. Semantic values remain in the node's event kind.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum NodeSyntax<'a> {
     /// The raw info and original opening and closing fences of the frontmatter of the document
     /// root that it belongs to.
@@ -38,11 +37,6 @@ pub enum NodeSyntax<'a> {
 ///
 /// The serializer writes the stored form as it is, and a link without one explicitly.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "lowercase")
-)]
 pub enum LinkForm {
     /// A GFM literal autolink, such as `www.example.com`, `https://example.com` or
     /// `user@example.com`, written as the link's text.

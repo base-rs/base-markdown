@@ -1090,17 +1090,6 @@ fn a_refused_edit_takes_back_the_spellings_of_its_copy() {
     let document = editor.commit();
     assert_eq!(document.syntax(links[0]), explicit);
     assert_eq!(document.syntax(links[1]), None);
-    // The table holds the block's spellings and no copy's.
-    #[cfg(feature = "serde")]
-    {
-        let wire = serde_json::to_value(&document).unwrap();
-        assert_eq!(wire["syntax"]["entries"].as_array().unwrap().len(), 2);
-        assert!(
-            wire["syntax"]["slots"].as_array().unwrap().len() <= document.slots().len(),
-            "{}",
-            wire["syntax"]
-        );
-    }
 }
 
 // Put `count` separators in `parent` before its child `before`, as a built or edited tree can

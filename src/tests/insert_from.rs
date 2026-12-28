@@ -86,8 +86,8 @@ fn an_unbound_reference_is_copied_whole() {
 }
 
 /// Phrasing copied into an inline document, whose root holds phrasing, gets no separator, which
-/// only goes between blocks, so the document stays one that its own events and its JSON rebuild,
-/// before and after normalizing (#336).
+/// only goes between blocks, so the document stays one that its own events rebuild, before and
+/// after normalizing (#336).
 #[test]
 fn phrasing_copied_into_an_inline_document_gets_no_separator() {
     let source = parse("b *c*\n");
@@ -120,7 +120,7 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
             "b <em>c</em>a"
         };
         assert_eq!(html(&view), expected);
-        // Before normalizing: the session's events, and the JSON of its tree as it is.
+        // Before normalizing: the events of the session's tree as it is.
         let events: Vec<Event<'_>> = view.events().map(Result::unwrap).collect();
         rebuilds(&as_built(view), events, expected);
         // After.
@@ -235,8 +235,7 @@ fn unbound(source: &str) -> Document<String> {
     })
 }
 
-// Whether `document`, whose HTML is `expected`, is rebuilt by its own events, and, with serde,
-// read back from its JSON, rendering the same.
+// Whether `document`, whose HTML is `expected`, is rebuilt by its own events, rendering the same.
 fn rebuilds(document: &Document, events: Vec<Event<'_>>, expected: &str) {
     let mut builder = AstBuilder::new();
     builder
@@ -248,12 +247,6 @@ fn rebuilds(document: &Document, events: Vec<Event<'_>>, expected: &str) {
             .unwrap(),
     );
     assert_eq!(html(&rebuilt), expected);
-    #[cfg(feature = "serde")]
-    {
-        let json = serde_json::to_string(document).unwrap();
-        let read: Document = serde_json::from_str(&json).unwrap();
-        assert_eq!(html(&read), expected);
-    }
 }
 
 // `source` parsed, each node of its attached tree that is a definition or footnote definition

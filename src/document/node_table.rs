@@ -149,9 +149,9 @@ impl NodeTable {
             root[0] = below;
             self.levels += 1;
         }
-        // SECURITY: A stored document or a session's edits choose the arena indices of the nodes
-        // a write numbers, so nothing but an index's bytes decides where it goes: each takes one
-        // step a level, whatever the indices are.
+        // SECURITY: The input and a session's edits choose the arena indices of the nodes a write
+        // numbers, so nothing but an index's bytes decides where it goes: each takes one step a
+        // level, whatever the indices are.
         let mut block = 0;
         for level in (1..self.levels).rev() {
             let at = Self::entry(block, index, level);

@@ -236,8 +236,8 @@ fn every_container_that_holds_phrasing_reads_a_paragraphs_content() {
 }
 
 /// A fragment is exactly its tree, as every document outside a session is (contract 1.1): what
-/// held a phrasing fragment's content while it was read is freed, so the fragment's JSON reads
-/// back.
+/// held a phrasing fragment's content while it was read is freed, so its arena holds no detached
+/// tree.
 #[test]
 fn a_fragment_is_exactly_its_tree() {
     let source = "# Heading\n\n*a* [d](/d)\n\n> q\n\n| f |\n| - |\n| g |\n";
@@ -259,12 +259,6 @@ fn a_fragment_is_exactly_its_tree() {
             .map(|(index, _)| index)
             .collect();
         assert_eq!(detached, Vec::<usize>::new(), "{:?}", document.node(parent));
-        #[cfg(feature = "serde")]
-        {
-            let json = serde_json::to_string(&fragment).unwrap();
-            let read: Document = serde_json::from_str(&json).unwrap();
-            assert_eq!(serde_json::to_string(&read).unwrap(), json);
-        }
     }
 }
 

@@ -16,7 +16,6 @@
 /// assert_eq!((fence.character, fence.length, fence.indent), ('~', 4, 2));
 /// ```
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct CodeFence {
     /// Fence marker: a backtick or tilde for code, or a dash or plus for frontmatter.
     pub character: char,

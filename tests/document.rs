@@ -1186,18 +1186,12 @@ fn section_removal_splices_item_children_and_retains_detached_subtrees() {
         assert_eq!(rendered, "prefix");
         editor.attach(item, quote, suffix).unwrap();
         assert_eq!(editor.view().resolve().text_content(item), "prefixdetached");
-        // A session's document is not serialized, so the committed one is, which no longer holds
-        // the detached heading.
+        // The committed document no longer holds the detached heading, and renders as the
+        // session did.
         let edited = editor.view().html();
         let document = editor.commit();
         assert!(document.node(heading).is_none());
         assert_eq!(document.html(), edited);
-        #[cfg(feature = "serde")]
-        {
-            let restored: Document =
-                serde_json::from_value(serde_json::to_value(&document).unwrap()).unwrap();
-            assert_eq!(restored.html(), document.html());
-        }
     }
 }
 

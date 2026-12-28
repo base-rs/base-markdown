@@ -6,7 +6,7 @@ Rendering any tree as HTML, normalized or not, parsed, edited or built, renders 
 
 ## Rationale
 
-HTML has no round trip to keep, so it can promise every tree: a caller that renders an editing session's tree through the session's read view, before the commit, which need not be normalized, as the session `AstBuilder::finish` gives holds what its producer gave, or a parsed or deserialized document, gets what the tree holds, never a panic or unsafe output.
+HTML has no round trip to keep, so it can promise every tree: a caller that renders an editing session's tree through the session's read view, before the commit, which need not be normalized, as the session `AstBuilder::finish` gives holds what its producer gave, or a parsed document, gets what the tree holds, never a panic or unsafe output.
 
 ## Scope
 

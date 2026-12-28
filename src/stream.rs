@@ -17,32 +17,6 @@ pub enum Text<'a> {
     Value(Cow<'a, str>),
 }
 
-#[cfg(feature = "serde")]
-impl serde::Serialize for Text<'_> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Source(range) => serializer.serialize_newtype_variant("Text", 0, "Source", range),
-            Self::Literal(value) => serializer.serialize_newtype_variant("Text", 1, "Value", value),
-            Self::Value(value) => serializer.serialize_newtype_variant("Text", 1, "Value", value),
-        }
-    }
-}
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for Text<'_> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(serde::Deserialize)]
-        enum Stored {
-            Source(Range<usize>),
-            Value(String),
-            Literal(String),
-        }
-        Ok(match Stored::deserialize(deserializer)? {
-            Stored::Source(range) => Self::Source(range),
-            Stored::Value(value) | Stored::Literal(value) => Self::Value(Cow::Owned(value)),
-        })
-    }
-}
-
 impl Text<'_> {
     /// Resolve this value against its source document.
     ///
@@ -123,7 +97,6 @@ impl From<String> for Text<'static> {
 
 /// The identity of a semantic container, used to balance start/end events.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum TagKind {
     /// The document root.
     Document,
@@ -300,27 +273,8 @@ pub(crate) enum Content {
     Cells,
 }
 
-// The fields of [`Tag::Paragraph`] as serialized: none, as an empty map, which reads the
-// `tight` field that earlier versions wrote, ignoring it.
-#[cfg(feature = "serde")]
-mod paragraph_fields {
-    #[derive(serde::Serialize, serde::Deserialize)]
-    struct Paragraph {}
-
-    pub(super) fn serialize<S: serde::Serializer>(serializer: S) -> Result<S::Ok, S::Error> {
-        serde::Serialize::serialize(&Paragraph {}, serializer)
-    }
-
-    pub(super) fn deserialize<'de, D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<(), D::Error> {
-        <Paragraph as serde::Deserialize>::deserialize(deserializer).map(|Paragraph {}| ())
-    }
-}
-
 /// A container whose metadata is resolved before its start is yielded.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Tag<'a> {
     /// The document root.
     Document {
@@ -338,9 +292,6 @@ pub enum Tag<'a> {
     /// applies that rule, writing such a paragraph without `<p>`, whatever produced the events,
     /// and on a line of its own after a block of its item other than a tight paragraph, as
     /// cmark-gfm does, whether a separator comes between them or not.
-    /// Serialized, it is `{"Paragraph":{}}`, and the older form with a `tight` field reads as
-    /// it, the field ignored.
-    #[cfg_attr(feature = "serde", serde(with = "paragraph_fields"))]
     Paragraph,
     /// A heading level from one through six. Any other level is rejected with
     /// [`StreamError::InvalidValue`] wherever an event enters a document or renderer. Only a
@@ -377,9 +328,7 @@ pub enum Tag<'a> {
         /// list. It changes no HTML itself, but a loose list of one item reads back loose only
         /// where that blank line shows it, so [`Editor::normalize`][crate::Editor::normalize]
         /// makes one whose item is not spread tight, unless two of its blocks need a blank line,
-        /// and its paragraphs then render without `<p>`. An item of a document serialized before
-        /// version 0.7.0, which did not record it, reads as not spread.
-        #[cfg_attr(feature = "serde", serde(default))]
+        /// and its paragraphs then render without `<p>`.
         spread: bool,
     },
     /// Emphasized inline content.
@@ -404,9 +353,9 @@ pub enum Tag<'a> {
     /// with everything in it, as GFM requires of HTML. The parser ends a table once its rows lack
     /// more than 16,384 cells of its columns in all
     /// ([`ParseOptions::table`][crate::ParseOptions::table]), counting a row of no cells as one, as
-    /// it is written, and the renderer applies the same bound to a table that was built or
-    /// deserialized: once the rows before a row lack more than that, it gives the row only the one
-    /// cell that a row of none is written with, so the HTML stays linear in the table.
+    /// it is written, and the renderer applies the same bound to a table that was built: once the
+    /// rows before a row lack more than that, it gives the row only the one cell that a row of
+    /// none is written with, so the HTML stays linear in the table.
     ///
     /// A parsed table has as many alignments as columns, a head of one row, rows of a cell or more,
     /// and the parser's separators. Any other shape is valid while a tree is built, and renders by
@@ -446,7 +395,6 @@ pub enum Tag<'a> {
 /// events, give a bound reference as [`Target::Resolved`], the name with the destination and
 /// title it is bound to, and an unbound one as the text it reads back as.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum Target<'a> {
     /// A destination and optional title of its own, written as an inline resource, such as
     /// `[a](/u "t")`, or an autolink.
@@ -474,7 +422,6 @@ pub enum Target<'a> {
 
 /// A reference and the destination and title of the definition it is bound to.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Resolved<'a> {
     /// The reference as written.
     pub reference: Reference<'a>,
@@ -580,7 +527,6 @@ impl<'s> Target<'s> {
 /// is its label, as `[b]` for the label `a`, or `[]`, which is no link, is refused with
 /// `unwritable-node`, rather than written full, which would read back as another kind of reference.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Reference<'a> {
     /// Whether the reference was full, collapsed or a shortcut.
     pub kind: crate::ReferenceKind,
@@ -682,7 +628,6 @@ impl<'s> Tag<'s> {
 /// parser stores as LF. A value that breaks a rule is rejected with
 /// [`StreamError::InvalidValue`] wherever an event enters a document or renderer.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum EventKind<'a> {
     /// Open a container.
     Start(Tag<'a>),
@@ -1100,7 +1045,6 @@ pub fn code_language(info: &str) -> Option<&str> {
 
 /// A semantic event and its original source extent.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Event<'a> {
     /// Resolved semantic meaning.
     pub kind: EventKind<'a>,
