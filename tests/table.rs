@@ -24,7 +24,7 @@ fn build(
     source: &str,
     events: Vec<base_markdown::stream::Event<'static>>,
 ) -> base_markdown::Editor {
-    let mut builder = base_markdown::AstBuilder::with_options(options);
+    let mut builder = base_markdown::DocumentBuilder::with_options(options);
     builder
         .consume(&mut events.into_iter().map(Ok), usize::MAX)
         .unwrap();

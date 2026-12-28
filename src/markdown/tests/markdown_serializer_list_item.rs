@@ -348,7 +348,7 @@ fn task_item_after_definitions(size: usize) -> Document<String> {
     for tag in [TagKind::Item, TagKind::List, TagKind::Document] {
         events.push(EventKind::End(tag));
     }
-    let mut builder = base_markdown::AstBuilder::with_options(options);
+    let mut builder = base_markdown::DocumentBuilder::with_options(options);
     builder
         .consume(
             &mut events

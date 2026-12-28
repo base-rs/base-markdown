@@ -4,7 +4,7 @@ The parser and document traversal produce the same pull-based semantic event str
 
 ```text
 source + parser workspace → semantic events → HTML writer → output
-                                           → AST builder → document
+                                           → document builder → document
 document traversal        → semantic events → the same HTML writer
 ```
 
@@ -18,7 +18,7 @@ HTML rendering must satisfy this invariant with identical source and rendering o
 render(parser.events()) == render(build_ast(parser.events()).events())
 ```
 
-No component between producer and consumer collects the complete semantic stream. The AST builder accepts a mutable iterator and an event budget, preserving its open-node stack between calls. Exhausting a budget is different from reaching the end of the document. The HTML writer writes directly to caller-owned output storage. Stopping consumption is supported; producer preparation and already-completed work are not undone.
+No component between producer and consumer collects the complete semantic stream. The document builder accepts a mutable iterator and an event budget, preserving its open-node stack between calls. Exhausting a budget is different from reaching the end of the document. The HTML writer writes directly to caller-owned output storage. Stopping consumption is supported; producer preparation and already-completed work are not undone.
 
 ## Source storage and editing
 
@@ -108,7 +108,7 @@ let parser = EventParser::new("# Heading", &options.parse);
 
 The event iterator still yields `Result<Event, StreamError>` for the shared consumer contract. `render_events`, incremental AST construction, document parsing/editing and Markdown serialization retain errors for custom producers, invalid streams or source ranges, output failures and invalid serialization options. These calls still use normal error handling.
 
-For bounded construction, retain an `AstBuilder` and call `consume(&mut events, event_budget)` until it returns `BuildProgress::Complete`. `Pending` means the budget was exhausted without probing for another event. Drop the parser before calling `finish(source_buffer, options)` to move the original buffer into the tree, which it gives in an editing session, an `Editor` whose edits are for the `MarkdownOptions` given, as `Document::edit` opens one, and whose `commit` normalizes it into a `Document`: over `EventParser` or `IncrementalParser`, that keeps the stream's meaning but may write it otherwise than its source, which `Document::parse` keeps (`design/spelling.md`). `set_text(node_id, value)` replaces only that value, once it is checked; node metadata can also be assigned through checked `set_kind`. Publicly supplied event streams and source ranges are checked. Direct Markdown-to-HTML rendering creates its parser from the renderer’s own source and uses that producer’s range and tag invariants instead of repeating range validation for every event; it retains the same renderer, balance checks, and safe string resolution. The checked parser → events → HTML and arena paths are compared with this internal path in regression testing. Fixed HTML tags and adjacent attribute delimiters are emitted together from static strings; dynamic values retain the same escaping and URI sanitization. This reduces logical `fmt::Write` calls without constructing temporary strings. Write-call boundaries are an implementation detail; writer errors still propagate.
+For bounded construction, retain a `DocumentBuilder` and call `consume(&mut events, event_budget)` until it returns `BuildProgress::Complete`. `Pending` means the budget was exhausted without probing for another event. Drop the parser before calling `finish(source_buffer, options)` to move the original buffer into the tree, which it gives in an editing session, an `Editor` whose edits are for the `MarkdownOptions` given, as `Document::edit` opens one, and whose `commit` normalizes it into a `Document`: over `EventParser` or `IncrementalParser`, that keeps the stream's meaning but may write it otherwise than its source, which `Document::parse` keeps (`design/spelling.md`). `set_text(node_id, value)` replaces only that value, once it is checked; node metadata can also be assigned through checked `set_kind`. Publicly supplied event streams and source ranges are checked. Direct Markdown-to-HTML rendering creates its parser from the renderer’s own source and uses that producer’s range and tag invariants instead of repeating range validation for every event; it retains the same renderer, balance checks, and safe string resolution. The checked parser → events → HTML and arena paths are compared with this internal path in regression testing. Fixed HTML tags and adjacent attribute delimiters are emitted together from static strings; dynamic values retain the same escaping and URI sanitization. This reduces logical `fmt::Write` calls without constructing temporary strings. Write-call boundaries are an implementation detail; writer errors still propagate.
 
 ## Borrowed implementation techniques
 

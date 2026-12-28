@@ -9,7 +9,7 @@ use crate::support;
 use crate::tests::helpers::markdown_document::empty;
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, Text},
-    AstBuilder, Document, ParseOptions,
+    Document, DocumentBuilder, ParseOptions,
 };
 use support::fixture::{to_markdown, to_markdown_node};
 use support::session::edit;
@@ -164,7 +164,7 @@ fn empty_item_paragraphs_and_code_without_info_serialize() {
 
 // A document of the events `kinds`, each with an empty span, built without normalizing them.
 fn build(kinds: Vec<EventKind<'static>>) -> Document {
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     builder
         .consume(
             &mut kinds.into_iter().map(|kind| Ok(Event { kind, span: 0..0 })),

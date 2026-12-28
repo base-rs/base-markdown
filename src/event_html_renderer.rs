@@ -305,7 +305,7 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
     fn start(&mut self, tag: &Tag<'_>, end: usize) -> Result<(), StreamError> {
         let kind = tag.kind();
         if kind == TagKind::Document {
-            // A document inside another is a node that nothing holds, as `AstBuilder` and
+            // A document inside another is a node that nothing holds, as `DocumentBuilder` and
             // `Document::append_child` reject it. One after the first ends is an event after the
             // end, which `render` rejects as unbalanced.
             if !self.stack.is_empty() {
@@ -1374,11 +1374,11 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
 ///
 /// A stream carries resolved targets only, as a parser's and a document's events do: a link or
 /// image whose target is a [`Target::Reference`][crate::stream::Target::Reference] by name is
-/// rejected. A footnote call is rendered from the stream alone, so one that no footnote
-/// definition in the stream calls fails the render with [`StreamError::Unbalanced`], while a
-/// tree built from such a stream, with [`AstBuilder`][crate::AstBuilder], keeps the call and
-/// renders it as the text it reads back as, as it does any unbound call, which its commit makes it
-/// (contract 2.5).
+/// rejected. A footnote call is rendered from the stream alone, so one that no footnote definition
+/// in the stream calls fails the render with [`StreamError::Unbalanced`], while a tree built from
+/// such a stream, with [`DocumentBuilder`][crate::DocumentBuilder], keeps the call and renders it
+/// as the text it reads back as, as it does any unbound call, which its commit makes it (contract
+/// 2.5).
 ///
 /// # Errors
 /// Returns parser, malformed-stream, invalid-range, or output errors, and

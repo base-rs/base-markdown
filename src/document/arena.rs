@@ -117,7 +117,7 @@ impl Arena {
         }
     }
 
-    /// Whether there are no slots, as in an `AstBuilder` before its first event.
+    /// Whether there are no slots, as in a `DocumentBuilder` before its first event.
     #[inline]
     pub(crate) fn is_empty(&self) -> bool {
         self.slots.is_empty()

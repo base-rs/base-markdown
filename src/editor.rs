@@ -195,12 +195,12 @@ impl<S: AsRef<str>> Document<S> {
 /// spellings and source, its events and HTML. It gives no [`Document`], so the session's tree,
 /// which only its commit settles, is neither cloned out of the session nor written as Markdown,
 /// which only a settled document is (`design/spelling.md`, *Reading during a session*). Each read
-/// is the document's of the same name. Its events are the tree's, which an [`AstBuilder`] can
-/// build into a session of their own, as it builds any stream's ([`AstBuilder::finish`]), whose
-/// commit normalizes them.
+/// is the document's of the same name. Its events are the tree's, which a [`DocumentBuilder`] can
+/// build into a session of their own, as it builds any stream's ([`DocumentBuilder::finish`]),
+/// whose commit normalizes them.
 ///
-/// [`AstBuilder`]: crate::AstBuilder
-/// [`AstBuilder::finish`]: crate::AstBuilder::finish
+/// [`DocumentBuilder`]: crate::DocumentBuilder
+/// [`DocumentBuilder::finish`]: crate::DocumentBuilder::finish
 pub struct View<'a, S = String> {
     document: &'a Document<S>,
 }
@@ -394,9 +394,9 @@ fn defines(kind: &EventKind<'_>) -> bool {
 }
 
 impl<S: AsRef<str>> Editor<S> {
-    // A session over a document that `AstBuilder::finish` built, every node of which the builder
-    // made, so it counts as changed, and its commit settles the whole tree, as it would one whose
-    // every node an edit made.
+    // A session over a document that `DocumentBuilder::finish` built, every node of which the
+    // builder made, so it counts as changed, and its commit settles the whole tree, as it would one
+    // whose every node an edit made.
     pub(crate) fn built(document: Document<S>, options: MarkdownOptions) -> Self {
         let mut editor = document.edit(options);
         editor.changed = true;
@@ -431,16 +431,15 @@ impl<S: AsRef<str>> Editor<S> {
     /// document's tree is normalized ([`Editor::normalize`]), so that it renders as its Markdown
     /// reads back, unless no edit succeeded since the session last normalized it, as normalizing a
     /// normalized tree changes nothing (contract 3.2). A session in which nothing succeeded, no
-    /// edit and no `normalize`,
-    /// each edit refused or, as `replace_heading_section` giving `false`, reporting that it changed
-    /// nothing, gives the document back as it was; one in which an edit succeeded counts as a
-    /// change, though it may leave the tree as it was, and so does the session that
-    /// [`AstBuilder::finish`](crate::AstBuilder::finish) gives, as though an edit had succeeded as it opened, as the builder
-    /// made every node. So the document given back is exactly its
-    /// tree: the root reaches every node in it. It takes time linear in the document's tree and the
-    /// session's own edits, never in the arena: a freed node keeps its slot, so the arena still
-    /// grows by each session's garbage, which a long-lived editor gets back by writing the document
-    /// and parsing it again, with new IDs.
+    /// edit and no `normalize`, each edit refused or, as `replace_heading_section` giving `false`,
+    /// reporting that it changed nothing, gives the document back as it was; one in which an edit
+    /// succeeded counts as a change, though it may leave the tree as it was, and so does the
+    /// session that [`DocumentBuilder::finish`](crate::DocumentBuilder::finish) gives, as though an
+    /// edit had succeeded as it opened, as the builder made every node. So the document given back
+    /// is exactly its tree: the root reaches every node in it. It takes time linear in the
+    /// document's tree and the session's own edits, never in the arena: a freed node keeps its
+    /// slot, so the arena still grows by each session's garbage, which a long-lived editor gets
+    /// back by writing the document and parsing it again, with new IDs.
     ///
     /// ```
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};

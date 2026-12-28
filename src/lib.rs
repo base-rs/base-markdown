@@ -22,7 +22,7 @@
 //! assert_eq!(html, "<h1>Introduction</h1>\n<p>Hello, <em>world</em>!</p>");
 //! ```
 //!
-//! [`AstBuilder::consume`] accepts an event budget so callers can build the AST over several steps without collecting the complete stream, and [`AstBuilder::finish`] gives it in an editing session, whose [`Editor::commit`] normalizes it. Parsing accepts a complete UTF-8 buffer and prepares block structure before yielding events; inline resolution is deferred until consumption. [`IncrementalParser`] accepts text in pieces, such as a streamed reply, and emits the events of each document-level block once later text can no longer change it.
+//! [`DocumentBuilder::consume`] accepts an event budget so callers can build the AST over several steps without collecting the complete stream, and [`DocumentBuilder::finish`] gives it in an editing session, whose [`Editor::commit`] normalizes it. Parsing accepts a complete UTF-8 buffer and prepares block structure before yielding events; inline resolution is deferred until consumption. [`IncrementalParser`] accepts text in pieces, such as a streamed reply, and emits the events of each document-level block once later text can no longer change it.
 //!
 //! ## Edit and serialize a document
 //!
@@ -149,7 +149,7 @@ pub use configuration::{
     CompileOptions, HtmlTagName, InvalidHtmlTagName, Options, ParseOptions, Strikethrough,
 };
 pub use document::{
-    AstBuilder, BuildProgress, Children, Descendants, Document, DocumentEvents, InsertOptions,
+    BuildProgress, Children, Descendants, Document, DocumentBuilder, DocumentEvents, InsertOptions,
     Inserted, Node as DocumentNode, NodeId,
 };
 pub use editor::{Editor, Refusal, View, ViewResolution};

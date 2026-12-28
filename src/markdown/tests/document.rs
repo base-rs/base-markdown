@@ -16,7 +16,7 @@ use support::session::edit;
 /// spread, which shows the list loose, and without one where it records none.
 #[test]
 fn a_lone_item_is_written_as_spread_as_it_records() {
-    use base_markdown::AstBuilder;
+    use base_markdown::DocumentBuilder;
     for (spread, expected) in [(false, "- a\n  - x\n"), (true, "- a\n\n  - x\n")] {
         let document = Document::parse("- a\n\n  - x\n".to_owned(), &ParseOptions::gfm()).unwrap();
         let list = document.children(document.root()).next().unwrap();
@@ -45,7 +45,7 @@ fn a_lone_item_is_written_as_spread_as_it_records() {
             editor.view().node(item).unwrap().kind,
             EventKind::Start(Tag::Item { spread: recorded, .. }) if recorded == spread
         ));
-        let mut builder = AstBuilder::with_options(document.parse_options().clone());
+        let mut builder = DocumentBuilder::with_options(document.parse_options().clone());
         builder
             .consume(&mut events.into_iter(), usize::MAX)
             .unwrap();

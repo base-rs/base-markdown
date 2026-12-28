@@ -135,7 +135,7 @@ fn a_caret_definition_is_written_only_after_a_definition() {
     let document = as_built(editor.view());
     assert!(unwritable(&document));
     // The tree as the edits built it still rebuilds from its events.
-    let mut builder = base_markdown::AstBuilder::new();
+    let mut builder = base_markdown::DocumentBuilder::new();
     builder
         .consume(&mut editor.view().events(), usize::MAX)
         .unwrap();

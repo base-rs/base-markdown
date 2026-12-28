@@ -350,7 +350,7 @@ fn clause_1_2_inline_html_is_one_construct() {
         edited
             .append_child(paragraph_id, inline_html(value))
             .unwrap();
-        let mut builder = base_markdown::AstBuilder::with_options(options.clone());
+        let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
         builder
             .consume(
                 &mut paragraph_of(inline_html(value)).into_iter().map(Ok),
@@ -377,7 +377,7 @@ fn clause_1_2_inline_html_is_one_construct() {
         assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
             document.append_child(paragraph_id, inline_html(value))
         });
-        let mut builder = base_markdown::AstBuilder::with_options(options.clone());
+        let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
         assert!(matches!(
             builder
                 .consume(
@@ -402,7 +402,7 @@ fn clause_1_2_inline_html_is_one_construct() {
         ));
     }
     // A source-backed value is checked against the source: here `r] ` is not HTML.
-    let mut builder = base_markdown::AstBuilder::new();
+    let mut builder = base_markdown::DocumentBuilder::new();
     let source_backed = EventKind::Html {
         value: Text::Source(1..4),
         block: false,
@@ -760,7 +760,7 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
         let mut edited = edit(document.clone());
         edited.set_kind(block, html_block(value)).unwrap();
         edited.append_child(root, html_block(value)).unwrap();
-        let mut builder = base_markdown::AstBuilder::with_options(options.clone());
+        let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
         builder
             .consume(
                 &mut document_of(vec![html_block(value)]).into_iter().map(Ok),
@@ -781,7 +781,7 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
         assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
             document.append_child(root, html_block(value))
         });
-        let mut builder = base_markdown::AstBuilder::with_options(options.clone());
+        let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
         assert!(
             matches!(
                 builder
@@ -1035,7 +1035,7 @@ fn clause_1_2_parsed_values_are_valid() {
                             panic!("{} {:?} {:?}: {}", name, source, options, error)
                         });
                     assert_eq!(document.parse_options(), options);
-                    let mut builder = base_markdown::AstBuilder::with_options(options.clone());
+                    let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
                     builder
                         .consume(&mut document.events(), usize::MAX)
                         .and_then(|_| {
@@ -1168,7 +1168,7 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
             document.set_parse_options(other.clone())
         });
         // A document built under them rejects the same.
-        let mut builder = base_markdown::AstBuilder::with_options(other.clone());
+        let mut builder = base_markdown::DocumentBuilder::with_options(other.clone());
         let built = builder
             .consume(
                 &mut Document::parse(*source, options).unwrap().events(),
@@ -1307,7 +1307,7 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
             text("b"),
             EventKind::End(TagKind::Heading),
         ]);
-        let mut builder = base_markdown::AstBuilder::new();
+        let mut builder = base_markdown::DocumentBuilder::new();
         builder
             .consume(&mut events.clone().into_iter().map(Ok), usize::MAX)
             .unwrap();
@@ -1400,7 +1400,7 @@ fn clause_2_3_copies_are_accepted_and_render_nothing() {
     assert_eq!(all(&with_copy, is_definition).len(), 4);
     let without = parse("[a]\n\n[a]: /1\n\n[^n]\n\n[^n]: one\n");
     assert_eq!(html(&with_copy), html(&without));
-    let mut builder = base_markdown::AstBuilder::new();
+    let mut builder = base_markdown::DocumentBuilder::new();
     builder
         .consume(&mut with_copy.events(), usize::MAX)
         .unwrap();
@@ -4072,7 +4072,7 @@ fn gap_issue_231() {
     }
     // Its events rebuild it.
     let events: Vec<Event<'_>> = document.view().events().map(Result::unwrap).collect();
-    let mut builder = base_markdown::AstBuilder::new();
+    let mut builder = base_markdown::DocumentBuilder::new();
     builder
         .consume(&mut events.into_iter().map(Ok), usize::MAX)
         .unwrap();

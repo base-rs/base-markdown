@@ -593,7 +593,7 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
             event.kind = html("<a b=\"\\|\">");
         }
     }
-    let mut builder = base_markdown::AstBuilder::with_options(options.clone());
+    let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
     let built = builder
         .consume(&mut events.clone().into_iter().map(Ok), usize::MAX)
         .and_then(|_| {
@@ -612,7 +612,7 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
         }
     }
     assert_eq!(&built_source[14..24], "<a b=\"\\|\">");
-    let mut builder = base_markdown::AstBuilder::with_options(options.clone());
+    let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
     let built = builder
         .consume(&mut ranged.into_iter().map(Ok), usize::MAX)
         .and_then(|_| {
@@ -643,7 +643,7 @@ fn built_with(options: &ParseOptions, body: Vec<EventKind<'static>>) -> Document
     })];
     events.extend(body);
     events.push(EventKind::End(TagKind::Document));
-    let mut builder = base_markdown::AstBuilder::with_options(options.clone());
+    let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
     builder
         .consume(
             &mut events
@@ -673,7 +673,8 @@ fn built_inline<'s>(
         .subtree_events(node)
         .map(Result::unwrap)
         .collect();
-    let mut builder = base_markdown::AstBuilder::with_options(document.parse_options().clone());
+    let mut builder =
+        base_markdown::DocumentBuilder::with_options(document.parse_options().clone());
     builder
         .consume(
             &mut std::iter::once(events[0].clone())

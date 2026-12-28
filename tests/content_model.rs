@@ -208,7 +208,7 @@ fn table_parts_are_written_on_their_own() {
 
 #[test]
 fn frontmatter_without_recorded_fences_is_written_with_dashes() {
-    let mut builder = base_markdown::AstBuilder::new();
+    let mut builder = base_markdown::DocumentBuilder::new();
     let events = vec![
         EventKind::Start(Tag::Document {
             line_ending: None,
@@ -244,7 +244,7 @@ fn built_spans_outside_the_source_are_rejected() {
         (EventKind::End(TagKind::Paragraph), 4..4),
         (EventKind::End(TagKind::Document), 4..4),
     ];
-    let mut builder = base_markdown::AstBuilder::new();
+    let mut builder = base_markdown::DocumentBuilder::new();
     builder
         .consume(
             &mut events

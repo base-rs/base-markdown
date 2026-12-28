@@ -10,7 +10,7 @@ extern crate std;
 
 use super::{Document, NodeId};
 use crate::stream::{EventKind, Tag, Target, Text};
-use crate::{AstBuilder, InsertOptions, ParseOptions};
+use crate::{DocumentBuilder, InsertOptions, ParseOptions};
 use alloc::{borrow::ToOwned, collections::BTreeMap, string::String, vec, vec::Vec};
 use core::convert::TryFrom;
 
@@ -649,7 +649,7 @@ fn random_edits(seeds: usize, inside: bool) {
         let document = editor.end();
         // A document built from the edited one's events links its nodes too, as every edited
         // document is one a stream gives (#336).
-        let mut builder = AstBuilder::with_options(ParseOptions::gfm());
+        let mut builder = DocumentBuilder::with_options(ParseOptions::gfm());
         builder
             .consume(&mut document.events(), usize::MAX)
             .unwrap_or_else(|error| panic!("seed {}, built: {:?}", seed, error));

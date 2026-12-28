@@ -6,7 +6,7 @@
 
 use base_markdown::stream::{Event, EventKind};
 use base_markdown::{
-    AstBuilder, Children, CompileOptions, Descendants, Document, DocumentNode, Editor,
+    Children, CompileOptions, Descendants, Document, DocumentBuilder, DocumentNode, Editor,
     MarkdownOptions, NodeId, NodeSyntax, ParseOptions, View,
 };
 
@@ -98,7 +98,7 @@ impl<S: AsRef<str>> Read for View<'_, S> {
     }
 }
 
-/// A session's tree, as its view lends it (`Editor::view`): a built tree, which an `AstBuilder`
+/// A session's tree, as its view lends it (`Editor::view`): a built tree, which a `DocumentBuilder`
 /// gives in a session, is read there, before the commit normalizes it.
 impl<S: AsRef<str>> Read for Editor<S> {
     fn root(&self) -> NodeId {
@@ -219,20 +219,20 @@ pub fn normalized_once<S: AsRef<str>>(document: Document<S>) -> Document<S> {
     commit_normalizing_once(edit(document))
 }
 
-/// The tree of `view`'s root, as a document of its own, given to an `AstBuilder` as events, as a
-/// producer gives them, in the session that `AstBuilder::finish` opens over it, so that what reads
-/// its view meets the tree as the session left it, which a commit would normalize. Each event is a
-/// node's kind as stored, so a reference that nothing binds stays a reference, where the session's
-/// own events give it as its text. Events carry no syntax and the builder numbers the nodes in
-/// document order, so the copy has the syntax that the builder reads from the source, not one that
-/// an edit set, and its own IDs; what the session left detached is not in it. Only the crate's own
-/// tests, of writing trees that are not normalized, end that session without its commit
+/// The tree of `view`'s root, as a document of its own, given to a `DocumentBuilder` as events, as
+/// a producer gives them, in the session that `DocumentBuilder::finish` opens over it, so that what
+/// reads its view meets the tree as the session left it, which a commit would normalize. Each event
+/// is a node's kind as stored, so a reference that nothing binds stays a reference, where the
+/// session's own events give it as its text. Events carry no syntax and the builder numbers the
+/// nodes in document order, so the copy has the syntax that the builder reads from the source, not
+/// one that an edit set, and its own IDs; what the session left detached is not in it. Only the
+/// crate's own tests, of writing trees that are not normalized, end that session without its commit
 /// (`src/markdown/tests.rs`).
 ///
 /// # Panics
 /// Where the copy does not hold the session's tree, kind for kind in document order.
 pub fn as_built<S: AsRef<str>>(view: View<'_, S>) -> Editor<String> {
-    let mut builder = AstBuilder::with_options(view.parse_options().clone());
+    let mut builder = DocumentBuilder::with_options(view.parse_options().clone());
     builder
         .consume(&mut stored_events(view).into_iter().map(Ok), usize::MAX)
         .unwrap();

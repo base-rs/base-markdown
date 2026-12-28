@@ -105,7 +105,7 @@ pub(crate) fn built_paragraph(
         EventKind::End(TagKind::Paragraph),
         EventKind::End(TagKind::Document),
     ]);
-    let mut builder = base_markdown::AstBuilder::new();
+    let mut builder = base_markdown::DocumentBuilder::new();
     builder
         .consume(
             &mut events

@@ -83,7 +83,7 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
     let replacement = {
         use base_markdown::{
             stream::{Event, TagKind},
-            AstBuilder,
+            DocumentBuilder,
         };
         let source = "a *b **c** d* e\n\n> q\n>\n> > r\n>\n> s\n\n- u\n  - v\n- w\n\nz";
         let parsed = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
@@ -105,7 +105,7 @@ fn section_copy_preserves_nested_siblings_empty_containers_and_insertion_boundar
             });
         }
         events.push(end);
-        let mut builder = AstBuilder::with_options(ParseOptions::default());
+        let mut builder = DocumentBuilder::with_options(ParseOptions::default());
         builder
             .consume(&mut events.into_iter().map(Ok), usize::MAX)
             .unwrap();
@@ -198,7 +198,7 @@ fn moved_to_the_end(
     document: &Document<&str>,
     block: impl Fn(&EventKind<'_>) -> bool,
 ) -> Document<String> {
-    use base_markdown::AstBuilder;
+    use base_markdown::DocumentBuilder;
     let events: Vec<_> = document.events().map(Result::unwrap).collect();
     let start = events
         .iter()
@@ -222,7 +222,7 @@ fn moved_to_the_end(
     moved.extend_from_slice(&events[end + 1..events.len() - 1]);
     moved.extend_from_slice(&events[start..=end]);
     moved.push(events.last().unwrap().clone());
-    let mut builder = AstBuilder::with_options(document.parse_options().clone());
+    let mut builder = DocumentBuilder::with_options(document.parse_options().clone());
     builder
         .consume(&mut moved.into_iter().map(Ok), usize::MAX)
         .unwrap();

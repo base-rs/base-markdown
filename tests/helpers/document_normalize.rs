@@ -13,7 +13,7 @@ use crate::support::session::{commit_unchanged, edit, Read};
 use base_markdown::stream::Target;
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    AstBuilder, Document, Editor, NodeId, ParseOptions, View,
+    Document, DocumentBuilder, Editor, NodeId, ParseOptions, View,
 };
 use std::time::Instant;
 
@@ -61,7 +61,7 @@ pub(crate) fn build_in(
     events.extend(phrasing);
     events.push(end(TagKind::Paragraph));
     events.push(end(TagKind::Document));
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     builder
         .consume(&mut events.into_iter(), usize::MAX)
         .unwrap();
@@ -259,7 +259,7 @@ pub(crate) fn build_blocks_with(
     })];
     events.extend(blocks);
     events.push(end(TagKind::Document));
-    let mut builder = AstBuilder::with_options(options);
+    let mut builder = DocumentBuilder::with_options(options);
     builder
         .consume(&mut events.into_iter(), usize::MAX)
         .unwrap();

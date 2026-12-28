@@ -224,7 +224,7 @@ fn image_text_is_linear() {
 #[test]
 fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
     use base_markdown::stream::{Event, EventKind, Tag, TagKind, Target, Text};
-    use base_markdown::{AstBuilder, LineEnding};
+    use base_markdown::{DocumentBuilder, LineEnding};
     let options = Options::gfm();
     let alt = |html: &str| {
         let start = html.find("alt=\"").expect("an image") + 5;
@@ -279,7 +279,7 @@ fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
             conditional: false,
         });
         events.push(EventKind::End(TagKind::Document));
-        let mut builder = AstBuilder::with_options(options.parse.clone());
+        let mut builder = DocumentBuilder::with_options(options.parse.clone());
         builder
             .consume(
                 &mut events

@@ -495,7 +495,7 @@ fn an_edited_lf_body_equal_to_the_whole_block_stays_an_edit_after_rebuilding() {
     let mut document = edit(document);
     set_frontmatter(&mut document, "---\na: 1\n---\n").unwrap();
     let view = document.view();
-    let mut builder = base_markdown::AstBuilder::new();
+    let mut builder = base_markdown::DocumentBuilder::new();
     builder.consume(&mut view.events(), usize::MAX).unwrap();
     let rebuilt = builder
         .finish(

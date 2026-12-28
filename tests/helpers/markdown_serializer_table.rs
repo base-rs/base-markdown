@@ -53,7 +53,7 @@ pub(crate) fn built_table(
     }
     events.push(EventKind::End(TagKind::Table));
     events.push(EventKind::End(TagKind::Document));
-    let mut builder = base_markdown::AstBuilder::new();
+    let mut builder = base_markdown::DocumentBuilder::new();
     builder
         .consume(
             &mut events

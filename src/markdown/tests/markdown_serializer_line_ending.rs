@@ -201,7 +201,7 @@ fn in_block(children: &[Option<&str>], containers: &[Tag<'static>]) -> Document<
         });
     }
     events.extend(open.iter().rev().map(|tag| EventKind::End(tag.kind())));
-    let mut builder = base_markdown::AstBuilder::with_options(options);
+    let mut builder = base_markdown::DocumentBuilder::with_options(options);
     builder
         .consume(
             &mut events

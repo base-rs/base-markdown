@@ -196,10 +196,10 @@ impl Spellings {
         }
     }
 
-    /// Number each later item of each ordered list of `nodes` that its source does not number
-    /// and no edit has, one more than the item before it, as an edit would have, in time linear
-    /// in the arena, for `AstBuilder::finish`, as events carry no syntax. A parsed document has
-    /// none (`Document::parse`).
+    /// Number each later item of each ordered list of `nodes` that its source does not number and
+    /// no edit has, one more than the item before it, as an edit would have, in time linear in the
+    /// arena, for `DocumentBuilder::finish`, as events carry no syntax. A parsed document has none
+    /// (`Document::parse`).
     pub(crate) fn number_items(&mut self, nodes: Nodes<'_>, source: &str) {
         for (_, node) in nodes.live() {
             if !matches!(
