@@ -126,22 +126,6 @@ fn a_break_inside_a_table_cell_is_added_and_refused_when_written() {
     }
 }
 
-#[cfg(feature = "serde")]
-#[test]
-fn a_serialized_break_in_a_table_cell_is_read_and_refused_when_written() {
-    let document = Document::parse("| *a* b |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
-    let mut wire = serde_json::to_value(&document).unwrap();
-    let text = wire["nodes"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .rposition(|node| node["kind"].get("Text").is_some())
-        .unwrap();
-    wire["nodes"][text]["kind"] = serde_json::json!("HardBreak");
-    let document = serde_json::from_value::<Document>(wire).unwrap();
-    assert_refused_and_rendered(&document);
-}
-
 fn header_cell() -> EventKind<'static> {
     EventKind::Start(Tag::TableCell)
 }

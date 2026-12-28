@@ -25,7 +25,6 @@ pub use insert::{InsertOptions, Inserted};
 
 /// A stable index into a document's contiguous node arena.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct NodeId(NonZeroUsize);
 
 impl NodeId {
@@ -39,7 +38,6 @@ impl NodeId {
 
 /// A semantic AST node. Child and sibling lists use arena indices, not heap objects.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct Node {
     /// Node meaning. Container nodes store their start tag.
     pub kind: EventKind<'static>,
@@ -50,14 +48,13 @@ pub struct Node {
     next_sibling: Option<NodeId>,
     // The previous sibling, or, for a first child, its parent's last child, so that finding the
     // sibling before a node or the last child of a parent takes constant time. `None` for a node
-    // without a parent. It is derived from the other links, so it is not serialized.
-    #[cfg_attr(feature = "serde", serde(skip))]
+    // without a parent. It is derived from the other links.
     previous: Option<NodeId>,
 }
 
 impl Node {
     /// What a freed node's slot holds: a node of an end tag, which no live node is, as a node
-    /// stores a container's start, and neither an edit nor deserialization stores an end.
+    /// stores a container's start, and no edit stores an end.
     pub(crate) const TOMBSTONE: Node = Node {
         kind: EventKind::End(TagKind::Document),
         span: 0..0,
@@ -384,7 +381,6 @@ impl AstBuilder {
 /// (#212), so a source that gives other text later leaves spans and values that do not resolve
 /// to what was parsed. [`Document::parse`] refuses one whose text has another length by then.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(serde::Serialize))]
 pub struct Document<S = String> {
     source: S,
     nodes: Arena,
@@ -400,8 +396,8 @@ impl<S: AsRef<str>> Document<S> {
     /// The spans and values the parser gives, as text and labels, are trusted as its own output,
     /// which is valid by construction, and checked only in debug builds, where a parser that gave
     /// a value invalid on its own would panic, and one that gave a span or value that the source
-    /// shows invalid returns the error [`AstBuilder::finish`] would; the builder, deserialization
-    /// and every edit check them in any build.
+    /// shows invalid returns the error [`AstBuilder::finish`] would; the builder and every edit
+    /// check them in any build.
     ///
     /// # Errors
     /// Returns [`StreamError::InvalidRange`] where `source` gives text of another length on a
@@ -419,8 +415,7 @@ impl<S: AsRef<str>> Document<S> {
 
     /// The options the document is valid under, which it records: every node is one that a parse
     /// with them could produce in its place. [`Document::parse`] records the options it parses
-    /// with, [`AstBuilder::with_options`] those it is given, and a document deserialized without
-    /// them [`ParseOptions::default`](crate::ParseOptions::default). Edits keep the document valid
+    /// with, and [`AstBuilder::with_options`] those it is given. Edits keep the document valid
     /// under them, [`Resolution::parse_children`] reads with them, and
     /// [`Editor::insert_from`](crate::Editor::insert_from) and
     /// [`Editor::replace_heading_section`](crate::Editor::replace_heading_section) check each copy
@@ -691,7 +686,7 @@ fn stored(kind: EventKind<'static>) -> EventKind<'static> {
 }
 
 // Whether a document can store `kind` as it is: not a resolved reference.
-#[cfg(any(debug_assertions, test, feature = "serde"))]
+#[cfg(any(debug_assertions, test))]
 fn storable(kind: &EventKind<'_>) -> Result<(), StreamError> {
     match kind {
         EventKind::Start(Tag::Link(Target::Resolved(_)) | Tag::Image(Target::Resolved(_))) => {
@@ -699,28 +694,6 @@ fn storable(kind: &EventKind<'_>) -> Result<(), StreamError> {
         }
         _ => Ok(()),
     }
-}
-
-// The `previous` link of every node as the other links make it, in time linear in the arena, as
-// deserializing makes them.
-#[cfg(feature = "serde")]
-fn linked_previous(nodes: &Arena) -> Vec<Option<NodeId>> {
-    let mut previous = alloc::vec![None; nodes.len()];
-    for (index, node) in nodes.live() {
-        let id = Some(NodeId::new(index));
-        match (node.parent, node.next_sibling) {
-            (None, _) => {}
-            (Some(_), Some(next)) => previous[next.index()] = id,
-            // The last child is the one that its parent's first child leads to.
-            (Some(parent), None) => {
-                let first = nodes[parent.index()]
-                    .first_child
-                    .expect("a child is in its parent's list");
-                previous[first.index()] = id;
-            }
-        }
-    }
-    previous
 }
 
 // What `render_node` renders of the footnote definitions around a subtree: those appended after
@@ -2806,11 +2779,12 @@ fn join_text(left: &mut Text<'static>, right: &Text<'_>, source: &str) {
 }
 
 // The helpers below are how the edits and every rule of `normalize` change a child list, and each
-// keeps every node's `previous` link what `linked_previous` makes it, in time linear in what it
-// moves at most: the sibling before a child, or, for a first child, the last child, and none
-// without a parent. So nothing remakes the links after `normalize`, and what it calls, such as the
-// judge of spacing (`Spacing`), can find a last child in constant time. An edit that builds a copy
-// to normalize without them, as the attention edits do, links it first (`relink_subtree`).
+// keeps every node's `previous` link what the parent and sibling links make it (`recomputed` in
+// `edit_tests`), in time linear in what it moves at most: the sibling before a child, or, for a
+// first child, the last child, and none without a parent. So nothing remakes the links after
+// `normalize`, and what it calls, such as the judge of spacing (`Spacing`), can find a last child
+// in constant time. An edit that builds a copy to normalize without them, as the attention edits
+// do, links it first (`relink_subtree`).
 
 // Unlink the child `id` from its parent's list, in constant time, leaving it a tree of its own.
 fn unlink(nodes: &mut Arena, id: NodeId) {
@@ -4429,57 +4403,12 @@ impl<S: AsRef<str>> Document<S> {
     }
 }
 
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for Document<String> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(serde::Deserialize)]
-        struct Stored {
-            source: String,
-            nodes: Vec<Option<Node>>,
-            #[serde(default)]
-            syntax: spellings::Spellings,
-            #[serde(default)]
-            options: crate::ParseOptions,
-        }
-        let stored = Stored::deserialize(deserializer)?;
-        let mut document = Self {
-            source: stored.source,
-            nodes: Arena::from_slots(stored.nodes).map_err(serde::de::Error::custom)?,
-            syntax: stored.syntax,
-            options: stored.options,
-        };
-        document
-            .validate_storage()
-            .map_err(serde::de::Error::custom)?;
-        // A document outside an editing session is exactly its tree, as the commit frees every
-        // other node, so one whose arena holds a live node that the root does not reach, the
-        // root of a detached tree, is refused. The forest is valid by now, so that is a live node
-        // other than the root without a parent, found in time linear in the arena.
-        if document
-            .nodes
-            .live()
-            .any(|(index, node)| index != 0 && node.parent.is_none())
-        {
-            return Err(serde::de::Error::custom(
-                "a live node that the root does not reach: a stored document holds no detached tree",
-            ));
-        }
-        let linked = linked_previous(&document.nodes);
-        for (index, node) in document.nodes.live_mut() {
-            node.previous = linked[index];
-        }
-        // It numbers no item, so a document loads with the numbers it was written with: a later
-        // item with none shows its list's start, as one written before items had numbers does.
-        Ok(document)
-    }
-}
-
-#[cfg(any(debug_assertions, test, feature = "serde"))]
+#[cfg(any(debug_assertions, test))]
 impl<S: AsRef<str>> Document<S> {
-    // Validate the complete arena forest, including detached nodes, before public traversal can
-    // observe deserialized links, and, in the random edit sweeps, after each `normalize`, which
-    // checks only the tree it normalized. Each slot must be visited exactly once.
-    #[cfg(any(test, feature = "serde"))]
+    // Validate the complete arena forest, including detached nodes, in the random edit sweeps,
+    // after each `normalize`, which checks only the tree it normalized. Each slot must be visited
+    // exactly once.
+    #[cfg(test)]
     fn validate_storage(&self) -> Result<(), StreamError> {
         self.validate_root()?;
         // A tombstone is seen already: a link that leads to one is refused (`validate_walk`).
@@ -4674,5 +4603,112 @@ mod tests {
             alloc::format!("{document:?}")
         };
         assert_eq!(build(false), build(true));
+    }
+
+    // The check of a document's whole arena, which the random edit sweeps run after each commit
+    // (`validate_storage`), refuses each way of breaking it, so that a sweep sees an edit that
+    // breaks one.
+    #[test]
+    fn a_broken_arena_is_refused() {
+        use super::{Node, NodeId};
+        use crate::stream::{Reference, Resolved, Target};
+        use crate::ReferenceKind;
+        use alloc::boxed::Box;
+        type Breaking = fn(&mut super::Document<&'static str>);
+        let refused = |breaking: Breaking| {
+            // The root, then each paragraph and its text: 1 and 2, then 3 and 4.
+            let mut document =
+                super::Document::parse("a\n\nb\n", &ParseOptions::default()).unwrap();
+            assert!(document.validate_storage().is_ok());
+            breaking(&mut document);
+            document.validate_storage().unwrap_err()
+        };
+        let cases: [(&str, Breaking, StreamError); 11] = [
+            (
+                "a root that is no document",
+                |document| document.nodes[0].kind = EventKind::Start(Tag::Paragraph),
+                StreamError::Unbalanced,
+            ),
+            (
+                "a root with a sibling",
+                |document| document.nodes[0].next_sibling = Some(NodeId::new(1)),
+                StreamError::Unbalanced,
+            ),
+            (
+                "a detached tree's root with a sibling",
+                |document| document.nodes[1].parent = None,
+                StreamError::Unbalanced,
+            ),
+            (
+                "a node reached twice",
+                |document| document.nodes[3].next_sibling = Some(NodeId::new(1)),
+                StreamError::Unbalanced,
+            ),
+            (
+                "a node that nothing reaches",
+                |document| {
+                    document.nodes.push(Node {
+                        kind: EventKind::Start(Tag::Paragraph),
+                        span: 0..1,
+                        parent: Some(NodeId::new(0)),
+                        first_child: None,
+                        next_sibling: None,
+                        previous: None,
+                    });
+                },
+                StreamError::Unbalanced,
+            ),
+            (
+                "a link that leads to a freed node",
+                |document| {
+                    document.nodes[4].parent = None;
+                    document.nodes.free(4);
+                },
+                StreamError::InvalidRange,
+            ),
+            (
+                "a node whose parent's links do not lead to it",
+                |document| document.nodes[2].parent = Some(NodeId::new(3)),
+                StreamError::Unbalanced,
+            ),
+            (
+                "a resolved reference",
+                |document| {
+                    document.nodes[2].kind =
+                        EventKind::Start(Tag::Link(Target::Resolved(Box::new(Resolved {
+                            reference: Reference {
+                                kind: ReferenceKind::Full,
+                                label: Text::Literal("x"),
+                            },
+                            destination: Text::Literal("/v"),
+                            title: None,
+                        }))));
+                },
+                StreamError::InvalidValue,
+            ),
+            (
+                "a value that its source cannot hold",
+                |document| document.nodes[2].kind = EventKind::Text(Text::Source(0..100)),
+                StreamError::InvalidRange,
+            ),
+            (
+                "a child of a node that holds none",
+                |document| document.nodes[2].first_child = Some(NodeId::new(4)),
+                StreamError::Unbalanced,
+            ),
+            (
+                "a node that its parent cannot hold",
+                |document| document.nodes[2].kind = EventKind::Start(Tag::Paragraph),
+                StreamError::InvalidNesting,
+            ),
+        ];
+        for (case, breaking, error) in cases {
+            let refusal = refused(breaking);
+            assert_eq!(
+                core::mem::discriminant(&refusal),
+                core::mem::discriminant(&error),
+                "{case}: {refusal:?}"
+            );
+        }
     }
 }

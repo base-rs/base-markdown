@@ -522,12 +522,11 @@ fn normalizing_a_built_table_of_narrow_rows_is_linear() {
 
 #[test]
 fn rendering_a_built_table_of_narrow_rows_is_linear() {
-    // A table built, or deserialized, with a head row of `count` cells, which defines its
-    // columns, and `count` rows of no cells: the renderer gives a row an empty cell for each
-    // column it lacks only until the rows before it lack more than the parser lets a table's rows
-    // lack, so the HTML, through a document and through `render_events`, grows as the table does,
-    // where padding every row gave `count` squared cells. The bytes are counted, so this needs no
-    // clock.
+    // A table built with a head row of `count` cells, which defines its columns, and `count` rows
+    // of no cells: the renderer gives a row an empty cell for each column it lacks only until the
+    // rows before it lack more than the parser lets a table's rows lack, so the HTML, through a
+    // document and through `render_events`, grows as the table does, where padding every row gave
+    // `count` squared cells. The bytes are counted, so this needs no clock.
     let sizes = |count: usize| {
         let mut editor = edit(parse(""));
         let root = editor.view().root();
@@ -794,103 +793,6 @@ fn arena_index(id: NodeId) -> usize {
     digits.parse::<usize>().unwrap() - 1
 }
 
-/// `document`, stored with each node of the subtree at arena index `root` (0 for the whole
-/// document) at an index that `clustered` holds for a table of as many nodes, in walk order, with
-/// tombstones between them, and the others after them, as a stored document may place them.
-#[cfg(feature = "serde")]
-fn stored_clustered(document: &Document, root: usize) -> Document {
-    use serde_json::Value;
-    let mut json = serde_json::to_value(document).unwrap();
-    let nodes = json["nodes"].as_array().unwrap().clone();
-    // A node's links count from 1, as `NodeId`'s serialized form does.
-    let parents: Vec<Option<usize>> = nodes
-        .iter()
-        .map(|node| node["parent"].as_u64().map(|id| id as usize - 1))
-        .collect();
-    // Each node under `root`, but the document's root, which stays first.
-    let chosen: Vec<bool> = (0..nodes.len())
-        .map(|node| {
-            let mut index = node;
-            loop {
-                if index == root {
-                    break node != 0;
-                }
-                match parents[index] {
-                    Some(parent) => index = parent,
-                    None => break false,
-                }
-            }
-        })
-        .collect();
-    let slots = clustered_slots(chosen.iter().filter(|&&chosen| chosen).count());
-    let mut place = vec![0; nodes.len()];
-    let mut next = 1;
-    for index in (1..nodes.len()).filter(|&index| chosen[index]) {
-        while !clustered(next, slots) {
-            next += 1;
-        }
-        place[index] = next;
-        next += 1;
-    }
-    for index in (1..nodes.len()).filter(|&index| !chosen[index]) {
-        place[index] = next;
-        next += 1;
-    }
-    let mut slots = vec![Value::Null; next];
-    for (index, mut node) in nodes.into_iter().enumerate() {
-        for link in ["parent", "first_child", "next_sibling"] {
-            if let Some(id) = node[link].as_u64() {
-                node[link] = Value::from(place[id as usize - 1] + 1);
-            }
-        }
-        slots[place[index]] = node;
-    }
-    json["nodes"] = Value::Array(slots);
-    serde_json::from_value(json).unwrap()
-}
-
-/// Writing a stored document takes time linear in it wherever its arena places its nodes, among
-/// tombstones: whole, with the nodes of its tree at indices that once made one cluster of the
-/// writer's table (`clustered`), and one block of it, a block quote whose nodes are so placed.
-#[cfg(feature = "serde")]
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn writing_a_stored_document_is_linear_wherever_its_nodes_are() {
-    let quote = |paragraphs: usize| parse(&"> a\n>\n".repeat(paragraphs));
-    assert_linear("a stored document, whole", 1 << 10, |paragraphs| {
-        let document = stored_clustered(&quote(paragraphs), 0);
-        timed(|| {
-            black_box(to_markdown(&document).unwrap());
-        })
-    });
-    assert_linear("a stored document's block", 1 << 10, |paragraphs| {
-        let document = stored_clustered(&quote(paragraphs), 1);
-        let block = document.children(document.root()).next().unwrap();
-        let resolution = document.resolve();
-        timed(|| {
-            let options = MarkdownOptions::default();
-            black_box(base_markdown::to_markdown_node(&resolution, block, &options).unwrap());
-        })
-    });
-}
-
-/// Normalizing a stored document takes time linear in it wherever its arena places its nodes,
-/// among tombstones: a list whose nodes are at indices that once made one cluster of the table
-/// that the judge of its spacing numbered them in (`clustered`).
-#[cfg(feature = "serde")]
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn normalizing_a_stored_document_is_linear_wherever_its_nodes_are() {
-    assert_linear("a stored list, normalized", 1 << 10, |items| {
-        let document = stored_clustered(&parse(&"- a\n\n  b\n".repeat(items)), 0);
-        timed(|| {
-            let mut editor = document.edit(MarkdownOptions::default());
-            editor.normalize();
-            black_box(editor.commit());
-        })
-    });
-}
-
 /// Writing a document takes time linear in it wherever the edits that made it placed its nodes:
 /// a session that adds paragraphs and keeps those at indices that once made one cluster of the
 /// writer's table (`clustered`), detaching the others, which its commit frees, so that the
@@ -924,6 +826,108 @@ fn writing_an_edited_document_is_linear_wherever_its_nodes_are() {
         assert_eq!(document.children(root).count(), 2 * kept + 1);
         timed(|| {
             black_box(to_markdown(&document).unwrap());
+        })
+    });
+}
+
+/// A document of `x` and then a `container` whose children, each made by `child`, a session kept
+/// where their arena index is one that `clustered` holds for a table of `slots`, until it kept
+/// `kept`, detaching the others, which its commit frees, so that the container's tree is its
+/// kept children among tombstones; and the container.
+fn kept_clustered(
+    container: EventKind<'static>,
+    child: impl Fn(&mut Editor, NodeId) -> NodeId,
+    kept: usize,
+    slots: usize,
+) -> (Document, NodeId) {
+    let document = parse("x\n");
+    let root = document.root();
+    let mut editor = document.edit(MarkdownOptions::default());
+    let container = editor.append_child(root, container).unwrap();
+    let mut count = 0;
+    while count < kept {
+        let made = child(&mut editor, container);
+        if clustered(arena_index(made), slots) {
+            count += 1;
+        } else {
+            editor.detach(made).unwrap();
+        }
+    }
+    (editor.commit(), container)
+}
+
+/// Writing one block takes time linear in it wherever the edits that made it placed its nodes: a
+/// block quote whose paragraphs a session kept at indices that once made one cluster of the
+/// writer's table (`kept_clustered`), written alone.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn writing_an_edited_block_is_linear_wherever_its_nodes_are() {
+    let paragraph = |editor: &mut Editor, quote: NodeId| {
+        let paragraph = editor
+            .append_child(quote, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("y")))
+            .unwrap();
+        paragraph
+    };
+    assert_linear("kept paragraphs of a quote, written", 1 << 10, |kept| {
+        // The quote's tree holds the quote, each kept paragraph and its text, and a separator
+        // between paragraphs, `3 * kept` nodes, so that its table has `8 * kept` slots.
+        let quote = EventKind::Start(Tag::BlockQuote);
+        let (document, quote) = kept_clustered(quote, paragraph, kept, clustered_slots(4 * kept));
+        assert_eq!(document.descendants(quote).count(), 3 * kept);
+        let resolution = document.resolve();
+        let options = MarkdownOptions::default();
+        timed(|| {
+            black_box(base_markdown::to_markdown_node(&resolution, quote, &options).unwrap());
+        })
+    });
+}
+
+/// Normalizing a list takes time linear in it wherever the edits that made it placed its nodes:
+/// a loose list whose items a session kept at indices that once made one cluster of the table
+/// that the judge of its spacing numbered them in (`kept_clustered`).
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn normalizing_an_edited_list_is_linear_wherever_its_nodes_are() {
+    let item = |editor: &mut Editor, list: NodeId| {
+        let item = editor
+            .append_child(
+                list,
+                EventKind::Start(Tag::Item {
+                    checked: None,
+                    spread: true,
+                }),
+            )
+            .unwrap();
+        for text in ["a", "b"] {
+            let paragraph = editor
+                .append_child(item, EventKind::Start(Tag::Paragraph))
+                .unwrap();
+            editor
+                .append_child(paragraph, EventKind::Text(Text::Literal(text)))
+                .unwrap();
+        }
+        item
+    };
+    assert_linear("kept items, normalized", 1 << 10, |kept| {
+        let list = EventKind::Start(Tag::List {
+            start: None,
+            tight: false,
+        });
+        // The tree holds the root, the paragraph and text of `x`, a separator and the list, and
+        // each kept item, its two paragraphs, their text and a separator between them, `6 * kept
+        // + 5` nodes, so that its table has `16 * kept` slots; and the arena is more than twice
+        // as long, so that the judge numbers them by the tree's own nodes (`Spacing::new`).
+        let (document, _) = kept_clustered(list, item, kept, clustered_slots(8 * kept));
+        let reached = document.descendants(document.root()).count();
+        assert_eq!(reached, 6 * kept + 5);
+        assert!(document.slots().len() > 2 * reached);
+        timed(|| {
+            let mut editor = document.edit(MarkdownOptions::default());
+            editor.normalize();
+            black_box(editor.commit());
         })
     });
 }
@@ -1115,13 +1119,6 @@ fn whole_document_operations_are_linear() {
             black_box(editor.extract_children(root).unwrap());
         })
     });
-    #[cfg(feature = "serde")]
-    assert_linear("deserialize", 1 << 5, |count| {
-        let json = serde_json::to_string(&parse(&source(count))).unwrap();
-        timed(|| {
-            black_box(serde_json::from_str::<Document>(&json).unwrap());
-        })
-    });
 }
 
 #[test]
@@ -1166,8 +1163,8 @@ fn per_call_lookups_sections_and_syntax_are_linear() {
 }
 
 /// Giving every node of a built document an explicit spelling, taking each link's back, which
-/// writes its entry in place, and writing and serializing the document, take time linear in it,
-/// as each spelling is looked up by the node's index.
+/// writes its entry in place, and writing the document, take time linear in it, as each spelling is
+/// looked up by the node's index.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_a_built_document_spelled_explicitly_throughout_is_linear() {
@@ -1208,12 +1205,6 @@ fn writing_a_built_document_spelled_explicitly_throughout_is_linear() {
         let document = editor.commit();
         let write = timed(|| {
             black_box(to_markdown(&document).ok());
-            // Reading it back checks the table, an entry for every node but the items.
-            #[cfg(feature = "serde")]
-            {
-                let json = serde_json::to_string(&document).unwrap();
-                black_box(serde_json::from_str::<base_markdown::Document>(&json).unwrap());
-            }
         });
         spell + write
     });
@@ -2291,40 +2282,6 @@ fn reading_bindings_in_a_session_again_and_again_is_linear() {
     }
 }
 
-/// Sessions over a deserialized document take time linear in their number, though the arena it
-/// was stored with holds the garbage of as many sessions before, and each commit adds more, as a
-/// stored document is exactly its tree, so its sessions' bindings cost that tree and what they
-/// detach, never the arena: emphasis and then none, each in a session of its own, whose bindings
-/// are read.
-#[cfg(feature = "serde")]
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn reading_bindings_of_a_deserialized_document_again_and_again_is_linear() {
-    assert_linear("sessions over a deserialized document", 1 << 10, |cycles| {
-        let mut document = parse("a b\n\n[a]\n\n[a]: /u\n");
-        let paragraph = document.children(document.root()).next().unwrap();
-        for _ in 0..cycles {
-            let mut editor = document.edit(MarkdownOptions::default());
-            detach_a_paragraph(&mut editor, 4);
-            document = editor.commit();
-        }
-        let json = serde_json::to_string(&document).unwrap();
-        timed(|| {
-            let mut document: Document = serde_json::from_str(&json).unwrap();
-            for _ in 0..cycles {
-                let mut editor = document.edit(MarkdownOptions::default());
-                editor.emphasize(paragraph, 0..1).unwrap();
-                assert!(editor.resolution().definition("a").is_some());
-                document = editor.commit();
-                let mut editor = document.edit(MarkdownOptions::default());
-                editor.unemphasize(paragraph, 0..1).unwrap();
-                document = editor.commit();
-            }
-            assert_eq!(document.children(paragraph).count(), 1);
-        })
-    });
-}
-
 /// Edit and commit cycles that leave the tree as it was take time linear in the number of cycles,
 /// though each session leaves its garbage in the arena, as a commit frees what its session left
 /// detached and normalizes the document's tree, never walking the arena (`design/spelling.md`,
@@ -3107,32 +3064,6 @@ fn replacing_sections_with_footnotes_is_linear() {
     });
 }
 
-#[cfg(feature = "serde")]
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn inserting_footnotes_into_a_deserialized_document_is_linear() {
-    let source = parse("c[^z]\n\n[^z]: w\n");
-    assert_linear("insert", 1 << 7, |count| {
-        let json = serde_json::to_string(&parse(&"# a\n\nb\n\n".repeat(count))).unwrap();
-        let document: Document = serde_json::from_str(&json).unwrap();
-        let root = document.root();
-        let mut editor = edit(document);
-        timed(|| {
-            for _ in 0..count {
-                editor
-                    .insert_from(
-                        root,
-                        None,
-                        &source,
-                        source.children(source.root()),
-                        &base_markdown::InsertOptions::default(),
-                    )
-                    .unwrap();
-            }
-        })
-    });
-}
-
 // Incremental parsing.
 
 #[test]
@@ -3686,8 +3617,8 @@ fn first_items(document: &impl Read) -> Vec<NodeId> {
 }
 
 // A document of one ordered list of `count` items, made as `how` names: parsed, built from the
-// parser's events or from events without spans, appended, attached, copied or deserialized, in an
-// editing session, left open, so that the list is as made, which the commit would normalize.
+// parser's events or from events without spans, appended, attached or copied, in an editing
+// session, left open, so that the list is as made, which the commit would normalize.
 fn numbered_list(how: &str, count: usize) -> Editor {
     let source = numbered(count);
     let options = ParseOptions::gfm();
@@ -3744,13 +3675,8 @@ fn numbered_list(how: &str, count: usize) -> Editor {
                 .unwrap();
             editor
         }
-        // The appended list, committed so that it can be serialized, which leaves it as the edits
-        // made it.
-        #[cfg(feature = "serde")]
-        "deserialized" => {
-            let appended = numbered_list("appended", count).commit();
-            edit(serde_json::from_value(serde_json::to_value(appended).unwrap()).unwrap())
-        }
+        // The appended list, committed, which normalizes it, and opened again.
+        "committed" => edit(numbered_list("appended", count).commit()),
         _ => unreachable!("{}", how),
     }
 }
@@ -3779,8 +3705,7 @@ fn looking_up_every_items_number_is_linear() {
         "appended",
         "attached",
         "copied",
-        #[cfg(feature = "serde")]
-        "deserialized",
+        "committed",
     ];
     for how in ways {
         assert_linear(how, 1 << 10, |count| {

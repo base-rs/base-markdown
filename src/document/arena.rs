@@ -33,7 +33,7 @@ pub(crate) struct Arena {
     // session; normalizing's, which it frees at its end, is not compacted. Normalizing lists its
     // own, apart from the session's, which `Editor::normalize` takes out before and gives back
     // after, rather than `normalize` keeping it through its pass. It records no fact of the
-    // document, so a clone, `Debug` and serialization leave it out. Were `normalize` to panic, a
+    // document, so a clone and `Debug` leave it out. Were `normalize` to panic, a
     // bug, and the panic be caught, the session's list would be lost: its commit would free only
     // what normalizing listed and what was listed after, and its bindings would take a tree it no
     // longer lists for the document's, which a debug assertion catches; a refused operation of
@@ -53,8 +53,7 @@ pub(crate) struct Arena {
     // (`Arena::give_back_unlinked`).
     marked: usize,
     // How many slots hold a tombstone, so that what a whole-document read costs is told from the
-    // live nodes in constant time (`Arena::live_len`). A clone keeps it, and deserialization
-    // counts it again.
+    // live nodes in constant time (`Arena::live_len`). A clone keeps it.
     freed: usize,
 }
 
@@ -333,38 +332,6 @@ impl Arena {
     pub(crate) fn slots_from(&self, start: usize) -> impl Iterator<Item = Option<&Node>> + '_ {
         self.slots[start..].iter().map(live)
     }
-
-    /// Every live node, in arena order, to change, as deserialization links each node to the one
-    /// before it.
-    #[cfg(feature = "serde")]
-    pub(crate) fn live_mut(&mut self) -> impl Iterator<Item = (usize, &mut Node)> + '_ {
-        self.slots
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, node)| !node.is_tombstone())
-    }
-
-    /// The arena that `slots` holds, as deserialized, before it is validated, each `None` a
-    /// tombstone. A stored node of an end tag is refused, so that it is not read as one.
-    #[cfg(feature = "serde")]
-    pub(crate) fn from_slots(slots: Vec<Option<Node>>) -> Result<Self, crate::stream::StreamError> {
-        let slots = slots
-            .into_iter()
-            .map(|slot| match slot {
-                Some(node) if node.is_tombstone() => Err(crate::stream::StreamError::Unbalanced),
-                Some(node) => Ok(node),
-                None => Ok(Node::TOMBSTONE),
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let freed = slots.iter().filter(|node| node.is_tombstone()).count();
-        Ok(Self {
-            slots,
-            unlinked: None,
-            limit: 0,
-            marked: 0,
-            freed,
-        })
-    }
 }
 
 /// A read of an arena's slots, for code that follows links without changing them: indexing
@@ -454,14 +421,6 @@ impl core::fmt::Debug for Arena {
     /// The slots, as a list, `None` for a tombstone.
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.debug_list().entries(self.slots()).finish()
-    }
-}
-
-#[cfg(feature = "serde")]
-impl serde::Serialize for Arena {
-    /// The slots, as a sequence, `null` for a tombstone.
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.collect_seq(self.slots())
     }
 }
 

@@ -4,7 +4,7 @@
 
 A link holds no footnote call, at any depth. The parser reads a footnote call only where it is in no link: once it reads one, the brackets before it start no link, as after a link. So `[x [^n] y][ab]` is the text `[x `, a call, the text ` y]` and a link `ab`, and `[a [^n]](u)` is text with a call, where GitHub links `x [^n] y` and `a [^n]` around the call. An image may hold one, as its text is its alternative text, not markup.
 
-Other trees keep the rule as one of spellability, as it looks at ancestors (`design/layers.md`): `append_child`, `attach`, `AstBuilder` and deserialization accept a footnote reference below a link, the writer refuses the tree with `unwritable-node`, and the renderer renders the call as its text, so no link nests in a link. `Resolution::parse_children` reads a footnote call in a link's own children as text, as the parser leaves it, and deeper in a link, which it reads by the parent alone, as a call (`context/document.md`, *Parsing into a node*).
+Other trees keep the rule as one of spellability, as it looks at ancestors (`design/layers.md`): `append_child`, `attach` and `AstBuilder` accept a footnote reference below a link, the writer refuses the tree with `unwritable-node`, and the renderer renders the call as its text, so no link nests in a link. `Resolution::parse_children` reads a footnote call in a link's own children as text, as the parser leaves it, and deeper in a link, which it reads by the parent alone, as a call (`context/document.md`, *Parsing into a node*).
 
 ## Rationale
 
@@ -20,4 +20,4 @@ The inline parser's reading of footnote calls and link openers, the writer's ref
 
 ## Validation
 
-Run `footnote` in `tests/footnote.rs`, whose assertion "should match footnotes in constructs like GitHub (without the bugs)" reads a call in a link, `a_footnote_call_inside_a_link_stays_text_as_the_parser_leaves_it` in `tests/parse_children.rs`, `a_footnote_reference_inside_a_link_is_added_and_renders_as_text`, `a_serialized_footnote_reference_in_a_link_is_read_and_refused_when_written` and `a_footnote_reference_is_built_inside_emphasis_in_a_link` in `tests/content_model.rs`, and `clause_5_4_trees_that_break_an_ancestor_rule_render` in `tests/contract.rs`.
+Run `footnote` in `tests/footnote.rs`, whose assertion "should match footnotes in constructs like GitHub (without the bugs)" reads a call in a link, `a_footnote_call_inside_a_link_stays_text_as_the_parser_leaves_it` in `tests/parse_children.rs`, `a_footnote_reference_inside_a_link_is_added_and_renders_as_text` and `a_footnote_reference_is_built_inside_emphasis_in_a_link` in `tests/content_model.rs`, and `clause_5_4_trees_that_break_an_ancestor_rule_render` in `tests/contract.rs`.

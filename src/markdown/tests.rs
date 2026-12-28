@@ -1,14 +1,14 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! The writer's tests on trees that are not normalized and that the parser does not give, as
-//! only a producer's events or edits make. No public path but deserialization gives the writer
-//! such a tree: `AstBuilder::finish` gives an editing session, whose commit normalizes it, and a
-//! session's view writes no Markdown. So these tests, which the integration tests held
-//! until then, are the crate's own, as are the others that need such a document (`crate::tests`),
-//! whose helpers they share: each builds its tree as they did, through the shared rebuild of a
-//! session's tree (`support::session::as_built`) or a fixture's session
-//! (`support::fixture::Node::editor`), and ends that session without its commit (`Editor::end`).
+//! The writer's tests on trees that are not normalized and that the parser does not give, as only a
+//! producer's events or edits make. No public path gives the writer such a tree:
+//! `AstBuilder::finish` gives an editing session, whose commit normalizes it, and a session's view
+//! writes no Markdown. So these tests, which the integration tests held until then, are the crate's
+//! own, as are the others that need such a document (`crate::tests`), whose helpers they share:
+//! each builds its tree as they did, through the shared rebuild of a session's tree
+//! (`support::session::as_built`) or a fixture's session (`support::fixture::Node::editor`), and
+//! ends that session without its commit (`Editor::end`).
 
 mod content_model;
 mod contract;

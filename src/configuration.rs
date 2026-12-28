@@ -21,9 +21,7 @@ use core::str::FromStr;
 ///
 /// A [`Document`](crate::Document) records the options it was parsed with as its
 /// [`Document::parse_options`](crate::Document::parse_options), and holds only what a parse with
-/// them could produce. Serialized, as in [`Options`]' `parse` field or a document's `options` field,
-/// the options have one camel-case key for each field, such as `{"table": true}`, and a missing key
-/// takes its default.
+/// them could produce.
 ///
 /// ## Examples
 ///
@@ -49,11 +47,6 @@ use core::str::FromStr;
 /// ```
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(default, rename_all = "camelCase")
-)]
 pub struct ParseOptions {
     /// Frontmatter with an unindented opening fence on the first document line,
     /// outside list items and blockquotes, and a matching closing fence.
@@ -145,8 +138,7 @@ pub struct ParseOptions {
     /// ```
     ///
     /// [`Strikethrough::Double`] lets two tildes form strikethrough, and
-    /// [`Strikethrough::SingleOrDouble`] also one, as on GitHub. Serialized, it is
-    /// `"off"`, `"double"` or `"singleOrDouble"`.
+    /// [`Strikethrough::SingleOrDouble`] also one, as on GitHub.
     ///
     /// ```
     /// use base_markdown::{to_html, to_html_with_options, Options, ParseOptions, Strikethrough};
@@ -391,11 +383,6 @@ impl Default for ParseOptions {
 /// A run of three or more tildes never forms strikethrough, and an opening run
 /// pairs only with a closing run of the same length.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(rename_all = "camelCase")
-)]
 pub enum Strikethrough {
     /// No strikethrough, as in `CommonMark`: `~~a~~` and `~a~` are text.
     Off,
@@ -499,11 +486,6 @@ impl ParseOptions {
 /// ```
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Default)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(default, rename_all = "camelCase")
-)]
 pub struct CompileOptions {
     /// Whether to allow all values in images.
     ///
@@ -1053,7 +1035,7 @@ impl CompileOptions {
 /// `h2`, `div` or `my-label`.
 ///
 /// A name of any other form is refused when the value is made, by
-/// [`HtmlTagName::new`] or when deserializing, so no value of this type can add
+/// [`HtmlTagName::new`] or `try_from`, so no value of this type can add
 /// attributes to the tag it names or end it: `h2 onclick=x`, `h2/onclick=x`
 /// and `h2>` are refused. Any element passes, so the name is still trusted
 /// input: see [`CompileOptions::footnote_label_tag_name`].
@@ -1067,11 +1049,6 @@ impl CompileOptions {
 /// assert!(HtmlTagName::new("h2 onclick=alert(1)").is_err());
 /// ```
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(try_from = "String", into = "String")
-)]
 pub struct HtmlTagName(String);
 
 impl HtmlTagName {
@@ -1217,11 +1194,6 @@ impl core::error::Error for InvalidHtmlTagName {}
 /// ```
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Debug, Default)]
-#[cfg_attr(
-    feature = "serde",
-    derive(serde::Serialize, serde::Deserialize),
-    serde(default)
-)]
 pub struct Options {
     /// Configuration that describes how to parse from markdown.
     pub parse: ParseOptions,

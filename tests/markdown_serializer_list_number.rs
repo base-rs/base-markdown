@@ -44,7 +44,7 @@ fn ordered(start: u32, values: &[&str]) -> Node {
 }
 
 /// A start of more than 9 digits, which the parser never stores, is an invalid value wherever a
-/// value is checked: editing, and building or rendering from events; `serde.rs` reads a stored one.
+/// value is checked: editing, and building or rendering from events.
 #[test]
 fn a_start_of_ten_digits_is_an_invalid_value() {
     let list = |start| {

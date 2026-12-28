@@ -184,24 +184,3 @@ fn detached_and_edited_nodes_keep_fence_metadata() {
         "```python\nedited\n```\n"
     );
 }
-
-#[cfg(feature = "serde")]
-#[test]
-fn serde_preserves_fence_metadata() {
-    let document = Document::parse(
-        "  ~~~~ruby\n  puts 'wow'\n  ~~~~".to_string(),
-        &ParseOptions::default(),
-    )
-    .unwrap();
-    let json = serde_json::to_string(&document).unwrap();
-    let restored: Document = serde_json::from_str(&json).unwrap();
-    let node = restored.children(restored.root()).next().unwrap();
-    assert_eq!(
-        document_fence(&restored, node),
-        Some(CodeFence {
-            character: '~',
-            length: 4,
-            indent: 2
-        })
-    );
-}

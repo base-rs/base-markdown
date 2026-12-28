@@ -280,6 +280,42 @@ fn a_list_made_ordered_shows_its_start_for_an_item_with_no_number() {
     assert_eq!(numbers(&editor.view(), list), plain(&[3, 7]));
 }
 
+/// A number given to an item lasts past the commit: through its list made a bullet list, whose
+/// items show none, and ordered again in a later session.
+#[test]
+fn an_items_number_lasts_past_a_commit() {
+    let document = parse("");
+    let root = document.root();
+    let mut editor = edit(document);
+    let list = editor.append_child(root, ordered(2)).unwrap();
+    for _ in 0..3 {
+        let item = editor.append_child(list, item()).unwrap();
+        let paragraph = editor
+            .append_child(item, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("a")))
+            .unwrap();
+    }
+    let third = items(&editor.view(), list)[2];
+    editor.set_syntax(third, number(8)).unwrap();
+    let document = editor.commit();
+    assert_eq!(numbers(&document, list), plain(&[2, 3, 8]));
+    let mut editor = edit(document);
+    let bullets = EventKind::Start(Tag::List {
+        start: None,
+        tight: true,
+    });
+    editor.set_kind(list, bullets).unwrap();
+    let first = items(&editor.view(), list)[0];
+    editor.detach(first).unwrap();
+    let document = editor.commit();
+    assert_eq!(numbers(&document, list), vec![None, None]);
+    let mut editor = edit(document);
+    editor.set_kind(list, ordered(2)).unwrap();
+    assert_eq!(numbers(&editor.view(), list), plain(&[2, 8]));
+}
+
 /// `set_syntax` gives a later item of an ordered list a number of up to nine digits, without
 /// leading zeros, which it then shows, and refuses any other: the first item's number is its
 /// list's start, and an item of another list, or of none, shows none.
@@ -475,107 +511,4 @@ fn a_built_item_is_numbered_by_its_span_or_after_the_item_before_it() {
         .finish(String::new(), base_markdown::MarkdownOptions::default())
         .unwrap();
     assert_eq!(numbers(&document, first_list(&document)), plain(&[4, 5, 6]));
-}
-
-/// An explicit number is serialized and read back, and a later item without one, from a document
-/// serialized before items had numbers, shows its list's start, as loading numbers no item, so
-/// a document loads with the numbers it was written with. An item's entry
-/// that is not a number `set_syntax` could give, such as one with leading zeros, does not load,
-/// nor does a number on a node other than an item. A number on an item where it shows none, a
-/// first item or one of a bullet list, loads, as edits leave one there.
-#[cfg(feature = "serde")]
-#[test]
-fn an_items_number_is_serialized() {
-    use serde_json::json;
-    let document = parse("");
-    let root = document.root();
-    let mut editor = edit(document);
-    let list = editor.append_child(root, ordered(2)).unwrap();
-    for _ in 0..3 {
-        let item = editor.append_child(list, item()).unwrap();
-        let paragraph = editor
-            .append_child(item, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        editor
-            .append_child(paragraph, EventKind::Text(Text::Literal("a")))
-            .unwrap();
-    }
-    let third = items(&editor.view(), list)[2];
-    editor.set_syntax(third, number(8)).unwrap();
-    let document = editor.commit();
-    let value = serde_json::to_value(&document).unwrap();
-    let loaded: Document = serde_json::from_value(value.clone()).unwrap();
-    assert_eq!(numbers(&loaded, list), plain(&[2, 3, 8]));
-    // Written before items had numbers, the table holds none.
-    let mut older = value.clone();
-    older["syntax"] = json!({});
-    let older: Document = serde_json::from_value(older).unwrap();
-    assert_eq!(numbers(&older, list), plain(&[2, 2, 2]));
-    // A list made ordered, whose items have no numbers, loads as it was written.
-    let made = parse("- a\n- b\n- c\n");
-    let made_list = first_list(&made);
-    let mut made = edit(made);
-    made.set_kind(made_list, ordered(1)).unwrap();
-    let made = made.commit();
-    let json = serde_json::to_value(&made).unwrap();
-    let loaded: Document = serde_json::from_value(json.clone()).unwrap();
-    assert_eq!(numbers(&loaded, made_list), plain(&[1, 1, 1]));
-    assert_eq!(serde_json::to_value(&loaded).unwrap(), json);
-    // Made a bullet list, its items keep their entries, which show nothing, and load.
-    let mut bullets = edit(document.clone());
-    let kind = EventKind::Start(Tag::List {
-        start: None,
-        tight: true,
-    });
-    bullets.set_kind(list, kind).unwrap();
-    let first = items(&bullets.view(), list)[0];
-    bullets.detach(first).unwrap();
-    let bullets = bullets.commit();
-    let json = serde_json::to_value(&bullets).unwrap();
-    // The list's entry, `Nothing` once `set_kind` gave it a new kind, and each item's.
-    assert_eq!(json["syntax"]["entries"].as_array().unwrap().len(), 3);
-    let loaded: Document = serde_json::from_value(json).unwrap();
-    assert_eq!(numbers(&loaded, list), vec![None, None]);
-    // Made ordered again, the first shows the start and the other its number again.
-    let mut loaded = edit(loaded);
-    loaded.set_kind(list, ordered(2)).unwrap();
-    assert_eq!(numbers(&loaded.view(), list), plain(&[2, 8]));
-    // The third item's entry, the table's last, refused with other numbers.
-    for entry in [
-        json!({"Explicit": {"Item": {"number": 1_000_000_000_u32, "leading_zeros": 0}}}),
-        json!({"Explicit": {"Item": {"number": 3, "leading_zeros": 1}}}),
-        json!("Nothing"),
-        json!("Source"),
-        json!({"Explicit": {"Link": {"form": "explicit"}}}),
-    ] {
-        let mut wire = value.clone();
-        let entries = wire["syntax"]["entries"].as_array_mut().unwrap();
-        *entries.last_mut().unwrap() = entry.clone();
-        assert!(
-            serde_json::from_value::<Document>(wire).is_err(),
-            "{}",
-            entry
-        );
-    }
-    // A number on a node other than an item does not load.
-    let mut wire = value;
-    let paragraph = document.descendants(third).nth(1).unwrap();
-    let at = serde_json::to_value(paragraph).unwrap().as_u64().unwrap() as usize - 1;
-    let slots = wire["syntax"]["slots"].as_array_mut().unwrap();
-    slots.resize(at + 1, json!(0));
-    let slot = slots.iter().position(|slot| slot != &json!(0)).unwrap();
-    slots.swap(slot, at);
-    assert!(serde_json::from_value::<Document>(wire).is_err());
-}
-
-/// A parsed document holds no explicit spelling: each parsed item's source numbers it.
-#[cfg(feature = "serde")]
-#[test]
-fn a_parsed_document_holds_no_number() {
-    let document = parse("1. a\n1. b\n\n3) c\n7) d\n\n- 003. e\n  004. f\n");
-    let value = serde_json::to_value(&document).unwrap();
-    assert_eq!(
-        value["syntax"],
-        serde_json::json!({"slots": [], "entries": []})
-    );
 }

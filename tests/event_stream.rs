@@ -265,6 +265,7 @@ fn consumers_reject_broken_streams_and_propagate_writer_errors() {
         StreamError::InvalidRange.to_string(),
         "invalid source range"
     );
+    assert_eq!(StreamError::InvalidNesting.to_string(), "invalid nesting");
     struct Failing;
     impl std::fmt::Write for Failing {
         fn write_str(&mut self, _: &str) -> std::fmt::Result {
