@@ -35,10 +35,16 @@ fn insert_under(
     options: &InsertOptions,
 ) -> Result<base_markdown::Inserted, StreamError> {
     let heading = heading(editor, text);
-    let last = editor.view().heading_section_last(heading, true).unwrap();
+    let last = editor
+        .view()
+        .node(heading)
+        .unwrap()
+        .heading_section_last(true)
+        .map(|node| node.id())
+        .unwrap();
     let root = editor.view().root();
     editor.insert_from(
-        root,
+        root.id(),
         Some(last),
         source,
         source.children(source.root()),
@@ -129,7 +135,13 @@ fn inserting_into_a_detached_tree_binds_in_it() {
     let mut document = edit(document);
     document.detach(quote).unwrap();
     let other = parse("[^n] [^m]\n\n[^n]: Theirs.\n\n[^m]: Theirs too.\n");
-    let last = document.view().children(quote).last();
+    let last = document
+        .view()
+        .node(quote)
+        .unwrap()
+        .children()
+        .map(|node| node.id())
+        .last();
     let inserted = document
         .insert_from(
             quote,
@@ -141,19 +153,20 @@ fn inserting_into_a_detached_tree_binds_in_it() {
         .unwrap();
     let view = document.view();
     let calls: Vec<NodeId> = view
-        .descendants(quote)
-        .filter(|&id| {
-            matches!(
-                view.node(id).unwrap().kind,
-                EventKind::FootnoteReference { .. }
-            )
-        })
+        .node(quote)
+        .unwrap()
+        .descendants()
+        .filter(|node| matches!(node.kind(), EventKind::FootnoteReference { .. }))
+        .map(|node| node.id())
         .collect();
     // In the detached tree, `n` is bound by `Mine.`, which comes first, and `m` by the copy.
     let resolution = document.resolution();
     let view = resolution.view();
     let mine = view
-        .descendants(quote)
+        .node(quote)
+        .unwrap()
+        .descendants()
+        .map(|node| node.id())
         .find(|&id| resolution.text_content(id) == "Mine.")
         .unwrap();
     let html = |id: NodeId| {
@@ -167,16 +180,25 @@ fn inserting_into_a_detached_tree_binds_in_it() {
     assert!(!html(quote).contains("Theirs.<"));
     assert_eq!(calls.len(), 3);
     assert!(view
-        .descendants(inserted.nodes[inserted.nodes.len() - 1])
+        .node(inserted.nodes[inserted.nodes.len() - 1])
+        .unwrap()
+        .descendants()
+        .map(|node| node.id())
         .any(|id| resolution.text_content(id) == "Theirs too."));
     let _ = mine;
     // Attached before the document's `m`, its copy of `m` binds it there.
-    let root = view.root();
-    let first = view.children(root).next();
+    let root = view.root().id();
+    let first = view.root().first_child().map(|node| node.id());
     document.attach(root, quote, first).unwrap();
     let resolution = document.resolution();
     let bound = resolution.footnote_definition("M").unwrap();
-    assert!(resolution.view().descendants(quote).any(|id| id == bound));
+    assert!(resolution
+        .view()
+        .node(quote)
+        .unwrap()
+        .descendants()
+        .map(|node| node.id())
+        .any(|id| id == bound));
     check(&document.commit(), "detached");
 }
 
@@ -233,10 +255,11 @@ fn replacing_a_section_unbinds_what_its_definitions_bound() {
         // The section's call is in a detached tree of its own, without its definition, until the
         // commit frees it.
         let view = document.view();
-        assert!(view.descendants(old).any(|id| matches!(
-            view.node(id).unwrap().kind,
-            EventKind::FootnoteReference { .. }
-        )));
+        assert!(view
+            .node(old)
+            .unwrap()
+            .descendants()
+            .any(|node| matches!(node.kind(), EventKind::FootnoteReference { .. })));
         // The commit frees it, and its own normalize changes nothing.
         let document = commit_unchanged(document);
         assert!(document.node(old).is_none());
@@ -278,8 +301,13 @@ fn many_inserts_are_linear() {
         let mut documents: Vec<Editor> = (0..documents).map(|_| edit(parse("# A\n"))).collect();
         timed(|| {
             for document in &mut documents {
-                let root = document.view().root();
-                let mut last = document.view().children(root).last();
+                let root = document.view().root().id();
+                let mut last = document
+                    .view()
+                    .root()
+                    .children()
+                    .last()
+                    .map(|node| node.id());
                 for _ in 0..inserts {
                     let inserted = document
                         .insert_from(
@@ -498,7 +526,13 @@ fn many_inserts_into_one_item_are_linear() {
         let mut document = edit(document);
         timed(|| {
             for &item in &items {
-                let mut last = document.view().children(item).last();
+                let mut last = document
+                    .view()
+                    .node(item)
+                    .unwrap()
+                    .children()
+                    .map(|node| node.id())
+                    .last();
                 for _ in 0..inserts {
                     let inserted = document
                         .insert_from(
@@ -527,8 +561,10 @@ fn many_inserts_into_one_item_are_linear() {
 fn a_copied_item_keeps_its_spread() {
     let spreads = |document: View<'_>| -> Vec<bool> {
         document
-            .descendants(document.root())
-            .filter_map(|id| match document.node(id).unwrap().kind {
+            .root()
+            .descendants()
+            .map(|node| node.id())
+            .filter_map(|id| match *document.node(id).unwrap().kind() {
                 EventKind::Start(Tag::Item { spread, .. }) => Some(spread),
                 _ => None,
             })
@@ -545,6 +581,8 @@ fn a_copied_item_keeps_its_spread() {
     let view = document.view();
     assert_eq!(spreads(view), [true, false, true]);
     assert!(view
-        .descendants(inserted.nodes[0])
-        .all(|id| view.syntax(id).is_none()));
+        .node(inserted.nodes[0])
+        .unwrap()
+        .descendants()
+        .all(|node| node.syntax().is_none()));
 }

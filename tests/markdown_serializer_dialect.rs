@@ -932,7 +932,7 @@ fn a_caret_definition_after_a_copy_stays_written() {
     editor.normalize();
     // Normalizing leaves the detached tree as it is, which the commit then frees. The commit's
     // own normalize, the second, changes nothing.
-    assert_eq!(editor.view().descendants(quote).count(), 4);
+    assert_eq!(editor.view().node(quote).unwrap().descendants().count(), 4);
     let document = commit_unchanged(editor);
     assert!(unchanged_by_normalize(&document));
     assert!(document.node(quote).is_none());
@@ -957,7 +957,12 @@ fn strikethrough_between_letters() {
         vec![EventKind::Text(Text::Literal("a"))],
     );
     let view = editor.view();
-    let heading = view.node(view.root()).unwrap().first_child().unwrap();
+    let heading = view
+        .node(view.root().id())
+        .unwrap()
+        .first_child()
+        .unwrap()
+        .id();
     let delete = editor
         .append_child(heading, EventKind::Start(Tag::Delete))
         .unwrap();

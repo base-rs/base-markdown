@@ -27,7 +27,13 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
             heading_shift: shift,
         };
         document
-            .insert_from(root, None, source, source.children(source.root()), &options)
+            .insert_from(
+                root.id(),
+                None,
+                source,
+                source.children(source.root()),
+                &options,
+            )
             .map(|_| ())
     };
     let mut document = edit(Document::parse("a\n", &commonmark).unwrap());

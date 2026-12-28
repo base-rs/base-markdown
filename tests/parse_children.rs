@@ -115,7 +115,7 @@ fn copy_in(editor: &mut Editor, parent: NodeId, fragment: &Document) {
 fn find(document: &impl Resolved, matches: impl Fn(&EventKind<'_>) -> bool) -> NodeId {
     document
         .descendants(document.root())
-        .find(|id| matches(&document.node(*id).unwrap().kind))
+        .find(|id| matches(document.node(*id).unwrap().kind()))
         .unwrap()
 }
 
@@ -123,7 +123,7 @@ fn kinds(document: &impl Resolved, parent: NodeId) -> Vec<String> {
     document
         .descendants(parent)
         .skip(1)
-        .map(|id| format!("{:?}", document.node(id).unwrap().kind))
+        .map(|id| format!("{:?}", document.node(id).unwrap().kind()))
         .collect()
 }
 
@@ -132,7 +132,7 @@ fn kinds(document: &impl Resolved, parent: NodeId) -> Vec<String> {
 fn destinations(document: &impl Resolved) -> Vec<String> {
     document
         .descendants(document.root())
-        .filter_map(|id| match &document.node(id).unwrap().kind {
+        .filter_map(|id| match document.node(id).unwrap().kind() {
             EventKind::Start(Tag::Link(_)) => Some(
                 document
                     .destination(id)
@@ -148,7 +148,7 @@ fn footnote_references(document: &impl Resolved) -> usize {
         .descendants(document.root())
         .filter(|id| {
             matches!(
-                document.node(*id).unwrap().kind,
+                document.node(*id).unwrap().kind(),
                 EventKind::FootnoteReference { .. }
             )
         })
@@ -209,7 +209,7 @@ fn every_container_that_holds_phrasing_reads_a_paragraphs_content() {
         let view = editor.view();
         // Link text is read as written in a link, where whitespace at its edges stays.
         let link = matches!(
-            view.node(parent).unwrap().kind,
+            view.node(parent).unwrap().kind(),
             EventKind::Start(Tag::Link { .. })
         );
         assert_eq!(
@@ -220,7 +220,7 @@ fn every_container_that_holds_phrasing_reads_a_paragraphs_content() {
                 "x y z <b>h</b> * &"
             },
             "{:?}",
-            view.node(parent).unwrap().kind
+            view.node(parent).unwrap().kind()
         );
         reads_back(normalize_and_commit(editor));
     }
@@ -294,7 +294,7 @@ fn a_container_that_holds_phrasing_rejects_block_syntax_and_is_left_unchanged() 
             fragment
         );
         let view = editor.view();
-        assert_eq!(kinds(&view, view.root()), before);
+        assert_eq!(kinds(&view, view.root().id()), before);
         // A session in which no edit succeeded gives the document back as it was.
         let document = editor.commit();
         assert_eq!(kinds(&document, document.root()), before);
@@ -339,7 +339,7 @@ fn every_container_that_holds_blocks_reads_blocks() {
         let view = editor.view();
         let blocks: Vec<_> = view
             .children(parent)
-            .map(|id| view.node(id).unwrap().kind.clone())
+            .map(|id| view.node(id).unwrap().kind().clone())
             .filter(|kind| !matches!(kind, EventKind::Separator { .. }))
             .collect();
         assert!(matches!(
@@ -386,7 +386,7 @@ fn lists_tables_and_their_parts_and_leaves_are_rejected() {
         Err(StreamError::InvalidRange)
     ));
     let view = editor.view();
-    assert_eq!(kinds(&view, view.root()), before);
+    assert_eq!(kinds(&view, view.root().id()), before);
 }
 
 #[test]
@@ -408,7 +408,7 @@ fn references_and_footnote_calls_resolve_against_the_documents_definitions() {
     });
     // A reference is stored by its name, as in a parsed document.
     assert!(matches!(
-        &view.node(link).unwrap().kind,
+        &view.node(link).unwrap().kind(),
         EventKind::Start(Tag::Link(Target::Reference(reference)))
             if reference.kind == ReferenceKind::Full
                 && reference.label.resolve(view.source()).ok() == Some("R")
@@ -472,7 +472,7 @@ fn a_fragment_deeper_in_a_cell_is_read_as_a_paragraphs() {
     let view = editor.view();
     let code = view.children(emphasis).next().unwrap();
     assert!(matches!(
-        &view.node(code).unwrap().kind,
+        &view.node(code).unwrap().kind(),
         EventKind::Code { value, .. } if value.resolve(view.source()).ok() == Some("a\\|b")
     ));
     let document = editor.commit();
@@ -491,7 +491,7 @@ fn a_fragment_deeper_in_a_cell_is_read_as_a_paragraphs() {
     let view = editor.view();
     let code = view.children(cell).next().unwrap();
     assert!(matches!(
-        &view.node(code).unwrap().kind,
+        &view.node(code).unwrap().kind(),
         EventKind::Code { value, .. } if value.resolve(view.source()).ok() == Some("a|b")
     ));
     // An image outside a link can hold a call.
@@ -557,7 +557,7 @@ fn a_fragment_can_define_a_label_again_and_the_first_binds() {
             resolution.text_content(id)
         } else {
             let id = resolution.definition(label).unwrap();
-            match &view.node(id).unwrap().kind {
+            match view.node(id).unwrap().kind() {
                 EventKind::Definition { destination, .. } => {
                     destination.resolve(view.source()).unwrap().to_owned()
                 }
@@ -613,7 +613,7 @@ fn frontmatter_is_never_read_and_the_documents_own_is_kept() {
     assert_eq!(view.frontmatter(), Some("k: v\n"));
     let blocks: Vec<_> = view
         .children(root)
-        .map(|id| view.node(id).unwrap().kind.clone())
+        .map(|id| view.node(id).unwrap().kind().clone())
         .filter(|kind| !matches!(kind, EventKind::Separator { .. }))
         .collect();
     assert!(matches!(
@@ -765,7 +765,7 @@ fn parsing_into_the_container_of_the_first_definition_binds_the_next_outside_it(
     editor.replace_children(quote, "[a]").unwrap();
     assert_eq!(destinations(&editor.view()), ["/second"]);
     let view = editor.view();
-    let paragraph = view.children(view.root()).nth(2).unwrap();
+    let paragraph = view.root().children().nth(2).unwrap().id();
     editor.replace_children(paragraph, "[a]").unwrap();
     assert_eq!(destinations(&editor.view()), ["/second", "/second"]);
     reads_back(normalize_and_commit(editor));
@@ -787,7 +787,10 @@ fn parsing_children_adds_and_removes_definitions() {
     let view = editor.view();
     assert_eq!(view.resolve().definition("b"), None);
     let c = view.resolve().definition("c").unwrap();
-    assert_eq!(view.node(c).unwrap().parent(), Some(quote));
+    assert_eq!(
+        view.node(c).unwrap().parent().map(|node| node.id()),
+        Some(quote)
+    );
     assert!(view.resolve().footnote_definition("N").is_some());
     // `[x][b]` is a name that nothing binds now, and `[x][c]` was read as text.
     assert_eq!(destinations(&view), ["unbound"]);
@@ -814,7 +817,7 @@ fn an_item_whose_blocks_are_parsed_keeps_its_spread() {
         editor.replace_children(item, fragment).unwrap();
         assert!(
             matches!(
-                editor.view().node(item).unwrap().kind,
+                editor.view().node(item).unwrap().kind(),
                 EventKind::Start(Tag::Item { spread: false, .. })
             ),
             "{:?}",
@@ -839,7 +842,7 @@ fn a_detached_parent_resolves_against_the_trees_definitions() {
     let view = editor.view();
     let link = view.children(paragraph).next().unwrap();
     assert!(matches!(
-        &view.node(link).unwrap().kind,
+        &view.node(link).unwrap().kind(),
         EventKind::Start(Tag::Link(Target::Reference(_)))
     ));
     assert_eq!(view.resolve().destination(link), Some(("/u", None)));
@@ -1272,9 +1275,10 @@ fn a_replacement_reads_without_the_definitions_it_replaces() {
     // The fragment's `[r]` is text; the one after the quote, read as a reference when parsed,
     // is unbound now, and normalizing makes it text.
     let view = editor.view();
-    assert!(view
-        .descendants(quote)
-        .all(|id| !matches!(view.node(id).unwrap().kind, EventKind::Start(Tag::Link(_)))));
+    assert!(view.descendants(quote).all(|id| !matches!(
+        view.node(id).unwrap().kind(),
+        EventKind::Start(Tag::Link(_))
+    )));
     assert_eq!(
         reads_back(normalize_and_commit(editor)),
         "> \\[r] x\n\n\\[r]\n"

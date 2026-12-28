@@ -301,7 +301,11 @@ fn events(resolution: &impl Resolves, id: NodeId) -> String {
 // as a fresh resolution does.
 fn assert_bindings(editor: &mut Editor<String>, context: &str) {
     let document = editor.view();
-    let ids: Vec<_> = document.descendants(document.root()).collect();
+    let ids: Vec<_> = document
+        .root()
+        .descendants()
+        .map(|node| node.id())
+        .collect();
     let fresh: Vec<_> = {
         let resolution = document.resolve();
         ids.iter()
@@ -371,7 +375,7 @@ fn attached(tree: &impl Read) -> Vec<String> {
     let shape = |id: NodeId| {
         let node = tree.node(id).unwrap();
         let links = (node.parent(), node.first_child(), node.next_sibling());
-        let kind = match &node.kind {
+        let kind = match node.kind() {
             EventKind::Start(Tag::List { start, .. }) => EventKind::Start(Tag::List {
                 start: *start,
                 tight: true,
@@ -386,7 +390,7 @@ fn attached(tree: &impl Read) -> Vec<String> {
             "{:?} {:?} {:?} {:?} {:?}",
             id,
             links,
-            node.span,
+            node.span(),
             kind,
             tree.syntax(id)
         )

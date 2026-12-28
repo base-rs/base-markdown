@@ -7,18 +7,18 @@
 
 #![allow(dead_code)]
 
-use crate::support::session::{edit, Read};
+use crate::support::session::{edit, NodeData, Read};
 use base_markdown::stream::{Event, EventKind, Tag, Target, Text};
 use base_markdown::{
-    Children, Document, DocumentEvents, DocumentNode, Editor, NodeId, ParseOptions, Refusal,
-    Resolution, ViewResolution,
+    Document, DocumentEvents, Editor, NodeId, NodeRef, ParseOptions, Refusal, Resolution,
+    ViewResolution,
 };
 
 // What the tests read of a resolution: a document's own, or an editing session's.
 pub(crate) trait Resolves {
     fn source(&self) -> &str;
-    fn node(&self, id: NodeId) -> Option<&DocumentNode>;
-    fn children(&self, id: NodeId) -> Children<'_>;
+    fn node(&self, id: NodeId) -> Option<NodeData<'_>>;
+    fn children(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_>;
     fn subtree_events(&self, id: NodeId) -> DocumentEvents<'_, String>;
 }
 
@@ -26,11 +26,11 @@ impl Resolves for Resolution<'_, String> {
     fn source(&self) -> &str {
         self.document().source()
     }
-    fn node(&self, id: NodeId) -> Option<&DocumentNode> {
-        self.document().node(id)
+    fn node(&self, id: NodeId) -> Option<NodeData<'_>> {
+        self.document().node(id).map(NodeData::from)
     }
-    fn children(&self, id: NodeId) -> Children<'_> {
-        self.document().children(id)
+    fn children(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
+        Box::new(self.document().children(id))
     }
     fn subtree_events(&self, id: NodeId) -> DocumentEvents<'_, String> {
         Resolution::subtree_events(self, id)
@@ -41,11 +41,12 @@ impl Resolves for ViewResolution<'_, String> {
     fn source(&self) -> &str {
         self.view().source()
     }
-    fn node(&self, id: NodeId) -> Option<&DocumentNode> {
-        self.view().node(id)
+    fn node(&self, id: NodeId) -> Option<NodeData<'_>> {
+        self.view().node(id).map(NodeData::from)
     }
-    fn children(&self, id: NodeId) -> Children<'_> {
-        self.view().children(id)
+    fn children(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
+        let children = self.view().node(id).into_iter().flat_map(NodeRef::children);
+        Box::new(children.map(NodeRef::id))
     }
     fn subtree_events(&self, id: NodeId) -> DocumentEvents<'_, String> {
         ViewResolution::subtree_events(self, id)
@@ -106,7 +107,7 @@ pub(crate) fn visible(resolution: &impl Resolves, block: NodeId) -> Vec<Visible>
         if leaving {
             match &event.kind {
                 EventKind::Text(close) => push(&mut output, &resolve(close), true),
-                EventKind::End(_) => match &document.node(id).unwrap().kind {
+                EventKind::End(_) => match document.node(id).unwrap().kind() {
                     EventKind::Start(tag) => match (tag, attention_index(tag)) {
                         (_, Some(index)) => {
                             spans[index].pop();
@@ -121,7 +122,7 @@ pub(crate) fn visible(resolution: &impl Resolves, block: NodeId) -> Vec<Visible>
             }
             continue;
         }
-        let node = &document.node(id).unwrap().kind;
+        let node = &document.node(id).unwrap().kind();
         match (&event.kind, node) {
             // The opening bracket of a reference that nothing binds.
             (EventKind::Text(open), EventKind::Start(_)) => {
@@ -183,7 +184,7 @@ pub(crate) fn blocks<T: Read + ?Sized>(document: &T) -> Vec<NodeId> {
         .descendants(document.root())
         .filter(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 EventKind::Start(Tag::Paragraph | Tag::Heading(_) | Tag::TableCell)
             )
         })
@@ -255,7 +256,7 @@ pub(crate) const ATTENTION: &[&str] = &[
 pub(crate) fn paragraph_of(editor: &mut Editor<String>) -> NodeId {
     let root = editor.view().root();
     editor
-        .append_child(root, EventKind::Start(Tag::Paragraph))
+        .append_child(root.id(), EventKind::Start(Tag::Paragraph))
         .unwrap()
 }
 

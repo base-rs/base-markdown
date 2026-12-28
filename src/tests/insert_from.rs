@@ -79,7 +79,14 @@ fn an_unbound_reference_is_copied_whole() {
             .unwrap();
         assert_eq!(html(&document.view()), expected);
         // The listed nodes are the paragraph's children after the one that was there.
-        let children: Vec<NodeId> = document.view().children(target).skip(1).collect();
+        let children: Vec<NodeId> = document
+            .view()
+            .node(target)
+            .unwrap()
+            .children()
+            .map(|node| node.id())
+            .skip(1)
+            .collect();
         assert_eq!(inserted.nodes, children);
         check(&document.commit(), text);
     }
@@ -110,8 +117,11 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
             .unwrap();
         let view = document.view();
         let names: Vec<bool> = view
-            .children(root)
-            .map(|id| matches!(view.node(id).unwrap().kind, EventKind::Separator { .. }))
+            .node(root)
+            .unwrap()
+            .children()
+            .map(|node| node.id())
+            .map(|id| matches!(view.node(id).unwrap().kind(), EventKind::Separator { .. }))
             .collect();
         assert_eq!(names, [false, false, false], "{after}");
         let expected = if after {
@@ -178,7 +188,7 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
             &InsertOptions::default(),
         )
         .unwrap();
-    assert_eq!(document.view().children(root).count(), 2);
+    assert_eq!(document.view().node(root).unwrap().children().count(), 2);
     document.detach(strong).unwrap();
     assert_eq!(
         failed(document.append_child(root, EventKind::Rule)),
@@ -260,8 +270,10 @@ pub(crate) fn detached_where(
     loop {
         let view = editor.view();
         let Some(id) = view
-            .descendants(view.root())
-            .find(|&id| definition(&view.node(id).unwrap().kind) && accept(view, id))
+            .root()
+            .descendants()
+            .map(|node| node.id())
+            .find(|&id| definition(view.node(id).unwrap().kind()) && accept(view, id))
         else {
             break;
         };

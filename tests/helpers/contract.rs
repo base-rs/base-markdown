@@ -38,14 +38,14 @@ pub(crate) fn first(document: &impl Read, id: NodeId) -> NodeId {
 pub(crate) fn find(document: &impl Read, matches: impl Fn(&EventKind) -> bool) -> NodeId {
     document
         .descendants(document.root())
-        .find(|&id| matches(&document.node(id).unwrap().kind))
+        .find(|&id| matches(document.node(id).unwrap().kind()))
         .unwrap()
 }
 
 pub(crate) fn all(document: &impl Read, matches: impl Fn(&EventKind) -> bool) -> Vec<NodeId> {
     document
         .descendants(document.root())
-        .filter(|&id| matches(&document.node(id).unwrap().kind))
+        .filter(|&id| matches(document.node(id).unwrap().kind()))
         .collect()
 }
 

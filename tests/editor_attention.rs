@@ -453,7 +453,7 @@ fn taking_attention_out_checks_the_block_in_its_place() {
 fn spacing(document: &impl Read) -> Vec<(NodeId, EventKind<'static>)> {
     document
         .descendants(document.root())
-        .map(|id| (id, document.node(id).unwrap().kind.clone()))
+        .map(|id| (id, document.node(id).unwrap().kind().clone()))
         .filter(|(_, kind)| matches!(kind, EventKind::Start(Tag::List { .. } | Tag::Item { .. })))
         .collect()
 }

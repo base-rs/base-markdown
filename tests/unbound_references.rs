@@ -583,7 +583,7 @@ fn shortcuts_that_would_read_as_checkboxes() {
             .collect();
         let mut editor = document.edit(MarkdownOptions::default());
         for id in emptied_nodes {
-            let kind = match editor.view().node(id).unwrap().kind.clone() {
+            let kind = match editor.view().node(id).unwrap().kind().clone() {
                 EventKind::Code { language, .. } => EventKind::Code {
                     value: Text::Literal(""),
                     language,
@@ -618,7 +618,7 @@ fn shortcuts_that_would_read_as_checkboxes() {
     let mut editor = document.edit(MarkdownOptions::default());
     for id in ids {
         let view = editor.view();
-        if let EventKind::Text(value) = &view.node(id).unwrap().kind {
+        if let EventKind::Text(value) = &view.node(id).unwrap().kind() {
             let value = match value.resolve(view.source()).unwrap() {
                 "a" => "",
                 " b" => "\nb",
@@ -656,7 +656,7 @@ fn shortcuts_that_would_read_as_checkboxes() {
     let mut editor = document.edit(MarkdownOptions::default());
     for id in ids {
         let view = editor.view();
-        match view.node(id).unwrap().kind.clone() {
+        match view.node(id).unwrap().kind().clone() {
             EventKind::Text(value) if value.resolve(view.source()).unwrap() == "a" => {
                 editor
                     .set_kind(id, EventKind::Text(Text::Literal("")))

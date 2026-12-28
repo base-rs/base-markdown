@@ -2546,7 +2546,7 @@ fn built_table(
         .descendants(document.root())
         .filter(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 EventKind::Start(Tag::TableRow)
             )
         })

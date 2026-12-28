@@ -859,7 +859,7 @@ fn item_spread_ignores_lines_of_detached_blocks() {
             document.detach(block).unwrap();
             assert!(
                 matches!(
-                    document.view().node(outer).unwrap().kind,
+                    document.view().node(outer).unwrap().kind(),
                     EventKind::Start(Tag::Item { spread: false, .. })
                 ),
                 "{:?}",

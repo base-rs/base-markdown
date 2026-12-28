@@ -23,7 +23,7 @@ pub(crate) fn children(
 ) -> Vec<NodeId> {
     document
         .children(id)
-        .filter(|&child| keep(&document.node(child).unwrap().kind))
+        .filter(|&child| keep(document.node(child).unwrap().kind()))
         .collect()
 }
 

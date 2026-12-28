@@ -382,7 +382,7 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
                 built_inline(&document, id, None)
             } else {
                 let mut inline = edit(document.clone());
-                let root = inline.view().root();
+                let root = inline.view().root().id();
                 inline.extract_children(root).unwrap();
                 inline.attach(root, id, None).unwrap();
                 commit_unchanged(inline)
@@ -469,7 +469,7 @@ fn clause_3_3_empty_attention_written_alone_has_no_spelling() {
         document.set_kind(child, text("")).unwrap();
         document.normalize();
         assert_eq!(
-            document.view().children(attention).count(),
+            document.view().node(attention).unwrap().children().count(),
             1,
             "{:?}",
             source

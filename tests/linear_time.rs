@@ -463,7 +463,7 @@ fn normalizing_a_built_table_of_narrow_rows_is_linear() {
     // padding each row to the widest gave `count` squared (#340). The counts need no clock.
     let counts = |count: usize| {
         let mut editor = edit(parse(""));
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         let table = editor
             .append_child(
                 root,
@@ -529,7 +529,7 @@ fn rendering_a_built_table_of_narrow_rows_is_linear() {
     // `count` squared cells. The bytes are counted, so this needs no clock.
     let sizes = |count: usize| {
         let mut editor = edit(parse(""));
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         let table = editor
             .append_child(
                 root,
@@ -705,7 +705,7 @@ fn late_block(name: &str, paragraphs: usize) -> (Document, NodeId) {
         return (document, last);
     }
     let mut editor = edit(parse(&filler));
-    let root = editor.view().root();
+    let root = editor.view().root().id();
     let block = match name {
         "paragraph" => attention(&mut editor, root),
         "loose list" => {
@@ -1086,7 +1086,7 @@ fn per_node_queries_and_edits_on_a_wide_document_are_linear() {
         let mut editor = edit(document);
         timed(|| {
             for &id in &nodes {
-                match editor.view().node(id).unwrap().kind {
+                match editor.view().node(id).unwrap().kind() {
                     EventKind::Start(Tag::Heading(_)) => editor
                         .set_kind(id, EventKind::Start(Tag::Heading(2)))
                         .unwrap(),
@@ -1145,8 +1145,22 @@ fn per_call_lookups_sections_and_syntax_are_linear() {
                 black_box(resolution.footnote_definition(&format!("F{index}")));
             }
             for &heading in &headings {
-                black_box(editor.view().heading_section_last(heading, true));
-                black_box(editor.view().heading_section_last(heading, false));
+                black_box(
+                    editor
+                        .view()
+                        .node(heading)
+                        .unwrap()
+                        .heading_section_last(true)
+                        .map(|node| node.id()),
+                );
+                black_box(
+                    editor
+                        .view()
+                        .node(heading)
+                        .unwrap()
+                        .heading_section_last(false)
+                        .map(|node| node.id()),
+                );
             }
             for &link in &links {
                 editor
@@ -1179,12 +1193,12 @@ fn writing_a_built_document_spelled_explicitly_throughout_is_linear() {
             .unwrap();
         let ids: Vec<NodeId> = {
             let view = editor.view();
-            view.descendants(view.root()).collect()
+            view.root().descendants().map(|node| node.id()).collect()
         };
         let spell = timed(|| {
             let mut links = Vec::new();
             for &id in &ids {
-                let syntax = match editor.view().node(id).unwrap().kind {
+                let syntax = match editor.view().node(id).unwrap().kind() {
                     EventKind::Start(Tag::Item { .. }) => continue,
                     EventKind::Start(Tag::Link(_)) => {
                         links.push(id);
@@ -1218,7 +1232,7 @@ fn replacing_sections_without_footnotes_is_linear() {
     let replacement = parse("# r\n\nc *d*\n");
     assert_linear("replace", 1 << 7, |count| {
         let mut editor = edit(parse(&"# a\n\nb\n\n".repeat(count)));
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         timed(|| {
             for _ in 0..count {
                 editor
@@ -1598,7 +1612,7 @@ fn normalizing_a_nest_of_lists_that_change_is_linear() {
             // Edited in a session, whose tree the timed part normalizes.
             let mut editor = edit(document);
             for id in nodes {
-                match editor.view().node(id).unwrap().kind {
+                match *editor.view().node(id).unwrap().kind() {
                     EventKind::Start(Tag::List { start, .. }) if !loosen => {
                         let tight = false;
                         let kind = EventKind::Start(Tag::List { start, tight });
@@ -1612,7 +1626,7 @@ fn normalizing_a_nest_of_lists_that_change_is_linear() {
                         editor.append_child(paragraph, text).unwrap();
                     }
                     EventKind::Start(Tag::Paragraph) if !loosen => {
-                        let item = editor.view().node(id).unwrap().parent().unwrap();
+                        let item = editor.view().node(id).unwrap().parent().unwrap().id();
                         let options = base_markdown::InsertOptions::default();
                         editor
                             .insert_from(item, None, &source, [table], &options)
@@ -1660,7 +1674,7 @@ fn table_chain(depth: usize, mixed: bool) -> Editor {
         };
         at = container;
         if matches!(
-            editor.view().node(at).unwrap().kind,
+            editor.view().node(at).unwrap().kind(),
             EventKind::Start(Tag::List { .. })
         ) {
             let checked = mixed.then_some(true);
@@ -1936,7 +1950,7 @@ fn settling_the_spacing_of_lists_is_linear() {
             let mut editor = edit(document);
             for id in ids {
                 if let EventKind::Start(Tag::List { start, tight }) =
-                    editor.view().node(id).unwrap().kind
+                    *editor.view().node(id).unwrap().kind()
                 {
                     let kind = Tag::List {
                         start,
@@ -2014,7 +2028,7 @@ fn editing_and_normalizing_again_and_again_is_linear() {
 
 /// Add a paragraph of `texts` texts to the root and detach it, which the commit frees.
 fn detach_a_paragraph(editor: &mut Editor, texts: usize) {
-    let root = editor.view().root();
+    let root = editor.view().root().id();
     let paragraph = editor
         .append_child(root, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -2884,7 +2898,11 @@ fn wrapping_a_detached_tree_again_and_again_is_linear() {
     // Each new container joins the tree it wraps, which keeps its number.
     assert_linear("wrap a detached tree again and again", 1 << 8, |count| {
         let (mut editor, nest) = detached_nest(count);
-        let paragraph = editor.view().children(editor.view().root()).next().unwrap();
+        let paragraph = editor
+            .view()
+            .children(editor.view().root().id())
+            .next()
+            .unwrap();
         let mut tree = nest[0];
         timed(|| {
             for _ in 0..count {
@@ -3014,7 +3032,7 @@ fn replacing_sections_with_footnotes_is_linear() {
     let replacement = parse("# r\n\nc[^z]\n\n[^z]: w\n");
     assert_linear("replace", 1 << 7, |count| {
         let mut editor = edit(parse(&"# a\n\nb\n\n".repeat(count)));
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         timed(|| {
             for _ in 0..count {
                 editor
@@ -3500,7 +3518,7 @@ fn numbering_lists_after_paragraphs_is_linear() {
             let mut editor = edit(document);
             for id in ids {
                 if let EventKind::Start(Tag::List { start, .. }) =
-                    editor.view().node(id).unwrap().kind
+                    *editor.view().node(id).unwrap().kind()
                 {
                     let list = Tag::List { start, tight: true };
                     editor.set_kind(id, EventKind::Start(list)).unwrap();
@@ -3608,7 +3626,7 @@ fn first_items(document: &impl Read) -> Vec<NodeId> {
         .descendants(document.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 EventKind::Start(Tag::List { start: Some(_), .. })
             )
         })
@@ -3653,7 +3671,7 @@ fn numbered_list(how: &str, count: usize) -> Editor {
         "built without spans" => build(false),
         "appended" | "attached" => {
             let mut editor = edit(parse(""));
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             let list = editor.append_child(root, ordered.clone()).unwrap();
             for _ in 0..count {
                 let item = editor.append_child(list, item.clone()).unwrap();
@@ -3669,7 +3687,7 @@ fn numbered_list(how: &str, count: usize) -> Editor {
             let other = parse(&source);
             let list = document_list(&other);
             let mut editor = edit(parse("x\n"));
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             editor
                 .insert_from(root, None, &other, [list], &Default::default())
                 .unwrap();
@@ -3686,7 +3704,7 @@ fn document_list(document: &impl Read) -> NodeId {
         .children(document.root())
         .find(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 EventKind::Start(Tag::List { .. })
             )
         })
@@ -3794,7 +3812,7 @@ fn numbering_every_item_of_a_large_built_list_is_linear() {
     assert_linear("replaced a section", 1 << 10, |count| {
         let replacement = parse(&numbered(count));
         let mut editor = edit(parse("# a\n\nb\n"));
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         timed(|| {
             assert!(editor
                 .replace_heading_section(root, 0, &replacement, false, false)

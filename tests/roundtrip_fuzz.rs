@@ -211,20 +211,19 @@ fn soft_breaks(document: &mut Editor) {
     let view = document.view();
     let mut pending = vec![view.root()];
     let mut soft = Vec::new();
-    while let Some(id) = pending.pop() {
-        let kind = &view.node(id).unwrap().kind;
+    while let Some(node) = pending.pop() {
+        let kind = node.kind();
         if let EventKind::Text(value) = kind {
             if value.resolve(view.source()).unwrap() == "\n" {
-                soft.push(id);
+                soft.push((node.parent().unwrap().id(), node.id()));
             }
         }
         if !matches!(kind, EventKind::Start(Tag::TableCell)) {
-            pending.extend(view.children(id));
+            pending.extend(node.children());
         }
     }
     // A text cannot become a soft break in place, so a soft break takes its place.
-    for id in soft {
-        let parent = document.view().node(id).unwrap().parent().unwrap();
+    for (parent, id) in soft {
         let soft = document
             .append_child(parent, EventKind::SoftBreak(EventText::Literal("\n")))
             .unwrap();
@@ -875,7 +874,7 @@ fn html_edit_once<S: AsRef<str>>(
 ) -> Result<(), base_markdown::stream::StreamError> {
     use base_markdown::stream::Target;
     let view = document.view();
-    let ids: Vec<_> = view.descendants(view.root()).collect();
+    let ids: Vec<_> = view.root().descendants().map(|node| node.id()).collect();
     let (id, other) = (ids[random.below(ids.len())], ids[random.below(ids.len())]);
     let payload = || EventText::Literal(PAYLOAD);
     let resource = || Target::Resource {
@@ -1061,14 +1060,14 @@ fn render_safely<S: AsRef<str>>(document: View<'_, S>, flags: usize) -> Result<(
         .map_err(|error| format!("render_html returned {error:?}"))?;
     let mut probed = as_built(document);
     let view = probed.view();
-    let ids: Vec<_> = view.descendants(view.root()).collect();
+    let ids: Vec<_> = view.root().descendants().map(|node| node.id()).collect();
     let probe = if options.allow_dangerous_html {
         PROBE
     } else {
         SAFE_PROBE
     };
     for id in ids {
-        if let EventKind::Html { block, .. } = probed.view().node(id).unwrap().kind {
+        if let EventKind::Html { block, .. } = *probed.view().node(id).unwrap().kind() {
             let probe = EventKind::Html {
                 value: EventText::Literal(probe),
                 block,

@@ -37,7 +37,7 @@ fn serializes_extracted_fragments() -> Result<(), base_markdown::message::Messag
     let fragment = node.extract_children(root).expect("root has children");
     // Extracted, the fragment is out of the tree, and a session's view writes no Markdown, while
     // its commit frees a detached node, so the fragment is written attached again, once committed.
-    assert_eq!(node.view().children(root).count(), 0);
+    assert_eq!(node.view().node(root).unwrap().children().count(), 0);
     assert_eq!(node.view().node(fragment[0]).unwrap().parent(), None);
     node.attach(root, fragment[0], None).unwrap();
     let node = node.commit();

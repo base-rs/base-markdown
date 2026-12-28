@@ -34,7 +34,7 @@ fn escaping_a_backslash_before_an_escape_is_linear() {
         1 << 9,
         |count| {
             let mut editor = edit(parse(""));
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             editor
                 .append_child(
                     root,
@@ -77,13 +77,13 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
     type Container = fn(&mut Editor) -> NodeId;
     let shapes: [(&str, Container); 6] = [
         ("paragraph", |editor| {
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             editor
                 .append_child(root, EventKind::Start(Tag::Paragraph))
                 .unwrap()
         }),
         ("paragraph with attention", |editor| {
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             let paragraph = editor
                 .append_child(root, EventKind::Start(Tag::Paragraph))
                 .unwrap();
@@ -96,7 +96,7 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
             paragraph
         }),
         ("emphasis", |editor| {
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             let paragraph = editor
                 .append_child(root, EventKind::Start(Tag::Paragraph))
                 .unwrap();
@@ -105,13 +105,13 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
                 .unwrap()
         }),
         ("heading", |editor| {
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             editor
                 .append_child(root, EventKind::Start(Tag::Heading(2)))
                 .unwrap()
         }),
         ("link text", |editor| {
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             let paragraph = editor
                 .append_child(root, EventKind::Start(Tag::Paragraph))
                 .unwrap();
@@ -126,7 +126,7 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
                 .unwrap()
         }),
         ("table cell", |editor| {
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             let table = editor
                 .append_child(
                     root,
@@ -297,7 +297,7 @@ fn writing_blocks_that_write_nothing_is_linear() {
         for (label, build) in shapes {
             assert_linear(label, 1 << 10, |count| {
                 let mut editor = edit(parse(""));
-                let root = editor.view().root();
+                let root = editor.view().root().id();
                 let item = list(&mut editor, root);
                 build(&mut editor, item, count, attention);
                 // As built: the commit would remove what writes nothing.

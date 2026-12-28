@@ -21,12 +21,12 @@ fn set_frontmatter<S: AsRef<str>>(
 ) -> Result<(), base_markdown::stream::StreamError> {
     let view = editor.view();
     let root = view.root();
-    let EventKind::Start(Tag::Document { line_ending, .. }) = &view.node(root).unwrap().kind else {
+    let EventKind::Start(Tag::Document { line_ending, .. }) = root.kind() else {
         panic!("the root is a document");
     };
     let line_ending = line_ending.clone();
     editor.set_kind(
-        root,
+        root.id(),
         EventKind::Start(Tag::Document {
             line_ending,
             frontmatter: Some(body.to_owned().into()),
@@ -205,13 +205,11 @@ fn attaching_a_node_below_itself_is_rejected_at_any_depth() {
     let quotes = |document: View<'_, String>| -> Vec<_> {
         let mut quotes = Vec::new();
         let mut at = document.root();
-        while let Some(quote) = document.children(at).find(|&id| {
-            matches!(
-                document.node(id).unwrap().kind,
-                EventKind::Start(Tag::BlockQuote)
-            )
-        }) {
-            quotes.push(quote);
+        while let Some(quote) = at
+            .children()
+            .find(|node| matches!(node.kind(), EventKind::Start(Tag::BlockQuote)))
+        {
+            quotes.push(quote.id());
             at = quote;
         }
         quotes
@@ -282,7 +280,7 @@ fn attaching_a_node_below_itself_is_rejected_at_any_depth() {
 
 /// The form and label of the reference that link or image `id` was written as.
 fn reference(document: &impl Read, id: base_markdown::NodeId) -> Option<(ReferenceKind, String)> {
-    match &document.node(id)?.kind {
+    match document.node(id)?.kind() {
         EventKind::Start(Tag::Link(target) | Tag::Image(target)) => {
             target.reference().map(|reference| {
                 (
@@ -1009,7 +1007,7 @@ fn custom_heading_helpers_capture_the_same_leaf_set_and_line_endings_as_html() {
 #[test]
 fn an_items_spread_is_recorded_and_edits_leave_it_alone() {
     use base_markdown::DocumentBuilder;
-    let spread = |document: &dyn Read, id| match document.node(id).unwrap().kind {
+    let spread = |document: &dyn Read, id| match *document.node(id).unwrap().kind() {
         EventKind::Start(Tag::Item { spread, .. }) => spread,
         ref other => panic!("{:?}", other),
     };
@@ -1100,7 +1098,10 @@ fn an_items_spread_is_recorded_and_edits_leave_it_alone() {
 }
 
 fn separator(document: &dyn Read, id: base_markdown::NodeId) -> bool {
-    matches!(document.node(id).unwrap().kind, EventKind::Separator { .. })
+    matches!(
+        document.node(id).unwrap().kind(),
+        EventKind::Separator { .. }
+    )
 }
 
 #[test]

@@ -101,7 +101,7 @@ fn references_follow_edits_to_definitions() {
             .rev()
             .find(|&id| {
                 matches!(
-                    document.node(id).unwrap().kind,
+                    document.node(id).unwrap().kind(),
                     EventKind::Definition { .. }
                 )
             })
@@ -361,10 +361,10 @@ fn events_resolve_and_documents_store_names() {
     }));
     let mut editor = edit(document);
     editor.set_kind(link, resolved.clone()).unwrap();
-    assert_eq!(editor.view().node(link).unwrap().kind, resource);
+    assert_eq!(editor.view().node(link).unwrap().kind(), &resource);
     let appended = editor.append_child(paragraph, resolved).unwrap();
     let view = editor.view();
-    assert_eq!(view.node(appended).unwrap().kind, resource);
+    assert_eq!(view.node(appended).unwrap().kind(), &resource);
     assert_eq!(view.resolve().destination(appended), Some(("/v", None)));
 }
 
@@ -550,8 +550,10 @@ fn reference_work_is_linear() {
     let unbind = |editor: &mut Editor<String>| {
         let view = editor.view();
         let definitions: Vec<_> = view
-            .children(view.root())
-            .filter(|&id| matches!(view.node(id).unwrap().kind, EventKind::Definition { .. }))
+            .root()
+            .children()
+            .filter(|node| matches!(node.kind(), EventKind::Definition { .. }))
+            .map(|node| node.id())
             .collect();
         for id in definitions {
             editor.detach(id).unwrap();
@@ -793,8 +795,10 @@ fn per_node_work_on_deep_nesting_is_linear() {
         |editor| {
             let view = editor.view();
             let ids: Vec<NodeId> = view
-                .descendants(view.root())
-                .filter(|&id| text(&view.node(id).unwrap().kind))
+                .root()
+                .descendants()
+                .filter(|node| text(node.kind()))
+                .map(|node| node.id())
                 .collect();
             for id in ids {
                 editor.detach(id).unwrap();
@@ -810,10 +814,10 @@ fn per_node_work_on_deep_nesting_is_linear() {
         |editor| {
             let view = editor.view();
             let ids: Vec<NodeId> = view
-                .descendants(view.root())
-                .filter(|&id| {
-                    matches!(view.node(id).unwrap().kind, EventKind::Start(Tag::Emphasis))
-                })
+                .root()
+                .descendants()
+                .filter(|node| matches!(node.kind(), EventKind::Start(Tag::Emphasis)))
+                .map(|node| node.id())
                 .collect();
             for id in ids {
                 editor.detach(id).unwrap();
@@ -1092,7 +1096,7 @@ fn normalizing_detached_references() {
     editor.normalize();
     // Read in the session, as its commit frees the detached link.
     assert!(matches!(
-        editor.view().node(link).unwrap().kind,
+        editor.view().node(link).unwrap().kind(),
         EventKind::Start(Tag::Link(Target::Reference(_)))
     ));
 
@@ -1112,9 +1116,8 @@ fn normalizing_detached_references() {
         .unwrap();
     editor.detach(a).unwrap();
     assert!(!support::session::normalize_unchanged(&mut editor));
-    // Its text is joined into the text before it, so its ID is freed, with its spelling.
+    // Its text is joined into the text before it, so its ID is freed.
     assert!(editor.view().node(link).is_none());
-    assert_eq!(editor.view().syntax(link), None);
 }
 
 /// A stream that carries a reference by name, which no definition binds in it, renders it as
@@ -1194,9 +1197,9 @@ fn lookups_follow_every_edit() {
     };
     let attached = |document: View<'_, String>, mut id: NodeId| {
         while let Some(parent) = document.node(id).unwrap().parent() {
-            id = parent;
+            id = parent.id();
         }
-        id == document.root()
+        id == document.root().id()
     };
     for seed in 0..64_u64 {
         let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
@@ -1212,7 +1215,7 @@ fn lookups_follow_every_edit() {
         let mut known: Vec<NodeId> = Vec::new();
         for _ in 0..64 {
             let view = editor.view();
-            for id in view.descendants(view.root()) {
+            for id in view.root().descendants().map(|node| node.id()) {
                 if !known.contains(&id) {
                     known.push(id);
                 }
@@ -1222,7 +1225,7 @@ fn lookups_follow_every_edit() {
             match next(7) {
                 0 => {
                     let label = labels[next(labels.len())];
-                    let kind = match &editor.view().node(id).unwrap().kind {
+                    let kind = match editor.view().node(id).unwrap().kind() {
                         EventKind::Definition { .. } => EventKind::Definition {
                             label: Text::from(label.to_owned()),
                             destination: Text::Literal("/e"),
@@ -1293,7 +1296,7 @@ fn lookups_follow_every_edit() {
                     let bindings = document.resolve();
                     for &id in &known {
                         let node = document.node(id).unwrap();
-                        match &node.kind {
+                        match node.kind() {
                             EventKind::Start(Tag::Link(Target::Reference(_)))
                             | EventKind::Start(Tag::Image(Target::Reference(_)))
                                 if attached(document, id) =>
@@ -1331,7 +1334,7 @@ fn unbound_reference_text_starts_where_it_does() {
     editor.detach(x).unwrap();
     let view = editor.view();
     let link = find(&view, |kind| matches!(kind, EventKind::Start(Tag::Link(_))));
-    let start = view.node(link).unwrap().span.start;
+    let start = view.node(link).unwrap().span().start;
     let resolution = view.resolve();
     let events: Vec<_> = resolution
         .subtree_events(link)
@@ -1393,7 +1396,7 @@ fn lookups_order_nested_and_detached_definitions() {
 #[test]
 fn edits_after_normalizing_unbind() {
     let is_text = |document: View<'_, String>, id: NodeId| {
-        matches!(document.node(id).unwrap().kind, EventKind::Text(_))
+        matches!(document.node(id).unwrap().kind(), EventKind::Text(_))
     };
     // A reference appended without a definition.
     let document = parse("a\n");
@@ -1552,8 +1555,8 @@ fn binds_first(editor: Editor<String>, context: &str) {
     let mut labels = std::collections::HashSet::new();
     let mut identifiers = std::collections::HashSet::new();
     let mut copies = 0;
-    for id in document.descendants(document.root()) {
-        match &document.node(id).unwrap().kind {
+    for id in document.root().descendants().map(|node| node.id()) {
+        match document.node(id).unwrap().kind() {
             EventKind::Definition { label, .. } => {
                 let label = label.resolve(source).unwrap().to_lowercase();
                 if labels.insert(label.clone()) {
@@ -1613,7 +1616,7 @@ fn edits_that_add_a_copy_bind_by_document_order() {
     type Edit = fn(&mut Editor<String>);
     let edits: [(&str, Edit); 9] = [
         ("append at the root", |editor| {
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             editor.append_child(root, link_definition("A")).unwrap();
             editor.append_child(root, footnote_definition("N")).unwrap();
         }),
@@ -1631,20 +1634,20 @@ fn edits_that_add_a_copy_bind_by_document_order() {
             let quote = find(&editor.view(), |kind| {
                 matches!(kind, EventKind::Start(Tag::BlockQuote))
             });
-            let root = editor.view().root();
-            let first = editor.view().children(root).next();
+            let root = editor.view().root().id();
+            let first = editor.view().root().first_child().map(|node| node.id());
             editor.attach(root, quote, first).unwrap();
             editor.append_child(quote, link_definition("a")).unwrap();
         }),
         ("relabel", |editor| {
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             let b = editor.append_child(root, link_definition("b")).unwrap();
             editor.set_kind(b, link_definition("a")).unwrap();
             let other = editor.append_child(root, footnote_definition("O")).unwrap();
             editor.set_kind(other, footnote_definition("N")).unwrap();
         }),
         ("attach a tree", |editor| {
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             let detached = editor
                 .append_child(root, EventKind::Start(Tag::BlockQuote))
                 .unwrap();
@@ -1654,19 +1657,19 @@ fn edits_that_add_a_copy_bind_by_document_order() {
             editor.attach(root, detached, None).unwrap();
         }),
         ("move the binding after its copy", |editor| {
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             let first = editor.view().resolve().definition("a").unwrap();
             editor.append_child(root, link_definition("a")).unwrap();
             editor.attach(root, first, None).unwrap();
         }),
         ("move a copy before its binding", |editor| {
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             let copy = editor.append_child(root, link_definition("a")).unwrap();
-            let first = editor.view().children(root).next();
+            let first = editor.view().root().first_child().map(|node| node.id());
             editor.attach(root, copy, first).unwrap();
         }),
         ("replace a section", |editor| {
-            let root = editor.view().root();
+            let root = editor.view().root().id();
             let replacement = parse("# s\n\n[a]: /3\n\n[A]: /4\n\n> [^n]: a\n>\n> [^n]: b\n");
             assert!(editor
                 .replace_heading_section(root, 0, &replacement, true, false)
@@ -1712,13 +1715,10 @@ fn removing_a_binding_binds_its_next_copy() {
     };
     let definitions = |document: View<'_, String>| -> Vec<NodeId> {
         document
-            .descendants(document.root())
-            .filter(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind,
-                    EventKind::Definition { .. }
-                )
-            })
+            .root()
+            .descendants()
+            .filter(|node| matches!(node.kind(), EventKind::Definition { .. }))
+            .map(|node| node.id())
             .collect()
     };
     let mut editor = edit(parse(source));
@@ -1730,7 +1730,7 @@ fn removing_a_binding_binds_its_next_copy() {
     // The binding goes, by a new label, and the next copy binds, then by detaching.
     editor.set_kind(ids[0], link_definition("y")).unwrap();
     assert_eq!(destination(editor.view()).as_deref(), Some("/2"));
-    let quote = editor.view().node(ids[1]).unwrap().parent().unwrap();
+    let quote = editor.view().node(ids[1]).unwrap().parent().unwrap().id();
     editor.extract_children(quote).unwrap();
     assert_eq!(destination(editor.view()).as_deref(), Some("/4"));
     assert!(html(&editor.view()).contains("<a href=\"/4\">x</a>"));
@@ -2025,8 +2025,7 @@ fn copies_of_one_key_go_in_linear_time() {
         make,
         |_| {},
         |editor| {
-            let root = editor.view().root();
-            while let Some(id) = editor.view().children(root).next() {
+            while let Some(id) = editor.view().root().first_child().map(|node| node.id()) {
                 editor.detach(id).unwrap();
             }
         },
@@ -2055,8 +2054,7 @@ fn many_trees_with_copies_normalize_in_linear_time() {
     };
     // The quotes are detached in the session before it is timed, as its commit would free them.
     let detach_quotes = |editor: &mut Editor<String>| {
-        let root = editor.view().root();
-        while let Some(id) = editor.view().children(root).next() {
+        while let Some(id) = editor.view().root().first_child().map(|node| node.id()) {
             editor.detach(id).unwrap();
         }
     };

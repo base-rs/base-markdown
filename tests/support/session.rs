@@ -6,21 +6,76 @@
 
 use base_markdown::stream::{Event, EventKind};
 use base_markdown::{
-    Children, CompileOptions, Descendants, Document, DocumentBuilder, DocumentNode, Editor,
-    MarkdownOptions, NodeId, NodeSyntax, ParseOptions, View,
+    CompileOptions, Document, DocumentBuilder, DocumentNode, Editor, MarkdownOptions, NodeId,
+    NodeRef, NodeSyntax, ParseOptions, Session, View,
 };
+use core::ops::Range;
 
 /// An editing session over `document`, for the default options.
 pub fn edit<S: AsRef<str>>(document: Document<S>) -> Editor<S> {
     document.edit(MarkdownOptions::default())
 }
 
-/// What the tests read of a tree: a document's, or the one an editing session lends its view of.
+/// What the tests read of a node, a document's or one that a session's view lends (`Read::node`):
+/// its kind and span, and the IDs that its links lead to.
+#[derive(Debug)]
+pub struct NodeData<'a> {
+    kind: &'a EventKind<'static>,
+    span: Range<usize>,
+    parent: Option<NodeId>,
+    first_child: Option<NodeId>,
+    next_sibling: Option<NodeId>,
+}
+
+impl<'a> NodeData<'a> {
+    pub fn kind(&self) -> &'a EventKind<'static> {
+        self.kind
+    }
+    pub fn span(&self) -> Range<usize> {
+        self.span.clone()
+    }
+    pub fn parent(&self) -> Option<NodeId> {
+        self.parent
+    }
+    pub fn first_child(&self) -> Option<NodeId> {
+        self.first_child
+    }
+    pub fn next_sibling(&self) -> Option<NodeId> {
+        self.next_sibling
+    }
+}
+
+impl<'a> From<&'a DocumentNode> for NodeData<'a> {
+    fn from(node: &'a DocumentNode) -> Self {
+        NodeData {
+            kind: &node.kind,
+            span: node.span.clone(),
+            parent: node.parent(),
+            first_child: node.first_child(),
+            next_sibling: node.next_sibling(),
+        }
+    }
+}
+
+impl<'a, S: AsRef<str>> From<NodeRef<'a, Session, S>> for NodeData<'a> {
+    fn from(node: NodeRef<'a, Session, S>) -> Self {
+        NodeData {
+            kind: node.kind(),
+            span: node.span(),
+            parent: node.parent().map(NodeRef::id),
+            first_child: node.first_child().map(NodeRef::id),
+            next_sibling: node.next_sibling().map(NodeRef::id),
+        }
+    }
+}
+
+/// What the tests read of a tree, by ID: a document's, or the one an editing session lends its
+/// view of, whose nodes it reads through their `NodeRef`s.
 pub trait Read {
     fn root(&self) -> NodeId;
-    fn node(&self, id: NodeId) -> Option<&DocumentNode>;
-    fn children(&self, id: NodeId) -> Children<'_>;
-    fn descendants(&self, id: NodeId) -> Descendants<'_>;
+    fn node(&self, id: NodeId) -> Option<NodeData<'_>>;
+    fn children(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_>;
+    fn descendants(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_>;
     fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>>;
     fn source(&self) -> &str;
     fn parse_options(&self) -> &ParseOptions;
@@ -38,14 +93,14 @@ impl<S: AsRef<str>> Read for Document<S> {
     fn root(&self) -> NodeId {
         Document::root(self)
     }
-    fn node(&self, id: NodeId) -> Option<&DocumentNode> {
-        Document::node(self, id)
+    fn node(&self, id: NodeId) -> Option<NodeData<'_>> {
+        Document::node(self, id).map(NodeData::from)
     }
-    fn children(&self, id: NodeId) -> Children<'_> {
-        Document::children(self, id)
+    fn children(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
+        Box::new(Document::children(self, id))
     }
-    fn descendants(&self, id: NodeId) -> Descendants<'_> {
-        Document::descendants(self, id)
+    fn descendants(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
+        Box::new(Document::descendants(self, id))
     }
     fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>> {
         Document::syntax(self, id)
@@ -66,21 +121,26 @@ impl<S: AsRef<str>> Read for Document<S> {
     }
 }
 
+// A view's reads by ID, through the node that `View::node` gives for each.
 impl<S: AsRef<str>> Read for View<'_, S> {
     fn root(&self) -> NodeId {
-        View::root(self)
+        View::root(self).id()
     }
-    fn node(&self, id: NodeId) -> Option<&DocumentNode> {
-        View::node(self, id)
+    fn node(&self, id: NodeId) -> Option<NodeData<'_>> {
+        View::node(self, id).map(NodeData::from)
     }
-    fn children(&self, id: NodeId) -> Children<'_> {
-        View::children(self, id)
+    fn children(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
+        let children = View::node(self, id).into_iter().flat_map(NodeRef::children);
+        Box::new(children.map(NodeRef::id))
     }
-    fn descendants(&self, id: NodeId) -> Descendants<'_> {
-        View::descendants(self, id)
+    fn descendants(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
+        let descendants = View::node(self, id)
+            .into_iter()
+            .flat_map(NodeRef::descendants);
+        Box::new(descendants.map(NodeRef::id))
     }
     fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>> {
-        View::syntax(self, id)
+        View::node(self, id)?.syntax()
     }
     fn source(&self) -> &str {
         View::source(self)
@@ -102,19 +162,25 @@ impl<S: AsRef<str>> Read for View<'_, S> {
 /// gives in a session, is read there, before the commit normalizes it.
 impl<S: AsRef<str>> Read for Editor<S> {
     fn root(&self) -> NodeId {
-        self.view().root()
+        self.view().root().id()
     }
-    fn node(&self, id: NodeId) -> Option<&DocumentNode> {
-        self.view().node(id)
+    fn node(&self, id: NodeId) -> Option<NodeData<'_>> {
+        self.view().node(id).map(NodeData::from)
     }
-    fn children(&self, id: NodeId) -> Children<'_> {
-        self.view().children(id)
+    fn children(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
+        let children = self.view().node(id).into_iter().flat_map(NodeRef::children);
+        Box::new(children.map(NodeRef::id))
     }
-    fn descendants(&self, id: NodeId) -> Descendants<'_> {
-        self.view().descendants(id)
+    fn descendants(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
+        let descendants = self
+            .view()
+            .node(id)
+            .into_iter()
+            .flat_map(NodeRef::descendants);
+        Box::new(descendants.map(NodeRef::id))
     }
     fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>> {
-        self.view().syntax(id)
+        self.view().node(id)?.syntax()
     }
     fn source(&self) -> &str {
         self.view().source()
@@ -172,18 +238,34 @@ pub fn normalize_and_compare<S: AsRef<str>>(mut editor: Editor<S>) -> (Document<
 /// first makes it normalize (`commit_normalizing_once`), and after `normalize` this checks that
 /// normalizing a normalized tree changes nothing (contract 3.2). Only the root's tree is
 /// compared, not the arena: the commit still frees what the session left detached, and the
-/// arena keeps the freed slots.
+/// arena keeps the freed slots. Each slot that the commit leaves live, which is the root's tree,
+/// is compared whole too, so a link that `tree_state` does not show, such as a node's previous
+/// sibling, is checked.
 ///
 /// # Panics
 /// Where the commit's normalize changes the tree.
 pub fn commit_unchanged<S: AsRef<str>>(editor: Editor<S>) -> Document<S> {
     let before = tree_state(&editor.view());
+    let slots: Vec<String> = editor
+        .view()
+        .slots()
+        .map(|slot| format!("{:?}", slot))
+        .collect();
     let document = commit_normalizing_once(editor);
     assert_eq!(
         tree_state(&document),
         before,
         "the commit changed the session's tree"
     );
+    for (index, slot) in document.slots().enumerate() {
+        if slot.is_some() {
+            assert_eq!(
+                format!("{:?}", slot),
+                slots[index],
+                "the commit changed the slot of a node of the session's tree"
+            );
+        }
+    }
     document
 }
 
@@ -206,7 +288,8 @@ pub fn normalize_and_commit<S: AsRef<str>>(mut editor: Editor<S>) -> Document<S>
 /// normalize that is not idempotent as its own failure rather than a panic.
 pub fn commit_normalizing_once<S: AsRef<str>>(mut editor: Editor<S>) -> Document<S> {
     let root = editor.view().root();
-    let kind = editor.view().node(root).unwrap().kind.clone();
+    let kind = root.kind().clone();
+    let root = root.id();
     editor
         .set_kind(root, kind)
         .expect("a node takes the kind it has");
@@ -271,11 +354,10 @@ pub fn stored_events<'a, S: AsRef<str>>(view: View<'a, S>) -> Vec<Event<'static>
     let mut events = Vec::new();
     // Each node's event, and a container's end after its children, in document order.
     let mut work = vec![(view.root(), false)];
-    while let Some((id, leaving)) = work.pop() {
-        let node = view.node(id).unwrap();
-        let span = node.span.clone();
+    while let Some((node, leaving)) = work.pop() {
+        let span = node.span();
         if leaving {
-            let EventKind::Start(tag) = &node.kind else {
+            let EventKind::Start(tag) = node.kind() else {
                 unreachable!("only a container is left")
             };
             events.push(Event {
@@ -284,10 +366,10 @@ pub fn stored_events<'a, S: AsRef<str>>(view: View<'a, S>) -> Vec<Event<'static>
             });
             continue;
         }
-        let kind = node.kind.clone();
+        let kind = node.kind().clone();
         if matches!(kind, EventKind::Start(_)) {
-            work.push((id, true));
-            let children: Vec<NodeId> = view.children(id).collect();
+            work.push((node, true));
+            let children: Vec<_> = node.children().collect();
             work.extend(children.into_iter().rev().map(|child| (child, false)));
         }
         events.push(Event { kind, span });

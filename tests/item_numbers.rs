@@ -26,7 +26,7 @@ fn lists(document: &impl Read) -> Vec<NodeId> {
         .descendants(document.root())
         .filter(|&id| {
             matches!(
-                document.node(id).unwrap().kind,
+                document.node(id).unwrap().kind(),
                 EventKind::Start(Tag::List { .. })
             )
         })

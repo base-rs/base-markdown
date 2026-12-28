@@ -23,7 +23,7 @@ fn copying_a_nest_of_links_is_linear() {
     assert_linear("insert_from", 1 << 9, |depth| {
         let (source, paragraph) = nested_unbound_links(depth);
         let mut editor = edit(parse("a\n"));
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         timed(|| {
             editor
                 .insert_from(
@@ -39,7 +39,7 @@ fn copying_a_nest_of_links_is_linear() {
     assert_linear("replace_heading_section", 1 << 9, |depth| {
         let (replacement, _) = nested_unbound_links(depth);
         let mut editor = edit(parse("# a\n\nb\n"));
-        let root = editor.view().root();
+        let root = editor.view().root().id();
         timed(|| {
             editor
                 .replace_heading_section(root, 0, &replacement, true, false)

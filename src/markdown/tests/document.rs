@@ -42,7 +42,7 @@ fn a_lone_item_is_written_as_spread_as_it_records() {
         let mut editor = edit(document.clone());
         editor.set_kind(item, kind).unwrap();
         assert!(matches!(
-            editor.view().node(item).unwrap().kind,
+            *editor.view().node(item).unwrap().kind(),
             EventKind::Start(Tag::Item { spread: recorded, .. }) if recorded == spread
         ));
         let mut builder = DocumentBuilder::with_options(document.parse_options().clone());

@@ -47,7 +47,7 @@ pub(crate) fn html(document: &impl Read) -> String {
 pub(crate) fn find(document: &impl Lookup, find: impl Fn(&EventKind<'_>) -> bool) -> NodeId {
     document
         .descendants(document.root())
-        .find(|&id| find(&document.node(id).unwrap().kind))
+        .find(|&id| find(document.node(id).unwrap().kind()))
         .unwrap()
 }
 

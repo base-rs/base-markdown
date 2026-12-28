@@ -72,7 +72,12 @@ impl<S: AsRef<str>> Document<S> {
     /// `None` when `heading` is not a heading. This takes time linear in the siblings in the
     /// section.
     pub fn heading_section_last(&self, heading: NodeId, subsections: bool) -> Option<NodeId> {
-        let heading = heading.index();
+        self.section_last(heading.index(), subsections)
+            .map(NodeId::new)
+    }
+
+    // The read behind `heading_section_last`, by index, as `NodeRef` reads it.
+    pub(crate) fn section_last(&self, heading: NodeIndex, subsections: bool) -> Option<NodeIndex> {
         let EventKind::Start(Tag::Heading(level)) = self.nodes().get(heading)?.kind else {
             return None;
         };
@@ -85,7 +90,7 @@ impl<S: AsRef<str>> Document<S> {
             }
             last = next;
         }
-        Some(NodeId::new(last))
+        Some(last)
     }
 
     // Plan copying `nodes` of `source` into `parent` after `after` and before `next`, checking

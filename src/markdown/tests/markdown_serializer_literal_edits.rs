@@ -51,7 +51,7 @@ fn constructed_links_are_explicit() {
                 .append_child(link, EventKind::Text(Text::from(text.to_owned())))
                 .unwrap();
         }
-        assert!(editor.view().syntax(link).is_none());
+        assert!(editor.view().node(link).unwrap().syntax().is_none());
         // The writer meets the empty text, which normalizing removes, in a copy of the tree.
         assert_serializes(&as_built(editor.view()), expected);
     }
@@ -77,7 +77,7 @@ fn bare_links_in_table_cells_with_a_pipe_stay_bare() {
     editor.detach(text).unwrap();
     editor.attach(cell, link, None).unwrap();
     editor.detach(paragraph).unwrap();
-    assert_eq!(editor.view().syntax(link), bare());
+    assert_eq!(editor.view().node(link).unwrap().syntax(), bare());
     // The writer meets the separator before the table, which normalizing removes, in a copy of
     // the tree, whose link keeps the form that its source shows.
     let document = as_built(editor.view());
@@ -99,7 +99,13 @@ fn empty_text_after_a_bare_link_writes_nothing_beside_it() {
         .append_child(paragraph, EventKind::Text(Text::from(String::new())))
         .unwrap();
     assert_eq!(
-        editor.view().children(paragraph).collect::<Vec<_>>(),
+        editor
+            .view()
+            .node(paragraph)
+            .unwrap()
+            .children()
+            .map(|node| node.id())
+            .collect::<Vec<_>>(),
         [link, empty]
     );
     // The writer meets the empty text, which normalizing removes, in a copy of the tree.
@@ -142,7 +148,7 @@ fn literal_autolinks_moved_into_image_text_are_written_explicitly() {
     let mut editor = document.edit(MarkdownOptions::default());
     editor.attach(image, link, None).unwrap();
     editor.detach(paragraph).unwrap();
-    assert_eq!(editor.view().syntax(link), bare());
+    assert_eq!(editor.view().node(link).unwrap().syntax(), bare());
     // The writer meets the two separators in a row, which normalizing joins, in a copy of the
     // tree, whose link keeps the form that its source shows.
     let document = as_built(editor.view());
