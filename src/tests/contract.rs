@@ -101,7 +101,8 @@ fn built_without<'s>(document: &'s Document<&'s str>, id: NodeId) -> Document<&'
         .windows(subtree.len())
         .position(|window| window == &subtree[..])
         .expect("the subtree's events are in the document's");
-    let mut builder = base_markdown::AstBuilder::with_options(document.parse_options().clone());
+    let mut builder =
+        base_markdown::DocumentBuilder::with_options(document.parse_options().clone());
     builder
         .consume(
             &mut events[..at]

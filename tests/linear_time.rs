@@ -17,8 +17,8 @@ use support::{normalized, unchanged_by_normalize};
 use base_markdown::stream::{EventKind, Tag, Text};
 use base_markdown::{
     normalize_markdown, normalize_markdown_with_options, render_events, to_html,
-    to_html_with_options, to_markdown, to_markdown_with_options, AstBuilder, BuildProgress,
-    CompileOptions, Document, Editor, EventHtmlRenderer, EventParser, HeadingOptions,
+    to_html_with_options, to_markdown, to_markdown_with_options, BuildProgress, CompileOptions,
+    Document, DocumentBuilder, Editor, EventHtmlRenderer, EventParser, HeadingOptions,
     IncrementalParser, IndentOptions, LineWrapping, LinkForm, MarkdownOptions, NodeId, NodeSyntax,
     Options, ParseOptions,
 };
@@ -191,7 +191,7 @@ fn building_with_a_small_budget_is_linear() {
                 "# h\n\na *b* [c][d] `e`\n\n- f\n  > g\n\n[d]: /u\n[^x]: y [^x]\n".repeat(count);
             let options = ParseOptions::default();
             timed(|| {
-                let mut builder = AstBuilder::with_options(options.clone());
+                let mut builder = DocumentBuilder::with_options(options.clone());
                 let mut events = EventParser::new(&source, &options);
                 while builder.consume(&mut events, budget).unwrap() == BuildProgress::Pending {}
                 // The session, which the commit would normalize, as only building is timed.
@@ -1171,7 +1171,7 @@ fn writing_a_built_document_spelled_explicitly_throughout_is_linear() {
     assert_linear("spelled", 1 << 6, |count| {
         let source = mixed(count);
         let options = ParseOptions::default();
-        let mut builder = AstBuilder::with_options(options.clone());
+        let mut builder = DocumentBuilder::with_options(options.clone());
         let mut events = EventParser::new(&source, &options);
         while builder.consume(&mut events, usize::MAX).unwrap() == BuildProgress::Pending {}
         let mut editor = builder
@@ -3631,7 +3631,7 @@ fn numbered_list(how: &str, count: usize) -> Editor {
         tight: true,
     });
     let build = |spans: bool| {
-        let mut builder = AstBuilder::with_options(options.clone());
+        let mut builder = DocumentBuilder::with_options(options.clone());
         // Without spans, its values still read from the source.
         let mut events = EventParser::new(&source, &options).map(|event| {
             event.map(|mut event| {

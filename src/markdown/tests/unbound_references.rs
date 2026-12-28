@@ -83,7 +83,7 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
         to_markdown(&editor.commit()).unwrap(),
         "\\[t]\\[^n]\n\n[a]: /a\n"
     );
-    let mut builder = base_markdown::AstBuilder::with_options(definitions);
+    let mut builder = base_markdown::DocumentBuilder::with_options(definitions);
     builder
         .consume(&mut events.into_iter(), usize::MAX)
         .unwrap();

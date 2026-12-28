@@ -18,8 +18,8 @@ use support::session::{
 use base_markdown::stream::Target;
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    to_markdown, AstBuilder, CompileOptions, Document, Editor, MarkdownOptions, NodeId, NodeSyntax,
-    ParseOptions,
+    to_markdown, CompileOptions, Document, DocumentBuilder, Editor, MarkdownOptions, NodeId,
+    NodeSyntax, ParseOptions,
 };
 use std::borrow::Cow;
 use std::time::Instant;
@@ -569,7 +569,7 @@ fn merging_applies_the_rules_again_at_the_join() {
 
 #[test]
 fn rejects_separators_in_phrasing() {
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     let events = vec![
         start(Tag::Document {
             line_ending: None,
@@ -736,7 +736,7 @@ fn refreshes_the_item_it_changes() {
         end(TagKind::List),
         end(TagKind::Document),
     ];
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     builder
         .consume(&mut events.into_iter(), usize::MAX)
         .unwrap();
@@ -1383,7 +1383,7 @@ fn table_cells_hold_no_breaks() {
         })];
         events.extend(table(cell));
         events.push(end(TagKind::Document));
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         builder
             .consume(&mut events.into_iter(), usize::MAX)
             .unwrap();
@@ -1835,7 +1835,7 @@ fn moving_whitespace_out_of_deep_attention_is_linear() {
 fn line_endings_in_code_are_rejected() {
     // The parser reads each line ending in inline code as one space, so a value with one is not one the parser stores, and normalizing rewrites no characters, so it is rejected where it is given (#257).
     for value in ["a\nb", "a\r\nb", "a\rb", "\n", "a\0b"] {
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         let events = vec![
             start(Tag::Document {
                 line_ending: None,
@@ -4612,7 +4612,7 @@ fn removes_html_that_cannot_be_written() {
     );
     // An HTML block is one HTML block construct, so one of only spaces, tabs and line endings, which would be written as blank lines, is rejected rather than removed (#257).
     for value in ["", "\n", " ", "\t", "\r\n", " \n\t\n", "x"] {
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         let events = concat([
             vec![start(Tag::Document {
                 line_ending: None,

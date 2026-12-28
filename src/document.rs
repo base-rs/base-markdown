@@ -95,7 +95,7 @@ pub enum BuildProgress {
 
 /// An incremental consumer that pulls events directly into an arena.
 #[derive(Debug, Default)]
-pub struct AstBuilder {
+pub struct DocumentBuilder {
     nodes: Arena,
     open: Vec<NodeId>,
     // Only the active container needs a tail. Opening a child resets it; closing that child makes the child the parent's new tail.
@@ -110,7 +110,7 @@ pub struct AstBuilder {
     resolved: Vec<usize>,
 }
 
-impl AstBuilder {
+impl DocumentBuilder {
     /// Create an empty builder of a document with [`ParseOptions::default`][crate::ParseOptions::default]. It does not borrow or own the parser's source.
     pub fn new() -> Self {
         Self::default()
@@ -141,7 +141,7 @@ impl AstBuilder {
     /// A zero budget does no work. Reaching the exact budget does not probe the iterator for another event.
     ///
     /// # Errors
-    /// Returns parser errors, [`StreamError::Unbalanced`] for malformed streams, [`StreamError::InvalidNesting`] for a node that its parent cannot hold, and [`StreamError::InvalidValue`] for an invalid value or one that the builder's options do not read ([`AstBuilder::with_options`]). A failed builder cannot be finished.
+    /// Returns parser errors, [`StreamError::Unbalanced`] for malformed streams, [`StreamError::InvalidNesting`] for a node that its parent cannot hold, and [`StreamError::InvalidValue`] for an invalid value or one that the builder's options do not read ([`DocumentBuilder::with_options`]). A failed builder cannot be finished.
     pub fn consume<'a>(
         &mut self,
         events: &mut impl Iterator<Item = Result<Event<'a>, StreamError>>,
@@ -295,10 +295,10 @@ impl AstBuilder {
     /// *Step 1*).
     ///
     /// ```
-    /// use base_markdown::{AstBuilder, EventParser, MarkdownOptions, ParseOptions};
+    /// use base_markdown::{DocumentBuilder, EventParser, MarkdownOptions, ParseOptions};
     ///
     /// let options = ParseOptions::default();
-    /// let mut builder = AstBuilder::with_options(options.clone());
+    /// let mut builder = DocumentBuilder::with_options(options.clone());
     /// builder
     ///     .consume(&mut EventParser::new("*a*\n", &options), usize::MAX)
     ///     .unwrap();
@@ -394,10 +394,10 @@ impl<S: AsRef<str>> Document<S> {
     /// as its [`Document::parse_options`].
     ///
     /// The spans and values the parser gives, as text and labels, are trusted as its own output,
-    /// which is valid by construction, and checked only in debug builds, where a parser that gave
-    /// a value invalid on its own would panic, and one that gave a span or value that the source
-    /// shows invalid returns the error [`AstBuilder::finish`] would; the builder and every edit
-    /// check them in any build.
+    /// which is valid by construction, and checked only in debug builds, where a parser that gave a
+    /// value invalid on its own would panic, and one that gave a span or value that the source
+    /// shows invalid returns the error [`DocumentBuilder::finish`] would; the builder and every
+    /// edit check them in any build.
     ///
     /// # Errors
     /// Returns [`StreamError::InvalidRange`] where `source` gives text of another length on a
@@ -405,7 +405,7 @@ impl<S: AsRef<str>> Document<S> {
     /// ([`Document`]); built-in Markdown parsing has no syntax errors.
     pub fn parse(source: S, options: &crate::ParseOptions) -> Result<Self, StreamError> {
         let events = crate::EventParser::new(source.as_ref(), options).names();
-        let document = AstBuilder::parsed(options.clone(), events, cfg!(debug_assertions))
+        let document = DocumentBuilder::parsed(options.clone(), events, cfg!(debug_assertions))
             .build(source, cfg!(debug_assertions))?;
         // The parser numbers each item in its source, so building it numbered none, and a parsed
         // document holds no explicit spelling.
@@ -415,7 +415,7 @@ impl<S: AsRef<str>> Document<S> {
 
     /// The options the document is valid under, which it records: every node is one that a parse
     /// with them could produce in its place. [`Document::parse`] records the options it parses
-    /// with, and [`AstBuilder::with_options`] those it is given. Edits keep the document valid
+    /// with, and [`DocumentBuilder::with_options`] those it is given. Edits keep the document valid
     /// under them, [`Resolution::parse_children`] reads with them, and
     /// [`Editor::insert_from`](crate::Editor::insert_from) and
     /// [`Editor::replace_heading_section`](crate::Editor::replace_heading_section) check each copy
@@ -459,7 +459,7 @@ impl<S: AsRef<str>> Document<S> {
         let raw = crate::util::line_ending::needs_normalizing(text);
         let events =
             crate::EventParser::from_blocks(text, options, blocks, definitions, raw).names();
-        AstBuilder::parsed(options.clone(), events, cfg!(debug_assertions))
+        DocumentBuilder::parsed(options.clone(), events, cfg!(debug_assertions))
             .build(source, cfg!(debug_assertions))
             .expect("the built-in Markdown producer yields a valid document")
     }
@@ -4543,7 +4543,7 @@ mod tests {
                 EventKind::End(TagKind::Paragraph),
                 EventKind::End(TagKind::Document),
             ];
-            let mut builder = super::AstBuilder::with_options(ParseOptions::default());
+            let mut builder = super::DocumentBuilder::with_options(ParseOptions::default());
             let mut events = events.into_iter().map(|kind| {
                 // An end event's span is empty, at the end of what it closes.
                 let span = if matches!(kind, EventKind::End(_)) {
@@ -4585,7 +4585,7 @@ mod tests {
         let source = shifting();
         let events = crate::EventParser::new(source.as_ref(), &options).names();
         let unchecked =
-            super::AstBuilder::parsed(options.clone(), events, false).build(source, false);
+            super::DocumentBuilder::parsed(options.clone(), events, false).build(source, false);
         assert!(matches!(unchecked, Err(StreamError::InvalidRange)));
     }
 
@@ -4597,7 +4597,7 @@ mod tests {
         let options = ParseOptions::gfm();
         let build = |check: bool| {
             let events = crate::EventParser::new(source, &options).names();
-            let document = super::AstBuilder::parsed(options.clone(), events, check)
+            let document = super::DocumentBuilder::parsed(options.clone(), events, check)
                 .build(source, check)
                 .unwrap();
             alloc::format!("{document:?}")

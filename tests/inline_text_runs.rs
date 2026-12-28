@@ -4,7 +4,7 @@
 use base_markdown::{
     render_events,
     stream::{EventKind, Tag, Text},
-    to_html_with_options, AstBuilder, BuildProgress, Document, EventParser, Options,
+    to_html_with_options, BuildProgress, Document, DocumentBuilder, EventParser, Options,
 };
 
 fn assert_rendering_paths(source: &str, options: &Options, expected: &str) {
@@ -51,7 +51,7 @@ fn escaped_text_runs_retain_source_offsets_and_support_bounded_ast_edits() {
             ["*stars", "* and ", "_世界", "_"]
         );
 
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         let mut events = EventParser::new(source, &options.parse);
         while builder.consume(&mut events, 1).unwrap() == BuildProgress::Pending {}
         assert_eq!(builder.len(), 6); // Document, paragraph, and four source-backed text nodes.

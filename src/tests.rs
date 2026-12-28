@@ -4,10 +4,11 @@
 //! The crate's tests that need a document that normalizing would change and that the parser does
 //! not give, other than the writer's (`markdown::tests`): as the source of a copy
 //! (`Editor::insert_from`, `Editor::replace_heading_section`). No public path gives one:
-//! `AstBuilder::finish` gives an editing session, whose commit normalizes its tree. So these tests,
-//! which the integration tests held until then, are the crate's own: each builds its document as
-//! they did, through the shared rebuild of a session's tree (`support::session::as_built`), or from
-//! events, and ends that session without its commit (`Editor::end`).
+//! `DocumentBuilder::finish` gives an editing session, whose commit normalizes its tree. So these
+//! tests, which the integration tests held until then, are the crate's own: each builds its
+//! document as they did, through the shared rebuild of a session's tree
+//! (`support::session::as_built`), or from events, and ends that session without its commit
+//! (`Editor::end`).
 
 pub(crate) mod contract;
 mod document;

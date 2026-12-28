@@ -53,7 +53,7 @@ pub(crate) fn heading(
     events.extend(children);
     events.push(EventKind::End(TagKind::Heading));
     events.push(EventKind::End(TagKind::Document));
-    let mut builder = base_markdown::AstBuilder::with_options(options.clone());
+    let mut builder = base_markdown::DocumentBuilder::with_options(options.clone());
     builder
         .consume(
             &mut events

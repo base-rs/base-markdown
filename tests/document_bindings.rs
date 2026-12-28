@@ -15,7 +15,7 @@ use helpers::{
 use base_markdown::{
     markdown::{to_markdown, to_markdown_node},
     stream::{Event, EventKind, Reference, Resolved, StreamError, Tag, Target, Text},
-    to_html, AstBuilder, Document, Editor, EventParser, NodeId, ParseOptions, ReferenceKind,
+    to_html, Document, DocumentBuilder, Editor, EventParser, NodeId, ParseOptions, ReferenceKind,
     Resolution, View,
 };
 use support::fixture::canonical;
@@ -331,7 +331,7 @@ fn events_resolve_and_documents_store_names() {
             EventKind::Start(Tag::Link(Target::Resolved(_)) | Tag::Image(Target::Resolved(_)))
         ));
     }
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     builder
         .consume(&mut parsed.into_iter().map(Ok), usize::MAX)
         .unwrap();
@@ -862,7 +862,7 @@ fn whole_document_work_with_copies_far_apart_is_linear() {
 
 /// A document built from `events` of `source`.
 fn build<'s>(events: Vec<Event<'s>>, source: &'s str) -> Document<&'s str> {
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     builder
         .consume(&mut events.into_iter().map(Ok), usize::MAX)
         .unwrap();
@@ -1468,7 +1468,7 @@ fn built_names_without_definitions_are_unbound() {
         events.push(event(EventKind::End(TagKind::Paragraph)));
         events.push(event(EventKind::End(TagKind::Document)));
         for unbound in [false, true] {
-            let mut builder = AstBuilder::with_options(ParseOptions {
+            let mut builder = DocumentBuilder::with_options(ParseOptions {
                 unbound_references: unbound,
                 ..ParseOptions::default()
             });

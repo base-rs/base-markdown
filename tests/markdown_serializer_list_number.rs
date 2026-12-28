@@ -82,7 +82,7 @@ fn a_start_of_ten_digits_is_an_invalid_value() {
             &mut html,
         );
         assert_eq!(rendered.is_ok(), valid, "{start}");
-        let mut builder = base_markdown::AstBuilder::new();
+        let mut builder = base_markdown::DocumentBuilder::new();
         let built = builder
             .consume(&mut events.into_iter().map(Ok), usize::MAX)
             .and_then(|_| builder.finish(String::new(), base_markdown::MarkdownOptions::default()));

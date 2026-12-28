@@ -5,7 +5,7 @@ use base_markdown::stream::Target;
 use base_markdown::{
     render_events,
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    AstBuilder, BuildProgress, Document, Editor, EventHtmlRenderer, MarkdownOptions, Options,
+    BuildProgress, Document, DocumentBuilder, Editor, EventHtmlRenderer, MarkdownOptions, Options,
     ParseOptions,
 };
 
@@ -300,7 +300,7 @@ fn paragraph(kind: EventKind<'static>) -> Vec<Result<Event<'static>, StreamError
 }
 
 fn build(source: &str, kind: EventKind<'static>) -> Result<(), StreamError> {
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     builder.consume(&mut paragraph(kind).into_iter(), usize::MAX)?;
     builder
         .finish(source, base_markdown::MarkdownOptions::default())
@@ -348,7 +348,7 @@ fn inline_code_languages_outside_the_prefix_grammar_are_rejected() {
                 &mut String::new(),
             ));
             // A literal or owned language is checked as it is consumed.
-            let mut builder = AstBuilder::new();
+            let mut builder = DocumentBuilder::new();
             invalid(
                 builder
                     .consume(&mut paragraph(kind).into_iter(), usize::MAX)
@@ -422,7 +422,7 @@ fn code_block_info_strings_that_cannot_be_written_are_rejected() {
                 &options.compile,
                 &mut String::new(),
             ),
-            AstBuilder::new()
+            DocumentBuilder::new()
                 .consume(&mut document(vec![kind.clone()]).into_iter(), usize::MAX)
                 .map(drop),
         ];
@@ -515,7 +515,7 @@ fn builder_failures_are_permanent_and_completion_does_not_pull_again() {
         vec![Err(StreamError::InvalidRange)],
     ];
     for input in cases {
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         assert!(builder.consume(&mut input.into_iter(), usize::MAX).is_err());
         assert!(builder.consume(&mut std::iter::empty(), 0).is_err());
         assert!(builder
@@ -523,7 +523,7 @@ fn builder_failures_are_permanent_and_completion_does_not_pull_again() {
             .map(base_markdown::Editor::commit)
             .is_err());
     }
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     builder
         .consume(&mut document(vec![]).into_iter(), usize::MAX)
         .unwrap();
@@ -566,7 +566,7 @@ fn builder_links_siblings_across_nested_and_empty_containers() {
     ]);
     let input: Vec<_> = input.into_iter().map(Result::unwrap).collect();
     for budget in [1, 2, 3, 7, usize::MAX] {
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         let mut events = input.iter().cloned().map(Ok);
         while builder.consume(&mut events, budget).unwrap() == BuildProgress::Pending {}
         // Read in the session, as the builder leaves the tree, which its commit would change.
@@ -606,7 +606,7 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
         EventKind::Text(Text::Value(Cow::Borrowed("x"))),
     ]];
     for kinds in groups {
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         builder
             .consume(&mut document(kinds).into_iter(), usize::MAX)
             .unwrap();
@@ -910,7 +910,7 @@ fn capture_nesting_is_checked_during_construction_rendering_and_edits() {
                 }
                 body.push(EventKind::End(parent.kind()));
                 let input = document(body);
-                let mut builder = AstBuilder::new();
+                let mut builder = DocumentBuilder::new();
                 assert!(builder
                     .consume(
                         &mut input.iter().map(|e| Ok(e.as_ref().unwrap().clone())),
@@ -992,7 +992,7 @@ fn custom_phrasing_inside_images_contributes_only_alt_text() {
             render_events("", image(block.clone()), &options.compile, &mut output),
             Err(StreamError::InvalidNesting)
         ));
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         assert!(matches!(
             builder.consume(&mut image(block).into_iter(), usize::MAX),
             Err(StreamError::InvalidNesting)
@@ -1412,12 +1412,12 @@ fn definition_labels_longer_than_the_parser_reads_are_rejected() {
                 fresh.append_child(root, kind.clone()).map(drop)
             },
             render("", kind.clone()),
-            AstBuilder::new()
+            DocumentBuilder::new()
                 .consume(&mut document(vec![kind]).into_iter(), usize::MAX)
                 .map(drop),
             // A source-backed label is checked once the source is known.
             {
-                let mut builder = AstBuilder::new();
+                let mut builder = DocumentBuilder::new();
                 builder
                     .consume(
                         &mut document(vec![definition(Text::Source(0..label.len()))]).into_iter(),

@@ -620,7 +620,7 @@ fn structural_edits_refresh_list_tightness_and_item_endings() {
 fn authored_metadata_handles_custom_provenance_without_assuming_markdown_syntax() {
     use base_markdown::{
         stream::{Event, TagKind},
-        AstBuilder,
+        DocumentBuilder,
     };
     fn with_frontmatter(raw: &str, body: std::ops::Range<usize>) -> Document<String> {
         let events = vec![
@@ -636,7 +636,7 @@ fn authored_metadata_handles_custom_provenance_without_assuming_markdown_syntax(
                 span: raw.len()..raw.len(),
             }),
         ];
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         builder
             .consume(&mut events.into_iter(), usize::MAX)
             .unwrap();
@@ -674,7 +674,7 @@ fn authored_metadata_handles_custom_provenance_without_assuming_markdown_syntax(
             kind: EventKind::End(TagKind::Document),
             span: raw.len()..raw.len(),
         }));
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         builder
             .consume(&mut events.into_iter(), usize::MAX)
             .unwrap();
@@ -1008,7 +1008,7 @@ fn custom_heading_helpers_capture_the_same_leaf_set_and_line_endings_as_html() {
 /// `set_kind` is the one way to change its spread. A document built from its events keeps it.
 #[test]
 fn an_items_spread_is_recorded_and_edits_leave_it_alone() {
-    use base_markdown::AstBuilder;
+    use base_markdown::DocumentBuilder;
     let spread = |document: &dyn Read, id| match document.node(id).unwrap().kind {
         EventKind::Start(Tag::Item { spread, .. }) => spread,
         ref other => panic!("{:?}", other),
@@ -1080,7 +1080,7 @@ fn an_items_spread_is_recorded_and_edits_leave_it_alone() {
     assert!(spread(&view, tight));
     assert_eq!(view.syntax(tight), None);
     // Built from its events, the document keeps each item's spread.
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     builder.consume(&mut view.events(), usize::MAX).unwrap();
     let rebuilt = builder
         .finish(
@@ -1307,7 +1307,7 @@ fn code_info_is_decoded_under_every_preset() {
 
 #[test]
 fn every_parser_path_builds_the_document_that_parsing_does() {
-    use base_markdown::{AstBuilder, EventParser, IncrementalParser};
+    use base_markdown::{DocumentBuilder, EventParser, IncrementalParser};
     let options = ParseOptions::default();
     let label = "a".repeat(997);
     for source in [
@@ -1328,7 +1328,7 @@ fn every_parser_path_builds_the_document_that_parsing_does() {
         let events: Vec<_> = EventParser::new(&source, &options)
             .map(Result::unwrap)
             .collect();
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         builder
             .consume(&mut events.iter().cloned().map(Ok), usize::MAX)
             .unwrap();
@@ -1344,7 +1344,7 @@ fn every_parser_path_builds_the_document_that_parsing_does() {
         }
         incremental.extend(parser.finish());
         incremental.push(events.last().unwrap().clone());
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         builder
             .consume(&mut incremental.into_iter().map(Ok), usize::MAX)
             .unwrap();

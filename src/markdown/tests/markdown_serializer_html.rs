@@ -71,7 +71,7 @@ fn a_loose_list_that_nothing_shows_loose_reads_back_tight() {
     }
 }
 
-/// The tree of `document` given as events to an `AstBuilder`, each event's kind replaced by the
+/// The tree of `document` given as events to a `DocumentBuilder`, each event's kind replaced by the
 /// one that `replace` gives for it, where it gives one, so that the tree need not be normalized,
 /// as an edit's, whose commit normalizes, would be.
 fn rebuilt(
@@ -86,7 +86,8 @@ fn rebuilt(
             event
         })
     });
-    let mut builder = base_markdown::AstBuilder::with_options(document.parse_options().clone());
+    let mut builder =
+        base_markdown::DocumentBuilder::with_options(document.parse_options().clone());
     builder.consume(&mut events, usize::MAX).unwrap();
     builder
         .finish(

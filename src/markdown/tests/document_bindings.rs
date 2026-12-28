@@ -12,7 +12,7 @@ use crate::tests::helpers::document_bindings::{
 use base_markdown::{
     markdown::{to_markdown, to_markdown_node},
     stream::{EventKind, Reference, Tag, Target, Text},
-    to_html, AstBuilder, Document, ParseOptions, ReferenceKind,
+    to_html, Document, DocumentBuilder, ParseOptions, ReferenceKind,
 };
 use support::session::edit;
 
@@ -124,7 +124,7 @@ fn binding_edges() {
         .into_iter()
         .filter(|event| !matches!(event.kind, EventKind::Definition { .. }))
         .collect();
-        let mut builder = AstBuilder::with_options(ParseOptions::gfm());
+        let mut builder = DocumentBuilder::with_options(ParseOptions::gfm());
         builder
             .consume(&mut events.into_iter().map(Ok), usize::MAX)
             .unwrap();

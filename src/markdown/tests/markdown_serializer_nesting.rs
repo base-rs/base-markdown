@@ -10,7 +10,7 @@ use crate::tests::helpers::markdown_serializer_nesting::{assert_too_deep, LIMIT}
 use base_markdown::stream::Target;
 use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    AstBuilder, Document, NodeId,
+    Document, DocumentBuilder, NodeId,
 };
 use support::fixture::{to_markdown, to_markdown_node};
 use support::parallel;
@@ -186,7 +186,7 @@ fn a_next_node_that_is_too_deep_to_peek_is_an_error() {
     events.extend((0..LIMIT - 1).map(|_| event(EventKind::End(TagKind::Emphasis))));
     events.push(event(EventKind::End(TagKind::Paragraph)));
     events.push(event(EventKind::End(TagKind::Document)));
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     builder
         .consume(&mut events.into_iter(), usize::MAX)
         .unwrap();
@@ -348,7 +348,7 @@ fn build_events(tags: &[Tag<'static>], text: bool, tails: bool) -> Document<Stri
         }
     }
     events.push(event(EventKind::End(TagKind::Document)));
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     builder
         .consume(&mut events.into_iter(), usize::MAX)
         .unwrap();

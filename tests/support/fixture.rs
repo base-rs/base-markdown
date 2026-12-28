@@ -7,7 +7,7 @@
 use base_markdown::stream::Text as EventText;
 pub use base_markdown::{AlignKind, CodeFence, ReferenceKind};
 use base_markdown::{
-    AstBuilder, Document, Editor, MarkdownOptions, NodeId, NodeSyntax, ParseOptions,
+    Document, DocumentBuilder, Editor, MarkdownOptions, NodeId, NodeSyntax, ParseOptions,
 };
 
 use base_markdown::stream::{Event, EventKind, Reference, Tag, Target};
@@ -266,14 +266,14 @@ impl Node {
             _ => None,
         }
     }
-    /// The tree as a document, under the default options, which read the inline code languages
-    /// that a fixture can hold, but with references read by their definitions, as mdast, which
-    /// the fixtures come from, reads them: an unbound reference reads back as text
-    /// (`ParseOptions::unbound_references`). The tree is given to an `AstBuilder` as events, in
-    /// the session that `AstBuilder::finish` opens over it, whose view reads it as the events give
-    /// it, not normalized. The frontmatter, which the fixture holds as a node at the top or among
-    /// the top's children, becomes the root's; a fence the builder does not give is set in that
-    /// session. Only the crate's own tests, of writing trees that are not normalized, end the
+    /// The tree as a document, under the default options, which read the inline code languages that
+    /// a fixture can hold, but with references read by their definitions, as mdast, which the
+    /// fixtures come from, reads them: an unbound reference reads back as text
+    /// (`ParseOptions::unbound_references`). The tree is given to a `DocumentBuilder` as events, in
+    /// the session that `DocumentBuilder::finish` opens over it, whose view reads it as the events
+    /// give it, not normalized. The frontmatter, which the fixture holds as a node at the top or
+    /// among the top's children, becomes the root's; a fence the builder does not give is set in
+    /// that session. Only the crate's own tests, of writing trees that are not normalized, end the
     /// session without its commit (`src/markdown/tests.rs`).
     pub fn editor(&self) -> Editor {
         let options = ParseOptions {
@@ -344,7 +344,7 @@ impl Node {
             append(&mut tree, self, false);
         }
         tree.close();
-        let mut builder = AstBuilder::with_options(options);
+        let mut builder = DocumentBuilder::with_options(options);
         builder
             .consume(&mut tree.events.into_iter().map(Ok), usize::MAX)
             .unwrap_or_else(|error| panic!("{:?} building {:?}", error, self));

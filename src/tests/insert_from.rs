@@ -9,7 +9,7 @@ use crate::support;
 use crate::tests::helpers::insert_from::{check, failed, html, parse};
 use base_markdown::{
     stream::{Event, EventKind, Tag, TagKind, Text},
-    AstBuilder, Document, InsertOptions, NodeId, ParseOptions, View,
+    Document, DocumentBuilder, InsertOptions, NodeId, ParseOptions, View,
 };
 use support::session::edit;
 use support::unchanged_by_normalize;
@@ -205,7 +205,7 @@ fn phrasing_copied_into_an_inline_document_gets_no_separator() {
 
 // A document of the events `kinds`, each with an empty span, built without normalizing them.
 fn build(kinds: Vec<EventKind<'static>>) -> Document {
-    let mut builder = AstBuilder::with_options(ParseOptions::gfm());
+    let mut builder = DocumentBuilder::with_options(ParseOptions::gfm());
     builder
         .consume(
             &mut kinds.into_iter().map(|kind| Ok(Event { kind, span: 0..0 })),
@@ -237,7 +237,7 @@ fn unbound(source: &str) -> Document<String> {
 
 // Whether `document`, whose HTML is `expected`, is rebuilt by its own events, rendering the same.
 fn rebuilds(document: &Document, events: Vec<Event<'_>>, expected: &str) {
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     builder
         .consume(&mut events.into_iter().map(Ok), usize::MAX)
         .unwrap();

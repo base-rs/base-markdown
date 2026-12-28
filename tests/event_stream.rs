@@ -2,7 +2,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 use base_markdown::{
-    render_events, AstBuilder, BuildProgress, Document, EventParser, MarkdownOptions, Options,
+    render_events, BuildProgress, Document, DocumentBuilder, EventParser, MarkdownOptions, Options,
 };
 
 #[test]
@@ -64,7 +64,7 @@ fn parser_and_document_use_the_same_html_consumer() {
 fn construction_pulls_only_its_budget_and_detaches_edits() {
     let source = String::from("one **two** three");
     let options = Options::default();
-    let mut builder = AstBuilder::with_capacity(16, 4);
+    let mut builder = DocumentBuilder::with_capacity(16, 4);
     {
         let mut events = EventParser::new(&source, &options.parse);
         assert_eq!(
@@ -112,7 +112,7 @@ fn one_event_budgets_preserve_empty_regions_and_block_separators() {
         ),
     ] {
         let mut events = EventParser::new(source, &options.parse);
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         while builder.consume(&mut events, 1).unwrap() == BuildProgress::Pending {}
         assert!(events.next().is_none());
         assert!(events.next().is_none());
@@ -221,12 +221,12 @@ fn consumers_reject_broken_streams_and_propagate_writer_errors() {
         let mut output = String::new();
         assert!(render_events("", input, &options.compile, &mut output).is_err());
     }
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     assert!(builder
         .finish("", base_markdown::MarkdownOptions::default())
         .map(base_markdown::Editor::commit)
         .is_err());
-    builder = AstBuilder::new();
+    builder = DocumentBuilder::new();
     let mut malformed = vec![event(EventKind::End(TagKind::Paragraph))].into_iter();
     assert!(builder.consume(&mut malformed, 1).is_err());
     assert!(builder.consume(&mut malformed, 1).is_err());
@@ -234,7 +234,7 @@ fn consumers_reject_broken_streams_and_propagate_writer_errors() {
         .finish("", base_markdown::MarkdownOptions::default())
         .map(base_markdown::Editor::commit)
         .is_err());
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     let mut malformed = vec![
         event(EventKind::Start(Tag::Document {
             line_ending: None,
@@ -361,7 +361,7 @@ fn edits_and_consumers_validate_the_same_contract() {
             }),
         ];
         let mut output = String::new();
-        let mut builder = AstBuilder::new();
+        let mut builder = DocumentBuilder::new();
         let mut other = input.iter().map(|e| Ok(e.as_ref().unwrap().clone()));
         assert!(builder
             .consume(&mut other, usize::MAX)
@@ -371,7 +371,7 @@ fn edits_and_consumers_validate_the_same_contract() {
             .is_err());
         assert!(render_events("", input, &options.compile, &mut output).is_err());
     }
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     let mut input = vec![
         Ok(Event {
             kind: EventKind::Start(Tag::Document {
@@ -558,7 +558,7 @@ fn custom_producer_diagnostics_reach_both_consumers() {
         error.to_string(),
         "0..0: custom input failed (custom-producer:example)"
     );
-    let mut builder = AstBuilder::new();
+    let mut builder = DocumentBuilder::new();
     let mut events = core::iter::once(Err(StreamError::from(diagnostic.clone())));
     let error = builder.consume(&mut events, 1).unwrap_err();
     assert!(matches!(error, StreamError::Parse(message) if message == diagnostic));

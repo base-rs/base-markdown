@@ -37,7 +37,7 @@ pub(crate) fn build_and_render(
             .cloned()
             .map(|kind| Ok(Event { kind, span: 0..0 }))
     };
-    let mut builder = base_markdown::AstBuilder::new();
+    let mut builder = base_markdown::DocumentBuilder::new();
     // Only whether the builder accepts the events is asked, so its session is dropped.
     let built = builder.consume(&mut events(), usize::MAX).and_then(|_| {
         builder

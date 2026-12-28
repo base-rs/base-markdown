@@ -6,7 +6,7 @@
 // an item it places (#595, #634).
 
 use base_markdown::stream::{Event, EventKind, StreamError, Tag, TagKind, Text};
-use base_markdown::{AstBuilder, Document, InsertOptions, NodeId, NodeSyntax, ParseOptions};
+use base_markdown::{Document, DocumentBuilder, InsertOptions, NodeId, NodeSyntax, ParseOptions};
 
 mod support;
 
@@ -455,7 +455,7 @@ fn a_built_item_is_numbered_by_its_span_or_after_the_item_before_it() {
     let source = "4. a\n9. b\n";
     // Built from the parser's events, items have the parser's spans.
     let options = ParseOptions::gfm();
-    let mut builder = AstBuilder::with_options(options.clone());
+    let mut builder = DocumentBuilder::with_options(options.clone());
     let mut events = base_markdown::EventParser::new(source, &options);
     while builder.consume(&mut events, usize::MAX).unwrap() == base_markdown::BuildProgress::Pending
     {
@@ -465,7 +465,7 @@ fn a_built_item_is_numbered_by_its_span_or_after_the_item_before_it() {
         .unwrap();
     assert_eq!(numbers(&document, first_list(&document)), plain(&[4, 9]));
     // A first item shows its list's start, not the number its span spells.
-    let mut builder = AstBuilder::with_options(options.clone());
+    let mut builder = DocumentBuilder::with_options(options.clone());
     let mut events = base_markdown::EventParser::new(source, &options).map(|event| {
         event.map(|mut event| {
             if let EventKind::Start(Tag::List { start, .. }) = &mut event.kind {
@@ -500,7 +500,7 @@ fn a_built_item_is_numbered_by_its_span_or_after_the_item_before_it() {
         EventKind::End(TagKind::List),
         EventKind::End(TagKind::Document),
     ]);
-    let mut builder = AstBuilder::with_options(options.clone());
+    let mut builder = DocumentBuilder::with_options(options.clone());
     builder
         .consume(
             &mut kinds.into_iter().map(|kind| Ok(Event { kind, span: 0..0 })),

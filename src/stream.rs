@@ -411,11 +411,10 @@ pub enum Target<'a> {
     /// [`StreamError::InvalidValue`], as it leads nowhere without the definitions of a document.
     Reference(Box<Reference<'a>>),
     /// A reference with the destination and title of the definition it is bound to, as an event
-    /// stream carries it. A document does not store this form, as the destination would not
-    /// follow its definitions: [`AstBuilder`][crate::AstBuilder] stores the reference by name
-    /// when the document's definitions bind its label to that destination and title, and
-    /// otherwise a [`Target::Resource`] to them, and
-    /// [`Editor::set_kind`][crate::Editor::set_kind] and
+    /// stream carries it. A document does not store this form, as the destination would not follow
+    /// its definitions: [`DocumentBuilder`][crate::DocumentBuilder] stores the reference by name
+    /// when the document's definitions bind its label to that destination and title, and otherwise
+    /// a [`Target::Resource`] to them, and [`Editor::set_kind`][crate::Editor::set_kind] and
     /// [`Editor::append_child`][crate::Editor::append_child] store it as a resource to them.
     Resolved(Box<Resolved<'a>>),
 }
