@@ -14,7 +14,7 @@ Parsing is two passes over the source, without a token stream. The block pass (`
 
 `ParseOptions` selects extensions only: core CommonMark is read in every configuration (`design/commonmark-core.md`), and each extension is one field (`context/extensions.md`). Where the parser differs from cmark-gfm, which GitHub uses, each difference is deliberate and has a kind (`design/github-compatibility.md`): a link holds no footnote call (`design/footnote-calls-in-links.md`), and HTML blocks continue over blank lines under `html_block_blank_lines` (`design/raw-html.md`).
 
-Markdown has no syntax errors, so parsing returns no error. Its time is linear in the source for every shape, with fixed limits, such as the 1,000 bytes of a label, that bound the work (`design/linear-time.md`).
+Markdown has no syntax errors, so parsing returns no error. Its time is linear in the source for every shape, but for the labels it files and looks up, each taking at most the time of a lookup, logarithmic in their number, with fixed limits, such as the 1,000 bytes of a label, that bound the work (`design/linear-time.md`).
 
 ## What is planned
 
