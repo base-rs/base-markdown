@@ -235,7 +235,7 @@ fn frontmatter_without_recorded_fences_is_written_with_dashes() {
         .finish(
             String::new(),
             base_markdown::MarkdownOptions::default(),
-            base_markdown::Editor::commit,
+            |editor| editor.commit(),
         )
         .unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "---\na: 1\n---\n\nb\n");
@@ -261,11 +261,9 @@ fn built_spans_outside_the_source_are_rejected() {
         )
         .unwrap();
     assert!(matches!(
-        builder.finish(
-            "ab",
-            base_markdown::MarkdownOptions::default(),
-            base_markdown::Editor::commit
-        ),
+        builder.finish("ab", base_markdown::MarkdownOptions::default(), |editor| {
+            editor.commit()
+        }),
         Err(StreamError::InvalidRange)
     ));
 }

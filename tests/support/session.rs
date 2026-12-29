@@ -12,7 +12,10 @@ use base_markdown::{
 
 /// An editing session over `document`, for the default options, which `edit` is given, and what
 /// it returns.
-pub fn edit<S: AsRef<str>, R>(document: Document<S>, edit: impl FnOnce(Editor<S>) -> R) -> R {
+pub fn edit<S: AsRef<str>, R>(
+    document: Document<S>,
+    edit: impl for<'id> FnOnce(Editor<'id, S>) -> R,
+) -> R {
     document.edit(MarkdownOptions::default(), edit)
 }
 
@@ -98,10 +101,10 @@ impl<S: AsRef<str>> Tree for Document<S> {
     }
 }
 
-impl<S: AsRef<str>> Tree for View<'_, S> {
-    type Marker = Session;
+impl<'id, S: AsRef<str>> Tree for View<'_, 'id, S> {
+    type Marker = Session<'id>;
     type Text = S;
-    fn root_node(&self) -> NodeRef<'_, Session, S> {
+    fn root_node(&self) -> NodeRef<'_, Session<'id>, S> {
         self.root()
     }
     fn source(&self) -> &str {
@@ -113,10 +116,10 @@ impl<S: AsRef<str>> Tree for View<'_, S> {
     fn slots(&self) -> Vec<Option<&DocumentNode>> {
         View::slots(self).collect()
     }
-    fn destination(&self, node: NodeRef<'_, Session, S>) -> Option<String> {
+    fn destination(&self, node: NodeRef<'_, Session<'id>, S>) -> Option<String> {
         destination_of(self.resolve().at(node))
     }
-    fn definition(&self, label: &str) -> Option<NodeRef<'_, Session, S>> {
+    fn definition(&self, label: &str) -> Option<NodeRef<'_, Session<'id>, S>> {
         self.resolve().definition(label)
     }
     fn html_with(&self, options: &CompileOptions) -> String {
@@ -128,10 +131,10 @@ impl<S: AsRef<str>> Tree for View<'_, S> {
 
 /// A session's tree, as its view lends it (`Editor::view`): a built tree, which a `DocumentBuilder`
 /// gives in a session, is read there, before the commit normalizes it.
-impl<S: AsRef<str>> Tree for Editor<S> {
-    type Marker = Session;
+impl<'id, S: AsRef<str>> Tree for Editor<'id, S> {
+    type Marker = Session<'id>;
     type Text = S;
-    fn root_node(&self) -> NodeRef<'_, Session, S> {
+    fn root_node(&self) -> NodeRef<'_, Session<'id>, S> {
         self.view().root()
     }
     fn source(&self) -> &str {
@@ -143,10 +146,10 @@ impl<S: AsRef<str>> Tree for Editor<S> {
     fn slots(&self) -> Vec<Option<&DocumentNode>> {
         self.view().slots().collect()
     }
-    fn destination(&self, node: NodeRef<'_, Session, S>) -> Option<String> {
+    fn destination(&self, node: NodeRef<'_, Session<'id>, S>) -> Option<String> {
         destination_of(self.view().resolve().at(node))
     }
-    fn definition(&self, label: &str) -> Option<NodeRef<'_, Session, S>> {
+    fn definition(&self, label: &str) -> Option<NodeRef<'_, Session<'id>, S>> {
         self.view().resolve().definition(label)
     }
     fn html_with(&self, options: &CompileOptions) -> String {
@@ -156,34 +159,40 @@ impl<S: AsRef<str>> Tree for Editor<S> {
 
 /// What the tests read of the tree that an editing session lends its view of, by the IDs that its
 /// edits take. A committed document gives no ID, so its tree is read through its nodes (`Tree`).
-pub trait Read: Tree<Marker = Session> {
+pub trait Read<'id>: Tree<Marker = Session<'id>> {
     /// The node that `id` names, as `View::node` gives it.
-    fn node(&self, id: NodeId) -> Option<NodeRef<'_, Session, Self::Text>>;
+    fn node(&self, id: NodeId<'id>) -> Option<NodeRef<'_, Session<'id>, Self::Text>>;
     /// The root's ID, where `View::root` gives the root's node.
-    fn root_id(&self) -> NodeId {
+    fn root_id(&self) -> NodeId<'id> {
         self.root_node().id()
     }
-    fn children(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
+    fn children<'a>(&'a self, id: NodeId<'id>) -> Box<dyn Iterator<Item = NodeId<'id>> + 'a>
+    where
+        'id: 'a,
+    {
         let children = self.node(id).into_iter().flat_map(NodeRef::children);
         Box::new(children.map(NodeRef::id))
     }
-    fn descendants(&self, id: NodeId) -> Box<dyn Iterator<Item = NodeId> + '_> {
+    fn descendants<'a>(&'a self, id: NodeId<'id>) -> Box<dyn Iterator<Item = NodeId<'id>> + 'a>
+    where
+        'id: 'a,
+    {
         let descendants = self.node(id).into_iter().flat_map(NodeRef::descendants);
         Box::new(descendants.map(NodeRef::id))
     }
-    fn syntax(&self, id: NodeId) -> Option<NodeSyntax<'_>> {
+    fn syntax(&self, id: NodeId<'id>) -> Option<NodeSyntax<'_>> {
         self.node(id)?.syntax()
     }
 }
 
-impl<S: AsRef<str>> Read for View<'_, S> {
-    fn node(&self, id: NodeId) -> Option<NodeRef<'_, Session, S>> {
+impl<'id, S: AsRef<str>> Read<'id> for View<'_, 'id, S> {
+    fn node(&self, id: NodeId<'id>) -> Option<NodeRef<'_, Session<'id>, S>> {
         View::node(self, id)
     }
 }
 
-impl<S: AsRef<str>> Read for Editor<S> {
-    fn node(&self, id: NodeId) -> Option<NodeRef<'_, Session, S>> {
+impl<'id, S: AsRef<str>> Read<'id> for Editor<'id, S> {
+    fn node(&self, id: NodeId<'id>) -> Option<NodeRef<'_, Session<'id>, S>> {
         self.view().node(id)
     }
 }
@@ -203,7 +212,7 @@ pub fn tree_state<B, S: AsRef<str>>(root: NodeRef<'_, B, S>) -> Vec<String> {
 
 /// The whole arena of `view`'s session: each slot, live or freed, with its node's links, kind and
 /// span, and the syntax of each node of the root's tree (`tree_state`).
-pub fn arena_state<S: AsRef<str>>(view: View<'_, S>) -> (Vec<String>, Vec<String>) {
+pub fn arena_state<S: AsRef<str>>(view: View<'_, '_, S>) -> (Vec<String>, Vec<String>) {
     let slots = view.slots().map(|slot| format!("{:?}", slot)).collect();
     (slots, tree_state(view.root()))
 }
@@ -211,7 +220,7 @@ pub fn arena_state<S: AsRef<str>>(view: View<'_, S>) -> (Vec<String>, Vec<String
 /// Normalize the tree of `editor`'s session, and say whether that changed nothing, read through
 /// the view before and after it (`arena_state`): what `support::unchanged_by_normalize` says of a
 /// document, for a tree that the session's edits made.
-pub fn normalize_unchanged<S: AsRef<str>>(editor: &mut Editor<S>) -> bool {
+pub fn normalize_unchanged<S: AsRef<str>>(editor: &mut Editor<'_, S>) -> bool {
     let before = arena_state(editor.view());
     editor.normalize();
     arena_state(editor.view()) == before
@@ -220,7 +229,7 @@ pub fn normalize_unchanged<S: AsRef<str>>(editor: &mut Editor<S>) -> bool {
 /// Normalize the tree of `editor`'s session once and commit it, checking that the commit's own
 /// normalize then changes nothing (`commit_unchanged`), and say whether that one normalize changed
 /// nothing (`normalize_unchanged`).
-pub fn normalize_and_compare<S: AsRef<str>>(mut editor: Editor<S>) -> (Document<S>, bool) {
+pub fn normalize_and_compare<S: AsRef<str>>(mut editor: Editor<'_, S>) -> (Document<S>, bool) {
     let unchanged = normalize_unchanged(&mut editor);
     (commit_unchanged(editor), unchanged)
 }
@@ -237,7 +246,7 @@ pub fn normalize_and_compare<S: AsRef<str>>(mut editor: Editor<S>) -> (Document<
 ///
 /// # Panics
 /// Where the commit's normalize changes the tree.
-pub fn commit_unchanged<S: AsRef<str>>(editor: Editor<S>) -> Document<S> {
+pub fn commit_unchanged<S: AsRef<str>>(editor: Editor<'_, S>) -> Document<S> {
     let before = tree_state(editor.view().root());
     let slots: Vec<String> = editor
         .view()
@@ -268,7 +277,7 @@ pub fn commit_unchanged<S: AsRef<str>>(editor: Editor<S>) -> Document<S> {
 ///
 /// # Panics
 /// Where normalizing the normalized tree changes it.
-pub fn normalize_and_commit<S: AsRef<str>>(mut editor: Editor<S>) -> Document<S> {
+pub fn normalize_and_commit<S: AsRef<str>>(mut editor: Editor<'_, S>) -> Document<S> {
     editor.normalize();
     commit_unchanged(editor)
 }
@@ -279,7 +288,7 @@ pub fn normalize_and_commit<S: AsRef<str>>(mut editor: Editor<S>) -> Document<S>
 /// kind to the kind it has, which changes nothing and costs no more than checking that kind. For
 /// a timed part that must time one normalize and nothing else, and for a check that reports a
 /// normalize that is not idempotent as its own failure rather than a panic.
-pub fn commit_normalizing_once<S: AsRef<str>>(mut editor: Editor<S>) -> Document<S> {
+pub fn commit_normalizing_once<S: AsRef<str>>(mut editor: Editor<'_, S>) -> Document<S> {
     let root = editor.view().root();
     let kind = root.kind().clone();
     let root = root.id();
@@ -307,24 +316,28 @@ pub fn normalized_once<S: AsRef<str>>(document: Document<S>) -> Document<S> {
 ///
 /// # Panics
 /// Where the copy does not hold the session's tree, kind for kind in document order.
-pub fn as_built<S: AsRef<str>, R>(view: View<'_, S>, edit: impl FnOnce(Editor<String>) -> R) -> R {
+pub fn as_built<S: AsRef<str>, R>(
+    view: View<'_, '_, S>,
+    edit: impl for<'copy> FnOnce(Editor<'copy, String>) -> R,
+) -> R {
     let mut builder = DocumentBuilder::with_options(view.parse_options().clone());
     builder
         .consume(&mut stored_events(view).into_iter().map(Ok), usize::MAX)
         .unwrap();
-    fn kinds<S: AsRef<str>>(root: NodeRef<'_, Session, S>) -> Vec<String> {
+    fn kinds<B, S: AsRef<str>>(root: NodeRef<'_, B, S>) -> Vec<String> {
         root.descendants()
             .map(|node| format!("{:?}", node.kind()))
             .collect()
     }
     let source = view.source().to_owned();
     let options = base_markdown::MarkdownOptions::default();
-    let copy = |copy: Editor<String>| {
-        let (built, kept) = (kinds(copy.view().root()), kinds(view.root()));
-        assert_eq!(built, kept, "the copy holds the session's tree");
-        edit(copy)
-    };
-    builder.finish(source, options, copy).unwrap()
+    builder
+        .finish(source, options, |copy| {
+            let (built, kept) = (kinds(copy.view().root()), kinds(view.root()));
+            assert_eq!(built, kept, "the copy holds the session's tree");
+            edit(copy)
+        })
+        .unwrap()
 }
 
 /// The tree of `view`'s session, rebuilt by [`as_built`] and committed, for a tree that is
@@ -332,14 +345,14 @@ pub fn as_built<S: AsRef<str>, R>(view: View<'_, S>, edit: impl FnOnce(Editor<St
 ///
 /// # Panics
 /// Where the commit's normalize changes the copy, as for a tree that is not normalized.
-pub fn rebuilt<S: AsRef<str>>(view: View<'_, S>) -> Document<String> {
+pub fn rebuilt<S: AsRef<str>>(view: View<'_, '_, S>) -> Document<String> {
     as_built(view, commit_unchanged)
 }
 
 /// The events of the tree of `view`'s root, each node's kind as stored, so a reference that nothing
 /// binds stays a reference, where the view's own events give it as its text, as a document's
 /// events do (`Document::events`), with each node's span, and a container's end at its end.
-pub fn stored_events<'a, S: AsRef<str>>(view: View<'a, S>) -> Vec<Event<'static>> {
+pub fn stored_events<'a, S: AsRef<str>>(view: View<'a, '_, S>) -> Vec<Event<'static>> {
     let mut events = Vec::new();
     // Each node's event, and a container's end after its children, in document order.
     let mut work = vec![(view.root(), false)];

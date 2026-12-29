@@ -7,7 +7,7 @@ mod support;
 
 use base_markdown::{
     message, to_html, to_html_with_options, to_markdown, CompileOptions, Document, MarkdownOptions,
-    Options, ParseOptions,
+    NodeId, Options, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::parse_fixture;
@@ -15,7 +15,7 @@ use support::fixture::Position;
 use support::fixture::{AlignKind, InlineCode, Node, Root, Table, TableCell, TableRow, Text};
 use support::linear::{assert_linear, timed};
 use support::round_trip::{round_trip, Outcome};
-use support::session::{as_built, edit, normalize_and_commit, rebuilt, Read};
+use support::session::{as_built, edit, normalize_and_commit, rebuilt, Read, Tree};
 use support::{normalized, unchanged_by_normalize, view_unchanged_by_normalize};
 
 // The document of `events`, built over `source` without normalizing it.
@@ -23,7 +23,7 @@ fn build<R>(
     options: ParseOptions,
     source: &str,
     events: Vec<base_markdown::stream::Event<'static>>,
-    session: impl FnOnce(base_markdown::Editor) -> R,
+    session: impl for<'id> FnOnce(base_markdown::Editor<'id>) -> R,
 ) -> R {
     let mut builder = base_markdown::DocumentBuilder::with_options(options);
     builder
@@ -2511,7 +2511,7 @@ fn cells_after_the_last_column_call_no_footnote() {
 fn built_table<R>(
     alignments: &[AlignKind],
     parts: &[(bool, &[&[&str]])],
-    session: impl FnOnce(base_markdown::Editor, Vec<base_markdown::NodeId>) -> R,
+    session: impl for<'id> FnOnce(base_markdown::Editor<'id>, Vec<base_markdown::NodeId<'id>>) -> R,
 ) -> R {
     use base_markdown::stream::{Event, EventKind, Tag, TagKind, Text};
     let event = |kind| Event { kind, span: 0..0 };
@@ -2545,21 +2545,20 @@ fn built_table<R>(
     events.push(event(EventKind::End(TagKind::Table)));
     events.push(event(EventKind::End(TagKind::Document)));
     build(ParseOptions::default(), "", events, |document| {
-        let rows = document
-            .descendants(document.root_id())
-            .filter(|&id| {
-                matches!(
-                    document.node(id).unwrap().kind(),
-                    EventKind::Start(Tag::TableRow)
-                )
-            })
-            .collect();
+        let rows = table_rows(&document);
         session(document, rows)
     })
 }
 
+/// The rows of the session's tree, in document order.
+fn table_rows<'id>(document: &base_markdown::Editor<'id>) -> Vec<NodeId<'id>> {
+    use base_markdown::stream::{EventKind, Tag};
+    let rows = document.all(|kind| matches!(kind, EventKind::Start(Tag::TableRow)));
+    rows.into_iter().map(base_markdown::NodeRef::id).collect()
+}
+
 /// The HTML of the node that `id` names alone, in the session's tree, as its view resolves it.
-fn node_html(editor: &base_markdown::Editor, id: base_markdown::NodeId) -> String {
+fn node_html<'id>(editor: &base_markdown::Editor<'id>, id: base_markdown::NodeId<'id>) -> String {
     let mut html = String::new();
     let view = editor.view();
     let resolution = view.resolve();
@@ -2584,7 +2583,10 @@ fn root_html(document: &Document) -> String {
 }
 
 /// The HTML of `id` in the session's tree, before the commit normalizes it.
-fn session_html(editor: &mut base_markdown::Editor, id: base_markdown::NodeId) -> String {
+fn session_html<'id>(
+    editor: &mut base_markdown::Editor<'id>,
+    id: base_markdown::NodeId<'id>,
+) -> String {
     let mut html = String::new();
     let resolution = editor.resolution();
     resolution
@@ -2632,9 +2634,10 @@ fn built_tables_render_their_rows_by_their_columns() {
             // A row outside a table has no columns, so its cells are rendered as they are, until the
             // commit frees it.
             as_built(document.view(), |mut alone| {
-                alone.detach(rows[2]).unwrap();
+                let row = table_rows(&alone)[2];
+                alone.detach(row).unwrap();
                 assert_eq!(
-                    session_html(&mut alone, rows[2]),
+                    session_html(&mut alone, row),
                     "<tr>\n<td>d</td>\n<td>e</td>\n<td>f</td>\n<td>g[^n]</td>\n</tr>"
                 );
             });
@@ -2806,7 +2809,7 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
     assert!(html(&document).contains("</thead>\n<tbody>"));
     // Each missing or extra separator is reshaped too, in the head, the table or the body: the
     // table's part that starts with `tag`, or the table itself without one.
-    let part = |tree: &dyn Read<Text = String>, tag: Option<Tag<'static>>| {
+    fn part<'id>(tree: &dyn Read<'id, Text = String>, tag: Option<Tag<'static>>) -> NodeId<'id> {
         let table = tree.children(tree.root_id()).next().unwrap();
         let Some(tag) = tag else {
             return table;
@@ -2814,7 +2817,7 @@ fn built_tables_get_the_separators_the_parser_gives_a_table() {
         tree.children(table)
             .find(|&id| *tree.node(id).unwrap().kind() == EventKind::Start(tag.clone()))
             .unwrap()
-    };
+    }
     for (tag, remove) in [
         (Some(Tag::TableHead), true),
         (None, true),
@@ -3076,7 +3079,7 @@ fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
     // edit is made, and the writer refuses it (contract 1.2).
     let source = "| h |\n| - |\n| a |\n";
     let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
-    let cell = |tree: &dyn Read<Text = String>| {
+    fn cell<'id>(tree: &dyn Read<'id, Text = String>) -> NodeId<'id> {
         tree.descendants(tree.root_id())
             .filter(|&id| {
                 matches!(
@@ -3086,7 +3089,7 @@ fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
             })
             .last()
             .unwrap()
-    };
+    }
     let code = |value: &'static str| EventKind::Code {
         value: Value::Literal(value),
         language: None,

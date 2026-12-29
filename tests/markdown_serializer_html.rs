@@ -456,7 +456,7 @@ fn html_blocks_with_no_column_are_unwritable() {
 }
 
 /// Sets the kind of the HTML block at `path`, by child index from the root, to one of `value`.
-fn set_html(editor: &mut Editor, path: &[usize], value: &'static str) {
+fn set_html(editor: &mut Editor<'_>, path: &[usize], value: &'static str) {
     let view = editor.view();
     let mut node = view.root();
     for &index in path {

@@ -544,24 +544,17 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
     let source = "| h |\n| - |\n| a <b> c |\n";
     let document = Document::parse(source.to_owned(), &options).unwrap();
     // The second cell of `tree`, the body's.
-    let cell = |tree: &dyn Read<Text = String>| {
-        let cells: Vec<NodeId> = tree
-            .descendants(tree.root_id())
-            .filter(|&id| {
-                matches!(
-                    tree.node(id).unwrap().kind(),
-                    EventKind::Start(Tag::TableCell)
-                )
-            })
-            .collect();
-        cells[1]
-    };
+    fn cell<'id>(tree: &impl Read<'id>) -> NodeId<'id> {
+        all(tree, |kind| {
+            matches!(kind, EventKind::Start(Tag::TableCell))
+        })[1]
+    }
     // The inline HTML that the body's cell of `tree` holds.
-    let existing = |tree: &dyn Read<Text = String>| {
+    fn existing<'id>(tree: &impl Read<'id>) -> NodeId<'id> {
         tree.children(cell(tree))
             .find(|&id| matches!(tree.node(id).unwrap().kind(), EventKind::Html { .. }))
             .unwrap()
-    };
+    }
     for value in ["<a b=\"\\|\">", "<a\nb>", "<a b=\"\\\\\\|\">"] {
         edit(document.clone(), |mut edited| {
             let body = cell(&edited);

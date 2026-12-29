@@ -65,12 +65,12 @@ fn parse(source: &str) -> Document {
 }
 
 // Add or take out attention of the kind `which` numbers over `range` of `block`.
-fn attend(
-    editor: &mut crate::Editor,
-    block: crate::NodeId,
+fn attend<'id>(
+    editor: &mut crate::Editor<'id>,
+    block: crate::NodeId<'id>,
     range: core::ops::Range<usize>,
     which: usize,
-) -> Result<(), crate::Refusal> {
+) -> Result<(), crate::Refusal<'id>> {
     match which {
         0 => editor.emphasize(block, range),
         1 => editor.strong(block, range),

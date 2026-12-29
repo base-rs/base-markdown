@@ -19,8 +19,9 @@ fn parse(source: &str) -> Document {
 }
 
 // A tree whose lists the helpers read, by what names its nodes: a session's ID, which its edits
-// take, or a committed document's node, which gives none.
-trait Lists {
+// take, or a committed document's node, which gives none. `'id` is a session's brand, which a
+// committed document's nodes do not carry.
+trait Lists<'id> {
     type Node<'a>: Copy
     where
         Self: 'a;
@@ -36,27 +37,27 @@ fn is_list(kind: &EventKind<'_>) -> bool {
     matches!(kind, EventKind::Start(Tag::List { .. }))
 }
 
-impl<T: Read> Lists for T {
+impl<'id, T: Read<'id>> Lists<'id> for T {
     type Node<'a>
-        = NodeId
+        = NodeId<'id>
     where
         T: 'a;
-    fn lists(&self) -> Vec<NodeId> {
+    fn lists(&self) -> Vec<NodeId<'id>> {
         let lists = self
             .root_node()
             .descendants()
             .filter(|node| is_list(node.kind()));
         lists.map(NodeRef::id).collect()
     }
-    fn items(&self, list: NodeId) -> Vec<NodeId> {
+    fn items(&self, list: NodeId<'id>) -> Vec<NodeId<'id>> {
         self.children(list).collect()
     }
-    fn item_syntax(&self, item: NodeId) -> Option<NodeSyntax<'_>> {
+    fn item_syntax(&self, item: NodeId<'id>) -> Option<NodeSyntax<'_>> {
         self.syntax(item)
     }
 }
 
-impl<S: AsRef<str>> Lists for Document<S> {
+impl<S: AsRef<str>> Lists<'_> for Document<S> {
     type Node<'a>
         = NodeRef<'a, Committed, S>
     where
@@ -76,21 +77,21 @@ impl<S: AsRef<str>> Lists for Document<S> {
     }
 }
 
-fn items<'a, T: Lists>(document: &'a T, list: T::Node<'a>) -> Vec<T::Node<'a>> {
+fn items<'a, 'id, T: Lists<'id>>(document: &'a T, list: T::Node<'a>) -> Vec<T::Node<'a>> {
     document.items(list)
 }
 
 // The lists of `document`, in document order.
-fn lists<T: Lists>(document: &T) -> Vec<T::Node<'_>> {
+fn lists<'id, T: Lists<'id>>(document: &T) -> Vec<T::Node<'_>> {
     document.lists()
 }
 
-fn first_list<T: Lists>(document: &T) -> T::Node<'_> {
+fn first_list<'id, T: Lists<'id>>(document: &T) -> T::Node<'_> {
     lists(document)[0]
 }
 
 // The number of each item of `list`, and its leading zeros, or `None` for an item without one.
-fn numbers<'a, T: Lists>(document: &'a T, list: T::Node<'a>) -> Vec<Option<(u32, u8)>> {
+fn numbers<'a, 'id, T: Lists<'id>>(document: &'a T, list: T::Node<'a>) -> Vec<Option<(u32, u8)>> {
     items(document, list)
         .into_iter()
         .map(|item| match document.item_syntax(item) {

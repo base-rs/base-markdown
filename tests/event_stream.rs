@@ -83,7 +83,7 @@ fn construction_pulls_only_its_budget_and_detaches_edits() {
         .finish(
             source,
             base_markdown::MarkdownOptions::default(),
-            base_markdown::Editor::commit,
+            |editor| editor.commit(),
         )
         .unwrap();
     // Read in the session, as the edit leaves the tree.
@@ -226,22 +226,18 @@ fn consumers_reject_broken_streams_and_propagate_writer_errors() {
     }
     let mut builder = DocumentBuilder::new();
     assert!(builder
-        .finish(
-            "",
-            base_markdown::MarkdownOptions::default(),
-            base_markdown::Editor::commit
-        )
+        .finish("", base_markdown::MarkdownOptions::default(), |editor| {
+            editor.commit()
+        })
         .is_err());
     builder = DocumentBuilder::new();
     let mut malformed = vec![event(EventKind::End(TagKind::Paragraph))].into_iter();
     assert!(builder.consume(&mut malformed, 1).is_err());
     assert!(builder.consume(&mut malformed, 1).is_err());
     assert!(builder
-        .finish(
-            "",
-            base_markdown::MarkdownOptions::default(),
-            base_markdown::Editor::commit
-        )
+        .finish("", base_markdown::MarkdownOptions::default(), |editor| {
+            editor.commit()
+        })
         .is_err());
     let mut builder = DocumentBuilder::new();
     let mut malformed = vec![
@@ -255,11 +251,9 @@ fn consumers_reject_broken_streams_and_propagate_writer_errors() {
     .into_iter();
     builder.consume(&mut malformed, usize::MAX).unwrap();
     assert!(matches!(
-        builder.finish(
-            "",
-            base_markdown::MarkdownOptions::default(),
-            base_markdown::Editor::commit
-        ),
+        builder.finish("", base_markdown::MarkdownOptions::default(), |editor| {
+            editor.commit()
+        }),
         Err(StreamError::InvalidRange)
     ));
     assert!(Text::Source(1..2).resolve("é").is_err());
@@ -381,7 +375,7 @@ fn edits_and_consumers_validate_the_same_contract() {
                 .and_then(|_| builder.finish(
                     "",
                     base_markdown::MarkdownOptions::default(),
-                    base_markdown::Editor::commit
+                    |editor| editor.commit()
                 ))
                 .is_err());
             assert!(render_events("", input, &options.compile, &mut output).is_err());
@@ -579,10 +573,8 @@ fn custom_producer_diagnostics_reach_both_consumers() {
     let error = builder.consume(&mut events, 1).unwrap_err();
     assert!(matches!(error, StreamError::Parse(message) if message == diagnostic));
     assert!(builder
-        .finish(
-            "",
-            base_markdown::MarkdownOptions::default(),
-            base_markdown::Editor::commit
-        )
+        .finish("", base_markdown::MarkdownOptions::default(), |editor| {
+            editor.commit()
+        })
         .is_err());
 }

@@ -717,7 +717,13 @@ fn items<S: AsRef<str>>(
 
 /// The items under `root` of a session's tree, by the IDs that its edits take. `items` reads a
 /// committed document's nodes, so that the timing test times what it did.
-fn items_in(tree: &impl Read, root: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+fn items_in<'a, 'id>(
+    tree: &'a impl Read<'id>,
+    root: NodeId<'id>,
+) -> impl Iterator<Item = NodeId<'id>> + 'a
+where
+    'id: 'a,
+{
     tree.descendants(root).filter(move |&id| {
         matches!(
             tree.node(id).unwrap().kind(),

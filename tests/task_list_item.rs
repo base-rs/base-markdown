@@ -855,7 +855,7 @@ fn task_leaf(random: &mut Random) -> EventKind<'static> {
 
 /// One random edit of `document`, which may be refused: half the time of a node in or of a task
 /// item, so that tasks are detached, moved, emptied and filled, and given blocks around them.
-fn task_edit(document: &mut base_markdown::Editor, random: &mut Random) {
+fn task_edit(document: &mut base_markdown::Editor<'_>, random: &mut Random) {
     let view = document.view();
     let ids: Vec<NodeId> = view.root().descendants().map(|node| node.id()).collect();
     let in_tasks: Vec<NodeId> = ids

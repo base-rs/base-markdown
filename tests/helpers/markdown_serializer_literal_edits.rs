@@ -18,7 +18,7 @@ pub(crate) fn parse(source: &str) -> Document<String> {
     Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap()
 }
 
-pub(crate) fn links(document: &impl Read) -> Vec<NodeId> {
+pub(crate) fn links<'id>(document: &impl Read<'id>) -> Vec<NodeId<'id>> {
     document
         .descendants(document.root_id())
         .filter(|&id| {
@@ -30,7 +30,7 @@ pub(crate) fn links(document: &impl Read) -> Vec<NodeId> {
         .collect()
 }
 
-pub(crate) fn paragraphs(document: &impl Read) -> Vec<NodeId> {
+pub(crate) fn paragraphs<'id>(document: &impl Read<'id>) -> Vec<NodeId<'id>> {
     document
         .children(document.root_id())
         .filter(|&id| {

@@ -189,7 +189,11 @@ fn unwrapping_nested_emphasis_is_linear() {
 fn asking_whether_shortcuts_read_as_checkboxes_is_linear() {
     // Empty `values` of the inline HTML or text in `source`, in a session, which normalizing
     // then meets as the edits left it.
-    fn emptied<R>(source: String, values: &[&str], session: impl FnOnce(Editor<String>) -> R) -> R {
+    fn emptied<R>(
+        source: String,
+        values: &[&str],
+        session: impl for<'id> FnOnce(Editor<'id, String>) -> R,
+    ) -> R {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         edit(document, |mut editor| {
             let ids: Vec<NodeId> = editor
@@ -722,24 +726,30 @@ fn what_writes_nothing_changes_nothing_written_around_it() {
             let paragraph = editor
                 .append_child(root, EventKind::Start(Tag::Paragraph))
                 .unwrap();
-            let append =
-                |editor: &mut Editor<String>,
-                 (kind, inner): &(EventKind<'static>, Option<&'static str>)| {
-                    let node = editor.append_child(paragraph, kind.clone()).unwrap();
-                    if let Some(inner) = inner {
-                        editor
-                            .append_child(node, EventKind::Text(Text::Literal(inner)))
-                            .unwrap();
-                    }
-                };
-            before.iter().for_each(|node| append(&mut editor, node));
+            fn append<'id>(
+                editor: &mut Editor<'id>,
+                paragraph: NodeId<'id>,
+                (kind, inner): &(EventKind<'static>, Option<&'static str>),
+            ) {
+                let node = editor.append_child(paragraph, kind.clone()).unwrap();
+                if let Some(inner) = inner {
+                    editor
+                        .append_child(node, EventKind::Text(Text::Literal(inner)))
+                        .unwrap();
+                }
+            }
+            before
+                .iter()
+                .for_each(|node| append(&mut editor, paragraph, node));
             if let Some((kind, children)) = silent {
                 let node = editor.append_child(paragraph, kind.clone()).unwrap();
                 for child in children {
                     editor.append_child(node, child.clone()).unwrap();
                 }
             }
-            after.iter().for_each(|node| append(&mut editor, node));
+            after
+                .iter()
+                .for_each(|node| append(&mut editor, paragraph, node));
             as_built(editor.view())
         });
         to_markdown(&document).unwrap()
@@ -1122,7 +1132,12 @@ fn an_item_starts_empty_before_html_that_the_empty_items_in_it_would_take() {
         // Built by edits in a session, in which normalizing meets the tree as they left it.
         new_session(|mut editor| {
             // Append a list of `count` items to `parent`, and return the last.
-            let list = |editor: &mut Editor, parent, spread, count| {
+            fn list<'id>(
+                editor: &mut Editor<'id>,
+                parent: NodeId<'id>,
+                (tight, spread): (bool, bool),
+                count: usize,
+            ) -> NodeId<'id> {
                 let list = EventKind::Start(Tag::List { start: None, tight });
                 let list = editor.append_child(parent, list).unwrap();
                 let mut last = list;
@@ -1134,9 +1149,9 @@ fn an_item_starts_empty_before_html_that_the_empty_items_in_it_would_take() {
                     last = editor.append_child(list, item).unwrap();
                 }
                 last
-            };
+            }
             let root = editor.view().root().id();
-            let outer = list(&mut editor, root, spread, 1);
+            let outer = list(&mut editor, root, (tight, spread), 1);
             if definition {
                 let definition = EventKind::Definition {
                     label: Text::Literal("a"),
@@ -1150,9 +1165,9 @@ fn an_item_starts_empty_before_html_that_the_empty_items_in_it_would_take() {
                 let text = EventKind::Text(Text::Literal("p"));
                 editor.append_child(paragraph, text).unwrap();
             }
-            let inner = list(&mut editor, outer, false, 1);
+            let inner = list(&mut editor, outer, (tight, false), 1);
             for &count in lists {
-                list(&mut editor, inner, false, count);
+                list(&mut editor, inner, (tight, false), count);
             }
             let html = EventKind::Html {
                 value: Text::Literal(html),
@@ -1353,7 +1368,7 @@ fn writing_a_link_among_what_writes_nothing_is_linear() {
             let code = editor.children(paragraph).last();
             let link = editor.children(emphasis).last();
             // The runs go before a link, and before code with a language.
-            let kind = |id: Option<NodeId>| editor.node(id.unwrap()).unwrap().kind().clone();
+            let kind = |id: Option<_>| editor.node(id.unwrap()).unwrap().kind().clone();
             assert!(matches!(kind(link), EventKind::Start(Tag::Link(_))));
             assert!(matches!(
                 kind(code),
@@ -1624,7 +1639,7 @@ fn random_flow(random: &mut Random, depth: u32) -> Vec<Block> {
 
 /// Append to `parent` a paragraph of attention that is not normalized: empty strikethrough and an
 /// empty link beside nested emphasis that holds soft breaks in a row.
-fn append_unnormalized_attention(editor: &mut Editor<String>, parent: NodeId) {
+fn append_unnormalized_attention<'id>(editor: &mut Editor<'id, String>, parent: NodeId<'id>) {
     let paragraph = editor
         .append_child(parent, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -1703,6 +1718,8 @@ fn assert_normalize_linear(label: &str, size: usize, build: impl Fn(usize) -> Do
 
 /// The tree of `editor`'s session written as it is, not normalized, which only a document writes,
 /// so it is rebuilt by `as_built` and its session ended without its commit.
-fn markdown<S: AsRef<str>>(editor: &Editor<S>) -> Result<String, base_markdown::message::Message> {
+fn markdown<S: AsRef<str>>(
+    editor: &Editor<'_, S>,
+) -> Result<String, base_markdown::message::Message> {
     to_markdown(&as_built(editor.view()))
 }

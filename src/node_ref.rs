@@ -52,11 +52,17 @@ use crate::stream::{EventKind, Tag};
 pub enum Committed {}
 
 /// The marker of a node that an editing session's [`View`](crate::View) lends, whose
-/// [`NodeRef::id`] gives the [`NodeId`] that the session's edits take. It is a type-level
-/// marker, of which there is no value. It implements the traits that a type generic over its
-/// marker derives, as [`HeadingEntry`](crate::HeadingEntry) does.
+/// [`NodeRef::id`] gives the [`NodeId`] that the session's edits take. Its lifetime `'id` is the
+/// session's brand, which no other session shares (`Document::edit`). It is a type-level marker, of
+/// which there is no value. It implements the traits that a type generic over its marker derives,
+/// as [`HeadingEntry`](crate::HeadingEntry) does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Session {}
+pub struct Session<'id>(Brand<'id>, core::convert::Infallible);
+
+// The brand of an editing session, which its `Editor`, its IDs and its nodes carry: a lifetime that
+// the closure of `Document::edit` is given fresh, and is invariant in, so that two sessions' brands
+// never unify and nothing that carries one leaves the closure.
+pub(crate) type Brand<'id> = PhantomData<fn(&'id ()) -> &'id ()>;
 
 /// A node of a document, which borrows the document: its kind, span and syntax, and the nodes
 /// its links lead to, each read in constant time, and its children, subtree and, for a heading,
@@ -226,10 +232,10 @@ impl<'a, B, S: AsRef<str>> NodeRef<'a, B, S> {
     }
 }
 
-impl<S> NodeRef<'_, Session, S> {
+impl<'id, S> NodeRef<'_, Session<'id>, S> {
     /// The node's ID, which the session's edits take. [`View::node`](crate::View::node) gives the
     /// node back for it until an edit frees it.
-    pub fn id(self) -> NodeId {
+    pub fn id(self) -> NodeId<'id> {
         NodeId::new(self.index)
     }
 }

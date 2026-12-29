@@ -277,7 +277,7 @@ fn item_serialized_alone() {
 }
 
 /// The items of the hand-built list that is the only child of the root of `document`.
-fn built_items(document: &impl Read) -> (NodeId, Vec<NodeId>) {
+fn built_items<'id>(document: &impl Read<'id>) -> (NodeId<'id>, Vec<NodeId<'id>>) {
     let list = document.children(document.root_id()).next().unwrap();
     let items = document
         .children(list)

@@ -399,7 +399,10 @@ mod tests {
     #[test]
     fn a_table_of_spellings_holds_one_entry_for_each_node_spelled() {
         use crate::{Document, LinkForm, MarkdownOptions, NodeId, NodeSyntax, ParseOptions, View};
-        fn find(view: View<'_, &str>, wanted: fn(&EventKind<'_>) -> bool) -> Vec<NodeId> {
+        fn find<'id>(
+            view: View<'_, 'id, &str>,
+            wanted: fn(&EventKind<'_>) -> bool,
+        ) -> Vec<NodeId<'id>> {
             view.root()
                 .descendants()
                 .filter(|node| wanted(node.kind()))

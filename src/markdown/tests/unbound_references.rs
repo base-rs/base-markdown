@@ -32,7 +32,7 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
     assert_eq!(names(&reparsed), ["^N", "^M"]);
     // A full reference whose label an edit made a call's.
     let document = Document::parse("[t][a]\n\n[a]: /a\n", &options).unwrap();
-    fn link_in(tree: &impl Read) -> base_markdown::NodeId {
+    fn link_in<'id>(tree: &impl Read<'id>) -> base_markdown::NodeId<'id> {
         let mut nodes = tree.root_node().descendants();
         let link = nodes.find(|node| matches!(node.kind(), EventKind::Start(Tag::Link(_))));
         link.unwrap().id()

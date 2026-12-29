@@ -17,7 +17,7 @@ use support::fixture::to_markdown;
 use support::linear::timed;
 use support::session::{commit_unchanged, edit, Read};
 
-fn heading(editor: &mut Editor, text: &str) -> NodeId {
+fn heading<'id>(editor: &mut Editor<'id>, text: &str) -> NodeId<'id> {
     editor
         .resolution()
         .headings(&HeadingOptions::default())
@@ -29,12 +29,12 @@ fn heading(editor: &mut Editor, text: &str) -> NodeId {
 }
 
 // Insert all of `source`'s root children at the end of the section of the heading `text`.
-fn insert_under(
-    editor: &mut Editor,
+fn insert_under<'id>(
+    editor: &mut Editor<'id>,
     text: &str,
     source: &Document,
     options: &InsertOptions,
-) -> Result<base_markdown::Inserted, StreamError> {
+) -> Result<base_markdown::Inserted<'id>, StreamError> {
     let heading = heading(editor, text);
     let last = editor
         .view()
@@ -178,7 +178,7 @@ fn inserting_into_a_detached_tree_binds_in_it() {
             .descendants()
             .find(|&node| resolution.at(node).unwrap().text_content() == "Mine.")
             .unwrap();
-        let html = |id: NodeId| {
+        let html = |id| {
             let mut output = String::new();
             resolution
                 .node(id)
@@ -390,32 +390,6 @@ fn copying_the_text_of_a_deep_nest_is_linear() {
 }
 
 #[test]
-fn invalid_targets_and_sources_are_rejected() {
-    let far = edit(parse("# a\n\nb\n\nc\n\nd\n"), |large| {
-        large.descendants(large.root_id()).last().unwrap()
-    });
-    let document = parse("x\n");
-    let source = parse("y\n");
-    let before = to_markdown(&document).unwrap();
-    let document = edit(document, |mut document| {
-        assert_eq!(
-            failed(document.insert_from(
-                far,
-                None,
-                source.root().children(),
-                &InsertOptions::default(),
-            )),
-            "InvalidRange"
-        );
-        document.commit()
-    });
-    assert_eq!(to_markdown(&document).unwrap(), before);
-    // Only a heading has a section.
-    let paragraph = document.root().first_child().unwrap();
-    assert_eq!(paragraph.heading_section_last(true), None);
-}
-
-#[test]
 fn inserting_into_an_empty_document() {
     let document = parse("");
     let source = parse("# a\n\nb[^1]\n\n[^1]: c\n");
@@ -575,7 +549,7 @@ fn many_inserts_into_one_item_are_linear() {
 /// A copied item keeps the spread its kind records, and an item of a bullet list has no syntax.
 #[test]
 fn a_copied_item_keeps_its_spread() {
-    let spreads = |document: View<'_>| -> Vec<bool> {
+    let spreads = |document: View<'_, '_>| -> Vec<bool> {
         document
             .root()
             .descendants()

@@ -690,7 +690,12 @@ fn text(value: &str) -> Text<'static> {
 
 /// Attach `id`, now the last child of `parent`, before a random child of `parent`, or leave it
 /// last.
-fn place(document: &mut Editor<String>, random: &mut Random, parent: NodeId, id: NodeId) {
+fn place<'id>(
+    document: &mut Editor<'id, String>,
+    random: &mut Random,
+    parent: NodeId<'id>,
+    id: NodeId<'id>,
+) {
     let children: Vec<NodeId> = document
         .view()
         .node(parent)
@@ -707,15 +712,15 @@ fn place(document: &mut Editor<String>, random: &mut Random, parent: NodeId, id:
 /// One random edit: detach a definition or any node, attach a detached node elsewhere, add a
 /// table, a reference, a footnote call, inline content, a paragraph or a list, or set a text.
 /// Each edit may refuse, which leaves the tree as it was.
-fn edit(
-    document: &mut Editor<String>,
+fn edit<'id>(
+    document: &mut Editor<'id, String>,
     random: &mut Random,
-    loose: &mut Vec<NodeId>,
-    built: &mut BTreeSet<NodeId>,
+    loose: &mut Vec<NodeId<'id>>,
+    built: &mut BTreeSet<NodeId<'id>>,
 ) {
     let view = document.view();
     let ids: Vec<NodeId> = view.root().descendants().map(|node| node.id()).collect();
-    let kind = |document: &Editor<String>, id: NodeId| {
+    let kind = |document: &Editor<'id, String>, id: NodeId<'id>| {
         document
             .view()
             .node(id)
@@ -723,12 +728,13 @@ fn edit(
             .kind()
             .clone()
     };
-    let of = |document: &Editor<String>, test: fn(&EventKind<'_>) -> bool| -> Vec<NodeId> {
-        ids.iter()
-            .copied()
-            .filter(|&id| test(&kind(document, id)))
-            .collect()
-    };
+    let of =
+        |document: &Editor<'id, String>, test: fn(&EventKind<'_>) -> bool| -> Vec<NodeId<'id>> {
+            ids.iter()
+                .copied()
+                .filter(|&id| test(&kind(document, id)))
+                .collect()
+        };
     match random.below(10) {
         0 | 1 => {
             let definitions = of(document, |kind| {

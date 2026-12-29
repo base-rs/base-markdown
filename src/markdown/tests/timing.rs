@@ -75,7 +75,7 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
     let text = |value: &'static str| EventKind::Text(Text::Literal(value));
     let empty = || text("");
     // The container of the run in a document of `count` nodes that write nothing.
-    type Container = fn(&mut Editor) -> NodeId;
+    type Container = for<'id> fn(&mut Editor<'id>) -> NodeId<'id>;
     let shapes: [(&str, Container); 6] = [
         ("paragraph", |editor| {
             let root = editor.view().root().id();
@@ -229,7 +229,7 @@ fn writing_runs_of_siblings_that_write_nothing_is_linear() {
 #[test]
 fn writing_blocks_that_write_nothing_is_linear() {
     /// Append a paragraph of `count` nodes that write nothing to `parent`.
-    fn silent(editor: &mut Editor, parent: NodeId, count: usize, attention: bool) {
+    fn silent<'id>(editor: &mut Editor<'id>, parent: NodeId<'id>, count: usize, attention: bool) {
         let paragraph = editor
             .append_child(parent, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -249,7 +249,7 @@ fn writing_blocks_that_write_nothing_is_linear() {
         }
     }
     /// Append a list of one item to `parent`, and return the item.
-    fn list(editor: &mut Editor, parent: NodeId) -> NodeId {
+    fn list<'id>(editor: &mut Editor<'id>, parent: NodeId<'id>) -> NodeId<'id> {
         let list = Tag::List {
             start: None,
             tight: false,
@@ -262,7 +262,7 @@ fn writing_blocks_that_write_nothing_is_linear() {
         editor.append_child(list, EventKind::Start(item)).unwrap()
     }
     for attention in [false, true] {
-        type Build = fn(&mut Editor, NodeId, usize, bool);
+        type Build = for<'id> fn(&mut Editor<'id>, NodeId<'id>, usize, bool);
         let shapes: [(&str, Build); 4] = [
             (
                 "one paragraph before many lists",

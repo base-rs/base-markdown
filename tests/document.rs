@@ -6,8 +6,8 @@ mod helpers;
 mod support;
 use base_markdown::{
     stream::{EventKind, Reference, Tag, Target, Text},
-    CompileOptions, Document, Editor, HeadingOptions, LinkForm, NodeRef, NodeSyntax, Options,
-    ParseOptions, ReferenceKind, View,
+    CompileOptions, Document, Editor, HeadingOptions, LinkForm, NodeId, NodeRef, NodeSyntax,
+    Options, ParseOptions, ReferenceKind, View,
 };
 use helpers::empty;
 use support::fixture::to_markdown;
@@ -16,7 +16,7 @@ use support::session::{edit, Read, Tree};
 // Give the root of the document that `editor` edits the frontmatter body `body`, keeping its line
 // ending.
 fn set_frontmatter<S: AsRef<str>>(
-    editor: &mut Editor<S>,
+    editor: &mut Editor<'_, S>,
     body: &str,
 ) -> Result<(), base_markdown::stream::StreamError> {
     let view = editor.view();
@@ -193,24 +193,6 @@ fn rejected_structural_edits_preserve_the_tree() {
             .append_child(heading, EventKind::Start(Tag::Heading(2)))
             .is_err());
         assert_eq!(editor.view().html(), original);
-        // These IDs are outside this document's arena, found in a session of another.
-        let foreign = edit(
-            Document::parse("a *b* c **d** e", &ParseOptions::default()).unwrap(),
-            |larger| larger.descendants(larger.root_id()).last().unwrap(),
-        );
-        let view = editor.view();
-        assert!(view.node(foreign).is_none());
-        assert_eq!(view.children(foreign).count(), 0);
-        assert_eq!(view.descendants(foreign).count(), 0);
-        assert!(view.syntax(foreign).is_none());
-        assert!(editor.detach(foreign).is_err());
-        assert!(editor.attach(root, foreign, None).is_err());
-        assert!(editor.attach(root, text, Some(foreign)).is_err());
-        assert!(editor.extract_children(foreign).is_err());
-        assert!(editor.set_syntax(foreign, None).is_err());
-        assert!(editor
-            .replace_heading_section(foreign, 0, &empty(), true, true)
-            .is_err());
     });
 }
 
@@ -218,7 +200,7 @@ fn rejected_structural_edits_preserve_the_tree() {
 // being moved, and anything else in the nest moves.
 #[test]
 fn attaching_a_node_below_itself_is_rejected_at_any_depth() {
-    let quotes = |document: View<'_, String>| -> Vec<_> {
+    fn quotes<'id>(document: View<'_, 'id, String>) -> Vec<NodeId<'id>> {
         let mut quotes = Vec::new();
         let mut at = document.root();
         while let Some(quote) = at
@@ -229,7 +211,7 @@ fn attaching_a_node_below_itself_is_rejected_at_any_depth() {
             at = quote;
         }
         quotes
-    };
+    }
     let document = Document::parse(
         "> a\n> > b\n> > > c\n> > > > d\n> > > > > e\n".to_owned(),
         &ParseOptions::default(),
@@ -680,7 +662,7 @@ fn authored_metadata_handles_custom_provenance_without_assuming_markdown_syntax(
             .finish(
                 String::from(raw),
                 base_markdown::MarkdownOptions::default(),
-                base_markdown::Editor::commit,
+                |editor| editor.commit(),
             )
             .unwrap()
     }
@@ -721,7 +703,7 @@ fn authored_metadata_handles_custom_provenance_without_assuming_markdown_syntax(
             .finish(
                 String::from(raw),
                 base_markdown::MarkdownOptions::default(),
-                base_markdown::Editor::commit,
+                |editor| editor.commit(),
             )
             .unwrap()
     }
@@ -1394,7 +1376,7 @@ fn every_parser_path_builds_the_document_that_parsing_does() {
             .finish(
                 source.clone(),
                 base_markdown::MarkdownOptions::default(),
-                base_markdown::Editor::commit,
+                |editor| editor.commit(),
             )
             .unwrap();
         assert_eq!(nodes(&built), nodes(&parsed), "{:?}", source);
@@ -1413,7 +1395,7 @@ fn every_parser_path_builds_the_document_that_parsing_does() {
             .finish(
                 source.clone(),
                 base_markdown::MarkdownOptions::default(),
-                base_markdown::Editor::commit,
+                |editor| editor.commit(),
             )
             .unwrap();
         assert_eq!(nodes(&built), nodes(&parsed), "{:?}", source);

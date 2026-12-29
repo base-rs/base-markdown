@@ -318,14 +318,14 @@ fn at_edge(visible: &[Visible], at: usize, index: usize) -> bool {
     }
 }
 
-fn events(resolution: &ViewResolution<'_, String>, id: NodeId) -> String {
+fn events<'id>(resolution: &ViewResolution<'_, 'id, String>, id: NodeId<'id>) -> String {
     let events: Vec<_> = resolution.node(id).unwrap().subtree_events().collect();
     format!("{:?}", events)
 }
 
 // What each node of the attached document leads to and holds, which the editor's bindings give
 // as a fresh resolution does.
-fn assert_bindings(editor: &mut Editor<String>, context: &str) {
+fn assert_bindings(editor: &mut Editor<'_, String>, context: &str) {
     let document = editor.view();
     let ids: Vec<_> = document
         .root()

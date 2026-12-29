@@ -17,7 +17,7 @@ pub(crate) fn empty() -> Document {
     Document::parse(String::new(), &ParseOptions::default()).unwrap()
 }
 
-pub(crate) fn first(document: &impl Read, id: NodeId) -> NodeId {
+pub(crate) fn first<'id>(document: &impl Read<'id>, id: NodeId<'id>) -> NodeId<'id> {
     document.children(id).next().unwrap()
 }
 
@@ -44,7 +44,7 @@ pub(crate) fn build_and_render(
         builder.finish(
             String::new(),
             base_markdown::MarkdownOptions::default(),
-            drop,
+            |_| (),
         )
     });
     let mut output = String::new();

@@ -15,10 +15,10 @@ use base_markdown::{Document, Editor, NodeId, ParseOptions, Refusal, ViewResolut
 // strikethrough, the innermost span of each that holds it, and whether it is the syntax of a
 // reference that nothing binds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Visible {
+pub(crate) struct Visible<'id> {
     pub(crate) character: char,
     pub(crate) attention: [bool; 3],
-    pub(crate) span: [Option<NodeId>; 3],
+    pub(crate) span: [Option<NodeId<'id>>; 3],
     pub(crate) syntax: bool,
 }
 
@@ -36,9 +36,12 @@ pub(crate) fn attention_index(tag: &Tag<'_>) -> Option<usize> {
 // brackets in their place, which marks them as syntax. Text and inline code count each character,
 // a break one, and an image, inline HTML and a footnote call that renders a number one each; a
 // footnote call inside a link renders as its text.
-pub(crate) fn visible(resolution: &ViewResolution<'_, String>, block: NodeId) -> Vec<Visible> {
+pub(crate) fn visible<'id>(
+    resolution: &ViewResolution<'_, 'id, String>,
+    block: NodeId<'id>,
+) -> Vec<Visible<'id>> {
     let view = resolution.view();
-    let node = |id: NodeId| view.node(id).unwrap();
+    let node = |id| view.node(id).unwrap();
     let source = view.source();
     let resolve = |value: &Text<'_>| value.resolve(source).unwrap().to_owned();
     let mut events = resolution
@@ -58,7 +61,7 @@ pub(crate) fn visible(resolution: &ViewResolution<'_, String>, block: NodeId) ->
     work.reverse();
     while let Some((id, leaving)) = work.pop() {
         let event = next();
-        let push = |output: &mut Vec<Visible>, value: &str, syntax: bool| {
+        let push = |output: &mut Vec<_>, value: &str, syntax: bool| {
             if images == 0 {
                 let span = [0, 1, 2].map(|index| spans[index].last().copied());
                 let attention = span.map(|span| span.is_some());
@@ -131,7 +134,7 @@ pub(crate) fn snapshot(document: &impl Tree) -> Vec<String> {
 }
 
 // The blocks that hold phrasing, in document order.
-pub(crate) fn blocks<T: Read + ?Sized>(document: &T) -> Vec<NodeId> {
+pub(crate) fn blocks<'id, T: Read<'id> + ?Sized>(document: &T) -> Vec<NodeId<'id>> {
     document
         .descendants(document.root_id())
         .filter(|&id| {
@@ -154,12 +157,12 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    pub(crate) fn apply(
+    pub(crate) fn apply<'id>(
         self,
-        editor: &mut Editor<String>,
-        block: NodeId,
+        editor: &mut Editor<'id, String>,
+        block: NodeId<'id>,
         range: std::ops::Range<usize>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), Refusal<'id>> {
         match self {
             Kind::Emphasis => editor.emphasize(block, range),
             Kind::Strong => editor.strong(block, range),
@@ -205,14 +208,18 @@ pub(crate) const ATTENTION: &[&str] = &[
     "*[z]: /z*",
 ];
 
-pub(crate) fn paragraph_of(editor: &mut Editor<String>) -> NodeId {
+pub(crate) fn paragraph_of<'id>(editor: &mut Editor<'id, String>) -> NodeId<'id> {
     let root = editor.view().root();
     editor
         .append_child(root.id(), EventKind::Start(Tag::Paragraph))
         .unwrap()
 }
 
-pub(crate) fn text(editor: &mut Editor<String>, parent: NodeId, value: &'static str) {
+pub(crate) fn text<'id>(
+    editor: &mut Editor<'id, String>,
+    parent: NodeId<'id>,
+    value: &'static str,
+) {
     editor
         .append_child(parent, EventKind::Text(Text::Literal(value)))
         .unwrap();
@@ -220,7 +227,9 @@ pub(crate) fn text(editor: &mut Editor<String>, parent: NodeId, value: &'static 
 
 // `a [b [^n] c](/u) d` with the footnote defined, and a bound call outside the link, in the
 // session that built it, as its commit would make the call in the link text.
-pub(crate) fn built_calls_in_links<R>(session: impl FnOnce(Editor<String>) -> R) -> R {
+pub(crate) fn built_calls_in_links<R>(
+    session: impl for<'id> FnOnce(Editor<'id, String>) -> R,
+) -> R {
     let options = ParseOptions::gfm();
     let document = Document::parse(String::from("[^n]: x\n"), &options).unwrap();
     edit(document, |mut editor| {

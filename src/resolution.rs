@@ -5,9 +5,9 @@
 use crate::bindings::{Lookup, Scratch, Table};
 use crate::document::{Document, DocumentEvents, NodeIndex, NodeTable};
 use crate::stream::StreamError;
-use crate::{Committed, NodeRef};
+use crate::{Committed, NodeId, NodeRef, Session, View};
 use alloc::{borrow::Cow, string::String, vec::Vec};
-use core::convert::TryFrom;
+use core::{convert::TryFrom, marker::PhantomData};
 
 /// The bindings of a document's references and footnote calls, in each of its trees: the document's
 /// own, which is all of it outside an editing session, and, in a session's
@@ -31,11 +31,41 @@ use core::convert::TryFrom;
 ///
 /// Rendering the whole document, writing it, [`Document::events`] and normalizing build what
 /// they need themselves.
+///
+/// Its marker says whose document it resolves, as a [`NodeRef`]'s does, and its queries give nodes
+/// of that marker. It comes after the text type, unlike a `NodeRef`'s, as the text type's default
+/// came first. A committed document's, of marker [`Committed`], gives the document and writes
+/// it as Markdown. An editing session's, a [`ViewResolution`](crate::ViewResolution), of marker
+/// [`Session`], gives its [`View`](Resolution::view) and its nodes by ID ([`Resolution::node`]),
+/// but not the document, nor Markdown, of it or of any of its nodes, which only the commit
+/// settles:
+///
+/// ```compile_fail,E0599
+/// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+///
+/// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+/// document.edit(MarkdownOptions::default(), |mut editor| {
+///     let resolution = editor.resolution();
+///     base_markdown::to_markdown(resolution.document()).unwrap();
+/// });
+/// ```
+///
+/// ```compile_fail,E0599
+/// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+///
+/// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+/// document.edit(MarkdownOptions::default(), |mut editor| {
+///     let resolution = editor.resolution();
+///     let root = resolution.at(resolution.view().root()).unwrap();
+///     root.to_markdown_node(&MarkdownOptions::default()).unwrap();
+/// });
+/// ```
 #[derive(Clone, Debug)]
-pub struct Resolution<'d, S = String> {
+pub struct Resolution<'d, S = String, B = Committed> {
     document: &'d Document<S>,
     // Its own, or those of an editing session, which keeps them valid (`crate::editor`).
     bindings: Cow<'d, Bindings>,
+    marker: PhantomData<fn() -> B>,
 }
 
 // What a resolution reads of a document, which owns nothing of it: the table of each tree's
@@ -143,7 +173,7 @@ impl Bindings {
     }
 }
 
-impl<'d, S: AsRef<str>> Resolution<'d, S> {
+impl<'d, S: AsRef<str>, B> Resolution<'d, S, B> {
     // The resolution of `document`, with bindings of its own.
     pub(crate) fn new(document: &'d Document<S>) -> Self {
         Self::with(document, Cow::Owned(Bindings::new(document)))
@@ -151,12 +181,11 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
 
     // The resolution of `document` with `bindings`, which must be its own.
     pub(crate) fn with(document: &'d Document<S>, bindings: Cow<'d, Bindings>) -> Self {
-        Self { document, bindings }
-    }
-
-    /// The document that this resolves.
-    pub fn document(&self) -> &'d Document<S> {
-        self.document
+        Self {
+            document,
+            bindings,
+            marker: PhantomData,
+        }
     }
 
     // The lookup of the tree that holds `id`, a node of the document.
@@ -166,31 +195,17 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
 
     /// The node `node` of this resolution's document, resolved, whose queries read it as the
     /// document binds it, or `None` for another document's node, which is found by comparing
-    /// their documents' addresses, in constant time.
-    pub fn at<'a>(
-        &'a self,
-        node: NodeRef<'d, Committed, S>,
-    ) -> Option<ResolvedRef<'a, 'd, Committed, S>> {
-        self.resolved(node)
-    }
-
-    // `at` for a node of any marker, which a session's resolution gives its nodes through too.
-    pub(crate) fn resolved<'a, B>(
-        &'a self,
-        node: NodeRef<'d, B, S>,
-    ) -> Option<ResolvedRef<'a, 'd, B, S>> {
+    /// their documents' addresses, in constant time. A session's resolution is given only the
+    /// session's nodes, which its brand admits, so for it this is never `None`.
+    pub fn at<'a>(&'a self, node: NodeRef<'d, B, S>) -> Option<ResolvedRef<'a, 'd, B, S>> {
         let resolution = self;
-        core::ptr::eq(node.document(), self.document).then_some(ResolvedRef { node, resolution })
+        let index = node.index();
+        core::ptr::eq(node.document(), self.document).then_some(ResolvedRef { index, resolution })
     }
 
     /// The link reference definition that a reference labelled `label` leads to in the attached
     /// document: the first in document order whose label matches, as the parser matches labels.
-    pub fn definition(&self, label: &str) -> Option<NodeRef<'d, Committed, S>> {
-        self.definition_node(label)
-    }
-
-    // `definition`, as a node of any marker.
-    pub(crate) fn definition_node<B>(&self, label: &str) -> Option<NodeRef<'d, B, S>> {
+    pub fn definition(&self, label: &str) -> Option<NodeRef<'d, B, S>> {
         let root = NodeIndex::ROOT;
         self.lookup(root)
             .definition(self.document.context(), label, &mut Scratch::default())
@@ -201,15 +216,7 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     /// calls in the attached document: the first with that identifier to end, which is the
     /// first in document order unless one is nested in another of its identifier, as that one
     /// is the one rendered.
-    pub fn footnote_definition(&self, identifier: &str) -> Option<NodeRef<'d, Committed, S>> {
-        self.footnote_definition_node(identifier)
-    }
-
-    // `footnote_definition`, as a node of any marker.
-    pub(crate) fn footnote_definition_node<B>(
-        &self,
-        identifier: &str,
-    ) -> Option<NodeRef<'d, B, S>> {
+    pub fn footnote_definition(&self, identifier: &str) -> Option<NodeRef<'d, B, S>> {
         let root = NodeIndex::ROOT;
         self.lookup(root)
             .footnote_definition(self.document.context(), identifier, &mut Scratch::default())
@@ -218,20 +225,9 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
 
     /// The headings of the attached document, with their text and anchors, by the HTML writer's
     /// rules. Filtered headings still reserve their anchors.
-    pub fn headings(
-        &self,
-        options: &crate::HeadingOptions,
-    ) -> Vec<crate::HeadingEntry<'d, Committed, S>> {
-        self.heading_nodes(*options)
-    }
-
-    // `headings`, each a node of any marker.
-    pub(crate) fn heading_nodes<B>(
-        &self,
-        options: crate::HeadingOptions,
-    ) -> Vec<crate::HeadingEntry<'d, B, S>> {
+    pub fn headings(&self, options: &crate::HeadingOptions) -> Vec<crate::HeadingEntry<'d, B, S>> {
         let root = NodeIndex::ROOT;
-        self.document.headings_with(options, self.lookup(root))
+        self.document.headings_with(*options, self.lookup(root))
     }
 
     /// Render the whole document through the shared event HTML writer, as
@@ -247,6 +243,13 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
         let root = NodeIndex::ROOT;
         self.document
             .render_node_with(root, options, output, self.lookup(root))
+    }
+}
+
+impl<'d, S: AsRef<str>> Resolution<'d, S> {
+    /// The document that this resolves.
+    pub fn document(&self) -> &'d Document<S> {
+        self.document
     }
 
     /// Serialize the whole document, as [`crate::to_markdown_with_options`] does, with this
@@ -264,16 +267,34 @@ impl<'d, S: AsRef<str>> Resolution<'d, S> {
     }
 }
 
+impl<'d, 'id, S: AsRef<str>> Resolution<'d, S, Session<'id>> {
+    /// The view of the session's document that this resolves.
+    pub fn view(&self) -> View<'d, 'id, S> {
+        View::new(self.document)
+    }
+
+    /// The node that `id` names, resolved, as [`View::node`] gives it, or `None` for an ID that
+    /// names no live node: [`Resolution::at`] of [`Resolution::view`]'s node, in one call. A node
+    /// of [`Editor::view`](crate::Editor::view) cannot be passed to `at` instead, as
+    /// [`Editor::resolution`](crate::Editor::resolution) holds the editor mutably while its
+    /// resolution lives (E0502).
+    pub fn node(&self, id: NodeId<'id>) -> Option<ResolvedRef<'_, 'd, Session<'id>, S>> {
+        self.at(self.view().node(id)?)
+    }
+}
+
 /// A node of a resolved document, read with its resolution's bindings, which [`Resolution::at`]
-/// gives, and [`ViewResolution::at`](crate::ViewResolution::at) for a session's node, or
-/// [`ViewResolution::node`](crate::ViewResolution::node) by its ID: the queries that read the
+/// gives, a committed document's node or a session's, or, for a session's, [`Resolution::node`]
+/// by its ID: the queries that read the
 /// node as its document binds it. It does not navigate: [`ResolvedRef::node`] gives the node
 /// back, whose reads walk its tree. It borrows the resolution for `'a` and the document for `'d`:
 /// what it reads of the document alone, its node and destination, lives as long as the document,
 /// and what reads the bindings, its events, as long as the resolution.
 pub struct ResolvedRef<'a, 'd, B = Committed, S = String> {
-    node: NodeRef<'d, B, S>,
-    resolution: &'a Resolution<'d, S>,
+    // The node's index in the resolution's document, which, with its marker, says whose node it
+    // is.
+    index: NodeIndex,
+    resolution: &'a Resolution<'d, S, B>,
 }
 
 impl<B, S> Clone for ResolvedRef<'_, '_, B, S> {
@@ -286,24 +307,26 @@ impl<B, S> Copy for ResolvedRef<'_, '_, B, S> {}
 
 impl<B, S> core::fmt::Debug for ResolvedRef<'_, '_, B, S> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_tuple("ResolvedRef").field(&self.node).finish()
+        f.debug_tuple("ResolvedRef").field(&self.node()).finish()
+    }
+}
+
+impl<'d, B, S> ResolvedRef<'_, 'd, B, S> {
+    /// The node, whose reads walk its tree, for the document's lifetime.
+    pub fn node(self) -> NodeRef<'d, B, S> {
+        NodeRef::new(self.resolution.document, self.index)
     }
 }
 
 impl<'a, 'd, B, S: AsRef<str>> ResolvedRef<'a, 'd, B, S> {
-    /// The node, whose reads walk its tree, for the document's lifetime.
-    pub fn node(self) -> NodeRef<'d, B, S> {
-        self.node
-    }
-
     /// The destination and title that the node, a link or image, leads to: its own for a
     /// resource, and for a reference those of the definition it is bound to, in the tree that
     /// holds it, which is the document when it is attached and the detached subtree otherwise, as
     /// it renders. `None` for an unbound reference or a node that is not a link or image. It
     /// borrows for the document's lifetime.
     pub fn destination(self) -> Option<(&'d str, Option<&'d str>)> {
-        let (document, id) = (self.resolution.document, self.node.index());
-        let kind = self.node.kind();
+        let (document, id) = (self.resolution.document, self.index);
+        let kind = self.node().kind();
         let cx = document.context();
         let lookup = self.resolution.lookup(id);
         crate::bindings::destination(document.source(), document.arena(), kind, |label| {
@@ -315,7 +338,7 @@ impl<'a, 'd, B, S: AsRef<str>> ResolvedRef<'a, 'd, B, S> {
     /// root, with each reference bound in the tree that holds it, as [`Document::events`] gives
     /// the attached document's.
     pub fn subtree_events(self) -> DocumentEvents<'a, S> {
-        let id = self.node.index();
+        let id = self.index;
         self.resolution
             .document
             .events_with(id, self.resolution.lookup(id))
@@ -325,7 +348,7 @@ impl<'a, 'd, B, S: AsRef<str>> ResolvedRef<'a, 'd, B, S> {
     /// HTML, with each reference or footnote call that nothing binds as the text it renders as, as
     /// [`ResolvedRef::subtree_events`] gives it.
     pub fn text_content(self) -> String {
-        let id = self.node.index();
+        let id = self.index;
         self.resolution
             .document
             .collect_text::<false>(id, &mut Some(self.resolution.lookup(id)))
@@ -376,7 +399,7 @@ impl<'a, 'd, B, S: AsRef<str>> ResolvedRef<'a, 'd, B, S> {
         options: &crate::CompileOptions,
         output: &mut impl core::fmt::Write,
     ) -> Result<(), StreamError> {
-        let id = self.node.index();
+        let id = self.index;
         self.resolution
             .document
             .render_node_with(id, options, output, self.resolution.lookup(id))
@@ -486,7 +509,7 @@ impl<'a, 'd, B, S: AsRef<str>> ResolvedRef<'a, 'd, B, S> {
     /// kind, and one that holds phrasing, which is refused for the fragment's shape too, holds no
     /// definition, so extracting its children changes nothing that the fragment reads against.
     pub fn parse_children(self, markdown: &str) -> Result<Document<String>, StreamError> {
-        let (document, parent) = (self.resolution.document, self.node.index());
+        let (document, parent) = (self.resolution.document, self.index);
         if document.parse_options().unbound_references {
             let table = crate::bindings::Table::default();
             return document.parse_fragment_into(parent, markdown, &table);
@@ -512,7 +535,7 @@ impl<S: AsRef<str>> ResolvedRef<'_, '_, Committed, S> {
         self,
         options: &crate::MarkdownOptions,
     ) -> Result<String, crate::message::Message> {
-        let (document, node) = (self.resolution.document, self.node.index());
+        let (document, node) = (self.resolution.document, self.index);
         let lookup = self.resolution.lookup(node);
         crate::markdown::write_node(document, node, options, false, Some(lookup))
             .map(|(output, _)| output)

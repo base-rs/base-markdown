@@ -258,7 +258,7 @@ fn rebuilds(document: &Document, events: Vec<Event<'_>>, expected: &str) {
 // built as a document of its own (`as_built`).
 pub(crate) fn detached_where(
     source: &str,
-    accept: impl Fn(View<'_>, NodeId) -> bool,
+    accept: impl for<'id> Fn(View<'_, 'id>, NodeId<'id>) -> bool,
 ) -> Document<String> {
     edit(parse(source), |mut editor| {
         loop {

@@ -17,7 +17,7 @@ fn parse(source: &str) -> Document<String> {
 }
 
 /// The text nodes of `document`, in order.
-fn texts(document: &impl Read) -> Vec<NodeId> {
+fn texts<'id>(document: &impl Read<'id>) -> Vec<NodeId<'id>> {
     document
         .descendants(document.root_id())
         .filter(|&id| matches!(document.node(id).unwrap().kind(), EventKind::Text(_)))

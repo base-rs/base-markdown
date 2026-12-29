@@ -34,14 +34,14 @@ pub(crate) fn definition<'a, T: Tree>(
 
 /// Normalize the tree of `editor`'s session once and commit it, checking that the commit's own
 /// normalize then changes nothing, and write it as `reads_back` does, returning what was written.
-pub(crate) fn round_trip(editor: Editor<String>) -> String {
+pub(crate) fn round_trip(editor: Editor<'_, String>) -> String {
     reads_back(normalize_and_commit(editor))
 }
 
 /// `round_trip` for a session whose tree is normalized once already, by `Editor::normalize` or
 /// `support::session::normalize_unchanged`: the commit, whose own normalize is then the second, is checked to
 /// change nothing.
-pub(crate) fn round_trip_normalized(editor: Editor<String>) -> String {
+pub(crate) fn round_trip_normalized(editor: Editor<'_, String>) -> String {
     reads_back(commit_unchanged(editor))
 }
 

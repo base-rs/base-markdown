@@ -30,19 +30,25 @@ pub(crate) fn normalized(source: &str) -> Document<&str> {
     support::normalized(parse(source))
 }
 
-pub(crate) fn first(document: &impl Read, id: NodeId) -> NodeId {
+pub(crate) fn first<'id>(document: &impl Read<'id>, id: NodeId<'id>) -> NodeId<'id> {
     document.children(id).next().unwrap()
 }
 
 /// The first node in document order, attached, that `matches`.
-pub(crate) fn find(document: &impl Read, matches: impl Fn(&EventKind) -> bool) -> NodeId {
+pub(crate) fn find<'id>(
+    document: &impl Read<'id>,
+    matches: impl Fn(&EventKind) -> bool,
+) -> NodeId<'id> {
     document
         .descendants(document.root_id())
         .find(|&id| matches(document.node(id).unwrap().kind()))
         .unwrap()
 }
 
-pub(crate) fn all(document: &impl Read, matches: impl Fn(&EventKind) -> bool) -> Vec<NodeId> {
+pub(crate) fn all<'id>(
+    document: &impl Read<'id>,
+    matches: impl Fn(&EventKind) -> bool,
+) -> Vec<NodeId<'id>> {
     document
         .descendants(document.root_id())
         .filter(|&id| matches(document.node(id).unwrap().kind()))
@@ -67,10 +73,10 @@ pub(crate) fn paragraph() -> EventKind<'static> {
 
 /// Assert that `edit` fails with `error` and changes nothing (6.1): not the document, and not the
 /// session's state, which a session in which no edit succeeded commits as it was.
-pub(crate) fn assert_rejected<S: AsRef<str> + core::fmt::Debug, T: core::fmt::Debug>(
-    editor: &mut Editor<S>,
+pub(crate) fn assert_rejected<'id, S: AsRef<str> + core::fmt::Debug, T: core::fmt::Debug>(
+    editor: &mut Editor<'id, S>,
     error: StreamError,
-    edit: impl FnOnce(&mut Editor<S>) -> Result<T, StreamError>,
+    edit: impl FnOnce(&mut Editor<'id, S>) -> Result<T, StreamError>,
 ) {
     // The session's bindings are built first, so that an edit that reads them builds none.
     editor.resolution();
@@ -92,7 +98,7 @@ pub(crate) fn assert_rejected<S: AsRef<str> + core::fmt::Debug, T: core::fmt::De
 /// A paragraph of `kinds`, built rather than parsed, in the session that `session` is given.
 pub(crate) fn built_paragraph<R>(
     kinds: Vec<EventKind<'static>>,
-    session: impl FnOnce(base_markdown::Editor<&'static str>) -> R,
+    session: impl for<'id> FnOnce(base_markdown::Editor<'id, &'static str>) -> R,
 ) -> R {
     let mut events = vec![
         EventKind::Start(Tag::Document {

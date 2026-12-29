@@ -51,7 +51,7 @@ pub(crate) fn separator() -> Result<Event<'static>, StreamError> {
 pub(crate) fn build_in<R>(
     source: &str,
     phrasing: Vec<Result<Event<'static>, StreamError>>,
-    session: impl FnOnce(base_markdown::Editor<String>) -> R,
+    session: impl for<'id> FnOnce(base_markdown::Editor<'id, String>) -> R,
 ) -> R {
     let mut events = vec![
         start(Tag::Document {
@@ -78,7 +78,7 @@ pub(crate) fn build_in<R>(
 
 pub(crate) fn build<R>(
     phrasing: Vec<Result<Event<'static>, StreamError>>,
-    session: impl FnOnce(Editor<String>) -> R,
+    session: impl for<'id> FnOnce(Editor<'id, String>) -> R,
 ) -> R {
     build_in("", phrasing, session)
 }
@@ -113,7 +113,7 @@ pub(crate) fn delete(
 }
 
 /// A session over an empty document, for edits to build a tree in, given to `session`.
-pub(crate) fn new_session<R>(session: impl FnOnce(Editor<String>) -> R) -> R {
+pub(crate) fn new_session<R>(session: impl for<'id> FnOnce(Editor<'id, String>) -> R) -> R {
     edit(
         Document::parse(String::new(), &ParseOptions::default()).unwrap(),
         session,
@@ -208,7 +208,7 @@ pub(crate) fn hard() -> Result<Event<'static>, StreamError> {
 /// Build a document of block events, in the session that `session` is given.
 pub(crate) fn build_blocks<R>(
     blocks: Vec<Result<Event<'static>, StreamError>>,
-    session: impl FnOnce(Editor<String>) -> R,
+    session: impl for<'id> FnOnce(Editor<'id, String>) -> R,
 ) -> R {
     build_blocks_with(blocks, ParseOptions::default(), session)
 }
@@ -218,7 +218,7 @@ pub(crate) fn build_blocks<R>(
 pub(crate) fn build_blocks_with<R>(
     blocks: Vec<Result<Event<'static>, StreamError>>,
     options: ParseOptions,
-    session: impl FnOnce(Editor<String>) -> R,
+    session: impl for<'id> FnOnce(Editor<'id, String>) -> R,
 ) -> R {
     let mut events = vec![start(Tag::Document {
         line_ending: None,
@@ -286,7 +286,7 @@ pub(crate) fn html(value: &'static str) -> Result<Event<'static>, StreamError> {
 pub(crate) fn assert_normalize_only_linear(
     label: &str,
     size: usize,
-    build: impl Fn(usize, &dyn Fn(Editor<String>) -> Duration) -> Duration,
+    build: impl Fn(usize, &dyn for<'id> Fn(Editor<'id, String>) -> Duration) -> Duration,
     check: impl Fn(&Document<String>, usize),
 ) {
     assert_linear(label, size, |size| {
@@ -320,7 +320,11 @@ pub(crate) enum Block {
     Separator,
 }
 
-pub(crate) fn append_block(editor: &mut Editor<String>, parent: NodeId, block: &Block) {
+pub(crate) fn append_block<'id>(
+    editor: &mut Editor<'id, String>,
+    parent: NodeId<'id>,
+    block: &Block,
+) {
     match block {
         Block::Paragraph(phrasing) | Block::Task(phrasing) => {
             let id = editor
@@ -455,7 +459,10 @@ pub(crate) fn append_block(editor: &mut Editor<String>, parent: NodeId, block: &
 
 /// The tree of `block`, built by edits in a session, which is given before its commit, as the
 /// commit would normalize it, so that what is checked of it meets it as the edits left it.
-pub(crate) fn build_list<R>(block: &Block, session: impl FnOnce(Editor<String>) -> R) -> R {
+pub(crate) fn build_list<R>(
+    block: &Block,
+    session: impl for<'id> FnOnce(Editor<'id, String>) -> R,
+) -> R {
     new_session(|mut editor| {
         let root = editor.view().root().id();
         append_block(&mut editor, root, block);
@@ -475,7 +482,7 @@ pub(crate) type Row = Vec<&'static str>;
 pub(crate) fn shaped_table<R>(
     alignments: &[base_markdown::AlignKind],
     groups: Vec<(TagKind, Vec<Row>)>,
-    session: impl FnOnce(Editor<String>) -> R,
+    session: impl for<'id> FnOnce(Editor<'id, String>) -> R,
 ) -> R {
     let mut events = Vec::new();
     for (kind, rows) in groups {

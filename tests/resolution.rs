@@ -38,7 +38,7 @@ fn rendered(resolution: &Resolution<'_>, node: NodeRef<'_>) -> String {
 }
 
 // `rendered`, through the resolution of a session's view.
-fn rendered_in_session(resolution: &ViewResolution<'_>, id: NodeId) -> String {
+fn rendered_in_session<'id>(resolution: &ViewResolution<'_, 'id>, id: NodeId<'id>) -> String {
     let mut html = String::new();
     resolution
         .node(id)
@@ -153,8 +153,9 @@ fn whole_document_queries_match_the_documents() {
 }
 
 /// A resolution resolves its own document's nodes and no other's, though the other is a copy, and
-/// a session's resolution its session's nodes and no other session's, and by ID, as its view
-/// reads it, only an ID that names a live node. A resolved node is `Copy`, and formats as its node.
+/// a session's resolution its session's nodes, the only ones its brand admits, and by ID, as its
+/// view reads it, only an ID that names a live node. A resolved node is `Copy`, and formats as its
+/// node.
 #[test]
 fn a_resolution_resolves_only_its_own_nodes() {
     let document = parse("[a]\n\n[a]: /u\n");
@@ -163,31 +164,28 @@ fn a_resolution_resolves_only_its_own_nodes() {
     assert!(resolution.at(find(document.root(), is_link)).is_some());
     assert!(resolution.at(copy.root()).is_none());
     assert!(resolution.at(find(copy.root(), is_link)).is_none());
-    document
-        .clone()
-        .edit(MarkdownOptions::default(), |mut editor| {
-            copy.edit(MarkdownOptions::default(), |other| {
-                let resolution = editor.resolution();
-                assert!(resolution.at(resolution.view().root()).is_some());
-                assert!(resolution.at(other.view().root()).is_none());
-                let root = resolution.view().root();
-                assert_eq!(resolution.node(root.id()).unwrap().node(), root);
-                let outside = parse(&"a\n\n".repeat(8))
-                    .edit(MarkdownOptions::default(), |larger| {
-                        larger.view().root().descendants().last().unwrap().id()
-                    });
-                assert!(resolution.node(outside).is_none());
-                let resolved = resolution.node(root.id()).unwrap();
-                fn cloned<T: Clone>(value: &T) -> T {
-                    value.clone()
-                }
-                assert_eq!(cloned(&resolved).node(), root);
-                assert_eq!(
-                    format!("{:?}", resolved),
-                    format!("ResolvedRef({:?})", root)
-                );
-            });
-        });
+    document.edit(MarkdownOptions::default(), |mut editor| {
+        // Empty emphasis, which normalizing frees.
+        let paragraph = editor.view().root().first_child().unwrap().id();
+        let freed = editor
+            .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+            .unwrap();
+        editor.normalize();
+        let resolution = editor.resolution();
+        assert!(resolution.at(resolution.view().root()).is_some());
+        assert!(resolution.node(freed).is_none());
+        let root = resolution.view().root();
+        assert_eq!(resolution.node(root.id()).unwrap().node(), root);
+        let resolved = resolution.node(root.id()).unwrap();
+        fn cloned<T: Clone>(value: &T) -> T {
+            value.clone()
+        }
+        assert_eq!(cloned(&resolved).node(), root);
+        assert_eq!(
+            format!("{:?}", resolved),
+            format!("ResolvedRef({:?})", root)
+        );
+    });
 }
 
 /// A resolved node's destination and node borrow for the document's lifetime, not the
