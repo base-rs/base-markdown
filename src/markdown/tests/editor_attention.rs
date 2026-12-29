@@ -405,29 +405,17 @@ fn known_unwritable(
 // operation frees are not in it. A node prints alike for both, as `support::session::tree_state`
 // prints it.
 fn attached<B, S: AsRef<str>>(root: NodeRef<'_, B, S>) -> Vec<String> {
-    let shape = |node: NodeRef<'_, B, S>| {
-        let links = (node.parent(), node.first_child(), node.next_sibling());
-        let kind = match node.kind() {
-            EventKind::Start(Tag::List { start, .. }) => EventKind::Start(Tag::List {
-                start: *start,
-                tight: true,
-            }),
-            EventKind::Start(Tag::Item { checked, .. }) => EventKind::Start(Tag::Item {
-                checked: *checked,
-                spread: false,
-            }),
-            kind => kind.clone(),
-        };
-        format!(
-            "{:?} {:?} {:?} {:?} {:?}",
-            node,
-            links,
-            node.span(),
-            kind,
-            node.syntax()
-        )
-    };
-    root.descendants().map(shape).collect()
+    crate::support::session::tree_state_by(root, |kind| match kind {
+        EventKind::Start(Tag::List { start, .. }) => EventKind::Start(Tag::List {
+            start: *start,
+            tight: true,
+        }),
+        EventKind::Start(Tag::Item { checked, .. }) => EventKind::Start(Tag::Item {
+            checked: *checked,
+            spread: false,
+        }),
+        kind => kind.clone(),
+    })
 }
 
 // What only these tests ask of a kind of operation, which the integration tests share

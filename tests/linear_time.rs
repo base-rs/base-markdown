@@ -666,129 +666,13 @@ fn rendering_many_footnotes_is_linear() {
 
 // Documents.
 
-// The shapes of `late_block`.
-const LATE_BLOCKS: [&str; 7] = [
-    "parsed",
-    "paragraph",
-    "loose list",
-    "quote of HTML",
-    "item of HTML",
-    "early edited",
-    "early moved",
+// The blocks that `writing_a_late_block_is_linear_in_the_block` writes, each after the filler:
+// a paragraph of attention, and a block quote that holds an HTML block, which only this test
+// writes alone; the writing of lists and items alone is timed by the tests after it.
+const LATE_BLOCKS: [(&str, &str); 2] = [
+    ("paragraph", "a *b* c\n"),
+    ("quote of HTML", "> <div>\n> x\n>\n> a *b* c\n"),
 ];
-
-// A block of shape `name` in a document of `paragraphs` paragraphs before it: its last paragraph
-// as parsed; a paragraph of attention, a loose list, and a block quote and an item that hold an
-// HTML block, built at the end of the arena, as an edit adds them; the first paragraph, with
-// attention added at the end of the arena; and a paragraph built there that holds a node of the
-// first, moved. Each is built in a session, whose commit normalizes it, which adds the separators
-// that the blocks lack at the end of the arena too, and keeps the blocks where they are in it. The
-// block is given by its position among the root's blocks (`blocks`), which the commit keeps.
-fn late_block(name: &str, paragraphs: usize) -> (Document, usize) {
-    fn add<'id>(
-        editor: &mut Editor<'id>,
-        parent: NodeId<'id>,
-        kind: EventKind<'static>,
-    ) -> NodeId<'id> {
-        editor.append_child(parent, kind).unwrap()
-    }
-    // A paragraph of `a *b* c` at the end of `parent`.
-    fn attention<'id>(editor: &mut Editor<'id>, parent: NodeId<'id>) -> NodeId<'id> {
-        let paragraph = add(editor, parent, EventKind::Start(Tag::Paragraph));
-        add(editor, paragraph, EventKind::Text(Text::Literal("a ")));
-        let emphasis = add(editor, paragraph, EventKind::Start(Tag::Emphasis));
-        add(editor, emphasis, EventKind::Text(Text::Literal("b")));
-        add(editor, paragraph, EventKind::Text(Text::Literal(" c")));
-        paragraph
-    }
-    let html = |value: &'static str| EventKind::Html {
-        value: Text::Literal(value),
-        block: true,
-    };
-    let filler = "x *y*\n\n".repeat(paragraphs);
-    if name == "parsed" {
-        let document = parse(&(filler + "a *b* c\n"));
-        let (last, _) = blocks(document.root())
-            .enumerate()
-            .filter(|(_, node)| paragraph(node.kind()))
-            .last()
-            .unwrap();
-        return (document, last);
-    }
-    edit(parse(&filler), |mut editor| {
-        let root = editor.view().root().id();
-        let block = match name {
-            "paragraph" => attention(&mut editor, root),
-            "loose list" => {
-                let list = EventKind::Start(Tag::List {
-                    start: None,
-                    tight: false,
-                });
-                let list = add(&mut editor, root, list);
-                for _ in 0..2 {
-                    let item = EventKind::Start(Tag::Item {
-                        checked: None,
-                        spread: true,
-                    });
-                    let item = add(&mut editor, list, item);
-                    attention(&mut editor, item);
-                    attention(&mut editor, item);
-                }
-                list
-            }
-            "quote of HTML" => {
-                let quote = add(&mut editor, root, EventKind::Start(Tag::BlockQuote));
-                add(&mut editor, quote, html("<div>\nx"));
-                attention(&mut editor, quote);
-                quote
-            }
-            "item of HTML" => {
-                let list = EventKind::Start(Tag::List {
-                    start: Some(1),
-                    tight: true,
-                });
-                let list = add(&mut editor, root, list);
-                let item = EventKind::Start(Tag::Item {
-                    checked: None,
-                    spread: false,
-                });
-                let item = add(&mut editor, list, item);
-                attention(&mut editor, item);
-                add(&mut editor, item, html("<!-- c -->"));
-                list
-            }
-            "early edited" => {
-                // Strong, which the commit keeps beside the emphasis before it, where emphasis would
-                // merge into it, and its text into the emphasis's, leaving no node of the edit.
-                let first = editor.view().children(root).next().unwrap();
-                let strong = add(&mut editor, first, EventKind::Start(Tag::Strong));
-                add(&mut editor, strong, EventKind::Text(Text::Literal("z")));
-                first
-            }
-            "early moved" => {
-                let first = editor.view().children(root).next().unwrap();
-                let early = editor.view().children(first).last().unwrap();
-                let late = attention(&mut editor, root);
-                editor.attach(late, early, None).unwrap();
-                late
-            }
-            _ => unreachable!("a shape of the test"),
-        };
-        let position = blocks(editor.view().root())
-            .position(|node| node.id() == block)
-            .unwrap();
-        (editor.commit(), position)
-    })
-}
-
-/// The blocks of `root`, its children but the separators between them, which a commit adds where
-/// blocks lack them, so that a block keeps its position among them across the commit.
-fn blocks<'a, B, S: AsRef<str>>(
-    root: NodeRef<'a, B, S>,
-) -> impl Iterator<Item = NodeRef<'a, B, S>> {
-    root.children()
-        .filter(|node| !matches!(node.kind(), EventKind::Separator { .. }))
-}
 
 /// Whether the writer's table of nodes as v0.8.0 released it, an unseeded Fibonacci hash of each
 /// node's arena index with linear probing over a power of two of slots, at most half full, started
@@ -817,54 +701,97 @@ fn arena_index(id: NodeId<'_>) -> usize {
     digits.parse::<usize>().unwrap() - 1
 }
 
-/// Writing a document takes time linear in it wherever the edits that made it placed its nodes:
-/// a session that adds paragraphs and keeps those at indices that once made one cluster of the
-/// writer's table (`clustered`), detaching the others, which its commit frees, so that the
-/// document's tree is its kept paragraphs among tombstones.
+/// A commit takes time linear in the session's tree and in what the session made, as it compacts
+/// the tree, in document order, and drops the rest of the arena (`design/spelling.md`, *The
+/// commit's compaction*): after one edit of a document of many paragraphs, emptying a text that
+/// normalizing then removes; after a session that added paragraphs and kept those at indices that
+/// once made one cluster of the writer's table (`clustered`), detaching the others, which the
+/// compaction leaves behind, so that the commit's tree is its kept paragraphs among detached ones;
+/// and after one detach in a nest of block quotes, whose compaction climbs back from each level.
+/// Each case checks that its commit compacted, as one that unlinks and makes nothing would not.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
-fn writing_an_edited_document_is_linear_wherever_its_nodes_are() {
-    assert_linear("kept paragraphs, written", 1 << 10, |kept| {
-        // The tree holds the root, the paragraph and text of `x`, each kept paragraph and its
-        // text, and a separator between paragraphs, which is fewer than 4 times `kept`, and more
-        // than twice, so that its table has `8 * kept` slots.
-        let slots = clustered_slots(4 * kept);
-        let document = parse("x\n");
-        let document = document.edit(MarkdownOptions::default(), |mut editor| {
-            let root = editor.root_id();
-            let mut count = 0;
-            while count < kept {
-                let paragraph = editor
-                    .append_child(root, EventKind::Start(Tag::Paragraph))
-                    .unwrap();
-                editor
-                    .append_child(paragraph, EventKind::Text(Text::Literal("y")))
-                    .unwrap();
-                if clustered(arena_index(paragraph), slots) {
-                    count += 1;
-                } else {
-                    editor.detach(paragraph).unwrap();
-                }
-            }
-            editor.commit()
-        });
-        assert_eq!(document.root().children().count(), 2 * kept + 1);
-        timed(|| {
-            black_box(to_markdown(&document).unwrap());
+fn committing_a_session_is_linear_in_its_tree_and_what_it_made() {
+    fn paragraph<'id>(editor: &mut Editor<'id>, quote: NodeId<'id>) -> NodeId<'id> {
+        let paragraph = editor
+            .append_child(quote, EventKind::Start(Tag::Paragraph))
+            .unwrap();
+        editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("y")))
+            .unwrap();
+        paragraph
+    }
+    assert_linear("a commit after one edit", 1 << 12, |paragraphs| {
+        edit(parse(&"x *y*\n\n".repeat(paragraphs)), |mut editor| {
+            let text = editor
+                .view()
+                .root()
+                .first_child()
+                .unwrap()
+                .first_child()
+                .unwrap()
+                .id();
+            editor.set_text(text, "").unwrap();
+            let slots = editor.view().slots().len();
+            let mut committed = None;
+            let time = timed(|| committed = Some(editor.commit()));
+            assert!(committed.unwrap().slots().len() < slots);
+            time
         })
     });
+    assert_linear("kept paragraphs, committed", 1 << 10, |kept| {
+        // A quote of the kept paragraphs, with a separator between paragraphs once the commit's
+        // normalize adds them.
+        let slots = clustered_slots(4 * kept);
+        kept_clustered(
+            EventKind::Start(Tag::BlockQuote),
+            paragraph,
+            kept,
+            slots,
+            |editor, _| {
+                let tree = editor.view().root().descendants().count();
+                assert!(editor.view().slots().len() > 2 * tree);
+                let mut committed = None;
+                let time = timed(|| committed = Some(editor.commit()));
+                let document = committed.unwrap();
+                assert_eq!(
+                    document.slots().len(),
+                    document.root().descendants().count()
+                );
+                time
+            },
+        )
+    });
+    assert_linear(
+        "a commit after a detach in a nest of quotes",
+        1 << 7,
+        |depth| {
+            edit(quote_nest(depth), |mut editor| {
+                let innermost = *block_quotes(&editor).last().unwrap();
+                let paragraph = editor.children(innermost).next().unwrap();
+                editor.detach(paragraph).unwrap();
+                let slots = editor.view().slots().len();
+                let mut committed = None;
+                let time = timed(|| committed = Some(editor.commit()));
+                assert!(committed.unwrap().slots().len() < slots);
+                time
+            })
+        },
+    );
 }
 
-/// A document of `x` and then a `container` whose children, each made by `child`, a session kept
-/// where their arena index is one that `clustered` holds for a table of `slots`, until it kept
-/// `kept`, detaching the others, which its commit frees, so that the container's tree is its
-/// kept children among tombstones.
-fn kept_clustered(
+/// What `then` gives of a session over a document of `x` and then a `container` whose children,
+/// each made by `child`, the session kept where their arena index is one that `clustered` holds
+/// for a table of `slots`, until it kept `kept`, detaching the others, which stay in its arena, so
+/// that the container's tree is its kept children among detached ones: `then` is given the
+/// session's editor and the container.
+fn kept_clustered<R>(
     container: EventKind<'static>,
     child: impl for<'id> Fn(&mut Editor<'id>, NodeId<'id>) -> NodeId<'id>,
     kept: usize,
     slots: usize,
-) -> Document {
+    then: impl for<'id> FnOnce(Editor<'id>, NodeId<'id>) -> R,
+) -> R {
     let document = parse("x\n");
     document.edit(MarkdownOptions::default(), |mut editor| {
         let root = editor.root_id();
@@ -878,53 +805,14 @@ fn kept_clustered(
                 editor.detach(made).unwrap();
             }
         }
-        editor.commit()
+        then(editor, container)
     })
-}
-
-/// Writing one block takes time linear in it wherever the edits that made it placed its nodes: a
-/// block quote whose paragraphs a session kept at indices that once made one cluster of the
-/// writer's table (`kept_clustered`), written alone.
-#[test]
-#[cfg_attr(not(linear_time), ignore = "timing")]
-fn writing_an_edited_block_is_linear_wherever_its_nodes_are() {
-    fn paragraph<'id>(editor: &mut Editor<'id>, quote: NodeId<'id>) -> NodeId<'id> {
-        let paragraph = editor
-            .append_child(quote, EventKind::Start(Tag::Paragraph))
-            .unwrap();
-        editor
-            .append_child(paragraph, EventKind::Text(Text::Literal("y")))
-            .unwrap();
-        paragraph
-    }
-    assert_linear("kept paragraphs of a quote, written", 1 << 10, |kept| {
-        // The quote's tree holds the quote, each kept paragraph and its text, and a separator
-        // between paragraphs, `3 * kept` nodes, so that its table has `8 * kept` slots.
-        let quote = EventKind::Start(Tag::BlockQuote);
-        let document = kept_clustered(quote, paragraph, kept, clustered_slots(4 * kept));
-        let quote = document
-            .root()
-            .children()
-            .find(|node| matches!(node.kind(), EventKind::Start(Tag::BlockQuote)))
-            .unwrap();
-        assert_eq!(quote.descendants().count(), 3 * kept);
-        let resolution = document.resolve();
-        let options = MarkdownOptions::default();
-        timed(|| {
-            black_box(
-                resolution
-                    .at(quote)
-                    .unwrap()
-                    .to_markdown_node(&options)
-                    .unwrap(),
-            );
-        })
-    });
 }
 
 /// Normalizing a list takes time linear in it wherever the edits that made it placed its nodes:
 /// a loose list whose items a session kept at indices that once made one cluster of the table
-/// that the judge of its spacing numbered them in (`kept_clustered`).
+/// that the judge of its spacing numbered them in (`kept_clustered`), normalized in that session,
+/// as a commit leaves no such arena.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn normalizing_an_edited_list_is_linear_wherever_its_nodes_are() {
@@ -954,49 +842,49 @@ fn normalizing_an_edited_list_is_linear_wherever_its_nodes_are() {
             tight: false,
         });
         // The tree holds the root, the paragraph and text of `x`, a separator and the list, and
-        // each kept item, its two paragraphs, their text and a separator between them, `6 * kept
-        // + 5` nodes, so that its table has `16 * kept` slots; and the arena is more than twice
-        // as long, so that the judge numbers them by the tree's own nodes (`Spacing::new`).
-        let document = kept_clustered(list, item, kept, clustered_slots(8 * kept));
-        let reached = document.root().descendants().count();
-        assert_eq!(reached, 6 * kept + 5);
-        assert!(document.slots().len() > 2 * reached);
-        timed(|| {
-            document.edit(MarkdownOptions::default(), |mut editor| {
-                editor.normalize();
-                black_box(editor.commit());
-            });
-        })
+        // each kept item, its two paragraphs and their text, `5 * kept + 5` nodes, to which
+        // normalizing adds a separator between each item's paragraphs, so that the judge's table
+        // has `16 * kept` slots; and the arena is more than twice as long, so that the judge
+        // numbers them by the tree's own nodes (`Spacing::new`).
+        kept_clustered(
+            list,
+            item,
+            kept,
+            clustered_slots(8 * kept),
+            |mut editor, _| {
+                let reached = editor.view().root().descendants().count();
+                assert_eq!(reached, 5 * kept + 5);
+                assert!(editor.view().slots().len() > 2 * (6 * kept + 5));
+                timed(|| editor.normalize())
+            },
+        )
     });
 }
 
 /// Writing one block takes time linear in the block, not in the arena around it: the writer keeps
 /// what it works out by node by an index of its own for each node it writes. Each block of
-/// `late_block`, written a hundred times, takes as long after many paragraphs as after one. The
-/// room the write keeps, which a loose list clears too fast for this to catch, is counted by a
-/// test of the library's (`markdown::local`).
+/// `LATE_BLOCKS`, last in a document of `paragraphs` paragraphs before it, so that its nodes are
+/// last in the arena, as a parse and a commit number them in document order, written a hundred
+/// times, takes as long after many paragraphs as after one. The room the write keeps, which a
+/// loose list clears too fast for this to catch, is counted by a test of the library's
+/// (`markdown::local`).
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_a_late_block_is_linear_in_the_block() {
     let options = MarkdownOptions::default();
-    for name in LATE_BLOCKS {
+    for (name, block) in LATE_BLOCKS {
         let write = |paragraphs: usize| {
-            let (document, position) = late_block(name, paragraphs);
-            let block = blocks(document.root()).nth(position).unwrap();
+            let document = parse(&("x *y*\n\n".repeat(paragraphs) + block));
+            let block = document.root().children();
+            let block = block.filter(|node| matches!(node.kind(), EventKind::Start(_)));
+            let block = block.last().unwrap();
             let resolution = document.resolve();
-            // The block of the shape, which the commit kept at its position, not a paragraph of
-            // the filler, `x *y*`, before it.
             let written = resolution
                 .at(block)
                 .unwrap()
                 .to_markdown_node(&options)
                 .unwrap();
-            assert!(
-                written.contains("a *b* c") || written.contains("__z__"),
-                "{}: {:?}",
-                name,
-                written
-            );
+            assert!(written.contains("a *b* c"), "{}: {:?}", name, written);
             timed(|| {
                 for _ in 0..100 {
                     black_box(
@@ -2127,7 +2015,7 @@ fn editing_and_normalizing_again_and_again_is_linear() {
     });
 }
 
-/// Add a paragraph of `texts` texts to the root and detach it, which the commit frees.
+/// Add a paragraph of `texts` texts to the root and detach it, which the commit leaves behind.
 fn detach_a_paragraph(editor: &mut Editor<'_>, texts: usize) {
     let root = editor.view().root().id();
     let paragraph = editor
@@ -2272,9 +2160,9 @@ fn setting_parse_options_after_each_operation_of_attention_is_linear() {
 /// detached are in the arena: the session detaches paragraphs of `x` whose text is at an index that
 /// `clustered` holds, so that, were the bindings to file the nodes of detached trees in a table
 /// hashed as the writer's was in v0.8.0, each would pass every one filed before it. They file them
-/// in the radix trie that the writer numbers its nodes in, which no index slows. A session before
-/// detaches the other paragraphs and commits, freeing them, so that the read walks little but the
-/// chosen trees.
+/// in the radix trie that the writer numbers its nodes in, which no index slows. The session
+/// empties the other paragraphs, which normalizing removes and frees, so that the read walks little
+/// more than the chosen ones: a session renumbers nothing, where a commit would.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn reading_bindings_after_detaching_chosen_paragraphs_is_linear() {
@@ -2291,24 +2179,18 @@ fn reading_bindings_after_detaching_chosen_paragraphs_is_linear() {
                             clustered(arena_index(editor.children(id).next().unwrap()), 4 * count)
                         });
                 assert!(chosen.len() >= count);
-                let (chosen, extra) = chosen.split_at(count);
-                for &paragraph in others.iter().chain(extra) {
+                for paragraph in others {
+                    let text = editor.children(paragraph).next().unwrap();
+                    editor.set_text(text, "").unwrap();
+                }
+                editor.normalize();
+                let tree = editor.view().root().descendants().count();
+                assert!(tree <= 3 * chosen.len() + 4, "{} nodes", tree);
+                for &paragraph in &chosen[..count] {
                     editor.detach(paragraph).unwrap();
                 }
-                let chosen: Vec<usize> = chosen.iter().map(|&id| arena_index(id)).collect();
-                // The paragraphs the commit leaves are the chosen ones, in their places in the arena.
-                edit(editor.commit(), |mut editor| {
-                    let left = children(&editor, editor.root_id(), paragraph);
-                    assert_eq!(
-                        left.iter().map(|&id| arena_index(id)).collect::<Vec<_>>(),
-                        chosen
-                    );
-                    for paragraph in left {
-                        editor.detach(paragraph).unwrap();
-                    }
-                    timed(|| {
-                        black_box(editor.resolution().definition("a"));
-                    })
+                timed(|| {
+                    black_box(editor.resolution().definition("a"));
                 })
             })
         },
@@ -2410,19 +2292,17 @@ fn reading_bindings_in_a_session_again_and_again_is_linear() {
 }
 
 /// Edit and commit cycles that leave the tree as it was take time linear in the number of cycles,
-/// though each session leaves its garbage in the arena, as a commit frees what its session left
-/// detached and normalizes the document's tree, never walking the arena (`design/spelling.md`,
-/// *Time*): #640's cycle of emphasis ending in whitespace, then that text emptied, each in a
-/// session of its own; and an item that ends in an HTML block added to a list and its first
-/// detached, which the commit frees, so the live nodes stay as many as the tree's, and the same,
-/// writing the document after each commit, as the writer indexes the nodes of a document whose
-/// arena is mostly freed by its tree, not by their places in the arena; and #640's cycle in one
+/// as a commit normalizes the document's tree and compacts it, leaving behind what its session left
+/// detached, so that no session's garbage outlasts its commit (`design/spelling.md`, *Time*):
+/// #640's cycle of emphasis ending in whitespace, then that text emptied, each in a session of its
+/// own; and an item that ends in an HTML block added to a list and its first detached, which the
+/// compaction leaves behind, so the arena stays as long as the tree; and #640's cycle in one
 /// session, normalized through the editor at each step, as a loop of edits and `format` is.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn editing_and_committing_again_and_again_is_linear() {
-    // The live nodes, counted over the whole arena, so once a run.
-    let live = |document: &Document| document.slots().flatten().count();
+    // The arena's slots, which a commit leaves exactly the tree's nodes, counted once a run.
+    let arena_len = |document: &Document| document.slots().len();
     assert_linear("emphasis ending in whitespace", 1 << 10, |cycles| {
         let mut document = parse("*a*\n");
         timed(|| {
@@ -2468,7 +2348,7 @@ fn editing_and_committing_again_and_again_is_linear() {
     );
     assert_linear("items ending in HTML", 1 << 10, |cycles| {
         let mut document = parse("- a\n- <div>\n");
-        let nodes = live(&document) - 1;
+        let nodes = arena_len(&document) - 1;
         timed(|| {
             for _ in 0..cycles {
                 document = document.edit(MarkdownOptions::default(), |mut editor| {
@@ -2497,35 +2377,10 @@ fn editing_and_committing_again_and_again_is_linear() {
                 });
                 let list = document.root().first_child().unwrap();
                 assert_eq!(list.children().count(), 2);
-            }
-            // The item and its paragraph and text gone, the item and its HTML come.
-            assert_eq!(live(&document), nodes);
-        })
-    });
-    assert_linear("items ending in HTML, written", 1 << 10, |cycles| {
-        let mut document = parse("- a\n- <div>\n");
-        timed(|| {
-            for _ in 0..cycles {
-                document = document.edit(MarkdownOptions::default(), |mut editor| {
-                    let list = first_block(&editor);
-                    let item = editor
-                        .append_child(
-                            list,
-                            EventKind::Start(Tag::Item {
-                                checked: None,
-                                spread: false,
-                            }),
-                        )
-                        .unwrap();
-                    let value = Text::Literal("<div>");
-                    let html = EventKind::Html { value, block: true };
-                    editor.append_child(item, html).unwrap();
-                    let first_item = editor.view().children(list).next().unwrap();
-                    editor.detach(first_item).unwrap();
-                    editor.commit()
-                });
                 assert_eq!(to_markdown(&document).unwrap(), "- <div>\n- <div>\n");
             }
+            // The item and its paragraph and text gone, the item and its HTML come.
+            assert_eq!(arena_len(&document), nodes);
         })
     });
 }

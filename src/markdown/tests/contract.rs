@@ -434,9 +434,9 @@ fn clause_3_3_a_phrasing_node_written_alone_is_written_as_an_inline_document() {
 }
 
 /// Attention that writes no character, as with no children, would be written as nothing, which
-/// reads back as no attention. Normalizing removes it from the document's child lists, but leaves
-/// a detached tree as it is, so written on its own it has no spelling (#351). A session's view
-/// writes no Markdown, and its commit frees what it left detached, so the attention is written
+/// reads back as no attention. Normalizing removes it from the document's child lists, but leaves a
+/// detached tree as it is, so written on its own it has no spelling (#351). A session's view writes
+/// no Markdown, and its commit leaves behind what it left detached, so the attention is written
 /// alone where it is attached, in a tree built from events, which normalizing has not emptied it
 /// out of.
 #[test]

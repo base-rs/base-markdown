@@ -5084,7 +5084,7 @@ fn removes_lists_without_items() {
         });
     }
     // A detached list without items is left as it is, not removed: it is detached and normalized
-    // in a session, whose view shows it until the commit frees it.
+    // in a session, whose view shows it until the commit leaves it behind.
     build_list(&tight(vec![vec![p("p")]]), |mut editor| {
         let root = editor.root_id();
         let detached = editor
@@ -6173,7 +6173,7 @@ fn entry_points_refuse_a_freed_node() {
     let options = ParseOptions::default();
     let document = Document::parse("a\n\n# h\n".to_owned(), &options).unwrap();
     // Nodes appended and then freed by normalizing, and a live tree of its own, to attach, which
-    // the commit frees too: the first paragraph, the loose tree and the freed nodes.
+    // the commit leaves behind too: the first paragraph, the loose tree and the freed nodes.
     fn freed<'id>(editor: &mut Editor<'id>) -> (NodeId<'id>, NodeId<'id>, [NodeId<'id>; 4]) {
         let root = editor.root_id();
         let paragraph = editor.children(root).next().unwrap();

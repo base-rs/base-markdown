@@ -264,14 +264,14 @@ fn replacing_a_section_unbinds_what_its_definitions_bound() {
             let text = document.resolution().node(root).unwrap().text_content();
             document.normalize();
             // The section's call is in a detached tree of its own, without its definition, until the
-            // commit frees it.
+            // commit leaves it behind.
             let view = document.view();
             assert!(view
                 .node(old)
                 .unwrap()
                 .descendants()
                 .any(|node| matches!(node.kind(), EventKind::FootnoteReference { .. })));
-            // The commit frees it, and its own normalize changes nothing.
+            // The commit leaves it behind, and its own normalize changes nothing.
             (commit_unchanged(document), text)
         });
         (text, to_markdown(&document).unwrap())

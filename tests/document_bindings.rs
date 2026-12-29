@@ -1197,7 +1197,7 @@ fn normalizing_detached_references() {
         editor.detach(link).unwrap();
         assert!(support::session::normalize_unchanged(&mut editor));
         editor.normalize();
-        // Read in the session, as its commit frees the detached link.
+        // Read in the session, as its commit leaves the detached link behind.
         assert!(matches!(
             editor.view().node(link).unwrap().kind(),
             EventKind::Start(Tag::Link(Target::Reference(_)))

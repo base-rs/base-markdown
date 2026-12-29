@@ -497,7 +497,7 @@ fn detached_nodes_stay_whole_until_the_commit() {
             .unwrap();
         document.detach(text).unwrap();
         document.detach(item).unwrap();
-        // A detached subtree stays whole until the commit, which frees it.
+        // A detached subtree stays whole until the commit, which leaves it behind.
         let view = document.view();
         assert_eq!(view.node(text).unwrap().parent(), None);
         assert_eq!(view.node(item).unwrap().parent(), None);

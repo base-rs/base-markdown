@@ -230,29 +230,33 @@ fn the_session_keeps_its_bindings_those_of_a_fresh_resolution_across_edits() {
     }
 }
 
-/// A commit frees every tree that its session left detached, the subtrees that edits detach, as
-/// each operation of attention frees the old children it replaces at once, and normalizes the
-/// document's tree, so a loop of sessions that leave the tree as it was leaves as many live nodes
-/// as the tree holds: a committed document is exactly its tree. A session that changes nothing
-/// gives the document back as it was.
+/// A commit normalizes the document's tree and compacts it, where the session or normalizing
+/// unlinked or made a node, leaving behind every tree that its session left detached, the subtrees
+/// that edits detach, and every node that the session freed, as each operation of attention frees
+/// the old children it replaces at once, so a loop of sessions that leave the tree as it was leaves
+/// an arena as long as the tree: a committed document is exactly its tree. A session that changes
+/// nothing gives the document back as it was.
 #[test]
-fn a_commit_frees_what_its_session_left_detached() {
-    let live = |document: &Document| document.slots().flatten().count();
+fn a_commit_leaves_behind_what_its_session_left_detached() {
+    let arena_len = |document: &Document| document.slots().len();
     let mut document = Document::parse(String::from("a b\n\nc\n"), &ParseOptions::gfm()).unwrap();
-    let nodes = live(&document);
+    let nodes = arena_len(&document);
     for _ in 0..8 {
         let committed = document.edit(MarkdownOptions::default(), |mut editor| {
             let paragraph = editor.children(editor.root_id()).next().unwrap();
             editor.emphasize(paragraph, 0..1).unwrap();
             editor.commit()
         });
-        assert_eq!(live(&committed), committed.root().descendants().count());
+        assert_eq!(
+            arena_len(&committed),
+            committed.root().descendants().count()
+        );
         document = committed.edit(MarkdownOptions::default(), |mut editor| {
             let paragraph = editor.children(editor.root_id()).next().unwrap();
             editor.unemphasize(paragraph, 0..1).unwrap();
             editor.commit()
         });
-        assert_eq!(live(&document), nodes);
+        assert_eq!(arena_len(&document), nodes);
     }
     assert_eq!(to_markdown(&document).unwrap(), "a b\n\nc\n");
     // A paragraph built and detached in the session, and one detached from the tree.
@@ -278,7 +282,10 @@ fn a_commit_frees_what_its_session_left_detached() {
         editor.commit()
     });
     assert_eq!(to_markdown(&committed).unwrap(), "a b\n");
-    assert_eq!(live(&committed), committed.root().descendants().count());
+    assert_eq!(
+        arena_len(&committed),
+        committed.root().descendants().count()
+    );
     let slots = format!("{:?}", committed.slots().collect::<Vec<_>>());
     // A session whose edits are each refused changes nothing.
     document = committed.edit(MarkdownOptions::default(), |mut editor| {
@@ -458,9 +465,9 @@ fn reads_as(resolution: &ViewResolution<'_, '_>, fresh: &Resolution<'_>, expecte
 }
 
 /// An edit that reports changing nothing, as `replace_heading_section` giving `false`, leaves the
-/// commit nothing to do, so the document comes back as it was, every ID live.
+/// commit nothing to do, so the document comes back as it was.
 #[test]
-fn a_commit_after_an_edit_that_changed_nothing_frees_nothing() {
+fn a_commit_after_an_edit_that_changed_nothing_changes_nothing() {
     let document = Document::parse(
         String::from("a\\*b &amp; c\n\n# h\n"),
         &ParseOptions::default(),

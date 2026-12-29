@@ -197,17 +197,104 @@ impl<'id, S: AsRef<str>> Read<'id> for Editor<'id, S> {
     }
 }
 
-/// The tree that `root` holds, node by node: each node and its links, kind, span and syntax, in
-/// document order, alike for a committed document's nodes and a session's, as a node prints as
-/// its ID.
+/// The place of each node of the tree under a root in the tree's document order, so that a tree
+/// prints alike wherever its nodes are in the arena: a session's commit renumbers them.
+pub struct Places<'a, B, S>(std::collections::HashMap<NodeRef<'a, B, S>, usize>);
+
+impl<'a, B, S: AsRef<str>> Places<'a, B, S> {
+    /// The places of the nodes under `root`.
+    pub fn of(root: NodeRef<'a, B, S>) -> Self {
+        Self(
+            root.descendants()
+                .enumerate()
+                .map(|(at, node)| (node, at))
+                .collect(),
+        )
+    }
+
+    /// The place of `node`, which the tree holds.
+    pub fn at(&self, node: NodeRef<'a, B, S>) -> usize {
+        self.0[&node]
+    }
+
+    /// The places of `node`'s parent, first child and next sibling, each in the tree or none.
+    pub fn links(&self, node: NodeRef<'a, B, S>) -> (Option<usize>, Option<usize>, Option<usize>) {
+        let at = |link: Option<NodeRef<'a, B, S>>| link.map(|link| self.at(link));
+        (
+            at(node.parent()),
+            at(node.first_child()),
+            at(node.next_sibling()),
+        )
+    }
+}
+
+/// The tree that `root` holds, node by node: each node's links, kind, span and syntax, in
+/// document order, alike for a committed document's nodes and a session's, and before and after a
+/// commit, as each link prints as its place (`Places`).
 pub fn tree_state<B, S: AsRef<str>>(root: NodeRef<'_, B, S>) -> Vec<String> {
+    tree_state_by(root, Clone::clone)
+}
+
+/// The tree that `root` holds, as `tree_state` prints it, each node's kind as `kind` gives it.
+pub fn tree_state_by<B, S: AsRef<str>>(
+    root: NodeRef<'_, B, S>,
+    kind: impl Fn(&EventKind<'static>) -> EventKind<'static>,
+) -> Vec<String> {
+    let places = Places::of(root);
     root.descendants()
         .map(|node| {
-            let links = (node.parent(), node.first_child(), node.next_sibling());
-            let (kind, span, syntax) = (node.kind(), node.span(), node.syntax());
-            format!("{node:?} {links:?} {kind:?} {span:?} {syntax:?}")
+            let links = places.links(node);
+            let (kind, span, syntax) = (kind(node.kind()), node.span(), node.syntax());
+            format!("{links:?} {kind:?} {span:?} {syntax:?}")
         })
         .collect()
+}
+
+/// Assert that `document`'s arena is its tree numbered in document order: each slot holds the
+/// node at its place, as a commit numbers them, linked to its parent, first child, next sibling
+/// and `previous` link, the sibling before it or, for a first child, its parent's last child,
+/// each by its place, as the slot's `Debug` shows them.
+///
+/// # Panics
+/// Where a slot holds another node, or a link to another place.
+pub fn assert_numbered_in_document_order<S: AsRef<str>>(document: &Document<S>) {
+    let root = document.root();
+    let places = Places::of(root);
+    let nodes: Vec<_> = root.descendants().collect();
+    assert_eq!(
+        document.slots().len(),
+        nodes.len(),
+        "the arena holds only the tree"
+    );
+    let mut previous = vec![None; nodes.len()];
+    for &node in &nodes {
+        let children: Vec<usize> = node.children().map(|child| places.at(child)).collect();
+        for (at, &child) in children.iter().enumerate() {
+            previous[child] = Some(if at == 0 {
+                children[children.len() - 1]
+            } else {
+                children[at - 1]
+            });
+        }
+    }
+    let id = |place: Option<usize>| {
+        place.map_or(String::from("None"), |at| {
+            format!("Some(NodeId({}))", at + 1)
+        })
+    };
+    for (at, (slot, &node)) in document.slots().zip(&nodes).enumerate() {
+        let (parent, first_child, next_sibling) = places.links(node);
+        let expected = format!(
+            "Some(Node {{ kind: {:?}, span: {:?}, parent: {}, first_child: {}, next_sibling: {}, previous: {} }})",
+            node.kind(),
+            node.span(),
+            id(parent),
+            id(first_child),
+            id(next_sibling),
+            id(previous[at]),
+        );
+        assert_eq!(format!("{slot:?}"), expected, "slot {at}");
+    }
 }
 
 /// The whole arena of `view`'s session: each slot, live or freed, with its node's links, kind and
@@ -236,38 +323,24 @@ pub fn normalize_and_compare<S: AsRef<str>>(mut editor: Editor<'_, S>) -> (Docum
 
 /// Commit `editor`'s session so that the commit normalizes the tree, checking that it leaves the
 /// root's tree as the session's view showed it: no node, link, kind, span or syntax of it
-/// changes. A commit right after `Editor::normalize` does not normalize again, so a no-op edit
-/// first makes it normalize (`commit_normalizing_once`), and after `normalize` this checks that
-/// normalizing a normalized tree changes nothing (contract 3.2). Only the root's tree is
-/// compared, not the arena: the commit still frees what the session left detached, and the
-/// arena keeps the freed slots. Each slot that the commit leaves live, which is the root's tree,
-/// is compared whole too, so a link that `tree_state` does not show, such as a node's previous
-/// sibling, is checked.
+/// changes, though the commit numbers the nodes anew (`tree_state`), each by its place in document
+/// order (`assert_numbered_in_document_order`). A commit right after
+/// `Editor::normalize` does not normalize again, so a no-op edit first makes it normalize
+/// (`commit_normalizing_once`), and after `normalize` this checks that normalizing a normalized
+/// tree changes nothing (contract 3.2). Only the root's tree is compared: the commit leaves
+/// behind what the session left detached.
 ///
 /// # Panics
 /// Where the commit's normalize changes the tree.
 pub fn commit_unchanged<S: AsRef<str>>(editor: Editor<'_, S>) -> Document<S> {
     let before = tree_state(editor.view().root());
-    let slots: Vec<String> = editor
-        .view()
-        .slots()
-        .map(|slot| format!("{:?}", slot))
-        .collect();
     let document = commit_normalizing_once(editor);
     assert_eq!(
         tree_state(document.root()),
         before,
         "the commit changed the session's tree"
     );
-    for (index, slot) in document.slots().enumerate() {
-        if slot.is_some() {
-            assert_eq!(
-                format!("{:?}", slot),
-                slots[index],
-                "the commit changed the slot of a node of the session's tree"
-            );
-        }
-    }
+    assert_numbered_in_document_order(&document);
     document
 }
 

@@ -139,7 +139,8 @@ fn a_paragraph_takes_the_parsed_phrasing_of_its_new_content() {
                 form: base_markdown::LinkForm::Bare
             })
         );
-        // The replaced children are detached and keep their IDs, until the commit frees them.
+        // The replaced children are detached and keep their IDs, until the commit leaves them
+        // behind.
         for &id in &old {
             assert_eq!(view.node(id).unwrap().parent(), None);
         }
@@ -205,8 +206,8 @@ fn every_container_that_holds_phrasing_reads_a_paragraphs_content() {
 }
 
 /// A fragment is exactly its tree, as every document outside a session is (contract 1.1): what
-/// held a phrasing fragment's content while it was read is freed, so its arena holds no detached
-/// tree.
+/// held a phrasing fragment's content while it was read is left behind, so its arena holds no
+/// detached tree and no freed slot.
 #[test]
 fn a_fragment_is_exactly_its_tree() {
     let source = "# Heading\n\n*a* [d](/d)\n\n> q\n\n| f |\n| - |\n| g |\n";
@@ -226,10 +227,10 @@ fn a_fragment_is_exactly_its_tree() {
             .unwrap()
             .parse_children("x *y*")
             .unwrap();
-        // Each live slot holds a node of the root's tree, so none holds a detached one.
-        let live = fragment.slots().flatten().count();
+        // Each slot holds a node of the root's tree, so none holds a detached or freed one.
+        let slots = fragment.slots().len();
         let tree = fragment.root().descendants().count();
-        assert_eq!(live, tree, "{:?}", parent.kind());
+        assert_eq!(slots, tree, "{:?}", parent.kind());
     }
 }
 
@@ -568,7 +569,7 @@ fn a_fragment_can_define_a_label_again_and_the_first_binds() {
         editor
             .replace_children(inner, "[old]: /one\n\n[old]: /two\n")
             .unwrap();
-        // The detached tree is read in the session, as its commit frees it.
+        // The detached tree is read in the session, as its commit leaves it behind.
         assert_eq!(editor.view().descendants(quote).count(), 5);
     });
 }
@@ -801,7 +802,8 @@ fn parsing_children_adds_and_removes_definitions() {
         let view = editor.view();
         assert_eq!(view.resolve().definition("d"), None);
         assert_eq!(view.resolve().definition("c"), None);
-        // The old definition is detached, as `extract_children` leaves it, until the commit frees it.
+        // The old definition is detached, as `extract_children` leaves it, until the commit leaves
+        // it behind.
         assert_eq!(view.node(old).unwrap().parent(), None);
     });
 }
@@ -833,7 +835,7 @@ fn an_item_whose_blocks_are_parsed_keeps_its_spread() {
 #[test]
 fn a_detached_parent_resolves_against_the_trees_definitions() {
     let document = parse("> Old.\n>\n> [r]: /u\n\n[s]: /s\n");
-    // The detached tree is read in the session, as its commit frees it.
+    // The detached tree is read in the session, as its commit leaves it behind.
     edit(document, |mut editor| {
         let quote = editor
             .find(|kind| matches!(kind, EventKind::Start(Tag::BlockQuote)))

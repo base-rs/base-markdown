@@ -40,11 +40,12 @@ impl Spelling {
 /// parsed document holds none, and a lookup takes constant time.
 ///
 /// A node keeps its entry once it has one, and spelling it again, by its source too, writes it
-/// in place, so there are never more entries than nodes ever spelled explicitly. The first
-/// entry for a node past the last slot grows the slots to it, once for each node ever made, as
-/// the arena does, so one call can take time linear in the arena, and the growth over every call
-/// takes time linear in the nodes ever made, which `design/linear-time.md` allows as growth
-/// amortized over node allocation.
+/// in place, so there are never more entries than nodes spelled explicitly since the document was
+/// parsed or last compacted, as a commit's compaction moves only the entries of the nodes it keeps
+/// (`Spellings::move_to`). The first entry for a node past the last slot grows the slots to it,
+/// once for each node made, as the arena does, so one call can take time linear in the arena, and
+/// the growth over every call takes time linear in the nodes made, which `design/linear-time.md`
+/// allows as growth amortized over node allocation.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Spellings {
     slots: Vec<u32>,
@@ -82,20 +83,25 @@ impl Spellings {
 
     /// Spell `id` as `spelling`.
     pub(crate) fn set(&mut self, id: NodeIndex, spelling: Spelling) {
-        let index = id.index();
         match self.entry(id) {
             Some(entry) => self.entries[entry] = spelling,
-            // A node without an entry is spelled by its source already.
-            None if matches!(spelling, Spelling::Source) => {}
-            None => {
-                if self.slots.len() <= index {
-                    self.slots.resize(index + 1, 0);
-                }
-                self.entries.push(spelling);
-                self.slots[index] = core::convert::TryFrom::try_from(self.entries.len())
-                    .expect("a document holds fewer than u32::MAX explicit spellings");
-            }
+            None => self.add(id, spelling),
         }
+    }
+
+    /// Give `id`, which has no entry, the entry `spelling`, unless it is spelled by its source,
+    /// as a node without an entry is already.
+    fn add(&mut self, id: NodeIndex, spelling: Spelling) {
+        if matches!(spelling, Spelling::Source) {
+            return;
+        }
+        let index = id.index();
+        if self.slots.len() <= index {
+            self.slots.resize(index + 1, 0);
+        }
+        self.entries.push(spelling);
+        self.slots[index] = core::convert::TryFrom::try_from(self.entries.len())
+            .expect("a document holds fewer than u32::MAX explicit spellings");
     }
 
     /// Forget the entries of the nodes from arena index `base` on, copies that an edit planned
@@ -119,6 +125,21 @@ impl Spellings {
             self.entries.truncate(first as usize - 1);
         }
         self.slots.truncate(base);
+    }
+
+    /// Move the entry of `from`, if it has one, to `to` of `kept`, a table of the nodes that the
+    /// arena's compaction moves, which it fills in document order (`Arena::compact`): so `to`
+    /// has no entry yet, and is given one without a lookup.
+    #[inline]
+    pub(crate) fn move_to(&mut self, kept: &mut Self, from: NodeIndex, to: NodeIndex) {
+        if let Some(entry) = self.entry(from) {
+            let spelling = core::mem::replace(&mut self.entries[entry], Spelling::Nothing);
+            debug_assert!(
+                kept.slots.len() <= to.index(),
+                "a compaction moves in order"
+            );
+            kept.add(to, spelling);
+        }
     }
 
     /// The number that item `id` of an ordered list of `nodes` shows, and the leading zeros it
@@ -393,9 +414,10 @@ mod tests {
         }
     }
 
-    // The table holds one entry for each node ever spelled explicitly: spelled again, a node's
-    // entry is written in place; freed, it is emptied, and its slot still holds it; and a refused
-    // edit takes back the entries of the copy it planned on (`tests/editor_attention.rs`).
+    // The table holds one entry for each node spelled explicitly: spelled again, a node's
+    // entry is written in place; a refused edit takes back the entries of the copy it planned on
+    // (`tests/editor_attention.rs`); and a commit keeps the entries of its tree's nodes alone,
+    // each at its node's new place.
     #[test]
     fn a_table_of_spellings_holds_one_entry_for_each_node_spelled() {
         use crate::{Document, LinkForm, MarkdownOptions, NodeId, NodeSyntax, ParseOptions, View};
@@ -415,7 +437,7 @@ mod tests {
         });
         let document =
             Document::parse("<https://a>\n\n```\nx\n```\n", &ParseOptions::gfm()).unwrap();
-        let (document, slots) = document.edit(MarkdownOptions::default(), |mut editor| {
+        let document = document.edit(MarkdownOptions::default(), |mut editor| {
             let [link_at] = find(editor.view(), link)[..] else {
                 unreachable!()
             };
@@ -449,7 +471,7 @@ mod tests {
                 "{:?}",
                 document.syntax
             );
-            (document, slots)
+            document
         });
         document.edit(MarkdownOptions::default(), |mut editor| {
             let [link_at] = find(editor.view(), link)[..] else {
@@ -458,13 +480,21 @@ mod tests {
             let paragraph = editor.view().node(link_at).unwrap().parent().unwrap().id();
             editor.detach(paragraph).unwrap();
             let document = editor.commit();
-            assert!(document.nodes().get(link_at.index()).is_none());
+            // The code block's entry alone, at its place in the tree, which is all the arena holds.
+            assert_eq!(
+                document.slots().len(),
+                document.root().descendants().count()
+            );
+            let code = document
+                .root()
+                .descendants()
+                .position(|node| matches!(node.kind(), EventKind::CodeBlock { .. }))
+                .unwrap();
+            let mut slots = vec![0; code + 1];
+            slots[code] = 1;
             assert_eq!(document.syntax.slots, slots);
             assert!(
-                matches!(
-                    document.syntax.entries[..],
-                    [Spelling::Nothing, Spelling::Nothing]
-                ),
+                matches!(document.syntax.entries[..], [Spelling::Nothing]),
                 "{:?}",
                 document.syntax
             );
