@@ -66,6 +66,13 @@ pub(crate) struct Arena {
     // the document, so a clone and `Debug` leave them out.
     opened: usize,
     unlinked_since_open: bool,
+    // While a commit normalizes, in debug builds or for a report, what its rules repair, as each
+    // records where it changes the tree (`Arena::repaired`), so that every rule records through
+    // the arena it writes, whatever it is given of the document; `None` otherwise, as in a release
+    // commit with no report, while `Editor::normalize` normalizes or an operation of attention
+    // normalizes its copy, which nothing reports. It records no fact of the document, so a clone
+    // and `Debug` leave it out.
+    repairs: Option<super::repairs::Recorder>,
 }
 
 // The fewest nodes that a session's list holds before it is compacted.
@@ -328,6 +335,27 @@ impl Arena {
         self.unlinked.take().unwrap_or_default()
     }
 
+    /// Record what normalizing repairs, until [`Arena::take_repairs`], listing each repair with
+    /// where it is made where `report`.
+    pub(crate) fn record_repairs(&mut self, report: bool) {
+        self.repairs = Some(super::repairs::Recorder::new(report));
+    }
+
+    /// Stop recording, and give what was recorded.
+    pub(crate) fn take_repairs(&mut self) -> super::repairs::Recorder {
+        self.repairs.take().unwrap_or_default()
+    }
+
+    /// Record a repair of `kind` made at `at`, a node of the document's tree, or for a place among
+    /// the root's children, a block beside it (`Repair::block`), if the arena records repairs. Each
+    /// rule calls this where it changes the tree, before it unlinks `at`.
+    #[inline]
+    pub(crate) fn repaired(&mut self, kind: super::repairs::RepairKind, at: NodeIndex) {
+        if let Some(repairs) = &mut self.repairs {
+            repairs.record(Nodes { slots: &self.slots }, kind, at);
+        }
+    }
+
     /// Free the node at `index`, which is detached, without a parent or under one freed already,
     /// so no live node links to it, leaving a tombstone, and dropping any text the node owned.
     #[inline]
@@ -455,6 +483,12 @@ impl<'a> Nodes<'a> {
             .iter()
             .enumerate()
             .filter(|(_, node)| !node.is_tombstone())
+    }
+
+    /// The number of slots, tombstones included.
+    #[inline]
+    pub(crate) fn len(self) -> usize {
+        self.slots.len()
     }
 
     /// The node that `id` names, or `None` for a tombstone or an index past the last slot.

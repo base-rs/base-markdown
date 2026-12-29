@@ -156,6 +156,7 @@ pub use configuration::{
 pub(crate) use document::NodeIndex;
 pub use document::{
     BuildProgress, Document, DocumentBuilder, DocumentEvents, InsertOptions, Inserted, NodeId,
+    Repair, RepairClass, RepairKind, Report,
 };
 // A slot of the arena, which only the hidden `Document::slots` and `View::slots` give, for tests
 // and measurements: a caller reads a node through its `NodeRef`.

@@ -65,7 +65,7 @@ pub fn normalize_markdown_with_options(
     // Normalized as a session's commit normalizes, which leaves the document exactly its tree,
     // and what normalizing removed behind, never freed (5.5).
     document.open_session();
-    document.commit_session(true, true);
+    document.commit_session(true, true, None);
 
     to_markdown_with_options(
         &document,
