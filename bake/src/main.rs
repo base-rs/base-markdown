@@ -132,7 +132,7 @@ fn fuzz(context: &mut bake::Context) -> bake::Result<String> {
 
 /// The stages of the instruction gate, `benchmark:instructions`, as `examples/instructions.rs`
 /// runs them.
-const STAGES: [&str; 5] = ["events", "parse", "html", "normalize", "markdown"];
+const STAGES: [&str; 6] = ["events", "parse", "html", "normalize", "commit", "markdown"];
 
 /// The presets that the gate runs each workload under, each gated alone: `harness`, its profile
 /// in the comparison harness, `cm` or `gfm`, as the performance history measured it, and

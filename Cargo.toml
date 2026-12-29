@@ -48,7 +48,7 @@ opt-level = 3
 [profile.dev.package.regex-syntax]
 opt-level = 3
 
-# The instruction gate, `cargo bake benchmark:instructions` (design/performance.md): the five stages
+# The instruction gate, `cargo bake benchmark:instructions` (design/performance.md): the six stages
 # of `examples/instructions.rs` under the harness's profile and the default preset, on the runs that
 # `bench:workloads` writes, built with the gate's own Cargo.
 [workspace.metadata.base-benchmark.instructions]
