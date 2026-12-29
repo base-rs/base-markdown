@@ -9,19 +9,22 @@
 //! instructions STAGE PRESET FILE
 //! ```
 //!
-//! `STAGE` is `events`, `parse`, `html`, `normalize` or `markdown`. `PRESET` is `cm` or `gfm`, as
-//! the comparison harness runs them (`benches/comparison/`), CommonMark, or GFM without
+//! `STAGE` is `events`, `parse`, `html`, `normalize`, `commit` or `markdown`. `PRESET` is `cm` or
+//! `gfm`, as the comparison harness runs them (`benches/comparison/`), CommonMark, or GFM without
 //! footnotes, or `default`, [`Options::default`], which most callers use; each with raw HTML and
-//! every protocol allowed. What a stage needs first, such as the document that `normalize` and
-//! `markdown` take, is made outside its function.
+//! every protocol allowed. What a stage needs first, such as the session that `normalize` and
+//! `commit` take and the document that `markdown` takes, is made outside its function, and each
+//! operation is counted by one stage alone.
 //!
 //! The gate counts each stage with `--toggle-collect=*::stage_NAME`, which toggles callgrind's
 //! counting at each entry to a function the pattern names and at its exit, nested ones too. So a
 //! stage's function must be neither generic nor recursive, and hold nothing whose path ends in
 //! its name, such as a nested `fn` of that name (a closure's path ends in `{{closure}}`), so that
-//! the pattern names it once and nothing inside it.
+//! the pattern names it once and nothing inside it. A lifetime parameter, as a session's brand,
+//! leaves one function.
 
-use base_markdown::{Document, EventParser, MarkdownOptions, Options};
+use base_markdown::stream::EventKind;
+use base_markdown::{Document, Editor, EventParser, MarkdownOptions, Options};
 use std::hint::black_box;
 
 #[inline(never)]
@@ -41,14 +44,61 @@ fn stage_html(source: &str, options: &Options) -> String {
     base_markdown::to_html_with_options(source, options)
 }
 
-/// A session that normalizes the document and commits it, counting the commit too
-/// (`design/spelling.md`, *Scope*).
+/// `Editor::normalize` alone, of a parsed document, in a session that `committed` opens and
+/// commits (`design/spelling.md`, *Scope*).
 #[inline(never)]
-fn stage_normalize(document: Document<&str>) -> Document<&str> {
+fn stage_normalize(editor: &mut Editor<'_, &str>) {
+    editor.normalize();
+}
+
+/// A plain commit alone, of a session that detached each top-level block of a committed document
+/// and attached it back where it was (`edit_every_block`): so every block is edited, and so marked
+/// once settling marks, and the commit normalizes the root's tree, keeps every spelling and
+/// compacts. It measures the commit that
+/// compacts, as where a session unlinked or made a node, not one that gives the arena back as it
+/// is (`design/spelling.md`, *The commit's compaction*). Until settling replaces it, most of the
+/// count is the interim `normalize`, so a change to the compaction alone moves it by a fraction.
+#[inline(never)]
+fn stage_commit<'a>(editor: Editor<'_, &'a str>) -> Document<&'a str> {
+    editor.commit()
+}
+
+/// The parsed `document`, normalized, which the `normalize` stage counts, and committed, as
+/// `commit` and `markdown` take it.
+fn committed(document: Document<&str>) -> Document<&str> {
     document.edit(MarkdownOptions::default(), |mut editor| {
-        editor.normalize();
+        stage_normalize(&mut editor);
         editor.commit()
     })
+}
+
+/// Where `document`'s arena is, by its root's slot: a commit that compacts moves the tree into a
+/// fresh arena while the old one still holds it, so its root's slot is elsewhere after, and one
+/// that gives the arena back as it is leaves it in place.
+fn arena(document: &Document<&str>) -> usize {
+    document
+        .slots()
+        .next()
+        .flatten()
+        .map_or(0, |root| core::ptr::from_ref(root) as usize)
+}
+
+/// Detach each top-level block of the session's document, and attach it back before the node
+/// that followed it, which leaves the tree as it was, with every block edited, and give how many
+/// it detached.
+fn edit_every_block(editor: &mut Editor<'_, &str>) -> usize {
+    let root = editor.view().root();
+    let blocks: Vec<_> = root
+        .children()
+        .filter(|node| !matches!(node.kind(), EventKind::Separator { .. }))
+        .map(|node| (node.id(), node.next_sibling().map(|next| next.id())))
+        .collect();
+    let root = root.id();
+    for &(block, next) in &blocks {
+        editor.detach(block).unwrap();
+        editor.attach(root, block, next).unwrap();
+    }
+    blocks.len()
 }
 
 /// The canonical write, of a normalized document (`design/layers.md`).
@@ -79,12 +129,26 @@ fn main() {
         "events" => stage_events(source, &options),
         "parse" => drop(black_box(stage_parse(source, &options))),
         "html" => drop(black_box(stage_html(source, &options))),
-        "normalize" => {
-            let document = stage_parse(source, &options);
-            black_box(stage_normalize(document));
+        "normalize" => drop(black_box(committed(stage_parse(source, &options)))),
+        "commit" => {
+            let document = committed(stage_parse(source, &options));
+            let before = arena(&document);
+            let mut detached = 0;
+            let document = document.edit(MarkdownOptions::default(), |mut editor| {
+                detached = edit_every_block(&mut editor);
+                stage_commit(editor)
+            });
+            // The stage measures the commit that compacts, so a change that stopped it compacting
+            // here fails the gate rather than shrinking the stage. A document with no top-level
+            // block has nothing to detach, and its commit gives the arena back as it is.
+            assert!(
+                detached == 0 || arena(&document) != before,
+                "the commit stage's commit compacts where it detached a top-level block"
+            );
+            drop(black_box(document));
         }
         "markdown" => {
-            let document = stage_normalize(stage_parse(source, &options));
+            let document = committed(stage_parse(source, &options));
             drop(black_box(stage_markdown(&document)));
         }
         other => panic!("unknown stage {}", other),
