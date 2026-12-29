@@ -649,8 +649,13 @@ fn rendering_events_directly_is_linear() {
     });
 }
 
-// The renderer's own test, `rendering_many_footnotes_compares_keys_logarithmically`, counts the
-// comparisons that its lookups of footnote calls make.
+/// Checks the bound of the *Parsing* clause of `design/linear-time.md`, not strict linearity:
+/// rendering distinct footnotes takes time `n log n` in them, which that clause allows, as the
+/// renderer keeps its footnote calls and bindings in maps ordered by key, so its comparisons grow
+/// about 10 times at 8 times the footnotes at these sizes, which `assert_linear` passes, while a
+/// search of every footnote called before each call, 64 times, fails it. The renderer's own test,
+/// `rendering_many_footnotes_compares_keys_logarithmically`, counts the comparisons that its
+/// lookups of footnote calls make.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn rendering_many_footnotes_is_linear() {
