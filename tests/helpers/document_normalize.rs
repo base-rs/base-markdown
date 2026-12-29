@@ -220,8 +220,19 @@ pub(crate) fn build_blocks_with<R>(
     options: ParseOptions,
     session: impl for<'id> FnOnce(Editor<'id, String>) -> R,
 ) -> R {
+    build_root_with(None, blocks, options, session)
+}
+
+/// Build a document of block events under a root that records `line_ending`, valid under
+/// `options`, which it records, in the session that `session` is given.
+pub(crate) fn build_root_with<R>(
+    line_ending: Option<base_markdown::LineEnding>,
+    blocks: Vec<Result<Event<'static>, StreamError>>,
+    options: ParseOptions,
+    session: impl for<'id> FnOnce(Editor<'id, String>) -> R,
+) -> R {
     let mut events = vec![start(Tag::Document {
-        line_ending: None,
+        line_ending,
         frontmatter: None,
     })];
     events.extend(blocks);

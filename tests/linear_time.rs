@@ -20,7 +20,7 @@ use base_markdown::{
     to_html_with_options, to_markdown, to_markdown_with_options, BuildProgress, CompileOptions,
     Document, DocumentBuilder, Editor, EventHtmlRenderer, EventParser, HeadingOptions,
     IncrementalParser, IndentOptions, LineWrapping, LinkForm, MarkdownOptions, NodeId, NodeRef,
-    NodeSyntax, Options, ParseOptions,
+    NodeSyntax, Options, ParseOptions, Report,
 };
 use std::hint::black_box;
 use std::time::Duration;
@@ -783,6 +783,29 @@ fn committing_a_session_is_linear_in_its_tree_and_what_it_made() {
             })
         },
     );
+}
+
+/// A commit that fills in a report finds each repair's top-level block once for each node it
+/// climbs past, so a repair at every level of a nest of block quotes, a join of text appended to
+/// each level's paragraph, costs time linear in the nest, not in its depth for each repair.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn committing_into_a_report_is_linear_in_a_nest() {
+    assert_linear("a report of a join at every level", 1 << 8, |depth| {
+        edit(quote_nest(depth), |mut editor| {
+            for quote in block_quotes(&editor) {
+                let paragraph = editor.children(quote).next().unwrap();
+                editor
+                    .append_child(paragraph, EventKind::Text(Text::Literal("b")))
+                    .unwrap();
+            }
+            let mut report = Report::new();
+            let mut committed = None;
+            let time = timed(|| committed = Some(editor.commit_into(&mut report)));
+            assert_eq!(report.entries().len(), 1);
+            time
+        })
+    });
 }
 
 /// What `then` gives of a session over a document of `x` and then a `container` whose children,

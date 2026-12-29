@@ -21,8 +21,10 @@ mod attention;
 mod edit_tests;
 mod insert;
 mod node_table;
+mod repairs;
 mod spellings;
 pub use insert::{InsertOptions, Inserted};
+pub use repairs::{Repair, RepairClass, RepairKind, Report};
 
 /// An index into a document's contiguous node arena, stable for the editing session whose brand
 /// `'id` it carries, which alone gives and takes it ([`Document::edit`]), and which its commit
@@ -2185,17 +2187,21 @@ fn delete(kind: &EventKind<'_>) -> bool {
     matches!(kind, EventKind::Start(Tag::Delete))
 }
 
-// Whether normalization removes a child, in a container that holds phrasing or not, without joining it into another: empty text, a separator, or HTML or code without a value, in phrasing, and attention without children.
+// The repair that removing a child is, if normalization removes it, in a container that holds phrasing or not, without joining it into another: empty text, HTML or code without a value, in phrasing, and attention without children. Phrasing holds no separator (`Class::holds`).
 // None of these is or holds a definition or footnote definition, which `remove_subtree` relies
 // on, as it finds a tree's bindings after some of its removals (see its order argument), and debug
 // builds check it where they are removed (`remove_children`).
-fn removed(node: &Node, phrasing: bool) -> bool {
-    empty_text(&node.kind)
-        || (phrasing
-            && (matches!(node.kind, EventKind::Separator { .. })
-                || empty_html(&node.kind)
-                || empty_code(&node.kind)))
-        || (attention(&node.kind) && node.first_child.is_none())
+fn removed(node: &Node, phrasing: bool) -> Option<RepairKind> {
+    let kind = &node.kind;
+    if empty_text(kind) || (phrasing && empty_html(kind)) {
+        Some(RepairKind::RemoveEmptyPhrasing)
+    } else if phrasing && empty_code(kind) {
+        Some(RepairKind::RemoveEmptyCode)
+    } else if attention(kind) && node.first_child.is_none() {
+        Some(RepairKind::RemoveEmptyAttention)
+    } else {
+        None
+    }
 }
 
 // Whether a node is a paragraph without children, which Markdown cannot write, unless it is the paragraph of a task item, its first block, as `first` tells, which is written as the checkbox alone, an empty task.
@@ -2943,11 +2949,19 @@ fn unclosed_html_end(nodes: Nodes<'_>, id: NodeIndex, source: &str) -> Option<St
 }
 
 // Close the code block `node`, as the writer writes it, if it is a fence the parser left unclosed with a sibling after it, which only an edit gives, as appending a block after `` ```\nx ``: an unclosed fence runs to the end of its container, and the renderer ends one with a line ending in place of the separator after a closed one, so with a sibling after it the HTML has a line ending more than the writer's closed fence reads back with (#478). Then add a final line ending to its value if it cannot be written without one, as `unwritten_block_value` says, given whether it is the last node of the document.
-fn settle_code(node: &mut Node, source: &str, last: bool) {
-    let followed = node.next_sibling.is_some();
+fn settle_code(nodes: &mut Arena, id: NodeIndex, source: &str, last: bool) {
+    let followed = nodes[id.index()].next_sibling.is_some();
+    if followed
+        && matches!(
+            nodes[id.index()].kind,
+            EventKind::CodeBlock { unclosed: true, .. }
+        )
+    {
+        nodes.repaired(RepairKind::CloseFence, id);
+    }
     let EventKind::CodeBlock {
         value, unclosed, ..
-    } = &mut node.kind
+    } = &mut nodes[id.index()].kind
     else {
         unreachable!("only code blocks are settled");
     };
@@ -2960,6 +2974,21 @@ fn settle_code(node: &mut Node, source: &str, last: bool) {
     written.push_str(resolved);
     written.push('\n');
     *value = Text::from(written);
+    // The renderer ends a value without a final line ending with the output's line ending, which
+    // is LF only where the document records LF.
+    let lf = matches!(
+        nodes[NodeIndex::ROOT.index()].kind,
+        EventKind::Start(Tag::Document {
+            line_ending: Some(crate::LineEnding::LineFeed),
+            ..
+        })
+    );
+    let kind = if lf {
+        RepairKind::CodeFinalLineEnding
+    } else {
+        RepairKind::CodeFinalLineEndingNotLf
+    };
+    nodes.repaired(kind, id);
 }
 
 // How `normalize_label` changes a label.
@@ -2970,17 +2999,42 @@ enum LabelChange {
     Drop,
 }
 
-// How the label of a reference, definition or footnote call changes to get the shape that reads back wherever it is written, as `node_syntax::normalized_label` describes, where it is written on `one_line` or not, if it does. A link or image whose label still does not fit, which only a shortcut or collapsed reference's can be, becomes a resource.
-fn label_change(kind: &EventKind<'_>, source: &str, one_line: bool) -> Option<LabelChange> {
+// The label of a node that has one that normalizing may change (`label_change`).
+#[derive(Clone, Copy)]
+enum Label<'k, 'a> {
+    // A link's or image's reference.
+    Reference(&'k Text<'a>),
+    Definition(&'k Text<'a>),
+    // A footnote call's label, or its identifier where it has none, which is what it writes.
+    Call(&'k Text<'a>),
+}
+
+// The label of `kind` that `label_change` may change, if it has one: a reference's, a
+// definition's or a footnote call's, so that normalizing asks it of no other node.
+#[inline]
+fn label_of<'k, 'a>(kind: &'k EventKind<'a>) -> Option<Label<'k, 'a>> {
+    match kind {
+        EventKind::Start(Tag::Link(target) | Tag::Image(target)) => target
+            .reference()
+            .map(|reference| Label::Reference(&reference.label)),
+        EventKind::Definition { label, .. } => Some(Label::Definition(label)),
+        EventKind::FootnoteReference { identifier, label } => {
+            Some(Label::Call(label.as_ref().unwrap_or(identifier)))
+        }
+        _ => None,
+    }
+}
+
+// How `label` changes to get the shape that reads back wherever it is written, as `node_syntax::normalized_label` describes, where it is written on `one_line` or not, if it does. A link or image whose label still does not fit, which only a shortcut or collapsed reference's can be, becomes a resource.
+fn label_change(label: Label<'_, '_>, source: &str, one_line: bool) -> Option<LabelChange> {
     use crate::node_syntax::{label_fits, normalized_label};
     fn resolved<'v>(value: &'v Text<'_>, source: &'v str) -> &'v str {
         value.resolve(source).expect("document text is validated")
     }
     let resolve = |value| resolved(value, source);
-    match kind {
-        EventKind::Start(Tag::Link(target) | Tag::Image(target)) => {
-            let reference = target.reference()?;
-            let label = resolve(&reference.label);
+    match label {
+        Label::Reference(label) => {
+            let label = resolve(label);
             let normalized = normalized_label(label, one_line, false);
             if label_fits(normalized.as_deref().unwrap_or(label)) {
                 normalized.map(LabelChange::Set)
@@ -2988,57 +3042,68 @@ fn label_change(kind: &EventKind<'_>, source: &str, one_line: bool) -> Option<La
                 Some(LabelChange::Drop)
             }
         }
-        EventKind::Definition { label, .. } => {
+        Label::Definition(label) => {
             normalized_label(resolve(label), false, true).map(LabelChange::Set)
         }
         // A footnote call's label is at most as long as a full reference's, and it is no longer
         // on one line, so it always fits.
-        EventKind::FootnoteReference { identifier, label } => {
-            let written = label.as_ref().map_or_else(|| resolve(identifier), resolve);
-            normalized_label(written, one_line, false).map(LabelChange::Set)
+        Label::Call(label) => {
+            normalized_label(resolve(label), one_line, false).map(LabelChange::Set)
         }
-        _ => None,
     }
 }
 
-// Apply `label_change` to node `id`. A reference that becomes a resource takes the destination
-// and title of the definition it is bound to in the tree under `root`, looked up with `lookup`,
-// made once the first such reference needs it.
+// Apply `change`, the `label_change` of node `id`, which `enclosing` encloses. A reference that
+// becomes a resource takes the destination and title of the definition it is bound to in the tree
+// under `root`, looked up with `lookup`, made once the first such reference needs it. It is out
+// of line, as normalizing checks every node's label and changes few.
+#[inline(never)]
 fn normalize_label(
     nodes: &mut Arena,
     root: NodeIndex,
     id: NodeIndex,
     lookup: &mut Option<crate::bindings::Lookup<'_>>,
     source: &str,
-    one_line: bool,
+    enclosing: &Enclosing,
+    change: LabelChange,
 ) {
-    let Some(change) = label_change(&nodes[id.index()].kind, source, one_line) else {
-        return;
+    // A reference whose label is dropped becomes a resource to where it leads. A call in a link
+    // renders its label as text (`EventHtmlRenderer`), as does a reference or call that nothing
+    // binds (`DocumentEvents::named`), and no other label renders.
+    let cx = crate::bindings::Context {
+        source,
+        nodes: &*nodes,
+        root: NodeIndex::ROOT,
     };
-    // A reference whose label is dropped becomes a resource to where it leads.
-    let resource = match (&nodes[id.index()].kind, &change) {
+    let new = || crate::bindings::Lookup::new(cx, root);
+    let scratch = &mut crate::bindings::Scratch::default();
+    let (repair, resource) = match (&nodes[id.index()].kind, &change) {
         (kind @ EventKind::Start(Tag::Link(_) | Tag::Image(_)), LabelChange::Drop) => {
-            let cx = crate::bindings::Context {
-                source,
-                nodes: &*nodes,
-                root: NodeIndex::ROOT,
-            };
             let definition = lookup
-                .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
-                .definition_of(cx, kind, &mut crate::bindings::Scratch::default())
+                .get_or_insert_with(new)
+                .definition_of(cx, kind, scratch)
                 .expect("normalizing leaves no unbound reference");
-            match &nodes[definition.index()].kind {
+            let resource = match &nodes[definition.index()].kind {
                 EventKind::Definition {
                     destination, title, ..
-                } => Some(Target::Resource {
+                } => Target::Resource {
                     destination: destination.clone(),
                     title: title.clone(),
-                }),
+                },
                 _ => unreachable!("a binding is a definition"),
-            }
+            };
+            (RepairKind::LabelToResource, Some(resource))
         }
-        _ => None,
+        (EventKind::Definition { .. }, _) => (RepairKind::ReshapeLabel, None),
+        (EventKind::FootnoteReference { .. }, _) if enclosing.links > 0 => {
+            (RepairKind::ReshapeRenderedLabel, None)
+        }
+        (kind, _) if lookup.get_or_insert_with(new).unbound(cx, kind, scratch) => {
+            (RepairKind::ReshapeRenderedLabel, None)
+        }
+        _ => (RepairKind::ReshapeLabel, None),
     };
+    nodes.repaired(repair, id);
     match (&mut nodes[id.index()].kind, change) {
         (EventKind::Start(Tag::Link(target) | Tag::Image(target)), LabelChange::Drop) => {
             *target = resource.expect("a dropped label leaves a resource");
@@ -3279,6 +3344,22 @@ pub(crate) fn is_task_paragraph(nodes: Nodes<'_>, block: NodeIndex) -> bool {
         && (first == Some(block) || after_separator)
 }
 
+// The kind of repair that removing empty phrasing from `parent` is, given `kind`, which
+// `removed` gave: in the paragraph that a task's checkbox is written before, as the renderer finds
+// it (`task_paragraph`), what comes first decides whether a space follows the checkbox.
+#[cold]
+fn in_task(nodes: Nodes<'_>, parent: NodeIndex, kind: RepairKind) -> RepairKind {
+    let task = || {
+        nodes[parent.index()]
+            .parent
+            .is_some_and(|item| task_paragraph(nodes, item) == Some(parent))
+    };
+    match kind {
+        RepairKind::RemoveEmptyPhrasing if task() => RepairKind::RemoveEmptyPhrasingInTask,
+        kind => kind,
+    }
+}
+
 // Whether `kind` is a task item's.
 fn task_item(kind: &EventKind<'_>) -> bool {
     matches!(
@@ -3301,17 +3382,18 @@ fn clear_task(nodes: &mut Arena, item: NodeIndex) {
 // Remove the soft breaks at either edge of the phrasing of `parent`, a paragraph, heading or table cell, and the hard breaks at its end, which the parser does not read there. `task` is whether `parent` is a task item's paragraph, whose checkbox is written before it: a soft break at its start stays, as the parser reads one there, unless the phrasing is only breaks, which all go, leaving an empty task.
 fn trim_breaks(nodes: &mut Arena, parent: NodeIndex, task: bool) {
     let leading = !task || only_breaks(nodes.view(), parent);
+    let mut trimmed = false;
     while let Some(first) = nodes[parent.index()].first_child.filter(|_| leading) {
         if !matches!(nodes[first.index()].kind, EventKind::SoftBreak(_)) {
             break;
         }
+        trimmed = true;
         unlink(nodes, first);
     }
-    // The last child that is not a break, found from the last child backward.
-    let Some(first) = nodes[parent.index()].first_child else {
-        return;
-    };
-    let mut last = last_child(nodes.view(), parent);
+    // The last child that is not a break, found from the last child backward, if any is left.
+    let first = nodes[parent.index()].first_child;
+    let end = last_child(nodes.view(), parent);
+    let mut last = end;
     while let Some(id) = last {
         if !matches!(
             nodes[id.index()].kind,
@@ -3319,7 +3401,12 @@ fn trim_breaks(nodes: &mut Arena, parent: NodeIndex, task: bool) {
         ) {
             break;
         }
-        last = (id != first).then(|| nodes[id.index()].previous).flatten();
+        last = (Some(id) != first)
+            .then(|| nodes[id.index()].previous)
+            .flatten();
+    }
+    if trimmed || last != end {
+        nodes.repaired(RepairKind::TrimBreaks, parent);
     }
     detach_after(nodes, parent, last);
 }
@@ -3378,17 +3465,26 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Commit the session: where it `changed` the document, normalize the document's tree, if
-    // `normalize`, and compact it where the session or normalizing unlinked or made a node
-    // (`Document::compact`), which leaves behind every tree they left detached and every node
-    // freed (`Editor::commit`). Otherwise the arena is exactly its tree in document order
-    // already, as it was when the session opened, as a parse and each commit leave it
-    // (`Arena::reshaped`).
-    pub(crate) fn commit_session(&mut self, changed: bool, normalize: bool) {
+    // `normalize`, filling in `report` with its repairs, which it empties first, and compact it
+    // where the session or normalizing unlinked or made a node (`Document::compact`), which leaves
+    // behind every tree they left detached and every node freed (`Editor::commit`). Otherwise the
+    // arena is exactly its tree in document order already, as it was when the session opened, as
+    // a parse and each commit leave it (`Arena::reshaped`).
+    pub(crate) fn commit_session(
+        &mut self,
+        changed: bool,
+        normalize: bool,
+        report: Option<&mut Report>,
+    ) {
         self.nodes.take_unlinked();
+        let mut report = report;
+        if let Some(report) = report.as_deref_mut() {
+            report.entries.clear();
+        }
         if changed {
             // What normalizing removed, the compaction leaves behind, so nothing lists it.
             if normalize {
-                self.normalize();
+                self.normalize_reporting(report);
             }
             if self.nodes.reshaped() {
                 self.compact();
@@ -3396,6 +3492,74 @@ impl<S: AsRef<str>> Document<S> {
             #[cfg(debug_assertions)]
             self.check_exact("the commit left");
         }
+    }
+
+    // Normalize the document's tree, recording each repair's kind, and fill in `report` with
+    // them, by the top-level block each was made in, numbered in the tree that normalizing leaves,
+    // before the compaction leaves its removed nodes behind. A report reads the root's children
+    // before and after, and each repair's ancestors; without one, a repair records only its kind,
+    // and only in debug builds, which check that a tree whose repairs were all transparent renders
+    // as it did.
+    fn normalize_reporting(&mut self, report: Option<&mut Report>) {
+        let root = NodeIndex::ROOT;
+        let blocks = report.as_ref().map(|_| {
+            let blocks: Vec<NodeIndex> = self
+                .nodes()
+                .children(root)
+                .filter(|&id| !separator(self.nodes.view(), Some(id)))
+                .collect();
+            (
+                blocks,
+                inline_root(self.nodes.view(), &self.nodes[root.index()]),
+            )
+        });
+        #[cfg(debug_assertions)]
+        let before = self.html_for_check();
+        // Without a report, only the debug check reads what is recorded.
+        #[cfg(debug_assertions)]
+        self.nodes.record_repairs(report.is_some());
+        #[cfg(not(debug_assertions))]
+        if report.is_some() {
+            self.nodes.record_repairs(true);
+        }
+        self.normalize();
+        let repairs = self.nodes.take_repairs();
+        #[cfg(debug_assertions)]
+        if repairs.transparent() {
+            let after = self.html_for_check();
+            assert!(
+                after == before,
+                "transparent repairs {:?} changed the HTML from\n{before}\nto\n{after}",
+                repairs.kinds()
+            );
+        }
+        if let (Some(report), Some((blocks, inline))) = (report, blocks) {
+            repairs.entries(self.nodes.view(), &blocks, inline, &mut report.entries);
+        }
+    }
+
+    // The document's HTML, which the check of transparent repairs compares: with the default
+    // options, and with each option that the renderer branches on the other way, and CRLF.
+    #[cfg(debug_assertions)]
+    fn html_for_check(&self) -> String {
+        let default = crate::CompileOptions::default();
+        let other = crate::CompileOptions {
+            allow_any_img_src: !default.allow_any_img_src,
+            allow_dangerous_html: !default.allow_dangerous_html,
+            allow_dangerous_protocol: !default.allow_dangerous_protocol,
+            default_line_ending: crate::LineEnding::CarriageReturnLineFeed,
+            task_list_item_checkable: !default.task_list_item_checkable,
+            tagfilter: !default.tagfilter,
+            heading_ids: !default.heading_ids,
+            ..crate::CompileOptions::default()
+        };
+        let mut html = String::new();
+        for options in [&default, &other] {
+            self.render_html(options, &mut html)
+                .expect("a document renders into a string");
+            html.push('\0');
+        }
+        html
     }
 
     // Panic unless the arena is exactly the document's tree, each node at its place in document
@@ -3546,7 +3710,7 @@ impl<S: AsRef<str>> Document<S> {
         let source = self.source.as_ref();
         for id in scratch.codes.drain(..) {
             let last = crate::bindings::next_after(self.nodes.view(), root, id).is_none();
-            settle_code(&mut self.nodes[id.index()], source, last);
+            settle_code(&mut self.nodes, id, source, last);
         }
     }
 
@@ -3568,6 +3732,7 @@ impl<S: AsRef<str>> Document<S> {
             })
         ) && task_paragraph(self.nodes.view(), id).is_none()
         {
+            self.nodes.repaired(RepairKind::ClearTask, id);
             clear_task(&mut self.nodes, id);
         }
     }
@@ -3607,7 +3772,11 @@ impl<S: AsRef<str>> Document<S> {
                 let loose = spacing.read_back(self, id, &mut scratch.unsettled);
                 // A blank line can come before each of those lists in a loose one, so there they
                 // keep their numbers.
-                for (list, number) in scratch.numbered.drain(..).filter(|_| loose) {
+                for (list, number) in scratch.numbered.drain(..) {
+                    if !loose {
+                        self.nodes.repaired(RepairKind::RenumberList, list);
+                        continue;
+                    }
                     let EventKind::Start(Tag::List { start, .. }) =
                         &mut self.nodes[list.index()].kind
                     else {
@@ -3616,6 +3785,7 @@ impl<S: AsRef<str>> Document<S> {
                     *start = Some(number);
                 }
                 if loose == tight {
+                    self.nodes.repaired(RepairKind::ListTightness, id);
                     self.set_tight(id, !loose);
                     // A table that ends one of its items gets the separator the parser gives one
                     // there (`settle_chains`), so that the tree has the events it reads back with.
@@ -3630,7 +3800,9 @@ impl<S: AsRef<str>> Document<S> {
                     else {
                         unreachable!("only items are unsettled");
                     };
+                    // Only an item whose spread changes is unsettled.
                     *spread = written;
+                    self.nodes.repaired(RepairKind::ItemSpread, item);
                 }
                 let mut item = self.nodes[id.index()].first_child;
                 while let Some(item_id) = item {
@@ -3681,6 +3853,7 @@ impl<S: AsRef<str>> Document<S> {
             }
             let place = place(self.nodes.view(), root, previous, next);
             let keep = (kept.len() - from).clamp(*place.count.start(), *place.count.end());
+            let mut changed = kept.len() - from != keep;
             // `set_children` relinks the others.
             for gone in kept.drain(from + keep.min(kept.len() - from)..) {
                 let node = &mut self.nodes[gone.index()];
@@ -3698,6 +3871,7 @@ impl<S: AsRef<str>> Document<S> {
                     unreachable!("a place holds separators");
                 };
                 if separator_form(old, *was, source) & place.forms == 0 {
+                    changed = true;
                     self.nodes[id.index()].kind = EventKind::Separator {
                         value: Text::Literal(value),
                         conditional,
@@ -3707,6 +3881,14 @@ impl<S: AsRef<str>> Document<S> {
             while kept.len() < from + keep {
                 let separator = self.new_separator(parent, value, conditional);
                 kept.push(separator);
+            }
+            if changed {
+                // A place among the root's children names a block beside it (`Repair::block`).
+                let at = match parent {
+                    NodeIndex::ROOT => next.or(previous).unwrap_or(parent),
+                    _ => parent,
+                };
+                self.nodes.repaired(RepairKind::Separators, at);
             }
             let Some(id) = next else {
                 break;
@@ -3793,6 +3975,7 @@ impl<S: AsRef<str>> Document<S> {
                         continue;
                     }
                     // Link its children in its place, and continue from the first of them.
+                    self.nodes.repaired(RepairKind::UnwrapLinkInLink, link);
                     child = unwrap_node(&mut self.nodes, link);
                 }
             }
@@ -3818,6 +4001,7 @@ impl<S: AsRef<str>> Document<S> {
                     && !unwritable_block(self.nodes.view(), node)
                     && !table_shaped(self.source(), self.nodes.view(), node)
                 {
+                    self.nodes.repaired(RepairKind::ShapeTable, id);
                     self.shape_table(id, kept);
                 }
                 if id == root {
@@ -3925,6 +4109,7 @@ impl<S: AsRef<str>> Document<S> {
         while let Some(id) = child {
             child = nodes[id.index()].next_sibling;
             if let Some(end) = unclosed_html_end(nodes.view(), id, source) {
+                nodes.repaired(RepairKind::CloseHtmlBlock, id);
                 let EventKind::Html { value, .. } = &mut nodes[id.index()].kind else {
                     unreachable!("only HTML blocks are unclosed");
                 };
@@ -3947,6 +4132,7 @@ impl<S: AsRef<str>> Document<S> {
                 continue;
             }
             if paragraph && starts_empty(self.nodes.view(), node) {
+                self.nodes.repaired(RepairKind::RemoveLeadingEmptyItems, id);
                 self.remove_leading_empty_items(id);
                 if self.nodes[id.index()].first_child.is_none() {
                     emptied = true;
@@ -4057,6 +4243,13 @@ impl<S: AsRef<str>> Document<S> {
                 kept.push(id);
                 continue;
             }
+            let kind = match nodes[id.index()].kind {
+                EventKind::Start(Tag::Paragraph { .. }) => RepairKind::RemoveEmptyParagraph,
+                EventKind::Start(Tag::Table { .. }) => RepairKind::RemoveEmptyTable,
+                EventKind::Start(Tag::List { .. }) => RepairKind::RemoveEmptyList,
+                _ => unreachable!("only an empty paragraph, table or list is unwritable"),
+            };
+            nodes.repaired(kind, id);
             detach_after(nodes, id, None);
             unlink(nodes, id);
             let removed = if separator(nodes.view(), current) {
@@ -4076,21 +4269,24 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Unlink each child of `parent` that is removed without joining, which holds phrasing when
-    // `phrasing`.
+    // `phrasing`. It is inlined into its one caller, `remove_subtree`, which calls it for each
+    // container, as its repair's hook would otherwise leave it out of line.
+    #[inline]
     fn remove_children(&mut self, parent: NodeIndex, phrasing: bool) {
         let nodes = &mut self.nodes;
         let mut current = nodes[parent.index()].first_child;
         while let Some(id) = current {
             current = nodes[id.index()].next_sibling;
-            if !removed(&nodes[id.index()], phrasing) {
+            let Some(kind) = removed(&nodes[id.index()], phrasing) else {
                 continue;
-            }
+            };
             // No removal takes a binding (`removed`).
             #[cfg(debug_assertions)]
             assert!(
                 !holds_binding(nodes.view(), &nodes[id.index()]),
                 "removing a child takes a binding"
             );
+            nodes.repaired(in_task(nodes.view(), parent, kind), id);
             unlink(nodes, id);
         }
     }
@@ -4181,10 +4377,12 @@ impl<S: AsRef<str>> Document<S> {
             let table = chain.table;
             match (chain.changed, chain.after, wanted) {
                 (true, 1, false) => {
+                    self.nodes.repaired(RepairKind::Separators, table);
                     let one = self.nodes[table.index()].next_sibling;
                     unlink(&mut self.nodes, one.expect("a separator follows"));
                 }
                 (true, 0, true) => {
+                    self.nodes.repaired(RepairKind::Separators, table);
                     let parent = self.nodes[table.index()]
                         .parent
                         .expect("a table has a parent");
@@ -4251,6 +4449,7 @@ impl<S: AsRef<str>> Document<S> {
         match &nodes[id.index()].kind {
             EventKind::FootnoteReference { identifier, label } => {
                 let label = resolve(label.as_ref().unwrap_or(identifier));
+                nodes.repaired(RepairKind::UnbindFootnoteCall, id);
                 nodes[id.index()].kind =
                     EventKind::Text(Text::from(crate::bindings::unbound_footnote_text(&label)));
             }
@@ -4264,6 +4463,7 @@ impl<S: AsRef<str>> Document<S> {
                 let parent = nodes[id.index()]
                     .parent
                     .expect("only the root has no parent");
+                nodes.repaired(RepairKind::UnbindReference, id);
                 let close = push_node(nodes, EventKind::Text(Text::from(close)), parent);
                 link_run(nodes, parent, (close, close), Some(id));
                 // Its children follow its opening bracket, and the closing text follows them.
@@ -4292,14 +4492,21 @@ impl<S: AsRef<str>> Document<S> {
         // The paragraph of the task item last met. It is the item's first child other than separators, so no other item is met before it.
         let mut task = task;
         while let Some(id) = current {
-            normalize_label(
-                &mut self.nodes,
-                root,
-                id,
-                &mut lookup,
-                self.source.as_ref(),
-                enclosing.one_line(),
-            );
+            let source = self.source.as_ref();
+            let kind = &self.nodes[id.index()].kind;
+            if let Some(change) =
+                label_of(kind).and_then(|label| label_change(label, source, enclosing.one_line()))
+            {
+                normalize_label(
+                    &mut self.nodes,
+                    root,
+                    id,
+                    &mut lookup,
+                    source,
+                    &enclosing,
+                    change,
+                );
+            }
             if let Some(paragraph) = task_paragraph(self.nodes.view(), id) {
                 task = Some(paragraph);
             }
@@ -4341,6 +4548,7 @@ impl<S: AsRef<str>> Document<S> {
                     Some((attention_id, previous))
                         if !covered && move_trailing(nodes, source, attention_id, scratch) =>
                     {
+                        nodes.repaired(RepairKind::MoveWhitespaceOutOfAttention, parent);
                         (linked, current) = resume(nodes.view(), parent, attention_id, previous);
                         continue;
                     }
@@ -4354,6 +4562,7 @@ impl<S: AsRef<str>> Document<S> {
                     nodes[id.index()].first_child.is_some(),
                     "attention without children has been removed"
                 );
+                nodes.repaired(RepairKind::UnwrapNestedAttention, parent);
                 current = unwrap_node(nodes, id);
                 continue;
             }
@@ -4364,6 +4573,7 @@ impl<S: AsRef<str>> Document<S> {
                 // No more attention merges into the pending attention: move its trailing edge out, after it, and continue from what moved.
                 if let Some((attention_id, previous)) = pending.take() {
                     if move_trailing(nodes, source, attention_id, scratch) {
+                        nodes.repaired(RepairKind::MoveWhitespaceOutOfAttention, parent);
                         (linked, current) = resume(nodes.view(), parent, attention_id, previous);
                         continue;
                     }
@@ -4375,6 +4585,7 @@ impl<S: AsRef<str>> Document<S> {
                         && (!covered || linked.is_some())
                         && move_leading(nodes, source, &mut previous, id)
                     {
+                        nodes.repaired(RepairKind::MoveWhitespaceOutOfAttention, parent);
                         extracted = Some(id);
                         current = match linked {
                             Some(linked) => nodes[linked.index()].next_sibling,
@@ -4392,6 +4603,13 @@ impl<S: AsRef<str>> Document<S> {
             }
             let kept = kept.expect("a joined child follows a kept child");
             debug_assert!(linked.is_some(), "a joined child follows a kept child");
+            let kind = match nodes[kept.index()].kind {
+                EventKind::Text(_) => RepairKind::JoinText,
+                EventKind::Code { .. } => RepairKind::JoinCode,
+                EventKind::SoftBreak(_) | EventKind::HardBreak => RepairKind::JoinBreaks,
+                _ => RepairKind::MergeAttention,
+            };
+            nodes.repaired(kind, parent);
             unlink(nodes, id);
             nodes[kept.index()].span =
                 joined_span(&nodes[kept.index()].span, &nodes[id.index()].span);

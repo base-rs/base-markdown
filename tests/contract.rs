@@ -27,7 +27,7 @@ use base_markdown::{
     stream::{Event, EventKind, Reference, StreamError, Tag, TagKind, Target, Text},
     to_html_with_options, to_markdown, Committed, CompileOptions, Document, Editor, InsertOptions,
     LineWrapping, MarkdownOptions, NodeId, NodeRef, NodeSyntax, Options, ParseOptions,
-    ReferenceKind, View,
+    ReferenceKind, RepairClass, RepairKind, Report, View,
 };
 use regex::Regex;
 use std::sync::LazyLock;
@@ -2666,6 +2666,60 @@ fn clause_3_4_a_copy_that_holds_calls_keeps_the_html() {
         let (before, after, _) = html_change(source);
         assert_eq!(before, after, "{:?}", source);
     }
+}
+
+/// A commit that fills in a report classes each repair by its kind: text that a parse split at an
+/// escape is joined, and an empty text removed, transparent fixes, so the HTML stays; a list whose
+/// only item is detached is removed, a structural change, and the HTML changes.
+#[test]
+fn clause_3_4_a_report_classes_each_repair() {
+    let mut report = Report::new();
+    let document = parse("a\\*b\n\n- c\n");
+    let mut before = html(&document);
+    let document = document.edit(MarkdownOptions::default(), |mut editor| {
+        let paragraph = editor.view().root().first_child().unwrap().id();
+        editor
+            .append_child(paragraph, EventKind::Text(Text::Literal("")))
+            .unwrap();
+        editor.commit_into(&mut report)
+    });
+    let kinds = |report: &Report| -> Vec<(usize, RepairKind, RepairClass)> {
+        report
+            .entries()
+            .iter()
+            .map(|entry| (entry.block(), entry.kind(), entry.class()))
+            .collect()
+    };
+    assert_eq!(
+        kinds(&report),
+        [
+            (0, RepairKind::JoinText, RepairClass::Transparent),
+            (0, RepairKind::RemoveEmptyPhrasing, RepairClass::Transparent),
+        ]
+    );
+    assert_eq!(html(&document), before);
+    let document = document.edit(MarkdownOptions::default(), |mut editor| {
+        let list = editor
+            .view()
+            .root()
+            .children()
+            .find(|node| is_list(node.kind()));
+        let item = list.unwrap().first_child().unwrap().id();
+        editor.detach(item).unwrap();
+        // The session's tree, before the commit removes the list it left empty.
+        before = String::new();
+        editor
+            .view()
+            .render_html(&CompileOptions::default(), &mut before)
+            .unwrap();
+        editor.commit_into(&mut report)
+    });
+    assert_eq!(
+        kinds(&report),
+        [(0, RepairKind::RemoveEmptyList, RepairClass::Structural)]
+    );
+    assert_ne!(html(&document), before);
+    assert_eq!(to_markdown(&document).unwrap(), "a\\*b\n");
 }
 
 /// A copy after a list leaves the HTML as it was, normalized and read back: the parser puts a line

@@ -451,7 +451,10 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
     /// succeeded as it opened, as the builder made every node. So the document given back is
     /// exactly its tree, with no freed slot: the root reaches every node in it. It takes time
     /// linear in the document's tree and the session's own edits, and in what the session made,
-    /// which the commit drops, so no session's garbage outlives its commit.
+    /// which the commit drops, so no session's garbage outlives its commit. A commit never fails:
+    /// what the session left unwritable, normalizing repairs, which [`Editor::commit_into`] lists.
+    /// Debug builds also render the whole document before and after each commit that normalizes,
+    /// to check its repairs' classes ([`Report`](crate::Report)), which release builds skip.
     ///
     /// ```
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
@@ -465,7 +468,42 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "b\n");
     /// ```
     pub fn commit(mut self) -> Document<S> {
-        self.document.commit_session(self.changed, !self.normalized);
+        self.document
+            .commit_session(self.changed, !self.normalized, None);
+        self.document
+    }
+
+    /// Commit as [`Editor::commit`] does, and fill in `report`, emptied first, with the repairs
+    /// that normalizing made, each by its kind and the top-level block it was made in, numbered in
+    /// the document given back ([`Report`](crate::Report)). Each kind is a transparent fix, which does not change
+    /// the HTML, or a structural change, which may ([`RepairKind::class`](crate::RepairKind::class)).
+    /// The commit is the same, and renders nothing for the report: only its entries cost more, a
+    /// walk of the root's children and of each repair's ancestors. A commit that does not
+    /// normalize leaves the report empty, as the report's documentation says.
+    ///
+    /// ```
+    /// use base_markdown::{Document, MarkdownOptions, ParseOptions, RepairKind, Report};
+    ///
+    /// let document = Document::parse("a\n\nb\n", &ParseOptions::default()).unwrap();
+    /// let mut report = Report::new();
+    /// let document = document.edit(MarkdownOptions::default(), |mut editor| {
+    ///     let paragraph = editor.view().root().first_child().unwrap();
+    ///     let text = paragraph.first_child().unwrap().id();
+    ///     editor.detach(text).unwrap();
+    ///     editor.commit_into(&mut report)
+    /// });
+    /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "b\n");
+    /// let entry = report.entries()[0];
+    /// assert_eq!((entry.block(), entry.kind()), (0, RepairKind::RemoveEmptyParagraph));
+    /// assert_eq!(
+    ///     entry.to_string(),
+    ///     "block 0: a structural change to fix a paragraph without children, as Markdown cannot write one"
+    /// );
+    /// assert!(!report.transparent());
+    /// ```
+    pub fn commit_into(mut self, report: &mut crate::Report) -> Document<S> {
+        self.document
+            .commit_session(self.changed, !self.normalized, Some(report));
         self.document
     }
 
@@ -476,7 +514,7 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
     // next commit's debug checks expect a document exactly its tree.
     #[cfg(test)]
     pub(crate) fn end(mut self) -> Document<S> {
-        self.document.commit_session(false, false);
+        self.document.commit_session(false, false, None);
         self.document
     }
 
