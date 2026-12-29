@@ -309,7 +309,7 @@ fn html_block_shapes_record_the_columns_their_first_line_starts_at() {
         let shape = HtmlBlockShape::of(value, &options).unwrap();
         assert_eq!(shape.residues, residues, "{:?}", value);
         assert_eq!(
-            (0..8).filter(|&column| shape.fits(column, 0)).count(),
+            (0..8).filter(|&column| shape.first_fits(column)).count(),
             2 * residues.count_ones() as usize,
             "{:?}",
             value
@@ -336,7 +336,7 @@ fn html_block_shapes_record_the_columns_their_other_lines_start_at() {
         let shape = HtmlBlockShape::of(value, &options).unwrap();
         assert_eq!(shape.rest_residues, rest_residues, "{:?}", value);
         assert_eq!(
-            (0..8).filter(|&column| shape.fits(0, column)).count(),
+            (0..8).filter(|&column| shape.rest_fits(column)).count(),
             2 * rest_residues.count_ones() as usize,
             "{:?}",
             value

@@ -4,6 +4,9 @@
 // Copyright, 2026, by Samuel Williams.
 
 mod support;
+// The sweep sizes, which `cargo bake test:fuzz` finds by this module and runs at their full size.
+#[path = "support/sweep.rs"]
+mod sweep;
 use base_markdown::markdown::Options;
 use base_markdown::{
     to_html_with_options, AlignKind, Document, Options as HtmlOptions, ParseOptions,
@@ -605,13 +608,24 @@ fn resource_link_keeps_autolinks_in_link_text() {
     }
 }
 
-/// A link whose text starts with code or inline HTML that holds `]:`, at the start of a
-/// paragraph or setext heading, would read back as a definition, or as a footnote definition, as
-/// no escape keeps the `]:` from one there, so it has no spelling (#493, contract 3.3). Only an
-/// edit gives one, as the parser reads no such link there; text `]:` is escaped, and a link that
-/// starts no block, or starts an ATX heading or follows a task's checkbox, reads back as it is.
+/// A link whose text holds code or inline HTML with `]:`, at the start of a paragraph or setext
+/// heading, would read back as a definition, or as a footnote definition, as no escape keeps the
+/// `]:` from one there (#493, contract 3.3). Where the label would end in code, its code is
+/// written with a space inside each delimiter, which the parser strips: the destination then
+/// ends before the closing delimiter, which starts no title, and the label holds a space, which
+/// no footnote label does, so ``[` ]:x `](u)`` is a link, as the parser reads it. Where a
+/// definition's title that opens in the code or inline HTML goes on over the title of a link or
+/// image, the link's or image's title is written in the definition title's quotes, at the first
+/// of which that closes with more on its line; otherwise, where it would close at a quote in
+/// text, that quote is escaped, and the next that would close it, in turn. The link has no
+/// spelling where the destination would be the closing delimiter, or the label ends in inline
+/// HTML, which is written as it is, with no title, or where a quote in inline HTML closes the
+/// title with no title of a link or image in it, or with one that starts with a line ending,
+/// which only an edit gives, as the parser reads such a source as a definition. Text `]:` is
+/// escaped, and a link that starts no block, or starts an ATX heading or follows a task's
+/// checkbox, reads back as it is.
 #[test]
-fn a_link_whose_text_would_start_a_definition_has_no_spelling() {
+fn a_link_whose_text_would_start_a_definition_pads_its_code_and_keeps_its_title_open() {
     use base_markdown::stream::{EventKind, Text as Value};
     use base_markdown::{Document, ParseOptions};
     use support::round_trip::{round_trip, Outcome};
@@ -626,23 +640,18 @@ fn a_link_whose_text_would_start_a_definition_has_no_spelling() {
     };
     // A document, its parse options, the link's text, and whether it has a spelling.
     let cases = [
-        (
-            "[x](u)\n",
-            ParseOptions::default(),
-            vec![code("]:x")],
-            false,
-        ),
+        ("[x](u)\n", ParseOptions::default(), vec![code("]:x")], true),
         (
             "> [x](u)\n",
             ParseOptions::default(),
             vec![code("]:x")],
-            false,
+            true,
         ),
         (
             "- [x](u)\n",
             ParseOptions::default(),
             vec![code("]:x")],
-            false,
+            true,
         ),
         (
             "[x](u)\n",
@@ -654,13 +663,57 @@ fn a_link_whose_text_would_start_a_definition_has_no_spelling() {
             "[x](u)\nb\n===\n",
             ParseOptions::commonmark(),
             vec![code("]:x")],
-            false,
+            true,
         ),
+        // The destination would be the closing delimiter, and the label, with a footnote
+        // definition's `^`, holds the space too.
+        ("[x](u)\n", ParseOptions::default(), vec![code("]:")], false),
         (
             "[x](u)\n",
             ParseOptions::default(),
             vec![text("^"), code("]:")],
             false,
+        ),
+        // Padded, the destination ends before the closing delimiter, after the label's first
+        // text or a footnote definition's `^` too.
+        (
+            "[x](u)\n",
+            ParseOptions::default(),
+            vec![code("]: x")],
+            true,
+        ),
+        (
+            "[x](u)\n",
+            ParseOptions::default(),
+            vec![text("a"), code("]:x")],
+            true,
+        ),
+        (
+            "[x](u)\n",
+            ParseOptions::default(),
+            vec![text("^a"), code("]: x")],
+            true,
+        ),
+        // A title that opens in the code would close at the next line's quote, which is escaped,
+        // or at one in inline HTML, which is written as it is, unless the link's own title, in
+        // the same quotes, closes it first.
+        (
+            "[x](u)\na'\n",
+            ParseOptions::default(),
+            vec![code("]:x '")],
+            true,
+        ),
+        (
+            "[x](u)\n<i c='\n'>\n",
+            ParseOptions::default(),
+            vec![code("]:x '")],
+            false,
+        ),
+        (
+            "[x](u \"1\")\n<i c='\n'>\n",
+            ParseOptions::default(),
+            vec![code("]:x '")],
+            true,
         ),
         ("[x](u)\n", ParseOptions::default(), vec![text("]:x")], true),
         (
@@ -718,4 +771,324 @@ fn a_link_whose_text_would_start_a_definition_has_no_spelling() {
             );
         }
     }
+    // The parser reads each as a link, so each parsed document is written, and reads back.
+    for (source, written) in [
+        ("[`` ]:x ``](u)\n", "[` ]:x `](u)\n"),
+        ("[` ]:x `](u)\n", "[` ]:x `](u)\n"),
+        ("> [` ]:x `](u)\n", "> [` ]:x `](u)\n"),
+        ("[a` ]:x `](u)\n", "[a` ]:x `](u)\n"),
+        ("[*` ]:x `*](u)\n", "[*` ]:x `*](u)\n"),
+        ("[` ]:x `](u)\nb\n", "[` ]:x `](u)\nb\n"),
+        // The quote that would close a title that opens in the link's text, or after it, is
+        // escaped, and the next one, in turn.
+        ("[`` ]:x ' ``](u)\na\\'\n", "[` ]:x ' `](u)\na\\'\n"),
+        ("[`` ]:x ' ``](u)\na&#39;\n", "[` ]:x ' `](u)\na\\'\n"),
+        ("[`` ]:x \" ``](u)\na&quot;\n", "[` ]:x \" `](u)\na\\\"\n"),
+        (
+            "[<b t=\"]:x '\">](u)\na\\'\n",
+            "[<b t=\"]:x '\">](u)\na\\'\n",
+        ),
+        ("[`` ]: ``](u) \"t\\\"\n", "[` ]: `](u) \"t\\\"\n"),
+        (
+            "[`` ]:x ' ``](u)\na\\'\nb\\'\n",
+            "[` ]:x ' `](u)\na\\'\nb\\'\n",
+        ),
+        // A title in parentheses meets the unescaped `(` of `](` and is none.
+        ("[`` ]:x ( ``](u)\na\\)\n", "[`]:x (`](u)\na)\n"),
+        // The options write titles with `"`, so the `'` that ends the inline HTML's first line
+        // would close the title that opens in the link's code, which the title of the link, or
+        // of an image in its text, written in `'`, closes first, with more on its line.
+        (
+            "[`` ]:x ' ``](u '1')\n<i c='\n'>\n",
+            "[` ]:x ' `](u '1')\n<i c='\n'>\n",
+        ),
+        (
+            "[`` ]:x ' `` ![i](v 't')](u)\n<i c='\n'>\n",
+            "[` ]:x ' ` ![i](v 't')](u)\n<i c='\n'>\n",
+        ),
+        // The link's title is requoted rather than the quote in text escaped.
+        ("[`` ]:x ' ``](u '1')\na'\n", "[` ]:x ' `](u '1')\na'\n"),
+        // Code that a line ending splits is written on one line, so its `'` has more after it.
+        (
+            "[`` ]:x ' ``](<u> '1')\n`a'\nb`\n",
+            "[`]:x '`](u \"1\")\n`a' b`\n",
+        ),
+    ] {
+        let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        assert_eq!(
+            base_markdown::to_markdown(&document).as_deref(),
+            Ok(written),
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(
+                round_trip(document, &Default::default(), false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
+    // Under options that write titles with `'`, the link's title is written in the `"` that
+    // opens the title in its code, which would otherwise close at the end of the inline HTML's
+    // first line; a link that reads as no definition, the second, is written as the options
+    // say.
+    let options = base_markdown::MarkdownOptions {
+        quote: '\'',
+        ..Default::default()
+    };
+    for (source, written) in [
+        (
+            "[`` ]:x \" ``](u \"1\")\n<i c=\"\n\">\n",
+            "[` ]:x \" `](u \"1\")\n<i c=\"\n\">\n",
+        ),
+        ("[x](u \"1\")\n", "[x](u '1')\n"),
+    ] {
+        let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+        assert_eq!(
+            base_markdown::to_markdown_with_options(&document, &options).as_deref(),
+            Ok(written),
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(round_trip(document, &options, false), Outcome::Pass),
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// The source with its text `z ` detached, committed, and its HTML, with what the writer writes
+/// for it.
+fn without_z(source: &str) -> (String, Result<String, &'static str>) {
+    use base_markdown::stream::EventKind;
+    let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
+    let document = document.edit(Default::default(), |mut editor| {
+        let z = editor
+            .descendants(editor.root_id())
+            .find(|&id| {
+                matches!(editor.node(id).unwrap().kind(),
+                    EventKind::Text(value) if value.resolve(editor.source()).unwrap() == "z ")
+            })
+            .unwrap();
+        editor.detach(z).unwrap();
+        editor.commit()
+    });
+    (
+        support::round_trip::html(&document),
+        base_markdown::to_markdown(&document).map_err(|error| error.rule_id),
+    )
+}
+
+/// Text that spells a reference's label is written as it is, as an escape would change the label,
+/// so a quote in it that would close the title of a definition that a link first in its
+/// paragraph reads as is not escaped, and the link has no spelling there (#493, contract 3.3):
+/// with `z ` deleted, ``[` ]:x ' `](u)\n[a'\nb]`` would read as a definition, and `[a\'\nb]` as
+/// no reference. A link's title that is requoted to close the definition's title first is
+/// rewritten as written, so a backtick that it writes as a character reference, as a label as
+/// authored leaves a code span open before it, stays one: written again from its value, it would
+/// close that code span. Each quote in it that would close it takes a backslash, as one at the
+/// end of a line does, which would otherwise close the definition's title first; a title that
+/// starts with a line ending, requoted, still lets it close at its opening quote, and has no
+/// spelling there, which only an edit gives, as such a source reads as a definition. A title in
+/// an angle destination, before the definition's title, leaves that as it was, and the quote in
+/// text that closes it is escaped.
+#[test]
+fn a_link_first_in_its_paragraph_after_an_edit_keeps_its_references() {
+    let cases: [(&str, Result<&str, &str>); 5] = [
+        (
+            "z [`` ]:x ' ``](u)\n[a'\nb]\n\n[a' b]: /v\n",
+            Err("unwritable-node"),
+        ),
+        (
+            "z [`` ]:x ' ``](u) [a`b] [v](w \"t&#96;\")\nz'\n\n[a`b]: /r\n",
+            Ok("[` ]:x ' `](u) [a`b] [v](w 't&#x60;')\nz'\n\n[a`b]: /r\n"),
+        ),
+        (
+            "z [`` ]:x ' ``](u \"\\a'\nb\")\n",
+            Ok("[` ]:x ' `](u '\\a\\'\nb')\n"),
+        ),
+        (
+            "z [`` ]:x ' ``](u \"\nb\")\n<i c='\n'>\n",
+            Err("unwritable-node"),
+        ),
+        (
+            "z [`` ]:< `` ![i](v \"t\") `> '`](u)\nz\\'\n",
+            Ok("[` ]:< ` ![i](v 't') `> '`](u)\nz\\'\n"),
+        ),
+    ];
+    for (source, expected) in cases {
+        let (html, written) = without_z(source);
+        assert_eq!(
+            written.as_deref().map_err(|&error| error),
+            expected,
+            "{source:?}"
+        );
+        if let Ok(markdown) = written {
+            let reparsed = Document::parse(markdown.as_str(), &ParseOptions::default()).unwrap();
+            assert_eq!(support::round_trip::html(&reparsed), html, "{markdown:?}");
+        }
+    }
+}
+
+/// A seeded sweep of edits around a link first in its paragraph whose text holds code or inline
+/// HTML with `]:`, among references whose labels leave code or HTML open and links and images
+/// with titles that hold what such a label guards: each edit detaches a node of the paragraph or
+/// of a link in it, sets a text, or copies in code, inline HTML, a reference or a link or image
+/// with a title, so that the link comes first, or the title of the definition that it reads as
+/// meets another, which a parse gives in no such place. Each document, committed, is written and
+/// reads back, or is refused (#493, contract 3.3). `FULL_SWEEPS=1` runs it larger.
+#[test]
+fn edits_around_a_link_that_would_start_a_definition_read_back() {
+    use base_markdown::stream::{EventKind, Tag};
+    use base_markdown::{InsertOptions, MarkdownOptions};
+    use support::corpus::Random;
+    use support::round_trip::{round_trip, Outcome};
+    const PREFIXES: [&str; 3] = ["z ", "", "*e* "];
+    const FIRST: [&str; 8] = [
+        "[`` ]:x ' ``](u)",
+        "[`` ]:x \" ``](u)",
+        "[`` ]:x ( ``](u)",
+        "[<b t=\"]:x '\">](u)",
+        "[`` ]:x ' ``](u '1')",
+        "[`` ]: ``](u)",
+        "[`` ]:x ' `` ![i](v 't')](u)",
+        "[a](u)",
+    ];
+    // A label that leaves code or HTML open, and a title that holds what it guards, meet most
+    // often where each is drawn apart.
+    const LABELS: [&str; 3] = [" [a`b]", " [a<b]", " [a' b]"];
+    const TITLED: [&str; 5] = [
+        " [v](w \"t&#96;\")",
+        " [v](w 't&gt;')",
+        " [v](w \"t&gt;\")",
+        " [v](w '1')",
+        " ![i](v 't&#96;')",
+    ];
+    const PIECES: [&str; 7] = [" `a]b`", " <i c='\n'>", "\nz'", " a\\'", " z", ")", "\n"];
+    const TEXTS: [&str; 12] = [
+        "z", "'", "\"", ")", "a'", "`", "a`b", ">", "<", "]", "]:x '", "a' b",
+    ];
+    const DEFINITIONS: &str = "[a`b]: /r\n[a<b]: /s\n[a' b]: /v\n";
+    let palette = Document::parse(
+        format!(
+            "`` ]:x ' `` <b t=\"]:x '\"> `a]b` <i c='\n'> [a`b] [a<b] [a' b] [v](w \"t&#96;\") \
+             [v](w 't&gt;') [v](w '1') ![i](v 't&#96;') [`` ]:x ' ``](u)\n\n{DEFINITIONS}"
+        ),
+        &ParseOptions::default(),
+    )
+    .unwrap();
+    let copies: Vec<_> = palette
+        .root()
+        .children()
+        .next()
+        .unwrap()
+        .children()
+        .filter(|node| !matches!(node.kind(), EventKind::Text(_) | EventKind::SoftBreak(_)))
+        .collect();
+    let link = |kind: &EventKind| matches!(kind, EventKind::Start(Tag::Link { .. }));
+    let outcomes = support::parallel::map(sweep::size(20_000, 200_000), |input| {
+        let mut random = Random((input as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1);
+        let mut source = format!("{}{}", random.pick(&PREFIXES), random.pick(&FIRST));
+        if random.below(2) == 0 {
+            source.push_str(random.pick(&LABELS));
+        }
+        if random.below(3) != 0 {
+            source.push_str(random.pick(&TITLED));
+        }
+        for _ in 0..random.below(3) {
+            source.push_str(random.pick(&PIECES));
+        }
+        source.push_str("\n\n");
+        source.push_str(DEFINITIONS);
+        let document = Document::parse(source.clone(), &ParseOptions::default()).unwrap();
+        let mut edits = Vec::new();
+        let document = document.edit(MarkdownOptions::default(), |mut editor| {
+            for _ in 0..1 + random.below(3) {
+                let view = editor.view();
+                let Some(paragraph) = view.root().children().next() else {
+                    break;
+                };
+                let mut parents = vec![paragraph.id()];
+                parents.extend(
+                    paragraph
+                        .children()
+                        .filter(|node| link(node.kind()))
+                        .map(|node| node.id()),
+                );
+                let parent = parents[random.below(parents.len())];
+                let children: Vec<_> = view
+                    .node(parent)
+                    .unwrap()
+                    .children()
+                    .map(|node| node.id())
+                    .collect();
+                let texts: Vec<_> = paragraph
+                    .descendants()
+                    .filter(|node| matches!(node.kind(), EventKind::Text(_)))
+                    .map(|node| node.id())
+                    .collect();
+                match random.below(3) {
+                    0 if !children.is_empty() => {
+                        // The first child most often, so that the link comes first.
+                        let at = if random.below(2) == 0 {
+                            0
+                        } else {
+                            random.below(children.len())
+                        };
+                        edits.push(format!("detach {at}"));
+                        let _ = editor.detach(children[at]);
+                    }
+                    1 if !texts.is_empty() => {
+                        let at = random.below(texts.len());
+                        let value = random.pick(&TEXTS);
+                        edits.push(format!("set text {at} {value:?}"));
+                        let _ = editor.set_text(texts[at], value);
+                    }
+                    _ => {
+                        let copy = random.below(copies.len());
+                        let after = (!children.is_empty() && random.below(3) != 0)
+                            .then(|| random.below(children.len()));
+                        edits.push(format!("copy {copy} after {after:?}"));
+                        let _ = editor.insert_from(
+                            parent,
+                            after.map(|at| children[at]),
+                            [copies[copy]],
+                            &InsertOptions::default(),
+                        );
+                    }
+                }
+            }
+            editor.commit()
+        });
+        match round_trip(document, &MarkdownOptions::default(), false) {
+            Outcome::Pass => Ok(false),
+            Outcome::Unwritable(_) => Ok(true),
+            Outcome::Rejected => unreachable!("a parsed document is not rejected"),
+            Outcome::Fail(failure) => Err(format!(
+                "{source:?} {edits:?}: {} {:?}\n  {}\n  {}",
+                failure.kind, failure.output, failure.before, failure.after
+            )),
+        }
+    });
+    let refused = outcomes
+        .iter()
+        .filter(|outcome| outcome == &&Ok(true))
+        .count();
+    let failures: Vec<_> = outcomes
+        .iter()
+        .filter_map(|outcome| outcome.clone().err())
+        .collect();
+    println!(
+        "{} edited, {refused} refused, {} failed",
+        outcomes.len(),
+        failures.len()
+    );
+    assert!(
+        failures.is_empty(),
+        "{}",
+        failures[..failures.len().min(5)].join("\n")
+    );
 }

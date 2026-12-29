@@ -41,14 +41,16 @@ impl State<'_> {
         let start = self.output.len();
         // Up to three spaces before `>` move the quote's content to another column, which an HTML
         // block whose first line's indentation holds a tab needs to be no indented code there
-        // (#266). The first line takes those that what it holds needs, where it can, and each
-        // later line that starts an HTML block those it needs, which `html_block` records. Where
-        // the first line can take too few, after a marker or a list whose last item a line
-        // indented as far would continue, the quote starts with a line of `>` alone, and its
-        // first block starts on the next (`plan.rs`).
-        // Where no plan fits, the first is written, and the line writer records the block that
-        // does not fit (`misfit`).
-        let choice = self.quote_choice(document, node, position, 0);
+        // (#266), and one whose later line, after blank lines under
+        // `ParseOptions::html_block_blank_lines`, holds a tab before a block of kinds 1–5 that
+        // continues it needs to continue it (#509). The first line takes those that what it holds
+        // needs, where it can, and each later line that an HTML block writes those it needs, its
+        // first line's apart from its other lines', which `html_block` records. Where the first
+        // line can take too few, after a marker or a list whose last item a line indented as far
+        // would continue, the quote starts with a line of `>` alone, and its first block starts
+        // on the next (`plan.rs`). Where no plan fits, the first is written, and the line writer
+        // records the block that does not fit (`misfit`).
+        let choice = self.first_plan(|state| state.quote_choice(document, node, position, 0));
         let plan = choice.unwrap_or(QuotePlan::Spaces(0));
         self.misfit |= choice.is_none();
         let lines = self.quote_lines.len();
@@ -73,13 +75,22 @@ impl State<'_> {
             spaces.push((line, count));
         }
         result?;
+        // The lines come in order, so the spaces are read with a cursor that only moves forward,
+        // as an HTML block's other lines can record spaces for each line.
+        let next = core::cell::Cell::new(0);
         self.indent_lines(start, |line, index, blank, output| {
             let count = if index == 0 {
                 first
             } else {
+                let mut at = next.get();
+                while spaces.get(at).is_some_and(|&(line, _)| line < index) {
+                    at += 1;
+                }
+                next.set(at);
                 spaces
-                    .binary_search_by_key(&index, |&(line, _)| line)
-                    .map_or(0, |found| spaces[found].1)
+                    .get(at)
+                    .filter(|&&(line, _)| line == index)
+                    .map_or(0, |&(_, count)| count)
             };
             output.extend(core::iter::repeat_n(' ', count));
             output.push('>');
@@ -155,6 +166,8 @@ impl State<'_> {
         Ok(())
     }
 
+    /// Write `destination` and `title`, and give where the title's opening quote is, where it
+    /// has one.
     fn destination_title(
         &mut self,
         start: usize,
@@ -162,7 +175,7 @@ impl State<'_> {
         title: Option<&str>,
         quote: char,
         literal: bool,
-    ) {
+    ) -> Option<usize> {
         if literal {
             self.enter(ConstructName::DestinationLiteral);
             self.output.push('<');
@@ -181,13 +194,15 @@ impl State<'_> {
             );
         }
         self.exit();
-        if let Some(title) = title {
+        let title = title?;
+        {
             self.enter(if quote == '"' {
                 ConstructName::TitleQuote
             } else {
                 ConstructName::TitleApostrophe
             });
             self.output.push(' ');
+            let open = self.output.len();
             self.output.push(quote);
             let mut buffer = [0u8; 4];
             self.write_safe(
@@ -197,6 +212,7 @@ impl State<'_> {
             );
             self.output.push(quote);
             self.exit();
+            Some(open)
         }
     }
 
@@ -290,7 +306,14 @@ impl State<'_> {
         }
         // GFM splits table cells before parsing code, so its pipes need escapes too.
         let cell = self.stack.contains(&ConstructName::TableCell);
+        let open = self.output.len();
         push_piped(&mut self.output, content, cell);
+        if self.in_first_link && content.contains(']') {
+            self.record_quotes = true;
+            if !pad && self.label_code.is_none() {
+                self.label_code = Some((open, self.output.len()));
+            }
+        }
         if pad {
             self.output.push(' ');
         }
@@ -359,13 +382,16 @@ impl State<'_> {
         }
         self.link_label(document, node, image, "](", false)?;
         self.output.push_str("](");
-        self.destination_title(
+        let open = self.destination_title(
             start,
             destination,
             title,
             quote,
             destination.is_empty() && title.is_some() || raw_destination_unsafe(destination),
         );
+        if let Some(open) = open.filter(|_| self.record_quotes && self.link_title.is_none()) {
+            self.link_title = Some((open, self.output.len() - 1));
+        }
         self.output.push(')');
         Ok(())
     }
@@ -401,6 +427,8 @@ impl State<'_> {
         let start = self.output.len();
         let after_footnote = !image && self.label_end == Some((start, true));
         let unwritable = self.unwritable;
+        // Put back where the reference gives way to a resource, which `link_label` takes.
+        let first_link = self.first_link;
         let mut text = self.link_label(
             document,
             node,
@@ -455,6 +483,7 @@ impl State<'_> {
             // What the writer's own spelling recorded as unwritable is not written.
             self.unwritable = unwritable;
             self.output.truncate(text.start);
+            self.drop_definition_offsets(text.start);
             self.output.push_str(&label);
             text = text.start..self.output.len();
             self.output.push_str("][");
@@ -484,6 +513,8 @@ impl State<'_> {
                     .is_some();
             if !fits {
                 self.output.truncate(start);
+                self.drop_definition_offsets(start);
+                self.first_link = first_link;
                 self.unwritable = unwritable;
             }
             if bound && !matches!(kind, ReferenceKind::Full) && !unwrapped_away {
@@ -802,10 +833,22 @@ impl State<'_> {
         });
         let start = self.output.len();
         let after_footnote = !image && self.label_end == Some((start, true));
+        // A definition's label cannot hold an image's `[`, so only the text of the link that
+        // starts the block, outside images, can hold its end.
+        let first = self.first_link.take() == Some(start) && !image;
         self.output.push_str(if image { "![" } else { "[" });
         let text_start = self.output.len();
         let info = Info::at(start, text_start, after);
-        self.container_phrasing(document, node, &info)?;
+        // An image in the link's text writes none of it, and the link's text goes on after.
+        let outer = core::mem::replace(&mut self.in_first_link, first);
+        let written = self.container_phrasing(document, node, &info);
+        self.in_first_link = outer;
+        written?;
+        // Text that spells a label, or that is checked against one, is written as it is, as an
+        // escape would change the label (`respell_definition_start`).
+        if label || after_footnote {
+            self.drop_definition_offsets(text_start);
+        }
         // `![^` starts no image, as `[^` reads as a footnote call or text instead, and link text
         // that starts with `^` is kept from reading as a footnote call, as it would where no link
         // formed after it, in a dialect with footnotes (#215).
@@ -949,6 +992,7 @@ impl State<'_> {
             .take(TRIES)
         {
             self.output.truncate(start);
+            self.drop_definition_offsets(start);
             self.output.push_str(&candidate);
             if !self.text_binds(document, start)
                 && super::util::label_text::reads_back_as_text(
@@ -1211,7 +1255,7 @@ impl State<'_> {
                 true,
             );
         }
-        match self.item_choice(document, node, position, marker, 0) {
+        match self.first_plan(|state| state.item_choice(document, node, position, marker, 0)) {
             Some(plan) => (plan, true),
             None => (
                 self.item_plans(document, node, position, marker).first(),

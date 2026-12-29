@@ -330,6 +330,13 @@ fn html_block_indentation_keeps_its_columns() {
         ("1.   a\n\n      \t<div>\n", "1.   a\n\n      \t<div>\n"),
         ("- a\n\n  \t<div>\n", "- a\n\n  \t<div>\n"),
         ("   >   \t<pre>\n", "   >   \t<pre>\n"),
+        // The lines of a block quote after its first take spaces before `>` of their own, and its
+        // first line none, so the tab stays four columns wide, and the comment, which it indents,
+        // continues the block (#266, #509).
+        (
+            "  > <div>\n  >\n  > \t<!-- x -->\n",
+            "> <div>\n  >\n  > \t<!-- x -->\n",
+        ),
         // A list before an indented HTML block is written wider than its indentation (#262).
         ("  - i\n  <div>\n", "-  i\n\n  <div>\n"),
         ("-\tc\n  <!A\n", "-  c\n\n  <!A\n"),
@@ -977,7 +984,8 @@ fn copies_between_html_blocks_stay() {
 fn html_after_blank_lines_in_every_container_and_indentation() {
     use base_markdown::stream::EventKind;
     use base_markdown::IndentOptions::{Mixed, One, Tab};
-    // Each container's first line, and its content column.
+    // Each container's first line, and its content column. Its other lines are written with the
+    // same spaces before each `>`, which move a tab's columns, and the writer chooses its own.
     let containers = [
         ("", 0),
         ("- ", 2),
@@ -986,7 +994,11 @@ fn html_after_blank_lines_in_every_container_and_indentation() {
         ("10. ", 4),
         ("> ", 2),
         (">\t", 2),
+        (" > ", 3),
+        ("  > ", 4),
+        ("   > ", 5),
         ("- > ", 4),
+        ("-   > ", 6),
         ("> - ", 4),
     ];
     let indents = [
