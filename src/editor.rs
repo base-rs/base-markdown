@@ -78,12 +78,13 @@ impl From<StreamError> for EditFailure {
 /// keeps valid across its edits, so that a loop of edits that read them takes time linear in what
 /// it touches, not in the document each time round.
 ///
-/// **[`Editor::commit`] ends the session**, and gives the document back, settled: it frees every
-/// tree that the session left detached, and, where an edit succeeded since the session opened or
-/// since it last normalized it, normalizes the document's tree, so that it renders as its Markdown
-/// reads back. An edit leaves whether each list is loose as the tree records it, though it can take
-/// the blank line that shows it, so until the commit the tree can render a list's paragraphs in
-/// `<p>` where its Markdown reads back without. Dropping the editor drops the document.
+/// **[`Editor::commit`] ends the session**, and gives the document back, settled: where an edit
+/// succeeded since the session opened or since it last normalized it, it normalizes the document's
+/// tree, so that it renders as its Markdown reads back, and numbers each of its nodes by its place
+/// in document order, leaving behind every tree that the session left detached. An edit leaves
+/// whether each list is loose as the tree records it, though it can take the blank line that
+/// shows it, so until the commit the tree can render a list's paragraphs in `<p>` where its
+/// Markdown reads back without. Dropping the editor drops the document.
 ///
 /// ```
 /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
@@ -433,23 +434,24 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
         Resolution::with(&self.document, Cow::Borrowed(&self.bindings))
     }
 
-    /// End the session and give the document back, settled. Every tree that the session left
-    /// detached, which an edit detached or made, as what [`Editor::detach`] or
-    /// [`Editor::replace_heading_section`] took out, is freed, as the nodes that normalizing
-    /// removes are, and no code past the commit can name their IDs, as the session's brand keeps
-    /// each inside its closure ([`Document::edit`]); then the
-    /// document's tree is normalized ([`Editor::normalize`]), so that it renders as its Markdown
-    /// reads back, unless no edit succeeded since the session last normalized it, as normalizing a
-    /// normalized tree changes nothing (contract 3.2). A session in which nothing succeeded, no
-    /// edit and no `normalize`, each edit refused or, as `replace_heading_section` giving `false`,
-    /// reporting that it changed nothing, gives the document back as it was; one in which an edit
-    /// succeeded counts as a change, though it may leave the tree as it was, and so does the
-    /// session that [`DocumentBuilder::finish`](crate::DocumentBuilder::finish) gives, as though an
-    /// edit had succeeded as it opened, as the builder made every node. So the document given back
-    /// is exactly its tree: the root reaches every node in it. It takes time linear in the
-    /// document's tree and the session's own edits, never in the arena: a freed node keeps its
-    /// slot, so the arena still grows by each session's garbage, which a long-lived editor gets
-    /// back by writing the document and parsing it again, with new IDs.
+    /// End the session and give the document back, settled. The document's tree is normalized
+    /// ([`Editor::normalize`]), so that it renders as its Markdown reads back, unless no edit
+    /// succeeded since the session last normalized it, as normalizing a normalized tree changes
+    /// nothing (contract 3.2), and each of its nodes is numbered by its place in document order,
+    /// leaving behind every tree that the session left detached, which an edit detached or made,
+    /// as what [`Editor::detach`] or [`Editor::replace_heading_section`] took out, and every node
+    /// that normalizing removed or an edit freed. No ID of the session survives the commit, and no
+    /// code past it can name one, as the session's brand keeps each inside its closure
+    /// ([`Document::edit`]); a later session finds its nodes through its view. A session in which
+    /// nothing succeeded, no edit and no `normalize`, each edit refused or, as
+    /// `replace_heading_section` giving `false`, reporting that it changed nothing, gives the
+    /// document back as it was; one in which an edit succeeded counts as a change,
+    /// though it may leave the tree as it was, and so does the session that
+    /// [`DocumentBuilder::finish`](crate::DocumentBuilder::finish) gives, as though an edit had
+    /// succeeded as it opened, as the builder made every node. So the document given back is
+    /// exactly its tree, with no freed slot: the root reaches every node in it. It takes time
+    /// linear in the document's tree and the session's own edits, and in what the session made,
+    /// which the commit drops, so no session's garbage outlives its commit.
     ///
     /// ```
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
@@ -469,8 +471,9 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
 
     // End the session without committing it, for the crate's tests that need a document that
     // normalizing would change (`support::unsettled::end`), as the random edit sweeps, which go on
-    // editing a tree that is not normalized. The document it gives can hold detached trees, so it
-    // is not resolved.
+    // editing a tree that is not normalized. The document it gives can hold detached trees and
+    // freed slots, so it is not resolved, written whole or edited again: a whole write and the
+    // next commit's debug checks expect a document exactly its tree.
     #[cfg(test)]
     pub(crate) fn end(mut self) -> Document<S> {
         self.document.commit_session(false, false);
@@ -726,7 +729,7 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
                 }
             })?;
         let left = self.document.arena().listed()[listed..].to_vec();
-        self.document.free_detached(left, &mut Vec::new());
+        self.document.free_detached(left);
         // The block's new children are in its tree, which only a detached one records.
         if let Some(tree) = self.bindings.tree(block) {
             for id in self.document.nodes().descendants(block) {
@@ -920,7 +923,7 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
     /// Detach a subtree without moving its arena slots or invalidating IDs, as a tree of its own,
     /// which keeps the definitions, and copies of them, that it holds, and whose references they
     /// bind. This takes constant time. It stays readable through the session's view, and can be
-    /// attached again, until the commit, which frees it if it is still detached.
+    /// attached again, until the commit, which leaves it behind if it is still detached.
     ///
     /// It marks the session's bindings to be rebuilt, as the subtree becomes a tree of its own.
     ///
@@ -960,8 +963,8 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
     }
 
     /// Detach all direct children, returning their IDs in order, each a tree of its own, as
-    /// [`Editor::detach`] leaves it, which the commit frees unless it is attached again, in time
-    /// linear in the children.
+    /// [`Editor::detach`] leaves it, which the commit leaves behind unless it is attached again, in
+    /// time linear in the children.
     ///
     /// It marks the session's bindings to be rebuilt, as each child becomes a tree of its own.
     ///
@@ -1092,7 +1095,7 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
 
     /// Replace a heading section with another document's root children, materializing their source-backed values into the session's document.
     ///
-    /// `heading_index` counts direct children, including separator nodes. With `remove_subsections`, the section extends through headings deeper than the selected heading. The section's original nodes are detached, keeping their IDs: they can be read through the session's view, or attached again, until the commit frees them.
+    /// `heading_index` counts direct children, including separator nodes. With `remove_subsections`, the section extends through headings deeper than the selected heading. The section's original nodes are detached, keeping their IDs: they can be read through the session's view, or attached again, until the commit leaves them behind.
     ///
     /// The replacement's root children are copied as [`Editor::insert_from`] copies them, items
     /// keeping their numbers in their lists, with the default [`InsertOptions`], as pasting its
@@ -1131,13 +1134,14 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
 
     /// Record other options for the document to be valid under, when every node, attached or
     /// detached, is valid under them: a node of a construct that they turn off, such as a table
-    /// without [`ParseOptions::table`](crate::ParseOptions::table), or a value that they do not read,
-    /// such as a namespaced tag without [`ParseOptions::html_tag_namespaces`](crate::ParseOptions::html_tag_namespaces),
-    /// makes them invalid. Nothing is converted, so to move content to options
-    /// that do not read it, change the nodes first. A tree the session left detached counts
-    /// until the commit frees it, so to drop content that the options do not read, detach it
-    /// and commit before setting them, in another session. This takes time linear in the document's
-    /// tree and the trees that the session left detached, never in the arena.
+    /// without [`ParseOptions::table`](crate::ParseOptions::table), or a value that they do not
+    /// read, such as a namespaced tag without
+    /// [`ParseOptions::html_tag_namespaces`](crate::ParseOptions::html_tag_namespaces), makes them
+    /// invalid. Nothing is converted, so to move content to options that do not read it, change the
+    /// nodes first. A tree the session left detached counts until the commit leaves it behind, so
+    /// to drop content that the options do not read, detach it and commit before setting them, in
+    /// another session. This takes time linear in the document's tree and the trees that the
+    /// session left detached, never in the arena.
     ///
     /// ```
     /// use base_markdown::{stream::StreamError, Document, MarkdownOptions, ParseOptions};
@@ -1166,7 +1170,7 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
         self.mark(result)
     }
 
-    /// Normalize every child list of the document's tree, the nodes its root reaches, in place, so that the tree is one the Markdown serializer can write correctly and stably, in time linear in the tree. A detached tree, what the session's edits left without a parent, is left as it is and costs no time but compacting the session's list of the roots of such trees, amortized over the nodes normalizing frees, and the commit frees it.
+    /// Normalize every child list of the document's tree, the nodes its root reaches, in place, so that the tree is one the Markdown serializer can write correctly and stably, in time linear in the tree. A detached tree, what the session's edits left without a parent, is left as it is and costs no time but compacting the session's list of the roots of such trees, amortized over the nodes normalizing frees, and the commit leaves it behind.
     ///
     /// What this guarantees, idempotence, the round trip and which HTML changes, is stated in [the contract](crate::contract), sections 3 and 4; this says how each rule works.
     ///
@@ -1186,8 +1190,8 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
     ///
     /// It marks the session's bindings to be rebuilt, as it frees what it removes and makes each
     /// unbound reference text. It frees only what it removes: the trees that the session's edits
-    /// left detached stay until the commit, which frees them. A commit right after it, with no
-    /// edit between, does not normalize again ([`Editor::commit`]).
+    /// left detached stay until the commit, which leaves them behind. A commit right after it, with
+    /// no edit between, does not normalize again ([`Editor::commit`]).
     pub fn normalize(&mut self) {
         self.document.normalize_in_session();
         self.stale = true;
@@ -1240,11 +1244,14 @@ mod tests {
             let kind = editor.view().node(root).unwrap().kind().clone();
             editor.set_kind(root, kind).unwrap();
             assert!(!editor.normalized);
-            // The commit right after a normalize frees what the session left detached, and does not
-            // normalize again.
+            // The commit right after a normalize leaves behind what the session left detached, and
+            // does not normalize again.
             editor.normalize();
             let document = editor.commit();
-            assert!(document.nodes().get(id.index()).is_none());
+            assert_eq!(
+                document.slots().len(),
+                document.root().descendants().count()
+            );
             assert_eq!(crate::to_markdown(&document).unwrap(), "# a\n\n*d* *c*\n");
         });
     }
@@ -1275,8 +1282,8 @@ mod tests {
     // The session's list holds the root of each tree it detached, so that reading the bindings
     // costs those trees: the session compacts it between edits once it has doubled, keeping each
     // root once and dropping a node that has a parent again, so a run of moves leaves it short,
-    // and a rebuild of the bindings trims it to the roots, in the order listed. The commit frees
-    // exactly them.
+    // and a rebuild of the bindings trims it to the roots, in the order listed. The commit leaves
+    // exactly them behind.
     #[test]
     fn the_sessions_list_is_kept_to_its_detached_roots() {
         let document = Document::parse("a\n\nb\n\nc\n", &ParseOptions::default()).unwrap();
@@ -1302,12 +1309,13 @@ mod tests {
                 editor.document().arena().listed(),
                 [blocks[2].index(), blocks[1].index()]
             );
+            // The commit leaves both behind: the arena is the tree, which holds the first block.
             let document = editor.commit();
-            assert!(
-                document.nodes().get(blocks[1].index()).is_none()
-                    && document.nodes().get(blocks[2].index()).is_none()
+            assert_eq!(
+                document.slots().len(),
+                document.root().descendants().count()
             );
-            assert_eq!(document.nodes().children(root.index()).count(), 1);
+            assert_eq!(document.root().children().count(), 1);
         });
     }
 
@@ -1378,9 +1386,112 @@ mod tests {
             assert!(editor.document().arena().listed().len() >= 100);
             editor.normalize();
             assert_eq!(editor.document().arena().listed(), [blocks[2].index()]);
+            // The commit leaves the detached block behind: the arena is the tree, whose first block
+            // holds the one joined text.
             let document = editor.commit();
-            assert_eq!(document.nodes().children(blocks[0].index()).count(), 1);
-            assert!(document.nodes().get(blocks[2].index()).is_none());
+            assert_eq!(
+                document.slots().len(),
+                document.root().descendants().count()
+            );
+            let first = document
+                .root()
+                .children()
+                .find(|node| matches!(node.kind(), EventKind::Start(_)));
+            assert_eq!(first.unwrap().children().count(), 1);
         });
+    }
+
+    // A commit compacts the arena only where the session or normalizing unlinked or made a node:
+    // a session in which nothing succeeded, one whose edits only set kinds, and one whose
+    // operation of attention was refused once it had made its copy, which it takes back, give the
+    // document back with its arena where it was; one that detached a node, or whose normalize
+    // removed one, compacts it.
+    #[test]
+    fn a_commit_compacts_only_where_a_node_was_unlinked_or_made() {
+        let document = Document::parse("a\n\n# h\n", &ParseOptions::default()).unwrap();
+        let first = |document: &Document<&str>| {
+            let slot = document.arena().slots_from(0).next().flatten();
+            slot.map(core::ptr::from_ref)
+        };
+        let before = first(&document);
+        let document = document.edit(MarkdownOptions::default(), |mut editor| {
+            let root = editor.view().root().id();
+            assert!(editor.detach(root).is_err());
+            editor.commit()
+        });
+        assert_eq!(first(&document), before);
+        let document = document.edit(MarkdownOptions::default(), |mut editor| {
+            let root = editor.view().root().id();
+            let kind = editor.view().root().kind().clone();
+            editor.set_kind(root, kind).unwrap();
+            let text = editor
+                .view()
+                .root()
+                .first_child()
+                .unwrap()
+                .first_child()
+                .unwrap()
+                .id();
+            editor
+                .set_kind(text, EventKind::Text(Text::Literal("b")))
+                .unwrap();
+            editor.commit()
+        });
+        assert_eq!(first(&document), before);
+        assert_eq!(crate::to_markdown(&document).unwrap(), "b\n\n# h\n");
+        let compacted = document
+            .clone()
+            .edit(MarkdownOptions::default(), |mut editor| {
+                let heading = editor
+                    .view()
+                    .root()
+                    .first_child()
+                    .unwrap()
+                    .next_sibling()
+                    .unwrap()
+                    .id();
+                editor.detach(heading).unwrap();
+                editor.commit()
+            });
+        assert_ne!(first(&compacted), before);
+        assert_eq!(
+            compacted.arena().len(),
+            compacted.root().descendants().count()
+        );
+        let compacted = document.edit(MarkdownOptions::default(), |mut editor| {
+            let text = editor
+                .view()
+                .root()
+                .first_child()
+                .unwrap()
+                .first_child()
+                .unwrap()
+                .id();
+            editor
+                .set_kind(text, EventKind::Text(Text::Literal("")))
+                .unwrap();
+            editor.commit()
+        });
+        assert_ne!(first(&compacted), before);
+        assert_eq!(crate::to_markdown(&compacted).unwrap(), "# h\n");
+        assert_eq!(
+            compacted.arena().len(),
+            compacted.root().descendants().count()
+        );
+        // The refused operation's copy can grow the arena, which moves its slots, so where they
+        // are is read once it is taken back.
+        let document = Document::parse("x [*a*] y\n", &ParseOptions::default()).unwrap();
+        let (document, before) = document.edit(MarkdownOptions::default(), |mut editor| {
+            let root = editor.view().root().id();
+            let paragraph = editor.view().root().first_child().unwrap().id();
+            let refusal = editor.unemphasize(paragraph, 0..5).unwrap_err();
+            assert_eq!(refusal.message.rule_id, "in-label");
+            let before = first(&editor.document);
+            let kind = editor.view().root().kind().clone();
+            editor.set_kind(root, kind).unwrap();
+            (editor.commit(), before)
+        });
+        assert_eq!(first(&document), before);
+        assert_eq!(crate::to_markdown(&document).unwrap(), "x [*a*] y\n");
     }
 }

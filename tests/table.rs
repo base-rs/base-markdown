@@ -2632,7 +2632,7 @@ fn built_tables_render_their_rows_by_their_columns() {
             let body = document.children(table).last().unwrap();
             assert_eq!(node_html(&document, body).matches("<td").count(), 6);
             // A row outside a table has no columns, so its cells are rendered as they are, until the
-            // commit frees it.
+            // commit leaves it behind.
             as_built(document.view(), |mut alone| {
                 let row = table_rows(&alone)[2];
                 alone.detach(row).unwrap();

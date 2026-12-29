@@ -173,8 +173,8 @@ fn detached_and_edited_nodes_keep_fence_metadata() {
             .unwrap();
         document.set_syntax(node, None).unwrap();
         assert_eq!(view_fence(document.view(), node), expected);
-        // A session's view writes no Markdown, and its commit frees a detached node, so the node is
-        // written attached again, once committed.
+        // A session's view writes no Markdown, and its commit leaves a detached node behind, so the
+        // node is written attached again, once committed.
         document.attach(root, node, None).unwrap();
         (document.commit(), expected)
     });

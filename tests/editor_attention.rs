@@ -1118,7 +1118,7 @@ fn an_edit_of_a_detached_block_checks_it_alone() {
         edit(document, |mut editor| {
             let block = blocks(&editor)[0];
             editor.detach(block).unwrap();
-            // The session's tree, with the block detached, which the commit frees.
+            // The session's tree, with the block detached, which the commit leaves behind.
             let before = snapshot(&editor.view());
             let result = editor.unemphasize(block, 0..1);
             assert_eq!(result.map_err(|refusal| refusal.message.rule_id), expected);

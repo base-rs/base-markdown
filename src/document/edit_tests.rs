@@ -324,9 +324,9 @@ fn child(random: &mut Random, document: &Document, parent: NodeIndex) -> Option<
     (!children.is_empty() && random.below(5) != 0).then(|| children[random.below(children.len())])
 }
 
-// What to copy from: a parsed source, or, now and then, the edited document's tree, as a
-// document outside a session is exactly its tree, with a link reference definition taken out, so
-// that the references it bound are copied without it.
+// What to copy from: a parsed source, or, now and then, the edited document's tree, compacted as
+// a commit compacts it, as a document outside a session is exactly its tree, with a link reference
+// definition taken out, so that the references it bound are copied without it.
 fn insert_source(random: &mut Random, document: &Document) -> Document {
     if random.below(3) != 0 {
         return parse(random.pick(SOURCES));
@@ -341,30 +341,8 @@ fn insert_source(random: &mut Random, document: &Document) -> Document {
         let definition = definitions[random.below(definitions.len())];
         source.detach(definition).unwrap();
     }
-    free_detached_trees(&mut source);
+    source.compact();
     source
-}
-
-// The roots of `document`'s detached trees, found in a pass over the arena.
-fn detached_roots(document: &Document) -> Vec<NodeIndex> {
-    (document.nodes.live())
-        .filter(|&(index, node)| index != 0 && node.parent.is_none())
-        .map(|(index, _)| NodeIndex::new(index))
-        .collect()
-}
-
-// Free every tree that `document` holds detached, as a commit frees them, so that it is exactly
-// its tree.
-fn free_detached_trees(document: &mut Document) {
-    let mut pending = Vec::new();
-    for root in detached_roots(document) {
-        super::free_subtree(
-            &mut document.nodes,
-            &mut document.syntax,
-            root,
-            &mut pending,
-        );
-    }
 }
 
 // The seeds each random edit sweep takes, 1,000, enough to catch #336, which 400 did not, and
@@ -402,266 +380,271 @@ fn random_edits(seeds: usize, inside: bool) {
         // Each session takes the steps until one commits it, and the last ends without committing.
         let document = loop {
             let (edited, ended) = document.edit(crate::MarkdownOptions::default(), |mut editor| {
-            for step in steps.by_ref() {
-                let document = editor.document_mut();
-                // Now and then the session's list compacted, as the session compacts it once it has
-                // grown long, which the sweep's short sessions rarely reach: every root it lists is
-                // kept, as the next step's build of the bindings checks in debug builds.
-                if random.below(8) == 0 {
-                    document.nodes.compact_unlinked();
-                }
-                match random.below(14) {
-                    0 | 1 => {
-                        let parent = node(&mut random, document, &detached);
-                        let _ = document.append_child(parent, kind(&mut random));
+                for step in steps.by_ref() {
+                    let document = editor.document_mut();
+                    // Now and then the session's list compacted, as the session compacts it once it
+                    // has grown long, which the sweep's short sessions rarely reach: every root it
+                    // lists is kept, as the next step's build of the bindings checks in debug
+                    // builds.
+                    if random.below(8) == 0 {
+                        document.nodes.compact_unlinked();
                     }
-                    2..=4 => {
-                        let parent = node(&mut random, document, &detached);
-                        let id = node(&mut random, document, &detached);
-                        let before = child(&mut random, document, parent);
-                        let _ = document.attach(parent, id, before);
-                    }
-                    5 => {
-                        let id = node(&mut random, document, &detached);
-                        if document.detach(id).is_ok() {
-                            detached.push(id);
+                    match random.below(14) {
+                        0 | 1 => {
+                            let parent = node(&mut random, document, &detached);
+                            let _ = document.append_child(parent, kind(&mut random));
                         }
-                    }
-                    6 => {
-                        let id = node(&mut random, document, &detached);
-                        detached.extend(document.extract_children(id).unwrap());
-                    }
-                    7 => {
-                        let id = node(&mut random, document, &detached);
-                        let _ = document.set_kind(id, kind(&mut random));
-                    }
-                    8 => {
-                        let parent = node(&mut random, document, &detached);
-                        let after = child(&mut random, document, parent);
-                        let source = insert_source(&mut random, document);
-                        let nodes: Vec<_> = source
-                            .root()
-                            .children()
-                            .filter(|_| random.below(4) != 0)
-                            .collect();
-                        let options = InsertOptions { heading_shift: 0 };
-                        let _ = document.insert_from(parent, after, nodes, &options);
-                    }
-                    9 => {
-                        let parent = node(&mut random, document, &detached);
-                        let replacement = parse(random.pick(SOURCES));
-                        let (heading, subsections) = (random.below(2) == 0, random.below(2) == 0);
-                        let index = random.below(8);
-                        let _ = document.replace_heading_section(
-                            parent,
-                            index,
-                            &replacement,
-                            heading,
-                            subsections,
-                        );
-                    }
-                    10 => {
-                        let parent = node(&mut random, document, &detached);
-                        let resolution = document.resolve();
-                        let node = crate::NodeRef::new(&*document, parent);
-                        let resolved = resolution.at(node).unwrap();
-                        if let Ok(fragment) = resolved.parse_children(random.pick(FRAGMENTS)) {
-                            detached.extend(document.extract_children(parent).unwrap());
-                            let children = fragment.root().children();
-                            let options = InsertOptions::default();
-                            let _ = document.insert_from(parent, None, children, &options);
+                        2..=4 => {
+                            let parent = node(&mut random, document, &detached);
+                            let id = node(&mut random, document, &detached);
+                            let before = child(&mut random, document, parent);
+                            let _ = document.attach(parent, id, before);
                         }
-                    }
-                    11 => {
-                        // Attention added or taken out over a few characters of the block that holds
-                        // a node, which normalizes a copy of the block.
-                        let id = node(&mut random, document, &detached);
-                        let block = core::iter::successors(Some(id), |&id| {
-                            document.nodes().get(id).unwrap().parent
-                        })
-                        .find(|&id| {
-                            matches!(
-                                document.nodes().get(id).unwrap().kind,
-                                EventKind::Start(Tag::Paragraph | Tag::Heading(_))
-                            )
-                        });
-                        let start = random.below(4);
-                        let range = start..start + 1 + random.below(4);
-                        let which = random.below(6);
-                        if let Some(block) = block {
-                            let _ = attend(&mut editor, crate::NodeId::new(block), range, which);
-                        }
-                        // An operation of attention frees the old children it replaces at once.
-                        detached.retain(|&id| editor.document().nodes().get(id).is_some());
-                    }
-                    12 => {
-                        // A few more edits through the editor, some of them in the trees left
-                        // detached, then the session committed, which frees every tree that it left
-                        // detached and what normalizing took out, so the document is exactly its
-                        // tree; then a session of its own for the steps after. After each edit the
-                        // bindings the session keeps, where an edit that keeps them left them, bind as
-                        // a naive walk does, read now and then after a rebuild, which an edit that
-                        // marked them asks for.
-                        let tree: Vec<NodeIndex> =
-                            document.nodes().descendants(NodeIndex::ROOT).collect();
-                        let mut outside: Vec<bool> =
-                            document.nodes.slots().map(|node| node.is_some()).collect();
-                        for &id in &tree {
-                            outside[id.index()] = false;
-                        }
-                        let others: Vec<NodeIndex> = (0..outside.len())
-                            .filter(|&index| outside[index])
-                            .map(NodeIndex::new)
-                            .collect();
-                        let touches = !others.is_empty() && random.below(2) == 0;
-                        let other = parse("# h\n\n- x\n\n[a]: /u\n");
-                        for _ in 0..=random.below(4) {
-                            let pick = |random: &mut Random| {
-                                if touches && random.below(3) == 0 {
-                                    others[random.below(others.len())]
-                                } else {
-                                    tree[random.below(tree.len())]
-                                }
-                            };
-                            let id = crate::NodeId::new(pick(&mut random));
-                            let to = crate::NodeId::new(pick(&mut random));
-                            match random.below(8) {
-                                5 => {
-                                    let _ = editor.attach(to, id, None);
-                                }
-                                6 => {
-                                    let from = other.root().children();
-                                    let options = crate::InsertOptions::default();
-                                    let _ = editor.insert_from(to, None, from, &options);
-                                }
-                                7 => {
-                                    let _ = editor.replace_heading_section(id, 0, &other, true, false);
-                                }
-                                0 => {
-                                    let _ = editor.detach(id);
-                                }
-                                1 => {
-                                    let _ = editor.extract_children(id);
-                                }
-                                2 => {
-                                    let _ = editor.append_child(id, kind(&mut random));
-                                }
-                                3 => {
-                                    let _ = editor.set_kind(id, kind(&mut random));
-                                }
-                                _ => {
-                                    let start = random.below(4);
-                                    let range = start..start + 1 + random.below(4);
-                                    let which = random.below(6);
-                                    let view = editor.view();
-                                    let block = core::iter::successors(Some(id), |&id| {
-                                        Some(view.node(id)?.parent()?.id())
-                                    })
-                                    .find(|&id| {
-                                        view.node(id).is_some_and(|node| {
-                                            matches!(
-                                                node.kind(),
-                                                EventKind::Start(Tag::Paragraph | Tag::Heading(_))
-                                            )
-                                        })
-                                    });
-                                    if let Some(block) = block {
-                                        let _ = attend(&mut editor, block, range, which);
-                                    }
-                                }
-                            }
-                            if random.below(2) == 0 {
-                                let _ = editor.resolution();
-                            }
-                            if let Some(kept) = editor.kept() {
-                                assert_bound(
-                                    editor.document(),
-                                    |id| kept.lookup(id),
-                                    &alloc::format!("seed {seed}, step {step}, kept"),
-                                );
+                        5 => {
+                            let id = node(&mut random, document, &detached);
+                            if document.detach(id).is_ok() {
+                                detached.push(id);
                             }
                         }
-                        let document = editor.commit();
-                        for (index, _) in document.nodes.live() {
-                            let id = NodeIndex::new(index);
-                            let top = core::iter::successors(Some(id), |&id| {
+                        6 => {
+                            let id = node(&mut random, document, &detached);
+                            detached.extend(document.extract_children(id).unwrap());
+                        }
+                        7 => {
+                            let id = node(&mut random, document, &detached);
+                            let _ = document.set_kind(id, kind(&mut random));
+                        }
+                        8 => {
+                            let parent = node(&mut random, document, &detached);
+                            let after = child(&mut random, document, parent);
+                            let source = insert_source(&mut random, document);
+                            let nodes: Vec<_> = source
+                                .root()
+                                .children()
+                                .filter(|_| random.below(4) != 0)
+                                .collect();
+                            let options = InsertOptions { heading_shift: 0 };
+                            let _ = document.insert_from(parent, after, nodes, &options);
+                        }
+                        9 => {
+                            let parent = node(&mut random, document, &detached);
+                            let replacement = parse(random.pick(SOURCES));
+                            let (heading, subsections) =
+                                (random.below(2) == 0, random.below(2) == 0);
+                            let index = random.below(8);
+                            let _ = document.replace_heading_section(
+                                parent,
+                                index,
+                                &replacement,
+                                heading,
+                                subsections,
+                            );
+                        }
+                        10 => {
+                            let parent = node(&mut random, document, &detached);
+                            let resolution = document.resolve();
+                            let node = crate::NodeRef::new(&*document, parent);
+                            let resolved = resolution.at(node).unwrap();
+                            if let Ok(fragment) = resolved.parse_children(random.pick(FRAGMENTS)) {
+                                detached.extend(document.extract_children(parent).unwrap());
+                                let children = fragment.root().children();
+                                let options = InsertOptions::default();
+                                let _ = document.insert_from(parent, None, children, &options);
+                            }
+                        }
+                        11 => {
+                            // Attention added or taken out over a few characters of the block that
+                            // holds a node, which normalizes a copy of the block.
+                            let id = node(&mut random, document, &detached);
+                            let block = core::iter::successors(Some(id), |&id| {
                                 document.nodes().get(id).unwrap().parent
                             })
-                            .last()
-                            .unwrap();
-                            assert_eq!(
-                                top,
-                                NodeIndex::ROOT,
-                                "seed {seed}, step {step}: {id:?} is left detached by a commit, not freed"
+                            .find(|&id| {
+                                matches!(
+                                    document.nodes().get(id).unwrap().kind,
+                                    EventKind::Start(Tag::Paragraph | Tag::Heading(_))
+                                )
+                            });
+                            let start = random.below(4);
+                            let range = start..start + 1 + random.below(4);
+                            let which = random.below(6);
+                            if let Some(block) = block {
+                                let _ =
+                                    attend(&mut editor, crate::NodeId::new(block), range, which);
+                            }
+                            // An operation of attention frees the old children it replaces at once.
+                            detached.retain(|&id| editor.document().nodes().get(id).is_some());
+                        }
+                        12 => {
+                            // A few more edits through the editor, some of them in the trees left
+                            // detached, then the session committed, which leaves behind every tree
+                            // that it left detached and what normalizing took out, so the document
+                            // is exactly its tree, numbered in document order; half the time
+                            // normalized first, so that the commit is checked to keep the tree as
+                            // it was; then a session of its own for the steps after. After each
+                            // edit the bindings the session keeps, where an edit that keeps them
+                            // left them, bind as a naive walk does, read now and then after a
+                            // rebuild, which an edit that marked them asks for.
+                            let tree: Vec<NodeIndex> =
+                                document.nodes().descendants(NodeIndex::ROOT).collect();
+                            let mut outside: Vec<bool> =
+                                document.nodes.slots().map(|node| node.is_some()).collect();
+                            for &id in &tree {
+                                outside[id.index()] = false;
+                            }
+                            let others: Vec<NodeIndex> = (0..outside.len())
+                                .filter(|&index| outside[index])
+                                .map(NodeIndex::new)
+                                .collect();
+                            let touches = !others.is_empty() && random.below(2) == 0;
+                            let other = parse("# h\n\n- x\n\n[a]: /u\n");
+                            for _ in 0..=random.below(4) {
+                                let pick = |random: &mut Random| {
+                                    if touches && random.below(3) == 0 {
+                                        others[random.below(others.len())]
+                                    } else {
+                                        tree[random.below(tree.len())]
+                                    }
+                                };
+                                let id = crate::NodeId::new(pick(&mut random));
+                                let to = crate::NodeId::new(pick(&mut random));
+                                match random.below(8) {
+                                    5 => {
+                                        let _ = editor.attach(to, id, None);
+                                    }
+                                    6 => {
+                                        let from = other.root().children();
+                                        let options = crate::InsertOptions::default();
+                                        let _ = editor.insert_from(to, None, from, &options);
+                                    }
+                                    7 => {
+                                        let _ = editor
+                                            .replace_heading_section(id, 0, &other, true, false);
+                                    }
+                                    0 => {
+                                        let _ = editor.detach(id);
+                                    }
+                                    1 => {
+                                        let _ = editor.extract_children(id);
+                                    }
+                                    2 => {
+                                        let _ = editor.append_child(id, kind(&mut random));
+                                    }
+                                    3 => {
+                                        let _ = editor.set_kind(id, kind(&mut random));
+                                    }
+                                    _ => {
+                                        let start = random.below(4);
+                                        let range = start..start + 1 + random.below(4);
+                                        let which = random.below(6);
+                                        let view = editor.view();
+                                        let block = core::iter::successors(Some(id), |&id| {
+                                            Some(view.node(id)?.parent()?.id())
+                                        })
+                                        .find(|&id| {
+                                            view.node(id).is_some_and(|node| {
+                                                matches!(
+                                                    node.kind(),
+                                                    EventKind::Start(
+                                                        Tag::Paragraph | Tag::Heading(_)
+                                                    )
+                                                )
+                                            })
+                                        });
+                                        if let Some(block) = block {
+                                            let _ = attend(&mut editor, block, range, which);
+                                        }
+                                    }
+                                }
+                                if random.below(2) == 0 {
+                                    let _ = editor.resolution();
+                                }
+                                if let Some(kept) = editor.kept() {
+                                    assert_bound(
+                                        editor.document(),
+                                        |id| kept.lookup(id),
+                                        &alloc::format!("seed {seed}, step {step}, kept"),
+                                    );
+                                }
+                            }
+                            let document = if random.below(2) == 0 {
+                                crate::support::session::normalize_and_commit(editor)
+                            } else {
+                                let document = editor.commit();
+                                crate::support::session::assert_numbered_in_document_order(
+                                    &document,
+                                );
+                                document
+                            };
+                            document.validate_storage().unwrap_or_else(|error| {
+                                panic!("seed {}, step {}, committed: {:?}", seed, step, error)
+                            });
+                            assert_linked(
+                                &document,
+                                &alloc::format!("seed {seed}, step {step}, committed"),
                             );
+                            detached.clear();
+                            return (document, false);
                         }
-                        document.validate_storage().unwrap_or_else(|error| {
-                            panic!("seed {}, step {}, committed: {:?}", seed, step, error)
-                        });
-                        assert_linked(
-                            &document,
-                            &alloc::format!("seed {seed}, step {step}, committed"),
-                        );
-                        detached.clear();
-                        return (document, false);
+                        _ if inside && random.below(4) != 0 => {
+                            let id = node(&mut random, document, &detached);
+                            if document.detach(id).is_ok() {
+                                detached.push(id);
+                            }
+                        }
+                        _ => {
+                            let tree: Vec<NodeIndex> =
+                                document.nodes().descendants(NodeIndex::ROOT).collect();
+                            let mut outside: Vec<bool> =
+                                document.nodes.slots().map(|node| node.is_some()).collect();
+                            for &id in &tree {
+                                outside[id.index()] = false;
+                            }
+                            editor.normalize();
+                            let document = editor.document_mut();
+                            // Normalizing frees exactly what it took out of the tree: a node that
+                            // the tree held is in it still or freed, and every node outside it
+                            // stays.
+                            let mut attached = alloc::vec![false; document.nodes.len()];
+                            for id in document.nodes().descendants(NodeIndex::ROOT) {
+                                attached[id.index()] = true;
+                            }
+                            for id in tree {
+                                assert!(
+                                    attached[id.index()] || document.nodes().get(id).is_none(),
+                                    "seed {}, step {}: {:?} is left detached, not freed",
+                                    seed,
+                                    step,
+                                    id
+                                );
+                            }
+                            for (index, outside) in outside.into_iter().enumerate() {
+                                assert!(
+                                    !outside || document.nodes.get(NodeIndex::new(index)).is_some(),
+                                    "seed {}, step {}: arena index {} is freed",
+                                    seed,
+                                    step,
+                                    index
+                                );
+                            }
+                            // `normalize` checks only the tree it normalized, so the sweep checks
+                            // the whole arena, the spellings of detached nodes too.
+                            document.validate_storage().unwrap_or_else(|error| {
+                                panic!("seed {}, step {}, normalized: {:?}", seed, step, error)
+                            });
+                            // A tree that an edit attached again, and normalizing removed, is
+                            // freed.
+                            detached.retain(|&id| document.nodes().get(id).is_some());
+                        }
                     }
-                    _ if inside && random.below(4) != 0 => {
-                        let id = node(&mut random, document, &detached);
-                        if document.detach(id).is_ok() {
-                            detached.push(id);
-                        }
-                    }
-                    _ => {
-                        let tree: Vec<NodeIndex> =
-                            document.nodes().descendants(NodeIndex::ROOT).collect();
-                        let mut outside: Vec<bool> =
-                            document.nodes.slots().map(|node| node.is_some()).collect();
-                        for &id in &tree {
-                            outside[id.index()] = false;
-                        }
-                        editor.normalize();
-                        let document = editor.document_mut();
-                        // Normalizing frees exactly what it took out of the tree: a node that the tree
-                        // held is in it still or freed, and every node outside it stays.
-                        let mut attached = alloc::vec![false; document.nodes.len()];
-                        for id in document.nodes().descendants(NodeIndex::ROOT) {
-                            attached[id.index()] = true;
-                        }
-                        for id in tree {
-                            assert!(
-                                attached[id.index()] || document.nodes().get(id).is_none(),
-                                "seed {}, step {}: {:?} is left detached, not freed",
-                                seed,
-                                step,
-                                id
-                            );
-                        }
-                        for (index, outside) in outside.into_iter().enumerate() {
-                            assert!(
-                                !outside || document.nodes.get(NodeIndex::new(index)).is_some(),
-                                "seed {}, step {}: arena index {} is freed",
-                                seed,
-                                step,
-                                index
-                            );
-                        }
-                        // `normalize` checks only the tree it normalized, so the sweep checks the
-                        // whole arena, the spellings of detached nodes too.
-                        document.validate_storage().unwrap_or_else(|error| {
-                            panic!("seed {}, step {}, normalized: {:?}", seed, step, error)
-                        });
-                        // A tree that an edit attached again, and normalizing removed, is freed.
-                        detached.retain(|&id| document.nodes().get(id).is_some());
-                    }
+                    assert_linked(
+                        editor.document(),
+                        &alloc::format!("seed {seed}, step {step}"),
+                    );
                 }
-                assert_linked(
-                    editor.document(),
-                    &alloc::format!("seed {seed}, step {step}"),
-                );
-            }
-            // Ended without committing, so that what the session left detached stays.
-            (editor.end(), true)
-        });
+                // Ended without committing, so that what the session left detached stays.
+                (editor.end(), true)
+            });
             document = edited;
             if ended {
                 break document;

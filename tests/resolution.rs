@@ -76,9 +76,9 @@ fn queries_bind_in_the_tree_that_holds_each_node() {
     assert_eq!(headings[0].text, "Title a");
     // A bound footnote call renders as its number, which is no text of the subtree's.
     assert_eq!(resolution.at(quote).unwrap().text_content(), "a ");
-    // Detached, the block quote binds its own `a`, and calls no footnote definition. The
-    // detached tree is read in the session, as its commit frees it, and so is the definition
-    // that the attached document binds `a` to.
+    // Detached, the block quote binds its own `a`, and calls no footnote definition. The detached
+    // tree is read in the session, as its commit leaves it behind, and so is the definition that
+    // the attached document binds `a` to.
     document.edit(MarkdownOptions::default(), |mut editor| {
         let inner = editor.resolution().definition("a").unwrap().id();
         let quote = editor
@@ -222,7 +222,7 @@ fn a_destination_borrows_for_the_documents_lifetime() {
 #[test]
 fn parse_children_reads_against_the_tree_of_the_parent() {
     let document = parse("p\n\n> q\n>\n> [d]: /detached\n\n[a]: /attached\n");
-    // The detached tree is read in the session, as its commit frees it.
+    // The detached tree is read in the session, as its commit leaves it behind.
     let document = document.edit(MarkdownOptions::default(), |mut editor| {
         let root = editor.view().root().id();
         let paragraph = editor
@@ -333,7 +333,7 @@ fn a_footnote_definition_root_binds_by_the_order_rule() {
     assert_eq!(document.resolve().footnote_definition("A"), Some(inner));
     let attached = rendered(&document.resolve(), paragraph);
     assert!(attached.contains("inner"), "{}", attached);
-    // The detached tree is read in the session, as its commit frees it.
+    // The detached tree is read in the session, as its commit leaves it behind.
     document.edit(MarkdownOptions::default(), |mut editor| {
         let outer = editor
             .view()

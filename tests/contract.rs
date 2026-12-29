@@ -160,8 +160,8 @@ fn clause_1_1_detached_trees_render_write_and_attach_again() {
         editor.commit()
     });
     assert_eq!(to_markdown(&document).unwrap(), before);
-    // A session's view writes no Markdown, and its commit frees what it left detached, so the
-    // tree is written once attached again, where it is the second paragraph.
+    // A session's view writes no Markdown, and its commit leaves behind what it left detached, so
+    // the tree is written once attached again, where it is the second paragraph.
     let second = document.all(is_paragraph)[1];
     assert_eq!(
         to_markdown_node(&document, second, &MarkdownOptions::default()).unwrap(),

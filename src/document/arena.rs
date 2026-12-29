@@ -1,18 +1,22 @@
 // Released under the MIT License.
 // Copyright, 2026, by Samuel Williams.
 
-//! A document's arena: a slot for each node ever made, by its index, each a node or a tombstone.
+//! A document's arena: a slot for each node, by its index, each a node or a tombstone.
 
 use alloc::vec::Vec;
 use core::ops::{Index, IndexMut};
 
 use super::{Node, NodeIndex};
 
-/// The nodes of a document, a slot for each node ever made, by its arena index, which is its
-/// ID's. A slot holds its node, or, once the node is freed, a *tombstone*, [`Node::TOMBSTONE`],
-/// which no node takes again, so a stale ID never names another node (`design/spelling.md`, *The
-/// commit frees discarded nodes*). A tombstone is a node of an end tag, which no live node is,
-/// so it costs no memory, and no read that follows a link checks for it but in debug builds.
+/// The nodes of a document, a slot for each node, by its arena index, which is its ID's: outside a
+/// session, each node of its tree, numbered in document order, as a parse leaves them and a commit
+/// keeps them, compacting them where they no longer are ([`Arena::compact`]), and in a session,
+/// each node it made too. A slot holds its node, or, once the node is freed in a session, a
+/// *tombstone*, [`Node::TOMBSTONE`], which no node of the session takes again, so an ID of the
+/// session never names another node, and which the commit's compaction leaves behind
+/// (`design/spelling.md`, *The commit's compaction*). A tombstone is a node of an end
+/// tag, which no live node is, so it costs no memory, and no read that follows a link checks for
+/// it but in debug builds.
 ///
 /// Indexing reads a slot that must hold a live node, and checks that only in debug builds:
 /// where a tombstone could be, as at an ID a caller gives, [`Arena::get`] reads it instead. So
@@ -21,26 +25,27 @@ use super::{Node, NodeIndex};
 #[derive(Default)]
 pub(crate) struct Arena {
     slots: Vec<Node>,
-    // While an editing session owns the document, and while `Document::normalize` runs, each node
-    // that lost its parent, as every write that takes one notes (`Arena::unlinked`), and each made
-    // without one (`Arena::push`), so that every tree that the session or normalizing leaves
+    // While an editing session owns the document, and while `Editor::normalize` normalizes, each
+    // node that lost its parent, as every write that takes one notes (`Arena::unlinked`), and each
+    // made without one (`Arena::push`), so that every tree that the session or normalizing leaves
     // detached has its root here, and is found without a walk of the tree or the arena: the
-    // session's bindings walk the trees it lists (`Bindings::build`), and the commit frees them
-    // (`Document::free_detached`); `None` otherwise. A session's list is kept within a constant of
-    // the trees it lists, compacted between edits and after a normalize that freed much of it
-    // (`Arena::compact_unlinked`), and a refused edit takes back what it listed
+    // session's bindings walk the trees it lists (`Bindings::build`), and `Editor::normalize`
+    // frees what normalizing lists (`Document::free_detached`); `None` otherwise, as while the
+    // commit normalizes, whose compaction walks the tree alone (`Arena::compact`), so that what
+    // normalizing removes there is left behind, never listed. A session's list is kept within a
+    // constant of the trees it lists, compacted between edits and after a normalize that freed
+    // much of it (`Arena::compact_unlinked`), and a refused edit takes back what it listed
     // (`Arena::truncate`), so that what reads it costs those trees, not every unlink of the
-    // session; normalizing's, which it frees at its end, is not compacted. Normalizing lists its
+    // session; normalizing's, which its caller frees, is not compacted. Normalizing lists its
     // own, apart from the session's, which `Editor::normalize` takes out before and gives back
     // after, rather than `normalize` keeping it through its pass. It records no fact of the
-    // document, so a clone and `Debug` leave it out. Were `normalize` to panic, a
-    // bug, and the panic be caught, the session's list would be lost: its commit would free only
-    // what normalizing listed and what was listed after, and its bindings would take a tree it no
+    // document, so a clone and `Debug` leave it out. Were `normalize` to panic, a bug, and the
+    // panic be caught, the session's list would be lost: its bindings would take a tree it no
     // longer lists for the document's, which a debug assertion catches; a refused operation of
     // attention, which takes back what it listed, and `Editor::set_parse_options`, which compacts
-    // the list, would then panic, as each expects the list; outside a session, which
-    // only the crate's own code edits, edits would add to normalizing's list until the next
-    // `normalize` or session, which starts its own afresh, so it never frees what they detach.
+    // the list, would then panic, as each expects the list; outside a session, which only the
+    // crate's own code edits, edits would add to normalizing's list until the next `normalize` or
+    // session, which starts its own afresh, so it never frees what they detach.
     unlinked: Option<Vec<NodeIndex>>,
     // The length past which a session's list is compacted, between edits, as an editing session
     // asks (`Arena::compact_unlinked_when_long`): twice what the last compacting kept, so that
@@ -52,9 +57,15 @@ pub(crate) struct Arena {
     // which can be listed, the list is compacted, at a cost that normalizing paid
     // (`Arena::give_back_unlinked`).
     marked: usize,
-    // How many slots hold a tombstone, so that what a whole-document read costs is told from the
-    // live nodes in constant time (`Arena::live_len`). A clone keeps it.
+    // How many slots hold a tombstone, so that the live nodes are counted in constant time
+    // (`Arena::live_len`), for the commit's compaction to allocate their room and a session's list
+    // to be compacted. A clone keeps it.
     freed: usize,
+    // How many slots the arena held when the session opened, and whether a node it held then has
+    // lost its parent since (`Arena::unlinked`), for `Arena::reshaped`. They record no fact of
+    // the document, so a clone and `Debug` leave them out.
+    opened: usize,
+    unlinked_since_open: bool,
 }
 
 // The fewest nodes that a session's list holds before it is compacted.
@@ -77,10 +88,8 @@ impl Clone for Arena {
     fn clone(&self) -> Self {
         Self {
             slots: self.slots.clone(),
-            unlinked: None,
-            limit: 0,
-            marked: 0,
             freed: self.freed,
+            ..Self::default()
         }
     }
 }
@@ -110,10 +119,7 @@ impl Arena {
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
             slots: Vec::with_capacity(capacity),
-            unlinked: None,
-            limit: 0,
-            marked: 0,
-            freed: 0,
+            ..Self::default()
         }
     }
 
@@ -130,8 +136,9 @@ impl Arena {
         debug_assert!(!node.is_tombstone(), "a node of an end tag is added");
         let root = node.parent.is_none();
         self.slots.push(node);
+        // A node made in the session is counted by the arena's length (`Arena::reshaped`).
         if root {
-            self.unlinked(NodeIndex::new(self.slots.len() - 1));
+            self.list(NodeIndex::new(self.slots.len() - 1));
         }
     }
 
@@ -171,6 +178,23 @@ impl Arena {
         self.unlinked = Some(Vec::new());
         self.limit = if session { MIN_LIMIT } else { usize::MAX };
         self.marked = self.freed;
+        if session {
+            self.opened = self.slots.len();
+            self.unlinked_since_open = false;
+        }
+    }
+
+    /// Whether, since the session opened, a node it held then has lost its parent, or a node has
+    /// been made and kept, so that the commit tells in constant time whether the arena may no
+    /// longer be exactly its tree in document order, as it was then: those are the only writes
+    /// that can make it so, as every other keeps each node where it was in document order, as
+    /// moving an edge of attention out of it, or a reference's children after it, does. A node is
+    /// freed only once unlinked; a node made in the session, however it is linked, is counted by
+    /// the arena's length; and a refused edit takes back every node it made (`Arena::truncate`),
+    /// which no node held at the opening was linked under.
+    #[inline]
+    pub(crate) fn reshaped(&self) -> bool {
+        self.unlinked_since_open || self.slots.len() != self.opened
     }
 
     /// Go on listing each node unlinked from its parent after `unlinked`, a session's list that
@@ -283,9 +307,16 @@ impl Arena {
         }
     }
 
-    /// Note that `id` was unlinked from its parent, if the arena lists them.
+    /// Note that `id` was unlinked from its parent, and list it, if the arena lists them.
     #[inline]
     pub(crate) fn unlinked(&mut self, id: NodeIndex) {
+        self.unlinked_since_open |= id.index() < self.opened;
+        self.list(id);
+    }
+
+    /// List `id`, if the arena lists the nodes unlinked or made without a parent.
+    #[inline]
+    fn list(&mut self, id: NodeIndex) {
         if let Some(unlinked) = &mut self.unlinked {
             unlinked.push(id);
         }
@@ -328,6 +359,74 @@ impl Arena {
     #[inline]
     pub(crate) fn slots_from(&self, start: usize) -> impl Iterator<Item = Option<&Node>> + '_ {
         self.slots[start..].iter().map(live)
+    }
+
+    /// Keep only the tree under the root, each node moved to the slot of its place in a preorder
+    /// walk of it, its links renumbered, so that the arena holds no tombstone and no detached
+    /// tree, in one walk of the tree; `moved` is told each node's index, then its new one. It
+    /// takes time linear in the tree, and in the arena to drop the old slots, which the session
+    /// whose commit compacts paid for (`Document::compact`).
+    ///
+    /// The walk carries each node's new parent and the new index of the sibling before it, so
+    /// that the new links come from the old `first_child`, `next_sibling` and `parent` links
+    /// alone. A node's old slot keeps its new index, in its `previous` link, which the walk does
+    /// not read otherwise, for its next sibling to link to once the walk climbs back to it. Its
+    /// kind is moved out, leaving a rule's.
+    pub(crate) fn compact(&mut self, mut moved: impl FnMut(NodeIndex, NodeIndex)) {
+        let mut slots: Vec<Node> = Vec::with_capacity(self.live_len());
+        let mut old = core::mem::take(&mut self.slots);
+        // The next node to move, with its new parent and the new index of the sibling before it.
+        let mut next = Some((NodeIndex::ROOT, None, None));
+        while let Some((at, parent, previous)) = next {
+            let new = NodeIndex::new(slots.len());
+            let node = &mut old[at.index()];
+            let (first_child, last) = (node.first_child, node.next_sibling.is_none());
+            slots.push(Node {
+                kind: core::mem::replace(&mut node.kind, crate::stream::EventKind::Rule),
+                span: node.span.clone(),
+                parent,
+                first_child: None,
+                next_sibling: None,
+                previous,
+            });
+            node.previous = Some(new);
+            if let Some(parent) = parent {
+                match previous {
+                    Some(previous) => slots[previous.index()].next_sibling = Some(new),
+                    None => slots[parent.index()].first_child = Some(new),
+                }
+                // The first child's `previous` link leads to the last.
+                if last {
+                    let first = slots[parent.index()]
+                        .first_child
+                        .expect("a parent's first child");
+                    slots[first.index()].previous = Some(new);
+                }
+            }
+            moved(at, new);
+            next = if let Some(child) = first_child {
+                Some((child, Some(new), None))
+            } else {
+                // Climb to the nearest node with a sibling after it, which follows.
+                let mut up = at;
+                loop {
+                    if up == NodeIndex::ROOT {
+                        break None;
+                    }
+                    let node = &old[up.index()];
+                    let copied = node.previous.expect("a moved node's new index");
+                    if let Some(sibling) = node.next_sibling {
+                        break Some((sibling, slots[copied.index()].parent, Some(copied)));
+                    }
+                    up = node.parent.expect("a descendant has a parent");
+                }
+            };
+        }
+        if slots.capacity() > 2 * slots.len() {
+            slots.shrink_to_fit();
+        }
+        self.slots = slots;
+        self.freed = 0;
     }
 }
 

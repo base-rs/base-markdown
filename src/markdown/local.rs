@@ -9,14 +9,14 @@ use alloc::vec::Vec;
 use core::cell::RefCell;
 
 /// The dense index of each node that a write keeps something for, by which the write keeps it,
-/// so that what it keeps is sized by what it writes. A write of the whole document indexes each
-/// node by its place in the arena where at most half of the arena's slots are freed, and so does
+/// so that what it keeps is sized by what it writes. A write of the whole document, which is
+/// exactly its tree outside a session, indexes each node by its place in the arena, and so does
 /// the judge of a document's list spacing where the arena is at most twice its tree
-/// (`Spacing::new`). A write of a subtree, or of a document whose arena is more than half freed,
-/// indexes each node by its offset from the first of them where they are close in the arena, as a
-/// parsed or built one's are; one whose nodes are far apart, as when an edit moved an early node
-/// into a late block, or sessions made them late in a long arena, numbers them in walk order in a
-/// table whose room their number and the arena both bound (`NodeTable`). Any other node that the
+/// (`Spacing::new`). A write of a subtree indexes each node by its offset from the first of them
+/// where they are close in the arena, as a parsed or committed one's are, in document order; one
+/// whose nodes are far apart, as in a session that moved an early node into a late block, or made
+/// them late in an arena that holds what it detached, numbers them in walk order in a table whose
+/// room their number and the arena both bound (`NodeTable`). Any other node that the
 /// write keeps something for, such as an item's list, is numbered in the table after them. So a
 /// write takes room and time linear in its subtree, wherever its nodes are in the arena.
 pub(super) struct Local {

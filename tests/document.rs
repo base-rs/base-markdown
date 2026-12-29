@@ -861,7 +861,7 @@ fn copied_references_keep_their_names() {
         )
         .unwrap();
         if missing {
-            // The commit frees the detached definitions, which the copy, of the root's
+            // The commit leaves the detached definitions behind, which the copy, of the root's
             // children, left out as detached.
             replacement = edit(replacement, |mut editor| {
                 let definitions: Vec<_> = editor
@@ -1186,7 +1186,8 @@ fn section_removal_splices_item_children_and_retains_detached_subtrees() {
             editor
                 .replace_heading_section(item, 1, &empty(), true, true)
                 .unwrap();
-            // The removed blocks are detached trees, read in the session, as its commit frees them.
+            // The removed blocks are detached trees, read in the session, as its commit leaves them
+            // behind.
             let view = editor.view();
             assert_eq!(
                 view.children(item).collect::<Vec<_>>(),

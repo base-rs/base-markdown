@@ -62,7 +62,10 @@ pub fn normalize_markdown_with_options(
 ) -> Result<String, Message> {
     let mut document = Document::parse(source, parse_options)
         .expect("the built-in Markdown parser produces a valid document");
-    document.normalize();
+    // Normalized as a session's commit normalizes, which leaves the document exactly its tree,
+    // and what normalizing removed behind, never freed (5.5).
+    document.open_session();
+    document.commit_session(true, true);
 
     to_markdown_with_options(
         &document,
@@ -167,30 +170,32 @@ fn write<'a, S: AsRef<str>>(
     let mut state = State::new(options);
     state.parse = document.parse_options().clone();
     state.serialization_root = Some(node);
-    // The whole document reads nodes from all of the arena, where at most half of its slots are
-    // tombstones, as in a parsed document; a subtree, or a document whose commits and
-    // normalizing freed more, is sized by its nodes, so that a write takes time in the tree, not
-    // in what sessions freed. Only a tree that an edit gave or that was built holds what writes
-    // nothing, which the writer then looks for, found in the walk over what is written that
-    // sizes a subtree's index, so that nodes the tree does not hold, such as detached ones, do
-    // not count. For the whole document read from the arena, a pass over it, which is cheaper
-    // than a walk, finds whether any node with a parent may, as none of a parsed one does, and
-    // only then the walk over the document decides: what an edit detached, which is left without
-    // a parent, leaves the filter off without it.
+    // A document outside a session is exactly its tree, in its arena with no freed slot, as a
+    // commit leaves it, and as `normalize_markdown`'s session does, so the whole document reads
+    // its nodes by their places in the arena; a subtree is sized by its nodes, so that a write
+    // takes time in the subtree, not in the rest of the arena, and a session's check of a block
+    // in its place (`check_in_place`) in its own, not in what the session left detached. Only a
+    // tree that an edit gave or that was built holds what writes nothing, which the writer then
+    // looks for, found in the walk over what is written that sizes a subtree's index. For the
+    // whole document, a pass over the arena, which is cheaper than a walk, finds whether any node
+    // but the root may, as none of a parsed one does.
     let holds_nothing = |id: NodeIndex| state::may_write_nothing(document.linked(id));
-    let arena = document.arena();
-    if node != NodeIndex::ROOT || arena.len() > 2 * arena.live_len() {
+    if node == NodeIndex::ROOT {
+        let arena = document.arena();
+        debug_assert_eq!(
+            arena.len(),
+            document.nodes().descendants(node).count(),
+            "a document written whole is exactly its tree"
+        );
+        state.may_write_nothing = arena
+            .live()
+            .any(|(_, node)| state::may_write_nothing(node) && node.parent.is_some());
+    } else {
         let mut nothing = false;
         state.local = local::Local::subtree(document, node, |id| {
             nothing = nothing || holds_nothing(id);
         });
         state.may_write_nothing = nothing;
-    } else {
-        state.may_write_nothing = document
-            .arena()
-            .live()
-            .any(|(_, node)| state::may_write_nothing(node) && node.parent.is_some())
-            && document.nodes().descendants(node).any(holds_nothing);
     }
     state.tree = tree;
     state.runs_planned = check.then_some(true);
