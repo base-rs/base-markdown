@@ -27,6 +27,6 @@ pub fn unchanged_by_normalize<S: AsRef<str> + Clone>(document: &Document<S>) -> 
 
 /// [`unchanged_by_normalize`] of the tree of `view`'s session, as the session leaves it, through a
 /// copy of it built in a session of its own (`session::as_built`), so `view`'s is not normalized.
-pub fn view_unchanged_by_normalize<S: AsRef<str>>(view: View<'_, S>) -> bool {
+pub fn view_unchanged_by_normalize<S: AsRef<str>>(view: View<'_, '_, S>) -> bool {
     session::as_built(view, |mut copy| session::normalize_unchanged(&mut copy))
 }

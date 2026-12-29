@@ -2,6 +2,7 @@
 // Copyright, 2026, by Samuel Williams.
 
 //! A source-backed arena document and its incremental pull consumer.
+use crate::node_ref::Brand;
 use crate::stream::{Event, EventKind, Resolved, StreamError, Target, Text};
 use crate::{
     markdown::{angle_reads_back, Spacing},
@@ -9,7 +10,7 @@ use crate::{
     Committed, Editor, NodeRef, NodeSyntax, Resolution, Session,
 };
 use alloc::{borrow::Cow, collections::BTreeSet, string::String, vec::Vec};
-use core::{num::NonZeroUsize, ops::Range};
+use core::{marker::PhantomData, num::NonZeroUsize, ops::Range};
 
 pub(crate) use arena::{Arena, Nodes, Preorder, Siblings};
 pub(crate) use node_table::NodeTable;
@@ -23,13 +24,14 @@ mod node_table;
 mod spellings;
 pub use insert::{InsertOptions, Inserted};
 
-/// A stable index into a document's contiguous node arena.
+/// A stable index into a document's contiguous node arena, which only the editing session whose
+/// brand `'id` it carries gives and takes ([`Document::edit`]).
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub struct NodeId(NodeIndex);
+pub struct NodeId<'id>(NodeIndex, Brand<'id>);
 
-impl NodeId {
+impl NodeId<'_> {
     pub(crate) fn new(index: NodeIndex) -> Self {
-        Self(index)
+        Self(index, PhantomData)
     }
     pub(crate) fn index(self) -> NodeIndex {
         self.0
@@ -37,7 +39,7 @@ impl NodeId {
 }
 
 // As its index formats, in the form that contract 5.3 names (`NodeIndex`).
-impl core::fmt::Debug for NodeId {
+impl core::fmt::Debug for NodeId<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         self.0.fmt(f)
     }
@@ -316,14 +318,14 @@ impl DocumentBuilder {
     /// [`Document::parse`] keeps (`design/spelling.md`, *Step 1*).
     ///
     /// ```
-    /// use base_markdown::{DocumentBuilder, Editor, EventParser, MarkdownOptions, ParseOptions};
+    /// use base_markdown::{DocumentBuilder, EventParser, MarkdownOptions, ParseOptions};
     ///
     /// let options = ParseOptions::default();
     /// let mut builder = DocumentBuilder::with_options(options.clone());
     /// builder
     ///     .consume(&mut EventParser::new("*a*\n", &options), usize::MAX)
     ///     .unwrap();
-    /// let finished = builder.finish("*a*\n", MarkdownOptions::default(), Editor::commit);
+    /// let finished = builder.finish("*a*\n", MarkdownOptions::default(), |editor| editor.commit());
     /// let document = finished.unwrap();
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "*a*\n");
     /// ```
@@ -337,7 +339,7 @@ impl DocumentBuilder {
         self,
         source: S,
         options: crate::MarkdownOptions,
-        edit: impl FnOnce(Editor<S>) -> R,
+        edit: impl for<'id> FnOnce(Editor<'id, S>) -> R,
     ) -> Result<R, StreamError> {
         Ok(edit(Editor::built(self.build(source, true)?, options)))
     }
@@ -393,7 +395,16 @@ impl DocumentBuilder {
 ///
 /// A document is read here and edited in a session: [`Document::edit`] moves it into an
 /// [`Editor`](crate::Editor), whose [`Editor::commit`](crate::Editor::commit) gives it back.
-/// Outside a session it is exactly its tree, the nodes its root reaches (contract 1.1).
+/// Outside a session it is exactly its tree, the nodes its root reaches (contract 1.1), and it has
+/// no mutator:
+///
+/// ```compile_fail,E0624
+/// use base_markdown::{Document, ParseOptions};
+///
+/// let mut document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+/// document.normalize();
+/// ```
+///
 ///
 /// [The contract](crate::contract) states what a document holds and what normalizing, writing and rendering it guarantee.
 ///
@@ -602,7 +613,7 @@ impl<S: AsRef<str>> Document<S> {
     /// let document = Document::parse("[a]\n\n[a]: /u\n".to_owned(), &ParseOptions::default()).unwrap();
     /// let resolution = document.resolve();
     /// // A session takes the document, which the resolution borrows.
-    /// let editor = document.edit(MarkdownOptions::default());
+    /// let document = document.edit(MarkdownOptions::default(), |editor| editor.commit());
     /// resolution.definition("a");
     /// ```
     pub fn resolve(&self) -> Resolution<'_, S> {
@@ -1788,7 +1799,7 @@ impl<S: AsRef<str>> Document<S> {
         let Some(heading) = children.next() else {
             return Ok(false);
         };
-        let section = NodeRef::<Session, S>::new(self, heading);
+        let section = NodeRef::<Session<'_>, S>::new(self, heading);
         let Some(last) = section.heading_section_last(remove_subsections) else {
             return Ok(false);
         };

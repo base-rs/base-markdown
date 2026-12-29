@@ -19,7 +19,7 @@ use base_markdown::{
 pub(crate) fn built_table<R>(
     alignments: &[AlignKind],
     rows: &[&[&str]],
-    session: impl FnOnce(base_markdown::Editor<String>) -> R,
+    session: impl for<'id> FnOnce(base_markdown::Editor<'id, String>) -> R,
 ) -> R {
     use base_markdown::stream::{Event, TagKind};
     let mut events = vec![

@@ -5,12 +5,12 @@
 use crate::document::{Document, DocumentEvents, InsertOptions, Inserted, Node, NodeId, NodeIndex};
 use crate::markdown::Options as MarkdownOptions;
 use crate::message::Message;
-use crate::node_ref::{Committed, NodeRef, Session};
+use crate::node_ref::{Brand, Committed, NodeRef, Session};
 use crate::node_syntax::NodeSyntax;
-use crate::resolution::{Bindings, Resolution, ResolvedRef};
+use crate::resolution::{Bindings, Resolution};
 use crate::stream::{EventKind, StreamError, Tag};
 use alloc::{borrow::Cow, string::String, vec::Vec};
-use core::ops::Range;
+use core::{marker::PhantomData, ops::Range};
 
 /// Why a semantic operation of an [`Editor`] changed nothing: a reason, in the form of the
 /// writer's messages, and the node in the way, where there is one.
@@ -26,14 +26,14 @@ use core::ops::Range;
 /// inline code with a language. Where the block would have no spelling, it is the writer's own
 /// message, `unwritable-node`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Refusal {
+pub struct Refusal<'id> {
     /// Why.
     pub message: Message,
     /// The node in the way, where there is one.
-    pub node: Option<NodeId>,
+    pub node: Option<NodeId<'id>>,
 }
 
-impl core::fmt::Display for Refusal {
+impl core::fmt::Display for Refusal<'_> {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         self.message.fmt(f)
     }
@@ -61,8 +61,8 @@ impl core::fmt::Display for EditFailure {
 
 impl core::error::Error for EditFailure {}
 
-impl From<Refusal> for EditFailure {
-    fn from(refusal: Refusal) -> Self {
+impl From<Refusal<'_>> for EditFailure {
+    fn from(refusal: Refusal<'_>) -> Self {
         Self::Refused(refusal.message)
     }
 }
@@ -114,8 +114,10 @@ impl From<StreamError> for EditFailure {
 /// the arena. So a batch of edits that change bindings, then a batch that read them, cost one
 /// rebuild.
 #[derive(Debug)]
-pub struct Editor<S = String> {
+pub struct Editor<'id, S = String> {
     document: Document<S>,
+    // The session's brand, which its IDs and its view's nodes carry (`Document::edit`).
+    brand: Brand<'id>,
     options: MarkdownOptions,
     bindings: Bindings,
     // Whether `bindings` are to be rebuilt before they are read, as they are before the first.
@@ -207,15 +209,6 @@ impl<S: AsRef<str>> Document<S> {
     /// assert_eq!(base_markdown::to_markdown(&document).unwrap(), "a\n\nb\n\nc\n");
     /// ```
     ///
-    /// A document outside a session has no mutator:
-    ///
-    /// ```compile_fail,E0624
-    /// use base_markdown::{Document, ParseOptions};
-    ///
-    /// let mut document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// document.normalize();
-    /// ```
-    ///
     /// The document moves into the session, so it cannot be used past it:
     ///
     /// ```compile_fail,E0382
@@ -230,58 +223,36 @@ impl<S: AsRef<str>> Document<S> {
     /// document.render_html(&Default::default(), &mut html).unwrap();
     /// ```
     ///
-    /// Its view gives no `Document` to clone:
+    /// An ID names a node of its session alone, so it cannot be held past the commit into another
+    /// session, as the closure's brand, its lifetime `'id`, is each session's own (E0521):
     ///
-    /// ```compile_fail,E0308
-    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
-    ///
-    /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// document.edit(MarkdownOptions::default(), |editor| {
-    ///     let copy: Document<&str> = editor.view().clone();
-    /// });
-    /// ```
-    ///
-    /// nor one to write as Markdown, and neither does its resolution:
-    ///
-    /// ```compile_fail,E0308
-    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
-    ///
-    /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// document.edit(MarkdownOptions::default(), |editor| {
-    ///     base_markdown::to_markdown(&editor.view()).unwrap();
-    /// });
-    /// ```
-    ///
-    /// ```compile_fail,E0599
+    /// ```compile_fail,E0521
     /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
     ///
     /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
     /// document.edit(MarkdownOptions::default(), |mut editor| {
-    ///     let resolution = editor.resolution();
-    ///     base_markdown::to_markdown(resolution.document()).unwrap();
+    ///     let text = editor.view().root().first_child().unwrap().first_child().unwrap().id();
+    ///     editor.set_text(text, "b").unwrap();
+    ///     editor.commit().edit(MarkdownOptions::default(), |mut again| {
+    ///         again.set_text(text, "c").unwrap();
+    ///     });
     /// });
     /// ```
-    ///
-    /// ```compile_fail,E0599
-    /// use base_markdown::{Document, MarkdownOptions, ParseOptions};
-    ///
-    /// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
-    /// document.edit(MarkdownOptions::default(), |mut editor| {
-    ///     let resolution = editor.resolution();
-    ///     let root = resolution.at(resolution.view().root()).unwrap();
-    ///     root.to_markdown_node(&MarkdownOptions::default()).unwrap();
-    /// });
-    /// ```
-    pub fn edit<R>(self, options: MarkdownOptions, edit: impl FnOnce(Editor<S>) -> R) -> R {
+    pub fn edit<R>(
+        self,
+        options: MarkdownOptions,
+        edit: impl for<'id> FnOnce(Editor<'id, S>) -> R,
+    ) -> R {
         edit(self.session(options))
     }
 
     // The session that `edit` gives its closure, and `Editor::built` its own, opened apart from the
     // closure, so that its code is generic over the text type alone, not over each closure.
-    fn session(mut self, options: MarkdownOptions) -> Editor<S> {
+    fn session<'id>(mut self, options: MarkdownOptions) -> Editor<'id, S> {
         self.open_session();
         Editor {
             document: self,
+            brand: PhantomData,
             options,
             bindings: Bindings::default(),
             stale: true,
@@ -300,36 +271,69 @@ impl<S: AsRef<str>> Document<S> {
 /// [`DocumentBuilder`] can build into a session of their own, as it builds any stream's
 /// ([`DocumentBuilder::finish`]), whose commit normalizes them.
 ///
+/// So a view is not cloned into a `Document`:
+///
+/// ```compile_fail,E0308
+/// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+///
+/// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+/// document.edit(MarkdownOptions::default(), |editor| {
+///     let copy: Document<&str> = editor.view().clone();
+/// });
+/// ```
+///
+/// nor written as Markdown:
+///
+/// ```compile_fail,E0308
+/// use base_markdown::{Document, MarkdownOptions, ParseOptions};
+///
+/// let document = Document::parse("a\n", &ParseOptions::default()).unwrap();
+/// document.edit(MarkdownOptions::default(), |editor| {
+///     base_markdown::to_markdown(&editor.view()).unwrap();
+/// });
+/// ```
+///
 /// [`DocumentBuilder`]: crate::DocumentBuilder
 /// [`DocumentBuilder::finish`]: crate::DocumentBuilder::finish
-pub struct View<'a, S = String> {
+pub struct View<'a, 'id, S = String> {
     document: &'a Document<S>,
+    brand: Brand<'id>,
 }
 
-impl<S> Clone for View<'_, S> {
+impl<S> Clone for View<'_, '_, S> {
     fn clone(&self) -> Self {
         *self
     }
 }
 
-impl<S> Copy for View<'_, S> {}
+impl<S> Copy for View<'_, '_, S> {}
 
-impl<S> core::fmt::Debug for View<'_, S> {
+impl<S> core::fmt::Debug for View<'_, '_, S> {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         formatter.debug_struct("View").finish_non_exhaustive()
     }
 }
 
-impl<'a, S: AsRef<str>> View<'a, S> {
+impl<'a, S> View<'a, '_, S> {
+    // The view of `document`, a session's.
+    pub(crate) fn new(document: &'a Document<S>) -> Self {
+        View {
+            document,
+            brand: PhantomData,
+        }
+    }
+}
+
+impl<'a, 'id, S: AsRef<str>> View<'a, 'id, S> {
     /// The root of the session's document, whose reads walk its tree ([`NodeRef`]).
-    pub fn root(&self) -> NodeRef<'a, Session, S> {
+    pub fn root(&self) -> NodeRef<'a, Session<'id>, S> {
         NodeRef::new(self.document, NodeIndex::ROOT)
     }
 
     /// The node that `id` names, or `None` for one that an edit of the session freed, such as
-    /// one [`Editor::normalize`] merged, or an ID past the arena, in constant time. A node that
+    /// one [`Editor::normalize`] merged, in constant time. A node that
     /// the session detached stays readable, the root of a tree of its own, until the commit.
-    pub fn node(&self, id: NodeId) -> Option<NodeRef<'a, Session, S>> {
+    pub fn node(&self, id: NodeId<'id>) -> Option<NodeRef<'a, Session<'id>, S>> {
         let index = id.index();
         self.document.nodes().get(index)?;
         Some(NodeRef::new(self.document, index))
@@ -371,10 +375,8 @@ impl<'a, S: AsRef<str>> View<'a, S> {
     /// A resolution of the document as it is, which builds its own bindings, in one walk of the
     /// document's tree and of each tree that the session detached, as [`Document::resolve`] does,
     /// where [`Editor::resolution`] keeps the session's.
-    pub fn resolve(&self) -> ViewResolution<'a, S> {
-        ViewResolution {
-            resolution: self.document.resolve(),
-        }
+    pub fn resolve(&self) -> ViewResolution<'a, 'id, S> {
+        Resolution::new(self.document)
     }
 
     /// [`Document::slots`], for tests and measurements.
@@ -384,70 +386,17 @@ impl<'a, S: AsRef<str>> View<'a, S> {
     }
 }
 
-/// A resolution of the document that an [`Editor`] owns, over the session's bindings, which
-/// [`Editor::resolution`] lends: what [`Resolution`] gives but the document and its Markdown,
-/// so that it hands out no unsettled tree, as [`View`] does not (open question 10 of
-/// `design/spelling.md`). Each query is the resolution's of the same name.
-#[derive(Debug)]
-pub struct ViewResolution<'a, S = String> {
-    resolution: Resolution<'a, S>,
-}
-
-impl<'a, S: AsRef<str>> ViewResolution<'a, S> {
-    /// The view of the document that this resolves.
-    pub fn view(&self) -> View<'a, S> {
-        View {
-            document: self.resolution.document(),
-        }
-    }
-
-    /// The node `node` of the session's document, resolved, whose queries read it as the session
-    /// binds it, as [`Resolution::at`] gives a document's, or `None` for another session's node.
-    pub fn at<'b>(
-        &'b self,
-        node: NodeRef<'a, Session, S>,
-    ) -> Option<ResolvedRef<'b, 'a, Session, S>> {
-        self.resolution.resolved(node)
-    }
-
-    /// The node that `id` names, resolved, as [`View::node`] gives it, or `None` for an ID that
-    /// names no live node: [`ViewResolution::at`] of [`ViewResolution::view`]'s node, in one
-    /// call. A node of [`Editor::view`] cannot be passed to `at` instead, as the resolution holds
-    /// the editor mutably while it lives (E0502).
-    pub fn node(&self, id: NodeId) -> Option<ResolvedRef<'_, 'a, Session, S>> {
-        self.at(self.view().node(id)?)
-    }
-
-    /// [`Resolution::definition`], a node of the session's.
-    pub fn definition(&self, label: &str) -> Option<NodeRef<'a, Session, S>> {
-        self.resolution.definition_node(label)
-    }
-
-    /// [`Resolution::footnote_definition`], a node of the session's.
-    pub fn footnote_definition(&self, identifier: &str) -> Option<NodeRef<'a, Session, S>> {
-        self.resolution.footnote_definition_node(identifier)
-    }
-
-    /// [`Resolution::headings`], each a node of the session's.
-    pub fn headings(
-        &self,
-        options: &crate::HeadingOptions,
-    ) -> Vec<crate::HeadingEntry<'a, Session, S>> {
-        self.resolution.heading_nodes(*options)
-    }
-
-    /// [`Resolution::render_html`].
-    ///
-    /// # Errors
-    /// As [`Resolution::render_html`]'s.
-    pub fn render_html(
-        &self,
-        options: &crate::CompileOptions,
-        output: &mut impl core::fmt::Write,
-    ) -> Result<(), StreamError> {
-        self.resolution.render_html(options, output)
-    }
-}
+/// A resolution of the document that an [`Editor`] owns: over the session's bindings, which
+/// [`Editor::resolution`] lends, or over bindings of its own, which [`View::resolve`] builds. It
+/// is a [`Resolution`] of marker [`Session`], whose methods are listed on [`Resolution`]: each
+/// that every resolution has, [`at`](Resolution::at), [`definition`](Resolution::definition),
+/// [`footnote_definition`](Resolution::footnote_definition), [`headings`](Resolution::headings)
+/// and [`render_html`](Resolution::render_html), gives the session's nodes; and a session's own,
+/// [`view`](Resolution::view) and [`node`](Resolution::node), give its view and its nodes by ID.
+/// It gives neither the document nor its Markdown, [`Resolution::document`] and
+/// [`Resolution::to_markdown`] being a committed document's only, so that it hands out no
+/// unsettled tree, as [`View`] does not (open question 10 of `design/spelling.md`).
+pub type ViewResolution<'a, 'id, S = String> = Resolution<'a, S, Session<'id>>;
 
 // Whether `kind` is a definition or footnote definition, which a tree's bindings file.
 fn defines(kind: &EventKind<'_>) -> bool {
@@ -457,7 +406,7 @@ fn defines(kind: &EventKind<'_>) -> bool {
     )
 }
 
-impl<S: AsRef<str>> Editor<S> {
+impl<'id, S: AsRef<str>> Editor<'id, S> {
     // A session over a document that `DocumentBuilder::finish` built, every node of which the
     // builder made, so it counts as changed, and its commit settles the whole tree, as it would one
     // whose every node an edit made.
@@ -473,25 +422,22 @@ impl<S: AsRef<str>> Editor<S> {
     }
 
     /// The document, for reading.
-    pub fn view(&self) -> View<'_, S> {
-        View {
-            document: &self.document,
-        }
+    pub fn view(&self) -> View<'_, 'id, S> {
+        View::new(&self.document)
     }
 
     /// A resolution of the document over the session's bindings, rebuilt first if an edit has
     /// marked them, which gives what [`Document::resolve`] would.
-    pub fn resolution(&mut self) -> ViewResolution<'_, S> {
+    pub fn resolution(&mut self) -> ViewResolution<'_, 'id, S> {
         self.refresh();
-        ViewResolution {
-            resolution: Resolution::with(&self.document, Cow::Borrowed(&self.bindings)),
-        }
+        Resolution::with(&self.document, Cow::Borrowed(&self.bindings))
     }
 
     /// End the session and give the document back, settled. Every tree that the session left
     /// detached, which an edit detached or made, as what [`Editor::detach`] or
-    /// [`Editor::replace_heading_section`] took out, is freed, so its nodes' IDs are refused by
-    /// every call that takes an ID, as those of the nodes that normalizing removes are; then the
+    /// [`Editor::replace_heading_section`] took out, is freed, as the nodes that normalizing
+    /// removes are, and no code past the commit can name their IDs, as the session's brand keeps
+    /// each inside its closure ([`Document::edit`]); then the
     /// document's tree is normalized ([`Editor::normalize`]), so that it renders as its Markdown
     /// reads back, unless no edit succeeded since the session last normalized it, as normalizing a
     /// normalized tree changes nothing (contract 3.2). A session in which nothing succeeded, no
@@ -647,7 +593,11 @@ impl<S: AsRef<str>> Editor<S> {
     ///
     /// # Errors
     /// A [`Refusal`] of a kind it lists, each changing nothing.
-    pub fn emphasize(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
+    pub fn emphasize(
+        &mut self,
+        block: NodeId<'id>,
+        range: Range<usize>,
+    ) -> Result<(), Refusal<'id>> {
         self.attend(block.index(), (range, false), &Tag::Emphasis)
     }
 
@@ -656,7 +606,7 @@ impl<S: AsRef<str>> Editor<S> {
     ///
     /// # Errors
     /// As [`Editor::emphasize`].
-    pub fn strong(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
+    pub fn strong(&mut self, block: NodeId<'id>, range: Range<usize>) -> Result<(), Refusal<'id>> {
         self.attend(block.index(), (range, false), &Tag::Strong)
     }
 
@@ -665,7 +615,7 @@ impl<S: AsRef<str>> Editor<S> {
     ///
     /// # Errors
     /// As [`Editor::emphasize`].
-    pub fn strike(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
+    pub fn strike(&mut self, block: NodeId<'id>, range: Range<usize>) -> Result<(), Refusal<'id>> {
         self.attend(block.index(), (range, false), &Tag::Delete)
     }
 
@@ -710,7 +660,11 @@ impl<S: AsRef<str>> Editor<S> {
     /// `code-language`, or one of its own, each changing nothing: `in-label` where the range
     /// holds emphasis inside a shortcut or collapsed reference that nothing binds, whose label is
     /// its text. A block that has no spelling in its place is refused with the writer's message.
-    pub fn unemphasize(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
+    pub fn unemphasize(
+        &mut self,
+        block: NodeId<'id>,
+        range: Range<usize>,
+    ) -> Result<(), Refusal<'id>> {
         self.attend(block.index(), (range, true), &Tag::Emphasis)
     }
 
@@ -719,7 +673,11 @@ impl<S: AsRef<str>> Editor<S> {
     ///
     /// # Errors
     /// As [`Editor::unemphasize`].
-    pub fn unstrong(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
+    pub fn unstrong(
+        &mut self,
+        block: NodeId<'id>,
+        range: Range<usize>,
+    ) -> Result<(), Refusal<'id>> {
         self.attend(block.index(), (range, true), &Tag::Strong)
     }
 
@@ -728,7 +686,11 @@ impl<S: AsRef<str>> Editor<S> {
     ///
     /// # Errors
     /// As [`Editor::unemphasize`].
-    pub fn unstrike(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal> {
+    pub fn unstrike(
+        &mut self,
+        block: NodeId<'id>,
+        range: Range<usize>,
+    ) -> Result<(), Refusal<'id>> {
         self.attend(block.index(), (range, true), &Tag::Delete)
     }
 
@@ -745,7 +707,7 @@ impl<S: AsRef<str>> Editor<S> {
         block: NodeIndex,
         range: (Range<usize>, bool),
         kind: &Tag<'static>,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), Refusal<'id>> {
         self.refresh();
         let lookup = match self.document.nodes().get(block) {
             Some(_) => self.bindings.lookup(block),
@@ -754,9 +716,14 @@ impl<S: AsRef<str>> Editor<S> {
         let listed = self.document.arena().listed().len();
         self.document
             .attend(block, range, kind, lookup, &self.options)
-            .map_err(|refused| Refusal {
-                message: refused.message,
-                node: refused.node.map(NodeId::new),
+            .map_err(|refused| {
+                // The node in the way is one of the session's, live.
+                let live = |node: NodeIndex| self.document.nodes().get(node).is_some();
+                debug_assert!(refused.node.is_none_or(live));
+                Refusal {
+                    message: refused.message,
+                    node: refused.node.map(NodeId::new),
+                }
             })?;
         let left = self.document.arena().listed()[listed..].to_vec();
         self.document.free_detached(left, &mut Vec::new());
@@ -803,7 +770,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// The session keeps its bindings unless `kind` is a definition or footnote definition.
     ///
     /// # Errors
-    /// Rejects a parent that is not in the arena, and invalid source ranges, with
+    /// Rejects a freed parent, and invalid source ranges, with
     /// [`StreamError::InvalidRange`], a leaf parent and end events with
     /// [`StreamError::Unbalanced`], invalid values, including a value that the document's
     /// [`Document::parse_options`] do not read, with [`StreamError::InvalidValue`], and a node
@@ -817,9 +784,9 @@ impl<S: AsRef<str>> Editor<S> {
     /// is changed when an error is returned.
     pub fn append_child(
         &mut self,
-        parent: NodeId,
+        parent: NodeId<'id>,
         kind: EventKind<'static>,
-    ) -> Result<NodeId, StreamError> {
+    ) -> Result<NodeId<'id>, StreamError> {
         let parent = parent.index();
         if defines(&kind) {
             let result = self.document.append_child(parent, kind).map(NodeId::new);
@@ -860,7 +827,11 @@ impl<S: AsRef<str>> Editor<S> {
     /// [`StreamError::InvalidNesting`]. A definition or footnote definition may take a label or
     /// identifier that another of its kind has: the first in document order binds (contract
     /// 2.2). Nothing is changed when an error is returned.
-    pub fn set_kind(&mut self, id: NodeId, kind: EventKind<'static>) -> Result<(), StreamError> {
+    pub fn set_kind(
+        &mut self,
+        id: NodeId<'id>,
+        kind: EventKind<'static>,
+    ) -> Result<(), StreamError> {
         let id = id.index();
         if defines(&kind) {
             let result = self.document.set_kind(id, kind);
@@ -912,7 +883,11 @@ impl<S: AsRef<str>> Editor<S> {
     /// Returns [`StreamError::InvalidRange`] for an invalid node ID or a node other than text or
     /// a soft break, and [`StreamError::InvalidValue`] for a value that text or a soft break
     /// cannot hold, each changing nothing.
-    pub fn set_text(&mut self, id: NodeId, value: impl Into<String>) -> Result<(), StreamError> {
+    pub fn set_text(
+        &mut self,
+        id: NodeId<'id>,
+        value: impl Into<String>,
+    ) -> Result<(), StreamError> {
         let result = self.document.set_text(id.index(), value);
         self.changed(result)
     }
@@ -935,7 +910,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// zeros, with [`StreamError::InvalidValue`].
     pub fn set_syntax(
         &mut self,
-        id: NodeId,
+        id: NodeId<'id>,
         syntax: Option<NodeSyntax<'static>>,
     ) -> Result<(), StreamError> {
         let result = self.document.set_syntax(id.index(), syntax);
@@ -951,7 +926,7 @@ impl<S: AsRef<str>> Editor<S> {
     ///
     /// # Errors
     /// Rejects invalid IDs and detaching the document root.
-    pub fn detach(&mut self, id: NodeId) -> Result<(), StreamError> {
+    pub fn detach(&mut self, id: NodeId<'id>) -> Result<(), StreamError> {
         let result = self.document.detach(id.index());
         self.mark(result)
     }
@@ -963,7 +938,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// It marks the session's bindings to be rebuilt, as the subtree joins another tree.
     ///
     /// # Errors
-    /// Rejects IDs that are not in the arena and positions that are not children of `parent`
+    /// Rejects freed IDs and positions that are not children of `parent`
     /// with [`StreamError::InvalidRange`], cycles, a leaf parent and root moves with
     /// [`StreamError::Unbalanced`], and a subtree that the parent cannot
     /// hold, as for [`Editor::append_child`], or that holds a footnote reference when the parent
@@ -974,9 +949,9 @@ impl<S: AsRef<str>> Editor<S> {
     /// and then takes no block or separator.
     pub fn attach(
         &mut self,
-        parent: NodeId,
-        id: NodeId,
-        before: Option<NodeId>,
+        parent: NodeId<'id>,
+        id: NodeId<'id>,
+        before: Option<NodeId<'id>>,
     ) -> Result<(), StreamError> {
         let result = self
             .document
@@ -992,7 +967,10 @@ impl<S: AsRef<str>> Editor<S> {
     ///
     /// # Errors
     /// Rejects invalid node IDs.
-    pub fn extract_children(&mut self, parent: NodeId) -> Result<Vec<NodeId>, StreamError> {
+    pub fn extract_children(
+        &mut self,
+        parent: NodeId<'id>,
+    ) -> Result<Vec<NodeId<'id>>, StreamError> {
         let result = self
             .document
             .extract_children(parent.index())
@@ -1098,11 +1076,11 @@ impl<S: AsRef<str>> Editor<S> {
     /// Nothing is changed when an error is returned.
     pub fn insert_from<'s, T: AsRef<str> + 's>(
         &mut self,
-        parent: NodeId,
-        after: Option<NodeId>,
+        parent: NodeId<'id>,
+        after: Option<NodeId<'id>>,
         nodes: impl IntoIterator<Item = NodeRef<'s, Committed, T>>,
         options: &InsertOptions,
-    ) -> Result<Inserted, StreamError> {
+    ) -> Result<Inserted<'id>, StreamError> {
         let result =
             self.document
                 .insert_from(parent.index(), after.map(NodeId::index), nodes, options);
@@ -1132,7 +1110,7 @@ impl<S: AsRef<str>> Editor<S> {
     /// when the selected child is not a heading. Nothing is changed when an error is returned.
     pub fn replace_heading_section<T: AsRef<str>>(
         &mut self,
-        parent: NodeId,
+        parent: NodeId<'id>,
         heading_index: usize,
         replacement: &Document<T>,
         replace_heading: bool,

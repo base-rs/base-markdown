@@ -12,6 +12,6 @@ use base_markdown::{Document, Editor};
 /// # Panics
 /// Always: what calls it is a test of writing a tree that is not normalized, which belongs among
 /// the crate's own tests.
-pub fn end<S: AsRef<str>>(_editor: Editor<S>) -> Document<S> {
+pub fn end<S: AsRef<str>>(_editor: Editor<'_, S>) -> Document<S> {
     panic!("only the crate's own tests write a tree that is not normalized (src/markdown/tests.rs)")
 }

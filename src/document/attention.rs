@@ -349,6 +349,22 @@ impl<S: AsRef<str>> Document<S> {
         copy
     }
 
+    // The node of `block` that `id`, a node of `copy` other than text, copies. Splitting the copy's
+    // text adds text alone, so the copy's other nodes are the block's, in document order. Only a
+    // refusal asks, in time linear in the block.
+    fn original(&self, block: NodeIndex, copy: NodeIndex, id: NodeIndex) -> NodeIndex {
+        let others = |root| {
+            let nodes = self.nodes();
+            let text =
+                |node: &NodeIndex| matches!(self.nodes[node.index()].kind, EventKind::Text(_));
+            nodes.descendants(root).filter(move |node| !text(node))
+        };
+        let position = others(copy).position(|node| node == id);
+        others(block)
+            .nth(position.expect("a node of the copy"))
+            .expect("the node it copies")
+    }
+
     // Split the text that `at` falls strictly inside, if any, there.
     fn split_at(&mut self, map: &Map, at: usize) {
         let Some(unit) = map.inside(at).filter(|unit| unit.piece == Piece::Text) else {
@@ -587,7 +603,10 @@ impl<S: AsRef<str>> Document<S> {
         if remove {
             let kept = match self.take_out(copy, &map, range, kind, &lookup) {
                 Ok(kept) => kept,
-                Err(refusal) => {
+                Err(mut refusal) => {
+                    // The node in the way is the copy's, which goes, so the refusal names the
+                    // block's node that it copies.
+                    refusal.node = refusal.node.map(|id| self.original(block, copy, id));
                     self.nodes.truncate(base);
                     self.syntax.truncate(base);
                     return Err(refusal);

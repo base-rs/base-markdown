@@ -51,9 +51,9 @@ impl Default for HeadingOptions {
         }
     }
 }
-/// A heading's node, plain text and unique HTML anchor: a committed document's node from
-/// [`Resolution::headings`](crate::Resolution::headings), and a session's from
-/// [`ViewResolution::headings`](crate::ViewResolution::headings).
+/// A heading's node, plain text and unique HTML anchor, which
+/// [`Resolution::headings`](crate::Resolution::headings) gives: a committed document's node, or a
+/// session's from a [`ViewResolution`](crate::ViewResolution).
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HeadingEntry<'a, B = Committed, S = String> {
     /// Heading node.

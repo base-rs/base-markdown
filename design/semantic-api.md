@@ -9,13 +9,20 @@ Edits in Markdown's terms, the fourth layer of `design/layers.md`, each give a t
   ```rust
   impl<S: AsRef<str>> Document<S> {
       /// Run an editing session in `edit`, whose edits each give a tree that `options` write.
-      pub fn edit<R>(self, options: MarkdownOptions, edit: impl FnOnce(Editor<S>) -> R) -> R;
+      /// Its closure is generic over the session's brand, `'id`, which no other session shares.
+      pub fn edit<R>(
+          self,
+          options: MarkdownOptions,
+          edit: impl for<'id> FnOnce(Editor<'id, S>) -> R,
+      ) -> R;
   }
-  impl<S: AsRef<str>> Editor<S> {
+  impl<'id, S: AsRef<str>> Editor<'id, S> {
       /// Emphasize the characters `range` of the visible text of `block`.
-      pub fn emphasize(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal>;
+      pub fn emphasize(&mut self, block: NodeId<'id>, range: Range<usize>)
+          -> Result<(), Refusal<'id>>;
       /// Take the characters `range` of the visible text of `block` out of emphasis.
-      pub fn unemphasize(&mut self, block: NodeId, range: Range<usize>) -> Result<(), Refusal>;
+      pub fn unemphasize(&mut self, block: NodeId<'id>, range: Range<usize>)
+          -> Result<(), Refusal<'id>>;
       /// End the session, and give the document back, settled. It fails once settling can
       /// (open question 1 of `design/spelling.md`), giving the editor back.
       pub fn commit(self) -> Document<S>;

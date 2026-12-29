@@ -685,11 +685,15 @@ const LATE_BLOCKS: [&str; 7] = [
 // that the blocks lack at the end of the arena too, and keeps the blocks where they are in it. The
 // block is given by its position among the root's blocks (`blocks`), which the commit keeps.
 fn late_block(name: &str, paragraphs: usize) -> (Document, usize) {
-    fn add(editor: &mut Editor, parent: NodeId, kind: EventKind<'static>) -> NodeId {
+    fn add<'id>(
+        editor: &mut Editor<'id>,
+        parent: NodeId<'id>,
+        kind: EventKind<'static>,
+    ) -> NodeId<'id> {
         editor.append_child(parent, kind).unwrap()
     }
     // A paragraph of `a *b* c` at the end of `parent`.
-    fn attention(editor: &mut Editor, parent: NodeId) -> NodeId {
+    fn attention<'id>(editor: &mut Editor<'id>, parent: NodeId<'id>) -> NodeId<'id> {
         let paragraph = add(editor, parent, EventKind::Start(Tag::Paragraph));
         add(editor, paragraph, EventKind::Text(Text::Literal("a ")));
         let emphasis = add(editor, paragraph, EventKind::Start(Tag::Emphasis));
@@ -807,7 +811,7 @@ fn clustered_slots(nodes: usize) -> usize {
 }
 
 /// The arena index of `id`, which its `Debug` form counts from 1.
-fn arena_index(id: NodeId) -> usize {
+fn arena_index(id: NodeId<'_>) -> usize {
     let debug = format!("{id:?}");
     let digits = debug.trim_start_matches("NodeId(").trim_end_matches(')');
     digits.parse::<usize>().unwrap() - 1
@@ -857,7 +861,7 @@ fn writing_an_edited_document_is_linear_wherever_its_nodes_are() {
 /// kept children among tombstones.
 fn kept_clustered(
     container: EventKind<'static>,
-    child: impl Fn(&mut Editor, NodeId) -> NodeId,
+    child: impl for<'id> Fn(&mut Editor<'id>, NodeId<'id>) -> NodeId<'id>,
     kept: usize,
     slots: usize,
 ) -> Document {
@@ -884,7 +888,7 @@ fn kept_clustered(
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn writing_an_edited_block_is_linear_wherever_its_nodes_are() {
-    let paragraph = |editor: &mut Editor, quote: NodeId| {
+    fn paragraph<'id>(editor: &mut Editor<'id>, quote: NodeId<'id>) -> NodeId<'id> {
         let paragraph = editor
             .append_child(quote, EventKind::Start(Tag::Paragraph))
             .unwrap();
@@ -892,7 +896,7 @@ fn writing_an_edited_block_is_linear_wherever_its_nodes_are() {
             .append_child(paragraph, EventKind::Text(Text::Literal("y")))
             .unwrap();
         paragraph
-    };
+    }
     assert_linear("kept paragraphs of a quote, written", 1 << 10, |kept| {
         // The quote's tree holds the quote, each kept paragraph and its text, and a separator
         // between paragraphs, `3 * kept` nodes, so that its table has `8 * kept` slots.
@@ -924,7 +928,7 @@ fn writing_an_edited_block_is_linear_wherever_its_nodes_are() {
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn normalizing_an_edited_list_is_linear_wherever_its_nodes_are() {
-    let item = |editor: &mut Editor, list: NodeId| {
+    fn item<'id>(editor: &mut Editor<'id>, list: NodeId<'id>) -> NodeId<'id> {
         let item = editor
             .append_child(
                 list,
@@ -943,7 +947,7 @@ fn normalizing_an_edited_list_is_linear_wherever_its_nodes_are() {
                 .unwrap();
         }
         item
-    };
+    }
     assert_linear("kept items, normalized", 1 << 10, |kept| {
         let list = EventKind::Start(Tag::List {
             start: None,
@@ -1724,7 +1728,7 @@ fn normalizing_a_nest_of_lists_that_change_is_linear() {
 /// before the next list, and a separator after the table; in `Mixed`, block quotes, items of loose
 /// ordered lists and footnote definitions in turn. Built in a session, which `session` is given
 /// before a commit, so that its tree is normalized only when `session` normalizes it.
-fn table_chain<R>(depth: usize, mixed: bool, session: impl FnOnce(Editor) -> R) -> R {
+fn table_chain<R>(depth: usize, mixed: bool, session: impl for<'id> FnOnce(Editor<'id>) -> R) -> R {
     let document = Document::parse(String::from("x\n"), &ParseOptions::gfm()).unwrap();
     edit(document, |mut editor| {
         let mut at = editor.root_id();
@@ -1774,7 +1778,7 @@ fn table_chain<R>(depth: usize, mixed: bool, session: impl FnOnce(Editor) -> R) 
     })
 }
 
-fn append_paragraph(editor: &mut Editor, at: NodeId) {
+fn append_paragraph<'id>(editor: &mut Editor<'id>, at: NodeId<'id>) {
     let paragraph = editor
         .append_child(at, EventKind::Start(Tag::Paragraph))
         .unwrap();
@@ -1782,7 +1786,7 @@ fn append_paragraph(editor: &mut Editor, at: NodeId) {
     editor.append_child(paragraph, text).unwrap();
 }
 
-fn append_table(editor: &mut Editor, at: NodeId) {
+fn append_table<'id>(editor: &mut Editor<'id>, at: NodeId<'id>) {
     let source = Document::parse(String::from("| t |\n| - |\n"), &ParseOptions::gfm()).unwrap();
     let tables: Vec<_> = source.root().children().collect();
     let last = editor.view().children(at).last();
@@ -2124,7 +2128,7 @@ fn editing_and_normalizing_again_and_again_is_linear() {
 }
 
 /// Add a paragraph of `texts` texts to the root and detach it, which the commit frees.
-fn detach_a_paragraph(editor: &mut Editor, texts: usize) {
+fn detach_a_paragraph(editor: &mut Editor<'_>, texts: usize) {
     let root = editor.view().root().id();
     let paragraph = editor
         .append_child(root, EventKind::Start(Tag::Paragraph))
@@ -2139,7 +2143,7 @@ fn detach_a_paragraph(editor: &mut Editor, texts: usize) {
 
 /// The first block of `editor`'s tree, found through its view in constant time, so that a timed
 /// loop that opens a session each cycle can find it in each.
-fn first_block(editor: &Editor) -> NodeId {
+fn first_block<'id>(editor: &Editor<'id>) -> NodeId<'id> {
     editor.view().root().first_child().unwrap().id()
 }
 
@@ -2211,7 +2215,7 @@ enum SessionCycle {
 
 /// A session over 64 paragraphs of `x` and a definition, given to `session` with the first
 /// paragraph, which `attend_and` emphasizes and unemphasizes in turn.
-fn attention_session<R>(session: impl FnOnce(Editor, NodeId) -> R) -> R {
+fn attention_session<R>(session: impl for<'id> FnOnce(Editor<'id>, NodeId<'id>) -> R) -> R {
     let document = parse(&("x\n\n".repeat(64) + "[a]: /u\n"));
     edit(document, |editor| {
         let paragraph = editor.children(editor.root_id()).next().unwrap();
@@ -2221,7 +2225,7 @@ fn attention_session<R>(session: impl FnOnce(Editor, NodeId) -> R) -> R {
 
 /// `count` operations of attention on `paragraph` in one session, emphasis and then none in turn,
 /// so that the document's tree keeps its size, each followed by `read`.
-fn attend_and(count: usize, read: impl Fn(&mut Editor)) -> Duration {
+fn attend_and(count: usize, read: impl for<'id> Fn(&mut Editor<'id>)) -> Duration {
     attention_session(|mut editor, paragraph| {
         timed(|| {
             for at in 0..count {
@@ -2278,34 +2282,26 @@ fn reading_bindings_after_detaching_chosen_paragraphs_is_linear() {
         "bindings after detaching chosen paragraphs",
         1 << 10,
         |count| {
-            // The paragraphs of `tree`'s root.
-            let paragraphs_in = |tree: &dyn Read<Text = String>| -> Vec<NodeId> {
-                tree.children(tree.root_id())
-                    .filter(|&id| {
-                        matches!(
-                            tree.node(id).unwrap().kind(),
-                            EventKind::Start(Tag::Paragraph)
-                        )
-                    })
-                    .collect()
-            };
             let document = parse(&("x\n\n".repeat(48 * count) + "[a]: /u\n"));
             edit(document, |mut editor| {
                 let (chosen, others): (Vec<NodeId>, Vec<NodeId>) =
-                    paragraphs_in(&editor).into_iter().partition(|&id| {
-                        clustered(arena_index(editor.children(id).next().unwrap()), 4 * count)
-                    });
+                    children(&editor, editor.root_id(), paragraph)
+                        .into_iter()
+                        .partition(|&id| {
+                            clustered(arena_index(editor.children(id).next().unwrap()), 4 * count)
+                        });
                 assert!(chosen.len() >= count);
                 let (chosen, extra) = chosen.split_at(count);
                 for &paragraph in others.iter().chain(extra) {
                     editor.detach(paragraph).unwrap();
                 }
+                let chosen: Vec<usize> = chosen.iter().map(|&id| arena_index(id)).collect();
                 // The paragraphs the commit leaves are the chosen ones, in their places in the arena.
                 edit(editor.commit(), |mut editor| {
-                    let left = paragraphs_in(&editor);
+                    let left = children(&editor, editor.root_id(), paragraph);
                     assert_eq!(
                         left.iter().map(|&id| arena_index(id)).collect::<Vec<_>>(),
-                        chosen.iter().map(|&id| arena_index(id)).collect::<Vec<_>>()
+                        chosen
                     );
                     for paragraph in left {
                         editor.detach(paragraph).unwrap();
@@ -2672,7 +2668,7 @@ fn quote_nest(depth: usize) -> Document {
 }
 
 /// The block quotes of `tree`, outermost first.
-fn block_quotes(tree: &impl Read) -> Vec<NodeId> {
+fn block_quotes<'id>(tree: &impl Read<'id>) -> Vec<NodeId<'id>> {
     tree.descendants(tree.root_id())
         .filter(|&id| {
             matches!(
@@ -2900,7 +2896,7 @@ fn editing_the_bottom_of_a_nest_under_an_ancestor_rule_is_linear() {
         depth: usize,
         open: &str,
         close: &str,
-        session: impl FnOnce(Editor, NodeId) -> R,
+        session: impl for<'id> FnOnce(Editor<'id>, NodeId<'id>) -> R,
     ) -> R {
         let source = format!(
             "{open}{}x{}{close}",
@@ -2978,7 +2974,10 @@ fn editing_the_bottom_of_a_nest_under_an_ancestor_rule_is_linear() {
 /// outermost first. Phrasing, as detaching a container of blocks refreshes the paragraphs in it
 /// (`refresh_context`), which a nest of block quotes would time instead. Built in a session,
 /// which `session` is given before a commit, as the commit would free the nest.
-fn detached_nest<R>(depth: usize, session: impl FnOnce(Editor, Vec<NodeId>) -> R) -> R {
+fn detached_nest<R>(
+    depth: usize,
+    session: impl for<'id> FnOnce(Editor<'id>, Vec<NodeId<'id>>) -> R,
+) -> R {
     use base_markdown::stream::Text;
     let document = parse("p\n\n[^N]: n\n");
     edit(document, |mut editor| {
@@ -3802,7 +3801,7 @@ fn first_items<T: Tree>(tree: &T) -> Vec<NodeRef<'_, T::Marker, T::Text>> {
 // parser's events or from events without spans, appended, attached or copied, in an editing
 // session, which `session` is given before a commit, so that the list is as made, which the
 // commit would normalize.
-fn numbered_list<R>(how: &str, count: usize, session: impl FnOnce(Editor) -> R) -> R {
+fn numbered_list<R>(how: &str, count: usize, session: impl for<'id> FnOnce(Editor<'id>) -> R) -> R {
     let source = numbered(count);
     let options = ParseOptions::gfm();
     let item = EventKind::Start(Tag::Item {
@@ -3861,8 +3860,15 @@ fn numbered_list<R>(how: &str, count: usize, session: impl FnOnce(Editor) -> R) 
                 session(editor)
             })
         }
-        // The appended list, committed, which normalizes it, and opened again.
-        "committed" => edit(numbered_list("appended", count, Editor::commit), session),
+        // The appended list, committed, which normalizes it, and opened again. The commit is a
+        // function, of one type, as a closure here would be a new type at each level of
+        // `numbered_list`'s recursion.
+        "committed" => {
+            fn commit(editor: Editor<'_>) -> Document {
+                editor.commit()
+            }
+            edit(numbered_list("appended", count, commit), session)
+        }
         _ => unreachable!("{}", how),
     }
 }

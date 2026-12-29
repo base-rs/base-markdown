@@ -100,7 +100,7 @@ fn references_follow_edits_to_definitions() {
     // Moving a definition of a label defined more than once before the one that binds it makes it
     // the binding, and the other a copy, and the one left of a label moves with its binding.
     let document = parse(SOURCE);
-    fn last(document: &impl Read) -> NodeId {
+    fn last<'id>(document: &impl Read<'id>) -> NodeId<'id> {
         document
             .descendants(document.root_id())
             .collect::<Vec<_>>()
@@ -510,8 +510,8 @@ fn growth_given_a_resolution_from(
 fn growth_of_sessions(
     label: &str,
     make: impl Fn(usize, bool) -> Document,
-    prepare: impl Fn(&mut Editor<String>),
-    run: impl Fn(&mut Editor<String>),
+    prepare: impl for<'id> Fn(&mut Editor<'id, String>),
+    run: impl for<'id> Fn(&mut Editor<'id, String>),
 ) {
     growth_of_sessions_from(1 << 6, label, make, prepare, run);
 }
@@ -521,8 +521,8 @@ fn growth_of_sessions_from(
     small: usize,
     label: &str,
     make: impl Fn(usize, bool) -> Document,
-    prepare: impl Fn(&mut Editor<String>),
-    run: impl Fn(&mut Editor<String>),
+    prepare: impl for<'id> Fn(&mut Editor<'id, String>),
+    run: impl for<'id> Fn(&mut Editor<'id, String>),
 ) {
     let _timing = support::linear::TIMING
         .lock()
@@ -955,7 +955,7 @@ fn build<'s>(events: Vec<Event<'s>>, source: &'s str) -> Document<&'s str> {
         .finish(
             source,
             base_markdown::MarkdownOptions::default(),
-            base_markdown::Editor::commit,
+            |editor| editor.commit(),
         )
         .unwrap()
 }
@@ -1302,12 +1302,12 @@ fn lookups_follow_every_edit() {
             .collect();
         assert_eq!(kept, fresh);
     };
-    let attached = |document: View<'_, String>, mut id: NodeId| {
+    fn attached<'id>(document: View<'_, 'id, String>, mut id: NodeId<'id>) -> bool {
         while let Some(parent) = document.node(id).unwrap().parent() {
             id = parent.id();
         }
         id == document.root().id()
-    };
+    }
     for seed in 0..64_u64 {
         let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
         let mut next = |bound: usize| {
@@ -1478,19 +1478,14 @@ fn lookups_order_nested_and_detached_definitions() {
     // one, which ends first, binds it (2.2).
     let document = parse("[^n]\n\n[^n]: x\n");
     let (document, note) = edit(document, |mut editor| {
-        let outer = editor
-            .view()
-            .resolve()
-            .footnote_definition("N")
-            .unwrap()
-            .id();
-        let note = |editor: &Editor<String>, identifier| {
+        fn note<'id>(editor: &Editor<'id, String>, identifier: &str) -> Option<NodeId<'id>> {
             editor
                 .view()
                 .resolve()
                 .footnote_definition(identifier)
                 .map(NodeRef::id)
-        };
+        }
+        let outer = note(&editor, "N").unwrap();
         let inner = editor.append_child(outer, footnote("N")).unwrap();
         assert_eq!(note(&editor, "N"), Some(inner));
         editor.set_kind(outer, footnote("Z")).unwrap();
@@ -1524,9 +1519,9 @@ fn lookups_order_nested_and_detached_definitions() {
 /// reference or add one that nothing binds, which the next normalizing then makes text.
 #[test]
 fn edits_after_normalizing_unbind() {
-    let is_text = |document: View<'_, String>, id: NodeId| {
+    fn is_text<'id>(document: View<'_, 'id, String>, id: NodeId<'id>) -> bool {
         matches!(document.node(id).unwrap().kind(), EventKind::Text(_))
-    };
+    }
     // A reference appended without a definition.
     let document = parse("a\n");
     edit(document, |mut editor| {
@@ -1682,7 +1677,7 @@ fn footnote_definition(identifier: &'static str) -> EventKind<'static> {
 // Check that each label of `document`'s attached tree is bound by its first definition in
 // document order, as the start of each comes, as no footnote definition here holds another,
 // and that normalizing keeps every copy and reads back.
-fn binds_first(editor: Editor<String>, context: &str) {
+fn binds_first(editor: Editor<'_, String>, context: &str) {
     let document = editor.view();
     let source = document.source();
     let resolution = document.resolve();
@@ -1862,7 +1857,7 @@ fn edits_that_add_a_copy_bind_by_document_order() {
 #[test]
 fn removing_a_binding_binds_its_next_copy() {
     let source = "[x]\n\n[x]: /1\n\n> [x]: /2\n\n- [x]: /3\n\n[x]: /4\n";
-    let destination = |document: View<'_, String>| {
+    let destination = |document: View<'_, '_, String>| {
         let link = document.find(|kind| matches!(kind, EventKind::Start(Tag::Link(_))));
         assert_eq!(
             document.resolve().at(link).unwrap().destination(),
@@ -1875,14 +1870,14 @@ fn removing_a_binding_binds_its_next_copy() {
             .destination()
             .map(|(destination, _)| destination.to_owned())
     };
-    let definitions = |document: View<'_, String>| -> Vec<NodeId> {
+    fn definitions<'id>(document: View<'_, 'id, String>) -> Vec<NodeId<'id>> {
         document
             .root()
             .descendants()
             .filter(|node| matches!(node.kind(), EventKind::Definition { .. }))
             .map(|node| node.id())
             .collect()
-    };
+    }
     edit(parse(source), |mut editor| {
         let ids = definitions(editor.view());
         assert_eq!(destination(editor.view()).as_deref(), Some("/1"));
@@ -1959,7 +1954,7 @@ fn detaching_a_definition_keeps_the_others_bound() {
 
 /// Whether each lookup of `document`, through its index, finds what a walk of it from scratch
 /// does, for each label and identifier it has.
-fn lookups_match_a_walk(editor: &mut Editor<String>, context: &str) {
+fn lookups_match_a_walk(editor: &mut Editor<'_, String>, context: &str) {
     let document = editor.view();
     let mut labels = Vec::new();
     let mut identifiers = Vec::new();
@@ -2019,7 +2014,7 @@ fn lookups_match_a_walk(editor: &mut Editor<String>, context: &str) {
 /// Normalize `document`, and check that it then is normalized, that normalizing again changes
 /// nothing, that its lookups find what a walk does, and that detaching any of its definitions
 /// and normalizing again keeps all of that.
-fn normalizes_soundly(mut editor: Editor<String>, context: &str) -> Document {
+fn normalizes_soundly(mut editor: Editor<'_, String>, context: &str) -> Document {
     editor.normalize();
     assert!(
         support::session::normalize_unchanged(&mut editor),

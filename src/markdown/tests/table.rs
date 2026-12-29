@@ -6,7 +6,7 @@
 #[allow(unused_imports)]
 use super::{as_built, built, unsettled};
 use crate::support;
-use base_markdown::{to_markdown, Document, MarkdownOptions, ParseOptions};
+use base_markdown::{to_markdown, Document, MarkdownOptions, NodeId, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::round_trip::{round_trip, Outcome};
 use support::session::{edit, normalize_and_commit, Read};
@@ -18,7 +18,7 @@ fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
     // part that holds a `|` and an address would read back as an email were its `<` not escaped.
     // A local part that starts with a letter has its `<` escaped anyway, as it could start HTML,
     // but one that starts with other characters has it escaped only before an email (#477).
-    let cell_of = |document: &dyn Read<Text = String>| {
+    fn cell_of<'id>(document: &dyn Read<'id, Text = String>) -> NodeId<'id> {
         document
             .descendants(document.root_id())
             .filter(|&id| {
@@ -29,7 +29,7 @@ fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
             })
             .last()
             .unwrap()
-    };
+    }
     for (value, written) in [
         ("<&|@b>", "\\<&\\|@b>"),
         ("<-|@b>", "\\<-\\|@b>"),

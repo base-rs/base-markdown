@@ -34,7 +34,7 @@ mod sweep;
 
 /// Normalize the tree of `editor`'s session once, and describe it as normalizing left it, read
 /// before the commit, whose own normalize is checked to change nothing.
-fn described_normalized(mut editor: Editor<String>) -> String {
+fn described_normalized(mut editor: Editor<'_, String>) -> String {
     editor.normalize();
     let view = editor.view();
     let described = describe(&view, view.root());
@@ -1296,7 +1296,7 @@ fn normalizing_replaces_serializer_coping() {
 
 /// Normalize the tree of `editor`'s session, which normalizing changes, and describe it
 /// (`described_normalized`).
-fn normalizes_to(editor: Editor<String>) -> String {
+fn normalizes_to(editor: Editor<'_, String>) -> String {
     assert!(!unchanged_by_normalize(&editor));
     described_normalized(editor)
 }
@@ -1724,7 +1724,7 @@ fn keeps_task_markers_with_nothing_written_after_them() {
 }
 
 /// Normalize the tree of `editor`'s session, serialize it, and check the output is `expected` and serializes the same once read back.
-fn serializes_stably(editor: Editor<String>, expected: &str) {
+fn serializes_stably(editor: Editor<'_, String>, expected: &str) {
     let document = normalize_and_commit(editor);
     let output = to_markdown(&document).unwrap();
     assert_eq!(output, expected);
@@ -2168,7 +2168,7 @@ impl<S: AsRef<str> + Clone> Normalizes for Document<S> {
     }
 }
 
-impl<S: AsRef<str>> Normalizes for Editor<S> {
+impl<'id, S: AsRef<str>> Normalizes for Editor<'id, S> {
     type Text = String;
     fn normalized_copy(&self) -> Document<String> {
         as_built(self.view(), normalize_and_commit)
@@ -2212,7 +2212,7 @@ fn normalized_but_separators_and_spread(document: &impl Normalizes) -> (bool, bo
 }
 
 /// Normalize the tree of `editor`'s session, serialize it, and assert that it reads back as the same tree and HTML and is written the same again. Returns the Markdown. The session is normalized in, so that normalizing meets its tree as its edits left it.
-fn reads_back<S: AsRef<str> + Clone>(editor: Editor<S>) -> String {
+fn reads_back<S: AsRef<str> + Clone>(editor: Editor<'_, S>) -> String {
     let document = normalize_and_commit(editor);
     assert!(unchanged_by_normalize(&document));
     let markdown = support::fixture::to_markdown(&document).unwrap();
@@ -3063,7 +3063,10 @@ fn a_footnote_definition_in_the_only_item_of_a_loose_list_keeps_the_item_spread(
 /// Clear the recorded spread of each item of the first list, as a hand-built tree may leave it.
 /// The kinds are set in the session, whose tree `session` is given as events build it
 /// (`as_built`), before a commit, as a commit would normalize it.
-fn unset_spread<R>(mut editor: Editor<String>, session: impl FnOnce(Editor<String>) -> R) -> R {
+fn unset_spread<R>(
+    mut editor: Editor<'_, String>,
+    session: impl for<'copy> FnOnce(Editor<'copy, String>) -> R,
+) -> R {
     let list = editor.children(editor.root_id()).next().unwrap();
     let items: Vec<NodeId> = editor.children(list).collect();
     for item in items {
@@ -3444,7 +3447,7 @@ fn tight_definitions_joins_other_blocks_as_without_it() {
 
 /// As `reads_back`, but serialized with `options` and read back with `parse`.
 fn reads_back_with<S: AsRef<str> + Clone>(
-    editor: Editor<S>,
+    editor: Editor<'_, S>,
     parse: &ParseOptions,
     options: &base_markdown::MarkdownOptions,
 ) -> String {
@@ -5623,7 +5626,7 @@ fn an_inline_document_is_normalized_as_a_paragraph_is() {
 /// Normalize the tree of `editor`'s session once, and assert that the result is normalized, that
 /// normalizing it again changes nothing, and that it reads back. Returns the Markdown. The session
 /// is normalized in, so that normalizing meets its tree as its edits left it.
-fn normalizes_once<S: AsRef<str> + Clone>(editor: Editor<S>) -> String {
+fn normalizes_once<S: AsRef<str> + Clone>(editor: Editor<'_, S>) -> String {
     let document = normalize_and_commit(editor);
     assert!(
         unchanged_by_normalize(&document),
@@ -5640,7 +5643,7 @@ fn normalizes_once<S: AsRef<str> + Clone>(editor: Editor<S>) -> String {
 }
 
 // The children of `id` but separators.
-fn flow_of<T: Read + ?Sized>(document: &T, id: NodeId) -> Vec<NodeId> {
+fn flow_of<'id, T: Read<'id> + ?Sized>(document: &T, id: NodeId<'id>) -> Vec<NodeId<'id>> {
     document
         .children(id)
         .filter(|&id| {
@@ -5805,7 +5808,7 @@ fn with_spacing<R>(
     source: &str,
     tight: bool,
     spread: bool,
-    session: impl FnOnce(Editor<String>) -> R,
+    session: impl for<'id> FnOnce(Editor<'id, String>) -> R,
 ) -> R {
     let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
     edit(document, |mut editor| {
@@ -6161,14 +6164,17 @@ fn normalizing_gives_each_item_the_spread_it_reads_back_with() {
 }
 
 /// Normalizing frees what it takes out of the tree, and every entry point that takes an ID
-/// refuses a freed one, in each place that an ID goes, and changes nothing.
+/// refuses a freed one, in each place that an ID goes, with `InvalidRange` where it gives a
+/// `StreamError` (contract 6.2), and changes nothing.
 #[test]
 fn entry_points_refuse_a_freed_node() {
     use base_markdown::InsertOptions;
+    use support::fixture::ReplaceChildren;
     let options = ParseOptions::default();
     let document = Document::parse("a\n\n# h\n".to_owned(), &options).unwrap();
-    // The nodes are appended in a session, in which normalizing removes and frees them.
-    let (mut document, freed) = edit(document, |mut editor| {
+    // Nodes appended and then freed by normalizing, and a live tree of its own, to attach, which
+    // the commit frees too: the first paragraph, the loose tree and the freed nodes.
+    fn freed<'id>(editor: &mut Editor<'id>) -> (NodeId<'id>, NodeId<'id>, [NodeId<'id>; 4]) {
         let root = editor.root_id();
         let paragraph = editor.children(root).next().unwrap();
         // Emphasis without children, and empty text, which normalizing removes.
@@ -6200,64 +6206,68 @@ fn entry_points_refuse_a_freed_node() {
         for freed in [container, leaf, table, parts[0], parts[1]] {
             assert!(view.node(freed).is_none());
         }
-        // Childless nodes, and a table and its head, which had children when they were removed.
-        (commit_unchanged(editor), [container, leaf, table, parts[0]])
-    });
-    // A live tree of its own, to attach: a session's, as a commit frees the trees its session
-    // left detached, so each session makes its own, in the same place.
-    let with_loose = |editor: &mut Editor| {
-        let paragraph = editor.children(editor.root_id()).next().unwrap();
         let loose = editor
             .append_child(paragraph, EventKind::Text(Text::Literal("c")))
             .unwrap();
         editor.detach(loose).unwrap();
-        (paragraph, loose)
-    };
+        // Childless nodes, and a table and its head, which had children when they were removed.
+        (paragraph, loose, [container, leaf, table, parts[0]])
+    }
+    fn invalid<T>(result: Result<T, StreamError>) -> bool {
+        matches!(result, Err(StreamError::InvalidRange))
+    }
     let other = Document::parse("b\n".to_owned(), &options).unwrap();
     let copied = other.root().children();
     let text = || EventKind::Text(Text::Literal("b"));
     let state = |document: &Document| format!("{:?}", document);
     let insert = InsertOptions::default();
-    for freed in freed {
-        // The session, its loose tree made, refuses each edit and changes nothing, in the session
-        // and once committed, as against the same session without them, whose commit frees the
-        // loose tree as well and so leaves its slot empty.
-        let before = state(&edit(document.clone(), |mut editor| {
-            with_loose(&mut editor);
-            editor.commit()
-        }));
-        document = edit(document, |mut editor| {
-            let (paragraph, loose) = with_loose(&mut editor);
-            let in_session = support::session::arena_state(editor.view());
+    // The session refuses each edit and changes nothing, in the session and once committed, as
+    // against the same session without them.
+    let before = state(&edit(document.clone(), |mut editor| {
+        freed(&mut editor);
+        editor.commit()
+    }));
+    let document = edit(document, |mut editor| {
+        let (paragraph, loose, freed) = freed(&mut editor);
+        let in_session = support::session::arena_state(editor.view());
+        for freed in freed {
             assert!(editor.emphasize(freed, 0..1).is_err());
             assert!(editor.strong(freed, 0..1).is_err());
             assert!(editor.strike(freed, 0..1).is_err());
             assert!(editor.unemphasize(freed, 0..1).is_err());
             assert!(editor.unstrong(freed, 0..1).is_err());
             assert!(editor.unstrike(freed, 0..1).is_err());
-            assert!(editor.set_kind(freed, text()).is_err());
-            assert!(editor.set_text(freed, "b").is_err());
-            assert!(editor.set_syntax(freed, None).is_err());
-            assert!(editor.append_child(freed, text()).is_err());
-            assert!(editor.detach(freed).is_err());
-            assert!(editor.attach(paragraph, freed, None).is_err());
-            assert!(editor.attach(freed, loose, None).is_err());
-            assert!(editor.attach(paragraph, loose, Some(freed)).is_err());
-            assert!(editor.extract_children(freed).is_err());
-            assert!(editor
-                .replace_heading_section(freed, 0, &other, true, true)
-                .is_err());
-            assert!(editor
-                .insert_from(freed, None, copied.clone(), &insert)
-                .is_err());
-            assert!(editor
-                .insert_from(paragraph, Some(freed), copied.clone(), &insert)
-                .is_err());
-            assert_eq!(support::session::arena_state(editor.view()), in_session);
-            editor.commit()
-        });
-        assert_eq!(state(&document), before);
-    }
+            assert!(invalid(editor.set_kind(freed, text())));
+            assert!(invalid(editor.set_text(freed, "b")));
+            assert!(invalid(editor.set_syntax(freed, None)));
+            assert!(invalid(editor.append_child(freed, text())));
+            assert!(invalid(editor.detach(freed)));
+            assert!(invalid(editor.attach(paragraph, freed, None)));
+            assert!(invalid(editor.attach(freed, loose, None)));
+            assert!(invalid(editor.attach(paragraph, loose, Some(freed))));
+            assert!(invalid(editor.extract_children(freed)));
+            // The tests' own entry point, which parses into the node's place.
+            assert!(invalid(editor.replace_children(freed, "b")));
+            assert!(invalid(
+                editor.replace_heading_section(freed, 0, &other, true, true)
+            ));
+            assert!(invalid(editor.insert_from(
+                freed,
+                None,
+                copied.clone(),
+                &insert
+            )));
+            assert!(invalid(editor.insert_from(
+                paragraph,
+                Some(freed),
+                copied.clone(),
+                &insert
+            )));
+        }
+        assert_eq!(support::session::arena_state(editor.view()), in_session);
+        editor.commit()
+    });
+    assert_eq!(state(&document), before);
     // The heading is still live, and the section edits still work beside the freed nodes.
     let heading = document
         .root()

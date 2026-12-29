@@ -33,7 +33,7 @@ fn node_fence<B, S: AsRef<str>>(node: NodeRef<'_, B, S>) -> Option<CodeFence> {
     })
 }
 // `node_fence` of the node that `id` names in a session's tree.
-fn view_fence<S: AsRef<str>>(view: View<'_, S>, id: NodeId) -> Option<CodeFence> {
+fn view_fence<'id, S: AsRef<str>>(view: View<'_, 'id, S>, id: NodeId<'id>) -> Option<CodeFence> {
     node_fence(view.node(id).unwrap())
 }
 

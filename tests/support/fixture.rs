@@ -278,7 +278,7 @@ impl Node {
     /// that session, which `edit` is given, and what it returns. Only the crate's own tests, of
     /// writing trees that are not normalized, end the session without its commit
     /// (`src/markdown/tests.rs`).
-    pub fn edit<R>(&self, edit: impl FnOnce(Editor) -> R) -> R {
+    pub fn edit<R>(&self, edit: impl for<'id> FnOnce(Editor<'id>) -> R) -> R {
         let options = ParseOptions {
             unbound_references: false,
             ..ParseOptions::default()
@@ -350,34 +350,35 @@ impl Node {
         builder
             .consume(&mut tree.events.into_iter().map(Ok), usize::MAX)
             .unwrap_or_else(|error| panic!("{:?} building {:?}", error, self));
-        let fenced = |mut editor: Editor| {
-            let Some(n) = frontmatter else {
-                return edit(editor);
-            };
-            let syntax = NodeSyntax::Frontmatter {
-                info: value(&n.info),
-                fence: CodeFence {
-                    character: n.fence,
-                    length: n.fence_length,
-                    indent: 0,
-                },
-                closing_fence_length: n.closing_fence_length,
-            };
-            let root = editor.view().root();
-            // Events carry no syntax, so a fence other than the one the root shows is set.
-            if root.syntax() != Some(syntax.clone()) {
-                let root = root.id();
-                editor.set_syntax(root, Some(syntax)).unwrap();
-            }
-            edit(editor)
-        };
         let options = base_markdown::MarkdownOptions::default();
-        builder.finish(String::new(), options, fenced).unwrap()
+        builder
+            .finish(String::new(), options, |mut editor| {
+                let Some(n) = frontmatter else {
+                    return edit(editor);
+                };
+                let syntax = NodeSyntax::Frontmatter {
+                    info: value(&n.info),
+                    fence: CodeFence {
+                        character: n.fence,
+                        length: n.fence_length,
+                        indent: 0,
+                    },
+                    closing_fence_length: n.closing_fence_length,
+                };
+                let root = editor.view().root();
+                // Events carry no syntax, so a fence other than the one the root shows is set.
+                if root.syntax() != Some(syntax.clone()) {
+                    let root = root.id();
+                    editor.set_syntax(root, Some(syntax)).unwrap();
+                }
+                edit(editor)
+            })
+            .unwrap()
     }
 
     /// The tree as a document, as the commit of its session (`Node::edit`) gives it, normalized.
     pub fn document(&self) -> Document {
-        self.edit(Editor::commit)
+        self.edit(|editor| editor.commit())
     }
 }
 
@@ -886,7 +887,7 @@ pub fn canonical<S: AsRef<str>>(document: &Document<S>) -> Vec<String> {
 
 /// [`canonical`] of the tree of `view`'s root, as a session leaves it, from the view's events,
 /// which give it as a document's do.
-pub fn canonical_of_view<S: AsRef<str>>(view: base_markdown::View<'_, S>) -> Vec<String> {
+pub fn canonical_of_view<S: AsRef<str>>(view: base_markdown::View<'_, '_, S>) -> Vec<String> {
     canonical_with(view.source(), view.events().map(Result::unwrap), true)
 }
 
@@ -1053,9 +1054,9 @@ impl Frontmatter {
 ///
 /// # Errors
 /// Returns what [`Editor::set_kind`] returns.
-pub fn set_reference<S: AsRef<str>>(
-    editor: &mut Editor<S>,
-    id: NodeId,
+pub fn set_reference<'id, S: AsRef<str>>(
+    editor: &mut Editor<'id, S>,
+    id: NodeId<'id>,
     kind: ReferenceKind,
     label: EventText<'static>,
 ) -> Result<(), base_markdown::stream::StreamError> {
@@ -1076,28 +1077,25 @@ pub fn set_reference<S: AsRef<str>>(
 /// of blocks is refused only for its kind, and a parent of phrasing, which is refused for the
 /// fragment's shape too, holds no definition, so detaching its children changes nothing that
 /// the fragment reads against.
-pub trait ReplaceChildren {
+pub trait ReplaceChildren<'id> {
     fn replace_children(
         &mut self,
-        parent: NodeId,
+        parent: NodeId<'id>,
         markdown: &str,
     ) -> Result<(), base_markdown::stream::StreamError>;
 }
 
-impl<S: AsRef<str>> ReplaceChildren for Editor<S> {
+impl<'id, S: AsRef<str>> ReplaceChildren<'id> for Editor<'id, S> {
     fn replace_children(
         &mut self,
-        parent: NodeId,
+        parent: NodeId<'id>,
         markdown: &str,
     ) -> Result<(), base_markdown::stream::StreamError> {
         // An ID that names no live node of the session is refused, as the session's edits refuse
         // it.
-        if self.view().node(parent).is_none() {
-            return Err(base_markdown::stream::StreamError::InvalidRange);
-        }
         self.resolution()
             .node(parent)
-            .unwrap()
+            .ok_or(base_markdown::stream::StreamError::InvalidRange)?
             .parse_children(markdown)?;
         self.extract_children(parent)?;
         let fragment = self

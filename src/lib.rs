@@ -26,7 +26,7 @@
 //!
 //! ## Edit and serialize a document
 //!
-//! A document is edited in a session: [`Document::edit`] gives its closure an [`Editor`], which owns the document until [`Editor::commit`] gives it back. Nodes use stable [`NodeId`] indices. Setting text with [`Editor::set_text`] checks the new value and changes nothing else; detaching or moving a subtree retains its IDs and source metadata, and a detached subtree stays readable through the session's view, while the nodes that normalizing removes are freed, as are the trees that the session leaves detached once it commits, and their IDs refused, so a document outside a session is exactly its tree:
+//! A document is edited in a session: [`Document::edit`] gives its closure an [`Editor`], which owns the document until [`Editor::commit`] gives it back. Nodes use stable [`NodeId`] indices, which carry the session's brand, a lifetime that its closure is generic over, so that no ID leaves the closure for another session or past the commit. Setting text with [`Editor::set_text`] checks the new value and changes nothing else; detaching or moving a subtree retains its IDs and source metadata, and a detached subtree stays readable through the session's view, while the nodes that normalizing removes are freed, and their IDs refused, as are the trees that the session leaves detached once it commits, whose IDs no code past the commit can name, so a document outside a session is exactly its tree:
 //!
 //! ```
 //! use base_markdown::{to_markdown, Document, HeadingOptions, MarkdownOptions, ParseOptions};
@@ -73,6 +73,9 @@ mod block_parser;
 mod buffer;
 mod byte_scan;
 mod code_fence;
+// The misuses of a session's brand that the compiler refuses, which only doctests build.
+#[cfg(doctest)]
+mod compile_fail_tests;
 mod configuration;
 pub mod contract;
 mod definitions;

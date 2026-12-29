@@ -347,11 +347,11 @@ fn clause_1_2_inline_html_is_one_construct() {
     };
     let document = Document::parse("[r] <b>\n\n[r]: /u\n", &options).unwrap();
     // The inline HTML of `tree`.
-    let tag_in = |tree: &Editor<&str>| {
+    fn tag_in<'id>(tree: &Editor<'id, &str>) -> NodeId<'id> {
         find(tree, |kind| {
             matches!(kind, EventKind::Html { block: false, .. })
         })
-    };
+    }
     edit(document.clone(), |mut rejecting| {
         let root = rejecting.root_id();
         let paragraph_id = first(&rejecting, root);
@@ -373,11 +373,9 @@ fn clause_1_2_inline_html_is_one_construct() {
                 )
                 .unwrap();
             builder
-                .finish(
-                    "",
-                    base_markdown::MarkdownOptions::default(),
-                    base_markdown::Editor::commit,
-                )
+                .finish("", base_markdown::MarkdownOptions::default(), |editor| {
+                    editor.commit()
+                })
                 .unwrap();
             let mut output = String::new();
             render_events(
@@ -403,11 +401,9 @@ fn clause_1_2_inline_html_is_one_construct() {
                         usize::MAX
                     )
                     .and_then(|_| builder
-                        .finish(
-                            "",
-                            base_markdown::MarkdownOptions::default(),
-                            base_markdown::Editor::commit
-                        )
+                        .finish("", base_markdown::MarkdownOptions::default(), |editor| {
+                            editor.commit()
+                        })
                         .map(|_| ())),
                 Err(StreamError::InvalidValue)
             ));
@@ -438,7 +434,7 @@ fn clause_1_2_inline_html_is_one_construct() {
             builder.finish(
                 document.source(),
                 base_markdown::MarkdownOptions::default(),
-                base_markdown::Editor::commit
+                |editor| editor.commit()
             ),
             Err(StreamError::InvalidValue)
         ));
@@ -795,11 +791,9 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
                 )
                 .and_then(|_| {
                     builder
-                        .finish(
-                            "",
-                            base_markdown::MarkdownOptions::default(),
-                            base_markdown::Editor::commit,
-                        )
+                        .finish("", base_markdown::MarkdownOptions::default(), |editor| {
+                            editor.commit()
+                        })
                         .map(|_| ())
                 })
                 .unwrap_or_else(|error| panic!("{:?}: {:?}", value, error));
@@ -820,11 +814,9 @@ fn clause_1_2_an_html_block_is_one_block_construct() {
                             usize::MAX
                         )
                         .and_then(|_| builder
-                            .finish(
-                                "",
-                                base_markdown::MarkdownOptions::default(),
-                                base_markdown::Editor::commit
-                            )
+                            .finish("", base_markdown::MarkdownOptions::default(), |editor| {
+                                editor.commit()
+                            })
                             .map(|_| ())),
                     Err(StreamError::InvalidValue)
                 ),
@@ -1080,7 +1072,7 @@ fn clause_1_2_parsed_values_are_valid() {
                                 .finish(
                                     document.source(),
                                     base_markdown::MarkdownOptions::default(),
-                                    base_markdown::Editor::commit,
+                                    |editor| editor.commit(),
                                 )
                                 .map(|_| ())
                         })
@@ -1222,7 +1214,7 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
                     .finish(
                         *source,
                         base_markdown::MarkdownOptions::default(),
-                        base_markdown::Editor::commit,
+                        |editor| editor.commit(),
                     )
                     .map(|_| ())
             });
@@ -1345,7 +1337,7 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
     let document = parse("### h *e*\n\nb\nc\n=\n");
     // The ATX heading of `tree`, the emphasis in it, and the setext heading, in that order, at
     // `HEADING`, `EMPHASIS` and `SETEXT`.
-    fn headings(tree: &impl Read) -> [NodeId; 3] {
+    fn headings<'id>(tree: &impl Read<'id>) -> [NodeId<'id>; 3] {
         let heading = first(tree, tree.root_id());
         let emphasis = find(tree, |kind| matches!(kind, EventKind::Start(Tag::Emphasis)));
         let setext = all(tree, |kind| {
@@ -1378,11 +1370,9 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
             .unwrap();
         round_trip::assert_refused_and_rendered(
             &builder
-                .finish(
-                    "",
-                    base_markdown::MarkdownOptions::default(),
-                    base_markdown::Editor::commit,
-                )
+                .finish("", base_markdown::MarkdownOptions::default(), |editor| {
+                    editor.commit()
+                })
                 .unwrap(),
         );
         let mut output = String::new();
@@ -1499,7 +1489,7 @@ fn clause_2_3_copies_are_accepted_and_render_nothing() {
         .finish(
             with_copy.source(),
             base_markdown::MarkdownOptions::default(),
-            base_markdown::Editor::commit,
+            |editor| editor.commit(),
         )
         .unwrap();
     assert_eq!(built.all(is_definition).len(), 4);
@@ -1515,14 +1505,17 @@ fn note(identifier: &'static str, label: &'static str) -> EventKind<'static> {
 
 /// The definitions and footnote definitions that normalizing the tree of `editor`'s session
 /// removes as copies.
-fn copies<S: AsRef<str>>(editor: &mut Editor<S>) -> usize {
+fn copies<S: AsRef<str>>(editor: &mut Editor<'_, S>) -> usize {
     let before = all(&editor.view(), is_definition).len();
     editor.normalize();
     before - all(&editor.view(), is_definition).len()
 }
 
 // The destination that the first link of the session's tree under `root` leads to.
-fn first_link_destination(editor: &mut Editor<&str>, root: NodeId) -> Option<String> {
+fn first_link_destination<'id>(
+    editor: &mut Editor<'id, &str>,
+    root: NodeId<'id>,
+) -> Option<String> {
     let view = editor.view();
     let link = view.descendants(root).find(|&id| {
         matches!(
@@ -1736,7 +1729,7 @@ fn clause_3_2_normalize_is_idempotent() {
 }
 
 /// Make one edit of a random kind at random nodes, which may fail.
-fn random_edit(document: &mut Editor<&str>, random: &mut Random) {
+fn random_edit(document: &mut Editor<'_, &str>, random: &mut Random) {
     let view = document.view();
     let ids: Vec<NodeId> = view.root().descendants().map(|node| node.id()).collect();
     let pick = |random: &mut Random| ids[random.below(ids.len())];
@@ -2565,12 +2558,16 @@ fn clause_3_3_a_table_that_the_limit_would_cut_has_no_spelling() {
     source += &"r\n".repeat(129);
     source += "z\n";
     let document = parse(&source);
-    let child = |document: &dyn Read<Text = &str>, parent, kind: fn(&EventKind<'_>) -> bool| {
+    fn child<'id>(
+        document: &dyn Read<'id, Text = &str>,
+        parent: NodeId<'id>,
+        kind: fn(&EventKind<'_>) -> bool,
+    ) -> NodeId<'id> {
         document
             .children(parent)
             .find(|&id| kind(document.node(id).unwrap().kind()))
             .unwrap()
-    };
+    }
     let document = edit(document, |mut document| {
         let root = document.root_id();
         let table = child(&document, root, |kind| {
@@ -2717,7 +2714,7 @@ fn clause_3_4_edited_trees_keep_paragraphs_in_tight_items() {
 }
 
 /// The non-separator children of `id`.
-fn blocks_of(document: &impl Read, id: NodeId) -> Vec<NodeId> {
+fn blocks_of<'id>(document: &impl Read<'id>, id: NodeId<'id>) -> Vec<NodeId<'id>> {
     document
         .children(id)
         .filter(|&id| {
@@ -2736,7 +2733,7 @@ fn parsed_into<R>(
     context: &'static str,
     options: &ParseOptions,
     fragment: &str,
-    session: impl FnOnce(Editor<&'static str>, NodeId) -> R,
+    session: impl for<'id> FnOnce(Editor<'id, &'static str>, NodeId<'id>) -> R,
 ) -> R {
     let document = Document::parse(context, options).unwrap();
     edit(document, |mut document| {
@@ -2794,21 +2791,24 @@ struct TightItem {
 
 impl TightItem {
     /// Open a session of the list with the item, and give it to `session`.
-    fn session<R>(&self, session: impl FnOnce(Editor<&'static str>, NodeId) -> R) -> R {
+    fn session<R>(
+        &self,
+        session: impl for<'id> FnOnce(Editor<'id, &'static str>, NodeId<'id>) -> R,
+    ) -> R {
         let blocks = &self.blocks;
         parsed_into(
             self.context,
             &ParseOptions::default(),
             &self.fragment,
             |mut document, item| {
-                let separator = |document: View<'_, &str>, id: Option<&NodeId>| {
+                fn separator<'id>(document: View<'_, 'id, &str>, id: Option<&NodeId<'id>>) -> bool {
                     id.is_some_and(|&id| {
                         matches!(
                             document.node(id).unwrap().kind(),
                             EventKind::Separator { .. }
                         )
                     })
-                };
+                }
                 for spacer in blocks_of(&document.view(), item) {
                     let view = document.view();
                     let comment = match view.node(spacer).unwrap().kind() {
@@ -2839,15 +2839,20 @@ impl TightItem {
     }
 }
 
-/// The HTML of the session `document` with each list given the tightness and start it has in
-/// `normalized`, the same document normalized: the only change to the HTML that the tight-item
-/// rules make where no list starts with an empty item (3.4). The session renders unnormalized, as a
-/// document does.
-fn with_lists_of(mut document: Editor<&str>, normalized: &impl Read) -> String {
-    for id in all(&document.view(), is_list) {
-        let kind = normalized.node(id).unwrap().kind();
-        if let EventKind::Start(Tag::List { start, tight }) = *kind {
-            if kind != document.view().node(id).unwrap().kind() {
+/// The HTML of the session `document` with each list given the tightness and start of the list in
+/// its place in `normalized`, another session's tree, the same document normalized: the only
+/// change to the HTML that the tight-item rules make where no list starts with an empty item (3.4).
+/// The session renders unnormalized, as a document does.
+fn with_lists_of<'n>(mut document: Editor<'_, &str>, normalized: &impl Read<'n>) -> String {
+    let lists = all(&document.view(), is_list);
+    let normalized: Vec<EventKind<'static>> = all(normalized, is_list)
+        .into_iter()
+        .map(|id| normalized.node(id).unwrap().kind().clone())
+        .collect();
+    assert_eq!(lists.len(), normalized.len());
+    for (id, kind) in lists.into_iter().zip(normalized) {
+        if let EventKind::Start(Tag::List { start, tight }) = kind {
+            if kind != *document.view().node(id).unwrap().kind() {
                 document
                     .set_kind(id, EventKind::Start(Tag::List { start, tight }))
                     .unwrap();
@@ -2900,7 +2905,7 @@ fn assert_tight_item_settles(context: &'static str, blocks: &[&str], options: &M
 /// the second, as under `html_block_blank_lines` one of kind 6 or 7 does before another, so they
 /// have no spelling (3.3). An edit, such as removing the comment `tight_item` puts between them,
 /// gives them. The parser decides, reading the two with a blank line between them.
-fn adjacent_html_blocks(document: View<'_, &str>, parent: NodeId) -> bool {
+fn adjacent_html_blocks<'id>(document: View<'_, 'id, &str>, parent: NodeId<'id>) -> bool {
     let html: Vec<Option<&str>> = blocks_of(&document, parent)
         .into_iter()
         .map(|id| match document.node(id).unwrap().kind() {
@@ -3043,7 +3048,7 @@ fn clause_3_4_tight_items_loosen_where_a_block_needs_a_blank_line() {
     for (fragment, output) in cases {
         for options in [blank_line_html_blocks(), ParseOptions::default()] {
             // Normalized, the document reads as the session's commit gives it. Its lists are read
-            // in the session that normalizes it, whose IDs are the same session's again.
+            // in the session that normalizes it, in document order (`with_lists_of`).
             let (loose, normalized) =
                 parsed_into(replaced, &options, fragment, |mut normalizing, _| {
                     normalizing.normalize();
@@ -3461,53 +3466,13 @@ fn clause_6_2_error_kinds() {
         });
         let loose = document.append_child(root, paragraph()).unwrap();
         document.detach(loose).unwrap();
-        let larger_source = "a\n\n".repeat(100);
-        let outside = edit(parse(&larger_source), |larger| {
-            larger.descendants(larger.root_id()).last().unwrap()
-        });
         let source = parse("s[^n]\n\n[^n]: other\n\n# t\n");
         let nodes: Vec<_> = source.root().children().collect();
         let far = Text::Source(0..10_000);
 
-        // InvalidRange: an ID that is not in the arena, as a node or a parent.
-        type Edit = fn(&mut Editor<&str>, NodeId, &Document<&str>) -> Result<(), StreamError>;
-        let invalid_ids: [Edit; 11] = [
-            |document, id, _| document.set_kind(id, text("x")),
-            |document, id, _| document.append_child(id, text("x")).map(|_| ()),
-            |document, id, _| document.detach(id),
-            |document, id, _| {
-                let root = document.view().root();
-                document.attach(root.id(), id, None)
-            },
-            |document, id, _| {
-                let paragraph_id = first(&document.view(), document.view().root().id());
-                document.attach(id, paragraph_id, None)
-            },
-            |document, id, _| document.extract_children(id).map(|_| ()),
-            |document, id, _| document.set_text(id, "x"),
-            |document, id, _| document.set_syntax(id, None),
-            |document, id, _| document.replace_children(id, "x"),
-            |document, id, source| {
-                document
-                    .insert_from(
-                        id,
-                        None,
-                        source.root().children(),
-                        &InsertOptions::default(),
-                    )
-                    .map(|_| ())
-            },
-            |document, id, source| {
-                document
-                    .replace_heading_section(id, 0, source, true, true)
-                    .map(|_| ())
-            },
-        ];
-        for edit in invalid_ids {
-            assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-                edit(document, outside, &source)
-            });
-        }
+        // InvalidRange: an ID that names no live node, in each place that an ID goes, at each entry
+        // point (`entry_points_refuse_a_freed_node`, in `tests/document_normalize.rs`), as a session
+        // gives and takes only its own IDs, which an edit can free but never takes out of its arena.
         // A source range outside the source.
         assert_rejected(&mut document, StreamError::InvalidRange, |document| {
             document.append_child(paragraph_id, EventKind::Text(far.clone()))
@@ -3523,18 +3488,6 @@ fn clause_6_2_error_kinds() {
             document.insert_from(
                 root,
                 Some(text_id),
-                nodes.iter().copied(),
-                &InsertOptions::default(),
-            )
-        });
-        // A position that is not in the arena.
-        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-            document.attach(root, loose, Some(outside))
-        });
-        assert_rejected(&mut document, StreamError::InvalidRange, |document| {
-            document.insert_from(
-                root,
-                Some(outside),
                 nodes.iter().copied(),
                 &InsertOptions::default(),
             )
@@ -3773,7 +3726,7 @@ fn gap_issue_193() {
 }
 
 /// The lists of `document` and their items, in document order, as they record their spacing.
-fn spacing(document: &impl Read) -> Vec<(NodeId, bool)> {
+fn spacing<'id>(document: &impl Read<'id>) -> Vec<(NodeId<'id>, bool)> {
     document
         .descendants(document.root_id())
         .filter_map(|id| match *document.node(id).unwrap().kind() {
@@ -4225,7 +4178,7 @@ fn gap_issue_231() {
                     .finish(
                         document.view().source(),
                         base_markdown::MarkdownOptions::default(),
-                        base_markdown::Editor::commit
+                        |editor| editor.commit()
                     )
                     .unwrap()
             ),

@@ -233,16 +233,16 @@ fn emphasis_merges() {
 #[test]
 fn refusals_name_what_is_in_the_way() {
     let gfm = ParseOptions::gfm();
-    // An ID beyond the document's arena, found in a session of a larger document.
-    let beyond = edit(
-        Document::parse("a\n\nb\n\nc\n\nd\n".repeat(8), &gfm).unwrap(),
-        |large| large.descendants(large.root_id()).last().unwrap(),
-    );
     let document = Document::parse(String::from("- a\n\nb <http://x.y> c\n"), &gfm).unwrap();
     let refusal = edit(document, |mut editor| {
         let root = editor.root_id();
         let list = editor.children(root).next().unwrap();
         let paragraph = *blocks(&editor).last().unwrap();
+        // An ID that the document no longer has: empty emphasis, which normalizing frees.
+        let freed = editor
+            .append_child(paragraph, EventKind::Start(Tag::Emphasis))
+            .unwrap();
+        editor.normalize();
         let link = editor
             .children(paragraph)
             .find(|&id| {
@@ -263,10 +263,10 @@ fn refusals_name_what_is_in_the_way() {
         editor
             .append_child(emphasis, EventKind::Text(Text::Literal("z")))
             .unwrap();
-        let refused = |result: Result<(), Refusal>| {
+        fn refused<'id>(result: Result<(), Refusal<'id>>) -> (&'static str, Option<NodeId<'id>>) {
             let refusal = result.unwrap_err();
             (refusal.message.rule_id, refusal.node)
-        };
+        }
         assert_eq!(
             refused(editor.emphasize(root, 0..1)),
             ("no-phrasing", Some(root))
@@ -285,15 +285,33 @@ fn refusals_name_what_is_in_the_way() {
             refused(editor.strong(list, 0..1)),
             ("no-phrasing", Some(list))
         );
-        assert_eq!(refused(editor.strike(beyond, 0..1)), ("no-phrasing", None));
+        assert_eq!(refused(editor.strike(freed, 0..1)), ("no-phrasing", None));
         // `b http://x.yz c`: the autolink is the characters 2 to 13.
         assert_eq!(
             refused(editor.emphasize(paragraph, 0..5)),
             ("end-inside", Some(link))
         );
-        editor.emphasize(paragraph, 0..13).err()
+        editor.emphasize(paragraph, 0..13).err().map(|r| r.message)
     });
-    assert!(refusal.is_none_or(|refusal| refusal.message.rule_id == "unwritable-node"));
+    assert!(refusal.is_none_or(|message| message.rule_id == "unwritable-node"));
+    // Attention inside a shortcut that nothing binds, which the operation finds in the copy it
+    // plans on: the refusal names the block's own emphasis, which is live.
+    let document = Document::parse(String::from("[docs *em* more]\n"), &ParseOptions::default());
+    edit(document.unwrap(), |mut editor| {
+        let paragraph = *blocks(&editor).last().unwrap();
+        let emphasis = editor.descendants(paragraph).find(|&id| {
+            matches!(
+                editor.node(id).unwrap().kind(),
+                EventKind::Start(Tag::Emphasis)
+            )
+        });
+        let emphasis = emphasis.unwrap();
+        let refusal = editor.unemphasize(paragraph, 0..14).unwrap_err();
+        assert_eq!(
+            (refusal.message.rule_id, refusal.node),
+            ("in-label", Some(emphasis))
+        );
+    });
 }
 
 /// An operation on a block that is not normalized normalizes its phrasing, which changes its form,
@@ -404,7 +422,7 @@ fn taking_attention_out_checks_the_block_in_its_place() {
         html
     };
     // The first emphasis of `tree`, if any, and the block that holds it.
-    let emphasis_in = |tree: &dyn Read<Text = String>| -> Option<(NodeId, NodeId)> {
+    fn emphasis_in<'id>(tree: &dyn Read<'id, Text = String>) -> Option<(NodeId<'id>, NodeId<'id>)> {
         let emphasis = tree.descendants(tree.root_id()).find(|&id| {
             matches!(
                 tree.node(id).unwrap().kind(),
@@ -415,7 +433,7 @@ fn taking_attention_out_checks_the_block_in_its_place() {
             emphasis,
             tree.node(emphasis).unwrap().parent().unwrap().id(),
         ))
-    };
+    }
     let mut refused = 0;
     for options in [ParseOptions::default(), ParseOptions::gfm()] {
         // With text after the construct, and without, where a complete tag alone on its line
@@ -450,7 +468,8 @@ fn taking_attention_out_checks_the_block_in_its_place() {
                     let (_, block) = emphasis_in(&editor).unwrap();
                     let length = visible(&editor.resolution(), block).len();
                     let snapshot_before = snapshot(&editor);
-                    let result = editor.unemphasize(block, 0..length);
+                    // The refusal's message, as its node is the session's.
+                    let result = editor.unemphasize(block, 0..length).map_err(|r| r.message);
                     (editor.commit(), result, snapshot_before)
                 });
                 let context = format!("{:?} {:?}", source, options.unbound_references);
@@ -624,7 +643,7 @@ fn a_tag_before_a_soft_break_is_taken_out_only_where_it_has_a_spelling() {
         let document =
             normalized(Document::parse(source.to_owned(), &ParseOptions::default()).unwrap());
         // The block whose first child is emphasis.
-        let emphasized = |tree: &dyn Read<Text = String>| {
+        fn emphasized<'id>(tree: &dyn Read<'id, Text = String>) -> NodeId<'id> {
             *blocks(tree)
                 .iter()
                 .find(|&&block| {
@@ -636,7 +655,7 @@ fn a_tag_before_a_soft_break_is_taken_out_only_where_it_has_a_spelling() {
                     )
                 })
                 .unwrap()
-        };
+        }
         for (options, expected) in [
             (MarkdownOptions::default(), written),
             (unwrap.clone(), Some(unwrapped)),
@@ -1169,7 +1188,12 @@ fn a_refused_edit_takes_back_the_spellings_of_its_copy() {
 
 // Put `count` separators in `parent` before its child `before`, as a built or edited tree can
 // hold them.
-fn separators_before(editor: &mut Editor<String>, parent: NodeId, before: NodeId, count: usize) {
+fn separators_before<'id>(
+    editor: &mut Editor<'id, String>,
+    parent: NodeId<'id>,
+    before: NodeId<'id>,
+    count: usize,
+) {
     for _ in 0..count {
         let separator = EventKind::Separator {
             value: Text::Literal("\n"),
@@ -1190,10 +1214,10 @@ fn separators_before(editor: &mut Editor<String>, parent: NodeId, before: NodeId
 #[test]
 fn a_task_paragraph_is_the_first_child_past_at_most_one_separator() {
     let gfm = ParseOptions::gfm();
-    let item = |document: &dyn Read<Text = String>| {
+    fn item<'id>(document: &dyn Read<'id, Text = String>) -> (NodeId<'id>, NodeId<'id>) {
         let block = blocks(document)[0];
         (document.node(block).unwrap().parent().unwrap().id(), block)
-    };
+    }
     for separators in 0..3 {
         let source = String::from("- [ ] *<div>* a\n");
         let document = Document::parse(source, &gfm).unwrap();
@@ -1227,13 +1251,15 @@ fn a_task_paragraph_is_the_first_child_past_at_most_one_separator() {
         edit(detached, |mut detached| {
             let block = item(&detached).1;
             detached.detach(block).unwrap();
-            for (mut editor, block) in [(editor, second), (detached, block)] {
-                // The session's tree, which the commit normalizes.
+            // Each session's tree, which its commit normalizes.
+            fn refused<'id>(editor: &mut Editor<'id>, block: NodeId<'id>) {
                 let before = snapshot(&editor.view());
                 let rule = editor.unemphasize(block, 0..1).unwrap_err().message.rule_id;
                 assert_eq!(rule, "unwritable-node");
                 assert_eq!(snapshot(&editor.view()), before);
             }
+            refused(&mut editor, second);
+            refused(&mut detached, block);
         });
     });
 }

@@ -18,10 +18,10 @@ pub struct InsertOptions {
 
 /// The nodes that [`Editor::insert_from`](crate::Editor::insert_from) added.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct Inserted {
+pub struct Inserted<'id> {
     /// The children that the insert added to the parent, in order: the copies of the selected
     /// nodes and the separators that go between them and the parent's children beside them.
-    pub nodes: Vec<NodeId>,
+    pub nodes: Vec<NodeId<'id>>,
 }
 
 // What an insert copies and where, decided before anything changes.

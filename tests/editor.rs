@@ -17,7 +17,10 @@ use support::session::Read;
 
 // What `resolution` gives for each of `ids`: where it leads, and the events of the subtree under
 // it, which show each reference and footnote call bound or as its text.
-fn bound<S: AsRef<str>>(resolution: &ViewResolution<'_, S>, ids: &BTreeSet<NodeId>) -> Vec<String> {
+fn bound<'id, S: AsRef<str>>(
+    resolution: &ViewResolution<'_, 'id, S>,
+    ids: &BTreeSet<NodeId<'id>>,
+) -> Vec<String> {
     ids.iter()
         .map(|&id| {
             let node = resolution.node(id).unwrap();
@@ -30,9 +33,9 @@ fn bound<S: AsRef<str>>(resolution: &ViewResolution<'_, S>, ids: &BTreeSet<NodeI
 // Assert that the editor's bindings give, for every node that an ID can name, what a fresh
 // resolution gives, where `ids` holds every such node of the arena, and `unnamed` counts the
 // slots that none names: the nodes that normalizing freed, those it added among them.
-fn assert_bindings(
-    editor: &mut Editor<String>,
-    ids: &BTreeSet<NodeId>,
+fn assert_bindings<'id>(
+    editor: &mut Editor<'id, String>,
+    ids: &BTreeSet<NodeId<'id>>,
     unnamed: usize,
     context: &str,
 ) {
@@ -42,13 +45,13 @@ fn assert_bindings(
     assert_eq!(bound(&editor.resolution(), ids), fresh, "{}", context);
 }
 
-fn kind_of(editor: &Editor<String>, id: NodeId) -> &EventKind<'static> {
+fn kind_of<'a, 'id>(editor: &'a Editor<'id, String>, id: NodeId<'id>) -> &'a EventKind<'static> {
     editor.view().node(id).unwrap().kind()
 }
 
 // Note in `ids` every node of each tree that holds one of them, the attached document's and each
 // detached tree's, and the subtrees under `added`.
-fn note(editor: &Editor<String>, ids: &mut BTreeSet<NodeId>, added: &[NodeId]) {
+fn note<'id>(editor: &Editor<'id, String>, ids: &mut BTreeSet<NodeId<'id>>, added: &[NodeId<'id>]) {
     let document = editor.view();
     let roots: Vec<_> = ids
         .iter()
@@ -82,8 +85,8 @@ fn the_session_keeps_its_bindings_those_of_a_fresh_resolution_across_edits() {
         let options = random.parse_options();
         let source = random.concatenate(BLOCKY, 24);
         let document = Document::parse(source.clone(), &options).unwrap();
-        let mut ids = BTreeSet::new();
         document.edit(MarkdownOptions::default(), |mut editor| {
+            let mut ids = BTreeSet::new();
             assert_eq!(
                 editor.options().line_wrapping,
                 MarkdownOptions::default().line_wrapping
@@ -94,7 +97,7 @@ fn the_session_keeps_its_bindings_those_of_a_fresh_resolution_across_edits() {
             for step in 0..30 {
                 let all: Vec<_> = ids.iter().copied().collect();
                 let pick = |random: &mut Random| all[random.below(all.len())];
-                let holds = |editor: &Editor<String>, id: NodeId| {
+                fn holds<'id>(editor: &Editor<'id, String>, id: NodeId<'id>) -> bool {
                     matches!(
                         kind_of(editor, id),
                         EventKind::Start(
@@ -104,7 +107,7 @@ fn the_session_keeps_its_bindings_those_of_a_fresh_resolution_across_edits() {
                                 | Tag::FootnoteDefinition { .. }
                         )
                     )
-                };
+                }
                 let containers: Vec<_> = all
                     .iter()
                     .copied()
@@ -230,7 +233,7 @@ fn the_session_keeps_its_bindings_those_of_a_fresh_resolution_across_edits() {
 /// A commit frees every tree that its session left detached, the subtrees that edits detach, as
 /// each operation of attention frees the old children it replaces at once, and normalizes the
 /// document's tree, so a loop of sessions that leave the tree as it was leaves as many live nodes
-/// as the tree holds, and the IDs of what each freed are refused. A session that changes nothing
+/// as the tree holds: a committed document is exactly its tree. A session that changes nothing
 /// gives the document back as it was.
 #[test]
 fn a_commit_frees_what_its_session_left_detached() {
@@ -238,15 +241,13 @@ fn a_commit_frees_what_its_session_left_detached() {
     let mut document = Document::parse(String::from("a b\n\nc\n"), &ParseOptions::gfm()).unwrap();
     let nodes = live(&document);
     for _ in 0..8 {
-        let (committed, old) = document.edit(MarkdownOptions::default(), |mut editor| {
+        let committed = document.edit(MarkdownOptions::default(), |mut editor| {
             let paragraph = editor.children(editor.root_id()).next().unwrap();
-            let old: Vec<NodeId> = editor.children(paragraph).collect();
             editor.emphasize(paragraph, 0..1).unwrap();
-            (editor.commit(), old)
+            editor.commit()
         });
-        // The IDs are carried across the commit only to see that the next session refuses them.
+        assert_eq!(live(&committed), committed.root().descendants().count());
         document = committed.edit(MarkdownOptions::default(), |mut editor| {
-            assert!(old.iter().all(|&id| editor.view().node(id).is_none()));
             let paragraph = editor.children(editor.root_id()).next().unwrap();
             editor.unemphasize(paragraph, 0..1).unwrap();
             editor.commit()
@@ -255,7 +256,7 @@ fn a_commit_frees_what_its_session_left_detached() {
     }
     assert_eq!(to_markdown(&document).unwrap(), "a b\n\nc\n");
     // A paragraph built and detached in the session, and one detached from the tree.
-    let (committed, last, built, text) = document.edit(MarkdownOptions::default(), |mut editor| {
+    let committed = document.edit(MarkdownOptions::default(), |mut editor| {
         let last = editor
             .view()
             .root()
@@ -273,16 +274,17 @@ fn a_commit_frees_what_its_session_left_detached() {
             .unwrap();
         editor.detach(built).unwrap();
         editor.detach(last).unwrap();
-        (editor.commit(), last, built, text)
+        assert!(editor.view().node(text).is_some());
+        editor.commit()
     });
     assert_eq!(to_markdown(&committed).unwrap(), "a b\n");
+    assert_eq!(live(&committed), committed.root().descendants().count());
     let slots = format!("{:?}", committed.slots().collect::<Vec<_>>());
+    // A session whose edits are each refused changes nothing.
     document = committed.edit(MarkdownOptions::default(), |mut editor| {
-        for id in [built, text, last] {
-            assert!(editor.view().node(id).is_none(), "{:?} is not freed", id);
-        }
-        assert!(editor.set_text(text, "e").is_err());
-        assert!(editor.detach(last).is_err());
+        let root = editor.root_id();
+        assert!(editor.set_text(root, "e").is_err());
+        assert!(editor.detach(root).is_err());
         editor.commit()
     });
     let after = format!("{:?}", document.slots().collect::<Vec<_>>());
@@ -344,54 +346,56 @@ fn the_view_and_its_resolution_read_what_the_document_reads() {
 }
 
 /// A view's nodes are `Copy`; two are equal, and hash alike, where they name the same node of the
-/// same document, so the same ID in another session's document names another node; each formats
+/// same document, so a node of another document, a copy, is another node, as a committed
+/// document's are, and another session's cannot be compared, as its brand is another; each formats
 /// as its node's ID, as a committed document's node does. Their children and subtrees clone. A node that is not a heading has no
 /// section, and a heading with no heading after it has its following siblings.
 #[test]
 fn a_views_nodes_are_equal_where_they_name_one_node_of_one_document() {
     let document = Document::parse(String::from("# h\n\nb\n"), &ParseOptions::default()).unwrap();
-    document.clone().edit(MarkdownOptions::default(), |editor| {
-        document.edit(MarkdownOptions::default(), |other| {
-            let view = editor.view();
-            let root = view.root();
-            let heading = root.first_child().unwrap();
-            fn cloned<T: Clone>(value: &T) -> T {
-                value.clone()
-            }
-            assert_eq!(cloned(&heading), heading);
-            assert_eq!(editor.view().root(), root);
-            assert_ne!(heading, root);
-            assert_eq!(other.view().root().id(), root.id());
-            assert_ne!(other.view().root(), root);
-            let nodes: std::collections::HashSet<_> =
-                vec![root, heading, editor.view().root(), other.view().root()]
-                    .into_iter()
-                    .collect();
-            assert_eq!(nodes.len(), 3);
-            assert_eq!(
-                format!("{:?}", heading),
-                format!("NodeRef({:?})", heading.id())
-            );
-            // A committed document's node, which gives no ID, formats as the same node of a session's.
-            let committed =
-                Document::parse(String::from("# h\n\nb\n"), &ParseOptions::default()).unwrap();
-            let committed_heading = committed.root().first_child().unwrap();
-            assert_eq!(format!("{:?}", committed_heading), format!("{:?}", heading));
-            let children = root.children();
-            assert_eq!(format!("{:?}", children), "Children { .. }");
-            assert_eq!(
-                cloned(&children).collect::<Vec<_>>(),
-                children.collect::<Vec<_>>()
-            );
-            let descendants = root.descendants();
-            assert_eq!(format!("{:?}", descendants), "Descendants { .. }");
-            assert_eq!(
-                cloned(&descendants).collect::<Vec<_>>(),
-                descendants.collect::<Vec<_>>()
-            );
-            assert_eq!(root.heading_section_last(true), None);
-            assert_eq!(heading.heading_section_last(false), root.children().last());
-        });
+    let copy = document.clone();
+    let committed: std::collections::HashSet<_> =
+        vec![document.root(), copy.root(), document.root()]
+            .into_iter()
+            .collect();
+    assert_eq!(committed.len(), 2);
+    document.edit(MarkdownOptions::default(), |editor| {
+        let view = editor.view();
+        let root = view.root();
+        let heading = root.first_child().unwrap();
+        fn cloned<T: Clone>(value: &T) -> T {
+            value.clone()
+        }
+        assert_eq!(cloned(&heading), heading);
+        assert_eq!(editor.view().root(), root);
+        assert_ne!(heading, root);
+        let nodes: std::collections::HashSet<_> = vec![root, heading, editor.view().root()]
+            .into_iter()
+            .collect();
+        assert_eq!(nodes.len(), 2);
+        assert_eq!(
+            format!("{:?}", heading),
+            format!("NodeRef({:?})", heading.id())
+        );
+        // A committed document's node, which gives no ID, formats as the same node of a session's.
+        let committed =
+            Document::parse(String::from("# h\n\nb\n"), &ParseOptions::default()).unwrap();
+        let committed_heading = committed.root().first_child().unwrap();
+        assert_eq!(format!("{:?}", committed_heading), format!("{:?}", heading));
+        let children = root.children();
+        assert_eq!(format!("{:?}", children), "Children { .. }");
+        assert_eq!(
+            cloned(&children).collect::<Vec<_>>(),
+            children.collect::<Vec<_>>()
+        );
+        let descendants = root.descendants();
+        assert_eq!(format!("{:?}", descendants), "Descendants { .. }");
+        assert_eq!(
+            cloned(&descendants).collect::<Vec<_>>(),
+            descendants.collect::<Vec<_>>()
+        );
+        assert_eq!(root.heading_section_last(true), None);
+        assert_eq!(heading.heading_section_last(false), root.children().last());
     });
 }
 
@@ -402,7 +406,7 @@ fn events(events: base_markdown::DocumentEvents<'_, String>) -> String {
 // Assert that `resolution`, a session's, reads what `fresh` reads of the same document, whose
 // HTML is `expected`. A node formats as its node's ID, so the session's nodes and the document's
 // are compared by their formats.
-fn reads_as(resolution: &ViewResolution<'_>, fresh: &Resolution<'_>, expected: &str) {
+fn reads_as(resolution: &ViewResolution<'_, '_>, fresh: &Resolution<'_>, expected: &str) {
     let document = fresh.document();
     let root = document.root();
     let same = |in_session: &dyn core::fmt::Debug, settled: &dyn core::fmt::Debug| {

@@ -19,7 +19,7 @@ use support::session::Read;
 use support::unchanged_by_normalize;
 
 /// The label a node is written with, if it has one.
-fn label_of<'a>(document: &'a impl Read, kind: &'a EventKind<'_>) -> Option<&'a str> {
+fn label_of<'id, 'a>(document: &'a impl Read<'id>, kind: &'a EventKind<'_>) -> Option<&'a str> {
     label_in(document.source(), kind)
 }
 
@@ -38,7 +38,7 @@ fn label_in<'a>(source: &'a str, kind: &'a EventKind<'_>) -> Option<&'a str> {
 }
 
 /// The nodes of `document` with a label, in document order.
-fn labelled(document: &impl Read) -> Vec<NodeId> {
+fn labelled<'id>(document: &impl Read<'id>) -> Vec<NodeId<'id>> {
     document
         .descendants(document.root_id())
         .filter(|&id| label_of(document, document.node(id).unwrap().kind()).is_some())
@@ -46,7 +46,7 @@ fn labelled(document: &impl Read) -> Vec<NodeId> {
 }
 
 /// The nodes with a label of the document that `view` reads, in document order.
-fn labelled_in(view: View<'_, String>) -> Vec<NodeId> {
+fn labelled_in<'id>(view: View<'_, 'id, String>) -> Vec<NodeId<'id>> {
     view.root()
         .descendants()
         .filter(|node| label_in(view.source(), node.kind()).is_some())
@@ -152,7 +152,7 @@ fn sources(count: usize, seed: u64) -> Vec<String> {
 
 /// Assign each label of the document that `editor` edits back to its node, which must accept it,
 /// and return how many.
-fn reassign(editor: &mut Editor<String>, source: &str) -> usize {
+fn reassign(editor: &mut Editor<'_, String>, source: &str) -> usize {
     let ids = labelled_in(editor.view());
     for &id in &ids {
         let kind = editor.view().node(id).unwrap().kind().clone();

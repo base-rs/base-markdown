@@ -335,12 +335,12 @@ fn containers<T: Tree>(document: &T) -> Vec<NodeRef<'_, T::Marker, T::Text>> {
 
 // Whether each copy of `inserted` has its original's shape, and the parent renders as its
 // children do apart: no copy runs into a child beside it.
-fn copies_and_parent(
-    document: View<'_>,
+fn copies_and_parent<'id>(
+    document: View<'_, 'id>,
     source: &Document,
     selected: &[NodeRef<'_>],
-    inserted: &base_markdown::Inserted,
-    parent: NodeId,
+    inserted: &base_markdown::Inserted<'id>,
+    parent: NodeId<'id>,
 ) -> Result<(), String> {
     let originals = selected
         .iter()
@@ -412,7 +412,7 @@ fn copies_and_parent(
 // the text `<call>`, without the definitions and footnote definitions it holds, which render
 // nothing where they are, and the footnote definition it is, if it is one, and without the
 // paragraphs that a tight list leaves out, with whitespace collapsed.
-fn rendered_alone(document: View<'_>, id: NodeId) -> String {
+fn rendered_alone<'id>(document: View<'_, 'id>, id: NodeId<'id>) -> String {
     let document_tag = |start: bool| Event {
         kind: if start {
             document_start()

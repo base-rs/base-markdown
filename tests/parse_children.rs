@@ -30,7 +30,7 @@ fn rendered(document: &impl Tree) -> String {
 
 /// The tree of `editor`'s session as `canonical` describes it, before the commit normalizes the
 /// tree.
-fn canonical_in(editor: &Editor) -> Vec<String> {
+fn canonical_in(editor: &Editor<'_>) -> Vec<String> {
     support::fixture::canonical_of_view(editor.view())
 }
 
@@ -52,7 +52,7 @@ fn reads_back(document: Document) -> String {
 /// document without any of the replaced children. A `Resolution` takes time linear in the
 /// document to build, so the per-call bound that the timing tests check is the parse given one,
 /// and the copy.
-fn replace_each(editor: &mut Editor, edits: &[(NodeId, &str)]) {
+fn replace_each<'id>(editor: &mut Editor<'id>, edits: &[(NodeId<'id>, &str)]) {
     for &(parent, _) in edits {
         editor.extract_children(parent).unwrap();
     }
@@ -75,7 +75,7 @@ fn replace_each(editor: &mut Editor, edits: &[(NodeId, &str)]) {
 }
 
 /// Replace the children of `parent` with a copy of `fragment`'s.
-fn copy_in(editor: &mut Editor, parent: NodeId, fragment: &Document) {
+fn copy_in<'id>(editor: &mut Editor<'id>, parent: NodeId<'id>, fragment: &Document) {
     editor.extract_children(parent).unwrap();
     let children = fragment.root().children();
     editor
@@ -356,13 +356,6 @@ fn lists_tables_and_their_parts_and_leaves_are_rejected() {
         assert!(matches!(
             editor.replace_children(text, "x"),
             Err(StreamError::Unbalanced)
-        ));
-        let missing = edit(parse("a\n\nb\n\nc\n\nd\n\ne\n\nf\n\ng\n\nh\n"), |foreign| {
-            foreign.descendants(foreign.root_id()).last().unwrap()
-        });
-        assert!(matches!(
-            editor.replace_children(missing, "x"),
-            Err(StreamError::InvalidRange)
         ));
         let view = editor.view();
         assert_eq!(kinds(view.root()), before);

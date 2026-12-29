@@ -466,7 +466,7 @@ fn frontmatter_belongs_to_the_root() {
 
 // Give the root of the session's `document` the frontmatter body `body`, keeping its line ending.
 fn set_frontmatter<S: AsRef<str>>(
-    document: &mut Editor<S>,
+    document: &mut Editor<'_, S>,
     body: &str,
 ) -> Result<(), base_markdown::stream::StreamError> {
     let view = document.view();
@@ -502,7 +502,7 @@ fn an_edited_lf_body_equal_to_the_whole_block_stays_an_edit_after_rebuilding() {
             .finish(
                 String::from(view.source()),
                 base_markdown::MarkdownOptions::default(),
-                base_markdown::Editor::commit,
+                |editor| editor.commit(),
             )
             .unwrap()
     });

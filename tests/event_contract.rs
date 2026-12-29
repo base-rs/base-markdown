@@ -5,7 +5,7 @@ use base_markdown::stream::Target;
 use base_markdown::{
     render_events,
     stream::{Event, EventKind, StreamError, Tag, TagKind, Text},
-    BuildProgress, Document, DocumentBuilder, Editor, EventHtmlRenderer, MarkdownOptions, Options,
+    BuildProgress, Document, DocumentBuilder, EventHtmlRenderer, MarkdownOptions, Options,
     ParseOptions,
 };
 
@@ -307,7 +307,7 @@ fn build(source: &str, kind: EventKind<'static>) -> Result<(), StreamError> {
         .finish(
             source,
             base_markdown::MarkdownOptions::default(),
-            base_markdown::Editor::commit,
+            |editor| editor.commit(),
         )
         .map(drop)
 }
@@ -432,7 +432,20 @@ fn code_block_info_strings_that_cannot_be_written_are_rejected() {
             .unwrap()
             .id();
         let root = root.id();
-        let check = |editor: &mut Editor<&str>, kind: EventKind<'static>, valid: bool| {
+        // Out-of-range text is reported as such, in the info string or the value.
+        let out_of_range = EventKind::CodeBlock {
+            value: Text::Source(0..99),
+            info: Some(Text::Literal("x")),
+            fence: None,
+            unclosed: false,
+        };
+        for kind in [block(Some(Text::Source(0..99))), out_of_range] {
+            assert!(matches!(
+                editor.set_kind(code, kind),
+                Err(StreamError::InvalidRange)
+            ));
+        }
+        let mut check = |kind: EventKind<'static>, valid: bool| {
             let results = [
                 editor.set_kind(code, kind.clone()),
                 editor.append_child(root, kind.clone()).map(drop),
@@ -464,28 +477,15 @@ fn code_block_info_strings_that_cannot_be_written_are_rejected() {
             Text::from(String::new()),
             Text::Source(1..1),
         ] {
-            check(&mut editor, block(Some(empty)), false);
+            check(block(Some(empty)), false);
         }
         for info in [
             "x", "~x", "`x", "a b", " x\t", "a\nb", "\r", "&amp;", "\\", "math", " ",
         ] {
-            check(&mut editor, block(Some(Text::Literal(info))), true);
+            check(block(Some(Text::Literal(info))), true);
         }
-        check(&mut editor, block(Some(Text::Source(0..1))), true);
-        // Out-of-range text is reported as such, in the info string or the value.
-        let out_of_range = EventKind::CodeBlock {
-            value: Text::Source(0..99),
-            info: Some(Text::Literal("x")),
-            fence: None,
-            unclosed: false,
-        };
-        for kind in [block(Some(Text::Source(0..99))), out_of_range] {
-            assert!(matches!(
-                editor.set_kind(code, kind),
-                Err(StreamError::InvalidRange)
-            ));
-        }
-        check(&mut editor, block(None), true);
+        check(block(Some(Text::Source(0..1))), true);
+        check(block(None), true);
     });
 }
 
@@ -540,11 +540,9 @@ fn builder_failures_are_permanent_and_completion_does_not_pull_again() {
         assert!(builder.consume(&mut input.into_iter(), usize::MAX).is_err());
         assert!(builder.consume(&mut std::iter::empty(), 0).is_err());
         assert!(builder
-            .finish(
-                "",
-                base_markdown::MarkdownOptions::default(),
-                base_markdown::Editor::commit
-            )
+            .finish("", base_markdown::MarkdownOptions::default(), |editor| {
+                editor.commit()
+            })
             .is_err());
     }
     let mut builder = DocumentBuilder::new();
@@ -560,11 +558,9 @@ fn builder_failures_are_permanent_and_completion_does_not_pull_again() {
     );
     assert_eq!(
         builder
-            .finish(
-                "",
-                base_markdown::MarkdownOptions::default(),
-                base_markdown::Editor::commit
-            )
+            .finish("", base_markdown::MarkdownOptions::default(), |editor| {
+                editor.commit()
+            })
             .unwrap()
             .slots()
             .len(),
@@ -692,21 +688,6 @@ fn edits_detach_every_supported_leaf_and_preserve_arena_links() {
                 ));
             }
         }
-    });
-    // IDs from another arena, found in a session of it, are checked before indexing.
-    let other = Document::parse("a *b* c", &Options::default().parse).unwrap();
-    let id = other.edit(MarkdownOptions::default(), |other| {
-        let mut node = other.view().root().first_child().unwrap();
-        node = node.first_child().unwrap();
-        while let Some(next) = node.next_sibling() {
-            node = next;
-        }
-        node.id()
-    });
-    let tiny = Document::parse("", &Options::default().parse).unwrap();
-    tiny.edit(MarkdownOptions::default(), |mut tiny| {
-        assert!(tiny.set_text(id, "x").is_err());
-        assert!(tiny.set_kind(id, EventKind::Rule).is_err());
     });
 }
 
@@ -1482,7 +1463,7 @@ fn definition_labels_longer_than_the_parser_reads_are_rejected() {
                                 .finish(
                                     label,
                                     base_markdown::MarkdownOptions::default(),
-                                    base_markdown::Editor::commit,
+                                    |editor| editor.commit(),
                                 )
                                 .map(drop)
                         })

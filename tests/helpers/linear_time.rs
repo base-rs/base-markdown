@@ -16,11 +16,11 @@ pub(crate) fn parse(source: &str) -> Document {
 }
 
 /// The children of `id` whose kind `keep` accepts.
-pub(crate) fn children(
-    document: &impl Read,
-    id: NodeId,
+pub(crate) fn children<'id>(
+    document: &impl Read<'id>,
+    id: NodeId<'id>,
     keep: fn(&EventKind<'_>) -> bool,
-) -> Vec<NodeId> {
+) -> Vec<NodeId<'id>> {
     document
         .children(id)
         .filter(|&child| keep(document.node(child).unwrap().kind()))

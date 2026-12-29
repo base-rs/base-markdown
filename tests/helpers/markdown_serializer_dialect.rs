@@ -45,7 +45,7 @@ pub(crate) fn unwritable(document: &Document<String>) -> bool {
 pub(crate) fn heading<R>(
     options: &ParseOptions,
     children: Vec<EventKind<'static>>,
-    session: impl FnOnce(base_markdown::Editor<String>) -> R,
+    session: impl for<'id> FnOnce(base_markdown::Editor<'id, String>) -> R,
 ) -> R {
     use base_markdown::stream::{Event, TagKind};
     let empty = Document::parse(String::new(), options).unwrap();

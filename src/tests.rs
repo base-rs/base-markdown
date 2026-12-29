@@ -21,7 +21,7 @@ use base_markdown::{Document, Editor, View};
 
 /// The tree of `view`'s root as a document of its own, as `support::session::as_built` rebuilds it,
 /// not normalized, as the session that rebuild opens is ended without its commit.
-pub(crate) fn as_built<S: AsRef<str>>(view: View<'_, S>) -> Document<String> {
+pub(crate) fn as_built<S: AsRef<str>>(view: View<'_, '_, S>) -> Document<String> {
     support::session::as_built(view, support::unsettled::end)
 }
 
@@ -32,7 +32,7 @@ pub(crate) fn built(node: &support::fixture::Node) -> Document {
 }
 
 /// End `editor` without its commit, giving its tree as it is, not normalized.
-pub(crate) fn unsettled<S: AsRef<str>>(editor: Editor<S>) -> Document<S> {
+pub(crate) fn unsettled<S: AsRef<str>>(editor: Editor<'_, S>) -> Document<S> {
     support::unsettled::end(editor)
 }
 

@@ -11,7 +11,7 @@ use crate::tests::helpers::markdown_serializer_link_reference::{
 };
 use base_markdown::stream::Target;
 use base_markdown::stream::{EventKind, Reference, Tag, Text as EventText};
-use base_markdown::{Document, LineWrapping, MarkdownOptions, ParseOptions};
+use base_markdown::{Document, LineWrapping, MarkdownOptions, NodeId, ParseOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::rejected;
 use support::fixture::to_markdown as to;
@@ -650,7 +650,7 @@ fn shortcut_labels_longer_than_a_full_label_round_trip() {
 fn shortcut_whose_text_an_edit_changed_is_unwritable() {
     use base_markdown::stream::{EventKind, Tag, Text as Value};
     // The first link, or the first text in one.
-    let first = |document: &dyn Read<Text = String>, text: bool| {
+    fn first<'id>(document: &dyn Read<'id, Text = String>, text: bool) -> NodeId<'id> {
         let link = document
             .descendants(document.root_id())
             .find(|&id| {
@@ -665,7 +665,7 @@ fn shortcut_whose_text_an_edit_changed_is_unwritable() {
         } else {
             link
         }
-    };
+    }
     for (source, child) in [
         ("[A]\n\n[A]: /q\n", EventKind::Text(Value::Literal("B"))),
         ("[X][]\n\n[X]: /r\n", EventKind::Text(Value::Literal("B"))),

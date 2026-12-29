@@ -7,7 +7,7 @@ mod support;
 use base_markdown::markdown::{IndentOptions, Options};
 use base_markdown::{
     stream::{EventKind, Tag, Text as Value},
-    Committed, Document, Editor, NodeRef, ParseOptions,
+    Committed, Document, Editor, NodeId, NodeRef, ParseOptions,
 };
 use pretty_assertions::assert_eq;
 use support::fixture::to_markdown_with_options;
@@ -759,7 +759,7 @@ enum Before {
 /// checks the Markdown reads back as the same tree, with the list tight, and writes the same.
 fn assert_tight_join(
     before: Before,
-    next: impl Fn(&mut Editor, base_markdown::NodeId),
+    next: impl for<'id> Fn(&mut Editor<'id>, base_markdown::NodeId<'id>),
     options: &Options,
     expected: &str,
 ) {
@@ -772,7 +772,7 @@ fn assert_tight_join(
 fn assert_join(
     tight: bool,
     before: Before,
-    next: impl Fn(&mut Editor, base_markdown::NodeId),
+    next: impl for<'id> Fn(&mut Editor<'id>, base_markdown::NodeId<'id>),
     options: &Options,
     expected: &str,
 ) {
@@ -863,7 +863,10 @@ fn assert_join(
     );
 }
 
-fn add_block(tag: Tag<'static>, text: &'static str) -> impl Fn(&mut Editor, base_markdown::NodeId) {
+fn add_block(
+    tag: Tag<'static>,
+    text: &'static str,
+) -> impl for<'id> Fn(&mut Editor<'id>, base_markdown::NodeId<'id>) {
     move |editor, item| {
         let block = editor
             .append_child(item, EventKind::Start(tag.clone()))
@@ -915,7 +918,7 @@ fn fences_code_joined_by_a_line_ending_to_text_in_a_tight_item() {
     // A fence interrupts a definition or paragraph, or a container ending in one, before it, so
     // code after one is joined to it by a line ending and the list stays tight (#173).
     let options = Options::default();
-    let code = |editor: &mut Editor, item| {
+    fn code<'id>(editor: &mut Editor<'id>, item: NodeId<'id>) {
         editor
             .append_child(
                 item,
@@ -927,7 +930,7 @@ fn fences_code_joined_by_a_line_ending_to_text_in_a_tight_item() {
                 },
             )
             .unwrap();
-    };
+    }
     for (before, expected) in [
         (
             Before::Definition("/u"),
@@ -947,8 +950,8 @@ fn code_after_text_in_a_spread_item_reads_back_spread() {
     // code, and the item reads back recording spread and is written the same the second time
     // (#184).
     let options = Options::default();
-    let code = |value: &'static str| {
-        move |editor: &mut Editor, item| {
+    fn code(value: &'static str) -> impl for<'id> Fn(&mut Editor<'id>, NodeId<'id>) {
+        move |editor, item| {
             editor
                 .append_child(
                     item,
@@ -961,7 +964,7 @@ fn code_after_text_in_a_spread_item_reads_back_spread() {
                 )
                 .unwrap();
         }
-    };
+    }
     for (before, expected) in [
         (Before::Paragraph, "- a\n\n  ```\n  x\n  ```\n"),
         (Before::Definition("/u"), "- [c]: /u\n\n  ```\n  x\n  ```\n"),
