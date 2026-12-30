@@ -9,8 +9,11 @@
 //! an HTML block is in move it: an item by the spaces before its marker, its padding, and
 //! whether it starts with a blank line; a block quote by the spaces before its `>` on its first
 //! line, or by starting with a line of `>` alone; and a footnote definition by whether its first
-//! block starts on its label's line. Each container chooses from these finitely many plans the
-//! first, in order of preference, under which everything it holds can be written, and the blocks
+//! block starts on its label's line. A block quote's later lines take spaces before their `>`
+//! too, which the HTML block chooses, the fewest that fit (`State::html_spaces`): on its first
+//! line, and, only where no plan fits without them, on its other lines apart
+//! (`State::first_plan`). Each container chooses from these finitely many plans the first, in
+//! order of preference, under which everything it holds can be written, and the blocks
 //! after it in its container too, where its plan reaches them: an item's width bounds the
 //! spaces before the marker of the item after it and the indentation of an HTML block after its
 //! list (`Position::prev`). So the search backtracks over the nesting, and a plan that only a
@@ -219,8 +222,15 @@ fn prev<S: AsRef<str>>(document: &Document<S>, node: NodeIndex, position: Positi
 
 /// The part of `position` that whether `node` can be written there depends on: its columns
 /// modulo 4, as a tab reaches the next multiple of 4, what it follows on its line, whether its
-/// lines can take spaces before a `>`, and the width of the item before it (`prev`).
-fn key<S: AsRef<str>>(document: &Document<S>, node: NodeIndex, position: Position) -> u16 {
+/// lines can take spaces before a `>`, and the width of the item before it (`prev`), which
+/// takes five bits, as it is at most `ITEM_WIDTH_LIMIT` plus one; and whether the plan lets the
+/// other lines of an HTML block take spaces before a `>` (`State::other_line_spaces`).
+fn key<S: AsRef<str>>(
+    document: &Document<S>,
+    node: NodeIndex,
+    position: Position,
+    other_lines: bool,
+) -> u16 {
     let after = match position.after {
         After::Line => 0,
         After::Marker => 1,
@@ -232,7 +242,11 @@ fn key<S: AsRef<str>>(document: &Document<S>, node: NodeIndex, position: Positio
         | u16::from(position.shift) << 6
         | u16::from(position.quoted) << 7
         | prev(document, node, position) << 8
+        | u16::from(other_lines) << 13
 }
+
+// `prev` takes the five bits from 8 that `key` gives it.
+const _: () = assert!(ITEM_WIDTH_LIMIT + 1 < 1 << 5);
 
 fn next_flow<S: AsRef<str>>(document: &Document<S>, node: NodeIndex) -> Option<NodeIndex> {
     core::iter::successors(document.linked(node).next_sibling, |&id| {
@@ -366,10 +380,11 @@ impl State<'_> {
         if !self.holds_html(document, node) || self.depth + depth > NESTING_DEPTH_LIMIT {
             return true;
         }
-        if let Some(known) = self
-            .plans
-            .get(&self.local, node, key(document, node, position))
-        {
+        if let Some(known) = self.plans.get(
+            &self.local,
+            node,
+            key(document, node, position, self.other_line_spaces),
+        ) {
             return known;
         }
         // The siblings after `node` are worked out first, last first, at each `Position::prev`
@@ -383,7 +398,11 @@ impl State<'_> {
             let rest = Position::after(position, current, None);
             if self
                 .plans
-                .get(&self.local, next, key(document, next, rest))
+                .get(
+                    &self.local,
+                    next,
+                    key(document, next, rest, self.other_line_spaces),
+                )
                 .is_some()
             {
                 break;
@@ -406,11 +425,19 @@ impl State<'_> {
             self.fill(document, node, position, depth);
         } else {
             let result = self.writable_here(document, node, position, depth);
-            self.plans
-                .set(&self.local, node, key(document, node, position), result);
+            self.plans.set(
+                &self.local,
+                node,
+                key(document, node, position, self.other_line_spaces),
+                result,
+            );
         }
         self.plans
-            .get(&self.local, node, key(document, node, position))
+            .get(
+                &self.local,
+                node,
+                key(document, node, position, self.other_line_spaces),
+            )
             .expect("fill works out every prev")
     }
 
@@ -442,8 +469,12 @@ impl State<'_> {
             }
             _ => (self.writable_here(document, node, alone, depth), false),
         };
-        self.plans
-            .set(&self.local, node, key(document, node, alone), none);
+        self.plans.set(
+            &self.local,
+            node,
+            key(document, node, alone, self.other_line_spaces),
+            none,
+        );
         let mut result = free;
         for prev in 1..=widths {
             let position = Position {
@@ -453,8 +484,12 @@ impl State<'_> {
             if none && !result {
                 result = self.writable_here(document, node, position, depth);
             }
-            self.plans
-                .set(&self.local, node, key(document, node, position), result);
+            self.plans.set(
+                &self.local,
+                node,
+                key(document, node, position, self.other_line_spaces),
+                result,
+            );
         }
     }
 
@@ -481,7 +516,8 @@ impl State<'_> {
                 None => self.after_writable(document, node, position, None, depth),
             },
             EventKind::Html { block: true, .. } => {
-                self.html_spaces(document, node, position).is_some()
+                self.html_spaces(document, node, position, self.other_line_spaces)
+                    .is_some()
                     && self.after_writable(document, node, position, None, depth)
             }
             EventKind::Start(Tag::BlockQuote) => {
@@ -568,6 +604,30 @@ impl State<'_> {
         self.after_writable(document, after, position, Some(plan.width(marker)), depth)
     }
 
+    /// The first plan that `choose` gives where the lines of HTML blocks after their first take
+    /// no spaces before a `>` (`html_spaces`), and only where it gives none, the first where they
+    /// take them: a plan without them is preferred, so that one that fits only with them is
+    /// written at all, as `> 1.    <div>\n>\n>       \t<!-- x -->` is written with a padding of
+    /// four, where a padding of one would fit only with three spaces before its other lines' `>`.
+    /// Each search is bounded (`key`), so the second at most doubles the work. Only a container
+    /// being written chooses so: a search inside another's keeps the plan that the search is for,
+    /// and a container in it, written, chooses again, with what its plan reaches.
+    pub(super) fn first_plan<T>(
+        &mut self,
+        mut choose: impl FnMut(&mut Self) -> Option<T>,
+    ) -> Option<T> {
+        debug_assert!(
+            !self.other_line_spaces,
+            "a container being written chooses its plan"
+        );
+        choose(self).or_else(|| {
+            self.other_line_spaces = true;
+            let plan = choose(self);
+            self.other_line_spaces = false;
+            plan
+        })
+    }
+
     /// The first plan, of the spaces before its `>` or a line of `>` alone, under which block
     /// quote `node` at `position` can be written, or `None` where none can.
     pub(super) fn quote_choice<S: AsRef<str>>(
@@ -622,7 +682,7 @@ impl State<'_> {
         position: Position,
         width: usize,
     ) -> bool {
-        self.footnote_choice(document, node, position, width, 0)
+        self.first_plan(|state| state.footnote_choice(document, node, position, width, 0))
             .unwrap_or_else(|| {
                 flow_children(document, node).next().is_some_and(|first| {
                     matches!(

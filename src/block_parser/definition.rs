@@ -14,8 +14,12 @@ static PAREN_TITLE_MARKERS: AsciiSet = AsciiSet::new(b"()\\\r\n");
 
 pub(super) struct Metadata {
     pub label: Text<'static>,
+    /// Where the `]` that ends its label is in the source.
+    pub label_end: usize,
     pub destination: Text<'static>,
     pub title: Option<Text<'static>>,
+    /// Where the marker that closes its title is in the source, where it has one, empty or not.
+    pub title_end: Option<usize>,
     pub end: usize,
 }
 
@@ -262,6 +266,7 @@ pub(super) fn scan(
     let after_destination = cursor.consumed;
     cursor.whitespace();
     let mut title = None;
+    let mut title_end = None;
     let end = if cursor.consumed > after_destination
         && matches!(cursor.byte(), Some(b'"' | b'\'' | b'('))
     {
@@ -269,56 +274,17 @@ pub(super) fn scan(
             b'(' => b')',
             byte => byte,
         };
-        let title_markers = match marker {
-            b'"' => &DOUBLE_TITLE_MARKERS,
-            b'\'' => &SINGLE_TITLE_MARKERS,
-            _ => &PAREN_TITLE_MARKERS,
-        };
         cursor.bump();
         let title_start = cursor.clone();
-        let mut valid = true;
-        loop {
-            match cursor.byte() {
-                Some(byte) if byte == marker => break,
-                None => {
-                    valid = false;
-                    break;
-                }
-                Some(b'(') if marker == b')' => {
-                    valid = false;
-                    break;
-                }
-                Some(b'\\') => {
-                    cursor.bump();
-                    if cursor
-                        .byte()
-                        .is_some_and(|byte| byte.is_ascii_punctuation())
-                    {
-                        cursor.bump();
-                    }
-                }
-                Some(b'\r' | b'\n') => {
-                    cursor.newline();
-                    cursor.spaces();
-                    if matches!(cursor.byte(), None | Some(b'\r' | b'\n')) {
-                        valid = false;
-                        break;
-                    }
-                }
-                Some(_) => {
-                    let count = title_markers.find(&source.as_bytes()[cursor.at..cursor.range.end]);
-                    cursor.advance(count);
-                }
-            }
-        }
-        if valid {
-            let title_end = cursor.at;
+        if title_close(&mut cursor, marker) {
+            let end = cursor.at;
             cursor.bump();
-            if let Some(end) = cursor.line_end() {
-                if title_end > title_start.at {
-                    title = Some(title_start.value(title_end, true));
+            if let Some(line_end) = cursor.line_end() {
+                if end > title_start.at {
+                    title = Some(title_start.value(end, true));
                 }
-                end
+                title_end = Some(end);
+                line_end
             } else {
                 checkpoint?
             }
@@ -330,8 +296,63 @@ pub(super) fn scan(
     };
     Some(Metadata {
         label: label_start.value(label_end, false),
+        label_end,
         destination: decode_string(source, destination_start..destination_end),
         title,
+        title_end,
         end,
     })
+}
+
+/// Move `cursor`, in a title, to the `marker` that closes it, `)` for one opened with `(`, and
+/// whether one does: no blank line, end of input or, in parentheses, unescaped `(` comes first.
+fn title_close<I: Iterator<Item = (Range<usize>, usize)> + Clone>(
+    cursor: &mut Cursor<'_, I>,
+    marker: u8,
+) -> bool {
+    let markers = match marker {
+        b'"' => &DOUBLE_TITLE_MARKERS,
+        b'\'' => &SINGLE_TITLE_MARKERS,
+        _ => &PAREN_TITLE_MARKERS,
+    };
+    loop {
+        match cursor.byte() {
+            Some(byte) if byte == marker => return true,
+            None => return false,
+            Some(b'(') if marker == b')' => return false,
+            Some(b'\\') => {
+                cursor.bump();
+                if cursor
+                    .byte()
+                    .is_some_and(|byte| byte.is_ascii_punctuation())
+                {
+                    cursor.bump();
+                }
+            }
+            Some(b'\r' | b'\n') => {
+                cursor.newline();
+                cursor.spaces();
+                if matches!(cursor.byte(), None | Some(b'\r' | b'\n')) {
+                    return false;
+                }
+            }
+            Some(_) => {
+                let count = markers.find(&cursor.source.as_bytes()[cursor.at..cursor.range.end]);
+                cursor.advance(count);
+            }
+        }
+    }
+}
+
+/// Where the `marker` that closes a title going on at `source[from..]`, with no container
+/// prefixes, is, where one closes it with only spaces or tabs after it on its line, as `scan`
+/// ends a title (`definition_title_end`).
+pub(super) fn title_end(source: &str, from: usize, marker: u8) -> Option<usize> {
+    let mut cursor = Cursor::new(source, core::iter::once((from..source.len(), 0)));
+    if !title_close(&mut cursor, marker) {
+        return None;
+    }
+    let end = cursor.at;
+    cursor.bump();
+    cursor.line_end().map(|_| end)
 }

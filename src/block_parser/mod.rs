@@ -1774,7 +1774,21 @@ pub(crate) fn frontmatter_extent(source: &str) -> Option<core::ops::Range<usize>
 /// Whether `source`, which starts with `[` at the start of a paragraph and has no container
 /// prefixes, starts with a definition.
 pub(crate) fn starts_definition(source: &str) -> bool {
-    definition::scan(source, core::iter::once((0..source.len(), 0))).is_some()
+    definition_ends(source).is_some()
+}
+
+/// Where the `]` that ends the label of the definition that `source`, with no container
+/// prefixes, starts is, and the marker that closes its title, where it has one, or `None` where
+/// it starts none (`starts_definition`).
+pub(crate) fn definition_ends(source: &str) -> Option<(usize, Option<usize>)> {
+    definition::scan(source, core::iter::once((0..source.len(), 0)))
+        .map(|definition| (definition.label_end, definition.title_end))
+}
+
+/// Where the `marker` that closes a definition's title that goes on at `source[from..]` is, where
+/// one does and ends its line, as a definition's title ends (`definition_ends`).
+pub(crate) fn definition_title_end(source: &str, from: usize, marker: u8) -> Option<usize> {
+    definition::title_end(source, from, marker)
 }
 
 /// Whether `source`, a definition without a title on its first line and the lines of a block
@@ -2038,10 +2052,15 @@ impl HtmlBlockShape {
         }
     }
 
-    /// Whether the block's first line starts an HTML block at content column `first`, and its
-    /// other lines read as they do in it at content column `rest`.
-    pub(crate) fn fits(self, first: usize, rest: usize) -> bool {
-        self.residues & 1 << (first % 4) != 0 && self.rest_residues & 1 << (rest % 4) != 0
+    /// Whether the block's first line starts an HTML block at content column `first`.
+    pub(crate) fn first_fits(self, first: usize) -> bool {
+        self.residues & 1 << (first % 4) != 0
+    }
+
+    /// Whether the block's other lines read as they do in it at content column `rest`, which,
+    /// the residues being of their own, does not depend on where its first line starts.
+    pub(crate) fn rest_fits(self, rest: usize) -> bool {
+        self.rest_residues & 1 << (rest % 4) != 0
     }
 
     /// Whether the line after the block can start another block: it waits for no end condition

@@ -144,6 +144,34 @@ pub struct State<'a> {
     /// Where the `:` after a shortcut reference that starts the paragraph being written is, to
     /// be escaped if the paragraph would otherwise start with a definition.
     definition_colon: Option<usize>,
+    /// Where the block being written starts, until a link or image whose `[` is written there
+    /// takes it: only the text of such a link, the block's first child, can hold the end of the
+    /// label of a definition that the block reads as (`in_first_link`, #493).
+    pub(super) first_link: Option<usize>,
+    /// Whether the text being written is that of the link that starts the block (`first_link`),
+    /// outside the images in it: a `]` that code or inline HTML in it writes, which no escape keeps
+    /// from ending the label of a definition, can (`record_quotes`, `label_code`).
+    pub(super) in_first_link: bool,
+    /// Where the content, between its delimiters, of the first code span of the link that starts
+    /// the block being written whose content holds a `]` and is written without the spaces inside
+    /// its delimiters that the parser strips is in the output. The block can read as a definition
+    /// whose label ends at that `]`, and those spaces, which leave the code's value as it is, end
+    /// the destination before the delimiter that follows it, which starts no title
+    /// (`respell_definition_start`).
+    pub(super) label_code: Option<(usize, usize)>,
+    /// Whether the link that starts the block being written has written code or inline HTML with
+    /// a `]` so far, where a definition's label can end, and so its title open (`text_quotes`,
+    /// `link_title`).
+    pub(super) record_quotes: bool,
+    /// Where each `"`, `'` and `)` that text writes after `record_quotes` holds is in the output,
+    /// but in text that spells a label: one that would close the title of a definition that the
+    /// block reads as is escaped, which in code or inline HTML none can be
+    /// (`respell_definition_start`).
+    text_quotes: Vec<usize>,
+    /// Where the quotes around the first title that a link or image writes after `record_quotes`
+    /// holds are in the output: requoted with the quote that opened a definition's title before
+    /// it, it closes that title with more on its line (`respell_definition_start`).
+    pub(super) link_title: Option<(usize, usize)>,
     /// Whether the flow child being written is a heading written ATX whatever the options, as
     /// `setext_heading` decides. Set before each flow child is written.
     pub(super) atx_heading: bool,
@@ -173,6 +201,10 @@ pub struct State<'a> {
     /// which holds only where a block in it or after it does not fit, which the line writer
     /// records in `unwritable`, so that the search and the writer cannot disagree unseen.
     pub(super) misfit: bool,
+    /// Whether the plan being searched lets the lines of an HTML block after its first take
+    /// spaces before the `>` of the block quote they are in (`html_spaces`): a plan without them
+    /// is preferred, so a container lets them only where none fits without (`first_plan`).
+    pub(super) other_line_spaces: bool,
     /// Where the flow child being written starts. Set before each flow child is written, and
     /// read first by the child, as the children of a container overwrite it.
     pub(super) position: Position,
@@ -183,9 +215,10 @@ pub struct State<'a> {
     /// would continue: an item or block quote written after it, at that line's start, has fewer
     /// spaces before its marker.
     pub(super) last_item: Option<(NodeIndex, usize)>,
-    /// The lines of the block quotes being written that start an HTML block after their first,
-    /// by where they are in the output, with the spaces to write before their `>` so that the
-    /// block's first line starts at a column where it is no indented code, innermost last.
+    /// The lines of the block quotes being written that an HTML block writes, after the quote's
+    /// first, by where they are in the output, with the spaces to write before their `>` that the
+    /// block's first line and its other lines take apart, so that each starts at a column it
+    /// fits (`State::html_spaces`), innermost last.
     pub(super) quote_lines: Vec<(usize, usize)>,
     /// Where the content of each block quote being written starts in the output, innermost
     /// last. A quote writes its `>` before each line of its content after the content, so a
@@ -770,6 +803,14 @@ impl<'a> State<'a> {
         };
         if block {
             self.definition_colon = None;
+            self.label_code = None;
+            // Each block clears what it recorded once it is written, and a link records only
+            // where its `[` is the block's first byte, as only the block's first child writes
+            // there (`link_label`).
+            debug_assert!(
+                !self.record_quotes && self.text_quotes.is_empty() && self.link_title.is_none()
+            );
+            self.first_link = Some(start);
             // A reference ends no label of an earlier block that the block's own phrasing
             // reads, and `indent_lines` moves earlier blocks without it.
             self.label_end = None;
@@ -800,21 +841,32 @@ impl<'a> State<'a> {
                     self.escape_at(start);
                 }
             }
+            let label_code = self.label_code.take();
             if !self.stack.contains(&ConstructName::HeadingAtx) {
                 if let Some(first) = self.starts_first_line(document, children) {
                     // Link text can hold the `]:` that makes the block start with a definition,
                     // or a footnote definition, which no escape keeps from it in code or inline
-                    // HTML, as in ``[`]:x`](u)``, a `]` in text being escaped already, so the
-                    // link has no spelling there (#493).
+                    // HTML, as in ``[`]:x`](u)``, a `]` in text being escaped already (#493).
                     if matches!(document.linked(first).kind, EventKind::Start(Tag::Link(_)))
                         && self.output[start..].starts_with('[')
-                        && (crate::block_parser::starts_definition(&self.output[start..])
-                            || self.parse.footnote
-                                && crate::block_parser::starts_footnote_definition(
-                                    &self.output.as_bytes()[start..],
-                                ))
                     {
-                        self.no_spelling_of(first);
+                        let starts = match self.definition_at(start) {
+                            Some((label, _)) => {
+                                self.respell_definition_start(start, label, label_code);
+                                self.definition_at(start).is_some()
+                            }
+                            // A footnote definition needs a `^` first in the link's text, which
+                            // `link_label` escapes where the dialect reads one.
+                            None => {
+                                self.parse.footnote
+                                    && crate::block_parser::starts_footnote_definition(
+                                        &self.output.as_bytes()[start..],
+                                    )
+                            }
+                        };
+                        if starts {
+                            self.no_spelling_of(first);
+                        }
                     }
                     if joined_definition.is_some() && self.starts_html_block(start) {
                         // Indented, the line continues the definition's paragraph (#193).
@@ -835,8 +887,93 @@ impl<'a> State<'a> {
                     self.line_block,
                 );
             }
+            // Nothing after the block reads what it recorded for a definition, which only a
+            // link that started it records.
+            if self.record_quotes {
+                self.record_quotes = false;
+                self.text_quotes.clear();
+                self.link_title = None;
+            }
+            self.first_link = None;
         }
         Ok(())
+    }
+
+    /// Respell the block written from `start`, which starts with a link that reads as a
+    /// definition whose label ends at `label`, so that it reads as none where it can, which only
+    /// the code and inline HTML in the link's text make it (`phrasing_in`, #493). Where the label
+    /// ends in code written without padding (`label_code`), a space inside each of its
+    /// delimiters, which the parser strips, puts a space in the label, which no footnote label
+    /// holds, and ends the destination before the closing delimiter, which starts no title, as
+    /// ``[` ]:x `](u)`` is a link, unless the delimiter is the destination, as for code `]:`.
+    /// Where a definition is still read and its title opens in quotes and goes on over the title
+    /// of a link or image (`link_title`), that title is rewritten in the same quotes, at the
+    /// first of which the definition's title closes with more on its line, so no definition is
+    /// read: ``[` ]:x ' `](u '1')\n<i c='\n'>`` is a link, where a title written with `"` would
+    /// let the definition's close at the end of the inline HTML's first line. Otherwise, where it
+    /// has a title, each `"`, `'` or `)` that text writes (`text_quotes`) and that would close it
+    /// is escaped, after which the title goes on, as ``[` ]:x ' `](u)\na\'`` is a link: the scan
+    /// goes on after each, so it passes over the block once, and the escapes are written in one
+    /// pass. What is left has no spelling: a definition with no title whose label ends in inline
+    /// HTML or whose destination is the code's closing delimiter, and a title that a quote or `)`
+    /// in inline HTML, or in a reference's label, closes, with no title of a link or image in it,
+    /// or with one that starts with a line ending, at whose opening quote, rewritten, it still
+    /// closes.
+    fn respell_definition_start(
+        &mut self,
+        start: usize,
+        label: usize,
+        label_code: Option<(usize, usize)>,
+    ) {
+        if let Some((open, close)) =
+            label_code.filter(|&(open, close)| (open..close).contains(&label))
+        {
+            self.splice(close..close, " ");
+            self.splice(open..open, " ");
+        }
+        let Some((_, Some(mut end))) = self.definition_at(start) else {
+            return;
+        };
+        let mut marker = self.output.as_bytes()[end];
+        // The splice replaces the title, so it is taken first. A title that opens before the
+        // definition's, in an angle destination, is requoted too, which leaves the definition's
+        // as it was, and the walk goes on from where that closes.
+        if let Some((open, close)) = self.link_title.take().filter(|&(open, _)| {
+            open < end && marker != b')' && self.output.as_bytes()[open] != marker
+        }) {
+            let title = requoted(&self.output[open + 1..close], marker);
+            self.splice(open..close + 1, &title);
+            // Where the definition's title opened before it, it closes at its opening quote now,
+            // which no text writes, so the walk below escapes nothing and the check after
+            // refuses, as nothing follows that quote on its line.
+            let Some((_, Some(after))) = self.definition_at(start) else {
+                return;
+            };
+            end = after;
+            marker = self.output.as_bytes()[end];
+        }
+        let quotes = core::mem::take(&mut self.text_quotes);
+        let mut escaped = Vec::new();
+        let mut next = 0;
+        loop {
+            while quotes.get(next).is_some_and(|&quote| quote < end) {
+                next += 1;
+            }
+            if quotes.get(next) != Some(&end) {
+                break;
+            }
+            escaped.push(end);
+            match crate::block_parser::definition_title_end(&self.output, end + 1, marker) {
+                Some(after) => end = after,
+                None => break,
+            }
+        }
+        // The list is kept for the next block, and read no more in this one, so the escapes move
+        // none of it.
+        let mut quotes = quotes;
+        quotes.clear();
+        self.text_quotes = quotes;
+        self.escape_at_each(&escaped);
     }
 
     /// Set up the write of flow child `node` as its container writes it, after what comes before
@@ -872,6 +1009,15 @@ impl<'a> State<'a> {
         self.unwritable = unwritable;
         self.output.push('\n');
         self.joined_definition = Some((start, title.is_none()));
+    }
+
+    /// Where the `]` that ends the label of the definition that the output from `start` starts
+    /// is, and the marker that closes its title, where it has one, or `None` where it starts
+    /// none.
+    #[inline(always)]
+    fn definition_at(&self, start: usize) -> Option<(usize, Option<usize>)> {
+        crate::block_parser::definition_ends(&self.output[start..])
+            .map(|(label, title)| (start + label, title.map(|title| start + title)))
     }
 
     /// Whether the block written at `output[start..]` starts an HTML block on its first line, as
@@ -1790,6 +1936,9 @@ impl<'a> State<'a> {
     /// which is looked for only there (`block_checkbox`); that line holds the HTML's `<`, so it
     /// is no delimiter row, which that escape would be written before.
     fn inline_html<S: AsRef<str>>(&mut self, document: &Document<S>, value: &str) {
+        if self.in_first_link && !self.record_quotes && value.contains(']') {
+            self.record_quotes = true;
+        }
         let mut lines = value.split('\n');
         self.output.push_str(lines.next().unwrap_or_default());
         let mut at = 0;
@@ -1921,6 +2070,11 @@ impl<'a> State<'a> {
         self.unwritable = trial.unwritable;
         self.label_end = trial.label_end;
         self.definition_colon = trial.definition_colon;
+        // What the block's code and text recorded on trial is after where the trial started. A
+        // trial writes no link or image, so it takes no `first_link`, and one that set
+        // `record_quotes` leaves it so, which records more but drops nothing, until the block
+        // clears it.
+        self.drop_definition_offsets(trial.output);
         self.defer_literals = trial.defer_literals;
         self.depth = trial.depth;
         self.stack.truncate(trial.stack);
@@ -2188,23 +2342,30 @@ impl<'a> State<'a> {
             }
         }
         self.open_emails.truncate(first);
-        if let Some(&from) = escaped.first() {
-            self.rewrite(from, |value, output| {
-                let mut cursor = 0;
-                for &at in &escaped {
-                    output.push_str(&value[cursor..at - from]);
-                    output.push('\\');
-                    cursor = at - from;
-                }
-                output.push_str(&value[cursor..]);
-            });
-            // A backslash goes before each `<`, which moves with it, as what is after it does.
-            self.move_offsets(
-                from,
-                |offset| offset + escaped.partition_point(|&at| at <= offset),
-                |offset| offset + escaped.partition_point(|&at| at < offset),
-            );
-        }
+        self.escape_at_each(&escaped);
+    }
+
+    /// Write a backslash before each character at `escaped`, in output order, in one pass over
+    /// the output after the first. The character moves with its backslash, as what is after it
+    /// does.
+    fn escape_at_each(&mut self, escaped: &[usize]) {
+        let Some(&from) = escaped.first() else {
+            return;
+        };
+        self.rewrite(from, |value, output| {
+            let mut cursor = 0;
+            for &at in escaped {
+                output.push_str(&value[cursor..at - from]);
+                output.push('\\');
+                cursor = at - from;
+            }
+            output.push_str(&value[cursor..]);
+        });
+        self.move_offsets(
+            from,
+            |offset| offset + escaped.partition_point(|&at| at <= offset),
+            |offset| offset + escaped.partition_point(|&at| at < offset),
+        );
     }
 
     /// Serialize phrasing children, returning where the last one begins if it is text.
@@ -2350,6 +2511,13 @@ impl<'a> State<'a> {
                     EventKind::Text(_) | EventKind::SoftBreak(_) | EventKind::HardBreak => {
                         let plan = self.planned(child);
                         self.write_leaf(document, child, &info, &pending, plan, next)?;
+                        if self.record_quotes && matches!(kind, EventKind::Text(_)) {
+                            let written = &self.output.as_bytes()[length..];
+                            self.text_quotes.extend(
+                                memchr::memchr3_iter(b'"', b'\'', b')', written)
+                                    .map(|at| length + at),
+                            );
+                        }
                     }
                     _ => self.write_node(document, child, &info)?,
                 }
@@ -2500,6 +2668,26 @@ impl<'a> State<'a> {
         self.moved_output(at, removed, replacement.len());
     }
 
+    /// Drop what the block being written has recorded in its code and text from `at` on, for a
+    /// link that reads as a definition (`respell_definition_start`): where a trial that started
+    /// there is put back, where text there spells a label or is checked against one, and where it
+    /// is replaced, as by the label of a reference as authored, or is not written at all. What
+    /// it held is then judged as written, which refuses where it would have been respelled.
+    pub(super) fn drop_definition_offsets(&mut self, at: usize) {
+        // Only a link that starts a block records them, and it sets `record_quotes` first.
+        if !self.record_quotes {
+            return;
+        }
+        if self.label_code.is_some_and(|(open, _)| open >= at) {
+            self.label_code = None;
+        }
+        let first = from_the_end(&self.text_quotes, at);
+        self.text_quotes.truncate(first);
+        if self.link_title.is_some_and(|(open, _)| open >= at) {
+            self.link_title = None;
+        }
+    }
+
     /// Move the offsets into the output that the writer has recorded and reads later, after an
     /// edit replaced `removed` bytes at `at` with `added`, so that no edit leaves one where it
     /// no longer is: what is after the edit moves with it, a byte or start at `at` moves with an
@@ -2539,8 +2727,8 @@ impl<'a> State<'a> {
     }
 
     /// Move the recorded offsets after `from` (`moved_output`), positions and starts with
-    /// `start` and ends with `finish`. The lines of block quotes (`quote_lines`), which start HTML
-    /// blocks, and the definition a paragraph follows (`joined_definition`) are before every
+    /// `start` and ends with `finish`. The lines of block quotes (`quote_lines`) that HTML blocks
+    /// write, and the definition a paragraph follows (`joined_definition`) are before every
     /// edit made while they are recorded, and `indent_lines`, which moves output before them,
     /// moves the lines itself. `rewrite` leaves the starts of the quotes being written
     /// (`quote_starts`) where they are, as each of its callers rewrites the output from a place in
@@ -2579,6 +2767,21 @@ impl<'a> State<'a> {
         }
         if let Some(colon) = &mut self.definition_colon {
             *colon = start(*colon);
+        }
+        // Only a link that starts a block records these, and it sets `record_quotes` first.
+        if self.record_quotes {
+            if let Some((open, close)) = &mut self.label_code {
+                *open = start(*open);
+                *close = finish(*close);
+            }
+            let first = from_the_end(&self.text_quotes, from);
+            for offset in &mut self.text_quotes[first..] {
+                *offset = start(*offset);
+            }
+            if let Some((open, close)) = &mut self.link_title {
+                *open = start(*open);
+                *close = start(*close);
+            }
         }
         self.line_start = start(self.line_start);
         self.phrasing_start = start(self.phrasing_start);
@@ -2838,9 +3041,7 @@ impl<'a> State<'a> {
                 self.code(value, info)
             }
             EventKind::Html { value, block: true } => {
-                let value = value.resolve(source).unwrap();
-                self.html_block(document, id);
-                self.output.push_str(value);
+                self.html_block(document, id, value.resolve(source).unwrap());
                 Ok(())
             }
             // A cell holds no HTML with a line ending, and its `|` are written escaped (#477).
@@ -2895,13 +3096,27 @@ impl<'a> State<'a> {
         result
     }
 
-    /// Check that HTML block `id` starts where it is written at a column it fits, and record the
-    /// spaces before `>` that its line takes for that, which `blockquote` writes (`html_spaces`).
-    fn html_block<S: AsRef<str>>(&mut self, document: &Document<S>, id: NodeIndex) {
-        match self.html_spaces(document, id, self.position) {
-            Some(0) => {}
-            Some(spaces) => self.quote_lines.push((self.output.len(), spaces)),
-            None => self.no_spelling_of(id),
+    /// Write HTML block `id` of `value`, checking that its lines start where they are written at
+    /// columns they fit, and record the spaces before `>` that its lines take for that, its first
+    /// and each of its others, which `blockquote` writes (`html_spaces`).
+    fn html_block<S: AsRef<str>>(&mut self, document: &Document<S>, id: NodeIndex, value: &str) {
+        let (first, rest) = self
+            .html_spaces(document, id, self.position, true)
+            .unwrap_or_else(|| {
+                self.no_spelling_of(id);
+                (0, 0)
+            });
+        let start = self.output.len();
+        if first > 0 {
+            self.quote_lines.push((start, first));
+        }
+        self.output.push_str(value);
+        if rest > 0 {
+            // A value's line endings are LF (contract 1.4).
+            self.quote_lines.extend(
+                memchr::memchr_iter(b'\n', value.as_bytes())
+                    .map(|ending| (start + ending + 1, rest)),
+            );
         }
     }
 
@@ -3264,6 +3479,12 @@ impl<'a> State<'a> {
             line_block: None,
             label_end: None,
             definition_colon: None,
+            label_code: None,
+            record_quotes: false,
+            text_quotes: Vec::new(),
+            link_title: None,
+            first_link: None,
+            in_first_link: false,
             atx_heading: false,
             rule_after_text: false,
             quote_ends: Vec::new(),
@@ -3272,6 +3493,7 @@ impl<'a> State<'a> {
             depth: 0,
             unwritable: None,
             misfit: false,
+            other_line_spaces: false,
             position: Position::default(),
             frames: Vec::new(),
             last_item: None,
@@ -3884,6 +4106,43 @@ impl<'a> State<'a> {
     }
 }
 
+/// The first of `offsets`, in output order, at or after `at`, found from the end, as the edits
+/// that move them are near the end of the output: in time linear in those after it.
+fn from_the_end(offsets: &[usize], at: usize) -> usize {
+    offsets.len()
+        - offsets
+            .iter()
+            .rev()
+            .take_while(|&&offset| offset >= at)
+            .count()
+}
+
+/// The title written between other quotes as `content`, written between `quote`s: each `quote`
+/// in it that no backslash escapes takes one, and the rest reads back as it is, as a title's
+/// escapes differ by its quotes only in those quotes (`escape.rs`). It is rewritten as written,
+/// not written again from its value, which would lose what the block's guards wrote there, as a
+/// backtick or `>` written as a character reference while a label leaves code or HTML open
+/// (`OpenLabel`), as the block's labels are closed by then.
+fn requoted(content: &str, quote: u8) -> String {
+    let quote = char::from(quote);
+    let mut title = String::with_capacity(content.len() + 2);
+    title.push(quote);
+    let mut backslashes = 0;
+    for character in content.chars() {
+        if character == quote && backslashes % 2 == 0 {
+            title.push('\\');
+        }
+        backslashes = if character == '\\' {
+            backslashes + 1
+        } else {
+            0
+        };
+        title.push(character);
+    }
+    title.push(quote);
+    title
+}
+
 /// How the output after a `<`, `bytes`, goes on with an email autolink from it: `Some(true)` where
 /// it completes one, `None` where it ends it first, and `Some(false)` where it goes on with one to
 /// its end. In a table cell (`cell`), the parser reads `\|` as `|` in an autolink, as cmark-gfm
@@ -4472,18 +4731,17 @@ pub(crate) fn table_full<S: AsRef<str>>(document: &Document<S>, table: NodeIndex
         > crate::block_parser::PADDED_CELL_COUNT_LIMIT
 }
 
-/// The content columns an HTML block can start at where it is written: those its shape fits,
-/// and, after a block that a line indented as far as its first line would continue, those where
-/// that indentation is narrower (`below`): an item takes a line indented as wide as it is
-/// (`Position::prev`, #229, #262).
+/// The content columns an HTML block's first line can start at where it is written: those its
+/// shape fits, and, after a block that a line indented as far as its first line would continue,
+/// those where that indentation is narrower (`below`): an item takes a line indented as wide as
+/// it is (`Position::prev`, #229, #262). Its other lines fit columns of their own
+/// (`HtmlBlockShape::rest_fits`).
 #[derive(Clone, Copy)]
 pub(super) struct HtmlFit<'a> {
     pub(super) shape: HtmlBlockShape,
     value: &'a [u8],
     /// The indentation from which the block before it would continue over its first line.
     below: Option<usize>,
-    /// The content column of its other lines.
-    rest: usize,
 }
 
 impl HtmlFit<'_> {
@@ -4492,9 +4750,9 @@ impl HtmlFit<'_> {
         indentation_width(self.value, column)
     }
 
-    /// Whether it fits with its first line at content column `column`.
+    /// Whether its first line fits at content column `column`.
     pub(super) fn fits(self, column: usize) -> bool {
-        self.shape.fits(column, self.rest)
+        self.shape.first_fits(column)
             && self
                 .below
                 .is_none_or(|below| self.indentation(column) < below)
@@ -4775,30 +5033,39 @@ impl State<'_> {
             shape,
             value: value.as_bytes(),
             below: position.prev,
-            rest: position.rest,
         })
     }
 
-    /// The spaces before the `>` of the block quote it is in that HTML block `id` takes to start at a
-    /// column it fits from `position` (`HtmlFit`), as few as can, or `None` where none does. Only a
-    /// line that `Position::shift` says can take them has any. After a footnote definition's label,
-    /// which would take the indentation, a block with indentation fits no column, nor after an
-    /// item's marker, whose padding would take it.
+    /// The spaces before the `>` of the block quote it is in that HTML block `id` takes so that its
+    /// lines start at columns they fit from `position` (`HtmlFit`), on its first line and on each
+    /// of its others, as few as can, or `None` where none does. Each line of a block quote can
+    /// take up to three, and its lines fit apart from its first (`HtmlBlockShape::rest_fits`), so
+    /// its other lines take theirs where a block quote holds them (`Position::quoted`) and
+    /// `other_lines` lets them, and its first line only where `Position::shift` says it can: in
+    /// `> <div>\n>\n> \t<!-- x -->`, the tab after `> ` spans two columns, and `<!-- x -->`
+    /// starts a block of its own rather than continuing the first, so its other lines, the blank
+    /// one too, take two spaces each, after which the tab spans four columns, as in the value. A
+    /// plan lets them only where none fits without (`State::other_line_spaces`), and the block,
+    /// written, takes as few as fit, none where a plan without them was found. After a footnote
+    /// definition's label, which would take the indentation, a block with indentation fits no
+    /// column, nor after an item's marker, whose padding would take it.
     pub(super) fn html_spaces<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         id: NodeIndex,
         position: Position,
-    ) -> Option<usize> {
+        other_lines: bool,
+    ) -> Option<(usize, usize)> {
         self.html_fit(document, id, position).and_then(|fit| {
             let indented = matches!(fit.value.first(), Some(b' ' | b'\t'));
             if indented && position.after != After::Line {
                 return None;
             }
-            (0..=if position.shift { 3 } else { 0 }).find(|&spaces| {
-                let column = position.first + spaces;
-                fit.fits(column)
-            })
+            let first = (0..=if position.shift { 3 } else { 0 })
+                .find(|&spaces| fit.fits(position.first + spaces))?;
+            let rest = (0..=if position.quoted && other_lines { 3 } else { 0 })
+                .find(|&spaces| fit.shape.rest_fits(position.rest + spaces))?;
+            Some((first, rest))
         })
     }
 
