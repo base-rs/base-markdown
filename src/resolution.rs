@@ -26,8 +26,9 @@ use core::{convert::TryFrom, marker::PhantomData};
 /// editing session while it lives: build one, make every query that needs bindings with it, and
 /// build another after editing, or use the session's own
 /// ([`Editor::resolution`](crate::Editor::resolution)). The queries that read the document as it
-/// binds take time linear in what they read, given one. A detached tree, which only a session
-/// holds, is a tree of its own, whose references its own definitions bind.
+/// binds take time linear in what they read, given one, but for the heading anchors of
+/// [`headings`](Self::headings) and of `render_node` with `heading_ids`. A detached tree, which
+/// only a session holds, is a tree of its own, whose references its own definitions bind.
 ///
 /// Rendering the whole document, writing it, [`Document::events`] and normalizing build what
 /// they need themselves.
@@ -224,7 +225,9 @@ impl<'d, S: AsRef<str>, B> Resolution<'d, S, B> {
     }
 
     /// The headings of the attached document, with their text and anchors, by the HTML writer's
-    /// rules. Filtered headings still reserve their anchors.
+    /// rules. Filtered headings still reserve their anchors. The anchors are kept in a map ordered
+    /// by slug, so headings that share a long prefix may take time logarithmic in the number of
+    /// headings for each byte of their text (`design/linear-time.md`).
     pub fn headings(&self, options: &crate::HeadingOptions) -> Vec<crate::HeadingEntry<'d, B, S>> {
         let root = NodeIndex::ROOT;
         self.document.headings_with(*options, self.lookup(root))
