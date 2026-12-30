@@ -39,7 +39,7 @@ jobs:
         timeout-minutes: 10
         run: cargo bake --locked test:coverage --package base-markdown --all-targets true --all-features true
       - name: Test the full workspace
-        timeout-minutes: 5
+        timeout-minutes: 10
         run: cargo bake --locked test
 
   release:
@@ -60,7 +60,9 @@ jobs:
       - run: cargo clippy --release --workspace --all-targets --all-features --locked -- -D warnings
         timeout-minutes: 5
       - run: cargo test --release --workspace --all-features --locked
-        timeout-minutes: 10
+        # The release build of the whole workspace and its tests took up to 7.5 minutes in recent
+        # successful runs, which leaves too little margin under 10.
+        timeout-minutes: 16
 
   linear-time:
     # The timing tests, which `cargo test` ignores, run here alone, one at a time, so that the
