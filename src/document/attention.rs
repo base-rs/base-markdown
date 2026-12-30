@@ -619,7 +619,7 @@ impl<S: AsRef<str>> Document<S> {
         }
         // Merge, as normalizing does, which keeps the `previous` links that it is given.
         self.relink_subtree(copy);
-        self.remove_subtree(copy, &mut Vec::new(), None);
+        self.remove_subtree(copy, &mut Vec::new(), None, None);
         let task = is_task_paragraph(self.nodes.view(), block).then_some(copy);
         self.normalize_subtree(
             copy,
@@ -648,21 +648,41 @@ impl<S: AsRef<str>> Document<S> {
         // Give the block the copy's children, keeping the old ones linked as they were, and
         // check that it has a spelling in its place, as its container writes it.
         let old = self.nodes[block.index()].first_child;
-        let first = self.nodes[copy.index()].first_child.take();
-        self.nodes[block.index()].first_child = first;
-        let mut child = first;
-        while let Some(id) = child {
-            self.nodes[id.index()].parent = Some(block);
-            child = self.nodes[id.index()].next_sibling;
-        }
-        if let Err(message) = crate::markdown::check_in_place(self, block, options, lookup) {
-            self.nodes[block.index()].first_child = old;
-            self.nodes.truncate(base);
-            self.syntax.truncate(base);
-            return Err(Refused {
-                message,
-                node: None,
-            });
+        let plan = self.nodes[copy.index()].first_child.take();
+        self.give_children(block, plan);
+        if crate::markdown::check_in_place(self, block, options, lookup.clone()).is_err() {
+            // An edit before the operation can have left the block a shape that has no spelling
+            // there but that the commit repairs, as a hard break in a table cell, which becomes
+            // text of its line ending, or a footnote call in a link, which becomes its text. So
+            // the block is checked once more as the commit's walks leave it, on a copy, which goes
+            // once checked, and the operation is refused only for what the commit cannot repair.
+            // The block takes the plan as it is, which the commit repairs and reports, as after
+            // any other edit. Only a refusal takes this copy, linear in the block, as the plan is.
+            let at = self.nodes.len();
+            let settled = self.copy_detached(block);
+            self.relink_subtree(settled);
+            self.commit_walks(
+                settled,
+                task.map(|_| settled),
+                Some(lookup.clone()),
+                &mut super::Scratch::default(),
+            );
+            let settled = self.nodes[settled.index()].first_child.take();
+            self.give_children(block, settled);
+            let checked = crate::markdown::check_in_place(self, block, options, lookup);
+            self.give_children(block, plan);
+            // The refusal is of what the commit leaves, which it cannot repair.
+            if let Err(message) = checked {
+                self.nodes[block.index()].first_child = old;
+                self.nodes.truncate(base);
+                self.syntax.truncate(base);
+                return Err(Refused {
+                    message,
+                    node: None,
+                });
+            }
+            self.nodes.truncate(at);
+            self.syntax.truncate(at);
         }
         let old: Vec<NodeIndex> =
             core::iter::successors(old, |&id| self.nodes[id.index()].next_sibling).collect();
@@ -672,6 +692,16 @@ impl<S: AsRef<str>> Document<S> {
             self.nodes.unlinked(id);
         }
         Ok(old)
+    }
+
+    // Give `block` the children from `first` on, without unlinking those it had.
+    fn give_children(&mut self, block: NodeIndex, first: Option<NodeIndex>) {
+        self.nodes[block.index()].first_child = first;
+        let mut child = first;
+        while let Some(id) = child {
+            self.nodes[id.index()].parent = Some(block);
+            child = self.nodes[id.index()].next_sibling;
+        }
     }
 
     // Whether attention of `kind` between `id` and `block` holds `id`.

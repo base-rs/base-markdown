@@ -1265,3 +1265,235 @@ fn a_task_paragraph_is_the_first_child_past_its_separators() {
         detached.commit();
     });
 }
+
+/// An edit can leave a block a shape that has no spelling where it is but that the commit
+/// repairs, as a hard break in a table cell, which becomes text of its line ending, or a footnote
+/// call in a link, which becomes its text. An operation on such a block is checked as the commit
+/// would leave it, so it is refused only for what the commit cannot repair, following the rule
+/// that no commit fails; the commit then repairs the block and reports it. Where the commit
+/// cannot repair it, as text that no longer spells a shortcut's label in a cell, the operation is
+/// refused and the session is as it was.
+#[test]
+fn operations_are_refused_only_for_what_the_commit_cannot_repair() {
+    use base_markdown::stream::{EventKind, Tag};
+    use base_markdown::Report;
+    let html = |value: &'static str| EventKind::Html {
+        value: Text::Literal(value),
+        block: false,
+    };
+    let code = |value: &'static str| EventKind::Code {
+        value: Text::Literal(value),
+        language: None,
+    };
+    let call = EventKind::FootnoteReference {
+        identifier: Text::Literal("N"),
+        label: Some(Text::Literal("n")),
+    };
+    let text = |value: &'static str| EventKind::Text(Text::Literal(value));
+    let soft = EventKind::SoftBreak(Text::Literal("\n"));
+    let cell = "| h |\n| - |\n| a |\n";
+    // Each source, whether the nodes after it are appended to the block's link, or to the block,
+    // and what the commit writes and reports, or `None` where the operation is refused. The first
+    // character is emphasized, or the last, after the link.
+    #[allow(clippy::type_complexity)]
+    let cases: Vec<(
+        &str,
+        bool,
+        &str,
+        Vec<EventKind<'static>>,
+        Option<(&str, &[&str])>,
+    )> = vec![
+        (
+            cell,
+            false,
+            "emphasize",
+            vec![EventKind::HardBreak, text("b")],
+            Some((
+                "| h |\n| --- |\n| *a*&#xA;b |\n",
+                &["join-text", "hard-break-to-text"],
+            )),
+        ),
+        (
+            "### a\n",
+            false,
+            "emphasize",
+            vec![soft.clone(), text("b")],
+            Some(("### *a*&#xA;b\n", &["join-text", "soft-break-to-text"])),
+        ),
+        (
+            "### a\n",
+            false,
+            "emphasize",
+            vec![EventKind::HardBreak, text("b")],
+            Some(("### *a*&#xA;b\n", &["join-text", "hard-break-to-text"])),
+        ),
+        (
+            cell,
+            false,
+            "emphasize",
+            vec![code("x\\|y")],
+            Some((
+                "| h |\n| --- |\n| *a*`x\\ \\|y` |\n",
+                &["space-cell-code-pipe"],
+            )),
+        ),
+        (
+            cell,
+            false,
+            "emphasize",
+            vec![html("<i\nj>")],
+            Some(("| h |\n| --- |\n| *a*<i j> |\n", &["respell-inline-html"])),
+        ),
+        (
+            "#### a\n",
+            false,
+            "emphasize",
+            vec![html("<i\nj>")],
+            Some(("#### *a*<i j>\n", &["respell-inline-html"])),
+        ),
+        (
+            "[x](u) y\n\n[^n]: z\n",
+            true,
+            "emphasize",
+            vec![call.clone()],
+            Some((
+                "[x\\[^n\\]](u) *y*\n\n[^n]: z\n",
+                &["join-text", "unbind-footnote-call"],
+            )),
+        ),
+        (
+            "| h |\n| - |\n| [x](u) y |\n\n[^n]: z\n",
+            true,
+            "emphasize",
+            vec![call],
+            Some((
+                "| h |\n| --- |\n| [x\\[^n\\]](u) *y* |\n\n[^n]: z\n",
+                &["join-text", "unbind-footnote-call"],
+            )),
+        ),
+        (
+            "| h |\n| - |\n| [a] y |\n\n[a]: /u\n",
+            true,
+            "emphasize",
+            vec![soft.clone(), text("b")],
+            None,
+        ),
+        (
+            "### [a] y\n\n[a]: /u\n",
+            true,
+            "emphasize",
+            vec![soft, text("b")],
+            None,
+        ),
+        (
+            cell,
+            false,
+            "strike",
+            vec![EventKind::HardBreak, text("b")],
+            Some((
+                "| h |\n| --- |\n| ~~a~~&#xA;b |\n",
+                &["join-text", "hard-break-to-text"],
+            )),
+        ),
+        (
+            "| h |\n| - |\n| *a* |\n",
+            false,
+            "unemphasize",
+            vec![EventKind::HardBreak, text("b")],
+            Some((
+                "| h |\n| --- |\n| a&#xA;b |\n",
+                &["join-text", "hard-break-to-text"],
+            )),
+        ),
+        // A footnote call in a cell whose label holds `\|`, which no spelling there binds.
+        (
+            "| h |\n| - |\n| a |\n\n[^a\\|b]: z\n",
+            false,
+            "emphasize",
+            vec![EventKind::FootnoteReference {
+                identifier: Text::Literal("A\\|B"),
+                label: Some(Text::Literal("a\\|b")),
+            }],
+            None,
+        ),
+    ];
+    for (source, in_link, operation, added, expected) in cases {
+        let context = format!("{:?} {} {:?}", source, operation, added);
+        let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
+        let mut report = Report::new();
+        let outcome = edit(document, |mut editor| {
+            let block = *blocks(&editor.view()).first().unwrap();
+            let block = if source.starts_with('|') {
+                editor
+                    .descendants(editor.root_id())
+                    .filter(|&id| {
+                        matches!(
+                            editor.node(id).unwrap().kind(),
+                            EventKind::Start(Tag::TableCell)
+                        )
+                    })
+                    .last()
+                    .unwrap()
+            } else {
+                block
+            };
+            let parent = if in_link {
+                editor
+                    .descendants(block)
+                    .find(|&id| {
+                        matches!(
+                            editor.node(id).unwrap().kind(),
+                            EventKind::Start(Tag::Link(_))
+                        )
+                    })
+                    .unwrap()
+            } else {
+                block
+            };
+            for kind in added.clone() {
+                editor.append_child(parent, kind).unwrap();
+            }
+            let length = visible(&editor.resolution(), block).len();
+            let range = if in_link { length - 1..length } else { 0..1 };
+            let before = snapshot(&editor.view());
+            let result = match operation {
+                "strike" => editor.strike(block, range),
+                "unemphasize" => editor.unemphasize(block, range),
+                _ => editor.emphasize(block, range),
+            };
+            match result {
+                Ok(()) => Ok(editor.commit_into(&mut report)),
+                Err(refusal) => {
+                    assert_eq!(snapshot(&editor.view()), before, "{}", context);
+                    Err(refusal.message.rule_id)
+                }
+            }
+        });
+        let kinds: Vec<&str> = report
+            .entries()
+            .iter()
+            .map(|entry| entry.kind().rule_id())
+            .collect();
+        match (outcome, expected) {
+            (Ok(document), Some((written, reported))) => {
+                assert_eq!(
+                    base_markdown::to_markdown(&document).unwrap(),
+                    written,
+                    "{}",
+                    context
+                );
+                assert_eq!(kinds, reported, "{}", context);
+                assert!(
+                    matches!(
+                        round_trip(document, &MarkdownOptions::default(), false),
+                        Outcome::Pass
+                    ),
+                    "{}",
+                    context
+                );
+            }
+            (Err(rule), None) => assert_eq!(rule, "unwritable-node", "{}", context),
+            (outcome, _) => panic!("{}: {:?}", context, outcome.map(|_| ())),
+        }
+    }
+}

@@ -613,9 +613,13 @@ impl<'id, S: AsRef<str>> Editor<'id, S> {
     /// block, an HTML block or a definition, as taking attention off `<div>` can leave: the
     /// commit gives such a block a leading space, written `&#x20;`, a structural repair
     /// ([`RepairKind::FirstLineReadsAsBlock`](crate::RepairKind::FirstLineReadsAsBlock); *No
-    /// spelling* in `design/spelling.md`). The attached tree of a normalized document stays
-    /// normalized, but for the spacing of its lists, which an operation leaves as they record it,
-    /// and that leading space.
+    /// spelling* in `design/spelling.md`). Where an edit before it left the block a shape that has
+    /// no spelling there but that the commit repairs, as a hard break in a table cell or a
+    /// footnote call in a link, the block is checked as the commit would leave it, so the
+    /// operation is refused only for what the commit cannot repair, and the commit repairs the
+    /// block and reports it, as after any other edit. The attached tree of a normalized document
+    /// stays normalized, but for the spacing of its lists, which an operation leaves as they
+    /// record it, and that leading space.
     /// The block's children are new nodes. Its old ones, which they replace, are freed at once,
     /// with the copy it planned on and what its merge left over, rather than at the commit, so
     /// their IDs are refused by every call that takes an ID from then on, as those of the nodes
