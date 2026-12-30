@@ -441,7 +441,7 @@ impl State<'_> {
         self.write_label(label);
         let cell = self.stack.contains(&ConstructName::TableCell);
         if cell {
-            escape_table_pipes(&mut self.output, reference_start);
+            super::util::label_text::escape_table_pipes(&mut self.output, reference_start);
         }
         // The spelling of the text: `None` for none, `Some(None)` for the writer's own, which is
         // written, and `Some(Some((label, open)))` for the label as authored.
@@ -778,41 +778,21 @@ impl State<'_> {
 
     /// Write `label`, in a table cell, as the label of the full reference or, where `footnote`
     /// is its identifier, the footnote call written from `start`, and return whether it binds as
-    /// `label`, or with that identifier, there (#209). A `|` would split the cell, so each is written escaped, as text writes one:
-    /// with a backslash before each that does not have one, so that a label that holds an escaped
-    /// pipe as `\|` reads back as itself where the parser keeps the escape, and then, where the
-    /// parser reads that otherwise, with a backslash before each, which cmark-gfm takes out of a
-    /// cell before reading it. Neither binds where the parser keeps every escape and the label
-    /// holds a `|` without one, which no cell then spells.
+    /// `label`, or with that identifier, there (`label_text::cell_label`, #209).
     pub(super) fn write_cell_label(
         &mut self,
         start: usize,
         label: &str,
         footnote: Option<&str>,
     ) -> bool {
-        let at = self.output.len();
-        self.write_label(label);
-        escape_table_pipes(&mut self.output, at);
-        if !label.contains('|') {
-            return true;
-        }
-        let parity = String::from(&self.output[at..]);
-        let every = super::util::label_text::escape_every_pipe(label);
-        for spelling in [&parity, &every] {
-            self.output.truncate(at);
-            self.output.push_str(spelling);
-            if super::util::label_text::binds_in_cell(
-                &alloc::format!("{}]", &self.output[start..]),
-                label,
-                footnote,
-                &self.parse,
-            ) {
-                return true;
-            }
-        }
-        self.output.truncate(at);
-        self.output.push_str(&parity);
-        false
+        let (spelling, binds) = super::util::label_text::cell_label(
+            &self.output[start..],
+            label,
+            footnote,
+            &self.parse,
+        );
+        self.write_label(&spelling);
+        binds
     }
 
     /// Write the text of link or image `node` between brackets, and return where it is in the
@@ -1565,25 +1545,6 @@ fn same_label(text: &str, label: &str) -> bool {
     crate::util::normalize_identifier::normalize_reference_identifier_into(text, &mut text_key);
     crate::util::normalize_identifier::normalize_reference_identifier_into(label, &mut label_key);
     text_key == label_key
-}
-
-/// Escape each pipe after `start` that an even run of backslashes leaves splitting a table cell.
-fn escape_table_pipes(output: &mut String, start: usize) {
-    let mut position = start;
-    while let Some(offset) = memchr::memchr(b'|', &output.as_bytes()[position..]) {
-        let pipe = position + offset;
-        let backslashes = output.as_bytes()[start..pipe]
-            .iter()
-            .rev()
-            .take_while(|&&byte| byte == b'\\')
-            .count();
-        if backslashes % 2 == 0 {
-            output.insert(pipe, '\\');
-            position = pipe + 2;
-        } else {
-            position = pipe + 1;
-        }
-    }
 }
 
 /// The first unit of written text `rest`, as `respell_link_text` spells it otherwise: an escape

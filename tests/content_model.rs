@@ -15,7 +15,6 @@ use base_markdown::{
     Document, Options, ParseOptions,
 };
 use support::fixture::{to_markdown, to_markdown_node};
-use support::round_trip::assert_refused_and_rendered;
 use support::session::{edit, rebuilt, Read, Tree};
 use support::unchanged_by_normalize;
 
@@ -67,7 +66,8 @@ fn a_root_that_holds_blocks_holds_no_phrasing() {
 
 // A link holds no footnote call, as its HTML would nest a link in a link, but that rule looks at
 // ancestors, so it is one of spellability (contract 1.2): an edit adds a call below a link at
-// any depth, the writer refuses it, and the renderer gives the text of the call.
+// any depth, the renderer gives the text of the call, and the commit makes it that text
+// (`UnbindFootnoteCall`), decided by the maintainer on 2026-12-30, which the writer writes.
 #[test]
 fn a_footnote_reference_inside_a_link_is_added_and_renders_as_text() {
     let document = empty();
@@ -87,11 +87,20 @@ fn a_footnote_reference_inside_a_link_is_added_and_renders_as_text() {
             .unwrap();
         document.append_child(strong, note()).unwrap();
         document.attach(emphasis, strong, None).unwrap();
-        rebuilt(document.view())
+        let mut html = String::new();
+        document
+            .view()
+            .render_html(&base_markdown::CompileOptions::default(), &mut html)
+            .unwrap();
+        assert_eq!(
+            html,
+            "<p><a href=\"u\"><em>[^N]<strong>[^N]</strong></em></a></p>"
+        );
+        document.commit()
     });
     assert_eq!(
-        assert_refused_and_rendered(&document),
-        "<p><a href=\"u\"><em>[^N]<strong>[^N]</strong></em></a></p>"
+        support::round_trip::assert_repaired_and_written(document),
+        "[*\\[^N\\]__\\[^N\\]__*](u)\n"
     );
     // The HTML writer gives the same text for events.
     let events = vec![

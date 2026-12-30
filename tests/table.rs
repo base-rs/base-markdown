@@ -3076,7 +3076,8 @@ fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
     // Code is written in a cell with a backslash before each pipe, which the parser takes out of
     // code there, so a pipe after an odd number of backslashes, which reads back as an escaped
     // pipe or ends the cell, has no spelling there (#477). The rule looks at ancestors, so the
-    // edit is made, and the writer refuses it (contract 1.2).
+    // edit is made, and the commit puts a space before such a pipe, which the code renders as
+    // its own (`SpaceCellCodePipe`, contract 1.2), decided by the maintainer on 2026-12-30.
     let source = "| h |\n| - |\n| a |\n";
     let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
     fn cell<'id>(tree: &dyn Read<'id, Text = String>) -> NodeId<'id> {
@@ -3094,12 +3095,17 @@ fn cells_hold_no_code_with_a_pipe_after_an_odd_number_of_backslashes() {
         value: Value::Literal(value),
         language: None,
     };
-    for value in ["a\\|b", "a\\\\\\|b"] {
-        edit(document.clone(), |mut edited| {
+    for (value, spaced) in [("a\\|b", "a\\ |b"), ("a\\\\\\|b", "a\\\\\\ |b")] {
+        let committed = edit(document.clone(), |mut edited| {
             let cell = cell(&edited);
             edited.append_child(cell, code(value)).unwrap();
-            support::round_trip::assert_refused_and_rendered(&rebuilt(edited.view()));
+            edited.commit()
         });
+        assert!(committed.root().descendants().any(|node| matches!(
+            node.kind(),
+            EventKind::Code { value, .. } if value.resolve(committed.source()).ok() == Some(spaced)
+        )));
+        support::round_trip::assert_repaired_and_written(committed);
     }
     for (value, written) in [("a|b", "`a\\|b`"), ("a\\\\|b", "`a\\\\\\|b`")] {
         let markdown = edit(document.clone(), |mut edited| {
@@ -3242,9 +3248,11 @@ fn delimiter_rows_take_line_tabulations_and_form_feeds_as_space() {
 #[test]
 fn a_cell_that_starts_with_a_line_tabulation_after_another_has_no_spelling() {
     // A pipe takes the line tabulation after it, and no reference spells one, so such a cell,
-    // which only an edit gives, is refused (#403).
+    // which only an edit gives, has no spelling (#403), and the commit drops the line
+    // tabulations that start it (`DropCellLineTabulations`), decided by the maintainer on
+    // 2026-12-30.
     let document = Document::parse("a|b\n-|-\n", &ParseOptions::gfm()).unwrap();
-    let error = edit(document, |mut document| {
+    let committed = edit(document, |mut document| {
         let cell = document
             .descendants(document.root_id())
             .filter(|&id| {
@@ -3256,9 +3264,12 @@ fn a_cell_that_starts_with_a_line_tabulation_after_another_has_no_spelling() {
             .nth(1)
             .unwrap();
         document.set_text(cell, "\u{b}b").unwrap();
-        to_markdown(&rebuilt(document.view())).unwrap_err()
+        document.commit()
     });
-    assert_eq!(error.rule_id, "unwritable-node");
+    assert_eq!(
+        support::round_trip::assert_repaired_and_written(committed),
+        "| a | b |\n| --- | --- |\n"
+    );
 }
 
 #[test]

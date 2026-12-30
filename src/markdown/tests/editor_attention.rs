@@ -7,8 +7,7 @@
 use super::{as_built, built, unsettled};
 use crate::support;
 use crate::tests::helpers::editor_attention::{
-    attention_index, blocks, built_calls_in_links, paragraph_of, snapshot, text, visible, Kind,
-    Visible, ATTENTION,
+    blocks, built_calls_in_links, paragraph_of, snapshot, text, visible, Kind, Visible, ATTENTION,
 };
 use base_markdown::stream::{EventKind, Reference, Tag, Target, Text};
 use base_markdown::{
@@ -60,11 +59,14 @@ fn attention_on_a_range_refuses_or_gives_what_the_oracle_expects() {
         sweep(&build(), &mut Random(seed as u64 + 7), &mut tally);
     }
     eprintln!(
-        "changed {}, taken out {}, refused {:?}",
-        tally.changed, tally.taken_out, tally.refused
+        "changed {}, taken out {}, spaced {}, refused {:?}",
+        tally.changed, tally.taken_out, tally.spaced, tally.refused
     );
     assert!(tally.changed > 1000, "{} changed", tally.changed);
     assert!(tally.taken_out > 1000, "{} taken out", tally.taken_out);
+    // Some operations leave a first line that would read as another block, which the commit
+    // spaces rather than the operation refusing, decided by the maintainer on 2026-12-30.
+    assert!(tally.spaced > 0, "{} spaced", tally.spaced);
 }
 
 #[derive(Default)]
@@ -72,6 +74,8 @@ struct Tally {
     changed: usize,
     // The operations that took attention out of a character of their range.
     taken_out: usize,
+    // The commits that gave a block a leading space (`FirstLineReadsAsBlock`).
+    spaced: usize,
     refused: BTreeMap<&'static str, usize>,
 }
 
@@ -268,7 +272,9 @@ fn check(
                 assert_eq!(now, before_others, "other blocks {}", context);
                 assert_bindings(&mut editor, &context);
                 let before_commit = attached(editor.view().root());
-                let edited = editor.commit();
+                let kinds_before = attached_kinds(editor.view().root());
+                let (edited, spaced) = support::session::commit_spaced(editor);
+                tally.spaced += usize::from(spaced);
                 // The committed document writes, as it did where it did before.
                 if base_markdown::to_markdown_with_options(document, options).is_ok() {
                     let written = base_markdown::to_markdown_with_options(&edited, options);
@@ -276,13 +282,26 @@ fn check(
                 }
                 if normalized {
                     // The commit normalizes, and changes nothing of the attached tree but its lists'
-                    // spacing, as an operation on a normalized document leaves it normalized.
-                    assert_eq!(
-                        attached(edited.root()),
-                        before_commit,
-                        "{} not normalized",
-                        context
-                    );
+                    // spacing and the leading space it gives a block whose first line would read
+                    // as another block, as an operation on a normalized document leaves it
+                    // normalized but for those.
+                    if spaced {
+                        // The tree but for one text of a space, which the commit added, as the
+                        // links of every node after it move.
+                        let kinds = attached_kinds(edited.root());
+                        let space = (0..kinds.len()).find(|&at| {
+                            kinds[at].starts_with("Text(")
+                                && kinds[at].ends_with("(\" \"))")
+                                && kinds[..at]
+                                    .iter()
+                                    .chain(&kinds[at + 1..])
+                                    .eq(kinds_before.iter())
+                        });
+                        assert!(space.is_some(), "{} spaced {:?}", context, kinds);
+                    } else {
+                        let after_commit = attached(edited.root());
+                        assert_eq!(after_commit, before_commit, "{} not normalized", context);
+                    }
                     if matches!(round_trip(document.clone(), options, false), Outcome::Pass) {
                         match round_trip(edited, options, false) {
                             Outcome::Pass => {}
@@ -359,10 +378,12 @@ fn assert_bindings(editor: &mut Editor<'_, String>, context: &str) {
 }
 
 // Why `block` can have no spelling with attention in it, or out of it, where it is a reason the
-// design knows: it has none under `options` already, as a footnote call in a link; it holds
-// inline code with a language (contract 3.3); or its first leaf is inline HTML, which taking
-// attention out of can leave starting the block's first line, where it starts an HTML block. A shortcut or collapsed reference that nothing binds, whose label is
-// its text, holds attention whole or is refused before the write (`end-inside`).
+// design knows: it has none under `options` already, as a footnote call in a link, or it holds
+// inline code with a language (contract 3.3). A first line that taking attention out leaves
+// starting another block is no reason, as the commit gives such a block a leading space
+// (`FirstLineReadsAsBlock`), decided by the maintainer on 2026-12-30. A shortcut or collapsed
+// reference that nothing binds, whose label is its text, holds attention whole or is refused
+// before the write (`end-inside`).
 fn known_unwritable(
     document: &Document<String>,
     block: NodeRef<'_>,
@@ -383,17 +404,6 @@ fn known_unwritable(
         } => Some("code with a language"),
         _ => None,
     };
-    let mut first = block.first_child();
-    let attention = |node: NodeRef<'_>| match node.kind() {
-        EventKind::Start(tag) => attention_index(tag).is_some(),
-        _ => false,
-    };
-    while let Some(node) = first.filter(|&node| attention(node)) {
-        first = node.first_child();
-    }
-    if first.is_some_and(|node| matches!(node.kind(), EventKind::Html { .. })) {
-        return Some("html start");
-    }
     let mut found: Vec<_> = block.descendants().filter_map(kinds).collect();
     found.sort_unstable();
     found.first().copied()
@@ -416,6 +426,17 @@ fn attached<B, S: AsRef<str>>(root: NodeRef<'_, B, S>) -> Vec<String> {
         }),
         kind => kind.clone(),
     })
+}
+
+// The kinds of the nodes of the tree under `root`, in document order, as `attached` gives them.
+fn attached_kinds<B, S: AsRef<str>>(root: NodeRef<'_, B, S>) -> Vec<String> {
+    root.descendants()
+        .map(|node| match node.kind() {
+            EventKind::Start(Tag::List { start, .. }) => format!("List({:?})", start),
+            EventKind::Start(Tag::Item { checked, .. }) => format!("Item({:?})", checked),
+            kind => format!("{:?}", kind),
+        })
+        .collect()
 }
 
 // What only these tests ask of a kind of operation, which the integration tests share

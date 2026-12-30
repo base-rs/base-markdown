@@ -621,7 +621,9 @@ fn resource_link_keeps_autolinks_in_link_text() {
 /// spelling where the destination would be the closing delimiter, or the label ends in inline
 /// HTML, which is written as it is, with no title, or where a quote in inline HTML closes the
 /// title with no title of a link or image in it, or with one that starts with a line ending,
-/// which only an edit gives, as the parser reads such a source as a definition. Text `]:` is
+/// which only an edit gives, as the parser reads such a source as a definition, so the commit
+/// gives its block a leading space, written `&#x20;` (`FirstLineReadsAsBlock`), decided by the
+/// maintainer on 2026-12-30. Text `]:` is
 /// escaped, and a link that starts no block, or starts an ATX heading or follows a task's
 /// checkbox, reads back as it is.
 #[test]
@@ -638,7 +640,7 @@ fn a_link_whose_text_would_start_a_definition_pads_its_code_and_keeps_its_title_
         value: Value::Literal(value),
         block: false,
     };
-    // A document, its parse options, the link's text, and whether it has a spelling.
+    // A document, its parse options, the link's text, and whether it has a spelling as it is.
     let cases = [
         ("[x](u)\n", ParseOptions::default(), vec![code("]:x")], true),
         (
@@ -753,23 +755,22 @@ fn a_link_whose_text_would_start_a_definition_pads_its_code_and_keeps_its_title_
             // The commit normalizes the tree before it is written.
             editor.commit()
         });
-        if written {
-            assert!(
-                matches!(
-                    round_trip(document, &Default::default(), true),
-                    Outcome::Pass
-                ),
-                "{:?}",
-                source
-            );
-        } else {
-            assert_eq!(
-                base_markdown::to_markdown(&document).map_err(|error| error.rule_id),
-                Err("unwritable-node"),
-                "{:?}",
-                source
-            );
-        }
+        let output = base_markdown::to_markdown(&document).unwrap();
+        assert_eq!(
+            !output.contains("&#x20;["),
+            written,
+            "{:?} {:?}",
+            source,
+            output
+        );
+        assert!(
+            matches!(
+                round_trip(document, &Default::default(), true),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
     }
     // The parser reads each as a link, so each parsed document is written, and reads back.
     for (source, written) in [
@@ -886,13 +887,15 @@ fn without_z(source: &str) -> (String, Result<String, &'static str>) {
 /// so a quote in it that would close the title of a definition that a link first in its
 /// paragraph reads as is not escaped, and the link has no spelling there (#493, contract 3.3):
 /// with `z ` deleted, ``[` ]:x ' `](u)\n[a'\nb]`` would read as a definition, and `[a\'\nb]` as
-/// no reference. A link's title that is requoted to close the definition's title first is
+/// no reference, so the commit gives the paragraph a leading space (`FirstLineReadsAsBlock`),
+/// decided by the maintainer on 2026-12-30, after which the link starts no definition. A link's title that is requoted to close the definition's title first is
 /// rewritten as written, so a backtick that it writes as a character reference, as a label as
 /// authored leaves a code span open before it, stays one: written again from its value, it would
 /// close that code span. Each quote in it that would close it takes a backslash, as one at the
 /// end of a line does, which would otherwise close the definition's title first; a title that
 /// starts with a line ending, requoted, still lets it close at its opening quote, and has no
-/// spelling there, which only an edit gives, as such a source reads as a definition. A title in
+/// spelling there, which only an edit gives, as such a source reads as a definition, and gets the
+/// leading space too. A title in
 /// an angle destination, before the definition's title, leaves that as it was, and the quote in
 /// text that closes it is escaped.
 #[test]
@@ -900,7 +903,7 @@ fn a_link_first_in_its_paragraph_after_an_edit_keeps_its_references() {
     let cases: [(&str, Result<&str, &str>); 5] = [
         (
             "z [`` ]:x ' ``](u)\n[a'\nb]\n\n[a' b]: /v\n",
-            Err("unwritable-node"),
+            Ok("&#x20;[`]:x '`](u)\n[a'\nb]\n\n[a' b]: /v\n"),
         ),
         (
             "z [`` ]:x ' ``](u) [a`b] [v](w \"t&#96;\")\nz'\n\n[a`b]: /r\n",
@@ -912,7 +915,7 @@ fn a_link_first_in_its_paragraph_after_an_edit_keeps_its_references() {
         ),
         (
             "z [`` ]:x ' ``](u \"\nb\")\n<i c='\n'>\n",
-            Err("unwritable-node"),
+            Ok("&#x20;[`]:x '`](u \"\nb\")\n<i c='\n'>\n"),
         ),
         (
             "z [`` ]:< `` ![i](v \"t\") `> '`](u)\nz\\'\n",

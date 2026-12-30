@@ -124,6 +124,10 @@ pub struct State<'a> {
     /// where its references bind by name, as in the tree that holds it, rather than as resources
     /// to what is outside it.
     pub(super) in_place: bool,
+    /// Whether a block was written whose first line reads as another block, an HTML block or a
+    /// definition, which it has no spelling for, and which normalizing gives a leading space
+    /// (`markdown::first_line_reads_as_block`).
+    pub(super) first_line_block: bool,
     /// The bindings of what is being written, built at the first reference written.
     bindings: Option<WrittenBindings<'a>>,
     /// The lookup of the tree that holds what is written, where the caller has one: a
@@ -386,20 +390,14 @@ impl<'a> State<'a> {
     }
 
     /// Whether `id` is a definition whose label starts with `^`, and holds no whitespace, which
-    /// reads back as a footnote definition where the options read those.
+    /// reads back as a footnote definition where the options read those
+    /// (`document::caret_definition`).
     pub(super) fn caret_definition<S: AsRef<str>>(
         &self,
         document: &Document<S>,
         id: NodeIndex,
     ) -> bool {
-        matches!(
-            &document.linked(id).kind,
-            EventKind::Definition { label, .. }
-                if crate::block_parser::caret_definition_label(
-                    label.resolve(document.source()).unwrap(),
-                    &self.parse,
-                )
-        )
+        crate::document::caret_definition(&document.linked(id).kind, document.source(), &self.parse)
     }
 
     pub fn container_flow<S: AsRef<str>>(
@@ -435,9 +433,12 @@ impl<'a> State<'a> {
             // A definition whose label starts with `^` reads back as a footnote definition at the
             // start of a line, so it is written only as a continuation line of the definition
             // before it, indented so it starts no footnote definition (#208).
-            if self.caret_definition(document, child)
-                && !before.is_some_and(|before| is_definition(document, before))
-            {
+            if crate::document::caret_definition_alone(
+                &document.linked(child).kind,
+                before.is_some_and(|before| is_definition(document, before)),
+                document.source(),
+                &self.parse,
+            ) {
                 self.no_spelling_of(child);
             }
             let start = self.output.len();
@@ -476,10 +477,9 @@ impl<'a> State<'a> {
                 // columns allow it, starts its own (`block_parser::continuing_html`).
                 if let Some(shape) = self.shape(document, child) {
                     if shape.unclosed
-                        || self.continues_over_blank_lines(shape)
-                            && self
-                                .shape(document, next)
-                                .is_some_and(|next| next.starts_blank_terminated())
+                        || self
+                            .shape(document, next)
+                            .is_some_and(|next| shape.continued_by(next, &self.parse))
                     {
                         self.no_spelling_of(child);
                     }
@@ -865,7 +865,7 @@ impl<'a> State<'a> {
                             }
                         };
                         if starts {
-                            self.no_spelling_of(first);
+                            self.first_line_starts_block(first);
                         }
                     }
                     if joined_definition.is_some() && self.starts_html_block(start) {
@@ -877,7 +877,7 @@ impl<'a> State<'a> {
                         // after a definition (#193, #296). A line ending in text is written
                         // `&#xA;`, so a tag before one is not alone on its line, but a soft break
                         // is a line ending (#609).
-                        self.no_spelling_of(first);
+                        self.first_line_starts_block(first);
                     }
                 }
                 self.escape_delimiter_rows(
@@ -2619,11 +2619,24 @@ impl<'a> State<'a> {
         self.unwritable.get_or_insert(id);
     }
 
+    /// Record that the block being written starts with a first line that reads as another block,
+    /// an HTML block or a definition, which it has no spelling for, as `first` starts it. Written
+    /// in its place, as an edit checks a block it has changed (`markdown::check_in_place`), the
+    /// block is not refused for it, as the commit gives such a block a leading space, which
+    /// writes it (`markdown::first_line_reads_as_block`).
+    fn first_line_starts_block(&mut self, first: NodeIndex) {
+        self.first_line_block = true;
+        if !self.in_place {
+            self.no_spelling_of(first);
+        }
+    }
+
     /// Whether `kind` has a spelling inside the constructs being written, which `open` counts,
-    /// so that no ancestor is looked up and no stack is read: no footnote call in link text, as the parser reads none
-    /// there, no break in a table cell or an ATX heading, which are one line, but for a soft
-    /// break that unwrapping writes as a space, and no inline code or HTML in a cell that would
-    /// end it (contract 1.2 and 3.3). `write_node` asks it of those kinds of leaf alone.
+    /// so that no ancestor is looked up and no stack is read: no footnote call in link text, as the
+    /// parser reads none there, and in a table cell or an ATX heading, which are one line, what
+    /// the commit's repairs judge the same way (`stream::spells_on_one_line`), but for a soft
+    /// break that unwrapping writes as a space (contract 1.2 and 3.3). `write_node` asks it of
+    /// those kinds of leaf alone.
     #[inline]
     fn spells_here(&self, kind: &EventKind<'_>, source: &str) -> bool {
         let [labels, cells, headings] = self.open;
@@ -2634,18 +2647,10 @@ impl<'a> State<'a> {
             {
                 true
             }
-            EventKind::SoftBreak(_) | EventKind::HardBreak => cells == 0 && headings == 0,
-            EventKind::Code { value, .. } => {
-                cells == 0
-                    || crate::block_parser::table::writable_with_pipes(
-                        value.resolve(source).unwrap(),
-                    )
+            _ => {
+                cells == 0 && headings == 0
+                    || crate::stream::spells_on_one_line(kind, source, cells > 0)
             }
-            EventKind::Html {
-                value,
-                block: false,
-            } => cells == 0 || crate::stream::cell_html(value.resolve(source).unwrap()),
-            _ => unreachable!("write_node asks this of the kinds of leaf a rule is about"),
         }
     }
 
@@ -2917,7 +2922,7 @@ impl<'a> State<'a> {
                             let call = unbound_references
                                 && self.parse.footnote
                                 && reference.kind == ReferenceKind::Full
-                                && call_label(label);
+                                && crate::node_syntax::call_label(label);
                             if unfit && unbound_references || call {
                                 self.no_spelling_of(id);
                             }
@@ -3472,6 +3477,7 @@ impl<'a> State<'a> {
             open: [0; 3],
             serialization_root: None,
             in_place: false,
+            first_line_block: false,
             bindings: None,
             tree: None,
             key: Scratch::default(),
@@ -3670,7 +3676,7 @@ impl<'a> State<'a> {
             return false;
         }
         if self.parse.unbound_references {
-            return !(self.parse.footnote && call_label(label));
+            return !(self.parse.footnote && crate::node_syntax::call_label(label));
         }
         let cx = document.context();
         let (bindings, key) = self.written_bindings(document);
@@ -5107,13 +5113,6 @@ impl State<'_> {
         self.shape(document, node).map(|shape| (shape, quoted))
     }
 
-    /// Whether HTML block of `shape` is one of kind 6 or 7 that, under
-    /// `ParseOptions::html_block_blank_lines`, continues over blank lines to a line that starts HTML
-    /// (`block_parser::continuing_html`).
-    pub(super) fn continues_over_blank_lines(&self, shape: HtmlBlockShape) -> bool {
-        shape.blank_terminated() && self.parse.html_block_blank_lines
-    }
-
     /// Whether `node`, a list, item or footnote definition, ends, through the last blocks of the
     /// lists, items and footnote definitions in it, in an HTML block of kinds 1–5 whose last line
     /// is blank, which it took waiting for its end condition, and which an item holds. The parser
@@ -5162,15 +5161,4 @@ impl State<'_> {
             .trailing_html(document, node)
             .is_some_and(|(shape, quoted)| shape.unclosed && !quoted)
     }
-}
-
-/// Whether `label` is a footnote call's, with `ParseOptions::unbound_references`: `^` and an
-/// identifier that holds something and no whitespace, which after a `]` the parser reads as the
-/// call, not a full reference's label (`InlineParser::call_label`).
-pub(super) fn call_label(label: &str) -> bool {
-    label.strip_prefix('^').is_some_and(|call| {
-        crate::inline_parser::identifies(&crate::util::normalize_identifier::normalize_identifier(
-            call,
-        ))
-    })
 }

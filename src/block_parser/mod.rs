@@ -2035,6 +2035,15 @@ impl HtmlBlockShape {
         self.kind.blank_terminated()
     }
 
+    /// Whether an HTML block of shape `next` after one of this shape in its container, with a
+    /// blank line between, continues it under `options`, so that the parser never gives the two
+    /// apart: under `ParseOptions::html_block_blank_lines`, one of kind 6 or 7 continues over blank
+    /// lines to a line that starts one of kind 6 or 7 (`continuing_html`). The writer has no
+    /// spelling of such a pair, and normalizing joins it (`Document::join_html_blocks`).
+    pub(crate) fn continued_by(self, next: Self, options: &ParseOptions) -> bool {
+        options.html_block_blank_lines && self.blank_terminated() && next.starts_blank_terminated()
+    }
+
     /// Whether it ends only at a blank line: it is of kind 6 or 7, and no block of kinds 1–5
     /// that continues it is left open.
     pub(crate) fn blank_terminated(self) -> bool {

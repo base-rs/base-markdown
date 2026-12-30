@@ -86,6 +86,21 @@ pub fn refuses_ancestor_rule<S: AsRef<str>>(
         })
 }
 
+/// Assert that `document`, which a commit gave a shape where it broke a rule of spellability that
+/// looks at ancestors, as each such shape has one (contract 1.2), is written under the default
+/// options and reads back as itself, and give what is written.
+pub fn assert_repaired_and_written<S: AsRef<str> + Clone>(document: Document<S>) -> String {
+    let written = base_markdown::to_markdown(&document).unwrap_or_else(|error| panic!("{}", error));
+    match round_trip(document, &MarkdownOptions::default(), false) {
+        Outcome::Pass => written,
+        Outcome::Fail(failure) => panic!(
+            "{:?} does not read back ({}): {} became {}",
+            written, failure.kind, failure.before, failure.after
+        ),
+        _ => panic!("{:?} does not read back", written),
+    }
+}
+
 /// Assert that `document`, which breaks a rule of spellability that looks at ancestors, is
 /// refused by the writer for it and renders, with no link in a link, and give its HTML.
 pub fn assert_refused_and_rendered<S: AsRef<str>>(document: &Document<S>) -> String {
@@ -258,10 +273,18 @@ pub fn unwrapped<S: AsRef<str> + Clone>(document: &Document<S>) -> Document<S> {
                     _ => {}
                 }
             }
+            // Its text is its children's, which an unbound one's `text_content` would give inside
+            // the brackets it renders with.
+            let resolution = unwrapped.resolution();
             let full: Vec<NodeId> = references
                 .into_iter()
                 .filter(|(id, label)| {
-                    label_key(&unwrapped.resolution().node(*id).unwrap().text_content()) != *label
+                    let reference = resolution.node(*id).unwrap().node();
+                    let text: String = reference
+                        .children()
+                        .map(|child| resolution.node(child.id()).unwrap().text_content())
+                        .collect();
+                    label_key(&text) != *label
                 })
                 .map(|(id, _)| id)
                 .collect();

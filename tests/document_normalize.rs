@@ -1545,14 +1545,31 @@ fn removes_hard_breaks_at_the_end_of_a_block() {
 }
 
 // A table cell is one line, so a break in one has no spelling, as the parser never reads one there
-// (#214). The rule looks at ancestors, so a cell can be built with one, which normalizing keeps and
-// the writer refuses (contract 1.2).
+// (#214). The rule looks at ancestors, so a cell can be built with one, which normalizing makes
+// text of a line ending, written `&#xA;`, as the renderer writes a soft break
+// (`SoftBreakToText`), and a hard break too (`HardBreakToText`), decided by the maintainer on
+// 2026-12-30, so the writer writes it (contract 1.2).
 #[test]
 fn table_cells_hold_no_breaks() {
-    for cell in [
-        vec![text("a"), hard(), text("b")],
-        emphasis(vec![text("a"), soft(), text("c")]),
-        delete(emphasis(vec![text("d"), hard(), text("e")])),
+    for (cell, written) in [
+        (vec![text("a"), hard(), text("b")], "a&#xA;b"),
+        (emphasis(vec![text("a"), soft(), text("c")]), "*a&#xA;c*"),
+        (
+            delete(emphasis(vec![text("d"), hard(), text("e")])),
+            "~~*d&#xA;e*~~",
+        ),
+        // At an edge, a break is trimmed as in a paragraph: soft breaks at either edge and hard
+        // breaks at the end, so a hard break first stays, and is text.
+        (vec![hard(), text("f"), soft()], "&#xA;f"),
+        // A hard break at the start of attention, which stays there in a paragraph, moves out of
+        // it first, through each level, so that its text is not at the attention's edge, and the
+        // soft breaks that move out to the cell's edges are trimmed there.
+        (
+            concat([vec![text("x")], emphasis(vec![hard(), text("g")])]),
+            "x&#xA;*g*",
+        ),
+        (strong(emphasis(vec![hard(), text("h")])), "&#xA;**_h_**"),
+        (emphasis(vec![soft(), text("i"), soft()]), "*i*"),
     ] {
         let mut events = vec![start(Tag::Document {
             line_ending: None,
@@ -1571,8 +1588,130 @@ fn table_cells_hold_no_breaks() {
                 normalize_and_commit,
             )
             .unwrap();
-        let error = base_markdown::to_markdown(&document).unwrap_err();
-        assert_eq!(error.rule_id, "unwritable-node");
+        assert_eq!(
+            base_markdown::to_markdown(&document).unwrap(),
+            format!("| {} |\n| --- |\n", written)
+        );
+    }
+}
+
+// The breaks at the edges of a table cell or a heading of level 3 to 6 are trimmed, as at a
+// paragraph's, before the others there become text, so none becomes text at an edge, which would
+// add a line ending to the HTML and the text content that the parser never gives there, and to a
+// heading's anchor.
+#[test]
+fn breaks_at_the_edges_of_one_line_blocks_are_trimmed() {
+    let options = ParseOptions::gfm();
+    let html = |document: &Document<String>| {
+        let mut out = String::new();
+        document
+            .render_html(
+                &CompileOptions {
+                    heading_ids: true,
+                    ..CompileOptions::default()
+                },
+                &mut out,
+            )
+            .unwrap();
+        out
+    };
+    let cell = "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>c</td>\n</tr>\n</tbody>\n</table>\n";
+    let heading = "<h3 id=\"real-documents\">Real documents</h3>\n";
+    for (source, target, hard, first, rendered, written) in [
+        (
+            "| a |\n| - |\n| c |\n",
+            "c",
+            false,
+            true,
+            cell,
+            "| a |\n| --- |\n| c |\n",
+        ),
+        (
+            "| a |\n| - |\n| c |\n",
+            "c",
+            false,
+            false,
+            cell,
+            "| a |\n| --- |\n| c |\n",
+        ),
+        (
+            "| a |\n| - |\n| c |\n",
+            "c",
+            true,
+            false,
+            cell,
+            "| a |\n| --- |\n| c |\n",
+        ),
+        (
+            "### Real documents\n",
+            "Real documents",
+            false,
+            true,
+            heading,
+            "### Real documents\n",
+        ),
+        (
+            "### Real documents\n",
+            "Real documents",
+            false,
+            false,
+            heading,
+            "### Real documents\n",
+        ),
+        (
+            "### Real documents\n",
+            "Real documents",
+            true,
+            false,
+            heading,
+            "### Real documents\n",
+        ),
+    ] {
+        let case = format!(
+            "{:?} {} {}",
+            source,
+            if hard { "hard" } else { "soft" },
+            first
+        );
+        let document = Document::parse(source.to_owned(), &options).unwrap();
+        let document = edit(document, |mut editor| {
+            let text = editor
+                .view()
+                .root()
+                .descendants()
+                .find(|node| matches!(node.kind(), EventKind::Text(value) if value.resolve(source).unwrap() == target))
+                .unwrap();
+            let (parent, at) = (text.parent().unwrap().id(), text.id());
+            let kind = if hard {
+                EventKind::HardBreak
+            } else {
+                EventKind::SoftBreak(Text::Literal("\n"))
+            };
+            let added = editor.append_child(parent, kind).unwrap();
+            if first {
+                editor.attach(parent, added, Some(at)).unwrap();
+            }
+            editor.commit()
+        });
+        assert_eq!(html(&document), rendered, "{}", case);
+        let block = document
+            .root()
+            .descendants()
+            .find(|node| {
+                matches!(
+                    node.kind(),
+                    EventKind::Start(Tag::Heading(_)) | EventKind::Start(Tag::TableCell)
+                ) && node.descendants().any(|node| matches!(node.kind(), EventKind::Text(_)))
+                    && !node.descendants().any(|node| matches!(node.kind(), EventKind::Text(value) if value.resolve(document.source()).unwrap() == "a"))
+            })
+            .unwrap();
+        assert_eq!(
+            document.resolve().at(block).unwrap().text_content(),
+            target,
+            "{}",
+            case
+        );
+        assert_eq!(to_markdown(&document).unwrap(), written, "{}", case);
     }
 }
 
@@ -4987,13 +5126,14 @@ fn removes_html_that_cannot_be_written() {
     };
     // Under `html_block_blank_lines`, as by default, a block of kind 6 or 7 continues over the
     // blank line before an HTML block of kind 6 or 7, so the parser never reads ` <b>` apart
-    // from `<div>` before it: the tree is normalized, as normalizing converts nothing, but has no
-    // spelling.
-    build_blocks(events(), |document| {
-        assert!(unchanged_by_normalize(&document));
+    // from `<div>` before it: the tree has no spelling, and normalizing joins the two, as the
+    // parser reads them, which renders as it did (`JoinHtmlBlocks`), decided by the maintainer on
+    // 2026-12-30.
+    build_blocks(events(), |mut document| {
+        assert!(!normalize_unchanged(&mut document));
         assert_eq!(
-            to_markdown(&rebuilt(document.view())).unwrap_err().rule_id,
-            "unwritable-node"
+            to_markdown(&commit_unchanged(document)).unwrap(),
+            "<div>\n <b>\n\n<!-- x -->\n"
         );
     });
     // Built with the options, which the builder records, as setting them would.
@@ -6275,4 +6415,312 @@ fn entry_points_refuse_a_freed_node() {
         .find(|node| matches!(node.kind(), EventKind::Start(Tag::Heading(_))))
         .unwrap();
     assert!(heading.heading_section_last(true).is_some());
+}
+
+/// A link reference definition whose label starts with `^`, with no definition before it in its
+/// container, reads back as a footnote definition where it sits, as content from CommonMark,
+/// which has no footnotes, can hold once the options read footnotes. The commit makes each
+/// reference bound to it a resource to its destination and title, links and images in any
+/// container, and then removes it, both transparent: anywhere in an item, of a tight list or a
+/// loose one, where the list's spacing is settled after, in a block quote, between blocks and
+/// alone, under the default options and `gfm()`. Under the default options, which read unbound
+/// references, no reference can have a caret label that is a call's (#12), so none is bound to it,
+/// and `set_parse_options` refuses a document that holds one. A definition that continues one
+/// before it reads as one and stays, and a shortcut image bound to it, which `![^` keeps from
+/// being written, becomes a resource; of two with the label, the references lead where the first
+/// did, and both are removed, decided by the maintainer on 2026-12-30.
+#[test]
+fn a_caret_definition_that_would_read_as_a_footnote_definition_is_removed() {
+    use base_markdown::RepairKind;
+    let commonmark = ParseOptions {
+        footnote: false,
+        ..ParseOptions::default()
+    };
+    let definition = "[^a]: /d \"t\"";
+    // Each place, and what is written there once the definition is removed, or `None` where
+    // it stays.
+    let places: Vec<(String, Option<&str>)> = vec![
+        (format!("- {}\n- b\n", definition), Some("-\n- b\n")),
+        (format!("- {}\n\n- b\n", definition), Some("-\n\n- b\n")),
+        (format!("- {}\n  b\n- c\n", definition), Some("- b\n- c\n")),
+        (
+            format!("- {}\n  b\n\n- c\n", definition),
+            Some("- b\n\n- c\n"),
+        ),
+        (
+            format!("- # h\n  {}\n  b\n- c\n", definition),
+            Some("- # h\n  b\n- c\n"),
+        ),
+        (
+            format!("- a\n\n  {}\n\n  b\n- c\n", definition),
+            Some("- a\n\n  b\n\n- c\n"),
+        ),
+        (
+            format!("- # h\n  {}\n- c\n", definition),
+            Some("- # h\n- c\n"),
+        ),
+        (
+            format!("- a\n\n  {}\n- c\n", definition),
+            Some("- a\n\n- c\n"),
+        ),
+        (format!("- b\n- {}\n", definition), Some("- b\n-\n")),
+        (format!("> {}\n> b\n", definition), Some("> b\n")),
+        (format!("{}\n", definition), Some("")),
+        (format!("x\n\n{}\n\ny\n", definition), Some("x\n\ny\n")),
+        (format!("{}\n\n[^a]: /e\n", definition), Some("")),
+        (format!("[d]: /u\n{}\n\ny\n", definition), None),
+    ];
+    let gfm = ParseOptions::gfm();
+    for (place, _) in &places {
+        let source = format!("[^a] ![^a]\n\n{}", place);
+        let document = Document::parse(source.clone(), &commonmark).unwrap();
+        document.edit(MarkdownOptions::default(), |mut editor| {
+            let set = editor.set_parse_options(ParseOptions::default());
+            assert!(set.is_err(), "{:?}", source);
+        });
+    }
+    for (options, references) in [
+        (ParseOptions::default(), vec![""]),
+        (
+            gfm.clone(),
+            vec!["", "[^a] ![^a]\n\n", "[t][^a] ![i][^a] [^a]\n\n"],
+        ),
+    ] {
+        for references in &references {
+            for (place, written) in &places {
+                let source = format!("{}{}", references, place);
+                let context = format!("{:?} {:?}", source, options == gfm);
+                let document = Document::parse(source.clone(), &commonmark).unwrap();
+                let document = document.edit(MarkdownOptions::default(), |mut editor| {
+                    editor.set_parse_options(options.clone()).unwrap();
+                    let (document, kinds) = support::session::commit_reported(editor);
+                    let removed = kinds.contains(&RepairKind::RemoveCaretDefinition);
+                    assert_eq!(removed, written.is_some(), "{} {:?}", context, kinds);
+                    // A kept definition leaves resources only of shortcut images.
+                    let resources = kinds.contains(&RepairKind::LabelToResource);
+                    let images = references.contains("![^a]");
+                    let expected = !references.is_empty() && (removed || images);
+                    assert_eq!(resources, expected, "{} {:?}", context, kinds);
+                    document
+                });
+                let markdown = support::round_trip::assert_repaired_and_written(document);
+                match written {
+                    Some(written) => {
+                        assert!(markdown.ends_with(written), "{} {:?}", context, markdown);
+                        assert!(!markdown.contains("]:"), "{} {:?}", context, markdown);
+                        // Each reference leads where the first definition did.
+                        let resources = markdown.matches("](/d \"t\")").count();
+                        assert_eq!(resources, references.matches("^a]").count(), "{}", context);
+                    }
+                    None => {
+                        let kept = "[d]: /u\n    [^a]: /d \"t\"\n\ny\n";
+                        assert!(markdown.ends_with(kept), "{} {:?}", context, markdown);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A shortcut or collapsed reference that nothing binds, directly after a footnote call, would
+/// read back as the text of a full reference, so it becomes its text, as one directly before a
+/// link or call does (`UnbindReference`), which renders as it did: under the default options,
+/// where the parser reads such a reference, as detaching the space between gives, or appending
+/// one, and under `gfm()`, where any reference that nothing binds becomes its text, decided by
+/// the maintainer on 2026-12-30.
+#[test]
+fn an_unbound_reference_directly_after_a_footnote_call_becomes_its_text() {
+    use base_markdown::stream::Reference;
+    use base_markdown::{ReferenceKind, RepairKind};
+    for options in [ParseOptions::default(), ParseOptions::gfm()] {
+        for (kind, written) in [
+            (ReferenceKind::Shortcut, "[^n]\\[zz]\n\n[^n]: note\n"),
+            (ReferenceKind::Collapsed, "[^n]\\[zz]\\[]\n\n[^n]: note\n"),
+        ] {
+            let context = format!("{:?} {:?}", kind, options == ParseOptions::gfm());
+            // The space between detached.
+            let spelled = match kind {
+                ReferenceKind::Collapsed => "[zz][]",
+                _ => "[zz]",
+            };
+            let source = format!("[^n] {}\n\n[^n]: note\n", spelled);
+            let document = Document::parse(source, &options).unwrap();
+            let document = document.edit(MarkdownOptions::default(), |mut editor| {
+                let space = editor
+                    .descendants(editor.root_id())
+                    .find(|&id| {
+                        matches!(editor.node(id).unwrap().kind(), EventKind::Text(text)
+                            if text.resolve(editor.source()).ok().is_some_and(|t| t.starts_with(' ')))
+                    })
+                    .unwrap();
+                match editor.node(space).unwrap().kind() {
+                    EventKind::Text(text) if text.resolve(editor.source()).unwrap() == " " => {
+                        editor.detach(space).unwrap();
+                    }
+                    // Under `gfm()`, the reference is text already, after the space.
+                    _ => {
+                        let rest = spelled.to_owned();
+                        editor.set_text(space, rest).unwrap();
+                    }
+                }
+                let (document, kinds) = support::session::commit_reported(editor);
+                let reference = kinds.contains(&RepairKind::UnbindReference);
+                assert_eq!(reference, options == ParseOptions::default(), "{} {:?}", context, kinds);
+                document
+            });
+            let markdown = support::round_trip::assert_repaired_and_written(document);
+            assert_eq!(markdown, written, "{}", context);
+            // A reference appended after the call.
+            let document = Document::parse(String::from("[^n]\n\n[^n]: note\n"), &options).unwrap();
+            let document = document.edit(MarkdownOptions::default(), |mut editor| {
+                let paragraph = editor.view().root().first_child().unwrap().id();
+                let target = Target::Reference(Box::new(Reference {
+                    kind,
+                    label: Text::Literal("zz"),
+                }));
+                let link = editor
+                    .append_child(paragraph, EventKind::Start(Tag::Link(target)))
+                    .unwrap();
+                editor
+                    .append_child(link, EventKind::Text(Text::Literal("zz")))
+                    .unwrap();
+                let (document, kinds) = support::session::commit_reported(editor);
+                assert!(
+                    kinds.contains(&RepairKind::UnbindReference),
+                    "{} {:?}",
+                    context,
+                    kinds
+                );
+                document
+            });
+            let markdown = support::round_trip::assert_repaired_and_written(document);
+            assert_eq!(markdown, written, "{}", context);
+        }
+    }
+}
+
+/// A block whose first line would read as another block, an HTML block of kind 6, of kind 7 as a
+/// closing tag or a tag with attributes alone on the line, or a link reference definition, gets a
+/// leading space at the commit (`FirstLineReadsAsBlock`), at the top level and in a list item, a
+/// block quote and a footnote definition, where its first line starts as a block's does, and it
+/// is written, reading back as itself, under each line wrapping and quote, which are the options
+/// that change that first line, decided by the maintainer on 2026-12-30.
+#[test]
+fn a_first_line_that_would_read_as_another_block_gets_a_leading_space_in_any_container() {
+    use base_markdown::{LineWrapping, RepairKind};
+    let html = |value: &'static str| EventKind::Html {
+        value: Text::Literal(value),
+        block: false,
+    };
+    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
+    let text = |value: &'static str| EventKind::Text(Text::Literal(value));
+    let link = || {
+        EventKind::Start(Tag::Link(Target::Resource {
+            destination: Text::Literal("/u"),
+            title: Some(Text::Literal("t")),
+        }))
+    };
+    // Each shape, its paragraph's children, at depth 0 or, at depth 1, the last one's.
+    let shapes: Vec<Vec<(u8, EventKind<'static>)>> = vec![
+        vec![(0, html("<div>")), (0, text(" a"))],
+        vec![(0, html("</b>")), (0, soft()), (0, text("y"))],
+        vec![(0, html("<a href=\"x\">")), (0, soft()), (0, text("y"))],
+        vec![(0, link()), (1, html("<!--]:x\n-->"))],
+    ];
+    let containers = ["", "- ", "> ", "[^f]: "];
+    for container in &containers {
+        for shape in &shapes {
+            let source = if container.starts_with("[^") {
+                format!("[^f]\n\n{}x\n", container)
+            } else {
+                format!("{}x\n", container)
+            };
+            let options = ParseOptions::default();
+            let document = Document::parse(source.clone(), &options).unwrap();
+            let context = format!("{:?} {:?}", source, shape);
+            let document = document.edit(MarkdownOptions::default(), |mut editor| {
+                let x = editor
+                    .descendants(editor.root_id())
+                    .find(|&id| {
+                        matches!(editor.node(id).unwrap().kind(), EventKind::Text(text)
+                            if text.resolve(editor.source()).ok() == Some("x"))
+                    })
+                    .unwrap();
+                let paragraph = editor.node(x).unwrap().parent().unwrap().id();
+                editor.detach(x).unwrap();
+                let mut last = paragraph;
+                for (depth, kind) in shape {
+                    let parent = if *depth == 0 { paragraph } else { last };
+                    let id = editor.append_child(parent, kind.clone()).unwrap();
+                    if *depth == 0 {
+                        last = id;
+                    }
+                }
+                let (document, kinds) = support::session::commit_reported(editor);
+                let spaced = kinds.contains(&RepairKind::FirstLineReadsAsBlock);
+                assert!(spaced, "{} {:?}", context, kinds);
+                document
+            });
+            for &line_wrapping in &[LineWrapping::Preserve, LineWrapping::Unwrap] {
+                for &quote in &['"', '\''] {
+                    let markdown = MarkdownOptions {
+                        line_wrapping,
+                        quote,
+                        ..MarkdownOptions::default()
+                    };
+                    let outcome =
+                        support::round_trip::round_trip(document.clone(), &markdown, false);
+                    assert!(
+                        matches!(outcome, support::round_trip::Outcome::Pass),
+                        "{} {:?} {:?}: {:?}",
+                        context,
+                        line_wrapping,
+                        quote,
+                        base_markdown::to_markdown_with_options(&document, &markdown)
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A parsed document's first lines read as the blocks they start, so a commit that normalizes it
+/// gives no block a leading space (`FirstLineReadsAsBlock`), under any parse options, and under
+/// each line wrapping and quote of the session, which change no repair.
+#[test]
+fn a_parsed_document_gets_no_leading_space() {
+    use base_markdown::{LineWrapping, RepairKind, Report};
+    let mut random = support::corpus::Random(0x5eed_1600);
+    let mut checked = 0;
+    let mut report = Report::new();
+    for (name, source) in support::corpus::inputs(150) {
+        for options in [
+            random.parse_options(),
+            ParseOptions::default(),
+            ParseOptions::gfm(),
+        ] {
+            let document = Document::parse(source.clone(), &options).unwrap();
+            for &line_wrapping in &[LineWrapping::Preserve, LineWrapping::Unwrap] {
+                for &quote in &['"', '\''] {
+                    let markdown = MarkdownOptions {
+                        line_wrapping,
+                        quote,
+                        ..MarkdownOptions::default()
+                    };
+                    document.clone().edit(markdown, |mut editor| {
+                        // Marks the session changed, so that the commit normalizes.
+                        editor.set_parse_options(options.clone()).unwrap();
+                        editor.commit_into(&mut report);
+                    });
+                    let spaced = report
+                        .entries()
+                        .iter()
+                        .any(|entry| entry.kind() == RepairKind::FirstLineReadsAsBlock);
+                    assert!(!spaced, "{} {:?} {:?}", name, source, options);
+                    checked += 1;
+                }
+            }
+        }
+    }
+    assert!(checked > 1000, "{}", checked);
 }

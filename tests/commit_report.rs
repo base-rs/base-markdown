@@ -28,7 +28,7 @@ struct Committed {
     // The HTML before and after, under each of `OPTIONS`.
     before: Vec<String>,
     after: Vec<String>,
-    // What it writes, unless it has no spelling, which a footnote call in a link has until part 3.
+    // What it writes, unless it has no spelling, as a shortcut whose text an edit changed has none.
     markdown: Option<String>,
 }
 
@@ -283,6 +283,15 @@ fn clear_task() {
     let committed = built(task(heading(1, vec![text("a")])));
     assert_eq!(entries(&committed), [(0, "clear-task")]);
     assert_repair(committed, RepairKind::ClearTask);
+    // A task item whose first block is a caret definition renders no checkbox, so it stays
+    // without one once the definition is removed and a paragraph is first.
+    let committed = built(task(concat([definition("^a"), paragraph(vec![text("y")])])));
+    assert_eq!(
+        entries(&committed),
+        [(0, "clear-task"), (0, "remove-caret-definition")]
+    );
+    assert_eq!(committed.markdown.as_deref(), Some("- y\n"));
+    assert_repair(committed, RepairKind::ClearTask);
 }
 
 #[test]
@@ -299,6 +308,30 @@ fn unbind_reference() {
     );
     assert_eq!(committed.markdown.as_deref(), Some("\\[a]\\[x]\n"));
     assert_repair(committed, RepairKind::UnbindReference);
+    // With unbound references, one in a table cell whose label no spelling there keeps, as the
+    // parser takes the backslash out of `\|` in a cell before it reads the label.
+    let link = wrap(reference(ReferenceKind::Full, "a\\|b"), vec![text("x")]);
+    let committed = built(table(link));
+    assert!(
+        entries(&committed).contains(&(0, "unbind-reference")),
+        "{:?}",
+        entries(&committed)
+    );
+    assert_repair(committed, RepairKind::UnbindReference);
+    // And a shortcut or collapsed one directly after a footnote call, which would read back as a
+    // full reference's text.
+    for kind in [ReferenceKind::Shortcut, ReferenceKind::Collapsed] {
+        let committed = built(paragraph(concat([
+            vec![call("A", "a")],
+            wrap(reference(kind, "b"), vec![text("b")]),
+        ])));
+        assert!(
+            entries(&committed).contains(&(0, "unbind-reference")),
+            "{:?}",
+            entries(&committed)
+        );
+        assert_repair(committed, RepairKind::UnbindReference);
+    }
 }
 
 // With unbound references, a shortcut that what normalizing removed leaves directly before a link
@@ -327,6 +360,33 @@ fn unbind_footnote_call() {
     let committed = built(paragraph(vec![call("N M", "n m")]));
     assert_eq!(entries(&committed), [(0, "unbind-footnote-call")]);
     assert_repair(committed, RepairKind::UnbindFootnoteCall);
+    // Bound, a call in a link renders as its text too, as the parser reads no call there.
+    let committed = built(two(
+        paragraph(link(vec![text("a"), call("N", "n")])),
+        footnote("N", "n"),
+    ));
+    assert_eq!(
+        entries(&committed),
+        [(0, "join-text"), (0, "unbind-footnote-call")]
+    );
+    assert_eq!(
+        committed.markdown.as_deref(),
+        Some("[a\\[^n\\]](http://a.b)\n\n[^n]: y\n")
+    );
+    assert_repair(committed, RepairKind::UnbindFootnoteCall);
+    // In a heading, whose id the renderer takes from the call's text there, before the commit
+    // as after it, as no link can hold the link a call renders.
+    let committed = built(two(
+        heading(2, link(vec![text("a"), call("N", "n")])),
+        footnote("N", "n"),
+    ));
+    assert!(
+        committed.before[1].starts_with("<h2 id=\"a[^n]\">"),
+        "{}",
+        committed.before[1]
+    );
+    assert_eq!(committed.before, committed.after);
+    assert_repair(committed, RepairKind::UnbindFootnoteCall);
 }
 
 #[test]
@@ -335,6 +395,69 @@ fn label_to_resource() {
     let link = wrap(reference(ReferenceKind::Shortcut, label), vec![text("x")]);
     let committed = built(two(paragraph(link), definition("a b")));
     assert_eq!(entries(&committed), [(0, "label-to-resource")]);
+    assert_repair(committed, RepairKind::LabelToResource);
+    // In a table cell, a label that no cell spells, as the parser takes the backslash out of `\|`
+    // there before it reads one.
+    let link = wrap(reference(ReferenceKind::Full, "a\\|b"), vec![text("x")]);
+    let committed = built_with(ParseOptions::gfm(), two(table(link), definition("a\\|b")));
+    assert_eq!(entries(&committed), [(0, "label-to-resource")]);
+    assert_eq!(
+        committed.markdown.as_deref(),
+        Some("| [x](/u) |\n| --- |\n\n[a\\|b]: /u\n")
+    );
+    assert_repair(committed, RepairKind::LabelToResource);
+    // And an image's, which asks the parser with an image's text before the label.
+    let image = wrap(
+        Tag::Image(Target::Reference(Box::new(Reference {
+            kind: ReferenceKind::Full,
+            label: Text::Literal("a\\|b"),
+        }))),
+        vec![text("x")],
+    );
+    let committed = built_with(ParseOptions::gfm(), two(table(image), definition("a\\|b")));
+    assert_eq!(entries(&committed), [(0, "label-to-resource")]);
+    assert_eq!(
+        committed.markdown.as_deref(),
+        Some("| ![x](/u) |\n| --- |\n\n[a\\|b]: /u\n")
+    );
+    assert_repair(committed, RepairKind::LabelToResource);
+    // With footnotes but not unbound references, a bound shortcut or collapsed image whose label
+    // starts with `^`, as `![^` starts no image; the definition, after another, stays.
+    for kind in [ReferenceKind::Shortcut, ReferenceKind::Collapsed] {
+        let image = wrap(
+            Tag::Image(Target::Reference(Box::new(Reference {
+                kind,
+                label: Text::Literal("^a"),
+            }))),
+            vec![text("^a")],
+        );
+        let committed = built_with(
+            ParseOptions::gfm(),
+            two(
+                paragraph(image),
+                concat([definition("d"), definition("^a")]),
+            ),
+        );
+        assert_eq!(entries(&committed), [(0, "label-to-resource")]);
+        assert_eq!(
+            committed.markdown.as_deref(),
+            Some("![\\^a](/u)\n\n[d]: /u\n    [^a]: /u\n")
+        );
+        assert_repair(committed, RepairKind::LabelToResource);
+    }
+    // And one bound to a caret definition that is removed, under `gfm()`.
+    let committed = built_with(
+        ParseOptions::gfm(),
+        two(
+            paragraph(wrap(reference(ReferenceKind::Full, "^b"), vec![text("x")])),
+            definition("^b"),
+        ),
+    );
+    assert_eq!(
+        entries(&committed),
+        [(0, "label-to-resource"), (0, "remove-caret-definition")]
+    );
+    assert_eq!(committed.markdown.as_deref(), Some("[x](/u)\n"));
     assert_repair(committed, RepairKind::LabelToResource);
 }
 
@@ -361,20 +484,24 @@ fn reshape_label_of_a_bound_call() {
     assert_repair(committed, RepairKind::ReshapeLabel);
 }
 
-// In a link, a call renders its label as text, as does a reference or call that nothing binds, and
-// on one line, in an ATX heading of rank 3 or more or a table cell, a label that holds a line
-// ending has each of its runs of whitespace made one space, where the text it renders as keeps a
-// run that holds none.
+// A reference or call that nothing binds renders its label as text, and on one line, in an ATX
+// heading of rank 3 or more or a table cell, a label that holds a line ending has each of its runs
+// of whitespace made one space, where the text it renders as keeps a run that holds none. In a
+// link, a call renders as its text too, which the commit makes it, before its label is read, so
+// that text keeps the label as it renders (`UnbindFootnoteCall`), decided by the maintainer on
+// 2026-12-30.
 #[test]
 fn reshape_rendered_label() {
     let committed = built(two(
         heading(3, link(vec![text("a"), call("X", "  x\n")])),
         footnote("X", "x"),
     ));
-    assert_eq!(entries(&committed), [(0, "reshape-rendered-label")]);
+    assert_eq!(
+        entries(&committed),
+        [(0, "join-text"), (0, "unbind-footnote-call")]
+    );
     assert!(committed.before[0].contains("a[^  x ]</a>"));
-    assert!(committed.after[0].contains("a[^ x ]</a>"));
-    assert_repair(committed, RepairKind::ReshapeRenderedLabel);
+    assert_repair(committed, RepairKind::UnbindFootnoteCall);
     // Unbound, a call renders its label in a heading, and in an image's alternative text, and so
     // does a full reference.
     let image = Tag::Image(Target::Resource {
@@ -528,6 +655,25 @@ fn remove_leading_empty_items() {
     ));
     assert_eq!(entries(&committed), [(0, "remove-leading-empty-items")]);
     assert_repair(committed, RepairKind::RemoveLeadingEmptyItems);
+    // An item of a caret definition alone is empty once the definition goes, which goes with it.
+    let inner = list(
+        true,
+        None,
+        vec![definition("^b"), paragraph(vec![text("a")])],
+    );
+    let committed = built(list(
+        true,
+        None,
+        vec![concat([paragraph(vec![text("p")]), inner])],
+    ));
+    assert_eq!(
+        entries(&committed),
+        [
+            (0, "remove-caret-definition"),
+            (0, "remove-leading-empty-items")
+        ]
+    );
+    assert_eq!(committed.markdown.as_deref(), Some("- p\n  - a\n"));
 }
 
 #[test]
@@ -542,6 +688,359 @@ fn shape_table() {
     let committed = built(table);
     assert_eq!(entries(&committed), [(0, "shape-table")]);
     assert_repair(committed, RepairKind::ShapeTable);
+}
+
+// A table of one row of a cell of `first` and one of `second`, in its head.
+fn table2(first: Events, second: Events) -> Events {
+    let cells = concat([wrap(Tag::TableCell, first), wrap(Tag::TableCell, second)]);
+    let mut row = wrap(Tag::TableRow, cells);
+    row.push(separator());
+    wrap(
+        Tag::Table {
+            alignments: Box::new([AlignKind::None, AlignKind::None]),
+        },
+        wrap(Tag::TableHead, row),
+    )
+}
+
+fn image(children: Events) -> Events {
+    wrap(
+        Tag::Image(Target::Resource {
+            destination: Text::Literal("/i"),
+            title: None,
+        }),
+        children,
+    )
+}
+
+fn html_block(value: &'static str) -> Result<Event<'static>, StreamError> {
+    kind(EventKind::Html {
+        value: Text::Literal(value),
+        block: true,
+    })
+}
+
+// A soft break in a table cell or a heading of level 3 to 6, which are one line, becomes text of
+// its line ending, as the renderer writes it, written `&#xA;`, and one in an image there a space,
+// as the renderer writes it in the alternative text.
+#[test]
+fn soft_break_to_text() {
+    for (blocks, written) in [
+        (
+            table(vec![text("a"), soft(), text("b")]),
+            "| a&#xA;b |\n| --- |\n",
+        ),
+        (
+            heading(4, vec![text("a"), soft(), text("b")]),
+            "#### a&#xA;b\n",
+        ),
+        (
+            table(image(vec![text("a"), soft(), text("b")])),
+            "| ![a b](/i) |\n| --- |\n",
+        ),
+    ] {
+        let committed = built(blocks);
+        assert_eq!(
+            entries(&committed),
+            [(0, "join-text"), (0, "soft-break-to-text")]
+        );
+        assert_eq!(committed.markdown.as_deref(), Some(written));
+        assert_repair(committed, RepairKind::SoftBreakToText);
+    }
+}
+
+// In an image in a heading of level 3 to 6, a soft break becomes text of its line ending, as
+// outside the image, which the alternative text renders where it rendered a space: the heading's
+// anchor reads a soft break as a line ending, and drops one that ends the heading's text, so a
+// space there would change it, decided by the maintainer on 2026-12-30.
+#[test]
+fn heading_alt_soft_break_to_text() {
+    // The anchor in HTML rendered with heading IDs, as the second of `options` is.
+    let anchor = |html: &str| html.split('"').nth(1).unwrap().to_owned();
+    for (children, written, id) in [
+        (
+            vec![text("a"), soft(), text("b")],
+            "### ![a&#xA;b](/i)\n",
+            "a-b",
+        ),
+        (vec![text("a"), soft()], "### ![a&#xA;](/i)\n", "a"),
+    ] {
+        let committed = built(heading(3, image(children)));
+        assert_eq!(
+            entries(&committed),
+            [(0, "join-text"), (0, "heading-alt-soft-break-to-text")]
+        );
+        assert_eq!(committed.markdown.as_deref(), Some(written));
+        assert_eq!(anchor(&committed.before[1]), id);
+        assert_eq!(anchor(&committed.after[1]), id);
+        assert_repair(committed, RepairKind::HeadingAltSoftBreakToText);
+    }
+}
+
+// A hard break there becomes text of a line ending too, which renders as one rather than as
+// `<br />`, and in an image, where the renderer writes a space, a line ending as well.
+#[test]
+fn hard_break_to_text() {
+    for (blocks, written) in [
+        (
+            table(vec![text("a"), hard(), text("b")]),
+            "| a&#xA;b |\n| --- |\n",
+        ),
+        (
+            heading(6, vec![text("a"), hard(), text("b")]),
+            "###### a&#xA;b\n",
+        ),
+        (
+            table(image(vec![text("a"), hard(), text("b")])),
+            "| ![a&#xA;b](/i) |\n| --- |\n",
+        ),
+    ] {
+        let committed = built(blocks);
+        assert_eq!(
+            entries(&committed),
+            [(0, "join-text"), (0, "hard-break-to-text")]
+        );
+        assert_eq!(committed.markdown.as_deref(), Some(written));
+        assert_repair(committed, RepairKind::HardBreakToText);
+    }
+}
+
+// Inline code in a cell with a `|` after an odd number of backslashes, which the parser takes the
+// backslash out of first, gets a space before that `|`.
+#[test]
+fn space_cell_code_pipe() {
+    let committed = built(table(vec![code("a\\|b", None)]));
+    assert_eq!(entries(&committed), [(0, "space-cell-code-pipe")]);
+    assert_eq!(
+        committed.markdown.as_deref(),
+        Some("| `a\\ \\|b` |\n| --- |\n")
+    );
+    assert_repair(committed, RepairKind::SpaceCellCodePipe);
+    // A `|` after no backslash, which the writer escapes as code in a cell is, keeps its place.
+    let committed = built(table(vec![code("x|a\\|b", None)]));
+    assert_eq!(entries(&committed), [(0, "space-cell-code-pipe")]);
+    assert_eq!(
+        committed.markdown.as_deref(),
+        Some("| `x\\|a\\ \\|b` |\n| --- |\n")
+    );
+}
+
+// Inline HTML in a cell with a line ending, or such a `|`, is respelled: in an attribute value,
+// quoted or not, with character references, and elsewhere with a space; and in a heading of level
+// 3 to 6, which is one line too, its line endings so, where the writer wrote them as they were, so
+// that they read back as other blocks.
+#[test]
+fn respell_inline_html() {
+    for (blocks, written) in [
+        (
+            table(vec![html("<a b=\"x\ny\">")]),
+            "| <a b=\"x&#xA;y\"> |\n| --- |\n",
+        ),
+        (table(vec![html("<a\nb>")]), "| <a b> |\n| --- |\n"),
+        (
+            table(vec![html("<!-- \\| -->")]),
+            "| <!-- \\ \\| --> |\n| --- |\n",
+        ),
+        (
+            table(vec![html("<i a=\"\\|\">")]),
+            "| <i a=\"\\&#x7C;\"> |\n| --- |\n",
+        ),
+        (
+            table(vec![html("<i a=\\|>")]),
+            "| <i a=\\&#x7C;> |\n| --- |\n",
+        ),
+        (
+            heading(3, vec![text("x "), html("<a\nb>")]),
+            "### x <a b>\n",
+        ),
+        (
+            heading(5, vec![text("x "), html("<a b='\n'>")]),
+            "##### x <a b='&#xA;'>\n",
+        ),
+    ] {
+        let value = format!("{:?}", blocks);
+        let committed = built(blocks);
+        assert_eq!(
+            entries(&committed),
+            [(0, "respell-inline-html")],
+            "{}",
+            value
+        );
+        assert_eq!(committed.markdown.as_deref(), Some(written), "{}", value);
+        assert_repair(committed, RepairKind::RespellInlineHtml);
+    }
+    // A `|` is nothing to a heading.
+    let committed = built(heading(4, vec![text("x "), html("<a b=\"\\|\">")]));
+    assert_eq!(entries(&committed), []);
+    assert_eq!(
+        committed.markdown.as_deref(),
+        Some("#### x <a b=\"\\|\">\n")
+    );
+}
+
+// A cell after its row's first that starts with line tabulations, which the pipe before it takes
+// as whitespace, loses them.
+#[test]
+fn drop_cell_line_tabulations() {
+    let committed = built(table2(vec![text("a")], vec![text("\u{b}\u{b}b")]));
+    assert_eq!(entries(&committed), [(0, "drop-cell-line-tabulations")]);
+    assert_eq!(
+        committed.markdown.as_deref(),
+        Some("| a | b |\n| --- | --- |\n")
+    );
+    assert_repair(committed, RepairKind::DropCellLineTabulations);
+    // A cell of them alone is left empty, and those at the start of attention move out of it
+    // first.
+    let committed = built(table2(vec![text("a")], vec![text("\u{b}")]));
+    assert_eq!(entries(&committed), [(0, "drop-cell-line-tabulations")]);
+    assert_eq!(
+        committed.markdown.as_deref(),
+        Some("| a |  |\n| --- | --- |\n")
+    );
+    let committed = built(table2(vec![text("a")], emphasis(vec![text("\u{b}b")])));
+    assert_eq!(
+        entries(&committed),
+        [
+            (0, "drop-cell-line-tabulations"),
+            (0, "move-whitespace-out-of-attention")
+        ]
+    );
+    assert_eq!(
+        committed.markdown.as_deref(),
+        Some("| a | *b* |\n| --- | --- |\n")
+    );
+    // A cell that its children's normalization leaves empty, as the trim of its breaks, has none to
+    // drop.
+    let committed = built(table2(vec![text("a")], vec![soft()]));
+    assert_eq!(entries(&committed), [(0, "trim-breaks")]);
+    assert_eq!(
+        committed.markdown.as_deref(),
+        Some("| a |  |\n| --- | --- |\n")
+    );
+}
+
+// A definition whose label starts with `^`, with no definition before it, reads back as a
+// footnote definition, so it is removed, which renders nothing.
+#[test]
+fn remove_caret_definition() {
+    let committed = built(two(paragraph(vec![text("a")]), definition("^b")));
+    assert_eq!(entries(&committed), [(0, "remove-caret-definition")]);
+    assert_eq!(committed.markdown.as_deref(), Some("a\n"));
+    assert_repair(committed, RepairKind::RemoveCaretDefinition);
+    // A reference that nothing binds, which the walk for references bound to the removed
+    // definition meets, stays.
+    let committed = built(two(
+        paragraph(wrap(
+            reference(ReferenceKind::Shortcut, "c"),
+            vec![text("c")],
+        )),
+        definition("^b"),
+    ));
+    assert_eq!(entries(&committed), [(0, "remove-caret-definition")]);
+    assert_eq!(committed.markdown.as_deref(), Some("[c]\n"));
+    // Bound, a reference to it first becomes a resource to its destination; the removed
+    // definition names the last block, as none follows it. Only without
+    // `ParseOptions::unbound_references` can a full reference have the label `^b`, which with it
+    // the parser reads as a footnote call after a `]`, so the builder refuses it there (#12).
+    let options = ParseOptions {
+        unbound_references: false,
+        ..ParseOptions::default()
+    };
+    let committed = built_with(
+        options,
+        two(
+            paragraph(wrap(reference(ReferenceKind::Full, "^b"), vec![text("x")])),
+            definition("^b"),
+        ),
+    );
+    assert_eq!(
+        entries(&committed),
+        [(0, "label-to-resource"), (0, "remove-caret-definition")]
+    );
+    assert_eq!(committed.markdown.as_deref(), Some("[x](/u)\n"));
+    assert_repair(committed, RepairKind::RemoveCaretDefinition);
+}
+
+// Under `ParseOptions::html_block_blank_lines`, an HTML block of kind 6 or 7 that one directly
+// after it continues over the blank line between them is joined with it.
+#[test]
+fn join_html_blocks() {
+    let committed = built(two(vec![html_block("<div>")], vec![html_block("<p>")]));
+    assert_eq!(entries(&committed), [(0, "join-html-blocks")]);
+    assert_eq!(committed.markdown.as_deref(), Some("<div>\n<p>\n"));
+    assert_repair(committed, RepairKind::JoinHtmlBlocks);
+}
+
+// Where no separator, or more than one, or one of CRLF, lay between them, removing them changes
+// the line endings between them in the HTML, which is reported with the separators, structural.
+#[test]
+fn join_html_blocks_over_other_separators() {
+    let crlf = kind(EventKind::Separator {
+        value: Text::Literal("\r\n"),
+        conditional: false,
+    });
+    for between in [vec![], vec![separator(), separator()], vec![crlf]] {
+        let count = between.len();
+        let committed = built(concat([
+            vec![html_block("<div>")],
+            between,
+            vec![html_block("<p>")],
+        ]));
+        assert_eq!(
+            entries(&committed),
+            [(0, "join-html-blocks"), (0, "separators")],
+            "{}",
+            count
+        );
+        assert_eq!(committed.markdown.as_deref(), Some("<div>\n<p>\n"));
+        assert_repair(committed, RepairKind::Separators);
+    }
+    // Detaching a block from between them leaves two, as a commit then joins them over.
+    let mut report = Report::new();
+    let document = Document::parse("<div>\n\nx\n\n<p>\n", &ParseOptions::default())
+        .unwrap()
+        .edit(MarkdownOptions::default(), |mut editor| {
+            let paragraph = editor.view().root().children().nth(2).unwrap().id();
+            editor.detach(paragraph).unwrap();
+            editor.commit_into(&mut report)
+        });
+    assert!(!report.transparent());
+    assert_eq!(
+        base_markdown::to_markdown(&document).unwrap(),
+        "<div>\n<p>\n"
+    );
+}
+
+// A block whose first line would read as an HTML block, or a definition, gets a leading space.
+#[test]
+fn first_line_reads_as_block() {
+    for (blocks, written) in [
+        (
+            paragraph(vec![html("<div>"), text(" a")]),
+            "&#x20;<div> a\n",
+        ),
+        (
+            paragraph(link(vec![html("<!--]:x\n-->")])),
+            "&#x20;[<!--]:x\n-->](http://a.b)\n",
+        ),
+        // A heading of level 1 with a break is written setext, so its first line is the block's.
+        (
+            heading(1, vec![html("<div>"), soft(), text("a")]),
+            "&#x20;<div>\na\n=\n",
+        ),
+        // An inline document is written as a paragraph's content.
+        (vec![html("<div>"), text(" a")], "&#x20;<div> a\n"),
+    ] {
+        let committed = built(blocks);
+        assert_eq!(
+            entries(&committed),
+            [(0, "first-line-reads-as-block")],
+            "{:?}",
+            committed.markdown
+        );
+        assert_eq!(committed.markdown.as_deref(), Some(written));
+        assert_repair(committed, RepairKind::FirstLineReadsAsBlock);
+    }
 }
 
 #[test]

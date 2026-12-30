@@ -474,7 +474,7 @@ impl<'a, 'd, B, S: AsRef<str>> ResolvedRef<'a, 'd, B, S> {
     /// read as ending the cell or the link, or as a link in place of the one around it, is
     /// rejected. Deeper in a cell or link it is read as a paragraph's phrasing, and what it holds
     /// that a container above the parent cannot spell, such as a break in a heading of level 3 to 6
-    /// (see [`Tag::Heading`](crate::stream::Tag::Heading)), is read, and the writer refuses it
+    /// (see [`Tag::Heading`](crate::stream::Tag::Heading)), is read, and the commit repairs it
     /// (contract 1.2). The document root, a block quote, an item or a footnote definition holds
     /// blocks, so `markdown` is read as a document's blocks, and the fragment is that document;
     /// [`Editor::insert_from`](crate::Editor::insert_from) gives the copies the separators the

@@ -23,7 +23,7 @@ use base_markdown::{
 use support::corpus::Random;
 use support::normalized;
 use support::round_trip::{round_trip, Outcome};
-use support::session::{edit, Read, Tree};
+use support::session::{commit_spaced, edit, Read, Tree};
 
 // Emphasize `ranges` of the first paragraph of `source`, parsed under `options` and normalized
 // where `normalize` holds, in one session, and write the document, or give the kind of the first
@@ -369,7 +369,9 @@ fn an_operation_normalizes_a_block_that_is_not_normalized() {
 /// block can be, unemphasizing it succeeds exactly where the tree with the emphasis unwrapped by
 /// hand, written whole, reads back, and gives that tree, once normalizing has settled the spacing
 /// of its lists. Text that would start a block is escaped; inline HTML that would start an HTML
-/// block has a spelling only after a definition, which it continues, or a task item's checkbox.
+/// block has a spelling only after a definition, which it continues, or a task item's checkbox,
+/// and elsewhere the commit gives the block a leading space (`FirstLineReadsAsBlock`), so no
+/// operation here is refused, decided by the maintainer on 2026-12-30.
 #[test]
 fn taking_attention_out_checks_the_block_in_its_place() {
     let constructs = [
@@ -434,7 +436,7 @@ fn taking_attention_out_checks_the_block_in_its_place() {
             tree.node(emphasis).unwrap().parent().unwrap().id(),
         ))
     }
-    let mut refused = 0;
+    let (mut refused, mut spaced) = (0, 0);
     for options in [ParseOptions::default(), ParseOptions::gfm()] {
         // With text after the construct, and without, where a complete tag alone on its line
         // starts an HTML block of kind 7.
@@ -470,7 +472,9 @@ fn taking_attention_out_checks_the_block_in_its_place() {
                     let snapshot_before = snapshot(&editor);
                     // The refusal's message, as its node is the session's.
                     let result = editor.unemphasize(block, 0..length).map_err(|r| r.message);
-                    (editor.commit(), result, snapshot_before)
+                    let (document, space) = commit_spaced(editor);
+                    spaced += usize::from(space);
+                    (document, result, snapshot_before)
                 });
                 let context = format!("{:?} {:?}", source, options.unbound_references);
                 match result {
@@ -493,7 +497,8 @@ fn taking_attention_out_checks_the_block_in_its_place() {
             }
         }
     }
-    assert!(refused > 0);
+    assert_eq!(refused, 0);
+    assert!(spaced > 0);
 }
 
 // The lists and items of `document`, as they record their spacing.
@@ -620,24 +625,37 @@ fn an_operation_leaves_the_spacing_of_lists_to_the_commit() {
 }
 
 /// Taking attention off a complete tag before a soft break, which is written as a line ending,
-/// leaves the tag alone on the block's first line, where it would start an HTML block. So the
-/// operation is refused, changing nothing, where the block follows no definition (#609), is
-/// accepted after one, which it continues, and under `LineWrapping::Unwrap`, which writes the
-/// break as a space, anywhere.
+/// leaves the tag alone on the block's first line, where it would start an HTML block (#609),
+/// where the block follows no definition, which it would otherwise continue. The operation is
+/// accepted, and the commit gives such a block a leading space, written `&#x20;`, reported as a
+/// structural repair (`FirstLineReadsAsBlock`), decided by the maintainer on 2026-12-30, under
+/// `LineWrapping::Unwrap` too, which writes the break as a space, as the commit does not know
+/// the options that the document will be written with. After a definition, no space is added.
 #[test]
-fn a_tag_before_a_soft_break_is_taken_out_only_where_it_has_a_spelling() {
+fn a_tag_before_a_soft_break_is_taken_out_and_spaced_where_it_would_start_a_block() {
     let unwrap = MarkdownOptions {
         line_wrapping: LineWrapping::Unwrap,
         ..MarkdownOptions::default()
     };
-    for (source, written, unwrapped) in [
-        ("*<b>*\ny\n", None, "<b> y\n"),
-        ("- p\n\n  *<b>*\n  y\n", None, "- p\n\n  <b> y\n"),
-        ("*<b>*\ny\n===\n", None, "# <b> y\n"),
+    for (source, written, unwrapped, spaced) in [
+        ("*<b>*\ny\n", "&#x20;<b>\ny\n", "&#x20;<b> y\n", true),
+        (
+            "- p\n\n  *<b>*\n  y\n",
+            "- p\n\n  &#x20;<b>\n  y\n",
+            "- p\n\n  &#x20;<b> y\n",
+            true,
+        ),
+        (
+            "*<b>*\ny\n===\n",
+            "&#x20;<b>\ny\n=\n",
+            "# &#x20;<b> y\n",
+            true,
+        ),
         (
             "- [a]: /u\n\n  *<b>*\n  y\n\n  z\n",
-            Some("- [a]: /u\n      <b>\n  y\n\n  z\n"),
+            "- [a]: /u\n      <b>\n  y\n\n  z\n",
             "- [a]: /u\n\n  <b> y\n\n  z\n",
+            false,
         ),
     ] {
         let document =
@@ -658,30 +676,18 @@ fn a_tag_before_a_soft_break_is_taken_out_only_where_it_has_a_spelling() {
         }
         for (options, expected) in [
             (MarkdownOptions::default(), written),
-            (unwrap.clone(), Some(unwrapped)),
+            (unwrap.clone(), unwrapped),
         ] {
             document.clone().edit(options.clone(), |mut editor| {
                 let block = emphasized(&editor);
-                let result = editor.unemphasize(block, 0..1);
-                match expected {
-                    None => {
-                        assert_eq!(result.unwrap_err().message.rule_id, "unwritable-node");
-                        assert_eq!(
-                            snapshot(&editor.view()),
-                            snapshot(&document),
-                            "{:?}",
-                            source
-                        );
-                    }
-                    Some(expected) => {
-                        result.unwrap();
-                        let edited = editor.commit();
-                        assert_eq!(
-                            base_markdown::to_markdown_with_options(&edited, &options).unwrap(),
-                            expected
-                        );
-                    }
-                }
+                editor.unemphasize(block, 0..1).unwrap();
+                let (edited, space) = commit_spaced(editor);
+                assert_eq!(space, spaced, "{:?}", source);
+                assert_eq!(
+                    base_markdown::to_markdown_with_options(&edited, &options).unwrap(),
+                    expected
+                );
+                assert!(matches!(round_trip(edited, &options, false), Outcome::Pass));
             });
         }
     }
@@ -1062,12 +1068,13 @@ fn the_check_writes_references_by_name_as_in_place() {
     }
 }
 
-/// The definition before a block is its previous sibling, past at most one separator, as
-/// `normalize` leaves at most one between two blocks: past one, a block that would start an HTML
-/// block has a spelling on the line after the definition, which it continues; past two, in a tree
-/// that is not normalized, the definition counts as none, so it is refused, changing nothing.
+/// The definition before a block is its previous sibling, past separators: an operation that
+/// leaves a block whose first line would start an HTML block is accepted wherever it is, as the
+/// commit settles the separators, after which the block continues the definition on its next
+/// line, so it gets no leading space (`FirstLineReadsAsBlock`), decided by the maintainer on
+/// 2026-12-30.
 #[test]
-fn the_definition_before_a_block_is_past_at_most_one_separator() {
+fn the_definition_before_a_block_is_past_its_separators() {
     for separators in 0..3 {
         let unbound = ParseOptions::default();
         let source = String::from("[d]: /u\n*<div>* a\n");
@@ -1084,48 +1091,33 @@ fn the_definition_before_a_block_is_past_at_most_one_separator() {
                 editor.detach(separator).unwrap();
                 editor.attach(root, separator, Some(block)).unwrap();
             }
-            // The session's tree, as the separators leave it, which the commit normalizes.
-            let before = snapshot(&editor.view());
-            let result = editor.unemphasize(block, 0..1);
-            match separators {
-                0 | 1 => {
-                    assert_eq!(result, Ok(()), "{}", separators);
-                    let document = editor.commit();
-                    let written = base_markdown::to_markdown(&document).unwrap();
-                    assert_eq!(written, "[d]: /u\n    <div> a\n", "{}", separators);
-                }
-                _ => {
-                    let rule = result.unwrap_err().message.rule_id;
-                    assert_eq!(rule, "unwritable-node");
-                    assert_eq!(snapshot(&editor.view()), before);
-                }
-            }
+            assert_eq!(editor.unemphasize(block, 0..1), Ok(()), "{}", separators);
+            let (document, spaced) = commit_spaced(editor);
+            assert!(!spaced, "{}", separators);
+            let written = base_markdown::to_markdown(&document).unwrap();
+            assert_eq!(written, "[d]: /u\n    <div> a\n", "{}", separators);
         });
     }
 }
 
 /// A block with no parent, detached or built and then detached, has no place, so it is checked
-/// alone: it has no definition before it, and its edit is done as for a block alone, or
-/// refused where alone it has no spelling.
+/// alone: it has no definition before it, and its edit is done as for a block alone. Attached
+/// first again, a block whose first line would start an HTML block gets a leading space at the
+/// commit (`FirstLineReadsAsBlock`), decided by the maintainer on 2026-12-30.
 #[test]
 fn an_edit_of_a_detached_block_checks_it_alone() {
     let unbound = ParseOptions::default();
-    for (source, expected) in [
-        ("[d]: /u\n*a* b\n", Ok(())),
-        ("[d]: /u\n*<div>* b\n", Err("unwritable-node")),
-    ] {
+    for (source, spaced) in [("[d]: /u\n*a* b\n", false), ("[d]: /u\n*<div>* b\n", true)] {
         let document = Document::parse(String::from(source), &unbound).unwrap();
         edit(document, |mut editor| {
+            let root = editor.root_id();
             let block = blocks(&editor)[0];
             editor.detach(block).unwrap();
-            // The session's tree, with the block detached, which the commit leaves behind.
-            let before = snapshot(&editor.view());
-            let result = editor.unemphasize(block, 0..1);
-            assert_eq!(result.map_err(|refusal| refusal.message.rule_id), expected);
-            if expected.is_err() {
-                assert_eq!(snapshot(&editor.view()), before, "{:?}", source);
-            }
-            editor.commit();
+            assert_eq!(editor.unemphasize(block, 0..1), Ok(()), "{:?}", source);
+            let definition = editor.children(root).next();
+            editor.attach(root, block, definition).unwrap();
+            let (_, space) = commit_spaced(editor);
+            assert_eq!(space, spaced, "{:?}", source);
         });
     }
     // Built with `append_child`, then detached.
@@ -1140,32 +1132,45 @@ fn an_edit_of_a_detached_block_checks_it_alone() {
 }
 
 /// An edit that is refused once it has planned on a copy of the block takes back the copy and
-/// its explicit spellings, and the block keeps its own.
+/// its explicit spellings, and the block keeps its own: here, a block whose text an edit has left
+/// with no spelling, an email that would take the `x_` before it up to inline code with a bare
+/// language (contract 3.3).
 #[test]
 fn a_refused_edit_takes_back_the_spellings_of_its_copy() {
-    let source = String::from("[d]: /u\n*<div>* <https://e> <https://f>\n");
+    let source = String::from("*x a@b.c*k:`c` <https://e> <https://f>\n");
     let document = Document::parse(source, &ParseOptions::default()).unwrap();
     edit(document, |mut editor| {
         let root = editor.root_id();
         let block = blocks(&editor)[0];
-        let links: Vec<NodeId> = editor
+        // The autolinks after the email, which hold no emphasis.
+        let mut links: Vec<NodeId> = editor
             .descendants(block)
             .filter(|&id| {
                 matches!(
                     editor.node(id).unwrap().kind(),
-                    EventKind::Start(Tag::Link(_))
+                    EventKind::Start(Tag::Link(base_markdown::stream::Target::Resource { .. }))
                 )
             })
             .collect();
+        assert_eq!(links.len(), 3);
+        links.remove(0);
         let explicit = Some(NodeSyntax::Link {
             form: LinkForm::Explicit,
         });
+        let space = editor
+            .descendants(block)
+            .find(|&id| {
+                matches!(editor.node(id).unwrap().kind(), EventKind::Text(text)
+                    if text.resolve(editor.source()).ok() == Some("x "))
+            })
+            .unwrap();
+        editor.set_text(space, "x_").unwrap();
         editor.detach(block).unwrap();
         editor.set_syntax(links[0], explicit.clone()).unwrap();
         editor.set_syntax(links[1], None).unwrap();
         // The session's tree, with the block detached, which the commit would free.
         let before = snapshot(&editor.view());
-        let result = editor.unemphasize(block, 0..1);
+        let result = editor.strong(block, 0..1);
         assert_eq!(
             result.map_err(|refusal| refusal.message.rule_id),
             Err("unwritable-node")
@@ -1179,10 +1184,15 @@ fn a_refused_edit_takes_back_the_spellings_of_its_copy() {
         let links: Vec<_> = document
             .root()
             .descendants()
-            .filter(|node| matches!(node.kind(), EventKind::Start(Tag::Link(_))))
+            .filter(|node| {
+                matches!(
+                    node.kind(),
+                    EventKind::Start(Tag::Link(base_markdown::stream::Target::Resource { .. }))
+                )
+            })
             .collect();
-        assert_eq!(links[0].syntax(), explicit);
-        assert_eq!(links[1].syntax(), None);
+        assert_eq!(links[1].syntax(), explicit);
+        assert_eq!(links[2].syntax(), None);
     });
 }
 
@@ -1205,14 +1215,14 @@ fn separators_before<'id>(
     }
 }
 
-/// A task item's paragraph, written after its checkbox, is the item's first child, past at most
-/// one separator, as `normalize` leaves none before an item's first block: past one, a first line
-/// that would start an HTML block has a spelling after the checkbox; past two, in a tree that is
-/// not normalized, the paragraph is checked as no task's, where it has none, so it is refused,
-/// changing nothing. A paragraph that is not the item's first block, or that has no item, is no
-/// task's.
+/// A task item's paragraph, written after its checkbox, is the item's first child, past
+/// separators once the commit settles them: a first line that would start an HTML block has a
+/// spelling after the checkbox, so the operation is accepted and gets no leading space. A
+/// paragraph that is not the item's first block, or that has no item, is no task's, so its first
+/// line would start an HTML block, and the operation is accepted too, as the commit gives such a
+/// block a leading space (`FirstLineReadsAsBlock`), decided by the maintainer on 2026-12-30.
 #[test]
-fn a_task_paragraph_is_the_first_child_past_at_most_one_separator() {
+fn a_task_paragraph_is_the_first_child_past_its_separators() {
     let gfm = ParseOptions::gfm();
     fn item<'id>(document: &dyn Read<'id, Text = String>) -> (NodeId<'id>, NodeId<'id>) {
         let block = blocks(document)[0];
@@ -1224,42 +1234,34 @@ fn a_task_paragraph_is_the_first_child_past_at_most_one_separator() {
         edit(document, |mut editor| {
             let (parent, block) = item(&editor);
             separators_before(&mut editor, parent, block, separators);
-            // The session's tree, as the separators leave it, which the commit normalizes.
-            let before = snapshot(&editor.view());
-            let result = editor.unemphasize(block, 0..1);
-            if separators < 2 {
-                assert_eq!(result, Ok(()), "{}", separators);
-                let document = editor.commit();
-                let written = base_markdown::to_markdown(&document).unwrap();
-                assert_eq!(written, "- [ ] <div> a\n", "{}", separators);
-            } else {
-                let rule = result.unwrap_err().message.rule_id;
-                assert_eq!(rule, "unwritable-node");
-                assert_eq!(snapshot(&editor.view()), before);
-            }
+            assert_eq!(editor.unemphasize(block, 0..1), Ok(()), "{}", separators);
+            let (document, spaced) = commit_spaced(editor);
+            assert!(!spaced, "{}", separators);
+            let written = base_markdown::to_markdown(&document).unwrap();
+            assert_eq!(written, "- [ ] <div> a\n", "{}", separators);
         });
     }
-    // The item's second paragraph, after a separator and its first, and a detached task
-    // paragraph, are each checked alone, where the first line has no spelling.
+    // The item's second paragraph, after a separator and its first, is checked as no task's.
     let source = String::from("- [ ] a\n\n  *<div>* b\n");
     let document = Document::parse(source, &gfm).unwrap();
     edit(document, |mut editor| {
         let (parent, first) = item(&editor);
         let second = blocks(&editor)[1];
         separators_before(&mut editor, parent, first, 1);
-        let detached = Document::parse(String::from("- [ ] *<div>* a\n"), &gfm).unwrap();
-        edit(detached, |mut detached| {
-            let block = item(&detached).1;
-            detached.detach(block).unwrap();
-            // Each session's tree, which its commit normalizes.
-            fn refused<'id>(editor: &mut Editor<'id>, block: NodeId<'id>) {
-                let before = snapshot(&editor.view());
-                let rule = editor.unemphasize(block, 0..1).unwrap_err().message.rule_id;
-                assert_eq!(rule, "unwritable-node");
-                assert_eq!(snapshot(&editor.view()), before);
-            }
-            refused(&mut editor, second);
-            refused(&mut detached, block);
-        });
+        assert_eq!(editor.unemphasize(second, 0..1), Ok(()));
+        let (document, spaced) = commit_spaced(editor);
+        assert!(spaced);
+        assert_eq!(
+            base_markdown::to_markdown(&document).unwrap(),
+            "- [ ] a\n\n  &#x20;<div> b\n"
+        );
+    });
+    // A detached task paragraph is checked alone.
+    let detached = Document::parse(String::from("- [ ] *<div>* a\n"), &gfm).unwrap();
+    edit(detached, |mut detached| {
+        let block = item(&detached).1;
+        detached.detach(block).unwrap();
+        assert_eq!(detached.unemphasize(block, 0..1), Ok(()));
+        detached.commit();
     });
 }

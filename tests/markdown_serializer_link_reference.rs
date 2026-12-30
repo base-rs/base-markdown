@@ -708,6 +708,18 @@ fn shortcut_text_under_unwrap_is_the_text_as_written() {
     assert!(support::round_trip::refuses_reference_text(
         &document, &error
     ));
+    // A shortcut that nothing binds, whose text holds a line ending, as a soft break in a table
+    // cell becomes at the commit, is written unwrapped as itself where its text, unwrapped, is a
+    // spelling of its label, and the expected tree keeps it so: its text is its children's, not
+    // the bracketed text it renders as.
+    let document = edited("[a]\n", Some("\na"), "");
+    let output = to_markdown_with_options(&document, &unwrap).unwrap();
+    assert_eq!(output, "[ a]\n");
+    let reparsed = support::normalized(Document::parse(output, &options).unwrap());
+    assert_eq!(
+        canonical(&reparsed),
+        canonical(&support::round_trip::unwrapped(&document))
+    );
     // No spelling with or without unwrapping.
     for (source, markdown) in [
         ("[a]\n\n[a]: /x\n", "a\n \t b"),
@@ -934,7 +946,9 @@ fn shortcut_text_that_starts_with_a_caret_keeps_its_kind() {
 /// A label in a table cell is written with each `|` escaped, as one would split the cell, so it
 /// binds there only as the dialect reads an escaped pipe in a cell: the parser here, as cmark-gfm,
 /// takes the escape out of the cell first. The writer asks the parser which, and refuses a label
-/// that no cell spells rather than write one that reads back as another, or as text (#209).
+/// that no cell spells rather than write one that reads back as another, or as text (#209). The
+/// commit makes a reference with such a label a resource to its definition's destination
+/// (`LabelToResource`), decided by the maintainer on 2026-12-30, so only a call is refused.
 #[test]
 fn labels_with_pipes_in_cells_bind_or_are_refused() {
     use base_markdown::stream::{EventKind, Reference, Tag, Text as Value};
@@ -1009,7 +1023,14 @@ fn labels_with_pipes_in_cells_bind_or_are_refused() {
                     support::normalized(Document::parse(output.clone(), &options).unwrap());
                 assert_eq!(canonical(&reparsed), canonical(&document), "{output:?}");
             }
-            (Err(error), None) => assert_eq!(error.rule_id, "unwritable-node"),
+            (Err(error), None) if footnote => assert_eq!(error.rule_id, "unwritable-node"),
+            (Ok(output), None) if !footnote => {
+                assert!(output.contains("| [x](/u) |"), "{:?}: {:?}", label, output);
+                assert!(matches!(
+                    support::round_trip::round_trip(document, &MarkdownOptions::default(), false),
+                    support::round_trip::Outcome::Pass
+                ));
+            }
             (result, _) => panic!("{:?} {}: {:?}", label, footnote, result),
         }
     }

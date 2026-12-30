@@ -14,7 +14,7 @@ use base_markdown::{
 use pretty_assertions::assert_eq;
 use support::fixture::to_markdown;
 use support::round_trip::{round_trip, Outcome};
-use support::session::{commit_unchanged, Read};
+use support::session::Read;
 use support::unchanged_by_normalize;
 
 /// A heading ending in a hard break has no spelling until normalized (#271).
@@ -100,8 +100,10 @@ fn unclosed_html_blocks() {
 /// With footnotes, a link reference definition whose label reads as a footnote definition's, as
 /// `[^n]`, has no spelling but as the continuation line of the link reference definition before
 /// it, through the separators between them, which the writer writes nothing for there. Whether
-/// one has a spelling depends on its siblings, so edits and options accept one anywhere, and the
-/// writer refuses one elsewhere, which still serializes and rebuilds (#281).
+/// one has a spelling depends on its siblings, so edits and options accept one anywhere, the
+/// writer refuses one elsewhere in a tree that is not normalized, which still serializes and
+/// rebuilds (#281), and the commit removes one there, once each reference bound to it is a
+/// resource (`RemoveCaretDefinition`), decided by the maintainer on 2026-12-30.
 #[test]
 fn a_caret_definition_is_written_only_after_a_definition() {
     let definition = |label: &'static str| EventKind::Definition {
@@ -150,7 +152,7 @@ fn a_caret_definition_is_written_only_after_a_definition() {
             )
             .unwrap();
     });
-    // First in a container, it is refused.
+    // First in a container, the commit removes it.
     let item = Document::parse("- [c]: /v\n".to_owned(), &ParseOptions::default()).unwrap();
     let item = item.edit(MarkdownOptions::default(), |mut editor| {
         let first = editor
@@ -163,24 +165,21 @@ fn a_caret_definition_is_written_only_after_a_definition() {
             })
             .unwrap();
         editor.set_kind(first, definition("^b")).unwrap();
-        commit_unchanged(editor)
+        editor.commit()
     });
-    assert!(unwritable(&item));
+    assert_eq!(to_markdown(&item).unwrap(), "-\n");
     // Without footnotes, it is an ordinary definition, written anywhere, and turning them on
-    // makes it one that only a definition before it writes.
+    // makes it one that only a definition before it writes, which the commit removes elsewhere.
     for (source, written) in [
-        ("x\n\n[^n]: #\n", None),
-        ("[a]: /u\n[^n]: #\n", Some("[a]: /u\n    [^n]: #\n")),
+        ("x\n\n[^n]: #\n", "x\n"),
+        ("[a]: /u\n[^n]: #\n", "[a]: /u\n    [^n]: #\n"),
     ] {
         let off = Document::parse(source.to_owned(), &options(&["!footnote"])).unwrap();
         assert!(to_markdown(&off).is_ok(), "{:?}", source);
         let off = off.edit(MarkdownOptions::default(), |mut editor| {
             editor.set_parse_options(ParseOptions::default()).unwrap();
-            commit_unchanged(editor)
+            editor.commit()
         });
-        match written {
-            Some(written) => assert_eq!(to_markdown(&off).unwrap(), written),
-            None => assert!(unwritable(&off)),
-        }
+        assert_eq!(to_markdown(&off).unwrap(), written);
     }
 }

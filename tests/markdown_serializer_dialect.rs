@@ -798,15 +798,13 @@ fn caret_definitions() {
     ]);
     let document = Document::parse(String::from("[^b]: /u\n"), &options(&["!footnote"])).unwrap();
     assert_eq!(to_markdown(&document).unwrap(), "[^b]: /u\n");
-    // Footnotes make it unwritable (#281).
+    // Footnotes leave it no spelling (#281), so the commit removes it (`RemoveCaretDefinition`),
+    // decided by the maintainer on 2026-12-30.
     let document = document.edit(MarkdownOptions::default(), |mut editor| {
         editor.set_parse_options(ParseOptions::default()).unwrap();
-        commit_unchanged(editor)
+        editor.commit()
     });
-    assert_eq!(
-        to_markdown(&document).unwrap_err().rule_id,
-        "unwritable-node"
-    );
+    assert_eq!(to_markdown(&document).unwrap(), "");
     let document =
         Document::parse(String::from("[a]: /u\n[^b]: #\n"), &options(&["!footnote"])).unwrap();
     let document = document.edit(MarkdownOptions::default(), |mut editor| {
@@ -1003,11 +1001,15 @@ fn closing_sequence_before_a_language() {
 
 /// Under `html_block_blank_lines`, an HTML block of kind 6 or 7 continues over the blank line
 /// before an HTML block of kind 6 or 7, so the parser never reads two such blocks in a row in a
-/// container, which an edit can put there, and they have no spelling. One of kinds 1–5, which
-/// starts its own block, can follow.
+/// container, which an edit can put there, and they have no spelling, so the commit joins them,
+/// as the parser reads them (`JoinHtmlBlocks`), decided by the maintainer on 2026-12-30. One of
+/// kinds 1–5, which starts its own block, can follow.
 #[test]
 fn html_block_before_an_html_block() {
-    for (second, written) in [("<p>", None), ("<!-- c -->", Some("<div>\n\n<!-- c -->\n"))] {
+    for (second, written) in [
+        ("<p>", "<div>\n<p>\n"),
+        ("<!-- c -->", "<div>\n\n<!-- c -->\n"),
+    ] {
         let document = Document::parse(
             String::from("<div>\n"),
             &options(&["html_block_blank_lines"]),
@@ -1027,16 +1029,19 @@ fn html_block_before_an_html_block() {
             // The commit normalizes the tree before it is written.
             editor.commit()
         });
-        match written {
-            None => assert!(unwritable(&document)),
-            Some(written) => assert_eq!(to_markdown(&document).unwrap(), written),
-        }
+        assert_eq!(to_markdown(&document).unwrap(), written);
+        assert!(matches!(
+            round_trip(document, &MarkdownOptions::default(), false),
+            Outcome::Pass
+        ));
     }
 }
 
 /// Under `html_block_blank_lines`, a block of kinds 1–5 that continues an HTML block of kind 6
 /// or 7, which an edit leaves unclosed before a block in its container, is closed as one of its
-/// own is (#191), after which the block of kind 6 or 7 ends at the blank line before that block.
+/// own is (#191), after which the block of kind 6 or 7 ends at the blank line before that block,
+/// or, where that is an HTML block of kind 6 or 7, which it would continue to, joins it
+/// (`JoinHtmlBlocks`).
 #[test]
 fn continued_html_left_unclosed_is_closed() {
     for (value, after, written) in [
@@ -1051,7 +1056,7 @@ fn continued_html_left_unclosed_is_closed() {
                 value: Text::Literal("<p>"),
                 block: true,
             },
-            "",
+            "<div>\n\n    <pre>\n\n</pre>\n<p>\n",
         ),
         (
             "<div>\n\n    <PRE x>\n\n",
@@ -1068,11 +1073,6 @@ fn continued_html_left_unclosed_is_closed() {
             assert!(!support::view_unchanged_by_normalize(editor.view()));
             editor.commit()
         });
-        if written.is_empty() {
-            // Closed, the block of kind 6 or 7 would continue over the blank line to the next.
-            assert!(unwritable(&document));
-            continue;
-        }
         assert_eq!(to_markdown(&document).unwrap(), written);
         assert!(matches!(
             round_trip(document, &MarkdownOptions::default(), false),

@@ -154,6 +154,34 @@ pub(crate) fn label_fits(label: &str) -> bool {
     label.len() <= limit || label_length(label) <= limit
 }
 
+/// Whether `label` is a footnote call's, with `ParseOptions::unbound_references`: `^` and an
+/// identifier that holds something and no whitespace, which after a `]` the parser reads as the
+/// call, not a full reference's label (`InlineParser::call_label`), and alone as the call, not a
+/// shortcut or collapsed link, so that no reference has it there, which
+/// [`EventKind::validate`](crate::EventKind) checks, and the writer too.
+pub(crate) fn call_label(label: &str) -> bool {
+    label.strip_prefix('^').is_some_and(|call| {
+        crate::inline_parser::identifies(&crate::util::normalize_identifier::normalize_identifier(
+            call,
+        ))
+    })
+}
+
+/// Whether a reference of `kind` with `label`, an image where `image`, reads back as no reference
+/// where the options read footnotes: a full reference, or a shortcut or collapsed link, whose label
+/// is a call's (`call_label`), which with unbound references too reads as the call, bound or not;
+/// and a shortcut or collapsed image whose label starts with `^`, as `![^` starts no image, so it
+/// reads as `!` and a call or text. [`EventKind::validate`](crate::EventKind) refuses each with
+/// unbound references, and normalizing makes such an image that a definition binds a resource
+/// without them (`label_change`).
+pub(crate) fn caret_reference(label: &str, kind: crate::ReferenceKind, image: bool) -> bool {
+    if image && kind != crate::ReferenceKind::Full {
+        label.starts_with('^')
+    } else {
+        call_label(label)
+    }
+}
+
 /// Whether `label` is a label the parser can read, with any options, as the label of a definition,
 /// a reference, or a footnote call or definition: it holds something other than spaces, tabs and
 /// line endings, no carriage return, as the parser stores each line ending in a label as LF, no

@@ -11,7 +11,6 @@ use base_markdown::{
     stream::{Event, EventKind, StreamError, Tag, Target},
     to_markdown, Committed, Document, Editor, InsertOptions, NodeRef, ParseOptions,
 };
-use support::round_trip::{self};
 use support::session::{commit_unchanged, edit, Tree};
 
 /// A copy is checked against this document's options, which it is not converted to: a construct
@@ -72,7 +71,7 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
         let source = Document::parse("![a]\n\n[a]: /u\n", &gfm).unwrap();
         insert(&mut other, &source, 0).unwrap();
         // A shifted heading holds a break that it can spell only at levels 1 and 2: shifted further,
-        // the copy is made, and the writer refuses its break (1.2).
+        // the copy is made, and the commit makes its break text (1.2).
         let source = Document::parse("# a\n", &gfm).unwrap();
         insert(&mut other, &source, 1).unwrap();
         insert(&mut other, &source, 2).unwrap();
@@ -83,10 +82,14 @@ fn clause_6_3_copies_are_checked_against_this_documents_options() {
         (commit_unchanged(same), source)
     });
     assert!(to_markdown(&same).is_ok());
-    edit(same, |mut same| {
+    let shifted = edit(same, |mut same| {
         insert(&mut same, &source, 1).unwrap();
-        round_trip::assert_refused_and_rendered(&commit_unchanged(same));
+        same.commit()
     });
+    assert_eq!(
+        to_markdown(&shifted).unwrap(),
+        "### a&#xA;b\n\na\nb\n-\n\na\n"
+    );
 }
 
 /// The name that the writer's reason gives `node`, `NodeId(n)` (contract 5.3), which the node's

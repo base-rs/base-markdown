@@ -172,3 +172,63 @@ fn cell_text_that_would_read_as_an_email_through_an_escaped_pipe_stays_text() {
         Outcome::Pass
     ));
 }
+
+#[test]
+fn cells_that_no_spelling_reads_back_as_are_refused() {
+    use base_markdown::stream::{EventKind, Reference, Tag, Target, Text as Value};
+    // The commit drops the line tabulations that start a cell after its row's first, which the
+    // pipe before it takes as whitespace (#403), and makes a full reference in a cell whose label
+    // no cell spells a resource (#209), so only a tree that is not normalized holds either, which
+    // the writer refuses.
+    let options = ParseOptions::gfm();
+    fn nth_of<'id>(
+        document: &dyn Read<'id, Text = String>,
+        n: usize,
+        matches: fn(&EventKind<'_>) -> bool,
+    ) -> NodeId<'id> {
+        document
+            .descendants(document.root_id())
+            .filter(|&id| matches(document.node(id).unwrap().kind()))
+            .nth(n)
+            .unwrap()
+    }
+    let document = Document::parse("a|b\n-|-\n".to_owned(), &options).unwrap();
+    let error = edit(document, |mut document| {
+        // The text of the second cell.
+        let text = nth_of(&document, 1, |kind| matches!(kind, EventKind::Text(_)));
+        document.set_text(text, "\u{b}b").unwrap();
+        to_markdown(&as_built(document.view())).unwrap_err()
+    });
+    assert_eq!(error.rule_id, "unwritable-node");
+    // The parser here reads one of these labels in a cell in no spelling.
+    let mut refused = 0;
+    for label in ["a|b", "a\\|b"] {
+        let source = format!("| h |\n| - |\n| [x][q] |\n\n[{label}]: /u\n[q]: /q\n");
+        let result = edit(
+            Document::parse(source, &options).unwrap(),
+            |mut document| {
+                let link = nth_of(&document, 0, |kind| {
+                    matches!(kind, EventKind::Start(Tag::Link(_)))
+                });
+                let kind = EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                    kind: base_markdown::ReferenceKind::Full,
+                    label: Value::from(String::from(label)),
+                }))));
+                document.set_kind(link, kind).unwrap();
+                to_markdown(&as_built(document.view()))
+            },
+        );
+        if crate::markdown::cell_label_binds(label, false, &options) {
+            assert!(result.unwrap().contains("[x][a\\"), "{:?}", label);
+        } else {
+            assert_eq!(
+                result.unwrap_err().rule_id,
+                "unwritable-node",
+                "{:?}",
+                label
+            );
+            refused += 1;
+        }
+    }
+    assert_eq!(refused, 1);
+}

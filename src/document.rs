@@ -1001,29 +1001,43 @@ fn names(kind: &EventKind<'_>) -> bool {
 }
 
 // Whether `id`, a reference or footnote call, is one that normalizing makes text where no
-// definition binds it: any but, with `ParseOptions::unbound_references`, one that reads back as
-// itself unbound, a reference whose label fits once normalized, on more than one line where it may
-// be, so that normalizing keeps its label (`label_change`), and a call whose identifier holds no
-// whitespace.
+// definition binds it, which `options` read: any but, with `ParseOptions::unbound_references`, one
+// that reads back as itself unbound, a reference whose label fits once normalized, on more than one
+// line where it may be, so that normalizing keeps its label (`label_change`), and a call whose
+// identifier holds no whitespace.
 // A shortcut directly before a link or footnote call, which the writer writes collapsed so that the
 // two read back apart, reads back unbound as a collapsed one, which renders other text, so it is
 // made text too, as is one that, with `task_list_item`, would read as an item's checkbox, which the
-// writer writes collapsed too (`reads_as_checkbox`, #508, #627).
+// writer writes collapsed too (`reads_as_checkbox`, #508, #627). So is a shortcut or collapsed
+// reference directly after a footnote call, which the writer can write neither as itself nor as a
+// full one, as the call's `]` before it would read as text before a full reference whose label is
+// the call's, and a full reference in a table cell, where `cell`, whose label no spelling keeps
+// there (`markdown::cell_label_binds`), both decided by the maintainer on 2026-12-30.
 fn unbinds(
     nodes: Nodes<'_>,
     id: NodeIndex,
     source: &str,
-    unbound_references: bool,
-    task_list_item: bool,
+    options: &crate::ParseOptions,
+    cell: bool,
+) -> bool {
+    !options.unbound_references || unbinds_unbound(nodes, id, source, options, cell)
+}
+
+// Whether `id` is made text where no definition binds it, as `unbinds` says, read as with
+// `ParseOptions::unbound_references`.
+fn unbinds_unbound(
+    nodes: Nodes<'_>,
+    id: NodeIndex,
+    source: &str,
+    options: &crate::ParseOptions,
+    cell: bool,
 ) -> bool {
     use crate::node_syntax::{label_fits, normalized_label};
     fn resolved<'v>(value: &'v Text<'_>, source: &'v str) -> &'v str {
         value.resolve(source).expect("document text is validated")
     }
     let kind = &nodes[id.index()].kind;
-    if !unbound_references {
-        return true;
-    }
+    let task_list_item = options.task_list_item;
     let resolve = |value| resolved(value, source);
     match kind {
         // A call reads back as one where its identifier, which drops the whitespace at its
@@ -1037,7 +1051,28 @@ fn unbinds(
                 .contains('\n')
                 .then(|| normalized_label(label, false, false))
                 .flatten();
+            let after_call = || {
+                previous_sibling(nodes, id).is_some_and(|before| {
+                    matches!(
+                        nodes[before.index()].kind,
+                        EventKind::FootnoteReference { .. }
+                    )
+                })
+            };
             !label_fits(normalized.as_deref().unwrap_or(label))
+                || reference.kind != crate::ReferenceKind::Full && after_call()
+                // Normalizing changes only a label's whitespace, so one without a `|` is not
+                // normalized to ask.
+                || cell
+                    && label.contains('|')
+                    && !cell_label_binds_here(
+                        &normalized_label(label, true, false)
+                            .map_or(Cow::Borrowed(label), Cow::Owned),
+                        reference.kind,
+                        matches!(kind, EventKind::Start(Tag::Image(_))),
+                        cell,
+                        options,
+                    )
                 || reference.kind == crate::ReferenceKind::Shortcut
                     && (nodes[id.index()].next_sibling.is_some_and(|next| {
                         matches!(
@@ -1047,7 +1082,7 @@ fn unbinds(
                     }) || checkbox_label(label)
                         && task_list_item
                         && matches!(kind, EventKind::Start(Tag::Link(_)))
-                        && reads_as_checkbox(nodes, id, source))
+                        && reads_as_checkbox(nodes, id, source, options))
         }
         _ => unreachable!("only references and footnote calls are names"),
     }
@@ -1072,7 +1107,8 @@ fn checkbox_label(label: &str) -> bool {
 // Whether shortcut link `id`, written `[text]`, would read as the checkbox of a task item, as the
 // writer's `checkbox_at` asks: it is written first in the paragraph that starts an item without a
 // checkbox, past what writes nothing (`writes_nothing`) and the empty paragraphs that normalizing
-// removes after this is asked (`settle_blocks`), its text is one character, and the parser reads
+// removes after this is asked (`settle_blocks`), and the definitions whose labels start with `^`
+// that it removes before it (`removed_caret`), its text is one character, and the parser reads
 // `[text]` and what is written after it as a checkbox (`task_checked`): the end of the paragraph,
 // a soft break, or text that starts with whitespace, where other phrasing starts with something
 // else. What is before it
@@ -1080,7 +1116,12 @@ fn checkbox_label(label: &str) -> bool {
 // after it that writes something, and only that one walks forward, so linear in all asked. The
 // cheapest tests come first, as nearly every shortcut, bound or not, is asked: most have text
 // written before them.
-fn reads_as_checkbox(nodes: Nodes<'_>, id: NodeIndex, source: &str) -> bool {
+fn reads_as_checkbox(
+    nodes: Nodes<'_>,
+    id: NodeIndex,
+    source: &str,
+    options: &crate::ParseOptions,
+) -> bool {
     let node = &nodes[id.index()];
     let Some(paragraph) = node.parent.filter(|&paragraph| {
         matches!(
@@ -1121,11 +1162,14 @@ fn reads_as_checkbox(nodes: Nodes<'_>, id: NodeIndex, source: &str) -> bool {
     if value.chars().nth(1).is_some() {
         return false;
     }
-    // The paragraph is the first block of the item, past separators and empty paragraphs.
+    // The paragraph is the first block of the item, past separators, empty paragraphs and caret
+    // definitions, each of which normalizing removes, as nothing before it is kept.
     let mut before = previous_sibling(nodes, paragraph);
     while let Some(sibling) = before {
         let node = &nodes[sibling.index()];
-        if !matches!(node.kind, EventKind::Separator { .. }) && !empty_paragraph(nodes, node, false)
+        if !matches!(node.kind, EventKind::Separator { .. })
+            && !empty_paragraph(nodes, node, false)
+            && !caret_definition(&node.kind, source, options)
         {
             return false;
         }
@@ -1189,12 +1233,14 @@ fn writes_nothing(nodes: Nodes<'_>, id: NodeIndex) -> bool {
     true
 }
 
-// Whether `kind` is a shortcut reference, a link or image.
-fn shortcut_reference(kind: &EventKind<'_>) -> bool {
+// Whether `kind` is a shortcut or collapsed reference, which what normalizing removes can leave
+// where it reads back otherwise unbound, after a footnote call or, for a shortcut, before a link or
+// call (`unbinds`, `unbind_shortcuts`).
+fn text_reference(kind: &EventKind<'_>) -> bool {
     matches!(
         kind,
         EventKind::Start(Tag::Link(Target::Reference(reference)) | Tag::Image(Target::Reference(reference)))
-            if reference.kind == crate::ReferenceKind::Shortcut
+            if reference.kind != crate::ReferenceKind::Full
     )
 }
 
@@ -1289,12 +1335,16 @@ impl<S: AsRef<str>> Document<S> {
     ) -> String {
         let mut text = String::new();
         let mut events = DocumentEvents::new(self, id, lookup.take());
+        // How many links hold the event, as the renderer counts them (`append_text`).
+        let mut links = 0usize;
         for event in events.by_ref() {
-            crate::headings::append_text::<HEADING>(
-                &event.expect("document traversal cannot fail").kind,
-                self.source(),
-                &mut text,
-            );
+            let kind = &event.expect("document traversal cannot fail").kind;
+            match kind {
+                EventKind::Start(Tag::Link(_)) => links += 1,
+                EventKind::End(crate::stream::TagKind::Link) => links -= 1,
+                _ => {}
+            }
+            crate::headings::append_text::<HEADING>(kind, self.source(), links != 0, &mut text);
         }
         *lookup = events.into_lookup();
         text
@@ -1624,8 +1674,8 @@ impl<S: AsRef<str>> Document<S> {
         at
     }
     // Check `kind` against the one content model as a child of `parent`, whose first child other
-    // than the node being placed is `first`. See `TagKind::holds`; callers check the ancestors'
-    // rule with `reach`.
+    // than the node being placed is `first`. See `TagKind::holds`; no ancestor is checked, as the
+    // commit repairs what an ancestor's rule refuses (contract 1.2).
     fn check_nesting(
         &self,
         parent: NodeIndex,
@@ -2182,11 +2232,6 @@ fn attention(kind: &EventKind<'_>) -> bool {
     )
 }
 
-// Whether a node is strikethrough, which cannot be written inside other strikethrough.
-fn delete(kind: &EventKind<'_>) -> bool {
-    matches!(kind, EventKind::Start(Tag::Delete))
-}
-
 // The repair that removing a child is, if normalization removes it, in a container that holds phrasing or not, without joining it into another: empty text, HTML or code without a value, in phrasing, and attention without children. Phrasing holds no separator (`Class::holds`).
 // None of these is or holds a definition or footnote definition, which `remove_subtree` relies
 // on, as it finds a tree's bindings after some of its removals (see its order argument), and debug
@@ -2232,9 +2277,62 @@ fn blocks(nodes: Nodes<'_>, first: Option<NodeIndex>) -> impl Iterator<Item = No
     })
 }
 
-// Whether a child of a list, an item, is empty once normalizing removes its empty paragraphs.
-fn empty_item(nodes: Nodes<'_>, node: &Node) -> bool {
-    blocks(nodes, node.first_child).next().is_none()
+// Whether a child of a list, an item, is empty once normalizing removes its empty paragraphs and
+// the definitions whose labels start with `^` that it removes (`removed_caret`): all its children
+// are separators and those, as nothing before one is then kept, but a task item's first empty
+// paragraph, which it keeps (`empty_paragraph`).
+fn empty_item(nodes: Nodes<'_>, node: &Node, source: &str, options: &crate::ParseOptions) -> bool {
+    let mut first = true;
+    core::iter::successors(node.first_child, |id| nodes[id.index()].next_sibling).all(|id| {
+        let node = &nodes[id.index()];
+        matches!(node.kind, EventKind::Separator { .. })
+            || caret_definition(&node.kind, source, options)
+            || empty_paragraph(nodes, node, core::mem::replace(&mut first, false))
+    })
+}
+
+// Whether `kind` is a link reference definition whose label starts with `^`, and holds no
+// whitespace, which reads back as a footnote definition at the start of a line where `options`
+// read those (`block_parser::caret_definition_label`). The writer asks it too.
+pub(crate) fn caret_definition(
+    kind: &EventKind<'_>,
+    source: &str,
+    options: &crate::ParseOptions,
+) -> bool {
+    matches!(kind, EventKind::Definition { label, .. }
+    if crate::block_parser::caret_definition_label(
+        label.resolve(source).expect("document text is validated"),
+        options,
+    ))
+}
+
+// Whether `kind`, a child of a container after a definition where `after_definition`, not
+// counting separators, is a caret definition (`caret_definition`) that has no spelling there
+// (#208): the writer writes one only on a line that continues the definition before it, as at the
+// start of a line it reads as a footnote definition. The writer refuses one, and normalizing
+// removes it (`removed_caret`), decided by the maintainer on 2026-12-30.
+pub(crate) fn caret_definition_alone(
+    kind: &EventKind<'_>,
+    after_definition: bool,
+    source: &str,
+    options: &crate::ParseOptions,
+) -> bool {
+    !after_definition && caret_definition(kind, source, options)
+}
+
+// Whether `node`, a child of a container, is a definition that normalizing removes, as it has no
+// spelling (`caret_definition_alone`), `before` being the last block kept before it, if any. Each
+// reference bound to it is a resource first (`resource_caret_references`).
+fn removed_caret(
+    nodes: Nodes<'_>,
+    node: &Node,
+    before: Option<NodeIndex>,
+    source: &str,
+    options: &crate::ParseOptions,
+) -> bool {
+    let after_definition = before
+        .is_some_and(|before| matches!(nodes[before.index()].kind, EventKind::Definition { .. }));
+    caret_definition_alone(&node.kind, after_definition, source, options)
 }
 
 // Whether the parser puts a separator after the block `previous`, before another: after every
@@ -2439,11 +2537,16 @@ fn reads_as_paragraph(kind: &EventKind<'_>) -> bool {
 }
 
 // Whether a node is a list whose first item, not counting separators, is empty. In an item of a tight list, such a list cannot be written after a paragraph: an empty item cannot interrupt a paragraph, and a `-` alone under one is a setext underline.
-fn starts_empty(nodes: Nodes<'_>, node: &Node) -> bool {
+fn starts_empty(
+    nodes: Nodes<'_>,
+    node: &Node,
+    source: &str,
+    options: &crate::ParseOptions,
+) -> bool {
     matches!(node.kind, EventKind::Start(Tag::List { .. }))
         && core::iter::successors(node.first_child, |id| nodes[id.index()].next_sibling)
             .find(|id| !matches!(nodes[id.index()].kind, EventKind::Separator { .. }))
-            .is_some_and(|id| empty_item(nodes, &nodes[id.index()]))
+            .is_some_and(|id| empty_item(nodes, &nodes[id.index()], source, options))
 }
 
 // Whether a node is a separator between blocks.
@@ -2467,6 +2570,105 @@ fn previous_sibling(nodes: Nodes<'_>, id: NodeIndex) -> Option<NodeIndex> {
     } else {
         node.previous
     }
+}
+
+// Whether `block` is one whose first line may read as another block once written, an HTML block or
+// a link reference definition, which the writer is then asked (`first_line_reads_as_block`): a
+// paragraph, but a task item's, whose checkbox is written first, a heading of level 1 or 2, which
+// may be written setext, or an inline document, whose first child is inline HTML whose value
+// alone starts an HTML block of kinds 1 to 6, or of kind 7 where nothing but whitespace and a
+// line ending can follow it on its line, which that kind needs, or a link whose text holds inline
+// code or HTML with a `]`, or an autolink, the only link left in a link, which can give the `]:`
+// of a definition that no escape keeps from it, or, where the options read namespaced tags, an
+// autolink alone on its line so, which can read as a tag of kind 7, as `<mailto:a>`. Each is
+// asked once, as the blocks are entered, the first child's kind first, as nearly every block
+// starts with text, and the text of a link first in its block is walked, which nearly no block's
+// is.
+fn first_line_candidate(
+    syntax: &spellings::Spellings,
+    source: &str,
+    options: &crate::ParseOptions,
+    nodes: Nodes<'_>,
+    block: NodeIndex,
+) -> bool {
+    let node = &nodes[block.index()];
+    let Some(first) = node.first_child else {
+        return false;
+    };
+    // The value of inline HTML first, or none for a link first.
+    let html = match &nodes[first.index()].kind {
+        EventKind::Html {
+            value,
+            block: false,
+        } => Some(value),
+        EventKind::Start(Tag::Link(_)) => None,
+        _ => return false,
+    };
+    if !(matches!(
+        node.kind,
+        EventKind::Start(Tag::Paragraph | Tag::Heading(1 | 2))
+    ) || inline_root(nodes, node))
+        || is_task_paragraph(nodes, block)
+    {
+        return false;
+    }
+    match html {
+        Some(value) => {
+            let bytes = text(value, source).as_bytes();
+            crate::block_parser::html_interrupts_paragraph(bytes)
+                || alone_on_line(source, nodes, first)
+                    && crate::block_parser::starts_html_block(bytes, options)
+        }
+        None => {
+            options.html_tag_namespaces
+                && alone_on_line(source, nodes, first)
+                && autolink(syntax, source, nodes, first, false)
+                || nodes
+                    .descendants(first)
+                    .any(|id| match &nodes[id.index()].kind {
+                        EventKind::Code { value, .. } | EventKind::Html { value, .. } => {
+                            memchr::memchr(b']', text(value, source).as_bytes()).is_some()
+                        }
+                        EventKind::Start(Tag::Link(_)) => id != first,
+                        _ => false,
+                    })
+        }
+    }
+}
+
+// Whether nothing but spaces, tabs and a line ending can follow `id` on its line once written: it
+// is last, or a break or text of spaces and tabs alone follows it, as text with a line ending
+// writes it `&#xA;` (contract 1.4). An HTML block of kind 7 needs its tag alone on its line so.
+fn alone_on_line(source: &str, nodes: Nodes<'_>, id: NodeIndex) -> bool {
+    nodes[id.index()]
+        .next_sibling
+        .is_none_or(|next| match &nodes[next.index()].kind {
+            EventKind::SoftBreak(_) | EventKind::HardBreak => true,
+            EventKind::Text(value) => text(value, source)
+                .bytes()
+                .all(|byte| matches!(byte, b' ' | b'\t')),
+            _ => false,
+        })
+}
+
+// The value of inline code `value` with a space before each `|` after an odd number of
+// backslashes, from which the parser takes the last backslash out in a table cell before it reads
+// the code, as joining code puts one there (#494), so that a cell holds it. Each run of
+// backslashes is passed once, so this takes time linear in `value`.
+fn spaced_cell_code(value: &str) -> String {
+    use crate::block_parser::table::escaped;
+    let bytes = value.as_bytes();
+    let mut spaced = String::with_capacity(value.len() + 4);
+    let mut from = 0;
+    for at in memchr::memchr_iter(b'|', bytes) {
+        if escaped(bytes, at) {
+            spaced.push_str(&value[from..at]);
+            spaced.push(' ');
+            from = at;
+        }
+    }
+    spaced.push_str(&value[from..]);
+    spaced
 }
 
 // The span of two joined nodes. Constructed nodes have an empty span, which joining does not extend.
@@ -2496,16 +2698,6 @@ fn joined(kept: Option<&EventKind<'_>>, kind: &EventKind<'_>) -> bool {
                 )
         ) || same_attention(kept, kind)
     })
-}
-
-// Whether a node is a table cell, where Markdown cannot write a hard break.
-fn table_cell(kind: &EventKind<'_>) -> bool {
-    matches!(kind, EventKind::Start(Tag::TableCell))
-}
-
-// Whether a node is a heading of rank 3 or more, which only an ATX heading can write.
-fn atx_heading(kind: &EventKind<'_>) -> bool {
-    matches!(kind, EventKind::Start(Tag::Heading(rank)) if *rank > 2)
 }
 
 // Whether `node` is a root that holds phrasing, an inline document, which is written as a
@@ -2545,10 +2737,7 @@ fn autolink(
     else {
         return false;
     };
-    let form = syntax
-        .get(id)
-        .or_infer(|| crate::node_syntax::infer(source, node.span.clone(), &node.kind));
-    // Its text, joined as normalizing joins it.
+    // Its text, joined as normalizing joins it, read before its form, which is inferred.
     let mut text = Cow::Borrowed("");
     for child in core::iter::successors(node.first_child, |id| nodes[id.index()].next_sibling) {
         let EventKind::Text(value) = &nodes[child.index()].kind else {
@@ -2561,6 +2750,9 @@ fn autolink(
             text.to_mut().push_str(value);
         }
     }
+    let form = syntax
+        .get(id)
+        .or_infer(|| crate::node_syntax::infer(source, node.span.clone(), &node.kind));
     matches!(
         form,
         Some(NodeSyntax::Link {
@@ -2617,26 +2809,37 @@ struct Enclosing {
     cells: usize,
     // Headings of rank 3 or more, which are written ATX, on one line.
     headings: usize,
+    images: usize,
 }
 
 impl Enclosing {
+    // The count that `kind` adds to, if it is one that encloses, found by one match.
+    fn count(&mut self, kind: &EventKind<'_>) -> Option<&mut usize> {
+        let EventKind::Start(tag) = kind else {
+            return None;
+        };
+        Some(match tag {
+            Tag::Delete => &mut self.deletes,
+            Tag::Emphasis => &mut self.emphases,
+            Tag::Strong => &mut self.strongs,
+            Tag::Link(_) => &mut self.links,
+            Tag::TableCell => &mut self.cells,
+            Tag::Heading(rank) if *rank > 2 => &mut self.headings,
+            Tag::Image(_) => &mut self.images,
+            _ => return None,
+        })
+    }
     // Count a node as enclosing the nodes below it.
     fn enter(&mut self, kind: &EventKind<'_>) {
-        self.deletes += usize::from(delete(kind));
-        self.emphases += usize::from(matches!(kind, EventKind::Start(Tag::Emphasis)));
-        self.strongs += usize::from(matches!(kind, EventKind::Start(Tag::Strong)));
-        self.links += usize::from(matches!(kind, EventKind::Start(Tag::Link { .. })));
-        self.cells += usize::from(table_cell(kind));
-        self.headings += usize::from(atx_heading(kind));
+        if let Some(count) = self.count(kind) {
+            *count += 1;
+        }
     }
     // Stop counting a node once the nodes below it are passed.
     fn leave(&mut self, kind: &EventKind<'_>) {
-        self.deletes -= usize::from(delete(kind));
-        self.emphases -= usize::from(matches!(kind, EventKind::Start(Tag::Emphasis)));
-        self.strongs -= usize::from(matches!(kind, EventKind::Start(Tag::Strong)));
-        self.links -= usize::from(matches!(kind, EventKind::Start(Tag::Link { .. })));
-        self.cells -= usize::from(table_cell(kind));
-        self.headings -= usize::from(atx_heading(kind));
+        if let Some(count) = self.count(kind) {
+            *count -= 1;
+        }
     }
     // Whether what this encloses is written on one line, where a line ending in a label cannot be.
     fn one_line(self) -> bool {
@@ -2688,10 +2891,13 @@ fn unicode_whitespace(character: char) -> bool {
     character.is_whitespace()
 }
 
-// The whitespace at the start of a child: a soft break, or text that starts with it.
-fn leading_edge(kind: &EventKind<'_>, source: &str) -> Edge {
+// The whitespace at the start of a child: a soft break, or text that starts with it, and a hard
+// break where `hard` is set, in what is written on one line, where it becomes text of a line ending
+// once the edges are settled (`settle_one_line`).
+fn leading_edge(kind: &EventKind<'_>, source: &str, hard: bool) -> Edge {
     match kind {
         EventKind::SoftBreak(_) => Edge::All,
+        EventKind::HardBreak if hard => Edge::All,
         EventKind::Text(text) => {
             let value = text.resolve(source).expect("document text is validated");
             let rest = value.trim_start_matches(unicode_whitespace);
@@ -3003,7 +3209,14 @@ enum LabelChange {
 #[derive(Clone, Copy)]
 enum Label<'k, 'a> {
     // A link's or image's reference.
-    Reference(&'k Text<'a>),
+    Reference {
+        label: &'k Text<'a>,
+        kind: crate::ReferenceKind,
+        image: bool,
+        // In a table cell, where `label_change` gives a full reference a resource where its
+        // label binds there in no spelling.
+        cell: bool,
+    },
     Definition(&'k Text<'a>),
     // A footnote call's label, or its identifier where it has none, which is what it writes.
     Call(&'k Text<'a>),
@@ -3012,11 +3225,16 @@ enum Label<'k, 'a> {
 // The label of `kind` that `label_change` may change, if it has one: a reference's, a
 // definition's or a footnote call's, so that normalizing asks it of no other node.
 #[inline]
-fn label_of<'k, 'a>(kind: &'k EventKind<'a>) -> Option<Label<'k, 'a>> {
+fn label_of<'k, 'a>(kind: &'k EventKind<'a>, cell: bool) -> Option<Label<'k, 'a>> {
     match kind {
-        EventKind::Start(Tag::Link(target) | Tag::Image(target)) => target
-            .reference()
-            .map(|reference| Label::Reference(&reference.label)),
+        EventKind::Start(Tag::Link(target) | Tag::Image(target)) => {
+            target.reference().map(|reference| Label::Reference {
+                label: &reference.label,
+                kind: reference.kind,
+                image: matches!(kind, EventKind::Start(Tag::Image(_))),
+                cell,
+            })
+        }
         EventKind::Definition { label, .. } => Some(Label::Definition(label)),
         EventKind::FootnoteReference { identifier, label } => {
             Some(Label::Call(label.as_ref().unwrap_or(identifier)))
@@ -3025,18 +3243,37 @@ fn label_of<'k, 'a>(kind: &'k EventKind<'a>) -> Option<Label<'k, 'a>> {
     }
 }
 
-// How `label` changes to get the shape that reads back wherever it is written, as `node_syntax::normalized_label` describes, where it is written on `one_line` or not, if it does. A link or image whose label still does not fit, which only a shortcut or collapsed reference's can be, becomes a resource.
-fn label_change(label: Label<'_, '_>, source: &str, one_line: bool) -> Option<LabelChange> {
+// How `label` changes to get the shape that reads back wherever it is written, as `node_syntax::normalized_label` describes, where it is written on `one_line` or not, if it does. A link or image whose label still does not fit, which only a shortcut or collapsed reference's can be, becomes a resource, as does a full reference in a table cell whose label binds there in no spelling under `options` (`cell_label_binds_here`, #209), decided by the maintainer on 2026-12-30, and, with footnotes, a shortcut or collapsed image whose label starts with `^`, as `![^` starts no image (`node_syntax::caret_reference`), by the general rule of `design/spelling.md`'s *No spelling*, as whether it has a spelling depends on its binding: where nothing binds it, it is text already (`unbinds`), and with unbound references too no tree holds such an image (`EventKind::validate`).
+fn label_change(
+    label: Label<'_, '_>,
+    source: &str,
+    one_line: bool,
+    options: &crate::ParseOptions,
+) -> Option<LabelChange> {
     use crate::node_syntax::{label_fits, normalized_label};
     fn resolved<'v>(value: &'v Text<'_>, source: &'v str) -> &'v str {
         value.resolve(source).expect("document text is validated")
     }
     let resolve = |value| resolved(value, source);
     match label {
-        Label::Reference(label) => {
+        Label::Reference {
+            label,
+            kind,
+            image,
+            cell,
+        } => {
             let label = resolve(label);
             let normalized = normalized_label(label, one_line, false);
-            if label_fits(normalized.as_deref().unwrap_or(label)) {
+            let written = normalized.as_deref().unwrap_or(label);
+            let full = kind == crate::ReferenceKind::Full;
+            let binds = cell_label_binds_here(written, kind, image, cell, options);
+            // A shortcut or collapsed image with a `^` label starts no image (#12); normalizing
+            // changes only the lines of a label after its first, so its first is read as it is.
+            let caret = image
+                && !full
+                && options.footnote
+                && crate::node_syntax::caret_reference(label, kind, image);
+            if label_fits(written) && binds && !caret {
                 normalized.map(LabelChange::Set)
             } else {
                 Some(LabelChange::Drop)
@@ -3053,7 +3290,24 @@ fn label_change(label: Label<'_, '_>, source: &str, one_line: bool) -> Option<La
     }
 }
 
-// Apply `change`, the `label_change` of node `id`, which `enclosing` encloses. A reference that
+// Whether a reference of `kind`, an image where `image`, whose label is written `written`, binds
+// as itself where it is, in a table cell where `cell`: only a full one there whose label holds a
+// `|` may not, as the parser takes the backslash out of `\|` in a cell before it reads the label
+// (`markdown::cell_label_binds`, #209). Normalizing makes one that does not a resource, or its
+// text where nothing binds it (`label_change`, `unbinds`).
+fn cell_label_binds_here(
+    written: &str,
+    kind: crate::ReferenceKind,
+    image: bool,
+    cell: bool,
+    options: &crate::ParseOptions,
+) -> bool {
+    !cell
+        || kind != crate::ReferenceKind::Full
+        || crate::markdown::cell_label_binds(written, image, options)
+}
+
+// Apply `change`, the `label_change` of node `id`. A reference that
 // becomes a resource takes the destination and title of the definition it is bound to in the tree
 // under `root`, looked up with `lookup`, made once the first such reference needs it. It is out
 // of line, as normalizing checks every node's label and changes few.
@@ -3064,12 +3318,11 @@ fn normalize_label(
     id: NodeIndex,
     lookup: &mut Option<crate::bindings::Lookup<'_>>,
     source: &str,
-    enclosing: &Enclosing,
     change: LabelChange,
 ) {
-    // A reference whose label is dropped becomes a resource to where it leads. A call in a link
-    // renders its label as text (`EventHtmlRenderer`), as does a reference or call that nothing
-    // binds (`DocumentEvents::named`), and no other label renders.
+    // A reference whose label is dropped becomes a resource to where it leads. A reference or call
+    // that nothing binds renders its label as text (`DocumentEvents::named`), and no other label
+    // renders: a call in a link, which renders so too, is text by now (`remove_subtree`).
     let cx = crate::bindings::Context {
         source,
         nodes: &*nodes,
@@ -3095,9 +3348,6 @@ fn normalize_label(
             (RepairKind::LabelToResource, Some(resource))
         }
         (EventKind::Definition { .. }, _) => (RepairKind::ReshapeLabel, None),
-        (EventKind::FootnoteReference { .. }, _) if enclosing.links > 0 => {
-            (RepairKind::ReshapeRenderedLabel, None)
-        }
         (kind, _) if lookup.get_or_insert_with(new).unbound(cx, kind, scratch) => {
             (RepairKind::ReshapeRenderedLabel, None)
         }
@@ -3136,9 +3386,17 @@ struct Scratch {
     unsettled: Vec<(NodeIndex, bool)>,
     // The lists made to start at 1 in the list being left, with the numbers they started at.
     numbered: Vec<(NodeIndex, u32)>,
-    // With unbound references, the shortcuts that the tree held when its names were unbound,
-    // which what normalizing removes can put directly before a link (`unbind_shortcuts`).
+    // With unbound references, the shortcuts and collapsed references that the tree held when its
+    // names were unbound, which what normalizing removes can put directly before a link, or after
+    // a footnote call (`unbind_shortcuts`).
     shortcuts: Vec<NodeIndex>,
+    // Whether the tree may hold a caret definition that settling removes, as it holds a label that
+    // starts with `^` and the options read footnotes, so that `enter_block` looks for one.
+    caret_labels: bool,
+    // Whether a definition whose label starts with `^` was removed (`removed_caret`).
+    carets: bool,
+    // The blocks whose first line may read as another block (`first_line_candidate`).
+    firsts: Vec<NodeIndex>,
 }
 
 // A table that ends `owner`, or is it, through the last blocks of the items, lists and footnote
@@ -3161,12 +3419,13 @@ struct Trailing {
     levels: Vec<(NodeIndex, usize)>,
 }
 
-// Move the whitespace at the start of `attention`, after `previous` in its parent, out of it and out of the attention nested at its start, to just before it, updating `previous` to the child now before it. Attention left empty is removed, and the whitespace takes its place. A hard break stays. Returns whether anything changed.
+// Move the whitespace at the start of `attention`, after `previous` in its parent, out of it and out of the attention nested at its start, to just before it, updating `previous` to the child now before it. Attention left empty is removed, and the whitespace takes its place. A hard break stays, but where `hard` is set (`leading_edge`). Returns whether anything changed.
 fn move_leading(
     nodes: &mut Arena,
     source: &str,
     previous: &mut Option<NodeIndex>,
     attention_id: NodeIndex,
+    hard: bool,
 ) -> bool {
     let parent = nodes[attention_id.index()]
         .parent
@@ -3186,7 +3445,7 @@ fn move_leading(
             level = up;
             continue;
         };
-        let edge = leading_edge(&nodes[first.index()].kind, source);
+        let edge = leading_edge(&nodes[first.index()].kind, source, hard);
         let moved = match (&mut nodes[first.index()].kind, edge) {
             (_, Edge::All) => {
                 unlink(nodes, first);
@@ -3635,22 +3894,97 @@ impl<S: AsRef<str>> Document<S> {
         let mut scratch = Scratch::default();
         let root = NodeIndex::ROOT;
         let reached = self.remove_subtree(root, &mut scratch.blocks, Some(&mut scratch.shortcuts));
-        self.normalize_subtree(root, None, None, &mut scratch.trailing);
+        let mut carets = self.normalize_subtree(root, None, None, &mut scratch.trailing, true);
         // With unbound references, what normalizing removed can leave a link or footnote call
-        // directly after an unbound shortcut, which then reads back as text (`unbinds`).
+        // directly after an unbound shortcut, or an unbound shortcut or collapsed reference
+        // directly after a call, which then reads back as text (`unbinds`).
         if self.unbind_shortcuts(root, &scratch.shortcuts, None) {
-            self.normalize_subtree(root, None, None, &mut scratch.trailing);
+            carets = self.normalize_subtree(root, None, None, &mut scratch.trailing, true);
         }
+        // Settling may remove a definition whose label starts with `^` (`removed_caret`), once
+        // every reference bound to it is a resource, so the bindings are kept from before it,
+        // where the tree holds one, as nothing else that settling does changes a binding.
+        scratch.caret_labels = carets && self.options.footnote;
+        let lookup = scratch
+            .caret_labels
+            .then(|| crate::bindings::Lookup::new(self.context(), root));
         // One judge for the blocks, which keeps the shape of each HTML block it reads by node, in
         // room and time linear in the tree that the first walk reached (`Spacing::new`). The shape
-        // stays the block's, as the judge reads only blocks that end their container, and
-        // `close_html_blocks`, all that changes one, changes only a block that another follows. It
+        // stays the block's, as the judge reads a block's shape first on leaving a list that holds
+        // it, once every block in the list has been entered, where `close_html_blocks`, all that
+        // changes one, changes it, closing it or joining the next into it. It
         // keeps by node whether attention writes nothing too, which stays so: the tree's phrasing
         // is normalized before the judge reads it, which leaves no attention that writes nothing,
         // and nothing after that empties any.
         let options = crate::MarkdownOptions::default();
         let spacing = Spacing::new(&options, self, root, reached);
         self.settle_blocks(root, &spacing, &mut scratch);
+        if scratch.carets {
+            let lookup = lookup.expect("a caret definition is found where labels are read");
+            self.resource_caret_references(root, &lookup);
+        }
+        // Once the tree is settled, as the writer writes it, each block whose first line may read
+        // as another block is written in its place, under each option that changes that line,
+        // with the tree's bindings, made once for them, and where any write reads so, the block
+        // starts with a space, which is written `&#x20;` (`first_line_reads_as_block`). The space
+        // changes only its own block's first line.
+        if !scratch.firsts.is_empty() {
+            let table = crate::bindings::Table::new(self.source.as_ref(), self.nodes.view(), root);
+            scratch
+                .firsts
+                .retain(|&block| crate::markdown::first_line_reads_as_block(self, block, &table));
+            for &block in &scratch.firsts {
+                self.nodes
+                    .repaired(RepairKind::FirstLineReadsAsBlock, block);
+                let space = push_node(&mut self.nodes, EventKind::Text(Text::Literal(" ")), block);
+                link_run(&mut self.nodes, block, (space, space), None);
+            }
+        }
+    }
+
+    // Make each reference in the tree under `root` that `lookup`, its bindings before settling,
+    // binds to a definition that settling removed, which only a caret definition is
+    // (`removed_caret`), a resource with that definition's destination and title, which renders
+    // as it did (`LabelToResource`), decided by the maintainer on 2026-12-30. A removed definition
+    // has no parent, and every other is in the tree. This walks the tree once, which only a tree
+    // that held a removed caret definition takes.
+    fn resource_caret_references(&mut self, root: NodeIndex, lookup: &crate::bindings::Lookup<'_>) {
+        let mut scratch = crate::bindings::Scratch::default();
+        let cx = self.context();
+        let bound: Vec<(NodeIndex, NodeIndex)> = self
+            .nodes()
+            .descendants(root)
+            .filter_map(|id| {
+                let kind = &self.nodes[id.index()].kind;
+                if !names(kind) || matches!(kind, EventKind::FootnoteReference { .. }) {
+                    return None;
+                }
+                let definition = lookup.definition_of(cx, kind, &mut scratch)?;
+                self.nodes[definition.index()]
+                    .parent
+                    .is_none()
+                    .then_some((id, definition))
+            })
+            .collect();
+        for (id, definition) in bound {
+            let EventKind::Definition {
+                destination, title, ..
+            } = &self.nodes[definition.index()].kind
+            else {
+                unreachable!("a binding is a definition");
+            };
+            let resource = Target::Resource {
+                destination: destination.clone(),
+                title: title.clone(),
+            };
+            self.nodes.repaired(RepairKind::LabelToResource, id);
+            let EventKind::Start(Tag::Link(target) | Tag::Image(target)) =
+                &mut self.nodes[id.index()].kind
+            else {
+                unreachable!("only a link or image is bound to a definition");
+            };
+            *target = resource;
+        }
     }
 
     // Free what normalizing or an operation of attention left detached, in time linear in it plus
@@ -3716,14 +4050,9 @@ impl<S: AsRef<str>> Document<S> {
 
     // On entering `id`, remove each of its children that is a paragraph without children, which is left once its phrasing is removed or its breaks are, as removing one empties nothing else. In an item of a tight list, then remove the leading empty items of each list after a paragraph, from the top down, as this reads the tightness of the item's list before it is settled on leaving it, and removing items can empty the lists below them. Once its children are removed, which nothing after this changes, close each of its HTML blocks that a block follows (`close_html_blocks`), and if it is a task item whose first block, other than separators, is not a paragraph, so that its checkbox cannot be written, make it an ordinary item, as nothing after this changes its first block.
     fn enter_block(&mut self, id: NodeIndex, scratch: &mut Scratch) {
-        let node = &self.nodes[id.index()];
-        if crate::bindings::holds_blocks(&node.kind) && node.first_child.is_some() {
-            self.remove_empty_children(id, &mut scratch.blocks, empty_paragraph);
-            if tight_item(self.nodes.view(), &self.nodes[id.index()]) {
-                self.settle_lists_after_paragraphs(id, &mut scratch.blocks);
-            }
-            self.close_html_blocks(id);
-        }
+        // A task item's checkbox renders only before a paragraph, so whether it is kept is read
+        // before a caret definition first in it is removed, which would make a paragraph first.
+        // Removing empty paragraphs keeps a first one in a task item, so it changes no first block.
         if matches!(
             self.nodes[id.index()].kind,
             EventKind::Start(Tag::Item {
@@ -3734,6 +4063,38 @@ impl<S: AsRef<str>> Document<S> {
         {
             self.nodes.repaired(RepairKind::ClearTask, id);
             clear_task(&mut self.nodes, id);
+        }
+        let node = &self.nodes[id.index()];
+        if crate::bindings::holds_blocks(&node.kind) && node.first_child.is_some() {
+            // Only a tree that holds a label that starts with `^` is looked through for a caret
+            // definition, so nearly every tree pays nothing for it.
+            if scratch.caret_labels {
+                scratch.carets |= self.remove_empty_children(
+                    id,
+                    &mut scratch.blocks,
+                    |nodes, node, before, source, options| {
+                        empty_paragraph(nodes, node, before.is_none())
+                            || removed_caret(nodes, node, before, source, options)
+                    },
+                );
+            } else {
+                self.remove_empty_children(id, &mut scratch.blocks, |nodes, node, before, _, _| {
+                    empty_paragraph(nodes, node, before.is_none())
+                });
+            }
+            if tight_item(self.nodes.view(), &self.nodes[id.index()]) {
+                scratch.carets |= self.settle_lists_after_paragraphs(id, &mut scratch.blocks);
+            }
+            self.close_html_blocks(id);
+        }
+        if first_line_candidate(
+            &self.syntax,
+            self.source.as_ref(),
+            &self.options,
+            self.nodes.view(),
+            id,
+        ) {
+            scratch.firsts.push(id);
         }
     }
 
@@ -3904,11 +4265,12 @@ impl<S: AsRef<str>> Document<S> {
     //
     // Where `shortcuts` is given, the walk also unbinds and unwraps, from the top down: each
     // reference and footnote call that no definition in the tree under `root` binds, other than
-    // `root` itself, becomes the text it reads back as (`unbind_node`), and each link inside
-    // another link that is not written as an autolink is unwrapped, so that its children take its
-    // place and are checked in turn; the shortcuts that stay are listed in `shortcuts`, for
-    // `unbind_shortcuts`. Both are done to a node's children when the walk first meets the node,
-    // before it goes down into them, and the removals once it is back, so that what either leaves,
+    // `root` itself, and each footnote call inside a link, becomes the text it reads back as
+    // (`unbind_node`), and each link inside another link that is not written as an autolink is
+    // unwrapped, so that its children take its place and are checked in turn; the shortcuts that
+    // stay are listed in `shortcuts`, for `unbind_shortcuts`; and then what a child list written on
+    // one line cannot hold is rewritten (`settle_one_line`). These are done to a node's children when the walk first meets the node,
+    // before it goes down into them, and the removals once it is back, so that what they leave,
     // such as attention left empty, is removed. Each child of a node is unbound before the node's
     // links are checked, so a link that an unbound reference held is no longer inside it. A node's
     // removals change only its own subtree, which the walk has left and no step on its way down
@@ -3944,17 +4306,21 @@ impl<S: AsRef<str>> Document<S> {
                 while let Some(link) = child {
                     let kind = &self.nodes[link.index()].kind;
                     if names(kind) {
-                        let shortcut = unbound_references && shortcut_reference(kind);
+                        let shortcut = unbound_references && text_reference(kind);
                         let cx = self.context();
-                        let unbound = unbinds(
-                            cx.nodes.view(),
-                            link,
-                            cx.source,
-                            unbound_references,
-                            self.options.task_list_item,
-                        ) && lookup
-                            .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
-                            .unbound(cx, kind, &mut scratch);
+                        // A footnote call in a link renders as its text, as the parser reads no
+                        // call there, decided by the maintainer on 2026-12-30.
+                        let unbound = inner.links > 0
+                            && matches!(kind, EventKind::FootnoteReference { .. })
+                            || unbinds(
+                                cx.nodes.view(),
+                                link,
+                                cx.source,
+                                &self.options,
+                                inner.cells > 0,
+                            ) && lookup
+                                .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
+                                .unbound(cx, kind, &mut scratch);
                         if unbound {
                             // It becomes text, its children after it, which the loop meets next.
                             self.unbind_node(link);
@@ -3975,7 +4341,11 @@ impl<S: AsRef<str>> Document<S> {
                         continue;
                     }
                     // Link its children in its place, and continue from the first of them.
-                    self.nodes.repaired(RepairKind::UnwrapLinkInLink, link);
+                    let kind = match self.nodes[link.index()].kind {
+                        EventKind::Start(Tag::Link(_)) => RepairKind::UnwrapLinkInLink,
+                        _ => RepairKind::UnwrapNestedAttention,
+                    };
+                    self.nodes.repaired(kind, link);
                     child = unwrap_node(&mut self.nodes, link);
                 }
             }
@@ -3991,7 +4361,7 @@ impl<S: AsRef<str>> Document<S> {
                         inline_root(self.nodes.view(), node) || phrasing_container(&node.kind);
                     self.remove_children(id, phrasing);
                     if !phrasing {
-                        self.remove_empty_children(id, kept, |nodes, node, _| {
+                        self.remove_empty_children(id, kept, |nodes, node, _, _, _| {
                             unwritable_block(nodes, node)
                         });
                     }
@@ -4016,6 +4386,98 @@ impl<S: AsRef<str>> Document<S> {
                     .parent
                     .expect("a descendant has a parent before its subtree root");
                 enclosing.leave(&self.nodes[id.index()].kind);
+            }
+        }
+    }
+
+    // Rewrite each child of `parent`, which `inner` encloses, including `parent`, and which is written
+    // on one line (`Enclosing::one_line`), that cannot be written there
+    // (`stream::spells_on_one_line`, which the writer refuses by too), as decided by the
+    // maintainer on 2026-12-30, once its children are joined, the breaks at the edges of a cell or
+    // heading trimmed, as at a paragraph's, and those at the edges of the attention it holds moved
+    // out of it, a hard break at its start too (`leading_edge`), so that no break that the trim
+    // removes becomes text at an edge, though a hard break at a cell's or heading's start, which
+    // it keeps, as at a paragraph's, does; what it makes joins what is beside it (`join_child`). A soft
+    // break becomes text of its value, which it renders as (`SoftBreakToText`), or of a space in an
+    // image's text in a cell, as it renders there, and of its value in one in a heading, as the
+    // heading's anchor reads it (`HeadingAltSoftBreakToText`), and a hard break text of a line ending
+    // (`HardBreakToText`). In a table cell, inline code with a `|` after an odd number of
+    // backslashes, from which the parser takes the last backslash out before it reads the cell,
+    // gets a space before each such `|` (`SpaceCellCodePipe`), as joining code does there (#494),
+    // and inline HTML with a line ending, or in a cell such a `|`, is respelled
+    // (`html_text::one_line_respelled`, `RespellInlineHtml`). It is run at the end of
+    // `normalize_children`, and only in the commit's walk, not on the copy an operation of
+    // attention plans on, which would make the repair the edit's, unreported.
+    fn settle_one_line(&mut self, parent: NodeIndex, inner: Enclosing) {
+        let source = self.source.as_ref();
+        let namespaces = self.options.html_tag_namespaces;
+        let cell = inner.cells > 0;
+        let nodes = &mut self.nodes;
+        let mut child = nodes[parent.index()].first_child;
+        while let Some(id) = child {
+            child = nodes[id.index()].next_sibling;
+            let kind = &nodes[id.index()].kind;
+            if crate::stream::spells_on_one_line(kind, source, cell) {
+                continue;
+            }
+            let (repair, settled) = match kind {
+                // In an image in a cell, a space, as the alternative text renders it; in one in a
+                // heading, its line ending, as the heading's anchor reads it, decided by the
+                // maintainer on 2026-12-30.
+                EventKind::SoftBreak(_) if inner.images > 0 && cell => (
+                    RepairKind::SoftBreakToText,
+                    EventKind::Text(Text::Literal(" ")),
+                ),
+                EventKind::SoftBreak(value) if inner.images > 0 => (
+                    RepairKind::HeadingAltSoftBreakToText,
+                    EventKind::Text(value.clone()),
+                ),
+                EventKind::SoftBreak(value) => {
+                    (RepairKind::SoftBreakToText, EventKind::Text(value.clone()))
+                }
+                EventKind::HardBreak => (
+                    RepairKind::HardBreakToText,
+                    EventKind::Text(Text::Literal("\n")),
+                ),
+                EventKind::Code { value, language } => (
+                    RepairKind::SpaceCellCodePipe,
+                    EventKind::Code {
+                        value: Text::from(spaced_cell_code(text(value, source))),
+                        language: language.clone(),
+                    },
+                ),
+                EventKind::Html { value, .. } => (
+                    RepairKind::RespellInlineHtml,
+                    EventKind::Html {
+                        value: Text::from(crate::util::html_text::one_line_respelled(
+                            text(value, source),
+                            namespaces,
+                            cell,
+                        )),
+                        block: false,
+                    },
+                ),
+                _ => unreachable!(
+                    "only breaks, inline code and inline HTML have no spelling on one line"
+                ),
+            };
+            nodes.repaired(repair, id);
+            nodes[id.index()].kind = settled;
+            // What it makes joins what is beside it as the children were joined before, a break
+            // made text the text on either side.
+            let joins = |nodes: &Arena, kept: NodeIndex, id: NodeIndex| {
+                joined(Some(&nodes[kept.index()].kind), &nodes[id.index()].kind)
+            };
+            let mut kept = id;
+            if let Some(previous) =
+                previous_sibling(nodes.view(), id).filter(|&previous| joins(nodes, previous, id))
+            {
+                join_child(nodes, source, parent, previous, id, cell);
+                kept = previous;
+            }
+            if let Some(next) = child.filter(|&next| joins(nodes, kept, next)) {
+                child = nodes[next.index()].next_sibling;
+                join_child(nodes, source, parent, kept, next, cell);
             }
         }
     }
@@ -4101,7 +4563,9 @@ impl<S: AsRef<str>> Document<S> {
     // Close each HTML block of kinds 1–5, or of kind 6 or 7 ending in one that continues it, among
     // the children of `parent`, that its last line does not close and a block follows in its
     // container, not counting separators, by adding a line of its end condition, as it would
-    // otherwise take that block as more of its lines (#191).
+    // otherwise take that block as more of its lines (#191). Then, under
+    // `ParseOptions::html_block_blank_lines`, join the HTML blocks that read back as one
+    // (`join_html_blocks`); closing comes first, as a closed block can continue to the next.
     fn close_html_blocks(&mut self, parent: NodeIndex) {
         let source = self.source.as_ref();
         let nodes = &mut self.nodes;
@@ -4118,12 +4582,97 @@ impl<S: AsRef<str>> Document<S> {
                 value.push_str(&end);
             }
         }
+        if self.options.html_block_blank_lines {
+            self.join_html_blocks(parent);
+        }
+    }
+
+    // Join each HTML block of kind 6 or 7 among the children of `parent` that one directly after
+    // it, not counting separators, would continue over the blank line between them
+    // (`HtmlBlockShape::continued_by`) into it: its value takes a line ending and the second's, and
+    // the second goes with the separators between, decided by the maintainer on 2026-12-30. That
+    // renders as it did where one separator of a line ending lay between them, as the renderer
+    // writes that line ending between blocks (`JoinHtmlBlocks`); where none did, or more, or one
+    // of `\r\n`, the separators' line endings in the HTML change, as rule 12 changes them
+    // (`Separators`). A joined block ends as its last does, so three or more join in turn. Shapes
+    // are read only for an HTML block directly after one, which the parser gives only after one of
+    // kinds 1–5.
+    fn join_html_blocks(&mut self, parent: NodeIndex) {
+        let source = self.source.as_ref();
+        let options = &self.options;
+        let nodes = &mut self.nodes;
+        let shape = |nodes: &Arena, id: NodeIndex| match &nodes[id.index()].kind {
+            EventKind::Html { value, .. } => {
+                crate::block_parser::HtmlBlockShape::of(text(value, source), options)
+            }
+            _ => unreachable!("only an HTML block has a shape"),
+        };
+        // The HTML block directly before the child, not counting separators, and its shape where
+        // it has been read.
+        let mut before: Option<(NodeIndex, Option<crate::block_parser::HtmlBlockShape>)> = None;
+        let mut child = nodes[parent.index()].first_child;
+        while let Some(id) = child {
+            child = nodes[id.index()].next_sibling;
+            match &nodes[id.index()].kind {
+                EventKind::Separator { .. } => continue,
+                EventKind::Html { block: true, .. } => {}
+                _ => {
+                    before = None;
+                    continue;
+                }
+            }
+            let Some((first, read)) = before else {
+                before = Some((id, None));
+                continue;
+            };
+            let next = shape(nodes, id);
+            let continued = read
+                .or_else(|| shape(nodes, first))
+                .zip(next)
+                .is_some_and(|(first, next)| first.continued_by(next, options));
+            if !continued {
+                before = Some((id, next));
+                continue;
+            }
+            nodes.repaired(RepairKind::JoinHtmlBlocks, first);
+            let mut between = 0;
+            let mut line_feed = true;
+            while let Some(at) = nodes[first.index()].next_sibling.filter(|&at| at != id) {
+                let EventKind::Separator { value, .. } = &nodes[at.index()].kind else {
+                    unreachable!("only separators are between the blocks joined");
+                };
+                line_feed &= text(value, source) == "\n";
+                between += 1;
+                unlink(nodes, at);
+            }
+            if between != 1 || !line_feed {
+                nodes.repaired(RepairKind::Separators, first);
+            }
+            unlink(nodes, id);
+            let removed = core::mem::replace(&mut nodes[id.index()].kind, EventKind::Rule);
+            let (EventKind::Html { value: left, .. }, EventKind::Html { value: right, .. }) =
+                (&mut nodes[first.index()].kind, &removed)
+            else {
+                unreachable!("only HTML blocks are joined");
+            };
+            let joined = left.to_mut(source);
+            joined.push('\n');
+            joined.push_str(text(right, source));
+            nodes[id.index()].kind = removed;
+            // The joined block ends as its last does.
+            before = Some((first, next));
+        }
     }
 
     // In the item `item` of a tight list, whose empty paragraphs are removed, remove the leading empty items of each list that directly follows a paragraph or link reference definition, not counting separators, as each next item becomes the first. A list left with no item is removed with one separator beside it, the one after it if there is one, so a list after it follows the paragraph in turn. `kept` is scratch storage.
-    fn settle_lists_after_paragraphs(&mut self, item: NodeIndex, kept: &mut Vec<NodeIndex>) {
+    fn settle_lists_after_paragraphs(
+        &mut self,
+        item: NodeIndex,
+        kept: &mut Vec<NodeIndex>,
+    ) -> bool {
         let mut paragraph = false;
         let mut emptied = false;
+        let mut carets = false;
         let mut child = self.nodes[item.index()].first_child;
         while let Some(id) = child {
             let node = &self.nodes[id.index()];
@@ -4131,9 +4680,11 @@ impl<S: AsRef<str>> Document<S> {
             if matches!(node.kind, EventKind::Separator { .. }) {
                 continue;
             }
-            if paragraph && starts_empty(self.nodes.view(), node) {
+            if paragraph
+                && starts_empty(self.nodes.view(), node, self.source.as_ref(), &self.options)
+            {
                 self.nodes.repaired(RepairKind::RemoveLeadingEmptyItems, id);
-                self.remove_leading_empty_items(id);
+                carets |= self.remove_leading_empty_items(id);
                 if self.nodes[id.index()].first_child.is_none() {
                     emptied = true;
                     continue;
@@ -4142,11 +4693,12 @@ impl<S: AsRef<str>> Document<S> {
             paragraph = reads_as_paragraph(&self.nodes[id.index()].kind);
         }
         if emptied {
-            self.remove_empty_children(item, kept, |_, node, _| {
+            self.remove_empty_children(item, kept, |_, node, _, _, _| {
                 matches!(node.kind, EventKind::Start(Tag::List { .. }))
                     && node.first_child.is_none()
             });
         }
+        carets
     }
 
     // Make each ordered list directly after a paragraph or link reference definition in an item of `list` start at 1, the only number at which it can interrupt the paragraph, and push it onto `numbered` with the number it started at. Its items and text stay: only its numbering changes.
@@ -4177,20 +4729,32 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Remove the leading empty items of `list`, each with the separator after it if there is one, and any separators before the first, so that the list starts with an item that is not empty, or is left with no children. The empty paragraphs and separators of a removed item are detached from it, so each removed node has no children.
-    fn remove_leading_empty_items(&mut self, list: NodeIndex) {
+    // Remove the leading empty items of `list`, each with the separator after it if there is one, and any separators before the first, so that the list starts with an item that is not empty, or is left with no children, and return whether any held a caret definition (`removed_caret`), which goes with it. The empty paragraphs, caret definitions and separators of a removed item are detached from it, so each removed node has no children.
+    fn remove_leading_empty_items(&mut self, list: NodeIndex) -> bool {
+        let source = self.source.as_ref();
         let nodes = &mut self.nodes;
+        let mut carets = false;
         let mut current = nodes[list.index()].first_child;
         while let Some(id) = current {
             let node = &nodes[id.index()];
-            if !matches!(node.kind, EventKind::Separator { .. }) && !empty_item(nodes.view(), node)
+            if !matches!(node.kind, EventKind::Separator { .. })
+                && !empty_item(nodes.view(), node, source, &self.options)
             {
                 break;
             }
             current = nodes[id.index()].next_sibling;
+            let mut child = nodes[id.index()].first_child;
+            while let Some(block) = child {
+                child = nodes[block.index()].next_sibling;
+                if matches!(nodes[block.index()].kind, EventKind::Definition { .. }) {
+                    carets = true;
+                    nodes.repaired(RepairKind::RemoveCaretDefinition, block);
+                }
+            }
             detach_after(nodes, id, None);
             unlink(nodes, id);
         }
+        carets
     }
 
     // Make `list` tight or loose, which changes how the paragraphs of its items render, its only paragraphs that render differently. A separator after a paragraph made tight is removed, as the parser puts none there, and one is added after a paragraph made loose that a block follows, as the parser puts one there.
@@ -4224,22 +4788,27 @@ impl<S: AsRef<str>> Document<S> {
         }
     }
 
-    // Unlink each child of `parent` for which `unwritable` holds, given the child and whether no child other than a separator is kept before it, with one separator next to it, the one after it if there is one, so that the blocks on either side stay separated once. The children of a removed child, which are separators of a list without items, are unlinked from it too.
+    // Unlink each child of `parent` for which `unwritable` holds, given the child and the last child other than a separator kept before it, if any, with the document's source and options, with one separator next to it, the one after it if there is one, so that the blocks on either side stay separated once. A definition, which renders nothing and which the parser puts no separator after, goes alone, as the separators around it render as they did. The children of a removed child, which are separators of a list without items, are unlinked from it too. It returns whether a definition was removed, which only a caret definition is (`removed_caret`).
     fn remove_empty_children(
         &mut self,
         parent: NodeIndex,
         kept: &mut Vec<NodeIndex>,
-        unwritable: impl Fn(Nodes<'_>, &Node, bool) -> bool,
-    ) {
+        unwritable: impl Fn(Nodes<'_>, &Node, Option<NodeIndex>, &str, &crate::ParseOptions) -> bool,
+    ) -> bool {
+        let source = self.source.as_ref();
+        let options = &self.options;
         let nodes = &mut self.nodes;
         kept.clear();
-        // Whether a child other than a separator has been kept, so the next is not the first.
-        let mut block = false;
+        // The last child other than a separator kept, so the next is not the first.
+        let mut block = None;
+        let mut carets = false;
         let mut current = nodes[parent.index()].first_child;
         while let Some(id) = current {
             current = nodes[id.index()].next_sibling;
-            if !unwritable(nodes.view(), &nodes[id.index()], !block) {
-                block |= !matches!(nodes[id.index()].kind, EventKind::Separator { .. });
+            if !unwritable(nodes.view(), &nodes[id.index()], block, source, options) {
+                if !matches!(nodes[id.index()].kind, EventKind::Separator { .. }) {
+                    block = Some(id);
+                }
                 kept.push(id);
                 continue;
             }
@@ -4247,11 +4816,18 @@ impl<S: AsRef<str>> Document<S> {
                 EventKind::Start(Tag::Paragraph { .. }) => RepairKind::RemoveEmptyParagraph,
                 EventKind::Start(Tag::Table { .. }) => RepairKind::RemoveEmptyTable,
                 EventKind::Start(Tag::List { .. }) => RepairKind::RemoveEmptyList,
-                _ => unreachable!("only an empty paragraph, table or list is unwritable"),
+                EventKind::Definition { .. } => RepairKind::RemoveCaretDefinition,
+                _ => unreachable!(
+                    "only an empty paragraph, table or list, or a caret definition, is removed"
+                ),
             };
             nodes.repaired(kind, id);
             detach_after(nodes, id, None);
             unlink(nodes, id);
+            if kind == RepairKind::RemoveCaretDefinition {
+                carets = true;
+                continue;
+            }
             let removed = if separator(nodes.view(), current) {
                 current
             } else if separator(nodes.view(), kept.last().copied()) {
@@ -4266,6 +4842,7 @@ impl<S: AsRef<str>> Document<S> {
                 unlink(nodes, removed);
             }
         }
+        carets
     }
 
     // Unlink each child of `parent` that is removed without joining, which holds phrasing when
@@ -4293,7 +4870,8 @@ impl<S: AsRef<str>> Document<S> {
 
     // Make text of each of `shortcuts`, those that the tree under `root` held when its names were
     // unbound (`remove_subtree`), that is still in it and that no definition binds, where
-    // what normalizing removed has put a link or footnote call directly after it, so that it reads
+    // what normalizing removed has put a footnote call directly before it, or, for a shortcut, a
+    // link or footnote call directly after it (`text_reference`), so that it reads
     // back as text (`unbinds`), and return whether any was. Only these are checked, so this takes
     // time linear in them. `lookup` is the bindings of the tree under `root` where they are known.
     fn unbind_shortcuts(
@@ -4304,7 +4882,7 @@ impl<S: AsRef<str>> Document<S> {
     ) -> bool {
         let cx = self.context();
         let nodes = &self.nodes;
-        let task_list_item = self.options.task_list_item;
+        let options = &self.options;
         // Made at the first that is unbound, as few or none are.
         let mut lookup = lookup;
         let mut scratch = crate::bindings::Scratch::default();
@@ -4313,8 +4891,8 @@ impl<S: AsRef<str>> Document<S> {
             // What normalizing removed has no parent, and is no shortcut once it is text.
             let node = &nodes[id.index()];
             if node.parent.is_some()
-                && shortcut_reference(&node.kind)
-                && unbinds(nodes.view(), id, cx.source, true, task_list_item)
+                && text_reference(&node.kind)
+                && unbinds_unbound(nodes.view(), id, cx.source, options, false)
                 && lookup
                     .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
                     .unbound(cx, &node.kind, &mut scratch)
@@ -4478,15 +5056,19 @@ impl<S: AsRef<str>> Document<S> {
     // Normalize each child list from the top down, so that children moved into attention are normalized with its own children, counting the strikethrough, emphasis, strong and table cells that enclose each node so that attention inside attention of its kind is unwrapped without searching ancestors. Each node met gets the label shape that reads back wherever it is written (`normalize_label`): no rule after this changes a label, or whether it is written on one line.
     // `task` is the paragraph of a task item that holds `root`, if `root` is that paragraph, and
     // `lookup` the bindings of the tree under `root` where they are known: only a reference whose
-    // label is dropped looks up its binding, so otherwise they are made at the first one.
+    // label is dropped looks up its binding, so otherwise they are made at the first one. It
+    // returns whether the tree holds a definition whose label starts with `^`, which settling may
+    // remove (`removed_caret`), found where each label is read.
     fn normalize_subtree(
         &mut self,
         root: NodeIndex,
         task: Option<NodeIndex>,
         lookup: Option<crate::bindings::Lookup<'_>>,
         scratch: &mut Trailing,
-    ) {
+        settle: bool,
+    ) -> bool {
         let mut lookup = lookup;
+        let mut carets = false;
         let mut enclosing = Enclosing::default();
         let mut current = Some(root);
         // The paragraph of the task item last met. It is the item's first child other than separators, so no other item is met before it.
@@ -4494,18 +5076,13 @@ impl<S: AsRef<str>> Document<S> {
         while let Some(id) = current {
             let source = self.source.as_ref();
             let kind = &self.nodes[id.index()].kind;
-            if let Some(change) =
-                label_of(kind).and_then(|label| label_change(label, source, enclosing.one_line()))
-            {
-                normalize_label(
-                    &mut self.nodes,
-                    root,
-                    id,
-                    &mut lookup,
-                    source,
-                    &enclosing,
-                    change,
-                );
+            if let Some(change) = label_of(kind, enclosing.cells > 0).and_then(|label| {
+                if let Label::Definition(label) = label {
+                    carets |= text(label, source).starts_with('^');
+                }
+                label_change(label, source, enclosing.one_line(), &self.options)
+            }) {
+                normalize_label(&mut self.nodes, root, id, &mut lookup, source, change);
             }
             if let Some(paragraph) = task_paragraph(self.nodes.view(), id) {
                 task = Some(paragraph);
@@ -4513,22 +5090,26 @@ impl<S: AsRef<str>> Document<S> {
             if self.nodes[id.index()].first_child.is_some() {
                 let mut inner = enclosing;
                 inner.enter(&self.nodes[id.index()].kind);
-                self.normalize_children(id, inner, scratch, task == Some(id));
+                self.normalize_children(id, inner, scratch, task == Some(id), settle);
             }
             current = next_enclosed(self.nodes.view(), root, id, &mut enclosing);
         }
+        carets
     }
 
-    // Normalize the children of `parent`, enclosed by `enclosing` including itself, in one pass: unwrap each strikethrough, emphasis or strong child inside attention of its kind in place, so its children are normalized next; unlink each child joined into the last child kept as it is met, merging attention first; once no more attention merges into the last kept attention, move whitespace out of its end and of the attention nested there, and continue from what moved after it; and move whitespace out of the start of each attention child and of the attention nested there, and continue from what moved before it. Then remove the breaks at the edges of a paragraph, heading or table cell. Empty children have already been removed, and paragraphs emptied by removing breaks are removed afterwards.
+    // Normalize the children of `parent`, enclosed by `enclosing` including itself, in one pass: unwrap each strikethrough, emphasis or strong child inside attention of its kind in place, so its children are normalized next; unlink each child joined into the last child kept as it is met, merging attention first; once no more attention merges into the last kept attention, move whitespace out of its end and of the attention nested there, and continue from what moved after it; and move whitespace out of the start of each attention child and of the attention nested there, and continue from what moved before it. Then remove the breaks at the edges of a paragraph, heading or table cell, and, where `settle` is set, in the commit's walk, settle what is written on one line (`settle_one_line`). Empty children have already been removed, and paragraphs emptied by removing breaks are removed afterwards.
     fn normalize_children(
         &mut self,
         parent: NodeIndex,
         enclosing: Enclosing,
         scratch: &mut Trailing,
         task: bool,
+        settle: bool,
     ) {
         let source = self.source.as_ref();
         let nodes = &mut self.nodes;
+        // What is written on one line is settled once its edges are (`settle_one_line`).
+        let settle = settle && enclosing.one_line();
 
         // Attached attention has had whitespace moved out of its edges, and out of the children at its edges, by the parent that holds it.
         let covered =
@@ -4583,7 +5164,7 @@ impl<S: AsRef<str>> Document<S> {
                     let mut previous = linked;
                     if extracted != Some(id)
                         && (!covered || linked.is_some())
-                        && move_leading(nodes, source, &mut previous, id)
+                        && move_leading(nodes, source, &mut previous, id, settle)
                     {
                         nodes.repaired(RepairKind::MoveWhitespaceOutOfAttention, parent);
                         extracted = Some(id);
@@ -4603,52 +5184,109 @@ impl<S: AsRef<str>> Document<S> {
             }
             let kept = kept.expect("a joined child follows a kept child");
             debug_assert!(linked.is_some(), "a joined child follows a kept child");
-            let kind = match nodes[kept.index()].kind {
-                EventKind::Text(_) => RepairKind::JoinText,
-                EventKind::Code { .. } => RepairKind::JoinCode,
-                EventKind::SoftBreak(_) | EventKind::HardBreak => RepairKind::JoinBreaks,
-                _ => RepairKind::MergeAttention,
-            };
-            nodes.repaired(kind, parent);
-            unlink(nodes, id);
-            nodes[kept.index()].span =
-                joined_span(&nodes[kept.index()].span, &nodes[id.index()].span);
-            // Hold the removed node's value while joining it, so the kept node can be borrowed mutably.
-            let removed = core::mem::replace(&mut nodes[id.index()].kind, EventKind::Rule);
-            match (&mut nodes[kept.index()].kind, &removed) {
-                (EventKind::Text(left), EventKind::Text(right)) => join_text(left, right, source),
-                (EventKind::Code { value: left, .. }, EventKind::Code { value: right, .. }) => {
-                    let at = left.resolve(source).map_or(0, str::len);
-                    join_text(left, right, source);
-                    // Each value is one that what encloses it holds, but their join may not be,
-                    // as `\\` and `|` give `\\|`, which a table cell does not hold (1.2), and a
-                    // space between them gives one it holds (#494).
-                    if enclosing.cells > 0
-                        && !crate::stream::cell_join(left.resolve(source).unwrap_or_default(), at)
-                    {
-                        left.to_mut(source).insert(at, ' ');
-                    }
-                }
-                // A soft break joins into the break before it as it is.
-                (EventKind::SoftBreak(_) | EventKind::HardBreak, _) => {}
-                _ => {
-                    // Move the children of the removed attention to the end of the kept attention.
-                    let last = last_child(nodes.view(), kept);
-                    debug_assert!(
-                        last.is_some(),
-                        "attention without children has been removed"
-                    );
-                    move_children(nodes, id, kept, last);
-                }
-            }
-            nodes[id.index()].kind = removed;
+            join_child(nodes, source, parent, kept, id, enclosing.cells > 0);
         }
-        if block_phrasing(&nodes[parent.index()].kind)
-            || inline_root(nodes.view(), &nodes[parent.index()])
-        {
+        let block = block_phrasing(&nodes[parent.index()].kind)
+            || inline_root(nodes.view(), &nodes[parent.index()]);
+        if block {
             trim_breaks(nodes, parent, task);
         }
+        // Its edges trimmed, and those of the attention it holds moved out, what is written on one
+        // line is settled, so that no break that the trim removes becomes text at an edge; a hard
+        // break at its start, which the trim keeps, does.
+        if settle {
+            self.settle_one_line(parent, enclosing);
+        }
+        let nodes = &mut self.nodes;
+        let source = self.source.as_ref();
+        // A copy that an operation of attention normalizes has no row (`Editor::attention`).
+        if block
+            && matches!(nodes[parent.index()].kind, EventKind::Start(Tag::TableCell))
+            && nodes[parent.index()].parent.is_some()
+            && previous_sibling(nodes.view(), parent).is_some()
+        {
+            drop_line_tabulations(nodes, parent, source);
+        }
     }
+}
+
+// Join `id`, the child of `parent` after `kept`, into `kept`, which `joined` says it joins, and
+// unlink it, reporting the join on `parent`: text and inline code are concatenated, code in a table
+// cell (`cell`) with a space where the parser would read the join otherwise, a soft break joins
+// into the break before it as it is, and attention gives its children to the kept attention.
+fn join_child(
+    nodes: &mut Arena,
+    source: &str,
+    parent: NodeIndex,
+    kept: NodeIndex,
+    id: NodeIndex,
+    cell: bool,
+) {
+    let kind = match nodes[kept.index()].kind {
+        EventKind::Text(_) => RepairKind::JoinText,
+        EventKind::Code { .. } => RepairKind::JoinCode,
+        EventKind::SoftBreak(_) | EventKind::HardBreak => RepairKind::JoinBreaks,
+        _ => RepairKind::MergeAttention,
+    };
+    nodes.repaired(kind, parent);
+    unlink(nodes, id);
+    nodes[kept.index()].span = joined_span(&nodes[kept.index()].span, &nodes[id.index()].span);
+    // Hold the removed node's value while joining it, so the kept node can be borrowed mutably.
+    let removed = core::mem::replace(&mut nodes[id.index()].kind, EventKind::Rule);
+    match (&mut nodes[kept.index()].kind, &removed) {
+        (EventKind::Text(left), EventKind::Text(right)) => join_text(left, right, source),
+        (EventKind::Code { value: left, .. }, EventKind::Code { value: right, .. }) => {
+            let at = left.resolve(source).map_or(0, str::len);
+            join_text(left, right, source);
+            // Each value is one that what encloses it holds, but their join may not be, as `\\`
+            // and `|` give `\\|`, which a table cell does not hold (1.2), and a space between them
+            // gives one it holds (#494).
+            if cell && !crate::stream::cell_join(left.resolve(source).unwrap_or_default(), at) {
+                left.to_mut(source).insert(at, ' ');
+            }
+        }
+        // A soft break joins into the break before it as it is.
+        (EventKind::SoftBreak(_) | EventKind::HardBreak, _) => {}
+        _ => {
+            // Move the children of the removed attention to the end of the kept attention.
+            let last = last_child(nodes.view(), kept);
+            debug_assert!(
+                last.is_some(),
+                "attention without children has been removed"
+            );
+            move_children(nodes, id, kept, last);
+        }
+    }
+    nodes[id.index()].kind = removed;
+}
+
+// Remove the line tabulations that start table cell `cell`, which is not its row's first, once
+// its children are joined, so that they are text first in it: the pipe before the cell takes
+// them as whitespace, and no reference spells one, as `&#xB;` reads as U+FFFD (#403), decided by
+// the maintainer on 2026-12-30. Text of only them goes. Its breaks are text already
+// (`settle_one_line`), so no break is left first, and the child after it is no text.
+fn drop_line_tabulations(nodes: &mut Arena, cell: NodeIndex, source: &str) {
+    let Some(first) = nodes[cell.index()].first_child else {
+        return;
+    };
+    let EventKind::Text(text) = &nodes[first.index()].kind else {
+        return;
+    };
+    let value = text.resolve(source).expect("document text is validated");
+    let count = value.bytes().take_while(|&byte| byte == 0x0b).count();
+    if count == 0 {
+        return;
+    }
+    let all = count == value.len();
+    nodes.repaired(RepairKind::DropCellLineTabulations, cell);
+    if all {
+        unlink(nodes, first);
+        return;
+    }
+    let EventKind::Text(text) = &mut nodes[first.index()].kind else {
+        unreachable!("the first child is text");
+    };
+    *text = split_text(text, count);
 }
 
 #[cfg(any(debug_assertions, test))]

@@ -533,7 +533,10 @@ fn clause_5_2_unnormalized_trees_are_written_as_they_are() {
 /// cell with a backslash before each `|`, which the parser takes out of HTML there, as cmark-gfm
 /// takes it out of the cell (#477), and no spelling reads back as a `|` after an odd number.
 /// The rule looks at ancestors, so it is one of spellability: every path adds such HTML there,
-/// and the writer refuses it (1.2), and any other `|` stays.
+/// the writer refuses it in a tree that is not normalized, and the commit respells it, decided by
+/// the maintainer on 2026-12-30: in an attribute value, a line ending becomes `&#xA;` and such a
+/// `|` `&#x7C;`, and elsewhere a line ending a space and such a `|` gets one before it
+/// (`RespellInlineHtml`, 1.2). Any other `|` stays.
 #[test]
 fn a_table_cell_holds_no_inline_html_that_would_end_it() {
     let html = |value: &'static str| EventKind::Html {
@@ -555,17 +558,39 @@ fn a_table_cell_holds_no_inline_html_that_would_end_it() {
             .find(|&id| matches!(tree.node(id).unwrap().kind(), EventKind::Html { .. }))
             .unwrap()
     }
-    for value in ["<a b=\"\\|\">", "<a\nb>", "<a b=\"\\\\\\|\">"] {
-        edit(document.clone(), |mut edited| {
-            let body = cell(&edited);
-            edited.append_child(body, html(value)).unwrap();
-            round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
-        });
-        edit(document.clone(), |mut edited| {
-            let html_id = existing(&edited);
-            edited.set_kind(html_id, html(value)).unwrap();
-            round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
-        });
+    for (value, respelled) in [
+        ("<a b=\"\\|\">", "<a b=\"\\&#x7C;\">"),
+        ("<a\nb>", "<a b>"),
+        ("<a b=\"\\\\\\|\">", "<a b=\"\\\\\\&#x7C;\">"),
+        ("<!-- \\| -->", "<!-- \\ | -->"),
+        ("<a b=x\\|\nc>", "<a b=x\\&#x7C; c>"),
+    ] {
+        for set in [false, true] {
+            let committed = edit(document.clone(), |mut edited| {
+                if set {
+                    let html_id = existing(&edited);
+                    edited.set_kind(html_id, html(value)).unwrap();
+                } else {
+                    let body = cell(&edited);
+                    edited.append_child(body, html(value)).unwrap();
+                }
+                edited.commit()
+            });
+            assert!(
+                committed.root().descendants().any(|node| matches!(
+                    node.kind(),
+                    EventKind::Html { value: html, block: false }
+                        if html.resolve(committed.source()).ok() == Some(respelled)
+                )),
+                "{:?} is respelled {:?}",
+                value,
+                respelled
+            );
+            assert!(matches!(
+                round_trip(committed, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ));
+        }
         // Outside a cell it is valid.
         let paragraph = Document::parse("p\n".to_owned(), &options).unwrap();
         edit(paragraph, |mut paragraph| {

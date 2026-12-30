@@ -4,6 +4,7 @@
 //! Byte recognition for raw inline HTML and complete HTML block tags.
 //! Input starts immediately after `<`. Grammar callers supply normalized bytes;
 //! compact callers stop at physical line boundaries and retain source ranges.
+use alloc::string::String;
 use core::ops::Range;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -257,6 +258,48 @@ impl HtmlText {
             return Some(false);
         }
     }
+}
+
+/// Inline HTML `value`, which holds no CR, respelled so that a container written on one line holds
+/// it, a table cell where `cell` or a heading of level 3 to 6 (`stream::spells_on_one_line`), where
+/// it holds a line ending, or, in a cell, a `|` after an odd number of backslashes, from which the
+/// parser takes the last backslash out before it reads the cell (`stream::cell_html`), decided by
+/// the maintainer on 2026-12-30. Inside an attribute value, quoted or unquoted, as `HtmlText::advance` reads it,
+/// such a line ending becomes `&#xA;` and such a `|` becomes `&#x7C;`, which a browser decodes
+/// there; elsewhere, between attributes, in a closing tag, a comment, a processing instruction, a
+/// declaration or CDATA, a line ending becomes a space, and such a `|` gets a space before it, as
+/// inline code in a cell does. After an unclosed raw-text element in the same cell, as `<style>`,
+/// a browser reads the tag as text and decodes no reference, and escaped HTML shows the
+/// references, which is accepted. Each byte is read once, and each run of backslashes passed once.
+pub(crate) fn one_line_respelled(value: &str, namespaces: bool, cell: bool) -> String {
+    let bytes = value.as_bytes();
+    let mut respelled = String::with_capacity(value.len() + 8);
+    let mut html = HtmlText::default();
+    let mut from = 0;
+    for (at, &byte) in bytes.iter().enumerate().skip(1) {
+        let before = html;
+        // The value is one construct the inline parser reads, so the scan completes at its end.
+        let _ = html.advance(byte, namespaces);
+        let in_value = matches!((before, html), (HtmlText::Quoted(_), HtmlText::Quoted(_)))
+            || html == HtmlText::Unquoted;
+        let spelled = match byte {
+            b'\n' if in_value => "&#xA;",
+            b'\n' => " ",
+            b'|' if cell && crate::block_parser::table::escaped(bytes, at) => {
+                if in_value {
+                    "&#x7C;"
+                } else {
+                    " |"
+                }
+            }
+            _ => continue,
+        };
+        respelled.push_str(&value[from..at]);
+        respelled.push_str(spelled);
+        from = at + 1;
+    }
+    respelled.push_str(&value[from..]);
+    respelled
 }
 
 /// How a scan of inline HTML ended.

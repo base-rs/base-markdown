@@ -232,14 +232,17 @@ fn clause_1_2_content_model_rejects_invalid_trees() {
             )
         });
         // The rules that look at ancestors are spellability: a break in a table cell and a footnote
-        // call in a link are added, which the writer refuses and the renderer writes (1.2, 5.4).
+        // call in a link are added, which the commit makes text, as the renderer writes them, and
+        // the writer then writes (1.2, 5.4), decided by the maintainer on 2026-12-30.
         edit(document.clone(), |mut edited| {
             let cell = find(&edited, |kind| {
                 matches!(kind, EventKind::Start(Tag::TableCell))
             });
             edited.append_child(cell, EventKind::HardBreak).unwrap();
             edited.append_child(cell, text("z")).unwrap();
-            round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
+            assert!(
+                round_trip::assert_repaired_and_written(edited.commit()).contains("| x&#xA;z |")
+            );
         });
         edit(document, |mut edited| {
             let link = find(&edited, |kind| {
@@ -254,10 +257,13 @@ fn clause_1_2_content_model_rejects_invalid_trees() {
                     },
                 )
                 .unwrap();
-            assert!(
-                round_trip::assert_refused_and_rendered(&commit_unchanged(edited))
-                    .contains("<a href=\"u\">l[^N]</a>")
-            );
+            let committed = edited.commit();
+            let mut html = String::new();
+            committed
+                .render_html(&CompileOptions::default(), &mut html)
+                .unwrap();
+            assert!(html.contains("<a href=\"u\">l[^N]</a>"), "{}", html);
+            assert!(round_trip::assert_repaired_and_written(committed).contains("[l\\[^N\\]](u)"));
         });
         // Values: a heading level and a label the parser cannot read.
         assert_rejected(&mut rejecting, StreamError::InvalidValue, |document| {
@@ -1326,8 +1332,10 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
 /// A heading of level 3 to 6 holds no soft or hard break at any depth, as only an ATX
 /// heading gives those levels and it is one line (#217, #257).
 /// A heading of level 3 to 6 is ATX, one line, so a break in it at any depth has no spelling. The
-/// rule looks at ancestors, so it is one of spellability: every path adds the break, the writer
-/// refuses it and the renderer writes it (1.2, 3.3, 5.4).
+/// rule looks at ancestors, so it is one of spellability: every path adds the break, and the
+/// commit makes it text of a line ending, written `&#xA;` (`SoftBreakToText`, `HardBreakToText`),
+/// decided by the maintainer on 2026-12-30, and the renderer writes it in any stream (1.2, 3.3,
+/// 5.4).
 #[test]
 fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
     let breaks = [
@@ -1349,12 +1357,15 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
     const EMPHASIS: usize = 1;
     const SETEXT: usize = 2;
     for kind in &breaks {
-        for which in [HEADING, EMPHASIS] {
+        for (which, written) in [(HEADING, "### h *e*&#xA;x"), (EMPHASIS, "### h *e&#xA;x*")] {
             edit(document.clone(), |mut edited| {
                 let parent = headings(&edited)[which];
                 edited.append_child(parent, kind.clone()).unwrap();
                 edited.append_child(parent, text("x")).unwrap();
-                round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
+                assert_eq!(
+                    round_trip::assert_repaired_and_written(edited.commit()),
+                    format!("{}\n\nb\nc\n=\n", written)
+                );
             });
         }
         let events = document_of(vec![
@@ -1368,12 +1379,15 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
         builder
             .consume(&mut events.clone().into_iter().map(Ok), usize::MAX)
             .unwrap();
-        round_trip::assert_refused_and_rendered(
-            &builder
-                .finish("", base_markdown::MarkdownOptions::default(), |editor| {
-                    editor.commit()
-                })
-                .unwrap(),
+        assert_eq!(
+            round_trip::assert_repaired_and_written(
+                builder
+                    .finish("", base_markdown::MarkdownOptions::default(), |editor| {
+                        editor.commit()
+                    })
+                    .unwrap(),
+            ),
+            "### a&#xA;b\n"
         );
         let mut output = String::new();
         render_events(
@@ -1384,7 +1398,7 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
         )
         .unwrap();
     }
-    // A setext heading holds its break at level 2, and at level 3 it has no spelling.
+    // A setext heading holds its break at level 2, and at level 3 the commit makes it text.
     let leveled = |levels: &[u8]| {
         edit(document.clone(), |mut edited| {
             let setext = headings(&edited)[SETEXT];
@@ -1393,17 +1407,26 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
                     .set_kind(setext, EventKind::Start(Tag::Heading(level)))
                     .unwrap();
             }
-            commit_unchanged(edited)
+            edited.commit()
         })
     };
     assert!(to_markdown(&leveled(&[2])).is_ok());
-    round_trip::assert_refused_and_rendered(&leveled(&[2, 3]));
+    assert_eq!(
+        round_trip::assert_repaired_and_written(leveled(&[2, 3])),
+        "### h *e*\n\n### b&#xA;c\n"
+    );
     // A fragment is read into the heading as a paragraph's phrasing, its breaks with it.
-    for (which, fragment) in [(HEADING, "a\nb"), (EMPHASIS, "a\\\nb")] {
+    for (which, fragment, written) in [
+        (HEADING, "a\nb", "### a&#xA;b"),
+        (EMPHASIS, "a\\\nb", "### h *a&#xA;b*"),
+    ] {
         edit(document.clone(), |mut edited| {
             let parent = headings(&edited)[which];
             edited.replace_children(parent, fragment).unwrap();
-            round_trip::assert_refused_and_rendered(&commit_unchanged(edited));
+            assert_eq!(
+                round_trip::assert_repaired_and_written(edited.commit()),
+                format!("{}\n\nb\nc\n=\n", written)
+            );
         });
     }
     edit(document, |mut document| {
@@ -2536,17 +2559,18 @@ fn clause_3_1_rule_9_rows_keep_the_cells_written_in_them() {
 
 #[test]
 fn clause_3_3_a_paragraph_that_starts_an_html_block_has_no_spelling_but_after_a_definition() {
-    // Its first line would read back as an HTML block, so the writer returns `unwritable-node`,
-    // which detaching the definition that it continued gives (#193).
+    // Its first line would read back as an HTML block, which it has no spelling for, as
+    // detaching the definition that it continued gives (#193), so the commit gives it a leading
+    // space, written `&#x20;` (`FirstLineReadsAsBlock`), decided by the maintainer on 2026-12-30.
     let document = parse("[b]: n\n    <div>\n");
     assert_eq!(to_markdown(&document).unwrap(), "[b]: n\n    <div>\n");
     edit(document, |mut document| {
         let definition = find(&document, is_definition);
         document.detach(definition).unwrap();
-        assert!(matches!(
-            round_trip(document.commit(), &MarkdownOptions::default(), false),
-            Outcome::Unwritable(_)
-        ));
+        assert_eq!(
+            round_trip::assert_repaired_and_written(document.commit()),
+            "&#x20;<div>\n"
+        );
     });
 }
 
@@ -3276,10 +3300,11 @@ fn clause_5_4_parsed_html_is_the_parsers() {
     });
 }
 
-/// A tree that breaks a rule that looks at ancestors, which only an edit or a built tree gives, is
-/// refused by the writer (3.3) and renders a defined output, which is valid HTML (5.4): a
-/// footnote call in a link renders as the text of the call, and a break in a table cell or a
-/// heading of level 3 to 6, and inline code or HTML in a cell, render as they do anywhere else.
+/// A tree that breaks a rule that looks at ancestors, which only an edit or a built tree gives,
+/// renders a defined output, which is valid HTML (5.4): a footnote call in a link renders as the
+/// text of the call, and a break in a table cell or a heading of level 3 to 6, and inline code or
+/// HTML in a cell, render as they do anywhere else. The commit gives each a shape that the writer
+/// writes (1.2, 3.3), decided by the maintainer on 2026-12-30.
 #[test]
 fn clause_5_4_trees_that_break_an_ancestor_rule_render() {
     let call = EventKind::FootnoteReference {
@@ -3336,12 +3361,13 @@ fn clause_5_4_trees_that_break_an_ancestor_rule_render() {
             );
             document.append_child(parent, kind).unwrap();
             document.append_child(parent, text("z")).unwrap();
-            assert_eq!(
-                round_trip::assert_refused_and_rendered(&commit_unchanged(document)),
-                expected,
-                "{:?}",
-                source
-            );
+            let mut html = String::new();
+            document
+                .view()
+                .render_html(&CompileOptions::default(), &mut html)
+                .unwrap();
+            assert_eq!(html, expected, "{:?}", source);
+            round_trip::assert_repaired_and_written(document.commit());
         });
     }
     // Rendered alone, a node below a link is no link's content, so its call is a live one, with
@@ -3372,10 +3398,13 @@ fn clause_5_4_trees_that_break_an_ancestor_rule_render() {
             "{:?}",
             alone
         );
-        assert!(
-            round_trip::assert_refused_and_rendered(&commit_unchanged(document))
-                .contains("<em>b[^N]</em>")
-        );
+        let mut html = String::new();
+        document
+            .view()
+            .render_html(&CompileOptions::default(), &mut html)
+            .unwrap();
+        assert!(html.contains("<em>b[^N]</em>"), "{}", html);
+        round_trip::assert_repaired_and_written(document.commit());
     });
 }
 

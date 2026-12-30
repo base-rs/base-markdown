@@ -145,7 +145,9 @@ pub(crate) fn write_node<'a, S: AsRef<str>>(
 /// Check that `block`, a paragraph, heading or table cell of `document`, has a spelling in its
 /// place under `options`, as its container writes it after what comes before it, looking its
 /// references up with `tree` (`State::enter_place`). The editor asks it of a block that it has
-/// just changed, which it puts back if this refuses.
+/// just changed, which it puts back if this refuses. A first line that reads as another block is
+/// not refused, as the commit gives such a block a leading space (`first_line_reads_as_block`),
+/// decided by the maintainer on 2026-12-30.
 pub(crate) fn check_in_place<'a, S: AsRef<str>>(
     document: &'a Document<S>,
     block: NodeIndex,
@@ -155,6 +157,50 @@ pub(crate) fn check_in_place<'a, S: AsRef<str>>(
     write(document, block, options, (false, true), Some(tree)).map(|_| ())
 }
 
+/// Whether `block`, a paragraph, a heading of level 1 or 2 or an inline document of `document`,
+/// written in its place (`check_in_place`) under some `Options`, would start with a first line that
+/// reads as another block, an HTML block or a link reference definition, which the writer has no
+/// spelling for: as where its first child is inline HTML that starts an HTML block, or a link
+/// whose text holds the `]:` of a definition in code or inline HTML, which no escape keeps from
+/// it (`State::phrasing_in`), looking its references up in `table`. Normalizing, which does not
+/// know the options a document will be written with, gives such a block a leading space, which
+/// starts its first line with `&#x20;` (`RepairKind::FirstLineReadsAsBlock`), decided by the
+/// maintainer on 2026-12-30, so that a committed document writes under every `Options`. Of the
+/// options, only `line_wrapping` changes that first line, which `Unwrap` joins to the next, and
+/// the quote of titles, which `respell_definition_start` may requote, so each of those is tried.
+pub(crate) fn first_line_reads_as_block<S: AsRef<str>>(
+    document: &Document<S>,
+    block: NodeIndex,
+    table: &crate::bindings::Table,
+) -> bool {
+    for &line_wrapping in &[LineWrapping::Preserve, LineWrapping::Unwrap] {
+        for &quote in &['"', '\''] {
+            let options = Options {
+                line_wrapping,
+                quote,
+                ..Options::default()
+            };
+            let tree = Some(crate::bindings::Lookup::Borrowed(table));
+            if write_with(document, block, &options, (false, true), tree)
+                .1
+                .first_line_block
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Whether `label`, the label of a full reference, or of an image's where `image`, written in a
+/// table cell under `options`, binds as itself there in one of its spellings
+/// (`label_text::cell_label`): normalizing makes one whose label binds in none a resource, or its
+/// text where nothing binds it.
+pub(crate) fn cell_label_binds(label: &str, image: bool, options: &crate::ParseOptions) -> bool {
+    let text = if image { "![x][" } else { "[x][" };
+    util::label_text::cell_label(text, label, None, options).1
+}
+
 /// Write `node` of `document`, as `write_node` does, checking its runs of attention where `check`
 /// and writing it as in its place where `place` (`check_in_place`), with the state the write
 /// leaves, which the tests read.
@@ -162,9 +208,21 @@ fn write<'a, S: AsRef<str>>(
     document: &'a Document<S>,
     node: NodeIndex,
     options: &'a Options,
-    (check, place): (bool, bool),
+    flags: (bool, bool),
     tree: Option<crate::bindings::Lookup<'a>>,
 ) -> Result<(String, State<'a>), Message> {
+    let (written, state) = write_with(document, node, options, flags, tree);
+    written.map(|output| (output, state))
+}
+
+/// Write `node` as `write` does, and give the state the write leaves, written or not.
+fn write_with<'a, S: AsRef<str>>(
+    document: &'a Document<S>,
+    node: NodeIndex,
+    options: &'a Options,
+    (check, place): (bool, bool),
+    tree: Option<crate::bindings::Lookup<'a>>,
+) -> (Result<String, Message>, State<'a>) {
     let kind = &document.linked(node).kind;
     let inline = state::is_phrasing(kind);
     let mut state = State::new(options);
@@ -178,9 +236,11 @@ fn write<'a, S: AsRef<str>>(
     // tree that an edit gave or that was built holds what writes nothing, which the writer then
     // looks for, found in the walk over what is written that sizes a subtree's index. For the
     // whole document, a pass over the arena, which is cheaper than a walk, finds whether any node
-    // but the root may, as none of a parsed one does.
+    // but the root may, as none of a parsed one does. An inline document written in its place is
+    // written by normalizing, whose arena still holds what it removed
+    // (`first_line_reads_as_block`), so it is sized as a subtree is.
     let holds_nothing = |id: NodeIndex| state::may_write_nothing(document.linked(id));
-    if node == NodeIndex::ROOT {
+    if node == NodeIndex::ROOT && !place {
         let arena = document.arena();
         debug_assert_eq!(
             arena.len(),
@@ -222,10 +282,14 @@ fn write<'a, S: AsRef<str>>(
         state.in_place = true;
         state.enter_place(document, node, &info);
     }
-    let mut result = if inline {
-        state.phrasing_root(document, node, &info)?
+    let written = if inline {
+        state.phrasing_root(document, node, &info)
     } else {
-        state.handle(document, node, &info)?
+        state.handle(document, node, &info)
+    };
+    let mut result = match written {
+        Ok(result) => result,
+        Err(message) => return (Err(message), state),
     };
     // Only block output is line-terminated, matching cmark's renderer. An HTML block whose last
     // line is empty ends with that line's line ending, which is not the final one.
@@ -243,7 +307,7 @@ fn write<'a, S: AsRef<str>>(
         "a container that no plan fits holds or precedes a block that does not fit"
     );
     if let Some(id) = state.unwritable {
-        return Err(state::unwritable_node(document, id));
+        return (Err(state::unwritable_node(document, id)), state);
     }
-    Ok((result, state))
+    (Ok(result), state)
 }

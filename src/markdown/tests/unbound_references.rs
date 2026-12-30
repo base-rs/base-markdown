@@ -57,36 +57,32 @@ fn calls_next_to_each_other_and_labels_that_are_calls() {
             Ok(event)
         })
         .collect();
-    let document = document.edit(MarkdownOptions::default(), |mut editor| {
-        let link = link_in(&editor);
-        editor.set_kind(link, call).unwrap();
-        editor.commit()
-    });
-    assert_eq!(
-        to_markdown(&document).unwrap_err().rule_id,
-        "unwritable-node"
-    );
-    // By definitions, it is written full.
+    // With unbound references, the options read no such reference, as the call after the text's
+    // `]` is read in its place, so the edit is refused, and so is a change to those options of a
+    // document that holds one (decided by the maintainer on 2026-12-30).
     let definitions = ParseOptions {
         unbound_references: false,
         ..ParseOptions::default()
     };
-    document
-        .clone()
-        .edit(MarkdownOptions::default(), |mut editor| {
-            let link = link_in(&editor);
-            editor.set_parse_options(definitions.clone()).unwrap();
-            assert!(matches!(
-                editor.view().node(link).unwrap().kind(),
-                EventKind::Start(Tag::Link(_))
-            ));
-            // The commit normalizes, which makes the reference, which binds nothing by definitions,
-            // text; so the writer meets the tree that the edits leave built from events instead.
-            assert_eq!(
-                to_markdown(&editor.commit()).unwrap(),
-                "\\[t]\\[^n]\n\n[a]: /a\n"
-            );
-        });
+    document.edit(MarkdownOptions::default(), |mut editor| {
+        let link = link_in(&editor);
+        assert!(matches!(
+            editor.set_kind(link, call.clone()),
+            Err(base_markdown::stream::StreamError::InvalidValue)
+        ));
+        editor.set_parse_options(definitions.clone()).unwrap();
+        editor.set_kind(link, call.clone()).unwrap();
+        assert!(matches!(
+            editor.set_parse_options(options.clone()),
+            Err(base_markdown::stream::StreamError::InvalidValue)
+        ));
+        // The commit normalizes, which makes the reference, which binds nothing by definitions,
+        // text; so the writer meets the tree that the edits leave built from events instead.
+        assert_eq!(
+            to_markdown(&editor.commit()).unwrap(),
+            "\\[t]\\[^n]\n\n[a]: /a\n"
+        );
+    });
     let mut builder = base_markdown::DocumentBuilder::with_options(definitions);
     builder
         .consume(&mut events.into_iter(), usize::MAX)
