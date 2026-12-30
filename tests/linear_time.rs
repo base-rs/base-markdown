@@ -603,16 +603,49 @@ fn rendering_filtered_html_and_repeated_calls_is_linear() {
     });
     // One footnote called many times, with a back reference for each call.
     assert_html_linear("[^a]: x\n\n", "[^a] ", 1 << 9);
-    // Headings whose anchors collide with numbered ones.
-    assert_linear("anchors", 1 << 8, |count| {
-        let source: String = (2..count + 2)
-            .map(|index| format!("# a-{index}\n"))
-            .chain((0..count).map(|_| String::from("# a\n")))
-            .collect();
-        let document = parse(&source);
+}
+
+/// The text that every heading of `heading_anchors_are_linear` starts with, so that each anchor
+/// shares a long prefix with every other, which a comparison of two of them reads whole.
+const ANCHOR_PREFIX_LENGTH: usize = 512;
+
+/// Checks the bound of the *Parsing* clause of `design/linear-time.md`, not strict linearity:
+/// the anchors of headings, which the renderer makes with `heading_ids` and
+/// `Resolution::headings` lists, are kept in a map ordered by slug, so `count` headings whose
+/// slugs share a long prefix take time logarithmic in `count` for each byte of their text, which
+/// that clause allows. The headings are distinct ones, then numbered ones, then repeated ones,
+/// whose anchors take the numbers after the numbered ones, so that finding a free number passes
+/// each taken one once. This measures about 8 times at 8 times the headings, which
+/// `assert_linear` passes, while a map searched in turn, quadratic in `count`, measured about 37
+/// times for the renderer and 50 for `Resolution::headings`, which fails it.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn heading_anchors_are_linear() {
+    let options = Options {
+        compile: CompileOptions {
+            heading_ids: true,
+            ..CompileOptions::default()
+        },
+        ..Options::default()
+    };
+    let prefix = "a".repeat(ANCHOR_PREFIX_LENGTH);
+    let source = |count: usize| -> String {
+        let distinct = (0..count).map(|index| format!("# {prefix} x{index}\n"));
+        let numbered = (2..count + 2).map(|index| format!("# {prefix}-{index}\n"));
+        let repeated = (0..count).map(|_| format!("# {prefix}\n"));
+        distinct.chain(numbered).chain(repeated).collect()
+    };
+    assert_linear("rendered anchors", 1 << 9, |count| {
+        let text = source(count);
         timed(|| {
-            black_box(to_html(&source));
-            black_box(document.resolve().headings(&HeadingOptions::default()));
+            black_box(to_html_with_options(&text, &options));
+        })
+    });
+    assert_linear("listed anchors", 1 << 9, |count| {
+        let document = parse(&source(count));
+        let resolution = document.resolve();
+        timed(|| {
+            black_box(resolution.headings(&HeadingOptions::default()));
         })
     });
 }
