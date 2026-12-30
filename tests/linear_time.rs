@@ -1841,7 +1841,10 @@ fn editing_in_one_session_is_linear() {
 /// blocks, a loop of it over every block of a document takes time linear in the document, and so
 /// does a batch of edits that mark the bindings to be rebuilt followed by a batch of emphasis,
 /// which rebuilds them once. A block of attention nested `count` deep, each level holding some of
-/// the range, is entered once at each level, though the writer refuses so deep a nest.
+/// the range, is entered once at each level, though the writer refuses so deep a nest. A table
+/// cell or heading of level 3 to 6 that an edit left holding a hard break, which the commit
+/// repairs, is checked a second time, on a copy as the commit's walks leave it, which is linear in
+/// the block too.
 #[test]
 #[cfg_attr(not(linear_time), ignore = "timing")]
 fn emphasizing_ranges_is_linear() {
@@ -1921,6 +1924,42 @@ fn emphasizing_ranges_is_linear() {
                     for &paragraph in &paragraphs {
                         editor.emphasize(paragraph, 2..5).unwrap();
                     }
+                })
+            })
+        });
+    }
+    for heading in [false, true] {
+        let label = if heading {
+            "a heading the commit repairs"
+        } else {
+            "a cell the commit repairs"
+        };
+        assert_linear(label, 1 << 10, |count| {
+            // Two nodes for each, code and the text after it.
+            let words = "`c` d ".repeat(count);
+            let source = if heading {
+                format!("### {words}x\n")
+            } else {
+                format!("| h |\n| - |\n| {words}x |\n")
+            };
+            let document = parse(&source);
+            document.edit(MarkdownOptions::default(), |mut editor| {
+                let block = editor
+                    .descendants(editor.root_id())
+                    .filter(|&id| {
+                        matches!(
+                            editor.node(id).unwrap().kind(),
+                            EventKind::Start(Tag::TableCell | Tag::Heading(_))
+                        )
+                    })
+                    .last()
+                    .unwrap();
+                editor.append_child(block, EventKind::HardBreak).unwrap();
+                editor
+                    .append_child(block, EventKind::Text(Text::Literal("b")))
+                    .unwrap();
+                timed(move || {
+                    editor.emphasize(block, 0..1).unwrap();
                 })
             })
         });

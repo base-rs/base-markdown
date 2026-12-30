@@ -3887,20 +3887,49 @@ impl<S: AsRef<str>> Document<S> {
         self.nodes.give_back_unlinked(session);
     }
 
+    // The walks of the commit over the tree under `root`, whose references `lookup` binds, or the
+    // tree's own definitions where it is not given: the removals, unbinding and unwrapping
+    // (`remove_subtree`), the child lists' rules, with what is written on one line settled
+    // (`normalize_subtree`, which reads `task` as it does), and the shortcuts that what they
+    // removed leaves reading back as text (`unbind_shortcuts`). It gives how many nodes the first
+    // reached, and whether the tree holds a definition whose label starts with `^`. The commit
+    // runs them on the document's tree (`normalize_pass`), and an operation of attention on a copy
+    // of its block, whose definitions are the document's, to learn whether the commit repairs what
+    // the operation would refuse. The commit's later steps settle blocks, which a block of
+    // phrasing holds none of, make a reference bound to a definition whose label starts with `^`
+    // a resource, and give a first line that would read as another block a leading space: the
+    // operation's check refuses none of what they repair, so the copy needs only these walks.
+    fn commit_walks(
+        &mut self,
+        root: NodeIndex,
+        task: Option<NodeIndex>,
+        lookup: Option<crate::bindings::Lookup<'_>>,
+        scratch: &mut Scratch,
+    ) -> (usize, bool) {
+        let reached = self.remove_subtree(
+            root,
+            &mut scratch.blocks,
+            Some(&mut scratch.shortcuts),
+            lookup.clone(),
+        );
+        let mut carets =
+            self.normalize_subtree(root, task, lookup.clone(), &mut scratch.trailing, true);
+        // With unbound references, what normalizing removed can leave a link or footnote call
+        // directly after an unbound shortcut, or an unbound shortcut or collapsed reference
+        // directly after a call, which then reads back as text (`unbinds`).
+        if self.unbind_shortcuts(root, &scratch.shortcuts, lookup.clone()) {
+            carets = self.normalize_subtree(root, task, lookup, &mut scratch.trailing, true);
+        }
+        (reached, carets)
+    }
+
     // Normalize the document's tree, the nodes its root reaches, in time linear in it, making each
     // reference in it that the document does not bind text, unless it reads back as itself so
     // (`unbinds`); what an edit detached is left as it is, and is not normalized.
     fn normalize_pass(&mut self) {
         let mut scratch = Scratch::default();
         let root = NodeIndex::ROOT;
-        let reached = self.remove_subtree(root, &mut scratch.blocks, Some(&mut scratch.shortcuts));
-        let mut carets = self.normalize_subtree(root, None, None, &mut scratch.trailing, true);
-        // With unbound references, what normalizing removed can leave a link or footnote call
-        // directly after an unbound shortcut, or an unbound shortcut or collapsed reference
-        // directly after a call, which then reads back as text (`unbinds`).
-        if self.unbind_shortcuts(root, &scratch.shortcuts, None) {
-            carets = self.normalize_subtree(root, None, None, &mut scratch.trailing, true);
-        }
+        let (reached, carets) = self.commit_walks(root, None, None, &mut scratch);
         // Settling may remove a definition whose label starts with `^` (`removed_caret`), once
         // every reference bound to it is a resource, so the bindings are kept from before it,
         // where the tree holds one, as nothing else that settling does changes a binding.
@@ -4268,30 +4297,31 @@ impl<S: AsRef<str>> Document<S> {
     // `root` itself, and each footnote call inside a link, becomes the text it reads back as
     // (`unbind_node`), and each link inside another link that is not written as an autolink is
     // unwrapped, so that its children take its place and are checked in turn; the shortcuts that
-    // stay are listed in `shortcuts`, for `unbind_shortcuts`; and then what a child list written on
-    // one line cannot hold is rewritten (`settle_one_line`). These are done to a node's children when the walk first meets the node,
-    // before it goes down into them, and the removals once it is back, so that what they leave,
-    // such as attention left empty, is removed. Each child of a node is unbound before the node's
-    // links are checked, so a link that an unbound reference held is no longer inside it. A node's
-    // removals change only its own subtree, which the walk has left and no step on its way down
-    // reads again, and never take a definition or footnote definition (`removed`,
-    // `unwritable_block`, which debug builds check), so each of those steps reads what it would
-    // if all of them came first, and the tree is the one that would give. Only the arena slots of
-    // new nodes can differ: unbinding adds the text after a reference's children, and shaping a
-    // table, which only an edit leaves unshaped, adds its parts, and each is numbered in the order
-    // the walk meets it. The tree's definitions are found at its first reference or footnote call,
-    // in one pass over its blocks.
+    // stay are listed in `shortcuts`, for `unbind_shortcuts`. These are done to a node's children
+    // when the walk first meets the node, before it goes down into them, and the removals once it
+    // is back, so that what they leave, such as attention left empty, is removed. Each child of a
+    // node is unbound before the node's links are checked, so a link that an unbound reference held
+    // is no longer inside it. A node's removals change only its own subtree, which the walk has
+    // left and no step on its way down reads again, and never take a definition or footnote
+    // definition (`removed`, `unwritable_block`, which debug builds check), so each of those steps
+    // reads what it would if all of them came first, and the tree is the one that would give. Only
+    // the arena slots of new nodes can differ: unbinding adds the text after a reference's
+    // children, and shaping a table, which only an edit leaves unshaped, adds its parts, and each
+    // is numbered in the order the walk meets it. The tree's definitions are found at its first
+    // reference or footnote call, in one pass over its blocks, or are `lookup`'s where it is given,
+    // as for a detached copy of a block, which holds none of the document's definitions.
     fn remove_subtree(
         &mut self,
         root: NodeIndex,
         kept: &mut Vec<NodeIndex>,
         mut shortcuts: Option<&mut Vec<NodeIndex>>,
+        lookup: Option<crate::bindings::Lookup<'_>>,
     ) -> usize {
         let unbound_references = self.options.unbound_references;
         if let Some(shortcuts) = shortcuts.as_deref_mut() {
             shortcuts.clear();
         }
-        let mut lookup: Option<crate::bindings::Lookup<'static>> = None;
+        let mut lookup = lookup;
         let mut scratch = crate::bindings::Scratch::default();
         // The strikethrough, emphasis, strong, links and cells that enclose `id`.
         let mut enclosing = Enclosing::default();
