@@ -438,6 +438,26 @@ impl Lookup<'_> {
             _ => unreachable!("only a reference or footnote call names a definition"),
         }
     }
+
+    // Whether `kind` is a link or image reference that no definition binds, which renders as its
+    // text, not as a link or image, so a footnote call in it, which renders as its text in a link,
+    // renders as a call where no link around it renders as one.
+    pub(crate) fn unbound_reference(
+        &self,
+        cx: Context<'_>,
+        kind: &EventKind<'_>,
+        scratch: &mut Scratch,
+    ) -> bool {
+        match kind {
+            EventKind::Start(Tag::Link(target) | Tag::Image(target)) => {
+                target.reference().is_some_and(|reference| {
+                    self.definition(cx, text(&reference.label, cx.source), scratch)
+                        .is_none()
+                })
+            }
+            _ => unreachable!("only a link or image is a reference"),
+        }
+    }
 }
 
 // The destination and title of definition `id`, which a lookup found.

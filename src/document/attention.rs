@@ -240,8 +240,7 @@ impl<S: AsRef<str>> Document<S> {
                     unit(&mut map, &mut position, piece, length);
                 }
                 EventKind::Start(Tag::Link(target) | Tag::Image(target))
-                    if target.reference().is_some()
-                        && lookup.definition_of(cx, &node.kind, &mut scratch).is_none() =>
+                    if lookup.unbound_reference(cx, &node.kind, &mut scratch) =>
                 {
                     // A full reference's brackets and label are syntax, outside any attention,
                     // which holds its children. A shortcut or collapsed one's label is its text,

@@ -14,7 +14,7 @@ use helpers::{children, paragraph, parse};
 use support::session::{edit, Read, Tree};
 use support::{normalized, unchanged_by_normalize};
 
-use base_markdown::stream::{EventKind, Tag, Text};
+use base_markdown::stream::{EventKind, Tag, Target, Text};
 use base_markdown::{
     normalize_markdown, normalize_markdown_with_options, render_events, to_html,
     to_html_with_options, to_markdown, to_markdown_with_options, BuildProgress, CompileOptions,
@@ -1964,6 +1964,101 @@ fn emphasizing_ranges_is_linear() {
             })
         });
     }
+}
+
+/// Emphasis on a block whose reference that nothing binds holds links that render as links, and in
+/// them a footnote call, which the commit unwraps, so that the operation checks the block a second
+/// time as the commit's walks leave it, making those calls text first, takes time linear in the
+/// block: an operation on each block of a document takes time linear in the document, and a
+/// hundred on one block take time independent of the other blocks, as the walks keep nothing as
+/// large as the arena. The second is at a size where taking room for the arena, even a byte for
+/// each node, would grow about four times as much as the control does.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn emphasizing_beside_calls_in_links_in_a_reference_that_nothing_binds_is_linear() {
+    // Give the reference that starts `block` a link holding a link holding text and a call.
+    fn nest<'id>(editor: &mut Editor<'id, String>, block: NodeId<'id>) {
+        let reference = editor.children(block).next().unwrap();
+        let link = || {
+            EventKind::Start(Tag::Link(Target::Resource {
+                destination: Text::Literal("/u"),
+                title: None,
+            }))
+        };
+        let outer = editor.append_child(reference, link()).unwrap();
+        let inner = editor.append_child(outer, link()).unwrap();
+        editor
+            .append_child(inner, EventKind::Text(Text::Literal("z")))
+            .unwrap();
+        let call = EventKind::FootnoteReference {
+            identifier: Text::Literal("N"),
+            label: Some(Text::Literal("n")),
+        };
+        editor.append_child(inner, call).unwrap();
+    }
+    let source = |count: usize| "[a][q] x y\n\n".repeat(count) + "[^n]: y\n";
+    assert_linear("every block", 1 << 7, |count| {
+        let document = parse(&source(count));
+        document.edit(MarkdownOptions::default(), |mut editor| {
+            let paragraphs = children(&editor, editor.root_id(), paragraph);
+            for &block in &paragraphs {
+                nest(&mut editor, block);
+            }
+            timed(move || {
+                for &block in &paragraphs {
+                    editor.emphasize(block, 1..2).unwrap();
+                }
+            })
+        })
+    });
+    let emphasize = |paragraphs: usize| {
+        let document = parse(&(String::from("[a][q] x y\n\n") + &source(paragraphs)));
+        document.edit(MarkdownOptions::default(), |mut editor| {
+            let block = editor.children(editor.root_id()).next().unwrap();
+            nest(&mut editor, block);
+            black_box(editor.resolution());
+            timed(|| {
+                for _ in 0..100 {
+                    editor.emphasize(block, 1..2).unwrap();
+                }
+            })
+        })
+    };
+    assert_against_control("one block of many", 1 << 13, emphasize, |_| emphasize(1));
+}
+
+/// Normalizing footnote calls in images beside each other below many nested images in a reference
+/// that nothing binds takes time linear in them: the walk finds the link around each call by going
+/// up from it, through the images, which nothing unwraps, and it goes up through each image once.
+#[test]
+#[cfg_attr(not(linear_time), ignore = "timing")]
+fn normalizing_calls_below_nested_images_in_a_reference_that_nothing_binds_is_linear() {
+    assert_linear("calls below nested images", 1 << 9, |count| {
+        let document = parse("[a][q]\n\n[^n]: y\n");
+        document.edit(MarkdownOptions::default(), |mut editor| {
+            let block = editor.children(editor.root_id()).next().unwrap();
+            let image = || {
+                EventKind::Start(Tag::Image(Target::Resource {
+                    destination: Text::Literal("/i"),
+                    title: None,
+                }))
+            };
+            let call = || EventKind::FootnoteReference {
+                identifier: Text::Literal("N"),
+                label: Some(Text::Literal("n")),
+            };
+            let mut at = editor.children(block).next().unwrap();
+            for _ in 0..count {
+                at = editor.append_child(at, image()).unwrap();
+            }
+            for _ in 0..count {
+                let beside = editor.append_child(at, image()).unwrap();
+                editor.append_child(beside, call()).unwrap();
+            }
+            black_box(editor.resolution());
+            timed(|| editor.normalize())
+        })
+    });
 }
 
 /// An attention edit takes time in its block, not in its item or its list, whatever they record of

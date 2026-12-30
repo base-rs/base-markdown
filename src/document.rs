@@ -2847,6 +2847,68 @@ impl Enclosing {
     }
 }
 
+// What `remove_subtree` keeps for the footnote calls and links that it meets inside links: what
+// it needs to find the outermost link around them without keeping it as it walks, and the last
+// outermost link it looked through for calls before unwrapping a link in it. The walk unwraps
+// each link inside a link before it goes down into it, but for autolinks, which hold no call or
+// link, so the nearest link above a node it checks is the outermost one. Strikethrough, emphasis
+// and strong inside their own kind are unwrapped too, so between two images, or an image and the
+// link, a search up passes at most one of each; only images, which nothing unwraps, nest without
+// bound.
+#[derive(Default)]
+struct OutermostLinks {
+    // The last outermost link that `before_unwrapping_link` looked at.
+    looked_through: Option<NodeIndex>,
+    // For each count of images around an image, the last image with that count that a search
+    // went up through, with the link above it. Two such images are in subtrees apart, and the
+    // walk leaves a subtree for good, so each image is recorded once at most, and the searches
+    // take time linear in the images, the calls and the links that they set off from.
+    images: Vec<(NodeIndex, NodeIndex)>,
+}
+
+impl OutermostLinks {
+    // The link that is `id` or the nearest above it, where `id`, which `images` images enclose,
+    // itself among them, is in a link: the outermost one, as the walk has unwrapped the links
+    // inside it.
+    fn outermost_link(&mut self, nodes: Nodes<'_>, id: NodeIndex, images: usize) -> NodeIndex {
+        let parent = |id: NodeIndex| {
+            nodes[id.index()]
+                .parent
+                .expect("a node in a link has a parent")
+        };
+        // Up to the link, or to an image recorded with it.
+        let (mut at, mut count) = (id, images);
+        let link = loop {
+            match nodes[at.index()].kind {
+                EventKind::Start(Tag::Link(_)) => break at,
+                EventKind::Start(Tag::Image(_)) => {
+                    if let Some(&(image, link)) = self.images.get(count - 1) {
+                        if image == at {
+                            break link;
+                        }
+                    }
+                    count -= 1;
+                }
+                _ => {}
+            }
+            at = parent(at);
+        };
+        // Record the images passed below where that stopped.
+        let (stop, mut here, mut count) = (at, id, images);
+        while here != stop {
+            if matches!(nodes[here.index()].kind, EventKind::Start(Tag::Image(_))) {
+                if self.images.len() < count {
+                    self.images.resize(count, (here, link));
+                }
+                self.images[count - 1] = (here, link);
+                count -= 1;
+            }
+            here = parent(here);
+        }
+        link
+    }
+}
+
 // The node after `id` in document order within the subtree at `root`, keeping `enclosing` as the strikethrough, links and table cells that enclose the current node.
 fn next_enclosed(
     nodes: Nodes<'_>,
@@ -3322,7 +3384,8 @@ fn normalize_label(
 ) {
     // A reference whose label is dropped becomes a resource to where it leads. A reference or call
     // that nothing binds renders its label as text (`DocumentEvents::named`), and no other label
-    // renders: a call in a link, which renders so too, is text by now (`remove_subtree`).
+    // renders: a call in a link that renders as a link, which renders so too, is text by now
+    // (`remove_subtree`).
     let cx = crate::bindings::Context {
         source,
         nodes: &*nodes,
@@ -4294,22 +4357,24 @@ impl<S: AsRef<str>> Document<S> {
     //
     // Where `shortcuts` is given, the walk also unbinds and unwraps, from the top down: each
     // reference and footnote call that no definition in the tree under `root` binds, other than
-    // `root` itself, and each footnote call inside a link, becomes the text it reads back as
-    // (`unbind_node`), and each link inside another link that is not written as an autolink is
-    // unwrapped, so that its children take its place and are checked in turn; the shortcuts that
-    // stay are listed in `shortcuts`, for `unbind_shortcuts`. These are done to a node's children
-    // when the walk first meets the node, before it goes down into them, and the removals once it
-    // is back, so that what they leave, such as attention left empty, is removed. Each child of a
-    // node is unbound before the node's links are checked, so a link that an unbound reference held
-    // is no longer inside it. A node's removals change only its own subtree, which the walk has
-    // left and no step on its way down reads again, and never take a definition or footnote
-    // definition (`removed`, `unwritable_block`, which debug builds check), so each of those steps
-    // reads what it would if all of them came first, and the tree is the one that would give. Only
-    // the arena slots of new nodes can differ: unbinding adds the text after a reference's
-    // children, and shaping a table, which only an edit leaves unshaped, adds its parts, and each
-    // is numbered in the order the walk meets it. The tree's definitions are found at its first
-    // reference or footnote call, in one pass over its blocks, or are `lookup`'s where it is given,
-    // as for a detached copy of a block, which holds none of the document's definitions.
+    // `root` itself, and each footnote call inside a link that renders as a link, becomes the text
+    // it reads back as (`unbind_node`), those in a reference that nothing binds becoming text
+    // before the walk first unwraps a link in it (`unbind_calls`), and each link inside another
+    // link that is not written as an autolink is unwrapped, so that its children take its place and
+    // are checked in turn; the shortcuts that stay are listed in `shortcuts`, for
+    // `unbind_shortcuts`. These are done to a node's children when the walk first meets the node,
+    // before it goes down into them, and the removals once it is back, so that what they leave,
+    // such as attention left empty, is removed. Each child of a node is unbound before the node's
+    // links are checked, so a link that an unbound reference held is no longer inside it. A node's
+    // removals change only its own subtree, which the walk has left and no step on its way down
+    // reads again, and never take a definition or footnote definition (`removed`,
+    // `unwritable_block`, which debug builds check), so each of those steps reads what it would if
+    // all of them came first, and the tree is the one that would give. Only the arena slots of new
+    // nodes can differ: unbinding adds the text after a reference's children, and shaping a table,
+    // which only an edit leaves unshaped, adds its parts, and each is numbered in the order the
+    // walk meets it. The tree's definitions are found at its first reference or footnote call, in
+    // one pass over its blocks, or are `lookup`'s where it is given, as for a detached copy of a
+    // block, which holds none of the document's definitions.
     fn remove_subtree(
         &mut self,
         root: NodeIndex,
@@ -4325,6 +4390,9 @@ impl<S: AsRef<str>> Document<S> {
         let mut scratch = crate::bindings::Scratch::default();
         // The strikethrough, emphasis, strong, links and cells that enclose `id`.
         let mut enclosing = Enclosing::default();
+        // What the checks of calls and links inside links keep, which the walk itself never reads,
+        // so that a tree with none pays nothing per node for them.
+        let mut around = OutermostLinks::default();
         let mut id = root;
         let mut reached = 0;
         'walk: loop {
@@ -4338,11 +4406,17 @@ impl<S: AsRef<str>> Document<S> {
                     if names(kind) {
                         let shortcut = unbound_references && text_reference(kind);
                         let cx = self.context();
-                        // A footnote call in a link renders as its text, as the parser reads no
-                        // call there, decided by the maintainer on 2026-12-30.
-                        let unbound = inner.links > 0
-                            && matches!(kind, EventKind::FootnoteReference { .. })
-                            || unbinds(
+                        let unbound = if matches!(kind, EventKind::FootnoteReference { .. }) {
+                            self.call_unbinds(
+                                (link, id),
+                                inner,
+                                &mut around,
+                                &mut lookup,
+                                root,
+                                &mut scratch,
+                            )
+                        } else {
+                            unbinds(
                                 cx.nodes.view(),
                                 link,
                                 cx.source,
@@ -4350,7 +4424,8 @@ impl<S: AsRef<str>> Document<S> {
                                 inner.cells > 0,
                             ) && lookup
                                 .get_or_insert_with(|| crate::bindings::Lookup::new(cx, root))
-                                .unbound(cx, kind, &mut scratch);
+                                .unbound(cx, kind, &mut scratch)
+                        };
                         if unbound {
                             // It becomes text, its children after it, which the loop meets next.
                             self.unbind_node(link);
@@ -4375,6 +4450,15 @@ impl<S: AsRef<str>> Document<S> {
                         EventKind::Start(Tag::Link(_)) => RepairKind::UnwrapLinkInLink,
                         _ => RepairKind::UnwrapNestedAttention,
                     };
+                    if kind == RepairKind::UnwrapLinkInLink {
+                        self.before_unwrapping_link(
+                            (id, inner.images),
+                            &mut around,
+                            &mut lookup,
+                            root,
+                            &mut scratch,
+                        );
+                    }
                     self.nodes.repaired(kind, link);
                     child = unwrap_node(&mut self.nodes, link);
                 }
@@ -5043,6 +5127,122 @@ impl<S: AsRef<str>> Document<S> {
         nodes[parent.index()].first_child = next;
         if let (Some(&first), Some(&last)) = (children.first(), children.last()) {
             nodes[first.index()].previous = Some(last);
+        }
+    }
+
+    // Whether `remove_subtree` makes the footnote call `call`, a child of `id`, which `inner`
+    // encloses, text, as for any reference (`unbinds`), but in a link. A call in a link renders
+    // as its text, as the parser reads no call there, decided by the maintainer on 2026-12-30, and
+    // one that nothing binds does anywhere. But a reference that nothing binds renders as its
+    // text, not as a link, so where it is the only link around a call that a footnote definition
+    // binds, the call renders as a call and stays, and the writer refuses the reference, which no
+    // spelling keeps around it (contract 3.3). A call in a link that renders as one inside it is
+    // text by now (`unbind_calls`). Out of line, so that the walk's loop, which meets far fewer
+    // calls than other nodes, keeps nothing of this: inline, the registers it took cost the loop's
+    // other nodes enough that normalizing grew 0.5% over the workloads of `benchmark:instructions`
+    // on 2026-12-31.
+    #[inline(never)]
+    fn call_unbinds(
+        &self,
+        (call, id): (NodeIndex, NodeIndex),
+        inner: Enclosing,
+        around: &mut OutermostLinks,
+        lookup: &mut Option<crate::bindings::Lookup<'_>>,
+        root: NodeIndex,
+        scratch: &mut crate::bindings::Scratch,
+    ) -> bool {
+        let cx = self.context();
+        let in_link = inner.links > 0;
+        if !in_link
+            && !unbinds(
+                cx.nodes.view(),
+                call,
+                cx.source,
+                &self.options,
+                inner.cells > 0,
+            )
+        {
+            return false;
+        }
+        let lookup = lookup.get_or_insert_with(|| crate::bindings::Lookup::new(cx, root));
+        lookup.unbound(cx, &cx.nodes[call.index()].kind, scratch)
+            || in_link && {
+                let outer = around.outermost_link(cx.nodes.view(), id, inner.images);
+                !lookup.unbound_reference(cx, &cx.nodes[outer.index()].kind, scratch)
+            }
+    }
+
+    // Before `remove_subtree` unwraps a child of `id` that is a link inside a link, which `images`
+    // images enclose, `id` among them: a link that renders as a link makes each call in it render
+    // as its text, which it would no longer once it is unwrapped into a reference that nothing
+    // binds, so before the first unwrapping in such a reference, its calls in links that render as
+    // links become that text (`unbind_calls`). It looks at each outermost link once. Out of line,
+    // as only an edit nests a link in a link.
+    #[cold]
+    #[inline(never)]
+    fn before_unwrapping_link(
+        &mut self,
+        (id, images): (NodeIndex, usize),
+        around: &mut OutermostLinks,
+        lookup: &mut Option<crate::bindings::Lookup<'_>>,
+        root: NodeIndex,
+        scratch: &mut crate::bindings::Scratch,
+    ) {
+        let outer = around.outermost_link(self.nodes.view(), id, images);
+        if around.looked_through == Some(outer) {
+            return;
+        }
+        around.looked_through = Some(outer);
+        let cx = self.context();
+        let lookup = lookup.get_or_insert_with(|| crate::bindings::Lookup::new(cx, root));
+        if lookup.unbound_reference(cx, &cx.nodes[outer.index()].kind, scratch) {
+            self.unbind_calls(outer, lookup, scratch);
+        }
+    }
+
+    // Below `link`, a reference that nothing binds, make each footnote call inside a link that
+    // renders as a link the text it renders as (`UnbindFootnoteCall`), in one walk of the subtree
+    // that counts those links around the node met, keeping nothing else. It looks up whether a
+    // link renders as one on leaving it as on entering it, rather than keep what it found, as only
+    // an edit gives a tree that this walks.
+    #[cold]
+    fn unbind_calls(
+        &mut self,
+        link: NodeIndex,
+        lookup: &crate::bindings::Lookup<'_>,
+        scratch: &mut crate::bindings::Scratch,
+    ) {
+        let renders = |this: &Self, id: NodeIndex, scratch: &mut crate::bindings::Scratch| {
+            let cx = this.context();
+            let kind = &cx.nodes[id.index()].kind;
+            matches!(kind, EventKind::Start(Tag::Link(_)))
+                && !lookup.unbound_reference(cx, kind, scratch)
+        };
+        let mut links = 0usize;
+        let mut next = self.nodes[link.index()].first_child;
+        while let Some(id) = next {
+            if matches!(
+                self.nodes[id.index()].kind,
+                EventKind::FootnoteReference { .. }
+            ) {
+                if links > 0 {
+                    self.unbind_node(id);
+                }
+            } else if renders(self, id, scratch) {
+                links += 1;
+            }
+            next = self.nodes[id.index()].first_child;
+            // Leave each node with nothing after it below, and the links among them.
+            let mut at = id;
+            while next.is_none() && at != link {
+                if renders(self, at, scratch) {
+                    links -= 1;
+                }
+                next = self.nodes[at.index()].next_sibling;
+                at = self.nodes[at.index()]
+                    .parent
+                    .expect("a node below the link has a parent");
+            }
         }
     }
 

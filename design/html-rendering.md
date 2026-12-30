@@ -2,7 +2,7 @@
 
 ## Requirement
 
-Rendering any tree as HTML, normalized or not, parsed, edited or built, renders what the tree holds, safely, as contract 5.4 in `context/normalize-serialize.md` states, and never panics. The renderer keeps its guards for shapes that only an edit gives, as this needs them. A tree that breaks a rule of spellability that looks at ancestors renders that rule's defined output, such as a footnote call in a link as its text (`design/layers.md`).
+Rendering any tree as HTML, normalized or not, parsed, edited or built, renders what the tree holds, safely, as contract 5.4 in `context/normalize-serialize.md` states, and never panics. The renderer keeps its guards for shapes that only an edit gives, as this needs them. A tree that breaks a rule of spellability that looks at ancestors renders that rule's defined output, such as a footnote call in a link that renders as a link as its text (`design/layers.md`).
 
 ## Rationale
 

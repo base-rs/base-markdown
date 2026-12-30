@@ -28,7 +28,7 @@ The **canonical write** is implemented: `normalize`, then `to_markdown`, as `nor
 
 - **The preserving write** (`design/preserving-write.md`); the writer is canonical for now, but for the spelling a node records, which it copies (above). It would recognize untouched blocks when it writes: a block is untouched if its values are still ranges of the source and its structure still matches what its span parses to. Whether that catches every edit, including a moved block, a definition added or removed elsewhere, and a `set_syntax` override, is open, and must be proven before it is built.
 - **A resolution context** (`design/resolution.md`): rendering, writing and `normalize` borrow a `Resolution` for bindings, instead of reading the document's index.
-- **Ancestor rules as spellability** (`design/layers.md`): the commit repairs a tree that breaks one (`design/spelling.md`, *No spelling*), the writer refuses what is left, and the renderer gives each a defined output, such as a footnote call in a link as its text.
+- **Ancestor rules as spellability** (`design/layers.md`): the commit repairs a tree that breaks one (`design/spelling.md`, *No spelling*), the writer refuses what is left, and the renderer gives each a defined output, such as a footnote call in a link that renders as a link as its text.
 
 ## Governing documents
 

@@ -46,8 +46,10 @@ pub enum RepairKind {
     /// as that text already.
     UnbindReference,
     /// A footnote call that renders as its text, and that cannot be written as itself, becomes
-    /// that text: one that no footnote definition binds, and one inside a link, where the parser
-    /// reads no call. Transparent: such a call renders as that text already.
+    /// that text: one that no footnote definition binds, and one inside a link that renders as a
+    /// link, where the parser reads no call. A call that a footnote definition binds, where every
+    /// link around it is a reference that no definition binds, which renders as its text, renders
+    /// as a call, so it stays. Transparent: such a call renders as that text already.
     UnbindFootnoteCall,
     /// A reference that cannot be written where it is becomes a resource, with its definition's
     /// destination and title: one whose label is too long, one in a table cell whose label no
@@ -238,7 +240,7 @@ impl RepairKind {
             Self::UnbindFootnoteCall => (
                 Transparent,
                 "unbind-footnote-call",
-                "a footnote call that no footnote definition binds, or one in a link",
+                "a footnote call that no footnote definition binds, or one in a link that renders as a link",
                 "it reads back as text where it is",
             ),
             Self::LabelToResource => (
