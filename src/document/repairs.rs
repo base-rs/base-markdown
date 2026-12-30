@@ -40,13 +40,21 @@ pub enum RepairKind {
     /// renderer writes a checkbox only before an item's first paragraph.
     ClearTask,
     /// A link or image reference that no definition binds, and that cannot be written as itself,
-    /// becomes its text. Transparent: an unbound reference renders as that text already.
+    /// becomes its text: one whose label does not fit, a shortcut directly before a link or
+    /// footnote call, a shortcut or collapsed reference directly after a footnote call, and one in
+    /// a table cell whose label no spelling keeps there. Transparent: an unbound reference renders
+    /// as that text already.
     UnbindReference,
-    /// A footnote call that no footnote definition binds, and that cannot be written as itself,
-    /// becomes its text. Transparent: an unbound call renders as that text already.
+    /// A footnote call that renders as its text, and that cannot be written as itself, becomes
+    /// that text: one that no footnote definition binds, and one inside a link, where the parser
+    /// reads no call. Transparent: such a call renders as that text already.
     UnbindFootnoteCall,
-    /// A reference whose label is too long to write becomes a resource, with its definition's
-    /// destination and title. Transparent: it leads where it did, which is what renders.
+    /// A reference that cannot be written where it is becomes a resource, with its definition's
+    /// destination and title: one whose label is too long, one in a table cell whose label no
+    /// spelling keeps there, one bound to a definition whose label starts with `^`, which
+    /// reads back as a footnote definition and is removed (`RemoveCaretDefinition`), and, with
+    /// footnotes, a shortcut or collapsed image whose label starts with `^`, as `![^` starts no
+    /// image. Transparent: it leads where it did, which is what renders.
     LabelToResource,
     /// The label of a definition, or of a reference or footnote call that a definition binds, but a
     /// call in a link, takes the shape that reads back where it is written. Transparent: none of
@@ -55,10 +63,25 @@ pub enum RepairKind {
     /// Text or inline HTML without a value, but in a task item's paragraph, is removed. Transparent: it
     /// renders nothing.
     RemoveEmptyPhrasing,
-    /// The label of a footnote call in a link, or of a reference or footnote call that nothing binds,
-    /// takes the shape that reads back where it is written. Structural: its label may render as
-    /// text, as a call's in a link and an unbound full reference's or call's do, and on one line
-    /// every run of its whitespace becomes one space.
+    /// A soft break in a table cell, or in a heading of level 3 to 6, which are written on one
+    /// line, becomes text of its value, or of a space in an image's text in a cell. Transparent: a
+    /// soft break renders as its value, and as a space in an image's alternative text. In an
+    /// image in such a heading it is `HeadingAltSoftBreakToText`.
+    SoftBreakToText,
+    /// A link reference definition whose label starts with `^`, with no definition before it in
+    /// its container, which reads back as a footnote definition, is removed, once each reference
+    /// bound to it is a resource (`LabelToResource`). Transparent: a definition renders nothing.
+    RemoveCaretDefinition,
+    /// An HTML block of kind 6 or 7 directly after one, under
+    /// [`ParseOptions::html_block_blank_lines`](crate::ParseOptions::html_block_blank_lines), which
+    /// continues the first over the blank line between them, is joined into it with a line ending,
+    /// and the separators between them go. Transparent: the renderer writes that line ending
+    /// between two blocks that one line feed separates; where other separators did, removing them
+    /// is reported too (`Separators`).
+    JoinHtmlBlocks,
+    /// The label of a reference or footnote call that nothing binds takes the shape that reads
+    /// back where it is written. Structural: its label renders as text, as an unbound full
+    /// reference's or call's does, and on one line every run of its whitespace becomes one space.
     ReshapeRenderedLabel,
     /// A code block's value without a final line ending gets an LF, but the last node's, in a
     /// document that records no line ending or one other than LF. Structural: the renderer ends a
@@ -74,6 +97,35 @@ pub enum RepairKind {
     JoinCode,
     /// A soft break directly after a break is joined into it. Structural: its line ending goes.
     JoinBreaks,
+    /// A hard break in a table cell, or in a heading of level 3 to 6, which are written on one
+    /// line, becomes text of a line ending. Structural: its `<br />` goes, and inside an image the
+    /// space it renders in the alternative text becomes a line ending.
+    HardBreakToText,
+    /// A soft break in an image's text in a heading of level 3 to 6, which is written on one line,
+    /// becomes text of its value, a line ending, as outside the image. Structural: the
+    /// alternative text renders a line ending where it rendered a space; the heading's anchor,
+    /// which reads a soft break as a line ending, stays, where a space would change it at the
+    /// heading's end.
+    HeadingAltSoftBreakToText,
+    /// Inline code in a table cell that holds a `|` after an odd number of backslashes gets a space
+    /// before each such `|`. Structural: the space renders.
+    SpaceCellCodePipe,
+    /// Inline HTML in a table cell or a heading of level 3 to 6, which are written on one line,
+    /// that holds a line ending, or in a cell a `|` after an odd number of backslashes, is
+    /// respelled: in an attribute value, each becomes a character reference, `&#xA;` or `&#x7C;`,
+    /// and elsewhere a line ending becomes a space and such a `|` gets a space before it.
+    /// Structural: escaped, it shows the references, and the spaces show in a comment,
+    /// processing instruction, declaration or CDATA section, and after an unclosed `<style>` or
+    /// `<script>` in the same container, a browser reads the tag as text and shows the references.
+    RespellInlineHtml,
+    /// The line tabulations that start a table cell after its row's first are removed.
+    /// Structural: they render.
+    DropCellLineTabulations,
+    /// A paragraph, a heading of level 1 or 2, or an inline document, whose first line would read as
+    /// another block, an HTML block or a link reference definition, written under some
+    /// [`MarkdownOptions`](crate::MarkdownOptions), starts with text of a space, which is written
+    /// `&#x20;`. Structural: the space renders at the start of its element.
+    FirstLineReadsAsBlock,
     /// Attention directly after attention of its kind is merged into it. Structural: two elements
     /// render as one.
     MergeAttention,
@@ -186,14 +238,14 @@ impl RepairKind {
             Self::UnbindFootnoteCall => (
                 Transparent,
                 "unbind-footnote-call",
-                "a footnote call that no footnote definition binds",
+                "a footnote call that no footnote definition binds, or one in a link",
                 "it reads back as text where it is",
             ),
             Self::LabelToResource => (
                 Transparent,
                 "label-to-resource",
-                "a reference whose label is too long",
-                "it is longer than a reference's label can be",
+                "a reference that cannot be written where it is",
+                "its label is too long or a table cell cannot hold it, its definition reads back as a footnote definition, or it is an image whose label starts with `^`, which starts no image",
             ),
             Self::ReshapeLabel => (
                 Transparent,
@@ -206,6 +258,24 @@ impl RepairKind {
                 "remove-empty-phrasing",
                 "text or inline HTML without a value",
                 "Markdown cannot write one",
+            ),
+            Self::SoftBreakToText => (
+                Transparent,
+                "soft-break-to-text",
+                "a soft break in a table cell or a heading of level 3 to 6",
+                "they are written on one line",
+            ),
+            Self::RemoveCaretDefinition => (
+                Transparent,
+                "remove-caret-definition",
+                "a link reference definition whose label starts with `^`, with no definition before it",
+                "it reads back as a footnote definition",
+            ),
+            Self::JoinHtmlBlocks => (
+                Transparent,
+                "join-html-blocks",
+                "an HTML block of kind 6 or 7 directly after one",
+                "the parser reads them as one",
             ),
             Self::ReshapeRenderedLabel => (
                 Structural,
@@ -236,6 +306,42 @@ impl RepairKind {
                 "join-breaks",
                 "a soft break directly after a break",
                 "the parser reads them as one",
+            ),
+            Self::HardBreakToText => (
+                Structural,
+                "hard-break-to-text",
+                "a hard break in a table cell or a heading of level 3 to 6",
+                "they are written on one line",
+            ),
+            Self::HeadingAltSoftBreakToText => (
+                Structural,
+                "heading-alt-soft-break-to-text",
+                "a soft break in an image's text in a heading of level 3 to 6",
+                "the heading is written on one line, and a space would change its anchor",
+            ),
+            Self::SpaceCellCodePipe => (
+                Structural,
+                "space-cell-code-pipe",
+                "inline code in a table cell with a `|` after an odd number of backslashes",
+                "the parser takes the backslash out of `\\|` in a cell before it reads code",
+            ),
+            Self::RespellInlineHtml => (
+                Structural,
+                "respell-inline-html",
+                "inline HTML with a line ending in a table cell or a heading of level 3 to 6, or with a `|` after an odd number of backslashes in a cell",
+                "they are written on one line, and the parser takes the backslash out of `\\|` in a cell before it reads HTML",
+            ),
+            Self::DropCellLineTabulations => (
+                Structural,
+                "drop-cell-line-tabulations",
+                "line tabulations that start a table cell after its row's first",
+                "the pipe before them takes them as whitespace",
+            ),
+            Self::FirstLineReadsAsBlock => (
+                Structural,
+                "first-line-reads-as-block",
+                "a paragraph, a heading of level 1 or 2 or an inline document whose first line would read as another block",
+                "the parser reads an HTML block or a link reference definition there",
             ),
             Self::MergeAttention => (
                 Structural,
@@ -443,7 +549,7 @@ impl Report {
 #[derive(Default)]
 pub(crate) struct Recorder {
     #[cfg(debug_assertions)]
-    kinds: u32,
+    kinds: u64,
     #[cfg(debug_assertions)]
     structural: bool,
     listed: Option<Listed>,
@@ -464,7 +570,7 @@ struct Listed {
 
 // One bit for each kind, which `Recorder::kinds` holds.
 #[cfg(any(test, debug_assertions))]
-const _: () = assert!(KINDS.len() <= u32::BITS as usize);
+const _: () = assert!(KINDS.len() <= u64::BITS as usize);
 
 impl Recorder {
     // A recorder that lists each repair where `report`, to fill one in.
@@ -486,7 +592,7 @@ impl Recorder {
     pub(crate) fn record(&mut self, nodes: Nodes<'_>, kind: RepairKind, at: NodeIndex) {
         #[cfg(debug_assertions)]
         {
-            self.kinds |= 1 << kind as u32;
+            self.kinds |= 1 << kind as u64;
             self.structural |= kind.class() == RepairClass::Structural;
         }
         if let Some(listed) = &mut self.listed {
@@ -507,7 +613,7 @@ impl Recorder {
         KINDS
             .iter()
             .copied()
-            .filter(|&kind| self.kinds & (1 << kind as u32) != 0)
+            .filter(|&kind| self.kinds & (1 << kind as u64) != 0)
             .collect()
     }
 
@@ -594,7 +700,7 @@ impl Listed {
 
 // Every kind, in the order of its bit, to name the kinds of a debug message.
 #[cfg(any(test, debug_assertions))]
-const KINDS: [RepairKind; 31] = [
+const KINDS: [RepairKind; 40] = [
     RepairKind::JoinText,
     RepairKind::CodeFinalLineEnding,
     RepairKind::ItemSpread,
@@ -604,11 +710,20 @@ const KINDS: [RepairKind; 31] = [
     RepairKind::LabelToResource,
     RepairKind::ReshapeLabel,
     RepairKind::RemoveEmptyPhrasing,
+    RepairKind::SoftBreakToText,
+    RepairKind::RemoveCaretDefinition,
+    RepairKind::JoinHtmlBlocks,
     RepairKind::ReshapeRenderedLabel,
     RepairKind::CodeFinalLineEndingNotLf,
     RepairKind::RemoveEmptyPhrasingInTask,
     RepairKind::JoinCode,
     RepairKind::JoinBreaks,
+    RepairKind::HardBreakToText,
+    RepairKind::HeadingAltSoftBreakToText,
+    RepairKind::SpaceCellCodePipe,
+    RepairKind::RespellInlineHtml,
+    RepairKind::DropCellLineTabulations,
+    RepairKind::FirstLineReadsAsBlock,
     RepairKind::MergeAttention,
     RepairKind::UnwrapNestedAttention,
     RepairKind::UnwrapLinkInLink,
@@ -671,7 +786,7 @@ mod tests {
         use super::Recorder;
 
         let recorder = Recorder {
-            kinds: 1 << RepairKind::JoinCode as u32 | 1 << RepairKind::JoinText as u32,
+            kinds: 1 << RepairKind::JoinCode as u64 | 1 << RepairKind::JoinText as u64,
             structural: true,
             listed: None,
         };

@@ -187,7 +187,7 @@ impl TagKind {
     /// Some containers also restrict what can be below them at any depth: a link holds no
     /// footnote call, a table cell or a heading of level 3 to 6 no break, and a cell no inline
     /// HTML or code that it cannot spell. Those rules look at ancestors, so they are rules of
-    /// spellability, not of this model: the writer refuses a tree that breaks one, and the
+    /// spellability, not of this model: the commit repairs a tree that breaks one, and the
     /// renderer gives each a defined output (contract 1.2 and 5.4).
     pub(crate) fn holds(self, child: Class, first: Option<Class>) -> bool {
         match self.content() {
@@ -254,6 +254,38 @@ pub(crate) fn cell_html(value: &str) -> bool {
         && crate::block_parser::table::writable_with_pipes(value)
 }
 
+/// Whether the leaf `kind`, with its values in `source`, has a spelling in a container written on
+/// one line, a table cell where `cell` or a heading of level 3 to 6 (contract 1.2): no break has,
+/// as its line ending would end the container; inline code has but in a cell, where one with a `|`
+/// after an odd number of backslashes has none (`table::writable_with_pipes`); and inline HTML has
+/// where it holds no line ending and, in a cell, no such `|` (`cell_html`). Every other kind has.
+/// The writer refuses what this rules out (`State::spells_here`), and the commit rewrites it
+/// (`settle_one_line`), decided by the maintainer on 2026-12-30.
+pub(crate) fn spells_on_one_line(kind: &EventKind<'_>, source: &str, cell: bool) -> bool {
+    // A node's values are checked against its document's source as it is added.
+    fn resolve<'v>(value: &'v Text<'_>, source: &'v str) -> &'v str {
+        value.resolve(source).expect("document text is validated")
+    }
+    match kind {
+        EventKind::SoftBreak(_) | EventKind::HardBreak => false,
+        EventKind::Code { value, .. } => {
+            !cell || crate::block_parser::table::writable_with_pipes(resolve(value, source))
+        }
+        EventKind::Html {
+            value,
+            block: false,
+        } => {
+            let value = resolve(value, source);
+            if cell {
+                cell_html(value)
+            } else {
+                memchr::memchr(b'\n', value.as_bytes()).is_none()
+            }
+        }
+        _ => true,
+    }
+}
+
 /// What a container holds. See [`TagKind::holds`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Content {
@@ -297,7 +329,7 @@ pub enum Tag<'a> {
     /// [`StreamError::InvalidValue`] wherever an event enters a document or renderer. Only a
     /// setext heading, of level 1 or 2, spans lines, so a soft or hard break at any depth in a
     /// heading of level 3 to 6 has no spelling: such a tree can be built, renders the break as
-    /// anywhere else, and is refused by the Markdown writer.
+    /// anywhere else, and the commit makes the break text.
     Heading(u8),
     /// A block quote.
     BlockQuote,
@@ -525,6 +557,24 @@ impl<'s> Target<'s> {
 /// the label of a parsed reference does. One whose text an edit changed so that no spelling of it
 /// is its label, as `[b]` for the label `a`, or `[]`, which is no link, is refused with
 /// `unwritable-node`, rather than written full, which would read back as another kind of reference.
+///
+/// With [`ParseOptions::footnote`](crate::ParseOptions::footnote) and
+/// [`ParseOptions::unbound_references`](crate::ParseOptions::unbound_references), as the default
+/// options have, the parser reads a label that is a footnote call's, `^` and an identifier that
+/// holds no whitespace, as the call, whatever binds it: after a full reference's text, so
+/// `[x][^a]` is text and a call, and alone, so `[^a]` and `[^a][]` are a call. And `![^` starts no
+/// image, so `![^a b]` is `!` and a link. So under those options a full reference or a shortcut or
+/// collapsed link whose label is a call's, and a shortcut or collapsed image whose label starts
+/// with `^`, are rejected with [`StreamError::InvalidValue`] wherever an event enters a document,
+/// and [`Editor::set_parse_options`](crate::Editor::set_parse_options) refuses a document that
+/// holds one, as one parsed without footnotes can: decided by the maintainer on 2026-12-30 for a
+/// full reference, and for a shortcut or collapsed one following it, as a property of the node's
+/// own value under the options. With
+/// footnotes alone, as [`ParseOptions::gfm`](crate::ParseOptions::gfm) has, such a link reads back
+/// as itself unless a footnote definition binds its label, and such an image that a definition
+/// binds becomes a resource to where it leads at the commit
+/// ([`RepairKind::LabelToResource`](crate::RepairKind::LabelToResource)), as one that nothing binds
+/// is text: whether either has a spelling there depends on what binds it, not on its own value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reference<'a> {
     /// Whether the reference was full, collapsed or a shortcut.
@@ -657,7 +707,8 @@ pub enum EventKind<'a> {
     /// be written, as the writer pads one whose edge spaces the parser would strip, but in a table
     /// cell, which has no spelling for code with a `|` after an odd number of backslashes, as code
     /// is written there with a backslash before each `|`, which the parser takes out of code in a
-    /// cell, as cmark-gfm takes it out of the cell: the writer refuses such code there (#477).
+    /// cell, as cmark-gfm takes it out of the cell: the commit gives such code a space before that
+    /// `|` there (#477).
     ///
     /// The language is what [`ParseOptions::inline_code_info`][crate::ParseOptions::inline_code_info]
     /// reads before the span: a nonempty ASCII token whose first character is a letter or digit
@@ -840,13 +891,30 @@ impl<'s> EventKind<'s> {
                         text(title)?;
                     }
                 }
+                // With footnotes and unbound references, a reference whose label reads as a call,
+                // or, for a shortcut or collapsed image, starts with `^`, reads back as no
+                // reference, bound or not (`node_syntax::caret_reference`). The options read no
+                // such reference, so no tree holds one (#12). Without unbound references, one that
+                // nothing binds is text, which is written, so whether one has a spelling depends
+                // on its binding, and the commit makes a bound image of these a resource
+                // (`RepairKind::LabelToResource`), by the general rule of `design/spelling.md`'s
+                // *No spelling*.
+                let calls =
+                    options.is_some_and(|options| options.footnote && options.unbound_references);
+                let image = matches!(self, Self::Start(Tag::Image(_)));
                 match target.reference() {
-                    Some(reference) => check(&reference.label, &|label| {
-                        crate::node_syntax::valid_label(
-                            label,
-                            reference.kind == crate::ReferenceKind::Full,
-                        )
-                    }),
+                    Some(reference) => {
+                        let full = reference.kind == crate::ReferenceKind::Full;
+                        check(&reference.label, &|label| {
+                            crate::node_syntax::valid_label(label, full)
+                                && !(calls
+                                    && crate::node_syntax::caret_reference(
+                                        label,
+                                        reference.kind,
+                                        image,
+                                    ))
+                        })
+                    }
                     None => Ok(()),
                 }
             }
@@ -1080,8 +1148,9 @@ pub enum StreamError {
     Unbalanced,
     /// A node cannot be where it was put: a child that its parent's content model does not hold,
     /// such as a block inside a paragraph, an item outside a list or a row directly inside a
-    /// table, phrasing and blocks under one parent, a footnote reference inside a link, or a soft
-    /// or hard break inside a table cell or a heading that is one line (see [`Tag::Heading`]).
+    /// table, or phrasing and blocks under one parent. Only the parent is checked: a footnote
+    /// reference inside a link, or a break inside a table cell or a heading that is one line (see
+    /// [`Tag::Heading`]), is accepted, and the commit repairs it (contract 1.2).
     InvalidNesting,
     /// A value has a form its event or syntax cannot hold, such as a heading level outside one
     /// through six, an inline code language that

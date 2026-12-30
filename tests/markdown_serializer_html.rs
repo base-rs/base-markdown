@@ -1105,13 +1105,11 @@ fn html_after_blank_lines_in_every_container_and_indentation() {
 #[test]
 fn a_block_whose_first_line_starts_an_html_block_is_written_only_after_a_definition() {
     use base_markdown::stream::{EventKind, Tag, Text as Value};
-    let unwritable = |document: &Document<String>| {
-        to_markdown(document).is_err_and(|message| message.rule_id == "unwritable-node")
-    };
     // Inline HTML that starts a paragraph or setext heading and would start an HTML block there,
     // of kinds 1–6 or a complete tag alone on its line, reads back as one, so it is written only on
     // the line after a definition, which the paragraph continues, and has no spelling elsewhere
-    // (#193), as a comment before code (#296).
+    // (#193), as a comment before code (#296), so the commit gives such a paragraph a leading
+    // space, written `&#x20;` (`FirstLineReadsAsBlock`), decided by the maintainer on 2026-12-30.
     let paragraph = |children: &[EventKind<'static>]| {
         let document = Document::parse(String::new(), &ParseOptions::default()).unwrap();
         document.edit(MarkdownOptions::default(), |mut editor| {
@@ -1122,7 +1120,7 @@ fn a_block_whose_first_line_starts_an_html_block_is_written_only_after_a_definit
             for child in children {
                 editor.append_child(paragraph, child.clone()).unwrap();
             }
-            commit_unchanged(editor)
+            editor.commit()
         })
     };
     let html = |value: &'static str| EventKind::Html {
@@ -1133,14 +1131,23 @@ fn a_block_whose_first_line_starts_an_html_block_is_written_only_after_a_definit
         value: Value::Literal("y"),
         language: None,
     };
-    for children in [
-        vec![html("<b>")],
-        vec![html("</b>")],
-        vec![html("<div>"), EventKind::Text(Value::Literal("x"))],
-        vec![html("<!-- c -->"), code.clone()],
-        vec![html("<?p?>")],
+    for (children, written) in [
+        (vec![html("<b>")], "&#x20;<b>\n"),
+        (vec![html("</b>")], "&#x20;</b>\n"),
+        (
+            vec![html("<div>"), EventKind::Text(Value::Literal("x"))],
+            "&#x20;<div>x\n",
+        ),
+        (
+            vec![html("<!-- c -->"), code.clone()],
+            "&#x20;<!-- c -->`y`\n",
+        ),
+        (vec![html("<?p?>")], "&#x20;<?p?>\n"),
     ] {
-        assert!(unwritable(&paragraph(&children)), "{:?}", children);
+        assert_eq!(
+            support::round_trip::assert_repaired_and_written(paragraph(&children)),
+            written
+        );
     }
     // Text after a tag on its line keeps it inline, as does the line ending after it written as
     // a reference.
@@ -1185,7 +1192,8 @@ fn html_after_a_line_ending_written_as_a_reference_is_not_indented() {
     // A line ending in text after a complete tag on a paragraph's first line is written `&#xA;`,
     // which puts the HTML after it on that line, where the indentation that keeps it from
     // interrupting the paragraph would be text (#349). A soft break there is a line ending, after
-    // which the tag is alone on its line, so the paragraph has no spelling (#609).
+    // which the tag is alone on its line, so the paragraph has no spelling (#609), and the commit
+    // gives it a leading space (`FirstLineReadsAsBlock`).
     let html = |value: &'static str| EventKind::Html {
         value: Value::Literal(value),
         block: false,
@@ -1200,13 +1208,24 @@ fn html_after_a_line_ending_written_as_a_reference_is_not_indented() {
             for child in children {
                 editor.append_child(paragraph, child).unwrap();
             }
-            commit_unchanged(editor)
+            editor.commit()
         })
     };
-    for (first, then, written) in [
-        ("</b>", "<!-- c -->", "</b>&#xA;<!-- c -->\n"),
-        ("<a href=\"x\">", "<div>", "<a href=\"x\">&#xA;<div>\n"),
-        ("<b>", "<i>", "<b>&#xA;<i>\n"),
+    // With the soft break, the HTML after it is indented where it would interrupt the paragraph.
+    for (first, then, written, soft) in [
+        (
+            "</b>",
+            "<!-- c -->",
+            "</b>&#xA;<!-- c -->\n",
+            "&#x20;</b>\n    <!-- c -->\n",
+        ),
+        (
+            "<a href=\"x\">",
+            "<div>",
+            "<a href=\"x\">&#xA;<div>\n",
+            "&#x20;<a href=\"x\">\n    <div>\n",
+        ),
+        ("<b>", "<i>", "<b>&#xA;<i>\n", "&#x20;<b>\n<i>\n"),
     ] {
         let soft_break = paragraph([
             html(first),
@@ -1214,10 +1233,8 @@ fn html_after_a_line_ending_written_as_a_reference_is_not_indented() {
             html(then),
         ]);
         assert_eq!(
-            to_markdown(&soft_break).unwrap_err().rule_id,
-            "unwritable-node",
-            "{:?}",
-            written
+            support::round_trip::assert_repaired_and_written(soft_break),
+            soft
         );
         let document = paragraph([
             html(first),
@@ -1566,7 +1583,8 @@ fn html_after_an_empty_item_and_a_blank_line_is_planned_so() {
 /// continuation line, and making the soft break after it text, gives one. A scheme or email
 /// literal is written bare only after a boundary, which `;` is not, so those are written as
 /// `<…>`, and parsed documents with a `www.` after such a tag keep reading back as they are. With the soft break, which is written
-/// as a line ending, the tag is alone on its line, so the paragraph has no spelling there (#609).
+/// as a line ending, the tag is alone on its line, so the paragraph has no spelling there (#609),
+/// and the commit gives it a leading space.
 #[test]
 fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
     use base_markdown::stream::{EventKind, Tag, Text};
@@ -1582,70 +1600,75 @@ fn a_www_literal_after_a_tag_alone_on_the_first_line_reads_back() {
         ),
         ("[b]:n\n\t<a>\rx@y.z", "[b]: n\n\n- i\n\n<a>&#xA;<x@y.z>\n"),
     ] {
-        let document =
-            Document::parse(source.to_owned(), &base_markdown::ParseOptions::gfm()).unwrap();
-        let document = document.edit(MarkdownOptions::default(), |mut editor| {
-            let paragraph = editor
-                .descendants(editor.root_id())
-                .find(|&id| {
-                    matches!(
-                        editor.node(id).unwrap().kind(),
-                        EventKind::Start(Tag::Paragraph)
+        // The list inserted, and the soft break made text where `text`.
+        let edited = |text: bool| {
+            let document =
+                Document::parse(source.to_owned(), &base_markdown::ParseOptions::gfm()).unwrap();
+            document.edit(MarkdownOptions::default(), |mut editor| {
+                let paragraph = editor
+                    .descendants(editor.root_id())
+                    .find(|&id| {
+                        matches!(
+                            editor.node(id).unwrap().kind(),
+                            EventKind::Start(Tag::Paragraph)
+                        )
+                    })
+                    .unwrap();
+                let root = editor.root_id();
+                let list = editor
+                    .append_child(
+                        root,
+                        EventKind::Start(Tag::List {
+                            start: None,
+                            tight: true,
+                        }),
                     )
-                })
-                .unwrap();
-            let root = editor.root_id();
-            let list = editor
-                .append_child(
-                    root,
-                    EventKind::Start(Tag::List {
-                        start: None,
-                        tight: true,
-                    }),
-                )
-                .unwrap();
-            let item = editor
-                .append_child(
-                    list,
-                    EventKind::Start(Tag::Item {
-                        checked: None,
-                        spread: false,
-                    }),
-                )
-                .unwrap();
-            let text = editor
-                .append_child(item, EventKind::Start(Tag::Paragraph))
-                .unwrap();
-            editor
-                .append_child(text, EventKind::Text(Text::Literal("i")))
-                .unwrap();
-            editor.attach(root, list, Some(paragraph)).unwrap();
-            // The commit normalizes the tree before it is written.
-            editor.commit()
-        });
-        assert_eq!(
-            base_markdown::to_markdown(&document).unwrap_err().rule_id,
-            "unwritable-node",
+                    .unwrap();
+                let item = editor
+                    .append_child(
+                        list,
+                        EventKind::Start(Tag::Item {
+                            checked: None,
+                            spread: false,
+                        }),
+                    )
+                    .unwrap();
+                let item_text = editor
+                    .append_child(item, EventKind::Start(Tag::Paragraph))
+                    .unwrap();
+                editor
+                    .append_child(item_text, EventKind::Text(Text::Literal("i")))
+                    .unwrap();
+                editor.attach(root, list, Some(paragraph)).unwrap();
+                if text {
+                    // The paragraph's soft break is the document's only one.
+                    let soft_break = editor
+                        .descendants(editor.root_id())
+                        .find(|&id| {
+                            matches!(editor.node(id).unwrap().kind(), EventKind::SoftBreak(_))
+                        })
+                        .unwrap();
+                    let line_ending = editor
+                        .append_child(paragraph, EventKind::Text(Text::Literal("\n")))
+                        .unwrap();
+                    editor
+                        .attach(paragraph, line_ending, Some(soft_break))
+                        .unwrap();
+                    editor.detach(soft_break).unwrap();
+                }
+                // The commit normalizes the tree before it is written.
+                editor.commit()
+            })
+        };
+        // With the soft break, the commit gives the paragraph a leading space
+        // (`FirstLineReadsAsBlock`), decided by the maintainer on 2026-12-30.
+        assert!(
+            support::round_trip::assert_repaired_and_written(edited(false))
+                .starts_with("[b]: n\n\n- i\n\n&#x20;<a>\n"),
             "{:?}",
             source
         );
-        let document = document.edit(MarkdownOptions::default(), |mut editor| {
-            // The paragraph's soft break is the document's only one.
-            let soft_break = editor
-                .descendants(editor.root_id())
-                .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::SoftBreak(_)))
-                .unwrap();
-            let paragraph = editor.node(soft_break).unwrap().parent().unwrap().id();
-            let line_ending = editor
-                .append_child(paragraph, EventKind::Text(Text::Literal("\n")))
-                .unwrap();
-            editor
-                .attach(paragraph, line_ending, Some(soft_break))
-                .unwrap();
-            editor.detach(soft_break).unwrap();
-            // The commit normalizes the tree before it is written.
-            editor.commit()
-        });
+        let document = edited(true);
         assert_eq!(
             base_markdown::to_markdown(&document).unwrap(),
             written,

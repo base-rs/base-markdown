@@ -621,16 +621,29 @@ impl<S: AsRef<str>> Document<S> {
         self.relink_subtree(copy);
         self.remove_subtree(copy, &mut Vec::new(), None);
         let task = is_task_paragraph(self.nodes.view(), block).then_some(copy);
-        self.normalize_subtree(copy, task, Some(lookup.clone()), &mut Trailing::default());
+        self.normalize_subtree(
+            copy,
+            task,
+            Some(lookup.clone()),
+            &mut Trailing::default(),
+            false,
+        );
         // A shortcut that nothing binds, which merging has put directly before a link or footnote
-        // call, reads back as text, so it becomes text, as normalizing makes it.
+        // call, or a shortcut or collapsed reference directly after a call, reads back as text,
+        // so it becomes text, as normalizing makes it.
         let shortcuts: Vec<NodeIndex> = self
             .nodes()
             .descendants(copy)
-            .filter(|&id| super::shortcut_reference(&self.nodes[id.index()].kind))
+            .filter(|&id| super::text_reference(&self.nodes[id.index()].kind))
             .collect();
         if self.unbind_shortcuts(copy, &shortcuts, Some(lookup.clone())) {
-            self.normalize_subtree(copy, task, Some(lookup.clone()), &mut Trailing::default());
+            self.normalize_subtree(
+                copy,
+                task,
+                Some(lookup.clone()),
+                &mut Trailing::default(),
+                false,
+            );
         }
         // Give the block the copy's children, keeping the old ones linked as they were, and
         // check that it has a spelling in its place, as its container writes it.

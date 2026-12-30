@@ -796,7 +796,12 @@ impl<'a, W: Write> EventHtmlRenderer<'a, W> {
             self.write(" ")?;
         }
         if let Some(heading) = &mut self.heading {
-            crate::headings::append_text::<true>(&event.kind, self.source, &mut heading.text);
+            crate::headings::append_text::<true>(
+                &event.kind,
+                self.source,
+                self.links != 0,
+                &mut heading.text,
+            );
         }
         if core::mem::take(&mut self.html_ending)
             && !matches!(

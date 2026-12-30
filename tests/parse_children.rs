@@ -426,8 +426,9 @@ fn a_footnote_call_inside_a_link_stays_text_as_the_parser_leaves_it() {
         reads_back(normalize_and_commit(editor));
     });
     // Deeper in a link, the parent alone decides how the fragment is read, so that the edit climbs
-    // no ancestors: the call is read, which the writer refuses and the renderer writes as text
-    // (contract 1.2, 5.4).
+    // no ancestors: the call is read, which the renderer writes as text, and the commit makes it
+    // that text (`UnbindFootnoteCall`, contract 1.2, 5.4), decided by the maintainer on
+    // 2026-12-30.
     let document = parse("[a *b*](/u)\n\n[^n]: Note.\n");
     let document = edit(document, |mut editor| {
         let emphasis = editor
@@ -437,14 +438,19 @@ fn a_footnote_call_inside_a_link_stays_text_as_the_parser_leaves_it() {
         assert_eq!(footnote_references(&editor.view()), 1);
         editor.commit()
     });
-    assert_eq!(footnote_references(&document), 1);
-    assert!(support::round_trip::assert_refused_and_rendered(&document)
+    assert_eq!(footnote_references(&document), 0);
+    assert!(support::round_trip::html(&document)
         .starts_with("<p><a href=\"/u\">a <em>c [^n]</em></a></p>"));
+    assert_eq!(
+        support::round_trip::assert_repaired_and_written(document),
+        "[a *c \\[^n\\]*](/u)\n\n[^n]: Note.\n"
+    );
 }
 
 /// The parent alone decides how a fragment is read in a cell too: deeper in a cell, as in its
 /// emphasis, it is read as a paragraph's phrasing, so `` `a\|b` `` gives code `a\|b`, which a
-/// cell has no spelling for, and the writer refuses it (contract 1.2).
+/// cell has no spelling for, so the commit puts a space before the `|` (`SpaceCellCodePipe`,
+/// contract 1.2), decided by the maintainer on 2026-12-30.
 #[test]
 fn a_fragment_deeper_in_a_cell_is_read_as_a_paragraphs() {
     let document = Document::parse("| *x* |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
@@ -464,9 +470,9 @@ fn a_fragment_deeper_in_a_cell_is_read_as_a_paragraphs() {
     let code = document.find(|kind| matches!(kind, EventKind::Code { .. }));
     assert!(matches!(
         code.kind(),
-        EventKind::Code { value, .. } if value.resolve(document.source()).ok() == Some("a\\|b")
+        EventKind::Code { value, .. } if value.resolve(document.source()).ok() == Some("a\\ |b")
     ));
-    support::round_trip::assert_refused_and_rendered(&document);
+    support::round_trip::assert_repaired_and_written(document);
     // Read in the cell itself, the same fragment is the cell's code `a|b`.
     let document = Document::parse("| *x* |\n| - |\n".to_owned(), &ParseOptions::gfm()).unwrap();
     edit(document, |mut editor| {

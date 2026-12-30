@@ -25,13 +25,24 @@ pub(crate) fn semantic_text<'a, const HEADING: bool>(
     )
 }
 
+/// Append the semantic text of `kind` to `text`, inside a link where `link`, where a footnote call
+/// is the text that the renderer writes for it, as for one that nothing binds, which the events
+/// give as that text: a link cannot hold the link a call renders (contract 5.4).
 pub(crate) fn append_text<const HEADING: bool>(
     kind: &EventKind<'_>,
     source: &str,
+    link: bool,
     text: &mut String,
 ) {
     if let Some(value) = semantic_text::<HEADING>(kind, source) {
         text.push_str(value);
+    } else if let (EventKind::FootnoteReference { identifier, label }, true) = (kind, link) {
+        let label = label.as_ref().unwrap_or(identifier);
+        text.push_str(&crate::bindings::unbound_footnote_text(
+            label
+                .resolve(source)
+                .expect("semantic text values are validated"),
+        ));
     }
 }
 

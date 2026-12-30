@@ -499,8 +499,10 @@ mod tests {
                 document.syntax
             );
         });
-        // The block detached, spelled, refused an edit after it planned on a copy, and attached
-        // again, so that the commit keeps it and its two entries.
+        // The block detached, spelled, edited on a copy, which takes the spellings, and attached
+        // again first, so that the commit keeps it and its two entries, and gives it a leading
+        // space, as its first line would start an HTML block (`FirstLineReadsAsBlock`), decided
+        // by the maintainer on 2026-12-30.
         let source = "[d]: /u\n*<div>* <https://e> <https://f>\n";
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         let document = document.edit(MarkdownOptions::default(), |mut editor| {
@@ -514,9 +516,20 @@ mod tests {
             editor.detach(block).unwrap();
             editor.set_syntax(links[0], explicit.clone()).unwrap();
             editor.set_syntax(links[1], None).unwrap();
-            assert!(editor.unemphasize(block, 0..1).is_err());
-            editor.attach(root, block, None).unwrap();
-            editor.commit()
+            editor.unemphasize(block, 0..1).unwrap();
+            let definition = editor
+                .view()
+                .root()
+                .first_child()
+                .map(crate::node_ref::NodeRef::id);
+            editor.attach(root, block, definition).unwrap();
+            let mut report = crate::Report::new();
+            let document = editor.commit_into(&mut report);
+            assert!(report
+                .entries()
+                .iter()
+                .any(|entry| entry.kind() == crate::RepairKind::FirstLineReadsAsBlock));
+            document
         });
         assert_eq!(document.syntax.entries.len(), 2, "{:?}", document.syntax);
         assert!(document.syntax.slots.len() <= document.nodes.len());

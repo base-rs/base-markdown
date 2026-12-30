@@ -672,3 +672,175 @@ fn writing_many_labels_on_a_line_is_linear() {
     }
     panic!("the line grew {:?} times the control's growth", ratios);
 }
+
+/// With footnotes and unbound references, the parser reads a footnote call's label as the call,
+/// whatever binds it: after a `]`, so `[x][^b]` is text and a call, and alone, so `[^b]` and
+/// `[^b][]` are a call; and `![^` starts no image, so `![^b c]` is `!` and a link. No full
+/// reference or shortcut or collapsed link has a call's label under those options, nor a shortcut
+/// or collapsed image a label that starts with `^`, and each way into a tree refuses one there,
+/// `append_child`, `set_kind`, `insert_from`, `DocumentBuilder` and `set_parse_options`, with
+/// `StreamError::InvalidValue`, changing nothing. A label whose identifier is empty or holds
+/// whitespace is no call's, and other options, `gfm()` among them, accept each of these, which
+/// the commit leaves written, an image that a definition binds becoming a resource there, as
+/// whether it has a spelling depends on its binding (#12). The refusal was decided by the
+/// maintainer on 2026-12-30.
+#[test]
+fn a_reference_whose_label_is_a_calls_is_refused_where_the_options_read_calls() {
+    use base_markdown::stream::{Event, StreamError, TagKind};
+    use base_markdown::{DocumentBuilder, InsertOptions};
+    let calls = ParseOptions::default();
+    let unbound = ParseOptions {
+        unbound_references: false,
+        ..ParseOptions::default()
+    };
+    let no_footnotes = ParseOptions {
+        footnote: false,
+        ..ParseOptions::default()
+    };
+    let gfm = ParseOptions::gfm();
+    fn reference(image: bool, kind: ReferenceKind, label: &'static str) -> EventKind<'static> {
+        let target = Target::Reference(Box::new(Reference {
+            kind,
+            label: Text::Literal(label),
+        }));
+        EventKind::Start(if image {
+            Tag::Image(target)
+        } else {
+            Tag::Link(target)
+        })
+    }
+    // The first descendant of the root of `kind`.
+    fn first<'id>(tree: &impl Read<'id>, kind: &dyn Fn(&EventKind<'_>) -> bool) -> NodeId<'id> {
+        tree.descendants(tree.root_id())
+            .find(|&id| kind(tree.node(id).unwrap().kind()))
+            .unwrap()
+    }
+    let paragraph = |kind: &EventKind<'_>| matches!(kind, EventKind::Start(Tag::Paragraph));
+    // `Err(true)` for `StreamError::InvalidValue`, which has no `PartialEq`.
+    let invalid = |error: StreamError| matches!(error, StreamError::InvalidValue);
+    let kinds = [
+        ReferenceKind::Full,
+        ReferenceKind::Shortcut,
+        ReferenceKind::Collapsed,
+    ];
+    let labels = ["^b", "^B", "^", "^b c", "b"];
+    let mut cases = Vec::new();
+    for &image in &[false, true] {
+        for &kind in &kinds {
+            for &label in &labels {
+                cases.push((image, kind, label));
+            }
+        }
+    }
+    for (image, kind, label) in cases {
+        // A call's label, `^` and an identifier with no whitespace.
+        let call = matches!(label, "^b" | "^B");
+        let full = kind == ReferenceKind::Full;
+        let refused_label = if image && !full {
+            label.starts_with('^')
+        } else {
+            call
+        };
+        // A document that binds the reference, parsed without footnotes, its definition spelled
+        // as the continuation of one, so that it is a link definition under any options.
+        let text = if full { "x" } else { label };
+        let written = match kind {
+            ReferenceKind::Full => format!("[x][{}]", label),
+            ReferenceKind::Shortcut => format!("[{}]", label),
+            ReferenceKind::Collapsed => format!("[{}][]", label),
+        };
+        let bang = if image { "!" } else { "" };
+        let source = format!("{}{}\n\n[d]: /e\n    [{}]: /u\n", bang, written, label);
+        let bound = Document::parse(source.clone(), &no_footnotes).unwrap();
+        for (options, reads) in [
+            (&calls, true),
+            (&unbound, false),
+            (&no_footnotes, false),
+            (&gfm, false),
+        ] {
+            let context = format!("{:?} {:?}", source, options);
+            let expected = if reads && refused_label {
+                Err(true)
+            } else {
+                Ok(())
+            };
+            let document = Document::parse(String::from("[y](/v) ![y](/v)\n"), options).unwrap();
+            document.edit(MarkdownOptions::default(), |mut editor| {
+                let block = first(&editor, &paragraph);
+                let resource = first(&editor, &|node: &EventKind<'_>| {
+                    matches!(
+                        (node, image),
+                        (EventKind::Start(Tag::Link(_)), false)
+                            | (EventKind::Start(Tag::Image(_)), true)
+                    )
+                });
+                let before = editor.view().root().descendants().count();
+                let appended = editor
+                    .append_child(block, reference(image, kind, label))
+                    .map(drop)
+                    .map_err(invalid);
+                assert_eq!(appended, expected, "append_child {}", context);
+                let set = editor
+                    .set_kind(resource, reference(image, kind, label))
+                    .map_err(invalid);
+                assert_eq!(set, expected, "set_kind {}", context);
+                let root = editor.root_id();
+                let inserted = editor
+                    .insert_from(
+                        root,
+                        Some(block),
+                        bound.root().children(),
+                        &InsertOptions::default(),
+                    )
+                    .map(drop)
+                    .map_err(invalid);
+                assert_eq!(inserted, expected, "insert_from {}", context);
+                if expected.is_err() {
+                    let after = editor.view().root().descendants().count();
+                    assert_eq!(after, before, "{}", context);
+                }
+            });
+            let end = |kind| {
+                Ok(Event {
+                    kind: EventKind::End(kind),
+                    span: 0..0,
+                })
+            };
+            let start = |kind| Ok(Event { kind, span: 0..0 });
+            let events: Vec<Result<Event<'static>, StreamError>> = vec![
+                start(EventKind::Start(Tag::Document {
+                    line_ending: None,
+                    frontmatter: None,
+                })),
+                start(EventKind::Start(Tag::Paragraph)),
+                start(reference(image, kind, label)),
+                start(EventKind::Text(Text::Literal(text))),
+                end(if image { TagKind::Image } else { TagKind::Link }),
+                end(TagKind::Paragraph),
+                end(TagKind::Document),
+            ];
+            let mut builder = DocumentBuilder::with_options(options.clone());
+            let built = builder
+                .consume(&mut events.into_iter(), usize::MAX)
+                .map(drop)
+                .map_err(invalid);
+            assert_eq!(built, expected, "DocumentBuilder {}", context);
+            // The bound document under `options`, which, where they accept it, the commit leaves
+            // written, reading back as itself.
+            let committed = bound
+                .clone()
+                .edit(MarkdownOptions::default(), |mut editor| {
+                    let set = editor.set_parse_options(options.clone()).map_err(invalid);
+                    assert_eq!(set, expected, "set_parse_options {}", context);
+                    let kept = if expected.is_err() {
+                        &no_footnotes
+                    } else {
+                        options
+                    };
+                    assert_eq!(editor.view().parse_options(), kept, "{}", context);
+                    editor.commit()
+                });
+            support::round_trip::assert_repaired_and_written(committed);
+        }
+    }
+}

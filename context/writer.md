@@ -11,7 +11,7 @@ An orientation to what turns a document back into text: the Markdown writer, wit
 What a write guarantees depends on the tree (`design/round-trip.md`):
 
 - a parsed tree, once normalized, reads back as the same tree, or is refused for one class of shapes;
-- an edited tree, once normalized, reads back as the same tree or is refused for a shape contract 3.3 lists, and is never misread;
+- an edited tree, once committed, reads back as the same tree or is refused for a shape contract 3.3 lists, and is never misread;
 - any other tree is written as best it can, without panicking (contract 5.2).
 
 Writing may return the resource limits of contract 5.3, such as nesting more than 128 levels deep. HTML blocks that the parser continues over blank lines are written where they read back as themselves (`design/raw-html.md`). The writer's cost per byte has its own budget (`design/writer-budget.md`), within the linear time of `design/linear-time.md`.
@@ -28,7 +28,7 @@ The **canonical write** is implemented: `normalize`, then `to_markdown`, as `nor
 
 - **The preserving write** (`design/preserving-write.md`); the writer is canonical for now, but for the spelling a node records, which it copies (above). It would recognize untouched blocks when it writes: a block is untouched if its values are still ranges of the source and its structure still matches what its span parses to. Whether that catches every edit, including a moved block, a definition added or removed elsewhere, and a `set_syntax` override, is open, and must be proven before it is built.
 - **A resolution context** (`design/resolution.md`): rendering, writing and `normalize` borrow a `Resolution` for bindings, instead of reading the document's index.
-- **Ancestor rules as spellability** (`design/layers.md`): the writer refuses a tree that breaks one, and the renderer gives each a defined output, such as a footnote call in a link as its text.
+- **Ancestor rules as spellability** (`design/layers.md`): the commit repairs a tree that breaks one (`design/spelling.md`, *No spelling*), the writer refuses what is left, and the renderer gives each a defined output, such as a footnote call in a link as its text.
 
 ## Governing documents
 

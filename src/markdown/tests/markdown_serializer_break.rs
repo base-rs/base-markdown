@@ -14,7 +14,7 @@ use base_markdown::{Document, MarkdownOptions};
 use pretty_assertions::assert_eq;
 use support::fixture::{to_markdown as to, to_markdown_with_options as to_md_with_opts};
 use support::fixture::{Break, Node, Paragraph, Text};
-use support::session::{commit_unchanged, Read};
+use support::session::Read;
 
 #[test]
 fn r#break() {
@@ -49,7 +49,9 @@ fn r#break() {
     );
 
     // A heading of level 3 to 6 is ATX, one line, so a break in one has no spelling: it can be
-    // built, and the writer refuses it (contract 1.2).
+    // built, the writer refuses it in a tree that is not normalized, and the commit makes it text
+    // of a line ending (`HardBreakToText`), written `&#xA;` (contract 1.2), decided by the
+    // maintainer on 2026-12-30.
     let document = Document::parse(String::new(), &Default::default()).unwrap();
     let document = document.edit(MarkdownOptions::default(), |mut editor| {
         let root = editor.root_id();
@@ -63,12 +65,12 @@ fn r#break() {
         ] {
             editor.append_child(heading, kind).unwrap();
         }
-        commit_unchanged(editor)
+        editor.commit()
     });
-    let error = to(&document).unwrap_err();
     assert_eq!(
-        error.rule_id, "unwritable-node",
-        "should refuse breaks in heading (atx)"
+        to(&document).unwrap(),
+        "### a&#xA;b\n",
+        "should write a break in a heading (atx) as a line ending in text"
     );
 
     assert_eq!(

@@ -7,8 +7,36 @@
 use base_markdown::stream::{Event, EventKind};
 use base_markdown::{
     Committed, CompileOptions, Document, DocumentBuilder, DocumentNode, Editor, MarkdownOptions,
-    NodeId, NodeRef, NodeSyntax, ParseOptions, ResolvedRef, Session, View,
+    NodeId, NodeRef, NodeSyntax, ParseOptions, RepairClass, RepairKind, Report, ResolvedRef,
+    Session, View,
 };
+
+/// Commit `editor`'s session, and give the document and the kinds of the repairs its commit
+/// reported, in order, checking that a report whose repairs are all transparent says so.
+pub fn commit_reported<S: AsRef<str>>(editor: Editor<'_, S>) -> (Document<S>, Vec<RepairKind>) {
+    let mut report = Report::new();
+    let document = editor.commit_into(&mut report);
+    let kinds: Vec<RepairKind> = report.entries().iter().map(|entry| entry.kind()).collect();
+    assert_eq!(
+        report.transparent(),
+        kinds
+            .iter()
+            .all(|kind| kind.class() == RepairClass::Transparent),
+        "{:?}",
+        kinds
+    );
+    (document, kinds)
+}
+
+/// Commit `editor`'s session, and say whether the commit gave a block a leading space, as its
+/// first line would read as another block (`RepairKind::FirstLineReadsAsBlock`), a structural
+/// repair, which `commit_reported` checks the report records.
+pub fn commit_spaced<S: AsRef<str>>(editor: Editor<'_, S>) -> (Document<S>, bool) {
+    let (document, kinds) = commit_reported(editor);
+    let spaced = kinds.contains(&RepairKind::FirstLineReadsAsBlock);
+    assert!(!spaced || RepairKind::FirstLineReadsAsBlock.class() == RepairClass::Structural);
+    (document, spaced)
+}
 
 /// An editing session over `document`, for the default options, which `edit` is given, and what
 /// it returns.

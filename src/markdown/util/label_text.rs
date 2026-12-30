@@ -343,6 +343,61 @@ pub(crate) fn open_ticks<S: AsRef<str>>(
     sizes
 }
 
+/// Escape each pipe after `start` that an even run of backslashes leaves splitting a table cell.
+pub(crate) fn escape_table_pipes(output: &mut String, start: usize) {
+    let mut position = start;
+    while let Some(offset) = memchr::memchr(b'|', &output.as_bytes()[position..]) {
+        let pipe = position + offset;
+        let backslashes = output.as_bytes()[start..pipe]
+            .iter()
+            .rev()
+            .take_while(|&&byte| byte == b'\\')
+            .count();
+        if backslashes % 2 == 0 {
+            output.insert(pipe, '\\');
+            position = pipe + 2;
+        } else {
+            position = pipe + 1;
+        }
+    }
+}
+
+/// The spelling of `label` in a table cell as the label of the full reference, or, where
+/// `footnote` is its identifier, of the footnote call, whose text is written as `before`, up to
+/// the label's `[`, and whether it binds as `label`, or with that identifier, there (#209). A `|`
+/// would split the cell, so each is written escaped, as text writes one: with a backslash before
+/// each that does not have one, so that a label that holds an escaped pipe as `\|` reads back as
+/// itself where the parser keeps the escape, and then, where the parser reads that otherwise,
+/// with a backslash before each, which cmark-gfm takes out of a cell before reading it. Neither
+/// binds where the parser keeps every escape and the label holds a `|` without one, which no cell
+/// then spells, and the first is given. The writer writes the label so, and normalizing makes a
+/// reference whose label binds in neither a resource, or its text where nothing binds it. A label
+/// without a `|`, as nearly every one is, is written as it is, which binds, without asking.
+pub(crate) fn cell_label<'a>(
+    before: &str,
+    label: &'a str,
+    footnote: Option<&str>,
+    options: &ParseOptions,
+) -> (Cow<'a, str>, bool) {
+    if !label.contains('|') {
+        return (Cow::Borrowed(label), true);
+    }
+    let mut parity = String::from(label);
+    escape_table_pipes(&mut parity, 0);
+    let every = escape_every_pipe(label);
+    for spelling in [&parity, &every] {
+        if binds_in_cell(
+            &alloc::format!("{before}{spelling}]"),
+            label,
+            footnote,
+            options,
+        ) {
+            return (Cow::Owned(spelling.clone()), true);
+        }
+    }
+    (Cow::Owned(parity), false)
+}
+
 /// `label` with a backslash before each `|`, which cmark-gfm takes out of a table cell before it
 /// reads the cell's content, so that the label reads back as itself there in a dialect that does
 /// so (#209).
