@@ -389,6 +389,231 @@ fn unbind_footnote_call() {
     assert_repair(committed, RepairKind::UnbindFootnoteCall);
 }
 
+// A reference that nothing binds renders as its text, and a call in it as a call, so the call
+// stays bound (`UnbindFootnoteCall` takes only calls in a link that renders as a link). No spelling
+// keeps the reference around the call, as the parser reads none around one, so the writer refuses
+// it, as contract 3.3 says. Without unbound references, the reference becomes its text, which is
+// written. Only an edit gives either, as a call ends the link openers before it.
+#[test]
+fn a_call_in_a_reference_that_nothing_binds_stays_a_call() {
+    for kind in [
+        ReferenceKind::Shortcut,
+        ReferenceKind::Collapsed,
+        ReferenceKind::Full,
+    ] {
+        let blocks = || {
+            two(
+                paragraph(wrap(reference(kind, "q"), vec![text("a"), call("N", "n")])),
+                footnote("N", "n"),
+            )
+        };
+        let committed = built(blocks());
+        assert_eq!(entries(&committed), [], "{:?}", kind);
+        assert_eq!(committed.before, committed.after, "{:?}", kind);
+        assert!(committed.after[0].starts_with("<p>[a<sup>"), "{:?}", kind);
+        assert_eq!(committed.markdown, None, "{:?}", kind);
+        let committed = built_with(ParseOptions::gfm(), blocks());
+        assert_eq!(
+            entries(&committed),
+            [(0, "join-text"), (0, "unbind-reference")],
+            "{:?}",
+            kind
+        );
+        let markdown = committed.markdown.clone().expect("the reference is text");
+        let read = Document::parse(markdown.as_str(), &ParseOptions::gfm()).unwrap();
+        // Under the default compile options, as the source read back has line endings of its own.
+        assert_eq!(rendered(&read)[0], committed.after[0], "{:?}", kind);
+        assert_repair(committed, RepairKind::UnbindReference);
+    }
+}
+
+// A tree, the repairs its commit reports, and the Markdown written, if any.
+type Case = (
+    Events,
+    &'static [(usize, &'static str)],
+    Option<&'static str>,
+);
+
+// Where every link around a call that a footnote definition binds is a reference that nothing
+// binds, the call renders as a call wherever it is in it, and stays. A call that nothing binds
+// renders as its text, and a call in a link that renders as a link renders as its text too, even
+// where that link is in the reference, which the commit unwraps, or holds another reference, which
+// the commit unwraps or makes text: each becomes its text, as before. So the calls that render as
+// calls are the same before and after the commit.
+#[test]
+fn calls_around_a_reference_that_nothing_binds() {
+    let q = || reference(ReferenceKind::Full, "q");
+    let r = || reference(ReferenceKind::Full, "r");
+    const UNWRAPPED: &[(usize, &str)] = &[
+        (0, "join-text"),
+        (0, "unbind-footnote-call"),
+        (0, "unwrap-link-in-link"),
+    ];
+    // A shortcut in the link that nothing binds, which becomes text before it could be unwrapped.
+    const UNBOUND: &[(usize, &str)] = &[
+        (0, "join-text"),
+        (0, "unbind-reference"),
+        (0, "unbind-footnote-call"),
+        (0, "unwrap-link-in-link"),
+    ];
+    let cases: [Case; 10] = [
+        (
+            paragraph(wrap(q(), emphasis(vec![text("a"), call("N", "n")]))),
+            &[],
+            None,
+        ),
+        (
+            paragraph(concat([
+                wrap(q(), emphasis(vec![text("a")])),
+                link(vec![text("b"), call("N", "n")]),
+            ])),
+            &[(0, "join-text"), (0, "unbind-footnote-call")],
+            Some("[*a*][q][b\\[^n\\]](http://a.b)\n\n[^n]: y\n"),
+        ),
+        (
+            paragraph(wrap(q(), vec![text("a"), call("M", "m")])),
+            &[(0, "join-text"), (0, "unbind-footnote-call")],
+            Some("[a\\[^m\\]][q]\n\n[^n]: y\n"),
+        ),
+        (
+            paragraph(wrap(q(), link(vec![text("x"), call("N", "n")]))),
+            UNWRAPPED,
+            Some("[x\\[^n\\]][q]\n\n[^n]: y\n"),
+        ),
+        (
+            paragraph(wrap(q(), link(wrap(r(), vec![text("x"), call("N", "n")])))),
+            UNWRAPPED,
+            Some("[x\\[^n\\]][q]\n\n[^n]: y\n"),
+        ),
+        (
+            paragraph(wrap(q(), wrap(r(), link(vec![text("x"), call("N", "n")])))),
+            UNWRAPPED,
+            Some("[x\\[^n\\]][q]\n\n[^n]: y\n"),
+        ),
+        (
+            paragraph(wrap(
+                q(),
+                link(emphasis(link(vec![text("x"), call("N", "n")]))),
+            )),
+            UNWRAPPED,
+            Some("[*x\\[^n\\]*][q]\n\n[^n]: y\n"),
+        ),
+        (
+            paragraph(wrap(q(), wrap(r(), vec![text("x"), call("N", "n")]))),
+            &[(0, "unwrap-link-in-link")],
+            None,
+        ),
+        (
+            paragraph(wrap(
+                q(),
+                concat([
+                    vec![call("N", "n")],
+                    link(wrap(
+                        reference(ReferenceKind::Shortcut, "m"),
+                        vec![call("N", "n")],
+                    )),
+                ]),
+            )),
+            UNBOUND,
+            None,
+        ),
+        (
+            paragraph(wrap(
+                q(),
+                link(concat([
+                    wrap(
+                        reference(ReferenceKind::Shortcut, "s"),
+                        vec![text("a"), call("N", "n")],
+                    ),
+                    link(vec![text("b")]),
+                ])),
+            )),
+            UNBOUND,
+            Some("[\\[a\\[^n\\]\\]b][q]\n\n[^n]: y\n"),
+        ),
+    ];
+    for (index, (blocks, expected, markdown)) in IntoIterator::into_iter(cases).enumerate() {
+        let committed = built(two(blocks, footnote("N", "n")));
+        assert_eq!(entries(&committed), expected, "{}", index);
+        assert_eq!(committed.markdown.as_deref(), markdown, "{}", index);
+        // A call renders as a call only where it stays, and where it did before.
+        let calls = |html: &str| {
+            html.split("<section")
+                .next()
+                .unwrap()
+                .matches("<sup>")
+                .count()
+        };
+        assert_eq!(
+            calls(&committed.before[0]),
+            calls(&committed.after[0]),
+            "{}",
+            index
+        );
+        assert_eq!(
+            committed.after[0].contains("<sup>"),
+            markdown.is_none(),
+            "{}",
+            index
+        );
+        if expected.contains(&(0, "unwrap-link-in-link")) {
+            assert_repair(committed, RepairKind::UnwrapLinkInLink);
+        } else {
+            assert_eq!(committed.before, committed.after, "{}", index);
+        }
+    }
+}
+
+// Images, which nothing unwraps, nest without bound between a call and the link around it, which
+// the commit finds by going up through them, and a call in an image's text renders as nothing
+// where a definition binds it, and as its text in a link that renders as one. Under a reference
+// that nothing binds, each call stays, and the writer refuses the reference; under a link, each
+// becomes its text. Either way the HTML stays as it was. In the second, the commit goes up from
+// the second call through the image it went through from the first.
+#[test]
+fn calls_under_images_in_links() {
+    let q = || reference(ReferenceKind::Full, "q");
+    let two_images = |inner: fn(Events) -> Events| {
+        image(concat([
+            image(inner(vec![call("N", "n")])),
+            image(inner(vec![call("N", "n")])),
+        ]))
+    };
+    let cases: [Case; 5] = [
+        (
+            paragraph(wrap(q(), image(vec![text("a"), call("N", "n")]))),
+            &[],
+            None,
+        ),
+        (paragraph(wrap(q(), two_images(|events| events))), &[], None),
+        (
+            paragraph(link(two_images(|events| events))),
+            &[(0, "unbind-footnote-call")],
+            Some("[![![\\[^n\\]](/i)![\\[^n\\]](/i)](/i)](http://a.b)\n\n[^n]: y\n"),
+        ),
+        (
+            paragraph(wrap(q(), image(link(vec![text("x"), call("N", "n")])))),
+            &[
+                (0, "join-text"),
+                (0, "unbind-footnote-call"),
+                (0, "unwrap-link-in-link"),
+            ],
+            Some("[![x\\[^n\\]](/i)][q]\n\n[^n]: y\n"),
+        ),
+        (
+            paragraph(wrap(q(), two_images(link))),
+            &[(0, "unbind-footnote-call"), (0, "unwrap-link-in-link")],
+            Some("[![![\\[^n\\]](/i)![\\[^n\\]](/i)](/i)][q]\n\n[^n]: y\n"),
+        ),
+    ];
+    for (index, (blocks, expected, markdown)) in IntoIterator::into_iter(cases).enumerate() {
+        let committed = built(two(blocks, footnote("N", "n")));
+        assert_eq!(entries(&committed), expected, "{}", index);
+        assert_eq!(committed.markdown.as_deref(), markdown, "{}", index);
+        assert_eq!(committed.before, committed.after, "{}", index);
+    }
+}
+
 #[test]
 fn label_to_resource() {
     let label: &'static str = Box::leak(format!("a{}b", "\t".repeat(1000)).into_boxed_str());
