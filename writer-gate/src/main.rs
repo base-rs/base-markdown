@@ -647,7 +647,10 @@ impl Random {
         (self.0 % bound.max(1) as u64) as usize
     }
     fn pick<T: Copy>(&mut self, items: &[T]) -> Option<T> {
-        (!items.is_empty()).then(|| items[self.below(items.len())])
+        self.pick_ref(items).copied()
+    }
+    fn pick_ref<'a, T>(&mut self, items: &'a [T]) -> Option<&'a T> {
+        (!items.is_empty()).then(|| &items[self.below(items.len())])
     }
 }
 
@@ -683,13 +686,45 @@ fn text(value: &str) -> Text<'static> {
     Text::from(value.to_owned())
 }
 
-/// Attach `id`, now the last child of `parent`, before a random child of `parent`, or leave it
-/// last.
+/// `ids`, nodes in document order, as the sites an edit picks among: each node, but a run of text
+/// siblings next to each other, which is one site. A parser may split a text where another gives
+/// one, so an edit that picked nodes would pick others after any text that it splits otherwise,
+/// and the edited trees of the two could not be compared; picking sites, and acting on a run of
+/// text as a whole, it makes the same edits wherever the two trees hold the same text.
+fn sites<'id>(document: &Editor<'id, String>, ids: &[NodeId<'id>]) -> Vec<Vec<NodeId<'id>>> {
+    let view = document.view();
+    let is_text = |id| matches!(view.node(id).unwrap().kind(), EventKind::Text(_));
+    let follows_text = |last: NodeId<'id>, id| {
+        is_text(last)
+            && view
+                .node(last)
+                .unwrap()
+                .next_sibling()
+                .map(|node| node.id())
+                == Some(id)
+    };
+    let mut sites: Vec<Vec<NodeId<'id>>> = Vec::new();
+    for &id in ids {
+        let joins = is_text(id)
+            && sites
+                .last()
+                .and_then(|site| site.last())
+                .is_some_and(|&last| follows_text(last, id));
+        match sites.last_mut() {
+            Some(site) if joins => site.push(id),
+            _ => sites.push(vec![id]),
+        }
+    }
+    sites
+}
+
+/// Attach `site`, now the last children of `parent`, in order, before a random site of the other
+/// children of `parent` ([`sites`]), or leave it last.
 fn place<'id>(
     document: &mut Editor<'id, String>,
     random: &mut Random,
     parent: NodeId<'id>,
-    id: NodeId<'id>,
+    site: &[NodeId<'id>],
 ) {
     let children: Vec<NodeId> = document
         .view()
@@ -697,20 +732,23 @@ fn place<'id>(
         .unwrap()
         .children()
         .map(|node| node.id())
-        .filter(|&child| child != id)
+        .filter(|child| !site.contains(child))
         .collect();
-    if let Some(before) = random.pick(&children) {
-        let _ = document.attach(parent, id, Some(before));
+    if let Some(before) = random.pick_ref(&sites(document, &children)) {
+        for &id in site {
+            let _ = document.attach(parent, id, Some(before[0]));
+        }
     }
 }
 
-/// One random edit: detach a definition or any node, attach a detached node elsewhere, add a
-/// table, a reference, a footnote call, inline content, a paragraph or a list, or set a text.
-/// Each edit may refuse, which leaves the tree as it was.
+/// One random edit: detach a definition or any site ([`sites`]), attach a detached one elsewhere,
+/// add a table, a reference, a footnote call, inline content, a paragraph or a list, or set a
+/// text, a run of which takes the text in its first node and loses the rest. Each edit may
+/// refuse, which leaves the tree as it was.
 fn edit<'id>(
     document: &mut Editor<'id, String>,
     random: &mut Random,
-    loose: &mut Vec<NodeId<'id>>,
+    loose: &mut Vec<Vec<NodeId<'id>>>,
     built: &mut BTreeSet<NodeId<'id>>,
 ) {
     let view = document.view();
@@ -740,7 +778,7 @@ fn edit<'id>(
             });
             if let Some(id) = random.pick(&definitions) {
                 if document.detach(id).is_ok() {
-                    loose.push(id);
+                    loose.push(vec![id]);
                 }
             }
         }
@@ -773,7 +811,7 @@ fn edit<'id>(
                     }
                 }
             }
-            place(document, random, parent, table);
+            place(document, random, parent, &[table]);
         }
         4 | 5 => {
             let Some(parent) = random.pick(&of(document, phrasing_container)) else {
@@ -804,7 +842,7 @@ fn edit<'id>(
             if !footnote && random.below(4) > 0 {
                 let _ = document.append_child(id, EventKind::Text(text("r")));
             }
-            place(document, random, parent, id);
+            place(document, random, parent, &[id]);
         }
         6 => {
             let Some(parent) = random.pick(&of(document, phrasing_container)) else {
@@ -830,32 +868,53 @@ fn edit<'id>(
                 let _ = document
                     .append_child(id, EventKind::Text(text([" e ", "", "e"][random.below(3)])));
             }
-            place(document, random, parent, id);
+            place(document, random, parent, &[id]);
         }
         7 => {
-            if let Some(id) = random.pick(&ids[1.min(ids.len())..]) {
-                if document.detach(id).is_ok() {
-                    loose.push(id);
+            let sites = sites(document, &ids[1.min(ids.len())..]);
+            if let Some(site) = random.pick_ref(&sites) {
+                let detached: Vec<NodeId> = site
+                    .iter()
+                    .copied()
+                    .filter(|&id| document.detach(id).is_ok())
+                    .collect();
+                if !detached.is_empty() {
+                    loose.push(detached);
                 }
             }
         }
         8 => {
-            let Some(id) = random.pick(loose) else { return };
+            let Some(site) = random.pick_ref(loose).cloned() else {
+                return;
+            };
             let containers = of(document, |kind| matches!(kind, EventKind::Start(_)));
             let Some(parent) = random.pick(&containers) else {
                 return;
             };
-            if document.attach(parent, id, None).is_ok() {
-                loose.retain(|&other| other != id);
-                place(document, random, parent, id);
+            if document.attach(parent, site[0], None).is_ok() {
+                for &id in &site[1..] {
+                    let _ = document.attach(parent, id, None);
+                }
+                loose.retain(|other| other[0] != site[0]);
+                place(document, random, parent, &site);
             }
         }
         _ => {
-            let texts = of(document, |kind| matches!(kind, EventKind::Text(_)));
+            let texts: Vec<Vec<NodeId>> = sites(document, &ids)
+                .into_iter()
+                .filter(|site| matches!(kind(document, site[0]), EventKind::Text(_)))
+                .collect();
             match random.below(3) {
                 0 => {
-                    if let Some(id) = random.pick(&texts) {
-                        let _ = document.set_text(id, [" t ", ""][random.below(2)]);
+                    if let Some(site) = random.pick_ref(&texts) {
+                        if document
+                            .set_text(site[0], [" t ", ""][random.below(2)])
+                            .is_ok()
+                        {
+                            for &id in &site[1..] {
+                                let _ = document.detach(id);
+                            }
+                        }
                     }
                 }
                 _ => {
@@ -871,7 +930,7 @@ fn edit<'id>(
                         })
                     };
                     if let Ok(id) = document.append_child(parent, new) {
-                        place(document, random, parent, id);
+                        place(document, random, parent, &[id]);
                     }
                 }
             }
@@ -914,6 +973,32 @@ mod tests {
                 "ab",
             ]
         );
+    }
+
+    /// A run of text siblings is one site, and text apart from it, as the last child of an
+    /// element before it, is another.
+    #[test]
+    fn a_run_of_text_is_one_site() {
+        let document = Document::parse("a *b*\n".to_owned(), &ParseOptions::default())
+            .expect("a parse of a string never fails");
+        support::session::edit(document, |mut editor| {
+            let paragraph = editor.view().root().first_child().unwrap().id();
+            for value in ["c", "d"] {
+                editor
+                    .append_child(paragraph, EventKind::Text(text(value)))
+                    .unwrap();
+            }
+            let ids: Vec<NodeId> = editor
+                .view()
+                .root()
+                .descendants()
+                .map(|node| node.id())
+                .collect();
+            let sizes: Vec<usize> = sites(&editor, &ids).iter().map(Vec::len).collect();
+            // The root, the paragraph, `a `, the emphasis, `b`, `c` with `d`, and the line
+            // ending after the paragraph.
+            assert_eq!(sizes, [1, 1, 1, 1, 1, 2, 1]);
+        });
     }
 
     #[test]
