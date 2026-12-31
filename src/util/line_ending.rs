@@ -1,7 +1,8 @@
 // Released under the MIT License.
 // Copyright, 2022, by Bernhard Berger.
 // Copyright, 2022-2025, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2025, by George Fischer.
+// Copyright, 2026-2027, by Samuel Williams.
 
 use alloc::{str::FromStr, string::String};
 use core::ops::Range;

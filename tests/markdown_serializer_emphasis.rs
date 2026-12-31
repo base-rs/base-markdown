@@ -1,7 +1,8 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024-2025, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2025, by bnchi.
+// Copyright, 2026-2027, by Samuel Williams.
 
 mod support;
 use base_markdown::markdown::Options;

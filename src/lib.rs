@@ -2,7 +2,8 @@
 // Copyright, 2022-2025, by Titus Wormer.
 // Copyright, 2023, by Rafael Bachmann.
 // Copyright, 2024, by Bnchi.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2025, by George Fischer.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! A pull parser, source-backed document AST, and shared HTML writer.
 //!

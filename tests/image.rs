@@ -1,8 +1,9 @@
 // Released under the MIT License.
 // Copyright, 2022, by Bernhard Berger.
 // Copyright, 2022-2025, by Titus Wormer.
+// Copyright, 2025, by George Fischer.
 // Copyright, 2025, by Ophir Lojkine.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 mod support;
 use base_markdown::{message, to_html, to_html_with_options, CompileOptions, Options};
