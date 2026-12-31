@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The serializer recurses once per nesting level, so it fails on content nested more than 128
 //! levels below the serialized node, counting every block and inline node, rather than overflow
@@ -55,7 +55,8 @@ fn deeply_nested_parsed_documents_are_an_error() {
         // Lists nested 8,000 deep.
         format!("{}a\n", "- ".repeat(8_000)),
         format!("{}a\n", "> 1. ".repeat(4_000)),
-        // A soft break makes the heading setext, which stops at the limit as an ATX one does.
+        // A line ending in text makes the heading setext, which stops at the limit as an ATX one
+        // does.
         format!("a\n{images}===\n"),
         images,
     ];

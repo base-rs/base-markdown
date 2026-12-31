@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 #[path = "helpers/document_normalize.rs"]
 mod helpers;
@@ -7,8 +7,8 @@ mod support;
 use helpers::{
     append_block, assert_normalize_only_linear, attention, build, build_blocks, build_blocks_with,
     build_in, build_list, code, concat, delete, describe, emphasis, end, event, hard, heading,
-    html, link, new_session, paragraph, rendered, separator, shaped_table, soft, start, strong,
-    table, text, Block,
+    html, link, new_session, paragraph, rendered, separator, shaped_table, start, strong, table,
+    text, Block,
 };
 
 use support::session::{
@@ -1354,25 +1354,25 @@ fn moves_whitespace_out_of_attention() {
                 strong(concat([
                     emphasis(vec![text("\u{a0}\u{3000}b")]),
                     vec![text("c")],
-                    delete(vec![text("d\t"), soft()]),
+                    delete(vec![text("d\t"), text("\n")]),
                 ])),
                 vec![text("e")],
             ]),
             normalizes_to
         ),
-        r#"paragraph("a\u{a0}\u{3000}" strong(emphasis("b") "c" delete("d")) "\t" soft "e")"#
+        r#"paragraph("a\u{a0}\u{3000}" strong(emphasis("b") "c" delete("d")) "\t\ne")"#
     );
     // Attention of whitespace alone is removed, and the whitespace takes its place.
     assert_eq!(
         build(
             concat([
                 vec![text("a")],
-                emphasis(strong(vec![text(" "), soft()])),
+                emphasis(strong(vec![text(" "), text("\n")])),
                 vec![text("b")],
             ]),
             normalizes_to
         ),
-        r#"paragraph("a " soft "b")"#
+        r#"paragraph("a \nb")"#
     );
     // A hard break at the start stays; one at the end moves out.
     assert_eq!(
@@ -1437,10 +1437,13 @@ fn whitespace_moved_out_merges_what_it_separated() {
 
 #[test]
 fn keeps_whitespace_at_the_edges_of_blocks() {
-    // Whitespace is text, which normalizing never changes, so it stays at the edges of a paragraph, heading or table cell, where the serializer encodes it. Only soft breaks at either edge are removed.
+    // Whitespace is text, which normalizing never changes, so it stays at the edges of a paragraph, heading or table cell, where the serializer encodes it, a line ending too.
     assert_eq!(
-        build(vec![soft(), text(" \t\na b\n "), soft()], normalizes_to),
-        r#"paragraph(" \t\na b\n ")"#
+        build(
+            vec![text("\n"), text(" \t\na b\n "), text("\n")],
+            normalizes_to
+        ),
+        r#"paragraph("\n \t\na b\n \n")"#
     );
     for blocks in [
         paragraph(vec![text("\r a\r\n")]),
@@ -1519,12 +1522,12 @@ fn removes_hard_breaks_at_the_end_of_a_block() {
         build(
             concat([
                 vec![text("a"), hard(), text(" "), hard()],
-                emphasis(vec![text("b"), hard(), soft()]),
+                emphasis(vec![text("b"), hard(), text("\n")]),
                 vec![hard()],
             ]),
             normalizes_to
         ),
-        r#"paragraph("a" break " " break emphasis("b"))"#
+        r#"paragraph("a" break " " break emphasis("b") break "\n")"#
     );
     // A line ending in text is not a break, so the breaks before it stay.
     assert!(build(vec![text("a"), hard(), text("\n")], |editor| {
@@ -1546,30 +1549,35 @@ fn removes_hard_breaks_at_the_end_of_a_block() {
 
 // A table cell is one line, so a break in one has no spelling, as the parser never reads one there
 // (#214). The rule looks at ancestors, so a cell can be built with one, which normalizing makes
-// text of a line ending, written `&#xA;`, as the renderer writes a soft break
-// (`SoftBreakToText`), and a hard break too (`HardBreakToText`), decided by the maintainer on
-// 2026-12-30, so the writer writes it (contract 1.2).
+// text of a line ending, written `&#xA;`, as a line ending in text is (`HardBreakToText`), decided
+// by the maintainer on 2026-12-30, so the writer writes it (contract 1.2).
 #[test]
 fn table_cells_hold_no_breaks() {
     for (cell, written) in [
         (vec![text("a"), hard(), text("b")], "a&#xA;b"),
-        (emphasis(vec![text("a"), soft(), text("c")]), "*a&#xA;c*"),
+        (
+            emphasis(vec![text("a"), text("\n"), text("c")]),
+            "*a&#xA;c*",
+        ),
         (
             delete(emphasis(vec![text("d"), hard(), text("e")])),
             "~~*d&#xA;e*~~",
         ),
-        // At an edge, a break is trimmed as in a paragraph: soft breaks at either edge and hard
-        // breaks at the end, so a hard break first stays, and is text.
-        (vec![hard(), text("f"), soft()], "&#xA;f"),
+        // At an edge, a hard break is trimmed as in a paragraph only at the end, so a hard break
+        // first stays, and is text, and a line ending in text is content, which stays at either.
+        (vec![hard(), text("f"), text("\n")], "&#xA;f&#xA;"),
         // A hard break at the start of attention, which stays there in a paragraph, moves out of
         // it first, through each level, so that its text is not at the attention's edge, and the
-        // soft breaks that move out to the cell's edges are trimmed there.
+        // line endings in text at the attention's edges move out to the cell's.
         (
             concat([vec![text("x")], emphasis(vec![hard(), text("g")])]),
             "x&#xA;*g*",
         ),
         (strong(emphasis(vec![hard(), text("h")])), "&#xA;**_h_**"),
-        (emphasis(vec![soft(), text("i"), soft()]), "*i*"),
+        (
+            emphasis(vec![text("\n"), text("i"), text("\n")]),
+            "&#xA;*i*&#xA;",
+        ),
     ] {
         let mut events = vec![start(Tag::Document {
             line_ending: None,
@@ -1595,12 +1603,12 @@ fn table_cells_hold_no_breaks() {
     }
 }
 
-// The breaks at the edges of a table cell or a heading of level 3 to 6 are trimmed, as at a
-// paragraph's, before the others there become text, so none becomes text at an edge, which would
-// add a line ending to the HTML and the text content that the parser never gives there, and to a
-// heading's anchor.
+// A line ending in text at an edge of a table cell or a heading of level 3 to 6 is content, which
+// normalizing keeps, as at a paragraph's, decided by the maintainer on 2026-12-31: the HTML and the
+// text content hold it, and so does a heading's anchor, and it is written `&#xA;`. A hard break that
+// ends one is trimmed, as at a paragraph's end.
 #[test]
-fn breaks_at_the_edges_of_one_line_blocks_are_trimmed() {
+fn line_endings_at_the_edges_of_one_line_blocks_stay() {
     let options = ParseOptions::gfm();
     let html = |document: &Document<String>| {
         let mut out = String::new();
@@ -1615,31 +1623,38 @@ fn breaks_at_the_edges_of_one_line_blocks_are_trimmed() {
             .unwrap();
         out
     };
-    let cell = "<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>c</td>\n</tr>\n</tbody>\n</table>\n";
-    let heading = "<h3 id=\"real-documents\">Real documents</h3>\n";
-    for (source, target, hard, first, rendered, written) in [
+    let cell = |content: &str| {
+        format!("<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>{content}</td>\n</tr>\n</tbody>\n</table>\n")
+    };
+    let heading = |id: &str, content: &str| format!("<h3 id=\"{id}\">{content}</h3>\n");
+    // The source, the text the break is added next to, whether it is a hard break, whether it is
+    // added first, and what the block then renders, holds and is written as.
+    for (source, target, hard, first, rendered, content, written) in [
         (
             "| a |\n| - |\n| c |\n",
             "c",
             false,
             true,
-            cell,
-            "| a |\n| --- |\n| c |\n",
+            cell("\nc"),
+            "\nc",
+            "| a |\n| --- |\n| &#xA;c |\n",
         ),
         (
             "| a |\n| - |\n| c |\n",
             "c",
             false,
             false,
-            cell,
-            "| a |\n| --- |\n| c |\n",
+            cell("c\n"),
+            "c\n",
+            "| a |\n| --- |\n| c&#xA; |\n",
         ),
         (
             "| a |\n| - |\n| c |\n",
             "c",
             true,
             false,
-            cell,
+            cell("c"),
+            "c",
             "| a |\n| --- |\n| c |\n",
         ),
         (
@@ -1647,23 +1662,26 @@ fn breaks_at_the_edges_of_one_line_blocks_are_trimmed() {
             "Real documents",
             false,
             true,
-            heading,
-            "### Real documents\n",
+            heading("-real-documents", "\nReal documents"),
+            "\nReal documents",
+            "### &#xA;Real documents\n",
         ),
         (
             "### Real documents\n",
             "Real documents",
             false,
             false,
-            heading,
-            "### Real documents\n",
+            heading("real-documents", "Real documents\n"),
+            "Real documents\n",
+            "### Real documents&#xA;\n",
         ),
         (
             "### Real documents\n",
             "Real documents",
             true,
             false,
-            heading,
+            heading("real-documents", "Real documents"),
+            "Real documents",
             "### Real documents\n",
         ),
     ] {
@@ -1685,7 +1703,7 @@ fn breaks_at_the_edges_of_one_line_blocks_are_trimmed() {
             let kind = if hard {
                 EventKind::HardBreak
             } else {
-                EventKind::SoftBreak(Text::Literal("\n"))
+                EventKind::Text(Text::Literal("\n"))
             };
             let added = editor.append_child(parent, kind).unwrap();
             if first {
@@ -1707,7 +1725,7 @@ fn breaks_at_the_edges_of_one_line_blocks_are_trimmed() {
             .unwrap();
         assert_eq!(
             document.resolve().at(block).unwrap().text_content(),
-            target,
+            content,
             "{}",
             case
         );
@@ -1717,7 +1735,7 @@ fn breaks_at_the_edges_of_one_line_blocks_are_trimmed() {
 
 #[test]
 fn removes_empty_paragraphs_with_one_separator() {
-    let blank = || paragraph(vec![soft(), hard()]);
+    let blank = || paragraph(vec![text(""), hard()]);
     assert_eq!(
         build_blocks(
             concat([
@@ -1779,11 +1797,16 @@ fn keeps_task_markers_with_nothing_written_after_them() {
         assert!(unchanged_by_normalize(&document));
         describe(&document, document.root())
     };
-    // Breaks after text are trimmed, as after any paragraph's phrasing.
+    // A hard break after text is trimmed, as after any paragraph's phrasing; one before a line
+    // ending in text, which is content, stays.
     assert_eq!(
-        build_blocks(item(vec![text("a"), hard(), soft()]), normalizes_to),
+        build_blocks(item(vec![text("a"), hard()]), normalizes_to),
         task(r#""a""#)
     );
+    assert!(build_blocks(
+        item(vec![text("a"), hard(), text("\n")]),
+        |editor| unchanged_by_normalize(&editor)
+    ));
     // So is a hard break that moves out of attention at the end.
     assert_eq!(
         build_blocks(
@@ -1795,14 +1818,22 @@ fn keeps_task_markers_with_nothing_written_after_them() {
         task(r#""a" emphasis("b")"#)
     );
     // A marker followed by nothing is an empty task, which the parser reads where the marker
-    // ends the paragraph (#199), so it stays, and the breaks after it are removed, as at the edges
-    // of any paragraph, which leaves an empty task.
+    // ends the paragraph (#199), so it stays, and the hard breaks after it are removed, as at the
+    // end of any paragraph, which leaves an empty task.
     build_blocks(item(vec![]), |empty| {
         assert!(unchanged_by_normalize(&empty));
         assert_eq!(normal(empty), task(""));
     });
-    for after in [vec![soft()], vec![hard(), soft()]] {
-        assert_eq!(build_blocks(item(after), normalizes_to), task(""));
+    assert_eq!(build_blocks(item(vec![hard()]), normalizes_to), task(""));
+    // A line ending in text after it is content, which stays, with a hard break before it.
+    for (after, expected) in [
+        (vec![text("\n")], r#""\n""#),
+        (vec![hard(), text("\n")], r#"break "\n""#),
+    ] {
+        build_blocks(item(after), |editor| {
+            assert!(unchanged_by_normalize(&editor));
+            assert_eq!(normal(editor), task(expected));
+        });
     }
     assert_eq!(
         build_blocks(
@@ -1812,27 +1843,33 @@ fn keeps_task_markers_with_nothing_written_after_them() {
         task("")
     );
     // Anything else after the marker is content, which is written after it, so the marker stays,
-    // whitespace too, which the serializer encodes; trailing breaks are still removed, and
+    // whitespace too, which the serializer encodes; trailing hard breaks are still removed, and
     // whitespace moved out of attention counts as text.
     for (after, expected) in [
         (vec![text(" ")], r#"" ""#),
         (vec![text("\t")], r#""\t""#),
-        (vec![text(" "), soft()], r#"" ""#),
+        (vec![text(" "), text("\n")], r#"" \n""#),
         (vec![text("\t"), hard()], r#""\t""#),
-        (vec![text(" "), hard(), soft(), soft()], r#"" ""#),
+        (
+            vec![text(" "), hard(), text("\n"), text("\n")],
+            r#"" " break "\n\n""#,
+        ),
         (vec![hard(), text(" ")], r#"break " ""#),
         (vec![text("  ")], r#""  ""#),
         (vec![text(" \t")], r#"" \t""#),
         (vec![text(" \u{a0}"), hard()], r#"" \u{a0}""#),
-        (vec![text(" \u{3000}"), soft()], r#"" \u{3000}""#),
+        (vec![text(" \u{3000}"), text("\n")], r#"" \u{3000}\n""#),
         (vec![text(" \n")], r#"" \n""#),
-        (vec![text(" "), soft(), text(" ")], r#"" " soft " ""#),
+        (vec![text(" "), text("\n"), text(" ")], r#"" \n ""#),
         (vec![text(" "), text(" ")], r#""  ""#),
         (vec![text("\u{a0}"), hard()], r#""\u{a0}""#),
-        (concat([vec![text(" ")], emphasis(vec![soft()])]), r#"" ""#),
         (
-            concat([vec![], emphasis(vec![text(" ")]), vec![soft()]]),
-            r#"" ""#,
+            concat([vec![text(" ")], emphasis(vec![text("\n")])]),
+            r#"" \n""#,
+        ),
+        (
+            concat([vec![], emphasis(vec![text(" ")]), vec![text("\n")]]),
+            r#"" \n""#,
         ),
         (
             concat([vec![text(" ")], emphasis(vec![text(" ")])]),
@@ -1913,14 +1950,14 @@ fn trimmed_shapes_serialize_stably() {
         item(concat([vec![text("a")], emphasis(vec![text("b"), hard()])])),
         |editor| serializes_stably(editor, "- [ ] a*b*\n"),
     );
-    // A marker with nothing after it but breaks is an empty task, written as the marker alone
-    // (#199). Whitespace text after it is content, which is encoded, as the whitespace that is
-    // the marker's syntax is not part of it.
+    // A marker with nothing after it but hard breaks is an empty task, written as the marker alone
+    // (#199). Whitespace text after it, a line ending too, is content, which is encoded, as the
+    // whitespace that is the marker's syntax is not part of it.
     for (after, expected) in [
         (vec![], "- [ ]\n"),
-        (vec![soft()], "- [ ]\n"),
+        (vec![text("\n")], "- [ ] &#xA;\n"),
         (vec![text(" ")], "- [ ] &#x20;\n"),
-        (vec![text(" "), soft()], "- [ ] &#x20;\n"),
+        (vec![text(" "), text("\n")], "- [ ] &#x20;&#xA;\n"),
         (vec![text(" "), hard()], "- [ ] &#x20;\n"),
         (vec![text("\t"), hard()], "- [ ] &#x9;\n"),
     ] {
@@ -1935,7 +1972,7 @@ fn trimmed_shapes_serialize_stably() {
         (vec![text(" \u{3000}")], "- [ ] &#x20;\u{3000}\n"),
         (vec![text(" \n")], "- [ ] &#x20;&#xA;\n"),
         (
-            vec![text(" "), soft(), text(" ")],
+            vec![text(" "), text("\n"), text(" ")],
             "- [ ] &#x20;\n  &#x20;\n",
         ),
         (vec![text("\t ")], "- [ ] &#x9;&#x20;\n"),
@@ -1944,8 +1981,11 @@ fn trimmed_shapes_serialize_stably() {
         build_blocks(item(after), |editor| serializes_stably(editor, expected));
     }
     build(
-        concat([vec![text("a"), soft()], emphasis(vec![soft(), text(" b")])]),
-        |editor| serializes_stably(editor, "a\n&#x20;*b*\n"),
+        concat([
+            vec![text("a"), text("\n")],
+            emphasis(vec![text("\n"), text(" b")]),
+        ]),
+        |editor| serializes_stably(editor, "a\n&#xA; *b*\n"),
     );
 }
 
@@ -1996,7 +2036,7 @@ fn moved_whole_nodes_keep_their_ids() {
     build(
         concat([
             vec![text("a")],
-            emphasis(vec![text("b"), soft()]),
+            emphasis(vec![text("b"), text("\n")]),
             vec![text("c")],
         ]),
         |mut editor| {
@@ -2008,9 +2048,9 @@ fn moved_whole_nodes_keep_their_ids() {
             let view = editor.view();
             assert_eq!(
                 describe(&view, view.node(paragraph).unwrap()),
-                r#"paragraph("a" emphasis("b") soft "c")"#
+                r#"paragraph("a" emphasis("b") "\nc")"#
             );
-            // The soft break moved whole.
+            // The line ending moved whole, and "c" joined it.
             assert_eq!(view.children(paragraph).nth(2), Some(soft));
             commit_unchanged(editor);
         },
@@ -2023,16 +2063,19 @@ fn normalize_changes_each_edge_shape() {
         paragraph(vec![code("a", None), code("b", None)]),
         paragraph(emphasis(vec![text(" a")])),
         paragraph(concat([vec![text("a")], emphasis(vec![text("b\u{a0}")])])),
-        paragraph(concat([vec![text("a")], emphasis(vec![soft(), text("b")])])),
+        paragraph(concat([
+            vec![text("a")],
+            emphasis(vec![text("\n"), text("b")]),
+        ])),
         paragraph(concat([
             vec![text("a")],
             strong(vec![text("b"), hard()]),
             vec![text("c")],
         ])),
-        paragraph(vec![soft(), text("a")]),
-        paragraph(vec![text("a"), soft()]),
+        paragraph(vec![text("\n"), text("a")]),
+        paragraph(vec![text("a"), text("\n")]),
         paragraph(vec![text("a"), hard()]),
-        heading(vec![soft(), text("a")]),
+        heading(vec![text("\n"), text("a")]),
         paragraph(vec![]),
     ];
     for blocks in shapes {
@@ -2115,7 +2158,7 @@ fn moving_whitespace_out_of_deep_attention_is_linear() {
                 vec![text("x")],
                 nested_edges(
                     size / 4,
-                    || vec![text(" "), soft()],
+                    || vec![text(" "), text("\n")],
                     vec![text("a")],
                     || vec![text(" ")],
                 ),
@@ -2124,8 +2167,8 @@ fn moving_whitespace_out_of_deep_attention_is_linear() {
             build(events, session)
         },
         |document, size| {
-            // Before the levels, the text that moved out stays apart between the soft breaks, the first joining "x"; after them, it all joins "y". The levels are unwrapped to one emphasis and one strong.
-            assert_eq!(document.root().descendants().count(), 2 + size / 4 * 2 + 4);
+            // Before the levels, the text that moved out, line endings too, all joins "x"; after them, it all joins "y". The levels are unwrapped to one emphasis and one strong: the root, the paragraph, the two texts, the two levels and "a".
+            assert_eq!(document.root().descendants().count(), 7, "{size}");
         },
     );
     // Whitespace alone inside: every level is emptied and removed, and moving out continues from the level above, not from the outermost.
@@ -2138,7 +2181,7 @@ fn moving_whitespace_out_of_deep_attention_is_linear() {
                 nested_edges(
                     size / 4,
                     || vec![text(" ")],
-                    vec![soft()],
+                    vec![text("\n")],
                     || vec![text("\t")],
                 ),
                 vec![text("y")],
@@ -2147,8 +2190,8 @@ fn moving_whitespace_out_of_deep_attention_is_linear() {
         },
         |document, _| {
             let paragraph = document.root().first_child().unwrap();
-            // The spaces join "x", the soft break stays apart, and the tabs join "y".
-            assert_eq!(paragraph.children().count(), 3);
+            // The spaces, the line ending and the tabs all join "x" and "y" into one text.
+            assert_eq!(paragraph.children().count(), 1);
         },
     );
     // Whitespace at an edge of each of many sibling attention children: normalizing continues from what moved, not from the first child.
@@ -2382,7 +2425,7 @@ fn a_loose_list_records_how_it_reads_back_after_empty_paragraphs_are_removed() {
     let empties = || {
         [
             Paragraph(vec![]),
-            Paragraph(vec![EventKind::SoftBreak(Text::Literal("\n"))]),
+            Paragraph(vec![EventKind::Text(Text::Literal(""))]),
             Paragraph(vec![EventKind::HardBreak]),
         ]
     };
@@ -2773,8 +2816,9 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
             assert_eq!(reads_back(document), expected);
         });
     }
-    // An empty task, its paragraph left empty once its breaks are removed, is written as its
-    // checkbox alone, which reads as a task, so its item is not empty (#126, #199).
+    // An empty task, its paragraph left empty once its hard breaks are removed, is written as its
+    // checkbox alone, which reads as a task, so its item is not empty (#126, #199). A line ending in
+    // text is content, written `&#xA;` after the checkbox.
     for (block, expected) in [
         (after_p(tight(vec![vec![Task(vec![])]])), "- p\n  - [ ]\n"),
         (
@@ -2782,10 +2826,10 @@ fn an_empty_item_after_a_paragraph_in_a_tight_list_is_removed() {
             "- p\n  - [ ]\n",
         ),
         (
-            after_p(tight(vec![vec![Task(vec![EventKind::SoftBreak(
+            after_p(tight(vec![vec![Task(vec![EventKind::Text(
                 Text::Literal("\n"),
             )])]])),
-            "- p\n  - [ ]\n",
+            "- p\n  - [ ] &#xA;\n",
         ),
         (
             after_p(tight(vec![vec![Task(vec![])], vec![p("a")]])),
@@ -2994,7 +3038,7 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
             assert_eq!(reads_back(document), "p\n\n3. a\n");
         })
     });
-    // Parsed ordered lists after a paragraph in a tight item start at 1, also when written `01.` or `1)`, and are left as they are; other numbers are read as text.
+    // Parsed ordered lists after a paragraph in a tight item start at 1, also when written `01.` or `1)`, and are left as they are; other numbers are read as text, which normalizing only joins, as the item's paragraph holds it split at its line ending.
     for source in [
         "- p\n  1. a\n",
         "- p\n  01. a\n",
@@ -3002,7 +3046,7 @@ fn an_ordered_list_after_a_paragraph_in_a_tight_list_starts_at_1() {
         "- p\n  3. a\n",
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
-        assert!(unchanged_by_normalize(&document), "{:?}", source);
+        assert!(support::joined_by_normalize(&document), "{:?}", source);
     }
     // In a footnote definition, as in a block quote, a blank line is written between them.
     let source = "[^1]: p\n\n    3. a\n";
@@ -3821,9 +3865,9 @@ fn paragraphs_in_a_row_in_a_tight_item_make_the_list_loose() {
         (
             tight(vec![vec![
                 p("a"),
-                Paragraph(vec![EventKind::SoftBreak(Text::Literal("\n"))]),
+                Paragraph(vec![EventKind::Text(Text::Literal("\n"))]),
             ]]),
-            "- a\n",
+            "- a\n\n  &#xA;\n",
         ),
         (
             tight(vec![vec![p("a"), p("b"), p("c")], vec![p("d")], vec![Code]]),
@@ -3855,9 +3899,7 @@ fn paragraphs_in_a_row_in_a_tight_item_make_the_list_loose() {
                     matches!(
                         editor.node(id).unwrap().kind(),
                         EventKind::Start(Tag::Paragraph)
-                    ) && editor.children(id).any(|id| {
-                        !matches!(editor.node(id).unwrap().kind(), EventKind::SoftBreak(_))
-                    })
+                    ) && editor.children(id).next().is_some()
                 })
                 .map(|id| (id, editor.children(id).collect::<Vec<_>>()))
                 .collect();
@@ -4335,11 +4377,13 @@ fn a_block_after_a_list_that_ends_in_a_block_quote_keeps_a_tight_list_tight() {
     assert!(!unchanged_by_normalize(&parsed));
     assert_eq!(edit(parsed, reads_back), "- - > a\n\n  b\n\n- q\n");
     // A heading of one line is written ATX, which is not continued, so nothing is written between
-    // them, as is one with a line ending in text, written `&#xA;` (#609), and one with a soft break
-    // setext after the line of `>`.
+    // them, and one with a line ending in text setext after the line of `>`.
     for (source, expected) in [
         ("- - > a\n    >\n  b\n  -\n", "- - > a\n  ## b\n"),
-        ("- - > a\n  # x&#10;y\n- q\n", "- - > a\n  # x&#xA;y\n- q\n"),
+        (
+            "- - > a\n  # x&#10;y\n- q\n",
+            "- - > a\n    >\n  x\n  y\n  =\n- q\n",
+        ),
         (
             "- - > a\n    >\n  x\n  y\n  =\n- q\n",
             "- - > a\n    >\n  x\n  y\n  =\n- q\n",
@@ -4476,14 +4520,8 @@ fn tables_definitions_and_setext_headings_that_need_a_blank_line_in_a_tight_item
 ) {
     use Block::{Heading, Leaf, Paragraph, Quote, Separator, Table};
     let text = |value: &str| EventKind::Text(Text::from(value.to_owned()));
-    // Only a setext heading can hold a line ending.
-    let setext_only = || {
-        Heading(vec![
-            text("x"),
-            EventKind::SoftBreak(Text::Literal("\n")),
-            text("y"),
-        ])
-    };
+    // Only a setext heading can hold a hard break.
+    let setext_only = || Heading(vec![text("x"), EventKind::HardBreak, text("y")]);
     let gfm = ParseOptions::gfm();
     // A definition or setext heading cannot interrupt a paragraph, and after a nested list or footnote definition that ends in one, through a block quote around it, a table, definition or setext heading would continue it lazily, as a paragraph would (#154). Without a blank line, which makes the item read back spread, each would read back as part of that paragraph, so the serializer writes one, and normalizing makes the list loose, as it does for a paragraph there, whatever the serializer's options (#168). The rule leads each item, so that one of only a footnote definition and a definition renders the same once read back.
     let afters = || {
@@ -4496,7 +4534,7 @@ fn tables_definitions_and_setext_headings_that_need_a_blank_line_in_a_tight_item
                 }),
                 "[e]: u",
             ),
-            (setext_only(), "x\n  y\n  ="),
+            (setext_only(), "x\\\n  y\n  ="),
             (Table, "| x |\n  | --- |"),
         ]
     };
@@ -4554,11 +4592,11 @@ fn tables_definitions_and_setext_headings_that_need_a_blank_line_in_a_tight_item
         ),
         (
             vec![Quote(vec![Paragraph(vec![text("a")])]), setext_only()],
-            "- > a\n  >\n  x\n  y\n  =\n- q\n",
+            "- > a\n  >\n  x\\\n  y\n  =\n- q\n",
         ),
         (
             vec![definition_block(), setext_only()],
-            "- [d]: u\n  x\n  y\n  =\n- q\n",
+            "- [d]: u\n  x\\\n  y\n  =\n- q\n",
         ),
     ] {
         build_list(&tight_before_q(blocks), |document| {
@@ -4655,14 +4693,7 @@ fn tight_list_of(block: Block) -> Block {
 fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_tight_item() {
     use Block::{Heading, Paragraph, Quote, Separator};
     let x = || EventKind::Text(Text::from("x\ny".to_owned()));
-    let soft = || {
-        vec![
-            EventKind::Text(Text::from("x".to_owned())),
-            EventKind::SoftBreak(Text::Literal("\n")),
-            EventKind::Text(Text::from("y".to_owned())),
-        ]
-    };
-    // A setext heading after a block it would continue needs a blank line, which would make the list read back loose and the output change on the next write (#184). An ATX heading interrupts a paragraph and ends the containers around it, and holds a line ending in text written as `&#xA;` (#609), so a heading with one is written ATX, and the list stays tight. A heading with a soft break is written setext, which after a line of `>` here needs no blank line.
+    // A heading of level 1 or 2 with a line ending in text is written setext, which writes it as it is, but a setext heading after a block it would continue needs a blank line, which would make the list read back loose and the output change on the next write (#184). An ATX heading interrupts a paragraph and ends the containers around it, and holds a line ending in text written as `&#xA;`, so there the heading is written ATX, and the list stays tight, decided by the maintainer on 2026-12-31. After a line of `>` here a setext heading needs no blank line, so it is written setext.
     for (left, (_, before)) in blocks_before().into_iter().enumerate() {
         let block = || {
             tight_before_q(vec![
@@ -4688,7 +4719,7 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
             Quote(vec![Paragraph(vec![EventKind::Text(Text::from(
                 "a".to_owned(),
             ))])]),
-            Heading(soft()),
+            Heading(vec![x()]),
         ]),
         |document| {
             assert_eq!(reads_back(document), "- > a\n  >\n  x\n  y\n  =\n- q\n");
@@ -4697,7 +4728,7 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
     // So does one after a block quote that ends in a list or footnote definition (#421).
     for (quote, before) in quotes_ending_in_paragraphs() {
         build_list(
-            &tight_before_q(vec![quote, Separator, Heading(soft())]),
+            &tight_before_q(vec![quote, Separator, Heading(vec![x()])]),
             |document| {
                 assert!(unchanged_by_normalize(&document), "{}", before);
                 assert_eq!(
@@ -4722,11 +4753,11 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
         |document| {
             assert_eq!(
                 reads_back(document),
-                "- a\n\n  x&#xA;y<a\n  b>\n  ==\n\n- q\n"
+                "- a\n\n  x\n  y<a\n  b>\n  ==\n\n- q\n"
             );
         },
     );
-    // A parsed ATX heading holds a line ending only from a character reference, which is written as `&#xA;` (#609), so it is not made setext, and the list stays tight. It was written setext after a blank line, which read back loose and was written differently the next time.
+    // A parsed ATX heading holds a line ending only from a character reference, which is written as `&#xA;` where a setext heading would need a blank line, so the list stays tight. It was written setext after a blank line, which read back loose and was written differently the next time.
     for (source, expected) in [
         ("- a\n  # x&#10;y\n- q\n", "- a\n  # x&#xA;y\n- q\n"),
         ("- - a\n  # x&#10;y\n- q\n", "- - a\n  # x&#xA;y\n- q\n"),
@@ -4753,7 +4784,11 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
             "- > - a\n  >\n  x\n  y\n  =\n- q\n",
             "- > - a\n  >\n  x\n  y\n  =\n- q\n",
         ),
-        ("- > a\n  # x&#10;y\n- q\n", "- > a\n  # x&#xA;y\n- q\n"),
+        // A parsed ATX heading with a line ending is written setext where that fits.
+        (
+            "- > a\n  # x&#10;y\n- q\n",
+            "- > a\n  >\n  x\n  y\n  =\n- q\n",
+        ),
     ] {
         let document = edit(
             Document::parse(source, &ParseOptions::default()).unwrap(),
@@ -4763,7 +4798,7 @@ fn a_heading_is_written_atx_where_a_setext_heading_would_need_a_blank_line_in_a_
         assert_eq!(edit(document, reads_back), expected);
     }
     let document = Document::parse("# x&#10;y\n", &ParseOptions::default()).unwrap();
-    assert_eq!(edit(document, reads_back), "# x&#xA;y\n");
+    assert_eq!(edit(document, reads_back), "x\ny\n=\n");
 }
 
 fn code_block(value: &str) -> EventKind<'static> {
@@ -5710,12 +5745,12 @@ fn normalizing_gives_each_place_the_separators_the_parser_puts_there() {
 }
 
 /// An inline document is written as a paragraph's content, so its phrasing is normalized as a
-/// paragraph's: soft breaks at either edge and hard breaks at the end are removed, a hard break
-/// at the start stays, and inline code and HTML without a value are removed (#347). Each then
-/// reads back as the content of a paragraph.
+/// paragraph's: hard breaks at the end are removed, a hard break at the start and line endings in
+/// text stay, and inline code and HTML without a value are removed (#347). Each then reads back as
+/// the content of a paragraph.
 #[test]
 fn an_inline_document_is_normalized_as_a_paragraph_is() {
-    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
+    let soft = || EventKind::Text(Text::Literal("\n"));
     let text = |value: &'static str| EventKind::Text(Text::Literal(value));
     let code = || EventKind::Code {
         value: Text::Literal(""),
@@ -5727,13 +5762,17 @@ fn an_inline_document_is_normalized_as_a_paragraph_is() {
     };
     for (children, written) in [
         (vec![text("a"), EventKind::HardBreak], "a\n"),
-        (vec![soft(), text("a")], "a\n"),
-        (vec![text("a"), soft()], "a\n"),
-        (vec![text("a"), soft(), EventKind::HardBreak, soft()], "a\n"),
+        (vec![soft(), text("a")], "&#xA;a\n"),
+        (vec![text("a"), soft()], "a&#xA;\n"),
+        (
+            vec![text("a"), soft(), EventKind::HardBreak, soft()],
+            "a\n\\\n&#xA;\n",
+        ),
         (vec![text("a"), code(), text("b")], "ab\n"),
         (vec![code(), text("a"), html()], "a\n"),
         (vec![EventKind::HardBreak, text("a")], "\\\na\n"),
-        (vec![soft(), EventKind::HardBreak], ""),
+        (vec![soft(), EventKind::HardBreak], "&#xA;\n"),
+        (vec![EventKind::HardBreak], ""),
     ] {
         // The phrasing is appended in a session, in which normalizing meets it.
         let document = new_session(|mut editor| {
@@ -5741,7 +5780,8 @@ fn an_inline_document_is_normalized_as_a_paragraph_is() {
             for kind in &children {
                 editor.append_child(root, kind.clone()).unwrap();
             }
-            let kept = children.first() == Some(&EventKind::HardBreak);
+            // Text beside text is joined, so only a hard break before text is kept as it is.
+            let kept = children.first() == Some(&EventKind::HardBreak) && children.len() > 1;
             assert_eq!(normalize_unchanged(&mut editor), kept, "{children:?}");
             commit_unchanged(editor)
         });
@@ -5754,11 +5794,8 @@ fn an_inline_document_is_normalized_as_a_paragraph_is() {
         if written.is_empty() {
             assert_eq!(paragraph, None);
         } else {
-            assert_eq!(
-                html,
-                format!("<p>{}</p>", rendered(&document)),
-                "{children:?}"
-            );
+            // The paragraph's HTML holds the root's, a line ending that ends it too.
+            assert_eq!(html, format!("<p>{}</p>", document.html()), "{children:?}");
         }
     }
 }
@@ -6071,26 +6108,51 @@ fn adjacent_code_in_a_table_cell_is_joined_into_a_value_the_cell_holds() {
     });
 }
 
-/// The parser never gives a soft break right after another, as a line ending after a line ending
-/// ends the paragraph, so normalizing joins one into the soft break before it, in alternative
-/// text too, where the writer would write it as text (#492). Breaks that the parser gives, as a
-/// hard break between soft breaks, stay.
+/// A line ending in text right after another, which the parser reads only from `&#xA;`, as a line
+/// ending after a line ending ends the paragraph, is content, which normalizing keeps, joining the
+/// text, in alternative text too, and the writer writes the second `&#xA;` (#492). A hard break
+/// between them stays.
 #[test]
-fn a_soft_break_after_a_soft_break_joins_it() {
-    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
+fn line_endings_in_text_in_a_row_stay() {
+    let soft = || EventKind::Text(Text::Literal("\n"));
     let hard = || EventKind::HardBreak;
     for (source, container, breaks, written) in [
-        ("![a](/u)\n", "image", vec![soft(), soft()], "![a\nb](/u)\n"),
-        ("a\n", "paragraph", vec![soft(), soft(), soft()], "a\nb\n"),
-        ("*a*\n", "emphasis", vec![soft(), soft()], "*a\nb*\n"),
-        ("[a](/u)\n", "link", vec![soft(), soft()], "[a\nb](/u)\n"),
-        ("a\n=\n", "heading", vec![soft(), soft()], "a\nb\n=\n"),
-        ("a\n", "paragraph", vec![hard(), soft(), soft()], "a\\\nb\n"),
+        (
+            "![a](/u)\n",
+            "image",
+            vec![soft(), soft()],
+            "![a\n&#xA;b](/u)\n",
+        ),
+        (
+            "a\n",
+            "paragraph",
+            vec![soft(), soft(), soft()],
+            "a\n&#xA;\nb\n",
+        ),
+        ("*a*\n", "emphasis", vec![soft(), soft()], "*a\n&#xA;b*\n"),
+        (
+            "[a](/u)\n",
+            "link",
+            vec![soft(), soft()],
+            "[a\n&#xA;b](/u)\n",
+        ),
+        (
+            "a\n=\n",
+            "heading",
+            vec![soft(), soft()],
+            "a\n&#xA;b\n======\n",
+        ),
+        (
+            "a\n",
+            "paragraph",
+            vec![hard(), soft(), soft()],
+            "a\\\n&#xA;\nb\n",
+        ),
         (
             "a\n",
             "paragraph",
             vec![soft(), soft(), hard(), soft(), soft()],
-            "a\n\\\nb\n",
+            "a\n&#xA;\\\n&#xA;\nb\n",
         ),
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
@@ -6111,7 +6173,7 @@ fn a_soft_break_after_a_soft_break_joins_it() {
                 .unwrap();
             let joins = breaks
                 .windows(2)
-                .any(|pair| matches!(pair, [EventKind::SoftBreak(_), EventKind::SoftBreak(_)]));
+                .any(|pair| matches!(pair, [EventKind::Text(_), EventKind::Text(_)]));
             for kind in breaks {
                 editor.append_child(parent, kind).unwrap();
             }
@@ -6612,7 +6674,6 @@ fn a_first_line_that_would_read_as_another_block_gets_a_leading_space_in_any_con
         value: Text::Literal(value),
         block: false,
     };
-    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
     let text = |value: &'static str| EventKind::Text(Text::Literal(value));
     let link = || {
         EventKind::Start(Tag::Link(Target::Resource {
@@ -6620,11 +6681,13 @@ fn a_first_line_that_would_read_as_another_block_gets_a_leading_space_in_any_con
             title: Some(Text::Literal("t")),
         }))
     };
-    // Each shape, its paragraph's children, at depth 0 or, at depth 1, the last one's.
+    // Each shape, its paragraph's children, at depth 0 or, at depth 1, the last one's. A line
+    // ending in text after a tag is written `&#xA;`, so the tag is alone on its line only alone in
+    // the paragraph.
     let shapes: Vec<Vec<(u8, EventKind<'static>)>> = vec![
         vec![(0, html("<div>")), (0, text(" a"))],
-        vec![(0, html("</b>")), (0, soft()), (0, text("y"))],
-        vec![(0, html("<a href=\"x\">")), (0, soft()), (0, text("y"))],
+        vec![(0, html("</b>"))],
+        vec![(0, html("<a href=\"x\">"))],
         vec![(0, link()), (1, html("<!--]:x\n-->"))],
     ];
     let containers = ["", "- ", "> ", "[^f]: "];

@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The tests of `tests/markdown_serializer_attention_plan.rs` that write a tree that is not normalized (`super`).
 
@@ -61,7 +61,7 @@ fn text_is_planned_as_it_is_written() {
     writes_as(
         &item,
         &unwrap('_', '_'),
-        "1. &#x20;__*~~\\_~~* <!-- c -->__\n",
+        "1. &#x20;\n   __*~~\\_~~* <!-- c -->__\n",
     );
     // A space before the line ending at the end of the paragraph is written as it is, before the
     // line ending, which is encoded.
@@ -92,7 +92,8 @@ fn text_is_planned_as_it_is_written() {
         "&#x62;*&#x61;rust:`  a  `*\n",
     );
     // A space at the start of the content of an ATX heading would be stripped, so it is encoded,
-    // which makes it punctuation next to the runs after it.
+    // as is the line ending after it, which unwrapping keeps at the edge of the heading, and
+    // they are punctuation next to the runs after them.
     let heading = Node::Root(Root {
         children: vec![Node::Heading(Heading {
             depth: 2,
@@ -108,7 +109,7 @@ fn text_is_planned_as_it_is_written() {
     writes_as(
         &heading,
         &unwrap('_', '_'),
-        "## &#x20;__*~~a(~~* \\[.__ ##\n",
+        "## &#x20;&#xA;__*~~a(~~* \\[.__ ##\n",
     );
 }
 
@@ -314,7 +315,7 @@ fn attention_next_to_whitespace_and_escaped_markers_reads_back() {
         support::fixture::to_markdown(&built(&tree)).map_err(|error| error.rule_id),
         Err("unwritable-node")
     );
-    writes_as(&tree, &MarkdownOptions::default(), "\\_*.&#xA;\\~*\\_\n");
+    writes_as(&tree, &MarkdownOptions::default(), "\\_*.\n\\~*\\_\n");
 }
 
 fn delete(children: Vec<Node>) -> Node {

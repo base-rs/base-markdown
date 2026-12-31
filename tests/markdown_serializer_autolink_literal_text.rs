@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Text is literal: whatever a text node holds reads back as that text, never as a GFM literal
 //! autolink, so the serializer escapes what would start one.
@@ -200,10 +200,9 @@ fn www_starts_a_literal_only_after_whitespace_or_some_punctuation() {
         ("x]www.a.b", "x]www.a.b"),
         ("x[www.a.b", "x\\[www.a.b"),
     ]);
-    // After a soft or hard break. A line ending in text is written `&#xA;`, after which none forms.
-    assert_round_trip(&with_text("a\nx\n", "x", "www.b.c"), "a\nwww\\.b.c\n");
-    assert_round_trip(&with_text("x\n", "x", "a\nwww.b.c"), "a&#xA;www.b.c\n");
-    assert_round_trip(&with_text("x\n", "x", "www.\na"), "www.&#xA;a\n");
+    // After a line ending in text, which is written as it is, or a hard break.
+    assert_round_trip(&with_text("x\n", "x", "a\nwww.b.c"), "a\nwww\\.b.c\n");
+    assert_round_trip(&with_text("x\n", "x", "www.\na"), "www.\na\n");
     assert_round_trip(&with_text("a\\\nx\n", "x", "www.b.c"), "a\\\nwww\\.b.c\n");
 }
 

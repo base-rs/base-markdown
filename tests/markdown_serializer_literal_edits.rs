@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 use base_markdown::stream::Target;
 use base_markdown::stream::{EventKind, Tag, Text};
@@ -302,14 +302,7 @@ fn constructed_bare_links_are_bare_only_between_boundaries() {
             "a\twww.a.b\tb\n",
         ),
         // A line ending in text is written `&#xA;`, which is no boundary (#609).
-        (
-            "a\n",
-            None,
-            "a@b.c",
-            "mailto:a@b.c",
-            "\nb",
-            "a&#xA;<a@b.c>&#xA;b\n",
-        ),
+        ("a\n", None, "a@b.c", "mailto:a@b.c", "\nb", "a\na@b.c\nb\n"),
         (
             "a",
             None,
@@ -391,7 +384,7 @@ fn constructed_bare_links_are_bare_only_between_boundaries() {
             "https://a.b/c",
             "https://a.b/c",
             " \nb",
-            "a https://a.b/c &#xA;b\n",
+            "a <https://a.b/c>&#x20;\nb\n",
         ),
         (
             "a ",
@@ -399,13 +392,42 @@ fn constructed_bare_links_are_bare_only_between_boundaries() {
             "https://a.b/c",
             "https://a.b/c",
             "\t \nb",
-            "a https://a.b/c\t &#xA;b\n",
+            "a https://a.b/c\t&#x20;\nb\n",
         ),
         // Text that is not the destination can only be written explicitly.
         ("a", None, "b", "https://a.b/c", "", "a[b](https://a.b/c)\n"),
     ] {
         let document = constructed(before, wrapper, text, destination, after);
         assert_serializes(&document, expected);
+    }
+}
+
+#[test]
+fn bare_links_are_not_bare_before_a_line_ending_that_attention_after_it_encodes() {
+    // The line ending is written `&#xA;`, as a space or tab alone keeps it from the attention
+    // after it, and a bare link would take the reference (#609).
+    for (source, output) in [
+        (
+            "www.a.b\n&#x20;*a*\n",
+            "[www.a.b](https://www.a.b)&#xA; *a*\n",
+        ),
+        ("https://a.b\n&#x20;**a**\n", "<https://a.b>&#xA; **a**\n"),
+    ] {
+        let document = parse(source);
+        assert_eq!(
+            base_markdown::to_markdown(&document).unwrap(),
+            output,
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(
+                support::round_trip::round_trip(document, &MarkdownOptions::default(), false),
+                support::round_trip::Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
     }
 }
 

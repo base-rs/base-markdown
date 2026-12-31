@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The helpers that `tests/editor_attention.rs` and the crate's tests taken from it,
 //! `src/markdown/tests/editor_attention.rs`, share, which each includes, so that each is written
@@ -100,7 +100,7 @@ pub(crate) fn visible<'id>(
             (EventKind::Text(value), _) | (EventKind::Code { value, .. }, _) => {
                 push(&mut output, &resolve(value), false)
             }
-            (EventKind::SoftBreak(_) | EventKind::HardBreak, _) => push(&mut output, "\n", false),
+            (EventKind::HardBreak, _) => push(&mut output, "\n", false),
             (EventKind::FootnoteReference { identifier, label }, _) if links > 0 => {
                 let label = resolve(label.as_ref().unwrap_or(identifier));
                 push(&mut output, &format!("[^{}]", label), false)

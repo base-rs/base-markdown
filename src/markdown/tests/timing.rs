@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The tests of `tests/linear_time.rs` that write a tree that is not normalized (`super`).
 //! They are all timing tests, run by `cargo bake test:linear-time` (design/linear-time.md), so
@@ -21,7 +21,7 @@ use support::session::{edit, Read};
 
 /// A backslash that ends the output before an escape or character reference is escaped after
 /// a look back over the backslashes that end it, which text written for what follows it has
-/// already escaped but for an unwrapped soft break that ends an inline document (#347), and a
+/// already escaped but for an unwrapped line ending that ends an inline document (#347), and a
 /// document not normalized, whose text is split at escapes and character references.
 #[test]
 fn escaping_a_backslash_before_an_escape_is_linear() {
@@ -30,7 +30,7 @@ fn escaping_a_backslash_before_an_escape_is_linear() {
         ..MarkdownOptions::default()
     };
     assert_linear(
-        "backslashes before an unwrapped soft break",
+        "backslashes before an unwrapped line ending",
         1 << 9,
         |count| {
             let document = edit(parse(""), |mut editor| {
@@ -46,10 +46,10 @@ fn escaping_a_backslash_before_an_escape_is_linear() {
                 editor
                     .append_child(
                         root,
-                        EventKind::SoftBreak(base_markdown::stream::Text::Literal("\n")),
+                        EventKind::Text(base_markdown::stream::Text::Literal("\n")),
                     )
                     .unwrap();
-                // As built: the commit would remove the soft break that ends the inline document.
+                // As built: the commit would join the line ending to the text before it.
                 as_built(editor.view())
             });
             timed(|| {

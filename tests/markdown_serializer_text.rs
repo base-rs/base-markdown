@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 mod support;
 use base_markdown::markdown::{LineWrapping, Options};
@@ -34,7 +34,7 @@ fn text() {
             position: None,
         }))
         .unwrap(),
-        "a&#xA;b\n",
+        "a\nb\n",
         "should support text"
     );
 }
@@ -96,26 +96,29 @@ fn unwraps_soft_line_breaks_inside_emphasis() {
 
 #[test]
 fn unwrapping_judges_line_starts_as_one_text() {
-    // An unwrapped soft break joins text written as `&#x20;` to what follows it, which reads back
-    // as one text whose first space is a character reference. Neither is at the start of a line,
-    // so both writes leave it unescaped (#237).
+    // Unwrapping writes a space written `&#x20;` and the line ending after it, which normalizing
+    // joins into one text, as one space between content, so what follows is at no line start, and
+    // both writes leave it unescaped (#237). At the start of the paragraph, the line ending is
+    // kept, and what follows starts a line.
     let options = Options {
         line_wrapping: LineWrapping::Unwrap,
         ..Options::default()
     };
     for (source, expected) in [
-        ("&#x20;\n\\~\n", "&#x20; ~\n"),
-        ("&#x20;\n\\#\n", "&#x20; #\n"),
-        ("&#x20;\n\\>\n", "&#x20; >\n"),
-        ("&#x20;\n\\- a\n", "&#x20; - a\n"),
-        ("&#x20;\n\\+ a\n", "&#x20; + a\n"),
-        ("&#x20;\n\\=\n", "&#x20; =\n"),
-        ("&#x20;\n1\\. a\n", "&#x20; 1. a\n"),
-        ("&#x20;\n1\\) a\n", "&#x20; 1) a\n"),
-        ("&#x9;\n\\~~~\n", "&#x9; ~~~\n"),
+        ("a&#x20;\n\\~\n", "a ~\n"),
+        ("a&#x20;\n\\#\n", "a #\n"),
+        ("a&#x20;\n\\>\n", "a >\n"),
+        ("a&#x20;\n\\- a\n", "a - a\n"),
+        ("a&#x20;\n\\+ a\n", "a + a\n"),
+        ("a&#x20;\n\\=\n", "a =\n"),
+        ("a&#x20;\n1\\. a\n", "a 1. a\n"),
+        ("a&#x20;\n1\\) a\n", "a 1) a\n"),
+        ("a&#x9;\n\\~~~\n", "a ~~~\n"),
         // These are escaped anywhere in phrasing.
-        ("&#x20;\n\\`\n", "&#x20; \\`\n"),
-        ("&#x20;\n\\<div>\n", "&#x20; \\<div>\n"),
+        ("a&#x20;\n\\`\n", "a \\`\n"),
+        ("a&#x20;\n\\<div>\n", "a \\<div>\n"),
+        ("&#x20;\n\\~\n", "&#x20;\n\\~\n"),
+        ("&#x20;\n\\- a\n", "&#x20;\n\\- a\n"),
     ] {
         let document = support::normalized(Document::parse(source, &Default::default()).unwrap());
         let output = to_with_options(&document, &options).unwrap();
@@ -833,6 +836,41 @@ fn a_tilde_that_could_pair_as_strikethrough_is_escaped() {
     }
 }
 
+/// In a tree as parsed, an escape splits a run of tildes into sibling texts, which are written as
+/// the run whole is, as in the normalized tree, where the escape at the start of a line escapes it
+/// whole, so the output is stable. A heading whose text holds a line ending between its content
+/// is written setext, so its run starts a line, which was written `\\~~~~` and read back as one
+/// text that is written `\\~\\~\\~\\~`.
+#[test]
+fn a_run_of_tildes_that_an_escape_splits_is_written_as_the_run_whole() {
+    use base_markdown::{to_markdown_with_options, MarkdownOptions, ParseOptions};
+    for (source, written) in [
+        ("~\\~~~ b", "\\~\\~\\~\\~ b\n"),
+        ("# ~\\~~~&#xA;*", "\\~\\~\\~\\~\n\\*\n==\n"),
+        ("~\\~~~&#xA;*\n===", "\\~\\~\\~\\~\n\\*\n==\n"),
+    ] {
+        for parse in [ParseOptions::default(), ParseOptions::gfm()] {
+            let options = MarkdownOptions::default();
+            let parsed = Document::parse(source, &parse).unwrap();
+            let output = to_markdown_with_options(&parsed, &options).unwrap();
+            assert_eq!(output, written, "{source:?}");
+            let normalized = support::normalized(parsed);
+            assert_eq!(
+                to_markdown_with_options(&normalized, &options).unwrap(),
+                written,
+                "{source:?}"
+            );
+            let read = support::normalized(Document::parse(output.as_str(), &parse).unwrap());
+            assert_eq!(canonical(&read), canonical(&normalized), "{source:?}");
+            assert_eq!(
+                to_markdown_with_options(&read, &options).unwrap(),
+                written,
+                "{source:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn a_tilde_in_constructed_text_that_could_pair_is_escaped() {
     fn text(value: &str) -> Node {
@@ -903,7 +941,7 @@ fn starts_no_line_after_a_carriage_return_written_as_a_reference() {
         ("1.\r2.\r3.", "1.&#xD;2.&#xD;3.\n"),
         ("a\r12) b", "a&#xD;12) b\n"),
         ("a\r\r- b", "a&#xD;&#xD;- b\n"),
-        ("a\r\n- b", "a&#xD;&#xA;- b\n"),
+        ("a\r\n- b", "a&#xD;\n\\- b\n"),
     ] {
         let document = Document::parse("x\n", &ParseOptions::default()).unwrap();
         let document = document.edit(Default::default(), |mut editor| {
@@ -944,6 +982,9 @@ fn markers_that_cannot_open_or_close_are_written_as_they_are() {
         ("a \\*b c\\*\\*\n", ["a \\*b c\\*\\*\n"; 3]),
         ("a\\* b\n", ["a\\* b\n"; 3]),
         ("a \\*&#x20;\n", ["a \\*&#x20;\n"; 3]),
+        // A line ending after a tag alone is written as a reference (#609), next to which a run
+        // can open.
+        ("<b>&#xA;\\*\n", ["<b>&#xA;\\*\n"; 3]),
         ("a \\* *b*\n", ["a * *b*\n"; 3]),
         // A space before a line ending that ends the block is written as it is when the line
         // ending is a reference, so it counts as whitespace, though an escape was recorded for it.
@@ -999,4 +1040,25 @@ fn markers_that_cannot_open_or_close_are_written_as_they_are() {
         support::fixture::to_markdown(&document).unwrap(),
         "| h |\n| --- |\n| a * b |\n"
     );
+    // A tree as parsed holds its text split, as at runs, references and line endings. Spaces and
+    // tabs in text of their own before a line ending are written as references, next to which a
+    // run can open, as in the tree normalized.
+    for (source, written) in [
+        ("*x \\*&#x9;&#xA;y*\n", "*x \\*&#x9;\ny*\n"),
+        ("~~x \\~~&#x9;&#xA;y~~\n", "~~x \\~\\~&#x9;\ny~~\n"),
+        ("x \\_&#x20;&#xA;b\n", "x \\_&#x20;\nb\n"),
+    ] {
+        let parsed = Document::parse(source, &ParseOptions::default()).unwrap();
+        assert_eq!(
+            support::fixture::to_markdown(&parsed).unwrap(),
+            written,
+            "{source:?}"
+        );
+        let document = support::normalized(parsed);
+        assert_eq!(
+            support::fixture::to_markdown(&document).unwrap(),
+            written,
+            "{source:?}"
+        );
+    }
 }

@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024-2025, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 mod support;
 use pretty_assertions::assert_eq;
@@ -29,7 +29,7 @@ fn paragraph() {
             position: None
         }))
         .unwrap(),
-        "a&#xA;b\n",
+        "a\nb\n",
         "should support a paragraph"
     );
 
@@ -94,8 +94,8 @@ fn paragraph() {
             position: None
         }))
         .unwrap(),
-        "a  &#xA;  b\n",
-        "should not encode spaces around a line ending in text, written as a reference (#609)"
+        "a &#x20;\n&#x20; b\n",
+        "should encode the spaces next to a line ending in text, written as it is"
     );
 
     assert_eq!(
@@ -107,8 +107,8 @@ fn paragraph() {
             position: None
         }))
         .unwrap(),
-        "a\t\t&#xA;\t\tb\n",
-        "should not encode tabs around a line ending in text, written as a reference (#609)"
+        "a\t&#x9;\n&#x9;\tb\n",
+        "should encode the tabs next to a line ending in text, written as it is"
     );
 
     assert_eq!(

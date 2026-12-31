@@ -13,7 +13,7 @@ use crate::markdown::{
     construct_name::ConstructName,
     local::{slot, Local},
     util::{
-        format_heading_as_setext::format_heading_as_setext,
+        format_heading_as_setext::{format_heading_as_setext, Setext},
         format_link_as_auto_link::{
             encodes_before, ends_at_boundary, is_email, underscores, written_link, WrittenLink,
         },
@@ -30,7 +30,7 @@ use crate::{
     util::line_ending::line_endings,
     AlignKind, Document, NodeIndex, NodeSyntax, ParseOptions, ReferenceKind,
 };
-use alloc::{string::String, vec::Vec};
+use alloc::{borrow::Cow, string::String, vec::Vec};
 use core::ops::Range;
 
 pub struct Info<'a> {
@@ -72,6 +72,14 @@ struct WrittenBindings<'a> {
     written: Option<Lookup<'a>>,
 }
 
+/// The bits of `State::edge_lines` and `State::text_runs`.
+const FIRST_LINE: u8 = 1;
+const LAST_LINE: u8 = 2;
+
+/// The bit of `State::text_runs` that marks a text's line endings at its edges known, beside the
+/// `FIRST_LINE` and `LAST_LINE` that it holds of them.
+const EDGES_KNOWN: u8 = 4;
+
 pub struct State<'a> {
     pub output: String,
     pub(super) scratch: String,
@@ -91,6 +99,16 @@ pub struct State<'a> {
     /// Whether the text being written leaves literal autolinks to its caller, which edits its
     /// start first, and once it is written whether it can have one, which `write_safe` sets.
     defer_literals: bool,
+    /// Which line endings at the edges of the text written next it writes as `&#xA;`, which
+    /// `write_safe` takes, one bit for each, in one byte that it tests once: `FIRST_LINE`, one that
+    /// starts it, as after a tag that would start an HTML block alone on its line
+    /// (`tag_alone_before`) or first among the children of attention, and `LAST_LINE`, one that
+    /// ends it, as the last child of attention or before text that starts with one, each past
+    /// spaces and tabs that keep it from sibling attention (`line_edges`).
+    edge_lines: u8,
+    /// The positions of the line endings of the text being written that are written as `&#xA;`
+    /// (`escape::collect`), kept to reuse.
+    encoded_lines: Vec<usize>,
     /// By node (`Local`), what the plan of the scope being written chose for attention and the
     /// text next to it (`attention::plan`).
     attention_plan: Vec<attention::Choice>,
@@ -236,6 +254,13 @@ pub struct State<'a> {
     shapes: core::cell::RefCell<Vec<Option<Option<HtmlBlockShape>>>>,
     /// By node (`Local`), whether it writes nothing, for each asked about (`writes_nothing`).
     silent: core::cell::RefCell<Vec<Option<bool>>>,
+    /// By text (`Local`), the line endings at its edges that are written `&#xA;`, found for its
+    /// run of text siblings (`edge_line_bits`).
+    text_runs: core::cell::RefCell<Vec<u8>>,
+    /// Under `LineWrapping::Unwrap`, the values the phrasing block last asked about is written
+    /// with, where they differ from the tree (`text_value`). They are found once per block, as a
+    /// block is written whole before the next.
+    unwrapped: core::cell::RefCell<Unwrapped>,
     /// Whether the nodes written may hold one that writes nothing (`may_write_nothing`), which
     /// only an edit or a built tree gives, so that the writer looks for them only then.
     pub(super) may_write_nothing: bool,
@@ -255,6 +280,14 @@ pub struct State<'a> {
     /// The smallest size that is no key of `guard_ticks`, which only grows as labels are counted
     /// in, until one is counted out.
     guard_free: usize,
+}
+
+/// The text values of a phrasing block that `LineWrapping::Unwrap` writes otherwise than they
+/// are (`handle::unwrapped_values`), by node, sorted, with the block they are of.
+#[derive(Default)]
+struct Unwrapped {
+    block: Option<NodeIndex>,
+    values: Vec<(NodeIndex, String)>,
 }
 
 /// A label written as the text of a shortcut or collapsed reference that may leave open a code
@@ -608,8 +641,8 @@ impl<'a> State<'a> {
     ) {
         children.extend(flow_children(document, parent).filter(|&child| {
             match &document.linked(child).kind {
-                EventKind::Text(value)
-                | EventKind::Html {
+                EventKind::Text(value) => !self.text_writes_nothing(document, child, value),
+                EventKind::Html {
                     value,
                     block: false,
                 } => !empty_value(value),
@@ -670,8 +703,8 @@ impl<'a> State<'a> {
         depth: usize,
     ) -> bool {
         match &document.linked(id).kind {
-            EventKind::Text(value)
-            | EventKind::Html {
+            EventKind::Text(value) => self.text_writes_nothing(document, id, value),
+            EventKind::Html {
                 value,
                 block: false,
             } => empty_value(value),
@@ -682,6 +715,26 @@ impl<'a> State<'a> {
             }
             _ => false,
         }
+    }
+
+    /// Whether text `id`, of `value`, writes nothing: where it is empty, or where a run that
+    /// `LineWrapping::Unwrap` writes as one space goes on through it to sibling text after it
+    /// (`text_value`), which the writer then looks for (`may_write_nothing`).
+    #[inline]
+    fn text_writes_nothing<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeIndex,
+        value: &Text<'_>,
+    ) -> bool {
+        // Only text of spaces, tabs and line endings alone can be written as nothing, so other text
+        // asks for no unwrapped values, which may be of a block other than the one written.
+        empty_value(value)
+            || self.options.line_wrapping != LineWrapping::Preserve && {
+                let value = value.resolve(document.source()).unwrap();
+                spaces_tabs_and_line_endings(value)
+                    && self.text_value(document, id, value).is_empty()
+            }
     }
 
     /// Whether attention `id`, at `depth`, writes nothing (`writes_nothing`): not where its first
@@ -751,6 +804,15 @@ impl<'a> State<'a> {
             return self.handle(document, id, info);
         }
         self.inline_content(document, id, info)?;
+        // Written alone, the node starts the output, as the inline document that holds only it
+        // does, so a first line of `+++` that a later line closes gets its `+` escaped as there
+        // (`Tag::Document`, #244): one text can hold those lines, as its line endings are in it.
+        // Attention, written first above, starts with its run, which opens no frontmatter.
+        if self.parse.frontmatter
+            && crate::block_parser::frontmatter::scan(self.output.as_bytes(), 0).is_some()
+        {
+            self.splice(0..0, "\\");
+        }
         Ok(core::mem::take(&mut self.output))
     }
 
@@ -771,9 +833,8 @@ impl<'a> State<'a> {
     /// Record as having no spelling a hard break that ends the phrasing `children` of an inline
     /// document. The document is written as a paragraph's content, and a paragraph ends in no hard
     /// break, so it would read back as text `\`; normalizing removes one there, as at the end of a
-    /// paragraph (#461). A soft break at its edges is written `&#xA;`, or a space under
-    /// `LineWrapping::Unwrap`, which reads back as text that holds it, which contract 3.3 compares
-    /// as the break, and a hard break that starts it reads back as it is.
+    /// paragraph (#461). A line ending in text at its edges is written `&#xA;`, which reads back as
+    /// it, and a hard break that starts it reads back as it is.
     fn inline_document_end<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
@@ -875,9 +936,9 @@ impl<'a> State<'a> {
                     } else if self.starts_html_block(start) {
                         // Read where a block starts, a first line that starts an HTML block
                         // reads back as one, so the block has no spelling here, but on the line
-                        // after a definition (#193, #296). A line ending in text is written
-                        // `&#xA;`, so a tag before one is not alone on its line, but a soft break
-                        // is a line ending (#609).
+                        // after a definition (#193, #296). A line ending in text after a tag
+                        // first on it is written `&#xA;`, so the tag is not alone on its line
+                        // (`tag_alone_before`, #609).
                         self.first_line_starts_block(first);
                     }
                 }
@@ -1252,6 +1313,7 @@ impl<'a> State<'a> {
     #[cfg(test)]
     pub(super) fn kept_by_node(&self) -> usize {
         self.attention_plan.len()
+            + self.text_runs.borrow().len()
             + self.plans.kept_by_node()
             + self.shapes.borrow().len()
             + self.silent.borrow().len()
@@ -1367,7 +1429,7 @@ impl<'a> State<'a> {
         for &child in children {
             pieces.push(match &document.linked(child).kind {
                 // Written below, once what is written around them is known.
-                EventKind::Text(_) | EventKind::SoftBreak(_) | EventKind::HardBreak => Piece::Empty,
+                EventKind::Text(_) | EventKind::HardBreak => Piece::Empty,
                 // Deeper attention is an error, which the writer returns.
                 EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete)
                     if depth < NESTING_DEPTH_LIMIT =>
@@ -1407,9 +1469,11 @@ impl<'a> State<'a> {
                 (Piece::Attention { sequences, .. }, _) => {
                     // Its children are planned with it, written after its opening run.
                     let marker = &sequences[0][..1];
+                    // One ASCII byte, pushed as a character, which needs no copy of a slice.
+                    let byte = char::from(marker.as_bytes()[0]);
                     let children = self.written_children(document, child);
                     let opening = self.output.len();
-                    self.output.push_str(marker);
+                    self.output.push(byte);
                     let info = Info::new(marker, marker);
                     let range = self.pieces(document, &children, depth + 1, &info, pieces, ids);
                     self.done_with(children);
@@ -1417,7 +1481,7 @@ impl<'a> State<'a> {
                         self.restore(scope);
                         return range;
                     };
-                    self.output.push_str(marker);
+                    self.output.push(byte);
                     let empty = pieces[range.clone()]
                         .iter()
                         .all(|piece| matches!(piece, Piece::Empty));
@@ -1580,11 +1644,18 @@ impl<'a> State<'a> {
         scope: usize,
         depth: usize,
     ) -> Option<Piece> {
-        let node = document.linked(child);
-        let EventKind::Text(text) = &node.kind else {
+        let EventKind::Text(text) = &document.linked(child).kind else {
             return None;
         };
         let value = text.resolve(document.source()).unwrap();
+        // Text that `LineWrapping::Unwrap` writes other than as it is (`text_value`) is written on
+        // trial, which is rare enough that this need not carry the value written.
+        if self.options.line_wrapping != LineWrapping::Preserve
+            && self.unwrapping_changes(document, child, value)
+        {
+            return None;
+        }
+        let node = document.linked(child);
         let Some(first) = value.chars().next() else {
             // Empty text is not among the children written (`written_children`) where the nodes
             // written may hold it (`may_write_nothing`); a state that has not looked writes it as
@@ -1634,11 +1705,12 @@ impl<'a> State<'a> {
         // one, and the next sibling edits no text before them but a link before a letter or digit
         // that a scheme or email written bare would take (`encodes_before`).
         let line_end = match next.map(|next| (next, &document.linked(next).kind)) {
+            // No character other than these starts with their bytes.
             None => info
                 .after
-                .chars()
-                .next()
-                .is_none_or(|character| matches!(character, '\n' | '\r')),
+                .as_bytes()
+                .first()
+                .is_none_or(|&byte| matches!(byte, b'\n' | b'\r')),
             Some((_, EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete)))
             | Some((_, EventKind::Code { language: None, .. })) => false,
             Some((next, EventKind::Start(Tag::Link(target))))
@@ -2111,20 +2183,69 @@ impl<'a> State<'a> {
         if let Some(first) = self.peek_node(document, next, children[position]) {
             return Ok(first.encode_utf8(buffer));
         }
-        // A soft break that does not end the children is written as a line ending where line
-        // endings in text are not encoded and lines are not unwrapped, or as `&#xA;` after one,
-        // which the child then ends with, and whose escapes no character after it changes. The
-        // NUL stands for the rest of the next node and after.
-        if position + 2 < children.len()
-            && matches!(document.linked(next).kind, EventKind::SoftBreak(_))
-            && self.options.line_wrapping == LineWrapping::Preserve
-            && !super::escape::line_endings_encoded(&self.stack)
-        {
-            return Ok("\n\0");
+        let text = match &document.linked(next).kind {
+            EventKind::Text(value) => Some(
+                value
+                    .resolve(document.source())
+                    .expect("document text is valid"),
+            ),
+            _ => None,
+        };
+        // As in `verbatim_text`, the value written (`text_value`) is told once.
+        let unwrapped;
+        let text = if self.options.line_wrapping == LineWrapping::Preserve {
+            text
+        } else {
+            unwrapped = text.map(|text| self.unwrapped_value(document, next, text));
+            unwrapped.as_deref()
+        };
+        // Whether the child at `index`, of `value`, is a line ending alone that ends the children,
+        // which is written as after them.
+        let ends_children =
+            |index: usize, value: &str| index + 1 == children.len() && value == "\n";
+        match text.map(str::as_bytes) {
+            Some([b'\n', ..]) => {
+                // A line ending that starts text is written `&#xA;` where its edges write it so
+                // (`line_edges`).
+                if self.edge_line_bits(document, next) & FIRST_LINE != 0 {
+                    return Ok("&\0");
+                }
+                // Text that starts with a line ending that does not end the children is written
+                // with it as a line ending where line endings in text are not encoded and lines
+                // are not unwrapped, or as `&#xA;` after one, which the child then ends with, and
+                // whose escapes no character after it changes. The NUL stands for the rest of the
+                // next node and after.
+                if !ends_children(position + 1, text.unwrap())
+                    && !super::escape::line_endings_encoded(&self.stack)
+                {
+                    return Ok("\n\0");
+                }
+            }
+            Some([b' ' | b'\t', ..]) => {
+                // Spaces and tabs alone in text before such a line ending, which text that starts
+                // with one is not, end a line, so they are written as references, which start
+                // with `&`, as neither the trial below, which writes them before nothing, nor
+                // `blank_start` sees.
+                let line = children.get(position + 2).and_then(|&line| {
+                    let EventKind::Text(value) = &document.linked(line).kind else {
+                        return None;
+                    };
+                    Some(self.text_value(document, line, value.resolve(document.source()).unwrap()))
+                });
+                if line.is_some_and(|line| {
+                    line.starts_with('\n') && !ends_children(position + 2, &line)
+                }) && text.is_some_and(spaces_and_tabs)
+                    && !super::escape::line_endings_encoded(&self.stack)
+                    && self.edge_line_bits(document, children[position + 2]) & FIRST_LINE == 0
+                {
+                    return Ok("&\0");
+                }
+            }
+            _ => {}
         }
         // Where the child ends with a character known without writing it, the next one is
         // judged after it (#304).
-        let known = last(self).and_then(|last| self.blank_start(document, next, last));
+        let known = last(self).and_then(|last| self.blank_start(text, last));
         if let Some(first) = known {
             let length = first.encode_utf8(buffer).len();
             return Ok(core::str::from_utf8(&buffer[..length + 1]).expect("NUL is a character"));
@@ -2134,22 +2255,20 @@ impl<'a> State<'a> {
         let result = current(self).and_then(|()| {
             let end = self.output.len();
             let written = self.output[start..].chars().next_back();
-            if let Some(first) = written.and_then(|last| self.blank_start(document, next, last)) {
+            if let Some(first) = written.and_then(|last| self.blank_start(text, last)) {
                 return Ok(first);
             }
             let before = match &context.before {
                 Before::Literal(value) => Before::Output(value, start..end),
                 Before::Output(lead, range) => Before::Output(lead, range.start..end),
             };
-            // A soft break that ends the children is written here as after them: one that ends an
-            // inline document is written `&#xA;`, before which no marker starts a line and no
-            // space ends one, as before the line ending of the text it reads back as, which is
-            // escaped whatever is before it (#347). Unwrapped, it is a space, which the text before
-            // it is judged before as written raw, as in the text it reads back as, though it ends
-            // the document as `&#x20;`, which `write_safe` keeps a backslash from escaping.
+            // Text that starts with a line ending, after spaces and tabs, if any, and ends the
+            // children is written here as after them: a line ending that ends a block is written
+            // `&#xA;`, before which no marker starts a line and no space ends one, as before the
+            // line ending of the text it reads back as, which is escaped whatever is before it
+            // (#347), and the spaces and tabs before it as they are.
             let closing = position + 2 == children.len()
-                && self.options.line_wrapping == LineWrapping::Preserve
-                && matches!(document.linked(next).kind, EventKind::SoftBreak(_));
+                && text.is_some_and(|text| text.trim_start_matches([' ', '\t']).starts_with('\n'));
             let info = Info {
                 before,
                 after: if closing { context.after } else { "" },
@@ -2166,23 +2285,16 @@ impl<'a> State<'a> {
         Ok(core::str::from_utf8(&buffer[..length + 1]).expect("NUL is a character"))
     }
 
-    /// The first character of text `next`, written after output that ends with `last`, if
-    /// it is a space, tab or `.` that is written as it is, which `after_child` then need not write
-    /// it to learn (#304). Text is written with its escapes alone (`text`), and no escape applies
-    /// to a space or tab but before a line ending, after one, or at the edge of a context, so one before a character other than whitespace, or alone, as `text`
-    /// is written before nothing but outside a table cell, after output that ends in none of
-    /// those, is written as it is, nor to a `.` but after an ASCII digit. Text near the nesting
-    /// limit is written to learn it.
-    fn blank_start<S: AsRef<str>>(
-        &self,
-        document: &Document<S>,
-        next: NodeIndex,
-        last: char,
-    ) -> Option<char> {
-        let EventKind::Text(text) = &document.linked(next).kind else {
-            return None;
-        };
-        let mut characters = text.resolve(document.source()).unwrap().chars();
+    /// The first character of `next`, the next sibling where it is text, written after output
+    /// that ends with `last`, if it is a space, tab or `.` that is written as it is, which
+    /// `after_child` then need not write it to learn (#304). Text is written with its escapes
+    /// alone (`text`), and no escape applies to a space or tab but before a line ending, after
+    /// one, or at the edge of a context, so one before a character other than whitespace, or
+    /// alone, as `text` is written before nothing but outside a table cell, after output that
+    /// ends in none of those, is written as it is, nor to a `.` but after an ASCII digit. Text
+    /// near the nesting limit is written to learn it.
+    fn blank_start(&self, next: Option<&str>, last: char) -> Option<char> {
+        let mut characters = next?.chars();
         let Some(first) = characters.next() else {
             // Empty text is not among the children written (`written_children`) where the nodes
             // written may hold it (`may_write_nothing`); a state that has not looked writes it as
@@ -2234,20 +2346,32 @@ impl<'a> State<'a> {
         // literals are escaped once it has.
         self.defer_literals = text;
         self.write_node(document, child, info)?;
+        // Only text has its edges edited after it is written.
+        if !text {
+            return Ok(());
+        }
         let literals = core::mem::replace(&mut self.defer_literals, false);
-        if text {
-            // The characters the plan encodes are those written, which it was planned for.
-            let written = &self.output[start..];
-            let first = written.chars().next();
-            let last = written.chars().next_back();
-            let edge = Edge {
-                encode: first.filter(|_| plan & attention::ENCODE_FIRST != 0),
-                tilde: edge.tilde,
-            };
-            self.edit_start(start, &edge);
-            if let Some(character) = last.filter(|_| plan & attention::ENCODE_LAST != 0) {
-                self.encode_end(start, character);
-            }
+        // A line ending written as it is, alone in its run of text, as between two links, has no
+        // edge that the plan encodes, no character that a link or code after it, or an email,
+        // can need edited, and no literal, so nothing below edits it.
+        if self.output.len() == start + 1
+            && self.output.as_bytes()[start] == b'\n'
+            && plan & (attention::ENCODE_FIRST | attention::ENCODE_LAST) == 0
+            && info.text_run.is_none_or(|run| run == start)
+        {
+            return Ok(());
+        }
+        // The characters the plan encodes are those written, which it was planned for.
+        let written = &self.output[start..];
+        let first = written.chars().next();
+        let last = written.chars().next_back();
+        let edge = Edge {
+            encode: first.filter(|_| plan & attention::ENCODE_FIRST != 0),
+            tilde: edge.tilde,
+        };
+        self.edit_start(start, &edge);
+        if let Some(character) = last.filter(|_| plan & attention::ENCODE_LAST != 0) {
+            self.encode_end(start, character);
         }
         // What is written before the child is not the child's to edit.
         match next
@@ -2256,18 +2380,17 @@ impl<'a> State<'a> {
         {
             Some(EventKind::Code {
                 language: Some(_), ..
-            }) if text => self.separate_language(start),
+            }) => self.separate_language(start),
             Some(EventKind::Start(Tag::Link(target)))
-                if text
-                    && target.destination().is_some_and(|(destination, _)| {
-                        encodes_before(
-                            document,
-                            next.unwrap(),
-                            destination.resolve(document.source()).unwrap(),
-                            &self.output[start..],
-                            self,
-                        )
-                    }) =>
+                if target.destination().is_some_and(|(destination, _)| {
+                    encodes_before(
+                        document,
+                        next.unwrap(),
+                        destination.resolve(document.source()).unwrap(),
+                        &self.output[start..],
+                        self,
+                    )
+                }) =>
             {
                 let last = self.output[start..].chars().next_back().unwrap();
                 self.encode_last(start, last);
@@ -2278,13 +2401,11 @@ impl<'a> State<'a> {
         // an escape or reference there can end a domain that the character it replaced kept from
         // being one, as `\_` before a reference ends `a@b.c_` at `a@b.c`.
         // The edits to its edges write a reference or an escape, so no `:`, `.` or `@` either.
-        debug_assert!(literals || !text || !self.output[start..].contains([':', '.', '@']));
+        debug_assert!(literals || !self.output[start..].contains([':', '.', '@']));
         if literals && self.literals() {
             self.escape_literals(start, info);
         }
-        if text {
-            self.open_email(start);
-        }
+        self.open_email(start);
         Ok(())
     }
 
@@ -2405,6 +2526,12 @@ impl<'a> State<'a> {
             }
             let before = if self.output.len() == start {
                 match &info.before {
+                    // A line ending that starts a task item's paragraph ends the line that holds
+                    // the checkbox and the space after it, which the parser reads as the line's
+                    // trailing whitespace, so it is written as it is (#369).
+                    Before::Literal(_) if task && self.starts_with_line(document, child) => {
+                        Before::Literal(" ")
+                    }
                     Before::Literal(value) => Before::Literal(value),
                     Before::Output(lead, range) => Before::Output(lead, range.clone()),
                 }
@@ -2421,9 +2548,9 @@ impl<'a> State<'a> {
             } else {
                 // The children written so far follow what the container follows, such as the
                 // start of a line, so where text sits in its line does not depend on how it is
-                // split into nodes. A soft break written first in a task item's paragraph ends
-                // the line that holds the checkbox and the space after it, which is not blank,
-                // so a line ending in text after it makes a blank line (#369).
+                // split into nodes. A line ending written first in a task item's paragraph ends
+                // the line that holds the checkbox and the space after it, which is not blank
+                // (#369).
                 let lead = match &info.before {
                     Before::Literal(_) if task && self.output[start..].starts_with('\n') => " ",
                     Before::Literal(value) => value,
@@ -2432,10 +2559,7 @@ impl<'a> State<'a> {
                 Before::Output(lead, start..self.output.len())
             };
             let text = matches!(kind, EventKind::Text(_));
-            let leaf = matches!(
-                kind,
-                EventKind::Text(_) | EventKind::SoftBreak(_) | EventKind::HardBreak
-            );
+            let leaf = matches!(kind, EventKind::Text(_) | EventKind::HardBreak);
             let next = children.get(position + 1).copied();
             let mut buffer = [0u8; 5];
             // The next child is written after this one as it is written here, but for the edits
@@ -2509,7 +2633,7 @@ impl<'a> State<'a> {
                     self.separate_colon();
                 }
                 match kind {
-                    EventKind::Text(_) | EventKind::SoftBreak(_) | EventKind::HardBreak => {
+                    EventKind::Text(_) | EventKind::HardBreak => {
                         let plan = self.planned(child);
                         self.write_leaf(document, child, &info, &pending, plan, next)?;
                         if self.record_quotes && matches!(kind, EventKind::Text(_)) {
@@ -2643,11 +2767,6 @@ impl<'a> State<'a> {
         let [labels, cells, headings] = self.open;
         match kind {
             EventKind::FootnoteReference { .. } => labels == 0,
-            EventKind::SoftBreak(_)
-                if self.options.line_wrapping == crate::markdown::LineWrapping::Unwrap =>
-            {
-                true
-            }
             _ => {
                 cells == 0 && headings == 0
                     || crate::stream::spells_on_one_line(kind, source, cells > 0)
@@ -2793,6 +2912,23 @@ impl<'a> State<'a> {
         self.phrasing_start = start(self.phrasing_start);
     }
 
+    /// Write text `id` as `value`, the value it is written with (`text_value`), with the line
+    /// endings at its edges that are written `&#xA;` marked (`line_edges`).
+    #[inline]
+    fn write_text<S: AsRef<str>>(
+        &mut self,
+        document: &Document<S>,
+        id: NodeIndex,
+        value: &str,
+        info: &Info,
+    ) -> Result<(), Message> {
+        // Few texts start or end with a line ending, past spaces and tabs.
+        if edge_lines(value.as_bytes()) {
+            self.line_edges(document, id);
+        }
+        self.text(value, info)
+    }
+
     fn write_node<S: AsRef<str>>(
         &mut self,
         document: &Document<S>,
@@ -2807,7 +2943,6 @@ impl<'a> State<'a> {
         if matches!(
             node.kind,
             EventKind::FootnoteReference { .. }
-                | EventKind::SoftBreak(_)
                 | EventKind::HardBreak
                 | EventKind::Code { .. }
                 | EventKind::Html { block: false, .. }
@@ -2939,7 +3074,10 @@ impl<'a> State<'a> {
                                 label,
                                 image,
                                 info.after,
-                                definition.is_some() || unbound_references,
+                                (
+                                    definition.is_some() || unbound_references,
+                                    definition.is_some(),
+                                ),
                             )? {
                                 self.depth -= 1;
                                 return Ok(());
@@ -2989,36 +3127,15 @@ impl<'a> State<'a> {
                     Ok(())
                 }
             },
-            EventKind::Text(text) => self.text(text.resolve(source).unwrap(), info),
-            // A soft break is a line ending, which is LF whatever value a constructed one has.
-            // First in a task item's paragraph, it follows the checkbox and its space, which the
-            // parser reads as the line's trailing whitespace, so it is written as it is, unless
-            // unwrapping writes it as a space, as any other. Where nothing is written after it,
-            // nothing is written for it, as normalizing removes it from the end of the paragraph:
-            // a line ending would leave a blank line, which makes a list after it loose, and a
-            // reference would read back as text.
-            EventKind::SoftBreak(_)
-                if self.options.line_wrapping != crate::markdown::LineWrapping::Unwrap
-                    && node.parent.is_some_and(|parent| {
-                        self.is_task_paragraph(document, parent)
-                            && self.is_written_first(document, id)
-                    }) =>
-            {
-                if self
-                    .nearest_written(document, node.next_sibling, false)
-                    .is_some()
-                {
-                    self.output.push('\n');
+            EventKind::Text(text) => {
+                let value = text.resolve(source).unwrap();
+                // As in `verbatim_text`, the value written (`text_value`) is told once.
+                if self.options.line_wrapping == LineWrapping::Preserve {
+                    self.write_text(document, id, value, info)
+                } else {
+                    let value = self.unwrapped_value(document, id, value);
+                    self.write_text(document, id, &value, info)
                 }
-                Ok(())
-            }
-            // A soft break is written as a line ending, where a line ending in text is written as
-            // a reference (`Break`), so that each reads back as what it is (#609).
-            EventKind::SoftBreak(_) => {
-                self.enter(ConstructName::Break);
-                let written = self.text("\n", info);
-                self.exit();
-                written
             }
             EventKind::HardBreak => {
                 self.hard_break();
@@ -3315,11 +3432,7 @@ impl<'a> State<'a> {
                 EventKind::Start(Tag::Heading(_)) => self.setext_heading(document, right),
                 _ => false,
             }
-            && starts_with_block_html(
-                document,
-                flow_children(document, right),
-                self.options.line_wrapping == LineWrapping::Unwrap,
-            )
+            && starts_with_block_html(document, flow_children(document, right))
     }
 
     /// Whether flow child `block` writes nothing, as only one of a tree that is not normalized
@@ -3441,14 +3554,72 @@ impl<'a> State<'a> {
             .flatten()
     }
 
-    /// Whether heading `heading`, a flow child, is written as a setext heading, as only one with a
-    /// soft or hard break must be (`format_heading_as_setext`). After a block that it would
-    /// otherwise continue, it then needs a blank line (`needs_blank_line`), so that
-    /// `Document::normalize` makes a tight list whose item holds the two loose (#168). A line ending
-    /// in text is written `&#xA;`, which an ATX heading holds, so it needs no setext heading:
-    /// `- a\n  # h&#xA;i\n- q` (#609).
-    fn setext_heading<S: AsRef<str>>(&self, document: &Document<S>, heading: NodeIndex) -> bool {
-        format_heading_as_setext(document, heading, self)
+    /// Whether heading `heading` is written as a setext heading (`format_heading_as_setext`). After a
+    /// block that it would otherwise continue, it then needs a blank line (`needs_blank_line`), so
+    /// that `Document::normalize` makes a tight list whose item holds the two loose (#168), where
+    /// a hard break or inline HTML with a line ending needs one. One that holds a line ending in
+    /// text alone is written setext where it fits, and ATX with the line ending as `&#xA;` where
+    /// setext would need that blank line in an item of a tight list, as the tree says, so the
+    /// list stays tight, decided by the maintainer on 2026-12-31: `- a\n  # h&#xA;i\n- q`
+    /// (#609). That blank line is judged here of the heading as setext would write it, as text
+    /// that its first line continues; the list, which asks for its blank lines with this answer,
+    /// then judges the heading as written, ATX, and finds none needed, so it stays tight.
+    pub(super) fn setext_heading<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        heading: NodeIndex,
+    ) -> bool {
+        self.setext_as(
+            document,
+            heading,
+            format_heading_as_setext(document, heading, self),
+        )
+    }
+
+    /// [`State::setext_heading`], for heading `heading` judged `form`. One whose reference's
+    /// label keeps a line ending at an edge ([`Setext::Label`]) is setext where it fits, as one
+    /// that holds a line ending in text is, and is otherwise written ATX, where that reference has
+    /// no spelling (`State::heading`).
+    pub(super) fn setext_as<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        heading: NodeIndex,
+        form: Setext,
+    ) -> bool {
+        match form {
+            Setext::No => false,
+            Setext::Needed => true,
+            Setext::Fits | Setext::Label(_) => {
+                // Only in an item of a tight list is the block before it asked about, so a
+                // heading without a parent, as a detached one that an edit checks in its place,
+                // has none to find.
+                !document.linked(heading).parent.is_some_and(|item| {
+                    matches!(
+                        document.linked(item).kind,
+                        EventKind::Start(Tag::Item { .. })
+                    ) && in_tight_list(document, item)
+                        && {
+                            // The block before it, past at most one separator, as
+                            // `Document::normalize` leaves at most one between two blocks
+                            // (`definition_before`).
+                            let previous =
+                                document.previous_sibling(heading).and_then(|previous| {
+                                    if matches!(
+                                        document.linked(previous).kind,
+                                        EventKind::Separator { .. }
+                                    ) {
+                                        document.previous_sibling(previous)
+                                    } else {
+                                        Some(previous)
+                                    }
+                                });
+                            previous.is_some_and(|left| {
+                                self.needs_blank_line_before(document, left, heading, || true)
+                            })
+                        }
+                })
+            }
+        }
     }
 
     /// No JS equivalent.
@@ -3463,6 +3634,8 @@ impl<'a> State<'a> {
             open_emails: Vec::new(),
             literal_markers: Vec::new(),
             defer_literals: false,
+            edge_lines: 0,
+            encoded_lines: Vec::new(),
             attention_plan: Vec::new(),
             local: Local::arena(),
             runs: Vec::new(),
@@ -3509,6 +3682,8 @@ impl<'a> State<'a> {
             plans: super::plan::Plans::default(),
             shapes: core::cell::RefCell::new(Vec::new()),
             silent: core::cell::RefCell::new(Vec::new()),
+            text_runs: core::cell::RefCell::default(),
+            unwrapped: core::cell::RefCell::default(),
             may_write_nothing: false,
             open_labels: Vec::new(),
             guard_ticks: alloc::collections::BTreeMap::new(),
@@ -3765,9 +3940,13 @@ impl<'a> State<'a> {
         previous: NodeIndex,
     ) -> Option<char> {
         match &document.linked(id).kind {
-            // A soft break is written as a line ending, which is never a literal prefix.
             EventKind::Text(value) => {
-                super::escape::literal_prefix(value.resolve(document.source()).unwrap())
+                let value = value.resolve(document.source()).unwrap();
+                if self.options.line_wrapping == LineWrapping::Preserve {
+                    super::escape::literal_prefix(value)
+                } else {
+                    super::escape::literal_prefix(&self.unwrapped_value(document, id, value))
+                }
             }
             EventKind::Start(Tag::Emphasis) => Some(self.options.emphasis),
             EventKind::Start(Tag::Strong) => Some(self.options.strong),
@@ -3780,11 +3959,7 @@ impl<'a> State<'a> {
                         id,
                         destination,
                         title.is_some(),
-                        ends_at_boundary(
-                            document,
-                            previous,
-                            self.options.line_wrapping == LineWrapping::Unwrap,
-                        ),
+                        ends_at_boundary(document, previous, self),
                         self,
                     ) {
                         WrittenLink::Bare(text) => return text.chars().next(),
@@ -3861,13 +4036,377 @@ impl<'a> State<'a> {
         })
     }
 
+    /// The value that text `id`, of `value`, is written with: as it is, but under
+    /// `LineWrapping::Unwrap`, as that writes it (`handle::unwrapped_values`). What is written
+    /// around text is judged by this value, as without unwrapping, so that a line ending that
+    /// unwrapping keeps is written as it would be without.
+    #[inline]
+    pub(super) fn text_value<'d, S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeIndex,
+        value: &'d str,
+    ) -> Cow<'d, str> {
+        if self.options.line_wrapping == LineWrapping::Preserve {
+            Cow::Borrowed(value)
+        } else {
+            self.unwrapped_value(document, id, value)
+        }
+    }
+
+    /// The value that `LineWrapping::Unwrap` writes text `id`, of `value`, with (`text_value`).
+    #[inline(never)]
+    fn unwrapped_value<'d, S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeIndex,
+        value: &'d str,
+    ) -> Cow<'d, str> {
+        self.unwrapped_of(document, id, value, |written| {
+            written.map_or(Cow::Borrowed(value), |written| {
+                Cow::Owned(String::from(written))
+            })
+        })
+    }
+
+    /// Whether text `id`, of `value`, is written other than as it is (`text_value`), as only
+    /// `LineWrapping::Unwrap` writes text, without the copy that `unwrapped_value` makes.
+    #[inline(never)]
+    pub(super) fn unwrapping_changes<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeIndex,
+        value: &str,
+    ) -> bool {
+        self.options.line_wrapping != LineWrapping::Preserve
+            && self.unwrapped_of(document, id, value, |written| written.is_some())
+    }
+
+    /// `answer` of the value that `LineWrapping::Unwrap` writes text `id`, of `value`, with, where
+    /// it is not `value` (`handle::unwrapped_values`), found once for each block. Text without a
+    /// line ending that starts and ends with neither a space nor a tab is in no run that holds one.
+    fn unwrapped_of<S: AsRef<str>, R>(
+        &self,
+        document: &Document<S>,
+        id: NodeIndex,
+        value: &str,
+        answer: impl FnOnce(Option<&str>) -> R,
+    ) -> R {
+        let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+        let bytes = value.as_bytes();
+        if !bytes.contains(&b'\n')
+            && !bytes.first().is_some_and(blank)
+            && !bytes.last().is_some_and(blank)
+        {
+            return answer(None);
+        }
+        // The phrasing block that holds the text, or the node written on its own that does.
+        let mut block = id;
+        while let Some(parent) = document
+            .linked(block)
+            .parent
+            .filter(|_| self.serialization_root != Some(block))
+        {
+            block = parent;
+            if !is_phrasing(&document.linked(block).kind) {
+                break;
+            }
+        }
+        // A state writes one document.
+        let mut unwrapped = self.unwrapped.borrow_mut();
+        if unwrapped.block != Some(block) {
+            *unwrapped = Unwrapped {
+                block: Some(block),
+                values: super::handle::unwrapped_values(document, block),
+            };
+        }
+        let written = unwrapped
+            .values
+            .binary_search_by_key(&id, |&(id, _)| id)
+            .ok()
+            .map(|at| unwrapped.values[at].1.as_str());
+        answer(written)
+    }
+
+    /// Whether phrasing node `id` is text written starting with a line ending (`text_value`).
+    fn starts_with_line<S: AsRef<str>>(&self, document: &Document<S>, id: NodeIndex) -> bool {
+        match &document.linked(id).kind {
+            EventKind::Text(value) if self.options.line_wrapping == LineWrapping::Preserve => {
+                value.starts_with_line_ending(document.source())
+            }
+            EventKind::Text(value) => self
+                .text_value(document, id, value.resolve(document.source()).unwrap())
+                .starts_with('\n'),
+            _ => false,
+        }
+    }
+
+    /// Mark the line endings at the edges of text `id` that are written `&#xA;` (`edge_line_bits`)
+    /// to be written so (`write_safe`). The plan's own edits to the edges of text
+    /// (`attention::ENCODE_FIRST`, `ENCODE_LAST`) do not serve here: it chooses them for the
+    /// characters it finds written, which must be the reference already, and only where a run of
+    /// markers needs one. Each write of the text marks it, the trial writes that plan the runs (`pieces`)
+    /// and those that judge what is next to text (`after_child`) among them, so they write it as
+    /// the writer then does, and its neighbours are judged next to what is written.
+    #[cold]
+    fn line_edges<S: AsRef<str>>(&mut self, document: &Document<S>, id: NodeIndex) {
+        self.edge_lines |= self.edge_line_bits(document, id);
+    }
+
+    /// The offsets in `value`, text `id` as it is written (`text_value`), of the line endings at its
+    /// edges that are written `&#xA;` (`edge_line_bits`), in order, as a heading judges them
+    /// (`format_heading_as_setext`).
+    pub(super) fn edge_line_endings<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeIndex,
+        value: &str,
+    ) -> [Option<usize>; 2] {
+        if !edge_lines(value.as_bytes()) {
+            return [None; 2];
+        }
+        edge_line_positions(self.edge_line_bits(document, id), value, 0)
+    }
+
+    /// Of text `id`, whether its first line ending, or its last where `last`, is written `&#xA;`
+    /// (`edge_line_bits`), where line endings in text are written as they are, as a link next to
+    /// the text judges (`format_link_as_auto_link`).
+    pub(super) fn edge_line_encoded<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        id: NodeIndex,
+        last: bool,
+    ) -> bool {
+        self.edge_line_bits(document, id) & if last { LAST_LINE } else { FIRST_LINE } != 0
+    }
+
+    /// The line endings at the edges of text `id` that are written `&#xA;`, its first after the
+    /// spaces and tabs it starts with (`FIRST_LINE`) and its last before those it ends with
+    /// (`LAST_LINE`), as its run of text siblings judges them (`find_text_run`), found once for
+    /// each run and kept by text (`text_runs`). The run reads each text as it is written
+    /// (`text_value`), which is fixed for the write, so the first answer holds for the whole write.
+    /// Every cause needs text, attention or inline HTML written next to the text, or attention
+    /// around it, so text with none of them, as a line ending between two links, is answered
+    /// without finding its run.
+    fn edge_line_bits<S: AsRef<str>>(&self, document: &Document<S>, id: NodeIndex) -> u8 {
+        let node = document.linked(id);
+        let near = |next: Option<NodeIndex>, back: bool| {
+            self.nearest_written(document, next, back)
+                .is_some_and(|next| match &document.linked(next).kind {
+                    EventKind::Text(_) | EventKind::Html { block: false, .. } => true,
+                    _ => is_attention(document, next),
+                })
+        };
+        if !near(document.previous_sibling(id), true)
+            && !near(node.next_sibling, false)
+            && !node
+                .parent
+                .is_some_and(|parent| is_attention(document, parent))
+        {
+            return 0;
+        }
+        let at = self.local.index(id);
+        if self.text_runs.borrow().get(at).copied().unwrap_or(0) & EDGES_KNOWN == 0 {
+            self.find_text_run(document, id);
+        }
+        self.text_runs.borrow()[at] & (FIRST_LINE | LAST_LINE)
+    }
+
+    /// Find the run of text siblings that text `id` is in, the texts with nothing written between
+    /// them, as a tree as parsed splits one text at each character reference where its normalized
+    /// tree holds one, and keep the line endings at the edges of each of its texts that are
+    /// written `&#xA;` (`edge_line_bits`), judged by where they are in the run, as in one text.
+    ///
+    /// A run of attention before a line ending cannot open, nor one after it close, as the line
+    /// ending is whitespace, but either can next to the reference, which reads back as a line
+    /// ending in text. So a line ending that is the run's first character other than a space or
+    /// tab is written `&#xA;` where it starts the run after a tag that would start an HTML block
+    /// alone on its line (`tag_alone_before`) or at the start of the children of attention, or
+    /// follows spaces and tabs, at least one, after attention; and the same of its last, before
+    /// the run's end at the end of those children, or before spaces and tabs before attention.
+    /// The spaces and tabs are then written as they are, as whitespace next to the run: starting
+    /// or ending a line, they would be written as references, whose `;` or `&` the run would have
+    /// next to it as punctuation, which can leave its attention no spelling.
+    ///
+    /// Escapes write text by text, and write a line ending after another as `&#xA;`, as of two in a
+    /// row only the first can be written as it is, the second leaving a blank line, so of a
+    /// text's line ending before one that starts the next text, escapes write the first as it is
+    /// and the second as a reference. Where the run goes on from the second in line endings and then spaces and tabs,
+    /// at least one, to the end of attention's children, a space or tab after the last would be
+    /// written next to its closing run, which it could not flank, unless it starts a line, where
+    /// it is written as a reference: so there the first is written `&#xA;` too, except where it is
+    /// the run's first character other than a space or tab, after spaces and tabs, at least one,
+    /// that start the children, as these are then written next to the opening run unless they
+    /// end a line.
+    ///
+    /// Three walks go over the run: back to its first text, from there to its last, and back.
+    #[cold]
+    #[inline(never)]
+    fn find_text_run<S: AsRef<str>>(&self, document: &Document<S>, id: NodeIndex) {
+        let value = |at: NodeIndex| match &document.linked(at).kind {
+            EventKind::Text(value) => {
+                self.text_value(document, at, value.resolve(document.source()).unwrap())
+            }
+            _ => unreachable!("a run holds text alone"),
+        };
+        let blank = |byte: &u8| matches!(byte, b' ' | b'\t');
+        // The nearest sibling that writes something, and whether it is text of the run.
+        let sibling = |at: NodeIndex, back: bool| {
+            let next = if back {
+                document.previous_sibling(at)
+            } else {
+                document.linked(at).next_sibling
+            };
+            let next = self.nearest_written(document, next, back);
+            (
+                next,
+                next.is_some_and(|next| matches!(document.linked(next).kind, EventKind::Text(_))),
+            )
+        };
+        let mut first = id;
+        let before = loop {
+            match sibling(first, true) {
+                (Some(previous), true) => first = previous,
+                (before, _) => break before,
+            }
+        };
+        // The run's length, and where its first character other than a space or tab is, and
+        // where its last ends.
+        let (mut length, mut lead, mut trail) = (0, None, 0);
+        let mut last = first;
+        let after = loop {
+            let text = value(last);
+            let bytes = text.as_bytes();
+            if let Some(at) = bytes.iter().position(|byte| !blank(byte)) {
+                lead.get_or_insert(length + at);
+            }
+            if let Some(at) = bytes.iter().rposition(|byte| !blank(byte)) {
+                trail = length + at + 1;
+            }
+            length += bytes.len();
+            match sibling(last, false) {
+                (Some(next), true) => last = next,
+                (after, _) => break after,
+            }
+        };
+        let lead = lead.unwrap_or(length);
+        let in_attention = document
+            .linked(id)
+            .parent
+            .is_some_and(|parent| is_attention(document, parent));
+        let attention =
+            |node: Option<NodeIndex>| node.is_some_and(|node| is_attention(document, node));
+        let (attention_before, attention_after) = (attention(before), attention(after));
+        let (starts, ends) = (
+            before.is_none() && in_attention,
+            after.is_none() && in_attention,
+        );
+        // What a line ending that starts the run is written `&#xA;` after.
+        let opens = starts
+            || self.serialization_root != Some(first)
+                && before.is_some_and(|before| {
+                    self.tag_alone_before(document, before)
+                        && self.is_written_first(document, before)
+                });
+        // Back from the last text: whether the run from the text after on is line endings and
+        // then spaces and tabs, at least one, that end attention's children, whether it is spaces
+        // and tabs alone, and whether it starts with a line ending.
+        let (mut ending, mut blanks, mut line) = (false, true, false);
+        let (mut end, mut at) = (length, last);
+        loop {
+            let text = value(at);
+            let bytes = text.as_bytes();
+            let start = end - bytes.len();
+            let mut bits = EDGES_KNOWN;
+            if let Some(offset) = bytes.iter().position(|byte| !blank(byte)) {
+                let position = start + offset;
+                if bytes[offset] == b'\n'
+                    && position == lead
+                    && if position == 0 {
+                        opens
+                    } else {
+                        attention_before
+                    }
+                {
+                    bits |= FIRST_LINE;
+                }
+            }
+            if let Some(offset) = bytes.iter().rposition(|byte| !blank(byte)) {
+                let position = start + offset;
+                if bytes[offset] == b'\n'
+                    && position + 1 == trail
+                    && if trail == length {
+                        ends
+                    } else {
+                        attention_after
+                    }
+                    || offset + 1 == bytes.len()
+                        && bytes[offset] == b'\n'
+                        && line
+                        && ending
+                        && !(position == lead && lead > 0 && starts)
+                {
+                    bits |= LAST_LINE;
+                }
+            }
+            // One line ending between spaces and tabs is the text's first and its last.
+            if bits != EDGES_KNOWN && text.trim_matches([' ', '\t']) == "\n" {
+                bits |= FIRST_LINE | LAST_LINE;
+            }
+            *slot(&mut self.text_runs.borrow_mut(), self.local.index(at)) = bits;
+            let rest = text.trim_start_matches('\n');
+            ending = ends && spaces_and_tabs(rest) && if rest.is_empty() { ending } else { blanks };
+            blanks &= spaces_and_tabs(&text);
+            line = bytes.first() == Some(&b'\n');
+            if at == first {
+                break;
+            }
+            end = start;
+            at = sibling(at, true).0.expect("the run holds it");
+        }
+    }
+
+    /// Apply the escapes of the line endings that `mark_edge_lines` marked, and clear its marks. A
+    /// line ending after a tag alone (`State::tag_alone_before`), or at an edge of the children of
+    /// attention or before sibling text that starts with one (`State::line_edges`), is written
+    /// `&#xA;`, which the runs next to it and the email addresses judge as the punctuation it ends
+    /// with.
+    #[cold]
+    #[inline(never)]
+    fn apply_edge_lines(&mut self, input: &str, start: usize) {
+        let edges = core::mem::take(&mut self.edge_lines);
+        for line in edge_line_positions(edges, input, start)
+            .iter()
+            .flatten()
+            .copied()
+        {
+            let at = self.applied.partition_point(|&position| position < line);
+            if self.applied.get(at) != Some(&line) {
+                self.applied.insert(at, line);
+            }
+        }
+    }
+
     pub fn write_safe(&mut self, input: &str, info: &Info, encode: Option<char>) {
         let before = info.before(&self.output);
         let start = before[0].len() + before[1].len();
         let end = start + input.len();
         self.escapes.clear();
         let scopes = super::escape::scopes(&self.stack);
-        let bytes = super::escape::collect(before, input, info.after, scopes, &mut self.escapes);
+        self.encoded_lines.clear();
+        // Few texts start or end with a line ending written so, which are marked apart.
+        let edges = self.edge_lines != 0;
+        if edges {
+            mark_edge_lines(&mut self.encoded_lines, self.edge_lines, input, start);
+        }
+        let bytes = super::escape::collect(
+            before,
+            input,
+            info.after,
+            scopes,
+            &mut self.escapes,
+            &mut self.encoded_lines,
+        );
         self.escapes.sort_unstable_by_key(|entry| entry.0);
         self.escapes.dedup_by(|right, left| {
             if right.0 == left.0 {
@@ -3923,6 +4462,9 @@ impl<'a> State<'a> {
             }
             self.applied.push(position);
         }
+        if edges {
+            self.apply_edge_lines(input, start);
+        }
         // Whether a run of `*` or `_` can open or close, and whether a `~` pairs, depend on their
         // neighbours as written, so decide them afterwards.
         let after_written = info.after.chars().next();
@@ -3940,7 +4482,10 @@ impl<'a> State<'a> {
                 input,
                 start,
                 [before_last, after_written],
-                self.parse.strikethrough == crate::Strikethrough::SingleOrDouble,
+                (
+                    self.parse.strikethrough == crate::Strikethrough::SingleOrDouble,
+                    before_last == Some('~') && tildes_split_before(info.before(&self.output)),
+                ),
                 &mut self.applied,
             );
         }
@@ -3977,8 +4522,7 @@ impl<'a> State<'a> {
         }
         // An escape or character reference that starts the input starts with punctuation, which a
         // backslash that ends the output before it would escape. Text doubles such a backslash
-        // for what it is written before, which is this, but for an unwrapped soft break that
-        // ends an inline document, which it is written before as a space (#347).
+        // for what it is written before, which is this (#347).
         if self.applied.first() == Some(&start) && safe::escapes_next(&self.output) {
             self.output.push('\\');
         }
@@ -4315,6 +4859,18 @@ fn empty_value(value: &Text<'_>) -> bool {
     }
 }
 
+/// Whether `value` is spaces and tabs alone, or nothing.
+fn spaces_and_tabs(value: &str) -> bool {
+    value.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
+}
+
+/// Whether `value` is spaces, tabs and line endings alone, or nothing.
+fn spaces_tabs_and_line_endings(value: &str) -> bool {
+    value
+        .bytes()
+        .all(|byte| matches!(byte, b' ' | b'\t' | b'\n'))
+}
+
 /// Whether `id` is emphasis, strong or strikethrough.
 fn is_attention<S: AsRef<str>>(document: &Document<S>, id: NodeIndex) -> bool {
     matches!(
@@ -4339,7 +4895,6 @@ pub(crate) fn is_phrasing(kind: &EventKind<'_>) -> bool {
         EventKind::Start(
             Tag::Delete | Tag::Emphasis | Tag::Image { .. } | Tag::Link { .. } | Tag::Strong
         ) | EventKind::HardBreak
-            | EventKind::SoftBreak(_)
             | EventKind::FootnoteReference { .. }
             | EventKind::Code { .. }
             | EventKind::Text(_)
@@ -4348,6 +4903,31 @@ pub(crate) fn is_phrasing(kind: &EventKind<'_>) -> bool {
 }
 
 impl State<'_> {
+    /// Whether `first`, the first child written of what is written on the lines of a paragraph,
+    /// heading or inline document, but a task item's paragraph, whose checkbox is written before
+    /// it, is a complete tag that would start an HTML block of kind 7 alone on its line. A line
+    /// ending in text after it is written `&#xA;`, which keeps it inline, as the parser reads it
+    /// there from `&#xA;` (#609), and its block keeps its first line (`starts_with_block_html`).
+    pub(super) fn tag_alone_before<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        first: NodeIndex,
+    ) -> bool {
+        let node = document.linked(first);
+        let EventKind::Html { value, .. } = &node.kind else {
+            return false;
+        };
+        node.parent.is_some_and(|parent| {
+            matches!(
+                document.linked(parent).kind,
+                EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::Document { .. })
+            ) && !self.is_task_paragraph(document, parent)
+        }) && crate::block_parser::complete_tag_starts_html_block(
+            value.resolve(document.source()).unwrap().as_bytes(),
+            document.parse_options(),
+        )
+    }
+
     /// Whether `id`, if it is a list, can interrupt a paragraph: its first item has something on
     /// its marker's line, if only a checkbox (`item_starts_blank`), and, if ordered, it starts at
     /// 1. A node that is not a list counts as one that can.
@@ -4466,6 +5046,64 @@ impl State<'_> {
     }
 }
 
+/// Whether text of `bytes` has a line ending at an edge, past spaces and tabs alone, if any, which
+/// `State::line_edges` judges. Each edge is looked past only where it is one of those, which in
+/// most text neither is.
+#[inline]
+fn edge_lines(bytes: &[u8]) -> bool {
+    fn line<'a>(mut bytes: impl Iterator<Item = &'a u8>) -> bool {
+        bytes.find(|&&byte| !matches!(byte, b' ' | b'\t')) == Some(&b'\n')
+    }
+    let edge = |byte: Option<&u8>| matches!(byte, Some(b'\n' | b' ' | b'\t'));
+    edge(bytes.first()) && line(bytes.iter()) || edge(bytes.last()) && line(bytes.iter().rev())
+}
+
+/// The line endings of `input`, at `start`, that are written `&#xA;` at its edges, of `edges`
+/// (`State::edge_lines`), in order: for `FIRST_LINE`, its first, after spaces and tabs alone, if
+/// any, and for `LAST_LINE`, its last, before spaces and tabs alone, if any.
+/// Whether `before`, two parts read as one, ends with tildes, one of them escaped, that the run
+/// starting the text after it continues, as sibling texts that a tree as parsed splits a run into
+/// (`escape::tildes`). An odd number of backslashes before a tilde escapes it; more than one ends
+/// the run, as the others are text.
+#[inline(never)]
+fn tildes_split_before(before: [&str; 2]) -> bool {
+    let mut rest = before[1]
+        .chars()
+        .rev()
+        .chain(before[0].chars().rev())
+        .peekable();
+    let (mut escaped, mut run) = (false, true);
+    while run && rest.next_if_eq(&'~').is_some() {
+        let mut backslashes = 0;
+        while rest.next_if_eq(&'\\').is_some() {
+            backslashes += 1;
+        }
+        escaped |= backslashes % 2 == 1;
+        run = backslashes < 2;
+    }
+    escaped
+}
+
+fn edge_line_positions(edges: u8, input: &str, start: usize) -> [Option<usize>; 2] {
+    let (first, last) = (edges & FIRST_LINE != 0, edges & LAST_LINE != 0);
+    let first = Some(input.trim_start_matches([' ', '\t']))
+        .filter(|rest| first && rest.starts_with('\n'))
+        .map(|rest| start + input.len() - rest.len());
+    let last = Some(input.trim_end_matches([' ', '\t']))
+        .filter(|rest| last && rest.ends_with('\n'))
+        .map(|rest| start + rest.len() - 1)
+        .filter(|&line| first != Some(line));
+    [first, last]
+}
+
+/// Add to `lines`, the line endings that the escapes judge as written `&#xA;`, in order, those
+/// of `input`, at `start`, that are written so at its edges (`edge_line_positions`).
+#[cold]
+#[inline(never)]
+fn mark_edge_lines(lines: &mut Vec<usize>, edges: u8, input: &str, start: usize) {
+    lines.extend(edge_line_positions(edges, input, start).iter().flatten());
+}
+
 /// Whether `parent`, whose flow children are being joined, is a list or item, whose joins are a
 /// single line ending when it records no blank line between its blocks.
 pub(super) fn in_list<S: AsRef<str>>(document: &Document<S>, parent: NodeIndex) -> bool {
@@ -4477,14 +5115,11 @@ pub(super) fn in_list<S: AsRef<str>>(document: &Document<S>, parent: NodeIndex) 
 
 /// Whether phrasing `children`, of a paragraph or heading, would start an HTML block if written at
 /// the start of a line: the first is inline HTML of kinds 1–6, or a complete tag with nothing
-/// after it on its line but whitespace, which starts one of kind 7: nothing, or a soft break,
-/// which is written as a line ending. A line ending in text is written `&#xA;`, which keeps the
-/// tag inline (#609). With `unwrap`, a soft break is written as a space, which does not end the
-/// line.
+/// after it, which starts one of kind 7. A line ending in text after it is written `&#xA;`, which
+/// keeps the tag inline (`State::tag_alone_before`, #609).
 fn starts_with_block_html<S: AsRef<str>>(
     document: &Document<S>,
     mut children: impl Iterator<Item = NodeIndex>,
-    unwrap: bool,
 ) -> bool {
     let source = document.source();
     let Some(EventKind::Html { value, .. }) =
@@ -4496,11 +5131,7 @@ fn starts_with_block_html<S: AsRef<str>>(
     let options = document.parse_options();
     crate::block_parser::html_interrupts_paragraph(value)
         || crate::block_parser::complete_tag_starts_html_block(value, options)
-            && match children.next().map(|next| &document.linked(next).kind) {
-                None => true,
-                Some(EventKind::SoftBreak(_)) => !unwrap,
-                Some(_) => false,
-            }
+            && children.next().is_none()
 }
 
 /// Whether flow child `id` is a link reference definition.
@@ -4670,9 +5301,23 @@ impl State<'_> {
         left: NodeIndex,
         right: NodeIndex,
     ) -> bool {
+        self.needs_blank_line_before(document, left, right, || {
+            self.continues_text(document, right)
+        })
+    }
+
+    /// `needs_blank_line`, where `text` says whether `right` continues text (`continues_text`), as
+    /// `setext_heading` asks it of a heading written setext.
+    fn needs_blank_line_before<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        left: NodeIndex,
+        right: NodeIndex,
+        text: impl Fn() -> bool,
+    ) -> bool {
         let right_kind = &document.linked(right).kind;
         let lazy = || {
-            self.continues_lazily(document, right)
+            self.continues_lazily_after(document, right, &text)
                 && ends_in_paragraph(document, left)
                 && quote_ending(document, left).is_none()
         };
@@ -4687,17 +5332,14 @@ impl State<'_> {
                 ))
         };
         match &document.linked(left).kind {
-            EventKind::Start(Tag::Paragraph { .. }) => {
-                self.continues_text(document, right) || cannot_interrupt()
-            }
+            EventKind::Start(Tag::Paragraph { .. }) => text() || cannot_interrupt(),
             // A definition is read from the front of a paragraph, which the next line continues
             // unless it interrupts it.
             EventKind::Definition { .. } => cannot_interrupt(),
             // Unless the parser ends the table after its last row, which it then does whatever the
             // line after it starts.
             EventKind::Start(Tag::Table { .. }) => {
-                (self.continues_text(document, right)
-                    || matches!(right_kind, EventKind::Start(Tag::Table { .. })))
+                (text() || matches!(right_kind, EventKind::Start(Tag::Table { .. })))
                     && !table_full(document, left)
             }
             EventKind::Html { value, block: true } => !HtmlBlockShape::of(
@@ -4801,7 +5443,17 @@ impl State<'_> {
     /// cannot interrupt one either, of kind 7, which reads back as inline HTML in the paragraph
     /// (#420).
     fn continues_lazily<S: AsRef<str>>(&self, document: &Document<S>, right: NodeIndex) -> bool {
-        self.continues_text(document, right)
+        self.continues_lazily_after(document, right, || self.continues_text(document, right))
+    }
+
+    /// `continues_lazily`, where `text` says whether `right` continues text (`continues_text`).
+    fn continues_lazily_after<S: AsRef<str>>(
+        &self,
+        document: &Document<S>,
+        right: NodeIndex,
+        text: impl FnOnce() -> bool,
+    ) -> bool {
+        text()
             || match &document.linked(right).kind {
                 EventKind::Start(Tag::Table { .. }) => true,
                 EventKind::Html { value, block: true } => {
@@ -5141,9 +5793,9 @@ impl State<'_> {
             if let Some((value, shape)) = self.html_parts(document, last) {
                 return item
                     && shape.unclosed
-                    && value.rsplit_once('\n').is_some_and(|(_, line)| {
-                        line.bytes().all(|byte| matches!(byte, b' ' | b'\t'))
-                    });
+                    && value
+                        .rsplit_once('\n')
+                        .is_some_and(|(_, line)| spaces_and_tabs(line));
             }
             node = last;
         }

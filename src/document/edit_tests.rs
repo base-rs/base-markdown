@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 // Random sequences of edits keep each node's `previous` link what the other links make it, as a
 // naive recomputation from the parent and sibling links finds it, a `Resolution` built after
@@ -267,7 +267,7 @@ fn kind(random: &mut Random) -> EventKind<'static> {
         }),
         5 => EventKind::Start(Tag::Emphasis),
         6 | 7 => EventKind::Text(Text::Literal("x")),
-        8 => EventKind::SoftBreak(Text::Literal("\n")),
+        8 => EventKind::Text(Text::Literal("\n")),
         9 | 10 => EventKind::Separator {
             value: Text::Literal("\n"),
             conditional: false,

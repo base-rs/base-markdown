@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Normalizing a document in a session, and asking whether that changes it.
 
@@ -23,6 +23,13 @@ pub fn unchanged_by_normalize<S: AsRef<str> + Clone>(document: &Document<S>) -> 
     session::edit(document.clone(), |mut editor| {
         session::normalize_unchanged(&mut editor)
     })
+}
+
+/// Whether normalizing `document` changes at most how its text is split, as it does for a parsed
+/// paragraph in a container, which holds its text split at each line ending, which normalizing
+/// joins: the normalized tree is the same once adjacent text is joined (`fixture::canonical`).
+pub fn joined_by_normalize<S: AsRef<str> + Clone>(document: &Document<S>) -> bool {
+    super::fixture::canonical(&normalized(document.clone())) == super::fixture::canonical(document)
 }
 
 /// [`unchanged_by_normalize`] of the tree of `view`'s session, as the session leaves it, through a

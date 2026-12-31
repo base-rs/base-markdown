@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Image text is written as phrasing, like link text, so every shape the parser gives it, such as
 //! footnote calls, links and images in it, reads back as itself (#190).
@@ -142,7 +142,8 @@ fn other_phrasing_in_image_text_is_written() {
 #[test]
 fn literal_shaped_text_before_the_end_of_image_text_is_text() {
     // No literal forms in image text, so text shaped like one before its end, or before a soft
-    // break, which unwrapping writes as a space, is written as it is.
+    // break, which unwrapping writes as a space before more content and keeps at the end of the
+    // block, is written as it is.
     for (source, expected) in [
         ("![x@y.z ](u)", "![x@y.z ](u)\n"),
         ("![www.x.com\t](u)", "![www.x.com\t](u)\n"),
@@ -151,9 +152,10 @@ fn literal_shaped_text_before_the_end_of_image_text_is_text() {
         assert_eq!(round_trip(source), expected, "{source:?}");
     }
     for (source, expected) in [
-        ("![x@y.z\n](u)", "![x@y.z ](u)\n"),
-        ("![ www.x.com\n](u)", "![ www.x.com ](u)\n"),
-        ("> ![https://a.b\n](u)", "> ![https://a.b ](u)\n"),
+        ("![x@y.z\n](u) b", "![x@y.z ](u) b\n"),
+        ("![ www.x.com\n](u) b", "![ www.x.com ](u) b\n"),
+        ("> ![https://a.b\n](u) b", "> ![https://a.b ](u) b\n"),
+        ("![x@y.z\n](u)", "![x@y.z\n](u)\n"),
     ] {
         let markdown = normalize_markdown(source).unwrap();
         assert_eq!(markdown, expected, "{source:?}");
@@ -219,8 +221,8 @@ fn image_text_is_linear() {
 
 /// A hard break in image text renders as a space in the alternative text whatever made it, as
 /// cmark-gfm renders one: a parsed hard break, which holds its line ending, and one that an edit
-/// appends, with a soft break after it, which normalizing joins into it, or without, so a tree
-/// renders as its written form does (#528).
+/// appends, so a tree renders as its written form does (#528). A line ending in text after it is
+/// content, which renders as a space too.
 #[test]
 fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
     use base_markdown::stream::{Event, EventKind, Tag, TagKind, Target, Text};
@@ -239,7 +241,7 @@ fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
         assert_eq!(alt(&to_html_with_options(source, &options)), "a b");
     }
     let text = |value: &str| EventKind::Text(Text::from(value.to_owned()));
-    let line_ending = || EventKind::SoftBreak(Text::from("\n".to_owned()));
+    let line_ending = || EventKind::Text(Text::from("\n".to_owned()));
     for (children, normalize, expected) in [
         (
             vec![EventKind::HardBreak, EventKind::HardBreak],
@@ -251,10 +253,11 @@ fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
             false,
             "a b",
         ),
+        // A line ending in text after one, which normalizing keeps, renders as a space of its own.
         (
             vec![text("a"), EventKind::HardBreak, line_ending(), text("b")],
             true,
-            "a b",
+            "a  b",
         ),
         (vec![text("a"), EventKind::HardBreak], false, "a "),
     ] {
@@ -312,22 +315,21 @@ fn hard_breaks_in_image_text_render_as_a_space_whatever_made_them() {
     }
 }
 
-/// A line ending in text in image text is written as a character reference, which reads back as
-/// that text: the alternative text renders it as a line ending, and renders a soft break, which a
-/// line ending written as it is reads back as, as a space (#483). A soft break is written as a line
-/// ending, and a line ending in text as a reference in link text too, as everywhere (#609).
+/// A line ending in text in image text is written as it is, which reads back as that text, but
+/// after another, where it is written `&#xA;`, as two would make a blank line, as in link text and
+/// everywhere in phrasing; the alternative text renders it as a space (#483).
 #[test]
-fn line_endings_in_image_text_are_written_as_references() {
+fn line_endings_in_image_text_are_written_as_they_are() {
     for (source, expected) in [
-        ("![a&#10;b](u)\n", "![a&#xA;b](u)\n"),
-        ("![*a&#10;b*](u)\n", "![*a&#xA;b*](u)\n"),
-        ("[![a&#10;b](v)](u)\n", "[![a&#xA;b](v)](u)\n"),
-        ("![a&#10;&#10;b](u)\n", "![a&#xA;&#xA;b](u)\n"),
-        ("![a&#10;\nb](u)\n", "![a&#xA;\nb](u)\n"),
+        ("![a&#10;b](u)\n", "![a\nb](u)\n"),
+        ("![*a&#10;b*](u)\n", "![*a\nb*](u)\n"),
+        ("[![a&#10;b](v)](u)\n", "[![a\nb](v)](u)\n"),
+        ("![a&#10;&#10;b](u)\n", "![a\n&#xA;b](u)\n"),
+        ("![a&#10;\nb](u)\n", "![a\n&#xA;b](u)\n"),
         ("![a\\\n&#10;b](u)\n", "![a\\\n&#xA;b](u)\n"),
-        ("![a&#10;b][r]\n\n[r]: u\n", "![a&#xA;b][r]\n\n[r]: u\n"),
+        ("![a&#10;b][r]\n\n[r]: u\n", "![a\nb][r]\n\n[r]: u\n"),
         ("![a\nb](u)\n", "![a\nb](u)\n"),
-        ("[a&#10;b](u)\n", "[a&#xA;b](u)\n"),
+        ("[a&#10;b](u)\n", "[a\nb](u)\n"),
     ] {
         assert_eq!(round_trip(source), expected, "{source:?}");
         for parse in [ParseOptions::default(), ParseOptions::commonmark()] {

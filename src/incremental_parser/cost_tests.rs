@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Deterministic measures of the work of incremental parsing, which must stay linear in the
 //! input however it is divided.
@@ -298,7 +298,8 @@ fn blocks_are_delivered_as_they_are_pulled() {
     };
     for (head, row) in [
         ("| a | b |\n| - | - |\n", "| b | c |\n"),
-        ("", "word word\n"),
+        // Text continues across line endings, so each line holds emphasis to be many events.
+        ("", "word *a*\n"),
         ("", "- item\n"),
         ("", "> *a* b\n"),
     ] {

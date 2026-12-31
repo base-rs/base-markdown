@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 #[path = "helpers/markdown_serializer_link_reference.rs"]
 mod helpers;
@@ -84,7 +84,7 @@ fn reference_before_colon_round_trip() {
             "- [ ] a\n  [^1]\\: x\n\n[^1]: n\n",
         ),
         ("*a\n[^1]\\: x*\n\n[^1]: n", "*a\n[^1]\\: x*\n\n[^1]: n\n"),
-        ("a&#xA;[^1]\\: x\n\n[^1]: n", "a&#xA;[^1]: x\n\n[^1]: n\n"),
+        ("a&#xA;[^1]\\: x\n\n[^1]: n", "a\n[^1]\\: x\n\n[^1]: n\n"),
         (
             "a\n[^a\\]b]\\: x\n\n[^a\\]b]: n",
             "a\n[^a\\]b]\\: x\n\n[^a\\]b]: n\n",
@@ -616,10 +616,13 @@ fn shortcut_text_under_unwrap() {
             "[a&#xA;b]\n\n[a&#xA;b]: /u\n",
             "[a b][a&#xA;b]\n\n[a&#xA;b]: /u\n",
         ),
-        // In an ATX heading, the label's line ending is written as a space.
+        // The line ending at the edge of the heading is kept, and the label spells it `&#xA;`, so
+        // the heading is ATX, where the label's spelling, with the line ending between content a
+        // space, spells the text. The label's line ending between content does not make it
+        // setext, as written so it is a space, and the heading written again stays ATX.
         (
             "[a\nb&#xA;]\n===\n\n[a\nb&#xA;]: /u\n",
-            "# [a b ][a b&#xA;]\n\n[a\nb&#xA;]: /u\n",
+            "# [a b&#xA;]\n\n[a\nb&#xA;]: /u\n",
         ),
     ] {
         let document = support::normalized(
@@ -645,10 +648,12 @@ fn shortcut_text_under_unwrap_is_the_text_as_written() {
         ..MarkdownOptions::default()
     };
     let options = ParseOptions::default();
-    // The text `a ` before the soft break is `a  b` unwrapped, which the label reads back as.
+    // The reference's space, text of its own, and the line ending after it are one run, which
+    // unwrapping writes as one space, as normalizing joins them, so the text no longer spells the
+    // label and the reference is written full.
     assert_eq!(
         written("[a&#x20;\nb]\n\n[a&#x20; b]: /u\n", &options, &unwrap),
-        "[a&#x20; b]\n\n[a&#x20; b]: /u\n"
+        "[a b][a&#x20;\nb]\n\n[a&#x20; b]: /u\n"
     );
     // What unwrapping joins on the line after a hard break, `+ b`, would start a list there, so
     // that line is indented.
@@ -662,10 +667,12 @@ fn shortcut_text_under_unwrap_is_the_text_as_written() {
         written("[x\t  \n][]\n===\n\n[x\t  \n]: /u\n", &options, &unwrap),
         "[x\t  \n][]\n===\n\n[x\t  \n]: /u\n"
     );
-    // After a tab and one space, it is a soft break, which an ATX heading writes as a space.
+    // After a tab and one space, it is a line ending in text, which unwrapping keeps at the edge
+    // of the heading, and the reference is written as its label spells it, so the heading stays
+    // setext.
     assert_eq!(
         written("[x\t \n][]\n===\n\n[x\t \n]: /u\n", &options, &unwrap),
-        "# [x ][]\n\n[x\t \n]: /u\n"
+        "[x\t \n][]\n===\n\n[x\t \n]: /u\n"
     );
     // The first link's first text, edited to `value`, or its children, to `markdown`.
     let edited = |source: &str, value: Option<&str>, markdown: &str| {
@@ -694,11 +701,11 @@ fn shortcut_text_under_unwrap_is_the_text_as_written() {
             editor.commit()
         })
     };
-    // `x  `, a soft break and `a` are `x   a` unwrapped, which its own spelling is a spelling of
-    // `x a`, while the label reads back as `x a`.
-    let document = edited("[x\na]\n\n[x a]: /u\n", Some("x  "), "");
+    // `x  ⏎a` is `x a` unwrapped, which its own spelling is a spelling of `x a`, the label, while
+    // without unwrapping, two spaces before the line ending would be a hard break.
+    let document = edited("[x\na]\n\n[x a]: /u\n", Some("x  \na"), "");
     let output = to_markdown_with_options(&document, &unwrap).unwrap();
-    assert_eq!(output, "[x   a]\n\n[x a]: /u\n");
+    assert_eq!(output, "[x a]\n\n[x a]: /u\n");
     let reparsed = support::normalized(Document::parse(output, &options).unwrap());
     assert_eq!(
         canonical(&reparsed),
@@ -708,13 +715,12 @@ fn shortcut_text_under_unwrap_is_the_text_as_written() {
     assert!(support::round_trip::refuses_reference_text(
         &document, &error
     ));
-    // A shortcut that nothing binds, whose text holds a line ending, as a soft break in a table
-    // cell becomes at the commit, is written unwrapped as itself where its text, unwrapped, is a
-    // spelling of its label, and the expected tree keeps it so: its text is its children's, not
-    // the bracketed text it renders as.
+    // A shortcut that nothing binds, whose text starts with a line ending, at the start of the
+    // paragraph, which unwrapping keeps, is written as itself, and the expected tree keeps it so:
+    // its text is its children's, not the bracketed text it renders as.
     let document = edited("[a]\n", Some("\na"), "");
     let output = to_markdown_with_options(&document, &unwrap).unwrap();
-    assert_eq!(output, "[ a]\n");
+    assert_eq!(output, "[\na]\n");
     let reparsed = support::normalized(Document::parse(output, &options).unwrap());
     assert_eq!(
         canonical(&reparsed),
@@ -1258,7 +1264,8 @@ fn links_after_footnote_calls_respell_text_after_html_and_autolinks() {
 /// Under `LineWrapping::Unwrap`, a shortcut or collapsed reference whose label holds an encoded
 /// line ending is written full, as its unwrapped text, where the line ending is a space, is no
 /// spelling of the label, and it reads back so, as contract 3.3 compares the round trip (#504).
-/// One whose text holds a soft break stays a shortcut, as the label holds a line ending there.
+/// One whose text holds a raw line ending stays a shortcut, as the label holds a line ending
+/// there.
 #[test]
 fn a_reference_whose_label_holds_an_encoded_line_ending_is_written_full_when_unwrapped() {
     use support::round_trip::{round_trip, Outcome};
@@ -1302,11 +1309,12 @@ fn a_reference_whose_label_holds_an_encoded_line_ending_is_written_full_when_unw
     }
 }
 
-/// Under `LineWrapping::Unwrap`, a shortcut or collapsed reference whose text holds a soft break
+/// Under `LineWrapping::Unwrap`, a shortcut or collapsed reference whose text holds a line ending
 /// and inline HTML with a line ending, where the writer's own spelling escapes a character the
-/// label does not, is written with its label unwrapped as `Unwrap` writes text: the soft break a
-/// space, and the line ending in the HTML, whose value is raw, kept. It was written full, as each
-/// spelling tried made both spaces, and so read back with other HTML (#625).
+/// label does not, is written with its label unwrapped as `Unwrap` writes text: the line ending in
+/// text between content a space, and the line ending in the HTML, whose value is raw, kept. It was
+/// written full, as each spelling tried made both spaces, and so read back with other HTML (#625).
+/// A line ending in text at the edge of the block is kept too, as it is in text.
 #[test]
 fn an_unwrapped_label_keeps_the_line_endings_of_its_inline_html() {
     use support::round_trip::{round_trip, Outcome};
@@ -1315,22 +1323,24 @@ fn an_unwrapped_label_keeps_the_line_endings_of_its_inline_html() {
         ..MarkdownOptions::default()
     };
     for (source, written) in [
-        ("[\n<a\na>`]", "[ <a\na>`]\n"),
-        ("[\n<a\na>*]", "[ <a\na>*]\n"),
-        ("[\n<a\na><a]", "[ <a\na><a]\n"),
+        ("x [\n<a\na>`]", "x [ <a\na>`]\n"),
+        ("x [\n<a\na>*]", "x [ <a\na>*]\n"),
+        ("x [\n<a\na><a]", "x [ <a\na><a]\n"),
         ("[<a\na=''>\n<a]", "[<a\na=''> <a]\n"),
         ("[x\n<a\na>` y]", "[x <a\na>` y]\n"),
-        ("[\n<a\na>`][]", "[ <a\na>`][]\n"),
-        ("*[\n<a\na>`]*", "*[ <a\na>`]*\n"),
+        ("x [\n<a\na>`][]", "x [ <a\na>`][]\n"),
+        ("*x [\n<a\na>`]*", "*x [ <a\na>`]*\n"),
         (
-            "[\n<a\na>`]\n\n[<a a>`]: /u",
-            "[ <a\na>`]\n\n[<a a>`]: /u\n",
+            "x [\n<a\na>`]\n\n[<a a>`]: /u",
+            "x [ <a\na>`]\n\n[<a a>`]: /u\n",
         ),
         // Two spaces before a line ending in the HTML make no hard break there.
-        ("[\n<a  \na>*]", "[ <a  \na>*]\n"),
+        ("x [\n<a  \na>*]", "x [ <a  \na>*]\n"),
         // In containers, the HTML's next line keeps their markers.
-        ("- [\n  <a\n  a>`]", "- [ <a\n  a>`]\n"),
-        ("> [\n> <a\n> a>`]", "> [ <a\n> a>`]\n"),
+        ("- x [\n  <a\n  a>`]", "- x [ <a\n  a>`]\n"),
+        ("> x [\n> <a\n> a>`]", "> x [ <a\n> a>`]\n"),
+        // At the start of the paragraph, the line ending in text is kept.
+        ("[\n<a\na>`]", "[\n<a\na>`]\n"),
     ] {
         let document = Document::parse(source, &ParseOptions::default()).unwrap();
         assert!(
@@ -1348,14 +1358,336 @@ fn an_unwrapped_label_keeps_the_line_endings_of_its_inline_html() {
     }
 }
 
-/// A line ending in a reference's text is written `&#xA;` (contract 1.4), which spells a label
-/// that holds `&#xA;` there, so a shortcut or collapsed reference whose text an edit gives a line
-/// ending, under a label with whitespace there, has no spelling: written as it is, the line ending
-/// would read back as a soft break, and written full, the reference would read back as another
-/// kind, which only `LineWrapping::Unwrap` writes (#504). Unwrapped, the text is its label again.
-/// A full reference spells its label apart from its text (#609).
+/// Under `LineWrapping::Unwrap`, a shortcut or collapsed reference whose text starts or ends with
+/// a line ending at an edge of the block, which unwrapping keeps, and whose writer's own spelling
+/// escapes a character that the label does not, is written with its label unwrapped and that line
+/// ending kept, as the text is. Each spelling tried made it a space, so the reference was written
+/// full, which an unbound one, as the default options keep, reads back as its text and the label
+/// in brackets. A line ending between content is a space, as it is in text.
 #[test]
-fn a_line_ending_an_edit_gives_a_shortcut_reference_has_no_spelling() {
+fn an_unwrapped_label_keeps_a_line_ending_at_an_edge_of_the_block() {
+    use support::round_trip::{round_trip, Outcome};
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for (source, written) in [
+        ("[<a\nb\n]", "[<a b\n]\n"),
+        ("[\n<a\nb]", "[\n<a b]\n"),
+        ("[\n<a\nb\n]", "[\n<a b\n]\n"),
+        ("x [<a\nb\n]", "x [<a b\n]\n"),
+        ("*[<a\nb\n]*", "*[<a b\n]*\n"),
+        ("[<a\nb\n][]", "[<a b\n][]\n"),
+        ("![<a\nb\n]", "![<a b\n]\n"),
+        ("> [<a\nb\n]", "> [<a b\n> ]\n"),
+        ("[<a\nb\n]\n\n[<a b]: /u", "[<a b\n]\n\n[<a b]: /u\n"),
+        // The run of line endings at the edge is kept, as the text's own spelling writes it,
+        // with `&#xA;` after a line ending, and as the label writes it.
+        ("[a\nb&#xA;\n]", "[a b&#xA;\n]\n"),
+        ("[a\nb\n&#xA;]", "[a b\n&#xA;]\n"),
+        ("[\n&#xA;a\nb]", "[\n&#xA;a b]\n"),
+        ("[&#xA;\na\nb]", "[&#xA;\na b]\n"),
+        ("[ &#9;\n &#xA;\na\nb]", "[ &#9;\n &#xA;\na b]\n"),
+        ("[<a\nb&#xA;\n]", "[<a b&#xA;\n]\n"),
+        ("x [a\nb&#xA;\n]", "x [a b&#xA;\n]\n"),
+        // Not at an edge of the block, the line ending is a space.
+        ("[<a\nb\n] x", "[<a b ] x\n"),
+    ] {
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
+        assert!(
+            matches!(round_trip(document.clone(), &unwrap, false), Outcome::Pass),
+            "{:?}",
+            source
+        );
+        // The tree as parsed, whose texts a character reference splits, is written so too.
+        assert_eq!(
+            to_markdown_with_options(&document, &unwrap).unwrap(),
+            written,
+            "{:?} as parsed",
+            source
+        );
+        let document = support::normalized(document);
+        assert_eq!(
+            to_markdown_with_options(&document, &unwrap).unwrap(),
+            written,
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// Under `LineWrapping::Unwrap`, a shortcut or collapsed reference that no definition binds, whose
+/// text unwrapping leaves no spelling of its label, though the label spells its text as it is, is
+/// written as without unwrapping, so it reads back as its text, and has its HTML: where a line
+/// ending kept at an edge of the block would start a block, as `*` or `1.` after it, and where the
+/// label holds `&#xA;`, which unwrapping makes a space. Written full, it would read back as its
+/// text and its label in brackets. A bound one is still written full, and in an ATX heading,
+/// which is one line, one whose label holds a line ending is too, as before, but not in a heading
+/// that is setext.
+#[test]
+fn an_unbound_reference_that_unwrapping_leaves_no_spelling_is_written_as_without_it() {
+    use support::round_trip::{round_trip, Outcome};
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for (source, written) in [
+        ("[\n*\n]&b]", "[\n*\n]\\&b]\n"),
+        ("![\n1.\n]*", "![\n1.\n]\\*\n"),
+        ("[\n*\n][]&b]", "[\n*\n][]\\&b]\n"),
+        ("[\n1.\na\n] y", "[\n1.\na\n] y\n"),
+        ("[a&#xA;b]", "[a&#xA;b]\n"),
+        ("[a&#xA;b] x", "[a&#xA;b] x\n"),
+        ("x [&#xA;\na\nb]", "x [&#xA;\na\nb]\n"),
+        // Bound, it is written full, which binds.
+        ("[\n*\n]&b]\n\n[*]: /u", "[\n\\* ][\n*\n]\\&b]\n\n[*]: /u\n"),
+        (
+            "[a&#xA;b]\n\n[a&#xA;b]: /u",
+            "[a b][a&#xA;b]\n\n[a&#xA;b]: /u\n",
+        ),
+        // In an ATX heading, which is one line, it is written full.
+        ("x [&#xA;\na\nb]\n===", "# x [ a b][&#xA; a b]\n"),
+        ("y [a&#xA;\nb]\n===", "# y [a b][a&#xA; b]\n"),
+        // In a heading that is setext for another reason, here a hard break, it is written as in
+        // a paragraph, which the round trip's oracle takes the heading's form for from the output.
+        ("x\\\ny [a&#xA;\nb]\n===", "x\\\ny [a&#xA;\nb]\n==\n"),
+        (
+            "> x\\\n> y [a&#xA;\n> b]\n> ===",
+            "> x\\\n> y [a&#xA;\n> b]\n> ==\n",
+        ),
+        (
+            "- x\\\n  y [a&#xA;\n  b]\n  ---",
+            "- x\\\n  y [a&#xA;\n  b]\n  --\n",
+        ),
+        // Where unwrapping leaves a spelling, it is unwrapped.
+        ("[x\n*\n]&b]", "[x * ]\\&b]\n"),
+    ] {
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
+        assert!(
+            matches!(round_trip(document.clone(), &unwrap, false), Outcome::Pass),
+            "{:?}",
+            source
+        );
+        let document = support::normalized(document);
+        assert_eq!(
+            to_markdown_with_options(&document, &unwrap).unwrap(),
+            written,
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// Under `LineWrapping::Unwrap`, whether a heading of level 1 or 2 is written setext for its
+/// shortcut or collapsed reference is the tree's, not its spelling's: only a line ending that the
+/// label spells as it is at an edge where unwrapping keeps the text's counts. So `x [⏎&&#xA;]⏎===`,
+/// whose label's line ending as it is falls between content, which unwrapping makes a space, and
+/// whose kept line ending the label spells `&#xA;`, is written ATX, and written again it stays so.
+/// It was written setext, and written again ATX, as the respelled label holds no line ending.
+/// Under `LineWrapping::Unwrap`, a reference that no definition binds, whose label holds a line
+/// ending, and that unwrapping leaves no spelling of, is written full in an ATX heading, its label
+/// on one line, which it normalizes as. So a tight list whose item holds a table and then that
+/// heading, which an edit gives, stays tight, as the round trip's oracle expects it, which took
+/// the label as it is, and so judged the heading setext and the list loose (#168).
+#[test]
+fn an_unbound_reference_written_full_in_an_atx_heading_keeps_a_list_tight() {
+    use base_markdown::stream::Reference;
+    use support::round_trip::{round_trip, Outcome};
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    let source = "- | a |\n  | - |\n  # x [b]\n";
+    let document = Document::parse(source, &ParseOptions::default()).unwrap();
+    let document = document.edit(MarkdownOptions::default(), |mut editor| {
+        let link = editor
+            .find(|kind| matches!(kind, EventKind::Start(Tag::Link(_))))
+            .id();
+        let text = editor
+            .descendants(link)
+            .find(|&id| matches!(editor.node(id).unwrap().kind(), EventKind::Text(_)))
+            .unwrap();
+        editor
+            .set_kind(
+                link,
+                EventKind::Start(Tag::Link(Target::Reference(Box::new(Reference {
+                    kind: base_markdown::ReferenceKind::Shortcut,
+                    label: EventText::from(String::from("&#xA;\na\nb")),
+                })))),
+            )
+            .unwrap();
+        editor.set_text(text, "\n\na\nb").unwrap();
+        editor.commit()
+    });
+    assert!(canonical(&document)
+        .iter()
+        .any(|line| line.starts_with("List") && line.contains("tight: true")));
+    assert_eq!(
+        to_markdown_with_options(&document, &unwrap).unwrap(),
+        "- | a |\n  | --- |\n  # x [ a b][&#xA; a b]\n"
+    );
+    assert!(matches!(
+        round_trip(document, &unwrap, false),
+        Outcome::Pass
+    ));
+}
+
+/// Under `LineWrapping::Unwrap`, a heading whose shortcut reference's label spells a line ending
+/// that unwrapping keeps at an edge is setext, as its label spells it, where it fits. After a
+/// table in an item of a tight list, which an edit gives, setext would need a blank line, which
+/// makes the list loose, and an ATX heading cannot hold the line ending, where `&#xA;` would spell
+/// another label, so the reference has no spelling, as under `LineWrapping::Preserve`, which
+/// writes the text's line endings `&#xA;` there (contract 3.3). Elsewhere it is written setext.
+#[test]
+fn a_reference_that_keeps_a_line_ending_in_a_heading_after_a_table_in_a_tight_list_is_unwritable() {
+    use support::fixture::{
+        AlignKind, Definition, Heading, LinkReference, List, ListItem, Node, ReferenceKind, Root,
+        Table, TableCell, TableRow, Text,
+    };
+    use support::round_trip::{round_trip, Outcome};
+    let text = |value: &str| {
+        Node::Text(Text {
+            value: value.to_owned(),
+            position: None,
+        })
+    };
+    let tree = |first: bool, spread: bool| {
+        let cell = Node::TableCell(TableCell {
+            children: vec![text("a")],
+            position: None,
+        });
+        let row = Node::TableRow(TableRow {
+            children: vec![cell],
+            position: None,
+        });
+        let table = Node::Table(Table {
+            children: vec![row],
+            position: None,
+            align: vec![AlignKind::None],
+        });
+        let reference = Node::LinkReference(LinkReference {
+            children: vec![text("a\nb\n")],
+            position: None,
+            reference_kind: ReferenceKind::Shortcut,
+            identifier: String::from("a\nb\n"),
+            label: Some(String::from("a\nb\n")),
+        });
+        let heading = Node::Heading(Heading {
+            children: vec![text("x "), reference],
+            position: None,
+            depth: 1,
+        });
+        let children = if first {
+            vec![heading, table]
+        } else {
+            vec![table, heading]
+        };
+        let item = Node::ListItem(ListItem {
+            children,
+            position: None,
+            spread,
+            checked: None,
+        });
+        let list = Node::List(List {
+            children: vec![item],
+            position: None,
+            ordered: false,
+            start: None,
+            spread,
+        });
+        let definition = Node::Definition(Definition {
+            position: None,
+            url: String::from("/u"),
+            title: None,
+            identifier: String::from("a\nb\n"),
+            label: Some(String::from("a\nb\n")),
+        });
+        Node::Root(Root {
+            children: vec![list, definition],
+            position: None,
+        })
+        .document()
+    };
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    let document = support::normalized(tree(false, false));
+    assert!(canonical(&document)
+        .iter()
+        .any(|line| line.starts_with("List") && line.contains("tight: true")));
+    for options in [&unwrap, &MarkdownOptions::default()] {
+        let error = to_markdown_with_options(&document, options).unwrap_err();
+        assert_eq!(error.rule_id, "unwritable-node");
+    }
+    // In a loose list, and first in its item, it is written setext.
+    for (first, spread, written) in [
+        (
+            false,
+            true,
+            "- | a |\n  | --- |\n\n  x [a b\n  ]\n  =\n\n[a\nb\n]: /u\n",
+        ),
+        (
+            true,
+            false,
+            "- x [a b\n  ]\n  =\n  | a |\n  | --- |\n\n[a\nb\n]: /u\n",
+        ),
+    ] {
+        let document = support::normalized(tree(first, spread));
+        assert_eq!(
+            to_markdown_with_options(&document, &unwrap).unwrap(),
+            written
+        );
+        assert!(matches!(
+            round_trip(document, &unwrap, false),
+            Outcome::Pass
+        ));
+    }
+}
+
+#[test]
+fn a_heading_with_an_unwrapped_reference_is_written_stably() {
+    use support::round_trip::{round_trip, Outcome};
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for (source, written) in [
+        ("x [\n&&#xA;]\n===", "# x [ &&#xA;]\n"),
+        ("x [ &&#xA;]\n===", "# x [ &&#xA;]\n"),
+        ("x [a\nb&#xA;]\n===", "# x [a b&#xA;]\n"),
+        // A line ending as it is at the kept edge makes it setext, written again too.
+        ("x [a\nb\n]\n===", "x [a b\n]\n=\n"),
+        ("x [\na\nb\n]\n===", "x [ a b\n]\n=\n"),
+        ("x *[a\nb\n]*\n===", "x *[a b\n]*\n==\n"),
+        ("x [a\nb\n]\n---", "x [a b\n]\n-\n"),
+    ] {
+        let document = Document::parse(source, &ParseOptions::default()).unwrap();
+        assert!(
+            matches!(round_trip(document.clone(), &unwrap, false), Outcome::Pass),
+            "{:?}",
+            source
+        );
+        let document = support::normalized(document);
+        let once = to_markdown_with_options(&document, &unwrap).unwrap();
+        assert_eq!(once, written, "{:?}", source);
+        let again = Document::parse(once.as_str(), &ParseOptions::default()).unwrap();
+        assert_eq!(
+            to_markdown_with_options(&support::normalized(again), &unwrap).unwrap(),
+            once,
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// A line ending in text is written as it is, in a reference's text too, where it reads back as the
+/// same text and the label with whitespace there, so a shortcut or collapsed reference whose text an
+/// edit gives a line ending, under a label with whitespace there, is written as it is and reads
+/// back bound, as a full reference is, which spells its label apart from its text (#504, #609).
+/// Unwrapped, the text is its label again.
+#[test]
+fn a_line_ending_an_edit_gives_a_shortcut_reference_is_written_as_it_is() {
     for (source, unwrapped) in [
         ("[a b]\n\n[a b]: u\n", "[a b]\n\n[a b]: u\n"),
         ("[a b][]\n\n[a b]: u\n", "[a b][]\n\n[a b]: u\n"),
@@ -1384,11 +1716,7 @@ fn a_line_ending_an_edit_gives_a_shortcut_reference_has_no_spelling() {
             commit_unchanged(editor)
         });
         let written = to_markdown(&document).map_err(|error| error.rule_id);
-        if source.starts_with("[a b][c]") {
-            assert_eq!(written.unwrap(), "[a&#xA;b][c]\n\n[c]: u\n");
-        } else {
-            assert_eq!(written, Err("unwritable-node"), "{source:?}");
-        }
+        assert_eq!(written, Ok(source.replacen("a b", "a\nb", 1)), "{source:?}");
         let options = MarkdownOptions {
             line_wrapping: LineWrapping::Unwrap,
             ..MarkdownOptions::default()

@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! What a commit repaired: the kinds of repair, each transparent or structural by its kind
 //! alone, and the report that lists them ([`crate::Editor::commit_into`]).
@@ -65,11 +65,6 @@ pub enum RepairKind {
     /// Text or inline HTML without a value, but in a task item's paragraph, is removed. Transparent: it
     /// renders nothing.
     RemoveEmptyPhrasing,
-    /// A soft break in a table cell, or in a heading of level 3 to 6, which are written on one
-    /// line, becomes text of its value, or of a space in an image's text in a cell. Transparent: a
-    /// soft break renders as its value, and as a space in an image's alternative text. In an
-    /// image in such a heading it is `HeadingAltSoftBreakToText`.
-    SoftBreakToText,
     /// A link reference definition whose label starts with `^`, with no definition before it in
     /// its container, which reads back as a footnote definition, is removed, once each reference
     /// bound to it is a resource (`LabelToResource`). Transparent: a definition renders nothing.
@@ -90,25 +85,17 @@ pub enum RepairKind {
     /// value that lacks one with the output's line ending, which may not be LF.
     CodeFinalLineEndingNotLf,
     /// Text or inline HTML without a value in a task item's paragraph is removed. Structural: the
-    /// renderer writes a space after the checkbox before what comes first, but before a soft
-    /// break, so what comes first may change it.
+    /// renderer writes a space after the checkbox before what comes first, but before text that
+    /// starts with a line ending, so what comes first may change it.
     RemoveEmptyPhrasingInTask,
     /// Inline code without a language directly after inline code is joined into it, with a space
     /// between them in a table cell where the joined value would not be a cell's. Structural: two
     /// code elements render as one.
     JoinCode,
-    /// A soft break directly after a break is joined into it. Structural: its line ending goes.
-    JoinBreaks,
     /// A hard break in a table cell, or in a heading of level 3 to 6, which are written on one
-    /// line, becomes text of a line ending. Structural: its `<br />` goes, and inside an image the
-    /// space it renders in the alternative text becomes a line ending.
+    /// line, becomes text of a line ending. Structural: its `<br />` goes; inside an image, the
+    /// line ending renders as the space it rendered as in the alternative text.
     HardBreakToText,
-    /// A soft break in an image's text in a heading of level 3 to 6, which is written on one line,
-    /// becomes text of its value, a line ending, as outside the image. Structural: the
-    /// alternative text renders a line ending where it rendered a space; the heading's anchor,
-    /// which reads a soft break as a line ending, stays, where a space would change it at the
-    /// heading's end.
-    HeadingAltSoftBreakToText,
     /// Inline code in a table cell that holds a `|` after an odd number of backslashes gets a space
     /// before each such `|`. Structural: the space renders.
     SpaceCellCodePipe,
@@ -139,8 +126,9 @@ pub enum RepairKind {
     /// Whitespace at the edges of attention moves out of it. Structural: it renders outside the
     /// element.
     MoveWhitespaceOutOfAttention,
-    /// Soft breaks at either edge, and hard breaks at the end, of a paragraph, heading, table cell or
-    /// inline document are removed. Structural: their line endings go.
+    /// Hard breaks at the end of a paragraph, heading, table cell or inline document are removed.
+    /// Structural: their line endings go. A line ending in text there stays, as it is written
+    /// `&#xA;`, as a space there is written `&#x20;`.
     TrimBreaks,
     /// Attention without children is removed. Structural: its empty element goes.
     RemoveEmptyAttention,
@@ -261,12 +249,6 @@ impl RepairKind {
                 "text or inline HTML without a value",
                 "Markdown cannot write one",
             ),
-            Self::SoftBreakToText => (
-                Transparent,
-                "soft-break-to-text",
-                "a soft break in a table cell or a heading of level 3 to 6",
-                "they are written on one line",
-            ),
             Self::RemoveCaretDefinition => (
                 Transparent,
                 "remove-caret-definition",
@@ -303,23 +285,11 @@ impl RepairKind {
                 "inline code without a language directly after inline code",
                 "the parser reads them as one",
             ),
-            Self::JoinBreaks => (
-                Structural,
-                "join-breaks",
-                "a soft break directly after a break",
-                "the parser reads them as one",
-            ),
             Self::HardBreakToText => (
                 Structural,
                 "hard-break-to-text",
                 "a hard break in a table cell or a heading of level 3 to 6",
                 "they are written on one line",
-            ),
-            Self::HeadingAltSoftBreakToText => (
-                Structural,
-                "heading-alt-soft-break-to-text",
-                "a soft break in an image's text in a heading of level 3 to 6",
-                "the heading is written on one line, and a space would change its anchor",
             ),
             Self::SpaceCellCodePipe => (
                 Structural,
@@ -372,7 +342,7 @@ impl RepairKind {
             Self::TrimBreaks => (
                 Structural,
                 "trim-breaks",
-                "soft breaks at either edge, and hard breaks at the end, of a paragraph, heading, table cell or inline document",
+                "hard breaks at the end of a paragraph, heading, table cell or inline document",
                 "the parser reads none there",
             ),
             Self::RemoveEmptyAttention => (
@@ -702,7 +672,7 @@ impl Listed {
 
 // Every kind, in the order of its bit, to name the kinds of a debug message.
 #[cfg(any(test, debug_assertions))]
-const KINDS: [RepairKind; 40] = [
+const KINDS: [RepairKind; 37] = [
     RepairKind::JoinText,
     RepairKind::CodeFinalLineEnding,
     RepairKind::ItemSpread,
@@ -712,16 +682,13 @@ const KINDS: [RepairKind; 40] = [
     RepairKind::LabelToResource,
     RepairKind::ReshapeLabel,
     RepairKind::RemoveEmptyPhrasing,
-    RepairKind::SoftBreakToText,
     RepairKind::RemoveCaretDefinition,
     RepairKind::JoinHtmlBlocks,
     RepairKind::ReshapeRenderedLabel,
     RepairKind::CodeFinalLineEndingNotLf,
     RepairKind::RemoveEmptyPhrasingInTask,
     RepairKind::JoinCode,
-    RepairKind::JoinBreaks,
     RepairKind::HardBreakToText,
-    RepairKind::HeadingAltSoftBreakToText,
     RepairKind::SpaceCellCodePipe,
     RepairKind::RespellInlineHtml,
     RepairKind::DropCellLineTabulations,

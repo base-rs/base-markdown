@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Autolink selection adapted from `mdast-util-to-markdown`.
 use crate::{
@@ -14,7 +14,7 @@ use crate::{
         char::{classify, Kind},
         scheme::{scheme, SchemeKind},
     },
-    Document, LineWrapping, LinkForm, NodeIndex, NodeSyntax,
+    Document, LinkForm, NodeIndex, NodeSyntax,
 };
 
 /// How the serializer writes a link that is not a reference.
@@ -66,13 +66,7 @@ pub fn written_link<'a, S: AsRef<str>>(
             // whitespace, which only what is before the literal, as `_` is, keeps from being one.
             literal(true).filter(|text| {
                 after_boundary
-                    && boundary_after(
-                        document,
-                        id,
-                        state.options.line_wrapping == LineWrapping::Unwrap,
-                        !is_email(destination, text),
-                        state,
-                    )
+                    && boundary_after(document, id, !is_email(destination, text), state)
                     && !(is_email(destination, text) && underscores(text, Kind::Whitespace).0)
                     && !(state.parse.inline_code_info && text.contains(":`"))
             })
@@ -113,42 +107,93 @@ pub fn boundary(character: char) -> bool {
     matches!(character, ' ' | '\t' | '\n')
 }
 
-/// Whether `node`, written before a link, ends at a boundary, judged from the tree alone. A line
-/// ending in text is written `&#xA;`, or a space where `unwrap`, as a soft break is (#609).
+/// Whether `node`, written before a link, ends at a boundary, judged from the tree alone, with text
+/// as it is written (`State::text_value`). A line ending that ends text is one where it is written
+/// as one (`ends_in_line_ending`), and not where it is written `&#xA;` (#609).
 pub fn ends_at_boundary<S: AsRef<str>>(
     document: &Document<S>,
     node: NodeIndex,
-    unwrap: bool,
+    state: &State,
 ) -> bool {
     match &document.linked(node).kind {
-        EventKind::Text(value) => value
-            .resolve(document.source())
-            .unwrap()
-            .chars()
-            .next_back()
-            .is_some_and(|last| boundary(last) && (last != '\n' || unwrap)),
-        EventKind::SoftBreak(_) | EventKind::HardBreak => true,
+        EventKind::Text(value) => {
+            let text = state.text_value(document, node, value.resolve(document.source()).unwrap());
+            text.chars().next_back().is_some_and(|last| {
+                boundary(last)
+                    && (last != '\n' || ends_in_line_ending(document, node, &text, state))
+            })
+        }
+        EventKind::HardBreak => true,
         _ => false,
     }
 }
 
+/// Whether text `text`, node `node`, which ends in a line ending and is followed by something
+/// written, is written ending in a line ending, or a space where lines are unwrapped, rather than
+/// in `&#xA;`: a line ending in text is written as one but where line endings are encoded, as in a
+/// table cell or an ATX heading, and after a line ending, in the text, that a hard break before it
+/// ends in, or that a block's first line starts after, as two would make a blank line, though a
+/// task item's paragraph starts after its checkbox, except where the text's own edges write
+/// it so (`State::edge_line_encoded`).
+fn ends_in_line_ending<S: AsRef<str>>(
+    document: &Document<S>,
+    node: NodeIndex,
+    text: &str,
+    state: &State,
+) -> bool {
+    let before = &text[..text.len() - 1];
+    !crate::markdown::escape::line_endings_encoded(&state.stack)
+        && !state.edge_line_encoded(document, node, true)
+        && if before.is_empty() {
+            match state.nearest_written(document, document.previous_sibling(node), true) {
+                Some(previous) => !matches!(document.linked(previous).kind, EventKind::HardBreak),
+                None => !at_block_edge(document, node, false, state),
+            }
+        } else {
+            !before.ends_with('\n')
+        }
+}
+
+/// Whether a line ending of text `node`, with nothing written before it in its block, or after it
+/// where `last`, is written `&#xA;`, as the escapes write one at the start or end of a paragraph's,
+/// heading's or inline document's content, though the first of a task item's paragraph is written
+/// as it is, after its checkbox.
+fn at_block_edge<S: AsRef<str>>(
+    document: &Document<S>,
+    node: NodeIndex,
+    last: bool,
+    state: &State,
+) -> bool {
+    let next = if last {
+        document.linked(node).next_sibling
+    } else {
+        document.previous_sibling(node)
+    };
+    state.nearest_written(document, next, !last).is_none()
+        && document.linked(node).parent.is_some_and(|parent| {
+            matches!(
+                document.linked(parent).kind,
+                EventKind::Start(Tag::Paragraph { .. } | Tag::Heading(_) | Tag::Document { .. })
+            ) && (last || !state.is_task_paragraph(document, parent))
+        })
+}
+
 /// Whether what follows the link starts at a boundary: whitespace before more content, a line
-/// ending, or the end of a paragraph, heading or table cell. Spaces and tabs before a line ending
-/// or the end of a block are written as references, which a link would take, so they do not count,
-/// and neither does a node whose first character is only known once written. Unwrapped
-/// (`unwrap`), a soft break is written as a space, and so is each run of line endings, spaces and
-/// tabs in text that holds a line ending, so they count as spaces, as the text that a soft break
-/// reads back as does (#207, #245). A line ending written as `&#xA;` is taken by a `www.` or
-/// scheme literal before it (`references`), though not by an email, so it does not count before
-/// one: every line ending in text (#609), a soft break where every one is written so
-/// (`encoded`), as in a table cell or an ATX heading, and one that ends a paragraph, heading or
-/// inline document, as a soft break at the end of an inline document, which normalizing keeps
-/// (#347). Spaces and tabs before a line ending in text are written as they are, as it is no line
-/// ending once written. What writes nothing (`State::writes_nothing`) is passed over.
+/// ending, or the end of a paragraph, heading or table cell. Spaces and tabs before the end of a
+/// block are written as references, which a link would take, so they do not count, and nor does
+/// the one space or tab before a line ending, of which only the last is written so, nor a node
+/// whose first character is only known once written. Text is judged as it is written
+/// (`State::text_value`), where unwrapping writes a run of line endings, spaces and tabs as a
+/// space (#207, #245). A line ending written as `&#xA;` is taken by a `www.` or scheme literal
+/// before it (`references`), though not by an email, so it does not count before one: every one
+/// where line endings in text are encoded (`encoded`), as in a table cell or an ATX heading, one
+/// that ends a paragraph, heading or inline document (#347, #609), and one that the text's own
+/// edges write so (`State::edge_line_encoded`). Spaces and tabs before a line ending so written
+/// are written as they are, as it is no line ending once written. What writes nothing
+/// (`State::writes_nothing`) is passed over.
 fn boundary_after<S: AsRef<str>>(
     document: &Document<S>,
     id: NodeIndex,
-    unwrap: bool,
     references: bool,
     state: &State,
 ) -> bool {
@@ -159,54 +204,52 @@ fn boundary_after<S: AsRef<str>>(
     };
     let node = document.linked(id);
     let kind = |sibling: NodeIndex| &document.linked(sibling).kind;
-    // Whether soft break `sibling` is written as a reference that the link takes.
-    let taken = |sibling: NodeIndex| {
-        references
-            && (encoded
-                || written_after(sibling).is_none()
-                    && node.parent.is_some_and(|parent| {
-                        matches!(
-                            document.linked(parent).kind,
-                            EventKind::Start(
-                                Tag::Paragraph { .. } | Tag::Heading(_) | Tag::Document { .. }
-                            )
-                        )
-                    }))
-    };
-    let whitespace: &[char] = if unwrap {
-        &[' ', '\t', '\n']
-    } else {
-        &[' ', '\t']
+    // Whether the first line ending of text `sibling`, which `rest`, the text after its spaces and
+    // tabs, starts with, is written as `&#xA;`: where every one is, where the text's edges write
+    // it so, or where it ends the text, before nothing that is written, of a paragraph, heading
+    // or inline document.
+    let encoded_at = |sibling: NodeIndex, rest: &str| {
+        encoded
+            || state.edge_line_encoded(document, sibling, false)
+            || rest.len() == 1 && at_block_edge(document, sibling, true, state)
     };
     let mut next = written_after(id);
-    // Whether spaces or tabs come first. Normalized text is not followed by more text, so after
-    // text of only spaces and tabs comes another kind of node, or the end; unwrapped, soft breaks
-    // and such text can alternate, and text that is not normalized is split at escapes and
-    // references.
-    let mut spaces = false;
+    // How many spaces or tabs come first. Normalized text is not followed by more text, so after
+    // text of only spaces and tabs comes another kind of node, or the end; text that is not
+    // normalized is split at escapes and references.
+    let mut blanks = 0;
     loop {
         match next.map(kind) {
             Some(EventKind::Text(value)) => {
-                let value = value.resolve(document.source()).unwrap();
-                let rest = value.trim_start_matches(whitespace);
-                spaces |= rest.len() < value.len();
+                let value = state.text_value(
+                    document,
+                    next.unwrap(),
+                    value.resolve(document.source()).unwrap(),
+                );
+                let rest = value.trim_start_matches([' ', '\t']);
+                blanks += value.len() - rest.len();
+                let spaces = blanks > 0;
                 match rest.chars().next() {
-                    Some('\n') => return spaces || !references,
+                    // Before `&#xA;` spaces and tabs are written as they are. The last before a
+                    // line ending written as one is written as a reference, which the link
+                    // takes, and those before it as they are.
+                    Some('\n') if encoded_at(next.unwrap(), rest) => {
+                        return spaces || !references;
+                    }
+                    Some('\n') => return blanks != 1,
                     Some(_) => return spaces,
                     None => {}
                 }
             }
-            Some(EventKind::SoftBreak(_)) if unwrap => spaces = true,
-            Some(EventKind::SoftBreak(_)) => return !spaces && !taken(next.unwrap()),
             Some(EventKind::HardBreak) => return false,
-            Some(_) => return spaces,
+            Some(_) => return blanks > 0,
             None => {
                 return node
                     .parent
                     .is_some_and(|parent| match document.linked(parent).kind {
                         EventKind::Start(
                             Tag::Paragraph { .. } | Tag::Heading(_) | Tag::TableCell,
-                        ) => !spaces,
+                        ) => blanks == 0,
                         _ => false,
                     })
             }
@@ -348,9 +391,16 @@ fn before_link<'a, S: AsRef<str>>(
     let last = match &document.linked(previous).kind {
         EventKind::Text(value) => {
             let text = value.resolve(document.source()).unwrap();
-            let last = text.chars().next_back().unwrap();
-            // A CR is written as a reference.
-            let last = if last == '\r' || encodes_before(document, id, destination, text, state) {
+            // Its last character as written (`State::text_value`), where the text before it is
+            // as it is.
+            let written = state.text_value(document, previous, text);
+            let last = written.chars().next_back().unwrap();
+            // A CR is written as a reference, and so is a line ending where it is not written as
+            // one (`ends_in_line_ending`).
+            let last = if last == '\r'
+                || last == '\n' && !ends_in_line_ending(document, previous, &written, state)
+                || encodes_before(document, id, destination, text, state)
+            {
                 ';'
             } else {
                 last
@@ -360,7 +410,7 @@ fn before_link<'a, S: AsRef<str>>(
                 text: Some(text),
             };
         }
-        EventKind::SoftBreak(_) | EventKind::HardBreak => '\n',
+        EventKind::HardBreak => '\n',
         EventKind::Start(Tag::Emphasis | Tag::Strong | Tag::Delete) => '*',
         EventKind::Code { .. } => '`',
         EventKind::Html { .. } => '>',

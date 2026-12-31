@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The tests of `tests/markdown_serializer_link_reference.rs` that write a tree that is not normalized (`super`).
 
@@ -272,7 +272,7 @@ fn reference_before_colon_tree_round_trip() {
                 }),
                 definition("r"),
             ],
-            "## [r]:a&#xA;b\n\n[r]: /u\n",
+            "[r]\\:a\nb\n-\n\n[r]: /u\n",
         ),
         (
             vec![
@@ -292,7 +292,7 @@ fn reference_before_colon_tree_round_trip() {
                 }),
                 footnote_definition.clone(),
             ],
-            "a&#xA;[^1]: x\n\n[^1]: n\n",
+            "a\n[^1]\\: x\n\n[^1]: n\n",
         ),
         (
             vec![
@@ -513,7 +513,7 @@ fn links_after_footnote_calls_spell_their_text_otherwise() {
         (
             link_to("r\ns", "/l"),
             &["r\ns", "&#114;\ns"][..],
-            "[^1][r&#xA;s](/l)\n\n[r\ns]: /v\n\n[&#114;\ns]: /v\n\n[^1]: n\n",
+            "[^1][r\n&#115;](/l)\n\n[r\ns]: /v\n\n[&#114;\ns]: /v\n\n[^1]: n\n",
         ),
         // Code spans are written with longer runs of backticks, of each size until one reads
         // back as the same code.

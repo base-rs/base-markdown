@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! How the writer plans the sequences of attention: parsed documents that read back as the same
 //! tree, and the shapes that have no spelling under its invariants, which it rejects.
@@ -128,7 +128,7 @@ fn parsed_writes_as(source: &str, options: &MarkdownOptions, expected: &str) {
 
 #[test]
 fn the_next_child_is_judged_after_this_one() {
-    // A soft break is written after the text before it, not at the start of the heading, so
+    // A line ending is written after the text before it, not at the start of the heading, so
     // unwrapped it is a space that the `\` before it does not escape.
     let unwrap = markers('*', '*', LineWrapping::Unwrap);
     let unwrap = MarkdownOptions {
@@ -261,4 +261,150 @@ fn markers_next_to_an_encoded_edge_are_escaped() {
         &markers('_', '_', LineWrapping::Preserve),
         "_\\`\\`WWW.a\\_&#x5F;k:`c`_\n",
     );
+}
+
+/// A line ending at an edge of attention, which the parser reads from a reference such as
+/// `&#xA;`, is written as one, as a run next to it could not flank it as whitespace. So a tree as
+/// parsed, which normalizing has not moved it out of, reads back as itself, as its source does.
+/// What is next to it is judged as written, as the trial writes that plan the runs write it so.
+#[test]
+fn line_endings_at_the_edges_of_attention_are_references() {
+    for (source, written) in [
+        ("*a&#xA;*\n", "*a&#xA;*\n"),
+        ("*&#xA;a*\n", "*&#xA;a*\n"),
+        ("**a&#xA;**\n", "**a&#xA;**\n"),
+        ("~~&#xA;a~~\n", "~~&#xA;a~~\n"),
+        ("~a&#xA;~\n", "~~a&#xA;~~\n"),
+        ("x *a&#xA;* y\n", "x *a&#xA;* y\n"),
+        ("[*a&#xA;*](/u)\n", "[*a&#xA;*](/u)\n"),
+        ("> *a&#xA;*\n", "> *a&#xA;*\n"),
+        // Next to other whitespace written as references.
+        ("*a&#x9;&#xA;*\n", "*a\t&#xA;*\n"),
+        ("*&#xA;&#x20;a*\n", "*&#xA; a*\n"),
+        ("*a&#xD;&#xA;*\n", "*a&#xD;&#xA;*\n"),
+        // Text of line endings alone, and a run that the reference is next to.
+        ("*&#xA;&#xA;*\n", "*&#xA;&#xA;*\n"),
+        ("*&#xA;&#xA;&#xA;*\n", "*&#xA;\n&#xA;*\n"),
+        ("_# *&#xA;_\n", "*# \\*&#xA;*\n"),
+        // A run before a space that ends the children, after one that does not start them, is
+        // written as references but its last line ending, which the space starts a line after.
+        ("*a&#x20;\n&#xA;&#x20;*\n", "*a &#xA;\n&#x20;*\n"),
+        ("*a&#x20;\n&#xA;&#xA;&#x20;*\n", "*a &#xA;&#xA;\n&#x20;*\n"),
+    ] {
+        let options = ParseOptions::gfm();
+        let parsed = Document::parse(source, &options).unwrap();
+        let output = support::fixture::to_markdown(&parsed).unwrap();
+        assert_eq!(output, written, "{source:?}");
+        let read = Document::parse(output.as_str(), &options).unwrap();
+        assert_eq!(
+            support::fixture::canonical(&read),
+            support::fixture::canonical(&parsed),
+            "{source:?}"
+        );
+        assert_eq!(
+            support::round_trip::html(&read),
+            support::round_trip::html(&parsed),
+            "{source:?}"
+        );
+    }
+}
+
+/// The parser reads each line ending of a run from a reference, and each written as it is, as a
+/// text of its own, so a tree as parsed does not say which of them its source writes as it is. A
+/// space or tab at an edge of attention can be written only as a reference at the end or start of
+/// a line, where the run beside it can flank it, so the line ending beside it is the one written
+/// as it is. Over attention around every few of these parts, each tree as parsed whose source
+/// writes so each space or tab at an edge is written, and each that is written reads back as
+/// itself.
+#[test]
+fn line_endings_beside_whitespace_at_the_edges_of_attention_end_its_line() {
+    const PARTS: &[&str] = &["&#xA;", "\n", "&#x20;", "&#x9;", "a", "\\*"];
+    let options = ParseOptions::gfm();
+    let blank = |part: &str| matches!(part, "&#x20;" | "&#x9;");
+    let mut parts = Vec::new();
+    let mut spelled = 0;
+    for length in 1..=4 {
+        for mut index in 0..PARTS.len().pow(length) {
+            parts.clear();
+            for _ in 0..length {
+                parts.push(PARTS[index % PARTS.len()]);
+                index /= PARTS.len();
+            }
+            for marker in ["*", "**", "~~", "_"] {
+                let source = format!("{marker}{}{marker}\n", parts.concat());
+                let parsed = Document::parse(source.as_str(), &options).unwrap();
+                let tree = support::fixture::canonical(&parsed);
+                // Attention around all of the parts, which hold no other.
+                let attention =
+                    |entry: &String| ["Emphasis", "Strong", "Delete"].contains(&entry.as_str());
+                let whole = tree.get(2).is_some_and(attention)
+                    && tree.iter().filter(|entry| attention(entry)).count() == 1
+                    && tree[tree.len() - 3].starts_with("End(");
+                match support::fixture::to_markdown(&parsed) {
+                    Ok(output) => {
+                        let read = Document::parse(output.as_str(), &options).unwrap();
+                        assert_eq!(support::fixture::canonical(&read), tree, "{source:?}");
+                        assert_eq!(
+                            support::round_trip::html(&read),
+                            support::round_trip::html(&parsed),
+                            "{source:?}"
+                        );
+                    }
+                    Err(error) => {
+                        let at_line_edges = (!blank(parts[0]) || parts.get(1) == Some(&"\n"))
+                            && (!blank(parts[length as usize - 1])
+                                || length > 1 && parts[length as usize - 2] == "\n");
+                        assert!(!(whole && at_line_edges), "{:?}: {}", source, error);
+                    }
+                }
+                spelled += usize::from(whole);
+            }
+        }
+    }
+    assert!(spelled > 1000, "{}", spelled);
+}
+
+/// A line ending that spaces and tabs alone keep from a run of sibling attention is written as a
+/// reference, so that they are written as they are, as whitespace next to the run, as its source
+/// writes them: starting or ending a line, they would be references, whose `;` or `&` next to
+/// the run is punctuation, after which some attention has no spelling. So these trees as parsed,
+/// where the parser reads the reference and the spaces as siblings, and as normalized, where
+/// they are one text, read back as themselves.
+#[test]
+fn line_endings_between_whitespace_and_sibling_attention_are_references() {
+    for (source, written) in [
+        ("a&#xA; **x**\n", "a&#xA; **x**\n"),
+        ("|&#xA; **x**\n", "|&#xA; **x**\n"),
+        ("a&#xA;&#x9;*x*\n", "a&#xA;\t*x*\n"),
+        ("__*a* &#xA;b__\n", "**_a_ &#xA;b**\n"),
+        ("__*a*&#x20;&#xA;b__\n", "**_a_ &#xA;b**\n"),
+        ("a&#xA; ____*_*.*_*__\n", "a&#xA; ****\\**_._*\\***\n"),
+        (
+            "_____***.**_ &#xA;b__***|*~*__\n",
+            "*****\\*__.__* &#xA;b**\\*_*|*\\~_**\n",
+        ),
+        // A line ending next to the run is written as it is.
+        ("a&#xA;**x**\n", "a\n**x**\n"),
+        ("**x**&#xA;b\n", "**x**\nb\n"),
+    ] {
+        let options = ParseOptions::default();
+        let parsed = Document::parse(source, &options).unwrap();
+        let output = support::fixture::to_markdown(&parsed).unwrap();
+        assert_eq!(output, written, "{source:?}");
+        let read = Document::parse(output.as_str(), &options).unwrap();
+        assert_eq!(
+            support::fixture::canonical(&read),
+            support::fixture::canonical(&parsed),
+            "{source:?}"
+        );
+        let normalized = support::normalized(parsed);
+        assert!(
+            matches!(
+                round_trip(normalized, &MarkdownOptions::default(), false),
+                Outcome::Pass
+            ),
+            "{:?}",
+            source
+        );
+    }
 }

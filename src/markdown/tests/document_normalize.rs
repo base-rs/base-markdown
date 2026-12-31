@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The tests of `tests/document_normalize.rs` that write a tree that is not normalized (`super`).
 
@@ -9,7 +9,7 @@ use crate::support;
 use crate::test_sweep as sweep;
 use crate::tests::helpers::document_normalize::{
     attention, build, build_blocks, build_list, code, delete, describe, emphasis, hard, heading,
-    html, link, new_session, paragraph, rendered, separator, soft, strong, table, text, Block,
+    html, link, new_session, paragraph, rendered, separator, strong, table, text, Block,
 };
 // Only the timing tests use these.
 #[cfg_attr(not(linear_time), allow(unused_imports))]
@@ -475,7 +475,10 @@ fn removing_unwritable_html_and_lists_is_removing_them_by_hand() {
 fn serializing_html_without_a_value_after_a_line_ending_does_not_panic() {
     // Inline HTML at the start of a line is checked for whether it would start an HTML block, which an empty value cannot.
     for value in ["", "<b>"] {
-        let document = build(vec![text("a"), soft(), html(value), text("b")], unsettled);
+        let document = build(
+            vec![text("a"), text("\n"), html(value), text("b")],
+            unsettled,
+        );
         assert_eq!(to_markdown(&document).unwrap(), format!("a\n{value}b\n"));
     }
 }
@@ -678,7 +681,7 @@ fn empty_attention_leaves_nothing_before_what_follows() {
 /// as it is written next to it: text is escaped for the next child written, or for the end of
 /// the paragraph where none is, so a node that writes nothing, attention without children or
 /// holding only such nodes, empty text or inline HTML without a value, changes nothing written
-/// around it. `x!` before a link stays text, a trailing space stays, and a soft break that then
+/// around it. `x!` before a link stays text, a trailing space stays, and a line ending that then
 /// starts the paragraph is written `&#xA;` there, as it is without the node before it.
 #[test]
 fn what_writes_nothing_changes_nothing_written_around_it() {
@@ -692,7 +695,6 @@ fn what_writes_nothing_changes_nothing_written_around_it() {
             Some("l"),
         )
     };
-    let soft = || (EventKind::SoftBreak(Text::Literal("\n")), None);
     let html = || EventKind::Html {
         value: Text::Literal(""),
         block: false,
@@ -715,7 +717,7 @@ fn what_writes_nothing_changes_nothing_written_around_it() {
         (vec![text("a ")], vec![], "a&#x20;\n"),
         (vec![text("1.")], vec![], "1\\.\n"),
         (vec![text("a\t")], vec![], "a&#x9;\n"),
-        (vec![], vec![soft(), text("a")], "&#xA;a\n"),
+        (vec![], vec![text("\n"), text("a")], "&#xA;a\n"),
     ];
     let write = |before: &[(EventKind<'static>, Option<&'static str>)],
                  silent: Option<&(EventKind<'static>, Vec<EventKind<'static>>)>,
@@ -1320,11 +1322,11 @@ fn what_writes_nothing_after_whitespace_keeps_a_link_from_it() {
         value: Text::Literal(""),
         block: false,
     };
-    // The link's source, the text that replaces what follows it on its line, if any, and what the
-    // paragraph is then written as.
+    // The link's source, the text that replaces what follows it, and what the paragraph is then
+    // written as.
     for (source, text, expected) in [
-        ("https://a.bc x", Some(" "), "<https://a.bc>&#x20;\n"),
-        ("https://a.bc\nx", None, "<https://a.bc>&#xA;\n"),
+        ("https://a.bc x", " ", "<https://a.bc>&#x20;\n"),
+        ("https://a.bc\nx", "\n", "<https://a.bc>&#xA;\n"),
     ] {
         for silent in [false, true] {
             let document = Document::parse(source.to_owned(), &ParseOptions::default()).unwrap();
@@ -1333,11 +1335,7 @@ fn what_writes_nothing_after_whitespace_keeps_a_link_from_it() {
             edit(document, |mut editor| {
                 let paragraph = editor.children(editor.root_id()).next().unwrap();
                 let last = editor.children(paragraph).last().unwrap();
-                if let Some(text) = text {
-                    editor.set_text(last, text).unwrap();
-                } else {
-                    editor.detach(last).unwrap();
-                }
+                editor.set_text(last, text).unwrap();
                 if silent {
                     editor.append_child(paragraph, html()).unwrap();
                 }
@@ -1488,7 +1486,7 @@ fn random_phrasing(random: &mut Random, depth: u32) -> Vec<Result<Event<'static>
             )),
             2 => events.push(text("~")),
             3 => events.push(hard()),
-            4 => events.push(soft()),
+            4 => events.push(text("\n")),
             5 => events.push(code(
                 ["a", " "][random.below(2) as usize],
                 [None, Some("x")][random.below(2) as usize],
@@ -1548,7 +1546,7 @@ fn written(result: Result<String, base_markdown::message::Message>) -> Option<St
 }
 
 /// A table with a head row of one cell holding `children`.
-/// Phrasing without its soft and hard breaks, which a table cell cannot hold.
+/// Phrasing without its hard breaks, which a table cell cannot hold.
 fn without_breaks(
     events: Vec<Result<Event<'static>, StreamError>>,
 ) -> Vec<Result<Event<'static>, StreamError>> {
@@ -1558,7 +1556,7 @@ fn without_breaks(
             !matches!(
                 event,
                 Ok(Event {
-                    kind: EventKind::SoftBreak(_) | EventKind::HardBreak,
+                    kind: EventKind::HardBreak,
                     ..
                 })
             )
@@ -1638,7 +1636,7 @@ fn random_flow(random: &mut Random, depth: u32) -> Vec<Block> {
 }
 
 /// Append to `parent` a paragraph of attention that is not normalized: empty strikethrough and an
-/// empty link beside nested emphasis that holds soft breaks in a row.
+/// empty link beside nested emphasis that holds line endings in text in a row.
 fn append_unnormalized_attention<'id>(editor: &mut Editor<'id, String>, parent: NodeId<'id>) {
     let paragraph = editor
         .append_child(parent, EventKind::Start(Tag::Paragraph))
@@ -1649,7 +1647,6 @@ fn append_unnormalized_attention<'id>(editor: &mut Editor<'id, String>, parent: 
             title: None,
         }))
     };
-    let soft = || EventKind::SoftBreak(Text::Literal("\n"));
     editor
         .append_child(paragraph, EventKind::Start(Tag::Delete))
         .unwrap();
@@ -1674,8 +1671,12 @@ fn append_unnormalized_attention<'id>(editor: &mut Editor<'id, String>, parent: 
             },
         )
         .unwrap();
-    editor.append_child(inner, soft()).unwrap();
-    editor.append_child(inner, soft()).unwrap();
+    editor
+        .append_child(inner, EventKind::Text(Text::Literal("\n")))
+        .unwrap();
+    editor
+        .append_child(inner, EventKind::Text(Text::Literal("\n")))
+        .unwrap();
     let text_link = editor.append_child(middle, link()).unwrap();
     editor
         .append_child(text_link, EventKind::Text(Text::Literal("_")))

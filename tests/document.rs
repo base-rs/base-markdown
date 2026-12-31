@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 #[path = "helpers/document.rs"]
 mod helpers;
@@ -1358,7 +1358,9 @@ fn every_parser_path_builds_the_document_that_parsing_does() {
         "[a b]: /u\n\n> [a\n> b] [c][a\n> b] ![a\n> b][]\n".to_string(),
         "[^1]: n\n\n> [^1\n> ] [^1]\n".to_string(),
     ] {
-        let parsed = Document::parse(source.clone(), &options).unwrap();
+        // A built tree is normalized at its commit, which joins the text that a parsed paragraph in
+        // a container holds split at each line ending, so the parsed tree is compared normalized.
+        let parsed = support::normalized(Document::parse(source.clone(), &options).unwrap());
         let nodes = |document: &Document<String>| {
             document
                 .slots()
@@ -1405,18 +1407,19 @@ fn every_parser_path_builds_the_document_that_parsing_does() {
 }
 
 /// `set_text` checks a value as every path that adds a value checks one: text holds any text but
-/// NUL, and a soft break `\n`, the line ending the parser stores for one, as the writer writes it
-/// as a line ending whatever it holds. Any other is rejected with `StreamError::InvalidValue`, and
-/// the node left as it was, whether a range of the source, a constant or a value set before, so a
-/// failed edit changes nothing (#257).
+/// NUL, a line ending too. Any other is rejected with
+/// `StreamError::InvalidValue`, and the node left as it was, whether a range of the source, a
+/// constant or a value set before, so a failed edit changes nothing (#257).
 #[test]
 fn set_text_rejects_an_invalid_value_and_changes_nothing() {
     use base_markdown::stream::StreamError;
     let document = Document::parse("a\nb\n".to_owned(), &ParseOptions::default()).unwrap();
     edit(document, |mut editor| {
         let paragraph = editor.children(editor.root_id()).next().unwrap();
+        // The parser continues the text across the line ending.
         let children: Vec<_> = editor.children(paragraph).collect();
-        let (parsed, soft_break) = (children[0], children[1]);
+        assert_eq!(children.len(), 1);
+        let parsed = children[0];
         let literal = editor
             .append_child(paragraph, EventKind::Text(Text::Literal("c")))
             .unwrap();
@@ -1424,39 +1427,19 @@ fn set_text_rejects_an_invalid_value_and_changes_nothing() {
             .append_child(paragraph, EventKind::Text(Text::Literal("d")))
             .unwrap();
         editor.set_text(set, "de").unwrap();
-        editor.set_text(soft_break, "\n").unwrap();
         // The arena, as it shows whether each value is still a range of the source.
         let state =
             |editor: &Editor<String>| format!("{:?}", editor.view().slots().collect::<Vec<_>>());
         let before = state(&editor);
-        for id in [parsed, soft_break, literal, set] {
+        for id in [parsed, literal, set] {
             assert!(matches!(
                 editor.set_text(id, "x\0y"),
                 Err(StreamError::InvalidValue)
             ));
             assert_eq!(state(&editor), before);
         }
-        for value in ["", " ", "\r\n", "\r", "\n\n", "x"] {
-            assert!(
-                matches!(
-                    editor.set_text(soft_break, value),
-                    Err(StreamError::InvalidValue)
-                ),
-                "{:?}",
-                value
-            );
-            assert!(
-                matches!(
-                    editor.set_kind(soft_break, EventKind::SoftBreak(Text::Literal(value))),
-                    Err(StreamError::InvalidValue)
-                ),
-                "{:?}",
-                value
-            );
-            assert_eq!(state(&editor), before);
-        }
         assert_eq!(editor.view().html(), "<p>a\nbcde</p>\n");
-        // A node that is not text or a soft break is rejected.
+        // A node that is not text is rejected.
         assert!(matches!(
             editor.set_text(paragraph, "x"),
             Err(StreamError::InvalidRange)

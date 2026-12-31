@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! API.
 //!
@@ -257,6 +257,9 @@ fn write_with<'a, S: AsRef<str>>(
         });
         state.may_write_nothing = nothing;
     }
+    // Unwrapping writes text of spaces and tabs alone as nothing where a run that it writes as one
+    // space goes on through it (`State::text_value`).
+    state.may_write_nothing |= options.line_wrapping == LineWrapping::Unwrap;
     state.tree = tree;
     state.runs_planned = check.then_some(true);
     // A table cell written on its own is written as in a table, between nothing, as a row writes

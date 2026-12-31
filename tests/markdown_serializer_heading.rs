@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 mod support;
 use base_markdown::markdown::Options;
@@ -147,8 +147,8 @@ fn heading() {
             depth: 1
         }))
         .unwrap(),
-        "# a&#xA;b\n",
-        "should serialize an heading w/ rank 1 and text w/ a line ending as atx, with it as a reference (#609)"
+        "a\nb\n=\n",
+        "should serialize an heading w/ rank 1 and text w/ a line ending as setext, with it as it is"
     );
 
     assert_eq!(
@@ -401,8 +401,8 @@ fn heading() {
             depth: 1
         }))
         .unwrap(),
-        "# a &#xA; b\n",
-        "should not encode spaces around a line ending in text, written as a reference (#609)"
+        "a&#x20;\n&#x20;b\n=======\n",
+        "should encode spaces around a line ending in text, written as it is"
     );
 
     assert_eq!(
@@ -424,19 +424,22 @@ fn heading() {
 fn a_heading_that_starts_with_block_html_is_written_atx_where_it_can_be() {
     use base_markdown::{Document, MarkdownOptions, ParseOptions};
     use support::round_trip::{round_trip, Outcome};
-    // A line ending in text is written as `&#xA;`, so a heading whose only line endings are in text
-    // is written ATX, where `<div>` or a comment starts no HTML block, as it would on a setext
-    // heading's first line (#371, #609).
+    // A heading of level 1 or 2 with a line ending in text is written setext where that fits with
+    // no repair, and a line ending only at its edges does not ask for it. `<div>` or a comment
+    // first would start an HTML block on a setext heading's first line, so such a heading is
+    // written ATX, where the line ending is written `&#xA;` (#371), and so is one whose first line
+    // ending is after a complete tag, of kind 7, as that one is written `&#xA;` anyway, which
+    // keeps the tag inline.
     for (source, written) in [
         ("# <div>&#xA;\n", "# <div>&#xA;\n"),
         ("# <div>&#xA;x\n", "# <div>&#xA;x\n"),
         ("## <!-- c -->&#xA;\n", "## <!-- c -->&#xA;\n"),
         ("- # <div>&#xA;\n", "- # <div>&#xA;\n"),
         ("[^n]: # <div>&#xA;\n", "[^n]: # <div>&#xA;\n"),
-        ("# a&#xA;b\n", "# a&#xA;b\n"),
+        ("# a&#xA;b\n", "a\nb\n=\n"),
         ("# <x>&#xA;\n", "# <x>&#xA;\n"),
-        // A soft break makes a heading setext, where a complete tag, of kind 7, alone on the
-        // first line would start an HTML block.
+        ("# <x>&#xA;y\n", "# <x>&#xA;y\n"),
+        // A second line ending makes it setext, the first written `&#xA;` after the tag.
         ("<x>&#xA;\na\n===\n", "<x>&#xA;\na\n=\n"),
     ] {
         let document =

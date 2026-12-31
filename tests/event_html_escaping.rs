@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 use base_markdown::stream::Target;
 use base_markdown::{
@@ -335,7 +335,7 @@ fn image_alternative_text_escapes_html_whatever_the_options() {
             value: Text::Literal("<!-- \" onerror=\"x -->"),
             block: false,
         }),
-        event(EventKind::SoftBreak(Text::Literal("\n"))),
+        event(EventKind::Text(Text::Literal("\n"))),
         event(EventKind::End(TagKind::Image)),
         event(EventKind::End(TagKind::Paragraph)),
         event(EventKind::End(TagKind::Document)),

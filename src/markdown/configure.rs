@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Configuration.
 //!
@@ -21,13 +21,13 @@ pub enum IndentOptions {
     Tab,
 }
 
-/// Configuration for soft line breaks in phrasing content.
+/// Configuration for line endings in phrasing text, which are soft line breaks.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum LineWrapping {
-    /// Preserve soft line breaks from the syntax tree (the default).
+    /// Preserve the line endings in text from the syntax tree (the default).
     #[default]
     Preserve,
-    /// Replace soft line breaks with spaces.
+    /// Replace the line endings in text with spaces.
     ///
     /// Explicit Markdown hard breaks, code, and block boundaries are preserved.
     Unwrap,
@@ -36,7 +36,7 @@ pub enum LineWrapping {
 /// Configuration.
 #[derive(Clone, Debug)]
 pub struct Options {
-    /// How to handle soft line breaks in text (default: `LineWrapping::Preserve`).
+    /// How to handle line endings in text (default: `LineWrapping::Preserve`).
     pub line_wrapping: LineWrapping,
     /// Marker to use for bullets of items in unordered lists (`'*'`, `'+'`, or
     /// `'-'`, default: `'-'`).

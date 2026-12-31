@@ -2,7 +2,7 @@
 // Copyright, 2022, by Bernhard Berger.
 // Copyright, 2022-2025, by Titus Wormer.
 // Copyright, 2024, by Nokome Bentley.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 mod support;
 
@@ -688,8 +688,39 @@ fn serialization_escapes_text_that_would_open_frontmatter() {
     });
     assert_eq!(
         support::fixture::to_markdown(&document).unwrap(),
-        "+++&#xA;+++\n"
+        "\\+++\n+++\n"
     );
+    // A text written alone is written as the inline document that holds only it, which starts the
+    // output, so it is escaped as that document is, as a text holding line endings can open and
+    // close frontmatter: even one that does not start its own document, which needs no escape
+    // there.
+    for (options, expected) in [
+        (ParseOptions::default(), "\\+++\n+++"),
+        (ParseOptions::commonmark(), "+++\n+++"),
+    ] {
+        for source in ["\\+++\n+++\n", "a\n\n\\+++\n+++\n"] {
+            let document = normalized(Document::parse(source, &options).unwrap());
+            let text = document
+                .root()
+                .descendants()
+                .filter(|node| matches!(node.kind(), base_markdown::stream::EventKind::Text(_)))
+                .last()
+                .unwrap();
+            let output = support::fixture::to_markdown_node(
+                &document,
+                text,
+                &base_markdown::MarkdownOptions::default(),
+            )
+            .unwrap();
+            assert_eq!(output, expected, "{:?}", source);
+            let mut html = String::new();
+            Document::parse(output.as_str(), &options)
+                .unwrap()
+                .render_html(&base_markdown::CompileOptions::default(), &mut html)
+                .unwrap();
+            assert_eq!(html, "<p>+++\n+++</p>", "{:?}", source);
+        }
+    }
 }
 
 #[test]

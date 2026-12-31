@@ -1,7 +1,7 @@
 // Released under the MIT License.
 // Copyright, 2024, by Bnchi.
 // Copyright, 2024, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The tests of `tests/markdown_serializer_blockquote.rs` that write a tree that is not normalized (`super`).
 
@@ -80,7 +80,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a&#xA;b\n",
+        "> a\n> b\n",
         "should support text w/ a line ending in a block quote"
     );
 
@@ -151,7 +151,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a&#xA;b\n>\n> > a&#xA;`b c`&#xA;d\n> >\n> > # a b\n",
+        "> a\n> b\n>\n> > a\n> > `b c`\n> > d\n> >\n> > # a b\n",
         "should support a block quote in a block quote"
     );
 
@@ -236,7 +236,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a&#xA;`b c`&#xA;d\n",
+        "> a\n> `b c`\n> d\n",
         "should support code (text) in a block quote"
     );
 
@@ -261,7 +261,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> [a\n> b]: <c&#xA;d> \"e\n> f\"\n>\n> a&#xA;b\n",
+        "> [a\n> b]: <c&#xA;d> \"e\n> f\"\n>\n> a\n> b\n",
         "should support a definition in a block quote"
     );
 
@@ -290,7 +290,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a&#xA;*c&#xA;d*&#xA;d\n",
+        "> a\n> *c\n> d*\n> d\n",
         "should support an emphasis in a block quote"
     );
 
@@ -327,7 +327,7 @@ fn block_quote() {
             &Options::default()
         )
         .unwrap(),
-        "> # a&#xA;b\n",
+        "> a\n> b\n> =\n",
         "should support a heading (setext) in a block quote"
     );
 
@@ -366,7 +366,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a <span\n> hidden>&#xA;b\n",
+        "> a <span\n> hidden>\n> b\n",
         "should support html (text) in a block quote"
     );
 
@@ -394,7 +394,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a&#xA;![d&#xA;e](<b&#xA;c> \"f\n> g\")&#xA;h\n",
+        "> a\n> ![d\n> e](<b&#xA;c> \"f\n> g\")\n> h\n",
         "should support an image (resource) in a block quote"
     );
 
@@ -423,7 +423,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a&#xA;![b&#xA;c][d\n> e]&#xA;g\n",
+        "> a\n> ![b\n> c][d\n> e]\n> g\n",
         "should support an image (reference) in a block quote"
     );
 
@@ -454,7 +454,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a&#xA;[d&#xA;e](<b&#xA;c> \"f\n> g\")&#xA;h\n",
+        "> a\n> [d\n> e](<b&#xA;c> \"f\n> g\")\n> h\n",
         "should support a link (resource) in a block quote"
     );
 
@@ -486,7 +486,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a&#xA;[b&#xA;c][d\n> e]&#xA;g\n",
+        "> a\n> [b\n> c][d\n> e]\n> g\n",
         "should support a link (reference) in a block quote"
     );
 
@@ -542,7 +542,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a&#xA;b\n>\n> - c&#xA;d\n> - ***\n> - e&#xA;f\n",
+        "> a\n> b\n>\n> - c\n>   d\n> - ***\n> - e\n>   f\n",
         "should support a list in a block quote"
     );
 
@@ -571,7 +571,7 @@ fn block_quote() {
             position: None,
         }))
         .unwrap(),
-        "> a&#xA;**c&#xA;d**&#xA;d\n",
+        "> a\n> **c\n> d**\n> d\n",
         "should support a strong in a block quote"
     );
 

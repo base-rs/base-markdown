@@ -1,11 +1,11 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 #[path = "helpers/markdown_serializer_table.rs"]
 mod helpers;
 mod support;
 use helpers::built_table;
-use support::session::{commit_unchanged, Read};
+use support::session::{commit_unchanged, normalize_and_commit, Read};
 
 use base_markdown::{
     stream::{EventKind, Tag, Text},
@@ -272,17 +272,17 @@ fn lazy_delimiter_rows_in_containers_stay_text() {
     }
 }
 
-/// A paragraph built with a line that would be a delimiter row, after a soft break, has it escaped,
-/// also outside a container (#146). A line ending in text is written `&#xA;`, which starts no line
-/// (#609).
+/// A paragraph built with a line that would be a delimiter row, after a line ending in text, has it
+/// escaped, also outside a container (#146), whether the text is one node or one per line, which
+/// the commit joins.
 #[test]
 fn synthetic_delimiter_rows_in_paragraphs_stay_text() {
-    for (value, soft, expected) in [
+    for (value, split, expected) in [
         ("a\n| - |", true, "a\n\\| - |\n"),
         ("a\n- | -", true, "a\n\\- | -\n"),
         ("a\n:-:|", true, "a\n\\:-:|\n"),
         ("a\nb\n| - |\n| - |", true, "a\nb\n\\| - |\n\\| - |\n"),
-        ("a\n| - |", false, "a&#xA;| - |\n"),
+        ("a\n| - |", false, "a\n\\| - |\n"),
     ] {
         let document = Document::parse("", &ParseOptions::gfm()).unwrap();
         let document = document.edit(Default::default(), |mut editor| {
@@ -290,7 +290,7 @@ fn synthetic_delimiter_rows_in_paragraphs_stay_text() {
             let paragraph = editor
                 .append_child(root, EventKind::Start(Tag::Paragraph))
                 .unwrap();
-            let lines: Vec<_> = if soft {
+            let lines: Vec<_> = if split {
                 value.split('\n').collect()
             } else {
                 vec![value]
@@ -298,14 +298,14 @@ fn synthetic_delimiter_rows_in_paragraphs_stay_text() {
             for (index, line) in lines.into_iter().enumerate() {
                 if index > 0 {
                     editor
-                        .append_child(paragraph, EventKind::SoftBreak(Text::Literal("\n")))
+                        .append_child(paragraph, EventKind::Text(Text::Literal("\n")))
                         .unwrap();
                 }
                 editor
                     .append_child(paragraph, EventKind::Text(Text::from(line.to_string())))
                     .unwrap();
             }
-            commit_unchanged(editor)
+            normalize_and_commit(editor)
         });
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(markdown, expected, "{value:?}");

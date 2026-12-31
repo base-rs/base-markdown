@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Labels of references, definitions and footnotes: every label the parser reads is one that can
 //! be assigned, and normalizing gives each the shape that reads back wherever it is written.
@@ -319,11 +319,19 @@ fn labels_keep_the_columns_of_tabs_that_containers_partly_consume() {
     ] {
         let document = parse(source);
         assert_eq!(labels(&document)[0], label, "{:?}", source);
-        let (document, unchanged) = document.edit(MarkdownOptions::default(), |mut editor| {
+        // Normalizing changes nothing but how text is split: a paragraph in a container holds its
+        // text split at each line ending, which it joins.
+        let (document, before) = document.edit(MarkdownOptions::default(), |mut editor| {
             reassign(&mut editor, source);
-            support::session::normalize_and_compare(editor)
+            let before = support::fixture::canonical_of_view(editor.view());
+            (support::session::normalize_and_commit(editor), before)
         });
-        assert!(unchanged, "{:?}", source);
+        assert_eq!(
+            support::fixture::canonical(&document),
+            before,
+            "{:?}",
+            source
+        );
         let markdown = to_markdown(&document).unwrap();
         assert_eq!(normalized(document), markdown);
         assert_eq!(
@@ -403,7 +411,7 @@ fn normalizing_indents_label_lines_that_start_a_block_at_some_columns() {
 }
 
 /// A label is written as it is, so a heading that holds one with a line ending is written setext,
-/// even when soft breaks are unwrapped (#192).
+/// even when line endings are unwrapped (#192).
 #[test]
 fn headings_with_labels_that_hold_line_endings_are_setext() {
     let source = "[a b]: /u\n\n[x][a\nb]\n===\n";

@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The clauses of `context/normalize-serialize.md`, the `base_markdown::contract` module, one or more tests each, named `clause_<section>_<clause>_…`. The known gaps (section 8) have ignored repros, named after their issue, with the issue in the reason.
 
@@ -444,7 +444,7 @@ fn clause_1_2_inline_html_is_one_construct() {
             ),
             Err(StreamError::InvalidValue)
         ));
-        // `set_text` sets only the values of text and soft breaks, so no HTML.
+        // `set_text` sets only the values of text, so no HTML.
         assert_rejected(&mut rejecting, StreamError::InvalidRange, |document| {
             document.set_text(tag, "x")
         });
@@ -1329,19 +1329,16 @@ fn clause_1_2_values_are_valid_under_the_documents_options() {
     ));
 }
 
-/// A heading of level 3 to 6 holds no soft or hard break at any depth, as only an ATX
-/// heading gives those levels and it is one line (#217, #257).
-/// A heading of level 3 to 6 is ATX, one line, so a break in it at any depth has no spelling. The
-/// rule looks at ancestors, so it is one of spellability: every path adds the break, and the
-/// commit makes it text of a line ending, written `&#xA;` (`SoftBreakToText`, `HardBreakToText`),
-/// decided by the maintainer on 2026-12-30, and the renderer writes it in any stream (1.2, 3.3,
-/// 5.4).
+/// A heading of level 3 to 6 holds no hard break at any depth, as only an ATX heading gives those
+/// levels and it is one line (#217, #257).
+/// A heading of level 3 to 6 is ATX, one line, so a hard break in it at any depth has no spelling.
+/// The rule looks at ancestors, so it is one of spellability: every path adds the break, and the
+/// commit makes it text of a line ending (`HardBreakToText`), decided by the maintainer on
+/// 2026-12-30, and the renderer writes it in any stream (1.2, 3.3, 5.4). A line ending in text,
+/// the hard break's or any, is written `&#xA;` there.
 #[test]
 fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
-    let breaks = [
-        EventKind::SoftBreak(Text::Literal("\n")),
-        EventKind::HardBreak,
-    ];
+    let breaks = [EventKind::Text(Text::Literal("\n")), EventKind::HardBreak];
     let document = parse("### h *e*\n\nb\nc\n=\n");
     // The ATX heading of `tree`, the emphasis in it, and the setext heading, in that order, at
     // `HEADING`, `EMPHASIS` and `SETEXT`.
@@ -1398,7 +1395,7 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
         )
         .unwrap();
     }
-    // A setext heading holds its break at level 2, and at level 3 the commit makes it text.
+    // A setext heading holds its line ending at level 2, and at level 3 it is written `&#xA;`.
     let leveled = |levels: &[u8]| {
         edit(document.clone(), |mut edited| {
             let setext = headings(&edited)[SETEXT];
@@ -1415,7 +1412,7 @@ fn clause_1_2_a_break_in_a_heading_of_one_line_is_unwritable() {
         round_trip::assert_repaired_and_written(leveled(&[2, 3])),
         "### h *e*\n\n### b&#xA;c\n"
     );
-    // A fragment is read into the heading as a paragraph's phrasing, its breaks with it.
+    // A fragment is read into the heading as a paragraph's phrasing, its line endings with it.
     for (which, fragment, written) in [
         (HEADING, "a\nb", "### a&#xA;b"),
         (EMPHASIS, "a\\\nb", "### h *a&#xA;b*"),
@@ -1762,7 +1759,7 @@ fn random_edit(document: &mut Editor<'_, &str>, random: &mut Random) {
         text(""),
         EventKind::Start(Tag::Emphasis),
         paragraph(),
-        EventKind::SoftBreak(Text::Literal("\n")),
+        EventKind::Text(Text::Literal("\n")),
         EventKind::HardBreak,
         definition("X", "/x"),
     ];
@@ -1919,9 +1916,9 @@ fn without_reference_forms<S: AsRef<str>>(document: &Document<S>) -> Vec<String>
 /// Unwrapped, a soft break after a literal autolink is written as a space, which reads back as
 /// text, so the literal is written as it is before that text: bare before a space and more
 /// content, and not before a space that a hard break follows, which `<…>` or a resource then
-/// writes, or one that ends the block, which is a reference that a literal would take. A soft
-/// break and a hard break after `x@y.z` wrote it bare, and it read back with `<…>` (#207), and so
-/// did a soft break and a space that ends the paragraph (#245).
+/// writes. A line ending at the end of the block is kept, as without unwrapping, so the literal is
+/// written bare before it. A soft break and a hard break after `x@y.z` wrote it bare, and it read
+/// back with `<…>` (#207), and so did a soft break and a space that ends the paragraph (#245).
 #[test]
 fn clause_3_3_unwrapped_literals_before_breaks_are_written_stably() {
     let options = MarkdownOptions {
@@ -1931,13 +1928,13 @@ fn clause_3_3_unwrapped_literals_before_breaks_are_written_stably() {
     for (source, written) in [
         ("x@y.z\n\\\nb", "<x@y.z> \\\nb\n"),
         ("www.a.b\n\\\nb", "[www.a.b](https://www.a.b) \\\nb\n"),
-        ("www.a.b\n&#x20; ", "[www.a.b](https://www.a.b) &#x20;\n"),
-        ("x@y.z\n&#x20; ", "<x@y.z> &#x20;\n"),
-        ("x@y.z\n&#x20;b", "x@y.z  b\n"),
-        ("www.a.b\n&#x20;b", "www.a.b  b\n"),
+        ("www.a.b\n&#x20; ", "www.a.b\n&#x20;\n"),
+        ("x@y.z\n&#x20; ", "x@y.z\n&#x20;\n"),
+        ("x@y.z\n&#x20;b", "x@y.z b\n"),
+        ("www.a.b\n&#x20;b", "www.a.b b\n"),
         // A `*` between whitespace and the end can neither open nor close (#293).
         ("x@y.z \n*", "x@y.z *\n"),
-        ("x@y.z&#xA;\n", "<x@y.z>&#x20;\n"),
+        ("x@y.z&#xA;\n", "x@y.z&#xA;\n"),
         ("x@y.z\nb", "x@y.z b\n"),
     ] {
         assert_eq!(
@@ -2001,7 +1998,8 @@ fn clause_3_3_unwrap_writes_soft_breaks_and_line_endings_in_text_as_spaces() {
 
 /// Under `LineWrapping::Unwrap`, a hard break keeps the line ending it holds, and a soft break after
 /// a link or image whose text ends in one is written as a space, as the round trip expects (#495),
-/// with a soft break after the hard break in the text, which normalizing joins into it, or without.
+/// with a line ending in text after the hard break in the link's text, as a built tree may have,
+/// which is between content, so it is a space too, or without.
 #[test]
 fn clause_3_3_unwrap_writes_a_soft_break_after_a_link_ending_in_a_hard_break_as_a_space() {
     let options = MarkdownOptions {
@@ -2011,8 +2009,8 @@ fn clause_3_3_unwrap_writes_a_soft_break_after_a_link_ending_in_a_hard_break_as_
     for (source, soft_break, written) in [
         ("[a\\\n](/u)\nc\n", false, "[a\\\n](/u) c\n"),
         ("![a\\\n](/u)\nc\n", false, "![a\\\n](/u) c\n"),
-        ("[a\\\n](/u)\nc\n", true, "[a\\\n](/u) c\n"),
-        ("![a\\\n](/u)\nc\n", true, "![a\\\n](/u) c\n"),
+        ("[a\\\n](/u)\nc\n", true, "[a\\\n&#x20;](/u) c\n"),
+        ("![a\\\n](/u)\nc\n", true, "![a\\\n&#x20;](/u) c\n"),
     ] {
         let document = Document::parse(source.to_owned(), &ParseOptions::gfm()).unwrap();
         let document = edit(document, |mut document| {
@@ -2021,7 +2019,7 @@ fn clause_3_3_unwrap_writes_a_soft_break_after_a_link_ending_in_a_hard_break_as_
             if soft_break {
                 // A soft break after the hard break in the link's text, as a built tree may have.
                 document
-                    .append_child(link, EventKind::SoftBreak(Text::Literal("\n")))
+                    .append_child(link, EventKind::Text(Text::Literal("\n")))
                     .unwrap();
             }
             normalize_and_commit(document)
@@ -2034,6 +2032,116 @@ fn clause_3_3_unwrap_writes_a_soft_break_after_a_link_ending_in_a_hard_break_as_
         );
         assert!(
             matches!(round_trip(document, &options, true), Outcome::Pass),
+            "{:?}",
+            source
+        );
+    }
+}
+
+/// Under `LineWrapping::Unwrap`, only line endings between content are written as spaces: one at
+/// an edge of a paragraph, heading or table cell, with only the starts of inline containers before
+/// it or only their ends after it, is kept, and written as without unwrapping, decided by the
+/// maintainer on 2026-12-31. A heading keeps its anchor: `x [a⏎](u)⏎===` was written
+/// `# x [a ](u)`, whose anchor is `x-a-` where the parsed heading's is `x-a`.
+#[test]
+fn clause_3_3_unwrap_keeps_line_endings_at_the_edges_of_blocks() {
+    let options = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    let anchors = |source: &str| {
+        parse(source)
+            .resolve()
+            .headings(&base_markdown::HeadingOptions::default())
+            .iter()
+            .map(|entry| entry.anchor.clone())
+            .collect::<Vec<_>>()
+    };
+    for (source, written, anchor) in [
+        ("x ![a\n](u)\n===\n", "# x ![a&#xA;](u)\n", Some("x-a")),
+        ("x [a\n](u)\n===\n", "# x [a&#xA;](u)\n", Some("x-a")),
+        ("x a\nb\n===\n", "# x a b\n", Some("x-a-b")),
+        ("x\na\n---\n", "## x a\n", Some("x-a")),
+        ("x ![a\nb](u)\n===\n", "# x ![a b](u)\n", Some("x-a-b")),
+        ("a  \nb\n===\n", "a\\\nb\n=\n", Some("a-b")),
+        // At the start of a heading.
+        ("[&#xA;x](u) a\n===\n", "# [&#xA;x](u) a\n", Some("-x-a")),
+        // In a paragraph, at its end, at its start, and in a link that ends it.
+        ("a\nb&#xA;\n", "a b&#xA;\n", None),
+        ("&#xA;a\nb\n", "&#xA;a b\n", None),
+        ("a\n[b\n](u)\n", "a [b\n](u)\n", None),
+        // In a table cell, at both edges.
+        (
+            "| a |\n| - |\n| &#xA;b&#xA;c&#xA; |\n",
+            "| a |\n| --- |\n| &#xA;b c&#xA; |\n",
+            None,
+        ),
+    ] {
+        let output = to_markdown_with_options(&normalized(source), &options).unwrap();
+        assert_eq!(output, written, "{:?}", source);
+        assert_eq!(
+            anchors(source),
+            anchor.map(String::from).into_iter().collect::<Vec<_>>()
+        );
+        assert_eq!(anchors(&output), anchors(source), "{:?}", source);
+        assert_round_trips_with(source, &options);
+    }
+    // A reference whose label spells the kept line ending `&#xA;` is written so in an ATX
+    // heading, so a tight list stays tight.
+    let source = "- p\n  # [&#xA;a]\n\n[&#xA;a]: u\n";
+    assert_eq!(
+        to_markdown_with_options(&normalized(source), &options).unwrap(),
+        source
+    );
+    assert_round_trips_with(source, &options);
+    // A run split across sibling texts, as parsed, is one run, and so is one past empty inline
+    // HTML, which writes nothing.
+    assert_eq!(
+        to_markdown_with_options(&parse("a&#x20;\nb\n"), &options).unwrap(),
+        "a b\n"
+    );
+    let document = edit(parse("x\n"), |mut document| {
+        let paragraph = find(&document, is_paragraph);
+        document.extract_children(paragraph).unwrap();
+        document.append_child(paragraph, text("a\n")).unwrap();
+        document
+            .append_child(
+                paragraph,
+                EventKind::Html {
+                    value: Text::Literal(""),
+                    block: false,
+                },
+            )
+            .unwrap();
+        document.append_child(paragraph, text("\nb")).unwrap();
+        document.commit()
+    });
+    assert_eq!(
+        to_markdown_with_options(&document, &options).unwrap(),
+        "a b\n"
+    );
+    // Nor is strikethrough content that holds only line endings, spaces and tabs, as normalizing
+    // removes it, so the tree as parsed is written as one that reads back as its normalized tree.
+    let gfm = base_markdown::ParseOptions::gfm();
+    for source in [
+        "~&#xA;~ &#xA;b",
+        "~&#xA;~&#x20; &#xA;&#x62;(",
+        "> ~~&#xA;~~ &#xA;b",
+    ] {
+        let parsed = Document::parse(source, &gfm).unwrap();
+        let read = |document: &Document<&str>| {
+            let output = to_markdown_with_options(document, &options).unwrap();
+            let read = support::normalized(Document::parse(output, &gfm).unwrap());
+            support::round_trip::html(&read)
+        };
+        assert_eq!(
+            read(&parsed),
+            read(&support::normalized(parsed.clone())),
+            "{:?}",
+            source
+        );
+        assert!(
+            matches!(round_trip(parsed, &options, false), Outcome::Pass),
             "{:?}",
             source
         );
@@ -2079,15 +2187,18 @@ fn clause_3_3_inline_html_that_could_start_a_block_is_indented() {
         ("[b]: n\n    <div>\n", "[b]: n\n    <div>\n"),
         ("[b]: n\n    <div> x\n", "[b]: n\n    <div> x\n"),
         ("[b]: n\n\t<b>\n", "[b]: n\n    <b>\n"),
-        ("[b]: n\n    <b>\n    x\n", "[b]: n\n    <b>\nx\n"),
-        ("[b]:n\n\t<a>\rwww.x", "[b]: n\n    <a>\nwww.x\n"),
+        ("[b]: n\n    <b>\n    x\n", "[b]: n\n\n<b>&#xA;x\n"),
+        (
+            "[b]:n\n\t<a>\rwww.x",
+            "[b]: n\n\n<a>&#xA;[www.x](https://www.x)\n",
+        ),
         (
             "a\n===\n[b]: n\n    <!-- x -->\n",
             "# a\n\n[b]: n\n    <!-- x -->\n",
         ),
-        ("[b]: n\n    <div>\nx\n===\n", "[b]: n\n    <div>\nx\n=\n"),
+        ("[b]: n\n    <div>\nx\n===\n", "[b]: n\n\n# <div>&#xA;x\n"),
         ("- [b]: n\n      <div>\n", "- [b]: n\n      <div>\n"),
-        ("> [b]: n\n>     <b>\n> x\n", "> [b]: n\n>     <b>\n> x\n"),
+        ("> [b]: n\n>     <b>\n> x\n", "> [b]: n\n>\n> <b>&#xA;x\n"),
         // A complete tag with more on its line starts no block, so a blank line still shows that the item is spread.
         ("- [b]: /v\n\n  <b>c\n", "- [b]: /v\n\n  <b>c\n"),
     ] {
@@ -3331,7 +3442,7 @@ fn clause_5_4_trees_that_break_an_ancestor_rule_render() {
         (
             "| a |\n| - |\n",
             TagKind::TableCell,
-            EventKind::SoftBreak(Text::Literal("\n")),
+            EventKind::Text(Text::Literal("\n")),
             "<table>\n<thead>\n<tr>\n<th>a\nz</th>\n</tr>\n</thead>\n</table>\n",
         ),
         (
@@ -3912,8 +4023,8 @@ fn clause_3_1_lists_of_parsed_documents_stay_tight_or_loose() {
         "\n\n  [a]: /u",
         "\n  [a]: /u",
         "\n      <div>",
-        // A tag before a line ending in text can stand after a blank line, and before a soft break
-        // only continues a definition (#609).
+        // A tag first after a blank line, before a line ending, which is written `&#xA;` after it,
+        // and one on a line that continues a definition (#609).
         "\n\n  <b>&#xA;x",
         "\n\n  # <b>&#xA;x",
         "\n  <b>\n  x",

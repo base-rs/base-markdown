@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! The driver of the writer gate, `cargo bake test:writer-gate` (`context/roundtrip-fuzz.md`),
 //! which builds it twice, against the working tree and against the base revision, by default from
@@ -164,9 +164,8 @@ struct Cell {
 /// Write `document` whole under `options`, and judge how the output reads back against the tree
 /// normalized (and unwrapped under `Unwrap`, as the contract tests compare it): `pass`, `norm`
 /// (the tree read back is not normalized), `html` (it renders otherwise), `tree` (the test
-/// suite's canonical tree differs, merging soft breaks into text), `strict` (only the canonical
-/// tree that keeps soft breaks apart differs), `unstable` (written again, it differs), or
-/// `refused` or `panic`.
+/// suite's canonical tree differs), `unstable` (written again, it differs), or `refused` or
+/// `panic`.
 fn check(document: &Document<String>, options: &MarkdownOptions) -> Cell {
     let written = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         base_markdown::to_markdown_with_options(document, options)
@@ -190,7 +189,7 @@ fn check(document: &Document<String>, options: &MarkdownOptions) -> Cell {
     let judged = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut expected = support::session::normalized_once(document.clone());
         if options.line_wrapping == LineWrapping::Unwrap {
-            expected = support::round_trip::unwrapped(&expected);
+            expected = support::round_trip::unwrapped_as(&expected, Some(&written));
         }
         let read = support::session::normalized_once(
             Document::parse(written.clone(), document.parse_options())
@@ -201,12 +200,8 @@ fn check(document: &Document<String>, options: &MarkdownOptions) -> Cell {
             "norm"
         } else if html != support::round_trip::html(&expected) {
             "html"
-        } else if support::fixture::canonical_merging_soft_breaks(&read)
-            != support::fixture::canonical_merging_soft_breaks(&expected)
-        {
-            "tree"
         } else if support::fixture::canonical(&read) != support::fixture::canonical(&expected) {
-            "strict"
+            "tree"
         } else {
             match base_markdown::to_markdown_with_options(&read, options) {
                 Ok(again) if again == written => "pass",

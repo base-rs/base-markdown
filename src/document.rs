@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! A source-backed arena document and its incremental pull consumer.
 use crate::node_ref::Brand;
@@ -576,7 +576,6 @@ impl<S: AsRef<str>> Document<S> {
         let value = Text::Value(Cow::Owned(value.into()));
         let kind = match node.kind {
             EventKind::Text(_) => EventKind::Text(value),
-            EventKind::SoftBreak(_) => EventKind::SoftBreak(value),
             _ => return Err(StreamError::InvalidRange),
         };
         kind.validate(Some(self.source.as_ref()), Some(&self.options))?;
@@ -785,7 +784,6 @@ fn borrow_kind<'a>(kind: &'a EventKind<'_>) -> EventKind<'a> {
             EventKind::Start(tag)
         }
         EventKind::Text(value) => EventKind::Text(value.borrowed()),
-        EventKind::SoftBreak(value) => EventKind::SoftBreak(value.borrowed()),
         EventKind::Separator { value, conditional } => EventKind::Separator {
             value: value.borrowed(),
             conditional: *conditional,
@@ -1110,7 +1108,7 @@ fn checkbox_label(label: &str) -> bool {
 // removes after this is asked (`settle_blocks`), and the definitions whose labels start with `^`
 // that it removes before it (`removed_caret`), its text is one character, and the parser reads
 // `[text]` and what is written after it as a checkbox (`task_checked`): the end of the paragraph,
-// a soft break, or text that starts with whitespace, where other phrasing starts with something
+// or text that starts with whitespace, a line ending too, where other phrasing starts with something
 // else. What is before it
 // is walked backward, so that each node is passed by one walk at most, that of the next node
 // after it that writes something, and only that one walks forward, so linear in all asked. The
@@ -1186,7 +1184,6 @@ fn reads_as_checkbox(
     // encodes or escapes it, as it does any other character.
     let after = match next.map(|next| &nodes[next.index()].kind) {
         None => None,
-        Some(EventKind::SoftBreak(_)) => Some('\n'),
         Some(EventKind::Text(value)) => value
             .resolve(source)
             .expect("document text is validated")
@@ -2637,13 +2634,14 @@ fn first_line_candidate(
 }
 
 // Whether nothing but spaces, tabs and a line ending can follow `id` on its line once written: it
-// is last, or a break or text of spaces and tabs alone follows it, as text with a line ending
-// writes it `&#xA;` (contract 1.4). An HTML block of kind 7 needs its tag alone on its line so.
+// is last, or a hard break or text of spaces and tabs alone follows it, as the writer writes a
+// line ending in text after such a tag `&#xA;` (contract 1.4). An HTML block of kind 7 needs its
+// tag alone on its line so.
 fn alone_on_line(source: &str, nodes: Nodes<'_>, id: NodeIndex) -> bool {
     nodes[id.index()]
         .next_sibling
         .is_none_or(|next| match &nodes[next.index()].kind {
-            EventKind::SoftBreak(_) | EventKind::HardBreak => true,
+            EventKind::HardBreak => true,
             EventKind::Text(value) => text(value, source)
                 .bytes()
                 .all(|byte| matches!(byte, b' ' | b'\t')),
@@ -2682,7 +2680,7 @@ fn joined_span(left: &Range<usize>, right: &Range<usize>) -> Range<usize> {
     }
 }
 
-// Whether normalization joins `kind` into the child kept before it: text after text, inline code after inline code that has no language of its own, a soft break after a soft or hard break, which the parser never gives, as a line ending after another ends the paragraph (#492), and a hard break holds its own, and attention after attention of the same kind.
+// Whether normalization joins `kind` into the child kept before it: text after text, inline code after inline code that has no language of its own, and attention after attention of the same kind. Text after a hard break stays, a line ending that it starts with too, which the writer writes `&#xA;` there, as a line ending after another would end the paragraph (#492).
 fn joined(kept: Option<&EventKind<'_>>, kind: &EventKind<'_>) -> bool {
     kept.is_some_and(|kept| {
         matches!(
@@ -2691,10 +2689,6 @@ fn joined(kept: Option<&EventKind<'_>>, kind: &EventKind<'_>) -> bool {
                 | (
                     EventKind::Code { .. },
                     EventKind::Code { language: None, .. }
-                )
-                | (
-                    EventKind::SoftBreak(_) | EventKind::HardBreak,
-                    EventKind::SoftBreak(_)
                 )
         ) || same_attention(kept, kind)
     })
@@ -2953,12 +2947,11 @@ fn unicode_whitespace(character: char) -> bool {
     character.is_whitespace()
 }
 
-// The whitespace at the start of a child: a soft break, or text that starts with it, and a hard
+// The whitespace at the start of a child: text that starts with it, a line ending too, and a hard
 // break where `hard` is set, in what is written on one line, where it becomes text of a line ending
 // once the edges are settled (`settle_one_line`).
 fn leading_edge(kind: &EventKind<'_>, source: &str, hard: bool) -> Edge {
     match kind {
-        EventKind::SoftBreak(_) => Edge::All,
         EventKind::HardBreak if hard => Edge::All,
         EventKind::Text(text) => {
             let value = text.resolve(source).expect("document text is validated");
@@ -2975,10 +2968,10 @@ fn leading_edge(kind: &EventKind<'_>, source: &str, hard: bool) -> Edge {
     }
 }
 
-// The whitespace at the end of a child: a soft or hard break, or text that ends with it.
+// The whitespace at the end of a child: a hard break, or text that ends with it, a line ending too.
 fn trailing_edge(kind: &EventKind<'_>, source: &str) -> Edge {
     match kind {
-        EventKind::SoftBreak(_) | EventKind::HardBreak => Edge::All,
+        EventKind::HardBreak => Edge::All,
         EventKind::Text(text) => {
             let value = text.resolve(source).expect("document text is validated");
             let rest = value.trim_end_matches(unicode_whitespace);
@@ -3614,19 +3607,6 @@ fn resume(
     (linked, current)
 }
 
-// Whether the phrasing of the task paragraph `paragraph` is only breaks, which normalizing removes, leaving an empty task.
-fn only_breaks(nodes: Nodes<'_>, paragraph: NodeIndex) -> bool {
-    core::iter::successors(nodes[paragraph.index()].first_child, |&id| {
-        nodes[id.index()].next_sibling
-    })
-    .all(|id| {
-        matches!(
-            nodes[id.index()].kind,
-            EventKind::SoftBreak(_) | EventKind::HardBreak
-        )
-    })
-}
-
 // The paragraph that the checkbox of the task item `item` is written before: its first child other than separators, if that is a paragraph, or `None` when `item` is not a task item.
 fn task_paragraph(nodes: Nodes<'_>, item: NodeIndex) -> Option<NodeIndex> {
     if !task_item(&nodes[item.index()].kind) {
@@ -3701,33 +3681,22 @@ fn clear_task(nodes: &mut Arena, item: NodeIndex) {
     *checked = None;
 }
 
-// Remove the soft breaks at either edge of the phrasing of `parent`, a paragraph, heading or table cell, and the hard breaks at its end, which the parser does not read there. `task` is whether `parent` is a task item's paragraph, whose checkbox is written before it: a soft break at its start stays, as the parser reads one there, unless the phrasing is only breaks, which all go, leaving an empty task.
-fn trim_breaks(nodes: &mut Arena, parent: NodeIndex, task: bool) {
-    let leading = !task || only_breaks(nodes.view(), parent);
-    let mut trimmed = false;
-    while let Some(first) = nodes[parent.index()].first_child.filter(|_| leading) {
-        if !matches!(nodes[first.index()].kind, EventKind::SoftBreak(_)) {
-            break;
-        }
-        trimmed = true;
-        unlink(nodes, first);
-    }
-    // The last child that is not a break, found from the last child backward, if any is left.
+// Remove the hard breaks at the end of the phrasing of `parent`, a paragraph, heading or table cell, which the parser does not read there, as a paragraph ends in no hard break. A line ending in text at either edge stays, as it has a spelling there, `&#xA;`, as a space has, `&#x20;`, so a task paragraph of hard breaks alone loses them all, leaving an empty task.
+fn trim_breaks(nodes: &mut Arena, parent: NodeIndex) {
+    // The last child that is not a hard break, found from the last child backward, if any is
+    // left.
     let first = nodes[parent.index()].first_child;
     let end = last_child(nodes.view(), parent);
     let mut last = end;
     while let Some(id) = last {
-        if !matches!(
-            nodes[id.index()].kind,
-            EventKind::SoftBreak(_) | EventKind::HardBreak
-        ) {
+        if !matches!(nodes[id.index()].kind, EventKind::HardBreak) {
             break;
         }
         last = (Some(id) != first)
             .then(|| nodes[id.index()].previous)
             .flatten();
     }
-    if trimmed || last != end {
+    if last != end {
         nodes.repaired(RepairKind::TrimBreaks, parent);
     }
     detach_after(nodes, parent, last);
@@ -3953,19 +3922,17 @@ impl<S: AsRef<str>> Document<S> {
     // The walks of the commit over the tree under `root`, whose references `lookup` binds, or the
     // tree's own definitions where it is not given: the removals, unbinding and unwrapping
     // (`remove_subtree`), the child lists' rules, with what is written on one line settled
-    // (`normalize_subtree`, which reads `task` as it does), and the shortcuts that what they
-    // removed leaves reading back as text (`unbind_shortcuts`). It gives how many nodes the first
-    // reached, and whether the tree holds a definition whose label starts with `^`. The commit
-    // runs them on the document's tree (`normalize_pass`), and an operation of attention on a copy
-    // of its block, whose definitions are the document's, to learn whether the commit repairs what
-    // the operation would refuse. The commit's later steps settle blocks, which a block of
+    // (`normalize_subtree`), and the shortcuts that what they removed leaves reading back as text
+    // (`unbind_shortcuts`). It gives how many nodes the first reached, and whether the tree holds
+    // a definition whose label starts with `^`. The commit runs them on the document's tree
+    // (`normalize_pass`), and an operation of attention on a copy of its block, whose definitions
+    // are the document's, to learn whether the commit repairs what the operation would refuse. The commit's later steps settle blocks, which a block of
     // phrasing holds none of, make a reference bound to a definition whose label starts with `^`
     // a resource, and give a first line that would read as another block a leading space: the
     // operation's check refuses none of what they repair, so the copy needs only these walks.
     fn commit_walks(
         &mut self,
         root: NodeIndex,
-        task: Option<NodeIndex>,
         lookup: Option<crate::bindings::Lookup<'_>>,
         scratch: &mut Scratch,
     ) -> (usize, bool) {
@@ -3975,13 +3942,12 @@ impl<S: AsRef<str>> Document<S> {
             Some(&mut scratch.shortcuts),
             lookup.clone(),
         );
-        let mut carets =
-            self.normalize_subtree(root, task, lookup.clone(), &mut scratch.trailing, true);
+        let mut carets = self.normalize_subtree(root, lookup.clone(), &mut scratch.trailing, true);
         // With unbound references, what normalizing removed can leave a link or footnote call
         // directly after an unbound shortcut, or an unbound shortcut or collapsed reference
         // directly after a call, which then reads back as text (`unbinds`).
         if self.unbind_shortcuts(root, &scratch.shortcuts, lookup.clone()) {
-            carets = self.normalize_subtree(root, task, lookup, &mut scratch.trailing, true);
+            carets = self.normalize_subtree(root, lookup, &mut scratch.trailing, true);
         }
         (reached, carets)
     }
@@ -3992,7 +3958,7 @@ impl<S: AsRef<str>> Document<S> {
     fn normalize_pass(&mut self) {
         let mut scratch = Scratch::default();
         let root = NodeIndex::ROOT;
-        let (reached, carets) = self.commit_walks(root, None, None, &mut scratch);
+        let (reached, carets) = self.commit_walks(root, None, &mut scratch);
         // Settling may remove a definition whose label starts with `^` (`removed_caret`), once
         // every reference bound to it is a resource, so the bindings are kept from before it,
         // where the tree holds one, as nothing else that settling does changes a binding.
@@ -4511,11 +4477,9 @@ impl<S: AsRef<str>> Document<S> {
     // heading trimmed, as at a paragraph's, and those at the edges of the attention it holds moved
     // out of it, a hard break at its start too (`leading_edge`), so that no break that the trim
     // removes becomes text at an edge, though a hard break at a cell's or heading's start, which
-    // it keeps, as at a paragraph's, does; what it makes joins what is beside it (`join_child`). A soft
-    // break becomes text of its value, which it renders as (`SoftBreakToText`), or of a space in an
-    // image's text in a cell, as it renders there, and of its value in one in a heading, as the
-    // heading's anchor reads it (`HeadingAltSoftBreakToText`), and a hard break text of a line ending
-    // (`HardBreakToText`). In a table cell, inline code with a `|` after an odd number of
+    // it keeps, as at a paragraph's, does; what it makes joins what is beside it (`join_child`). A
+    // hard break becomes text of a line ending (`HardBreakToText`), which the writer writes `&#xA;`
+    // there, as it does any line ending in text. In a table cell, inline code with a `|` after an odd number of
     // backslashes, from which the parser takes the last backslash out before it reads the cell,
     // gets a space before each such `|` (`SpaceCellCodePipe`), as joining code does there (#494),
     // and inline HTML with a line ending, or in a cell such a `|`, is respelled
@@ -4535,20 +4499,6 @@ impl<S: AsRef<str>> Document<S> {
                 continue;
             }
             let (repair, settled) = match kind {
-                // In an image in a cell, a space, as the alternative text renders it; in one in a
-                // heading, its line ending, as the heading's anchor reads it, decided by the
-                // maintainer on 2026-12-30.
-                EventKind::SoftBreak(_) if inner.images > 0 && cell => (
-                    RepairKind::SoftBreakToText,
-                    EventKind::Text(Text::Literal(" ")),
-                ),
-                EventKind::SoftBreak(value) if inner.images > 0 => (
-                    RepairKind::HeadingAltSoftBreakToText,
-                    EventKind::Text(value.clone()),
-                ),
-                EventKind::SoftBreak(value) => {
-                    (RepairKind::SoftBreakToText, EventKind::Text(value.clone()))
-                }
                 EventKind::HardBreak => (
                     RepairKind::HardBreakToText,
                     EventKind::Text(Text::Literal("\n")),
@@ -4572,7 +4522,7 @@ impl<S: AsRef<str>> Document<S> {
                     },
                 ),
                 _ => unreachable!(
-                    "only breaks, inline code and inline HTML have no spelling on one line"
+                    "only hard breaks, inline code and inline HTML have no spelling on one line"
                 ),
             };
             nodes.repaired(repair, id);
@@ -5284,15 +5234,13 @@ impl<S: AsRef<str>> Document<S> {
     }
 
     // Normalize each child list from the top down, so that children moved into attention are normalized with its own children, counting the strikethrough, emphasis, strong and table cells that enclose each node so that attention inside attention of its kind is unwrapped without searching ancestors. Each node met gets the label shape that reads back wherever it is written (`normalize_label`): no rule after this changes a label, or whether it is written on one line.
-    // `task` is the paragraph of a task item that holds `root`, if `root` is that paragraph, and
-    // `lookup` the bindings of the tree under `root` where they are known: only a reference whose
+    // `lookup` is the bindings of the tree under `root` where they are known: only a reference whose
     // label is dropped looks up its binding, so otherwise they are made at the first one. It
     // returns whether the tree holds a definition whose label starts with `^`, which settling may
     // remove (`removed_caret`), found where each label is read.
     fn normalize_subtree(
         &mut self,
         root: NodeIndex,
-        task: Option<NodeIndex>,
         lookup: Option<crate::bindings::Lookup<'_>>,
         scratch: &mut Trailing,
         settle: bool,
@@ -5301,8 +5249,6 @@ impl<S: AsRef<str>> Document<S> {
         let mut carets = false;
         let mut enclosing = Enclosing::default();
         let mut current = Some(root);
-        // The paragraph of the task item last met. It is the item's first child other than separators, so no other item is met before it.
-        let mut task = task;
         while let Some(id) = current {
             let source = self.source.as_ref();
             let kind = &self.nodes[id.index()].kind;
@@ -5314,13 +5260,10 @@ impl<S: AsRef<str>> Document<S> {
             }) {
                 normalize_label(&mut self.nodes, root, id, &mut lookup, source, change);
             }
-            if let Some(paragraph) = task_paragraph(self.nodes.view(), id) {
-                task = Some(paragraph);
-            }
             if self.nodes[id.index()].first_child.is_some() {
                 let mut inner = enclosing;
                 inner.enter(&self.nodes[id.index()].kind);
-                self.normalize_children(id, inner, scratch, task == Some(id), settle);
+                self.normalize_children(id, inner, scratch, settle);
             }
             current = next_enclosed(self.nodes.view(), root, id, &mut enclosing);
         }
@@ -5333,7 +5276,6 @@ impl<S: AsRef<str>> Document<S> {
         parent: NodeIndex,
         enclosing: Enclosing,
         scratch: &mut Trailing,
-        task: bool,
         settle: bool,
     ) {
         let source = self.source.as_ref();
@@ -5419,7 +5361,7 @@ impl<S: AsRef<str>> Document<S> {
         let block = block_phrasing(&nodes[parent.index()].kind)
             || inline_root(nodes.view(), &nodes[parent.index()]);
         if block {
-            trim_breaks(nodes, parent, task);
+            trim_breaks(nodes, parent);
         }
         // Its edges trimmed, and those of the attention it holds moved out, what is written on one
         // line is settled, so that no break that the trim removes becomes text at an edge; a hard
@@ -5442,8 +5384,8 @@ impl<S: AsRef<str>> Document<S> {
 
 // Join `id`, the child of `parent` after `kept`, into `kept`, which `joined` says it joins, and
 // unlink it, reporting the join on `parent`: text and inline code are concatenated, code in a table
-// cell (`cell`) with a space where the parser would read the join otherwise, a soft break joins
-// into the break before it as it is, and attention gives its children to the kept attention.
+// cell (`cell`) with a space where the parser would read the join otherwise, and attention gives
+// its children to the kept attention.
 fn join_child(
     nodes: &mut Arena,
     source: &str,
@@ -5455,7 +5397,6 @@ fn join_child(
     let kind = match nodes[kept.index()].kind {
         EventKind::Text(_) => RepairKind::JoinText,
         EventKind::Code { .. } => RepairKind::JoinCode,
-        EventKind::SoftBreak(_) | EventKind::HardBreak => RepairKind::JoinBreaks,
         _ => RepairKind::MergeAttention,
     };
     nodes.repaired(kind, parent);
@@ -5475,8 +5416,6 @@ fn join_child(
                 left.to_mut(source).insert(at, ' ');
             }
         }
-        // A soft break joins into the break before it as it is.
-        (EventKind::SoftBreak(_) | EventKind::HardBreak, _) => {}
         _ => {
             // Move the children of the removed attention to the end of the kept attention.
             let last = last_child(nodes.view(), kept);

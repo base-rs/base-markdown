@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Whether a label, written as the text of a shortcut or collapsed reference, reads back as that
 //! reference's text.
@@ -13,6 +13,7 @@
 //! first. Otherwise the label itself, which is how the source spelled the text of a parsed
 //! reference, is the spelling, where it reads back as the text: this module checks that by
 //! parsing it.
+use crate::markdown::state::State;
 use crate::{
     stream::{EventKind, Tag, Text},
     Document, NodeIndex, ParseOptions,
@@ -20,8 +21,8 @@ use crate::{
 use alloc::{borrow::Cow, string::String, vec::Vec};
 
 /// Whether `spelling`, written as the text of reference link or image `id`, reads back as the
-/// text the document holds, or, with `unwrap`, the text `LineWrapping::Unwrap` writes it as, each
-/// text value unwrapped on its own, as the writer writes it, and each soft break a space: `None`
+/// text the document holds, or, with `written`, the text as that state writes it
+/// (`State::text_value`), which `LineWrapping::Unwrap` writes otherwise: `None`
 /// where it does not, and otherwise whether it may leave a code span, autolink or HTML open,
 /// which what is written after it could close (`OpenLabel`). `spelling` is written in a table
 /// cell when `cell` is set, with the cell's pipes escaped.
@@ -40,10 +41,10 @@ pub(crate) fn reads_back_as_text<S: AsRef<str>>(
     spelling: &str,
     options: &ParseOptions,
     cell: bool,
-    unwrap: bool,
+    written: Option<&State<'_>>,
 ) -> Option<bool> {
     let mut expected = Vec::new();
-    tokens(document, id, unwrap, &mut expected);
+    tokens(document, id, written, &mut expected);
     if !parses_as(document, id, spelling, options, cell, false, &expected) {
         return None;
     }
@@ -74,7 +75,7 @@ fn parses_as<S: AsRef<str>>(
         return false;
     };
     let mut actual = Vec::new();
-    tokens(&parsed, link, false, &mut actual);
+    tokens(&parsed, link, None, &mut actual);
     if actual == expected {
         return true;
     }
@@ -106,11 +107,11 @@ fn parses_as<S: AsRef<str>>(
     }
     parsed.normalize();
     actual.clear();
-    tokens(&parsed, link, false, &mut actual);
+    tokens(&parsed, link, None, &mut actual);
     actual == expected
 }
 
-/// The ranges of `spelling` that the parser reads as text or a soft break where it is the text of
+/// The ranges of `spelling` that the parser reads as text where it is the text of
 /// a full reference like `id`, as `parse` places it: the text of the reference, but not of a link
 /// or image in it, such as an autolink, nor code, HTML or a hard break, whose characters have no
 /// other spelling. None where the spelling reads as no such reference. One parse, so linear in the
@@ -134,7 +135,7 @@ pub(crate) fn text_ranges<S: AsRef<str>>(
         while let Some(node) = next {
             let entry = parsed.linked(node);
             match entry.kind {
-                EventKind::Text(_) | EventKind::SoftBreak(_) => ranges.push(
+                EventKind::Text(_) => ranges.push(
                     entry.span.start.saturating_sub(offset).min(spelling.len())
                         ..entry.span.end.saturating_sub(offset).min(spelling.len()),
                 ),
@@ -464,15 +465,21 @@ fn code_nodes<S: AsRef<str>>(document: &Document<S>, root: NodeIndex) -> Vec<Nod
         .collect()
 }
 
-/// Whether `LineWrapping::Unwrap` writes the text of link or image `id` otherwise than it is: as
-/// where it holds a soft break, or text with a line ending.
-pub(crate) fn unwrapping_changes<S: AsRef<str>>(document: &Document<S>, id: NodeIndex) -> bool {
+/// Whether `state` writes the text of link or image `id` otherwise than it is, as
+/// `LineWrapping::Unwrap` may (`State::text_value`).
+pub(crate) fn link_text_unwraps<S: AsRef<str>>(
+    document: &Document<S>,
+    id: NodeIndex,
+    state: &State<'_>,
+) -> bool {
     document
         .nodes()
         .descendants(id)
         .any(|node| match &document.linked(node).kind {
-            EventKind::SoftBreak(_) => true,
-            EventKind::Text(value) => value.resolve(document.source()).unwrap().contains('\n'),
+            EventKind::Text(value) => {
+                let value = value.resolve(document.source()).unwrap();
+                state.unwrapping_changes(document, node, value)
+            }
             _ => false,
         })
 }
@@ -499,8 +506,8 @@ pub(crate) fn tick_sizes(spelling: &str) -> Vec<usize> {
 /// an autolink or an unquoted value first.
 const PROBE: &str = ">\">'>-->?>]]>";
 
-/// One piece of the text of a link or image, as the round trip compares it: text and soft breaks
-/// joined, as `support::fixture::canonical` joins them, and other nodes by their resolved kind.
+/// One piece of the text of a link or image, as the round trip compares it: text joined, as
+/// `support::fixture::canonical` joins it, and other nodes by their resolved kind.
 #[derive(Debug, PartialEq)]
 enum Token {
     Text(String),
@@ -508,13 +515,13 @@ enum Token {
     End,
 }
 
-/// The pieces of the children of `id`, in document order, or, with `unwrap`, of the text that
-/// `LineWrapping::Unwrap` writes them as. What writes nothing, as inline HTML without a value and
+/// The pieces of the children of `id`, in document order, or, with `written`, of the text as that
+/// state writes them (`State::text_value`). What writes nothing, as inline HTML without a value and
 /// attention that holds nothing else, is no piece, so the text on either side of it is joined.
 fn tokens<S: AsRef<str>>(
     document: &Document<S>,
     id: NodeIndex,
-    unwrap: bool,
+    written: Option<&State<'_>>,
     output: &mut Vec<Token>,
 ) {
     let source = document.source();
@@ -549,13 +556,13 @@ fn tokens<S: AsRef<str>>(
         };
         let kind = &document.linked(node).kind;
         match kind {
-            // Unwrapped, as `LineWrapping::Unwrap` writes them: each text value on its own, and
-            // each soft break as a space.
-            EventKind::Text(value) if unwrap => text.push_str(
-                &crate::markdown::handle::unwrap_soft_line_breaks(value.resolve(source).unwrap()),
-            ),
-            EventKind::Text(value) => text.push_str(value.resolve(source).unwrap()),
-            EventKind::SoftBreak(_) => text.push(if unwrap { ' ' } else { '\n' }),
+            EventKind::Text(value) => {
+                let value = value.resolve(source).unwrap();
+                match written {
+                    Some(state) => text.push_str(&state.text_value(document, node, value)),
+                    None => text.push_str(value),
+                }
+            }
             // What `State::writes_nothing` leaves out of what is written, by the same rule, as is
             // attention left without pieces, above. The two are one rule once the writer has one
             // list of the children it writes (#574).
@@ -635,8 +642,9 @@ pub(crate) fn kept_line_endings<S: AsRef<str>>(
 /// spaces and tabs around it, one space. A hard break, a line ending after two spaces or more, or
 /// after a backslash that is not escaped, stays, and with `indent`, the line after it starts with
 /// four spaces, so that what unwrapping joins on it, such as `+ a`, starts no block there. A line
-/// ending at an offset in `kept`, in inline HTML, which unwrapping keeps (`kept_line_endings`),
-/// stays as it is, with the spaces and tabs around it (#625).
+/// ending at an offset in `kept`, which unwrapping keeps, in inline HTML (`kept_line_endings`) or
+/// at an edge of the block where the text as written has one (`State::label_spelling`), stays as
+/// it is, with the spaces and tabs around it (#625).
 pub(crate) fn unwrapped_label<'a>(label: &'a str, indent: bool, kept: &[usize]) -> Cow<'a, str> {
     if !label.contains('\n') {
         return Cow::Borrowed(label);

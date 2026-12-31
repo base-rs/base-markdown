@@ -1,5 +1,5 @@
 // Released under the MIT License.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 // Attention on a range of a block's visible text (`design/semantic-api.md`). Over the blocks of
 // corpus documents, parsed and normalized, and every range of a small block or random ranges of a
@@ -412,7 +412,7 @@ fn taking_attention_out_checks_the_block_in_its_place() {
         ("a\n", ""),
         ("", "\n==="),
         ("[d]: /u\n", "\n==="),
-        // A heading with a soft break, which only a setext heading writes.
+        // A heading with a line ending in text, which a setext heading writes as it is.
         ("[d]: /u\n", "\nc\n==="),
         ("| h |\n| - |\n| ", " |"),
     ];
@@ -570,12 +570,13 @@ fn an_operation_leaves_the_spacing_of_lists_to_the_commit() {
             "- <!--\n- [a]: /u\n      <div> x\n",
             &[(true, false), (true, false)],
         ),
-        // Unwrapped, the paragraph starts no HTML block, so it needs no join (#601).
+        // The paragraph starts no HTML block, its line ending after the tag written `&#xA;`, or
+        // unwrapped a space, so it needs no join, and the blank line before it stays (#601).
         (
             "- [a]: /u\n- [b]: /u\n\n  *<b>*\n  y\n",
             unwrap,
-            "- [a]: /u\n\n- [b]: /u\n  <b> y\n",
-            &[(false, false), (false, false)],
+            "- [a]: /u\n\n- [b]: /u\n\n  <b> y\n",
+            &[(false, false), (false, true)],
         ),
     ] {
         let document =
@@ -624,36 +625,34 @@ fn an_operation_leaves_the_spacing_of_lists_to_the_commit() {
     }
 }
 
-/// Taking attention off a complete tag before a soft break, which is written as a line ending,
-/// leaves the tag alone on the block's first line, where it would start an HTML block (#609),
-/// where the block follows no definition, which it would otherwise continue. The operation is
-/// accepted, and the commit gives such a block a leading space, written `&#x20;`, reported as a
-/// structural repair (`FirstLineReadsAsBlock`), decided by the maintainer on 2026-12-30, under
-/// `LineWrapping::Unwrap` too, which writes the break as a space, as the commit does not know
-/// the options that the document will be written with. After a definition, no space is added.
+/// Taking attention off a complete tag before a line ending in text would leave the tag alone on
+/// the block's first line, where it would start an HTML block of kind 7, but the writer writes that
+/// line ending `&#xA;`, a spelling that keeps the tag inline and reads back as the tree, so the
+/// commit gives the block no leading space (`FirstLineReadsAsBlock`): a repair is only for a first
+/// line that no spelling keeps from reading as another block, by the rule decided by the maintainer
+/// on 2026-12-30, a spelling first. A heading of level 1 or 2 is then written ATX, as setext fits
+/// only with that space. HTML of kinds 1 to 6, which starts a block whatever follows it on its line,
+/// still gets the space, written `&#x20;`, under `LineWrapping::Unwrap` too, as the commit does not
+/// know the options that the document will be written with.
 #[test]
-fn a_tag_before_a_soft_break_is_taken_out_and_spaced_where_it_would_start_a_block() {
+fn a_tag_before_a_line_ending_is_taken_out_and_spaced_only_where_no_spelling_keeps_it_inline() {
     let unwrap = MarkdownOptions {
         line_wrapping: LineWrapping::Unwrap,
         ..MarkdownOptions::default()
     };
     for (source, written, unwrapped, spaced) in [
-        ("*<b>*\ny\n", "&#x20;<b>\ny\n", "&#x20;<b> y\n", true),
+        ("*<b>*\ny\n", "<b>&#xA;y\n", "<b> y\n", false),
         (
             "- p\n\n  *<b>*\n  y\n",
-            "- p\n\n  &#x20;<b>\n  y\n",
-            "- p\n\n  &#x20;<b> y\n",
-            true,
+            "- p\n\n  <b>&#xA;y\n",
+            "- p\n\n  <b> y\n",
+            false,
         ),
-        (
-            "*<b>*\ny\n===\n",
-            "&#x20;<b>\ny\n=\n",
-            "# &#x20;<b> y\n",
-            true,
-        ),
+        ("*<b>*\ny\n===\n", "# <b>&#xA;y\n", "# <b> y\n", false),
+        ("*<div>*\ny\n", "&#x20;<div>\ny\n", "&#x20;<div> y\n", true),
         (
             "- [a]: /u\n\n  *<b>*\n  y\n\n  z\n",
-            "- [a]: /u\n      <b>\n  y\n\n  z\n",
+            "- [a]: /u\n\n  <b>&#xA;y\n\n  z\n",
             "- [a]: /u\n\n  <b> y\n\n  z\n",
             false,
         ),
@@ -693,9 +692,9 @@ fn a_tag_before_a_soft_break_is_taken_out_and_spaced_where_it_would_start_a_bloc
     }
 }
 
-/// Normalizing judges spacing under the default options, whatever the editor's, so it can take away
-/// a blank line that those would keep: unwrapped, the paragraph starts no HTML block, but with its
-/// soft break kept, a complete tag alone on its line does, and it continues the definition.
+/// Normalizing judges spacing under the default options, whatever the editor's: under them, as
+/// unwrapped, the paragraph starts no HTML block, as the line ending after its complete tag is
+/// written `&#xA;`, so it does not continue the definition, and the blank line after that stays.
 #[test]
 fn normalizing_after_an_operation_judges_spacing_under_the_default_options() {
     let options = MarkdownOptions {
@@ -711,7 +710,7 @@ fn normalizing_after_an_operation_judges_spacing_under_the_default_options() {
     });
     assert_eq!(
         base_markdown::to_markdown_with_options(&document, &options).unwrap(),
-        "- [a]: /u\n  <b> y\n"
+        "- [a]: /u\n\n  <b> y\n"
     );
     assert!(matches!(
         round_trip(document, &options, false),
@@ -1129,6 +1128,38 @@ fn an_edit_of_a_detached_block_checks_it_alone() {
         editor.emphasize(block, 0..1).unwrap();
         editor.strong(block, 2..3).unwrap();
     });
+    // A heading whose text holds a line ending, which is written setext where it fits: only in an
+    // item of a tight list is the block before it asked about, so a detached one, which has no
+    // parent, is asked for none (`State::setext_as`), which panicked.
+    for source in [
+        "a\nb\n===\n",
+        "a&#xA;b\n===\n",
+        "# a&#xA;b\n",
+        "**a\nb**\n===\n",
+    ] {
+        let document = Document::parse(String::from(source), &unbound).unwrap();
+        edit(document, |mut editor| {
+            let block = blocks(&editor)[0];
+            editor.detach(block).unwrap();
+            assert_eq!(editor.strong(block, 0..1), Ok(()), "{:?}", source);
+            assert_eq!(editor.unstrong(block, 0..1), Ok(()), "{:?}", source);
+        });
+    }
+    // One whose reference's label keeps a line ending at an edge (`Setext::Label`), as under
+    // `Unwrap`, bound or not, is asked for none either.
+    let unwrap = MarkdownOptions {
+        line_wrapping: LineWrapping::Unwrap,
+        ..MarkdownOptions::default()
+    };
+    for source in ["x [a\nb\n]\n===\n\n[a b]: /u\n", "x [a\nb\n]\n===\n"] {
+        let document = Document::parse(String::from(source), &unbound).unwrap();
+        document.edit(unwrap.clone(), |mut editor| {
+            let block = blocks(&editor)[0];
+            editor.detach(block).unwrap();
+            assert_eq!(editor.strong(block, 0..1), Ok(()), "{:?}", source);
+            assert_eq!(editor.unstrong(block, 0..1), Ok(()), "{:?}", source);
+        });
+    }
 }
 
 /// An edit that is refused once it has planned on a copy of the block takes back the copy and
@@ -1290,7 +1321,7 @@ fn operations_are_refused_only_for_what_the_commit_cannot_repair() {
         label: Some(Text::Literal("n")),
     };
     let text = |value: &'static str| EventKind::Text(Text::Literal(value));
-    let soft = EventKind::SoftBreak(Text::Literal("\n"));
+    let line_ending = EventKind::Text(Text::Literal("\n"));
     let cell = "| h |\n| - |\n| a |\n";
     // Each source, whether the nodes after it are appended to the block's link, or to the block,
     // and what the commit writes and reports, or `None` where the operation is refused. The first
@@ -1317,8 +1348,8 @@ fn operations_are_refused_only_for_what_the_commit_cannot_repair() {
             "### a\n",
             false,
             "emphasize",
-            vec![soft.clone(), text("b")],
-            Some(("### *a*&#xA;b\n", &["join-text", "soft-break-to-text"])),
+            vec![line_ending.clone(), text("b")],
+            Some(("### *a*&#xA;b\n", &[])),
         ),
         (
             "### a\n",
@@ -1375,14 +1406,14 @@ fn operations_are_refused_only_for_what_the_commit_cannot_repair() {
             "| h |\n| - |\n| [a] y |\n\n[a]: /u\n",
             true,
             "emphasize",
-            vec![soft.clone(), text("b")],
+            vec![line_ending.clone(), text("b")],
             None,
         ),
         (
             "### [a] y\n\n[a]: /u\n",
             true,
             "emphasize",
-            vec![soft, text("b")],
+            vec![line_ending, text("b")],
             None,
         ),
         (
