@@ -1,7 +1,8 @@
 // Released under the MIT License.
 // Copyright, 2022, by Bernhard Berger.
 // Copyright, 2022-2024, by Titus Wormer.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2023, by awilder.
+// Copyright, 2026-2027, by Samuel Williams.
 
 #![allow(clippy::needless_raw_string_hashes)]
 

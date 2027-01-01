@@ -1,7 +1,8 @@
 // Released under the MIT License.
 // Copyright, 2022-2025, by Titus Wormer.
+// Copyright, 2023, by awilder.
 // Copyright, 2023, by pinkforest(she/her).
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 //! Deal with bytes, chars, and kinds.
 use crate::util::unicode::PUNCTUATION;

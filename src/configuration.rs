@@ -2,8 +2,9 @@
 // Copyright, 2022, by Bernhard Berger.
 // Copyright, 2022-2025, by Titus Wormer.
 // Copyright, 2023, by cel.
+// Copyright, 2025, by George Fischer.
 // Copyright, 2025, by Ophir Lojkine.
-// Copyright, 2026, by Samuel Williams.
+// Copyright, 2026-2027, by Samuel Williams.
 
 use crate::util::line_ending::LineEnding;
 use alloc::string::String;
